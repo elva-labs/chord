@@ -15,6 +15,7 @@ pub mod device;
 pub mod envelope;
 pub mod key;
 pub mod keyring;
+pub mod pairing;
 pub mod rotation;
 
 mod bytes;
