@@ -130,31 +130,33 @@ impl Account {
         self.device_keys = Some(keys);
     }
 
-    /// Trusts the end of a verified chain. One below the highest epoch seen
-    /// is refused.
-    pub fn set_trusted(&mut self, end: ChainEnd) -> Result<(), Error> {
-        self.see_epoch(end.epoch)?;
-        self.trusted = Some(end);
-        Ok(())
-    }
-
-    /// Replaces the epoch keys. Keys whose newest is below the highest epoch
-    /// seen are refused.
-    pub fn set_epoch_keys(&mut self, keys: EpochKeys) -> Result<(), Error> {
-        self.see_epoch(keys.latest().epoch())?;
-        self.epoch_keys = Some(keys);
-        Ok(())
-    }
-
-    /// Raises the highest epoch seen. A lower one is refused.
-    pub fn see_epoch(&mut self, epoch: u32) -> Result<(), Error> {
-        if epoch < self.highest_seen {
+    /// Trusts the end of a verified chain and keeps the epoch keys opened
+    /// at it, which also makes its epoch the highest seen. Refused are keys
+    /// whose newest is another epoch, an epoch below the highest seen, and
+    /// another signing key at the epoch already trusted.
+    pub fn set_chain(&mut self, end: ChainEnd, keys: EpochKeys) -> Result<(), Error> {
+        let newest = keys.latest().epoch();
+        if newest != end.epoch {
+            return Err(Error::Mismatch {
+                trusted: end.epoch,
+                keys: newest,
+            });
+        }
+        if end.epoch < self.highest_seen {
             return Err(Error::Rollback {
-                epoch,
+                epoch: end.epoch,
                 seen: self.highest_seen,
             });
         }
-        self.highest_seen = epoch;
+        if self
+            .trusted
+            .is_some_and(|held| held.epoch == end.epoch && held.aspk != end.aspk)
+        {
+            return Err(Error::OtherKey { epoch: end.epoch });
+        }
+        self.highest_seen = end.epoch;
+        self.trusted = Some(end);
+        self.epoch_keys = Some(keys);
         Ok(())
     }
 

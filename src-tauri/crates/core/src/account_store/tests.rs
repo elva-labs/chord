@@ -1,4 +1,8 @@
 use std::collections::BTreeSet;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 use zeroize::Zeroizing;
 
@@ -29,6 +33,37 @@ fn tokens(mark: char) -> Tokens {
     Tokens::new(long("access"), 1_800_000_000, long("refresh"))
 }
 
+/// A home directory for one test, removed when its thread ends.
+struct Home(PathBuf);
+
+impl Drop for Home {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+thread_local! {
+    static HOME: Home = Home(
+        std::env::temp_dir().join(format!("chord-account-{}", uuid::Uuid::new_v4())),
+    );
+}
+
+/// A store of its own over `keychain`, locking under this test's home.
+fn open(keychain: impl Keychain + 'static) -> AccountStore {
+    HOME.with(|home| AccountStore::new(keychain, &home.0))
+}
+
+fn chain(epoch: u32, aspk: u8) -> ChainEnd {
+    ChainEnd {
+        epoch,
+        aspk: Key::from([aspk; 32]),
+    }
+}
+
+fn set_epoch(account: &mut Account, epoch: u32) -> Result<(), Error> {
+    account.set_chain(chain(epoch, 0x33), epoch_keys(epoch))
+}
+
 /// Every part, at epoch `epoch`.
 fn fill(account: &mut Account, epoch: u32, mark: char) -> Result<(), Error> {
     account.set_key(AccountKey::from_bytes(&mut [epoch as u8; 16]));
@@ -36,11 +71,7 @@ fn fill(account: &mut Account, epoch: u32, mark: char) -> Result<(), Error> {
         id(9),
         DeviceKeys::from_secret_bytes(&[0x11; 32], [0x22; 32]),
     );
-    account.set_trusted(ChainEnd {
-        epoch,
-        aspk: Key::from([0x33; 32]),
-    })?;
-    account.set_epoch_keys(epoch_keys(epoch))?;
+    set_epoch(account, epoch)?;
     let mut removed = RemovedDevices::default();
     removed.insert(id(100 + epoch as u8));
     account.remember_removed(&removed);
@@ -50,7 +81,7 @@ fn fill(account: &mut Account, epoch: u32, mark: char) -> Result<(), Error> {
 
 fn filled(limit: usize) -> (MemoryKeychain, AccountStore) {
     let keychain = MemoryKeychain::with_limit(limit);
-    let store = AccountStore::new(keychain.clone());
+    let store = open(keychain.clone());
     store.enter(&id(1)).unwrap();
     store.update(&id(1), |a| fill(a, 2, 'a')).unwrap();
     (keychain, store)
@@ -62,12 +93,12 @@ fn state(account: &Account) -> Vec<u8> {
 }
 
 fn reopen(keychain: &MemoryKeychain) -> Result<Option<Account>, Error> {
-    AccountStore::new(keychain.clone()).load()
+    open(keychain.clone()).load()
 }
 
 #[test]
 fn a_machine_in_no_account_loads_nothing() {
-    let store = AccountStore::new(MemoryKeychain::default());
+    let store = open(MemoryKeychain::default());
     assert!(store.load().unwrap().is_none());
     assert!(store.account(&id(1)).unwrap().is_none());
     assert_eq!(
@@ -135,17 +166,17 @@ fn a_save_that_stops_partway_leaves_the_old_state_or_the_new() {
             let old = state(&reopen(&base).unwrap().unwrap());
             for change in [&grow as &dyn Fn(&mut Account) -> _, &shrink] {
                 let done = base.copy();
-                let new = state(&AccountStore::new(done).update(&id(1), change).unwrap());
+                let new = state(&open(done).update(&id(1), change).unwrap());
                 let mut extra = 0;
                 for changes in 0.. {
                     let keychain = base.copy();
                     keychain.stop_after(Some(changes));
-                    let saved = AccountStore::new(keychain.clone()).update(&id(1), change);
+                    let saved = open(keychain.clone()).update(&id(1), change);
                     keychain.stop_after(None);
                     let found = state(&reopen(&keychain).unwrap().unwrap());
                     assert!(found == old || found == new, "{limit} {changes}");
                     // The next save works whatever was left behind.
-                    let store = AccountStore::new(keychain.clone());
+                    let store = open(keychain.clone());
                     store.update(&id(1), grow).unwrap();
                     store.wipe().unwrap();
                     assert!(keychain.items().is_empty());
@@ -167,10 +198,10 @@ fn an_interrupted_first_sign_in_leaves_the_machine_out_or_in() {
     for changes in 0..4 {
         let keychain = MemoryKeychain::default();
         keychain.stop_after(Some(changes));
-        let entered = AccountStore::new(keychain.clone()).enter(&id(1));
+        let entered = open(keychain.clone()).enter(&id(1));
         keychain.stop_after(None);
         assert_eq!(reopen(&keychain).unwrap().is_some(), entered.is_ok());
-        AccountStore::new(keychain.clone()).enter(&id(1)).unwrap();
+        open(keychain.clone()).enter(&id(1)).unwrap();
         assert!(reopen(&keychain).unwrap().is_some());
     }
 }
@@ -185,7 +216,7 @@ fn a_missing_item_is_not_a_damaged_one() {
             broken.tamper(name, None);
             assert_eq!(reopen(&broken).unwrap_err(), missing);
             // Entering the account does not replace what was lost.
-            let store = AccountStore::new(broken);
+            let store = open(broken);
             assert_eq!(store.enter(&id(1)).unwrap_err(), missing);
         }
     }
@@ -255,7 +286,7 @@ fn a_field_from_a_later_version_is_kept() {
     let body = u32::try_from(bytes.len() - 9).unwrap();
     bytes[5..9].copy_from_slice(&body.to_be_bytes());
     keychain.tamper(&name, Some(bytes));
-    store.update(&id(1), |a| a.see_epoch(5)).unwrap();
+    store.update(&id(1), |a| set_epoch(a, 5)).unwrap();
     assert!(keychain.items()[&name].ends_with(&field));
 }
 
@@ -273,31 +304,75 @@ fn a_keychain_that_cannot_be_used_is_its_own_error() {
 #[test]
 fn the_highest_epoch_seen_never_goes_down() {
     let (keychain, store) = filled(usize::MAX);
-    store.update(&id(1), |a| a.see_epoch(4)).unwrap();
+    store.update(&id(1), |a| set_epoch(a, 4)).unwrap();
     let before = keychain.items();
-    let refused = Error::Rollback { epoch: 3, seen: 4 };
-    let end = ChainEnd {
-        epoch: 3,
-        aspk: Key::from([0x55; 32]),
-    };
-    for result in [
-        store.update(&id(1), |a| a.see_epoch(3)),
-        store.update(&id(1), |a| a.set_trusted(end)),
-        store.update(&id(1), |a| a.set_epoch_keys(epoch_keys(3))),
-        store.update(&id(1), |a| fill(a, 3, 'c')),
+    for (result, epoch) in [
+        (store.update(&id(1), |a| set_epoch(a, 3)), 3),
+        (store.update(&id(1), |a| fill(a, 3, 'c')), 3),
         // Even a record put in place of the one being changed.
-        store.update(&id(1), |a| {
-            *a = Account::empty(id(1));
-            a.see_epoch(3)
-        }),
+        (
+            store.update(&id(1), |a| {
+                *a = Account::empty(id(1));
+                Ok(())
+            }),
+            0,
+        ),
     ] {
-        assert_eq!(result.unwrap_err(), refused);
+        assert_eq!(result.unwrap_err(), Error::Rollback { epoch, seen: 4 });
     }
     assert_eq!(keychain.items(), before);
-    // The same epoch again is fine, and so is leaving and coming back.
-    store.update(&id(1), |a| a.see_epoch(4)).unwrap();
+    // The same chain again is fine, and so is leaving and coming back.
+    store.update(&id(1), |a| set_epoch(a, 4)).unwrap();
     store.enter(&id(2)).unwrap();
     assert_eq!(store.enter(&id(1)).unwrap().highest_seen(), 4);
+}
+
+#[test]
+fn a_chain_and_its_keys_are_taken_together_or_not_at_all() {
+    let mut account = Account::empty(id(1));
+    set_epoch(&mut account, 2).unwrap();
+    let before = state(&account);
+    for (end, keys, refused) in [
+        (
+            chain(3, 0x33),
+            2,
+            Error::Mismatch {
+                trusted: 3,
+                keys: 2,
+            },
+        ),
+        (
+            chain(2, 0x33),
+            3,
+            Error::Mismatch {
+                trusted: 2,
+                keys: 3,
+            },
+        ),
+        (chain(1, 0x33), 1, Error::Rollback { epoch: 1, seen: 2 }),
+        (chain(2, 0x55), 2, Error::OtherKey { epoch: 2 }),
+    ] {
+        let result = account.set_chain(end, epoch_keys(keys));
+        assert_eq!(result.unwrap_err(), refused);
+        assert_eq!(state(&account), before);
+    }
+    // A later epoch may come with another signing key.
+    account.set_chain(chain(3, 0x55), epoch_keys(3)).unwrap();
+    assert_eq!(account.highest_seen(), 3);
+    assert_eq!(account.epoch_keys().unwrap().latest().epoch(), 3);
+    assert_eq!(account.trusted().unwrap().aspk, Key::from([0x55; 32]));
+}
+
+#[test]
+fn a_record_whose_epochs_disagree_is_refused() {
+    for (trusted, keys, seen) in [(2, 3, 3), (3, 2, 3), (2, 2, 3)] {
+        let mut account = Account::empty(id(1));
+        account.trusted = Some(chain(trusted, 0x33));
+        account.epoch_keys = Some(epoch_keys(keys));
+        account.highest_seen = seen;
+        let decoded = record::decode_account(&id(1), &state(&account));
+        assert_eq!(decoded.unwrap_err(), record::Unreadable::Corrupt);
+    }
 }
 
 #[test]
@@ -355,7 +430,7 @@ fn a_wipe_that_stops_partway_signs_out_and_can_be_finished() {
         for changes in 0.. {
             let keychain = base.copy();
             keychain.stop_after(Some(changes));
-            let store = AccountStore::new(keychain.clone());
+            let store = open(keychain.clone());
             let wiped = store.wipe();
             keychain.stop_after(None);
             if changes > 0 {
@@ -382,9 +457,140 @@ fn a_wipe_deletes_records_it_cannot_read() {
 fn a_wipe_reports_a_damaged_list_and_removes_it() {
     let (keychain, store) = filled(usize::MAX);
     keychain.tamper("index", Some(b"damaged".to_vec()));
-    assert_eq!(store.wipe().unwrap_err(), Error::Corrupt(Item::Index));
+    assert_eq!(store.wipe().unwrap_err(), Error::RecordsMayRemain);
     assert!(!keychain.items().contains_key("index"));
     assert!(store.load().unwrap().is_none());
+}
+
+#[test]
+fn a_wipe_leaves_a_newer_list_and_says_why() {
+    let (keychain, store) = filled(usize::MAX);
+    let mut bytes = keychain.items()["index"].clone();
+    bytes[4] = record::VERSION + 1;
+    keychain.tamper("index", Some(bytes));
+    let before = keychain.items();
+    assert_eq!(store.wipe().unwrap_err(), Error::WipeNeedsNewer(2));
+    assert_eq!(keychain.items(), before);
+}
+
+#[test]
+fn entering_an_account_the_list_does_not_name_starts_empty() {
+    for limit in LIMITS {
+        for left in [None, Some(b"damaged".to_vec())] {
+            let (keychain, store) = filled(limit);
+            keychain.tamper("index", None);
+            if let Some(bytes) = left {
+                keychain.tamper(&head_name(&id(1)), Some(bytes));
+            }
+            let account = store.enter(&id(1)).unwrap();
+            assert!(account.key().is_none() && account.tokens().is_none());
+            assert_eq!(account.highest_seen(), 0);
+            assert_eq!(keychain.items().len(), 2);
+        }
+    }
+}
+
+/// A keychain that runs `meanwhile` on another thread just before one of its
+/// writes, and gives it time to finish if nothing holds it back.
+struct Interrupted {
+    keychain: MemoryKeychain,
+    state: Arc<Mutex<Interruption>>,
+}
+
+#[derive(Default)]
+struct Interruption {
+    writes_before: usize,
+    meanwhile: Option<Box<dyn FnOnce() + Send>>,
+    running: Option<JoinHandle<()>>,
+}
+
+impl Keychain for Interrupted {
+    fn get(&self, name: &str) -> Result<Option<Zeroizing<Vec<u8>>>, KeychainError> {
+        self.keychain.get(name)
+    }
+
+    fn set(&self, name: &str, value: &[u8]) -> Result<(), KeychainError> {
+        let mut state = self.state.lock().unwrap();
+        if state.writes_before > 0 {
+            state.writes_before -= 1;
+        } else if let Some(meanwhile) = state.meanwhile.take() {
+            state.running = Some(thread::spawn(meanwhile));
+            thread::sleep(Duration::from_millis(200));
+        }
+        drop(state);
+        self.keychain.set(name, value)
+    }
+
+    fn delete(&self, name: &str) -> Result<(), KeychainError> {
+        self.keychain.delete(name)
+    }
+
+    fn item_limit(&self) -> usize {
+        self.keychain.item_limit()
+    }
+}
+
+/// Saves through one store while a second store saves another change.
+fn save_during_a_save(
+    writes_before: usize,
+    first: impl FnOnce(&mut Account) -> Result<(), Error>,
+    second: fn(&mut Account) -> Result<(), Error>,
+) -> Account {
+    let (keychain, _) = filled(2560);
+    let other = open(keychain.clone());
+    let state = Arc::new(Mutex::new(Interruption {
+        writes_before,
+        meanwhile: Some(Box::new(move || {
+            other.update(&id(1), second).unwrap();
+        })),
+        running: None,
+    }));
+    let store = open(Interrupted {
+        keychain: keychain.clone(),
+        state: state.clone(),
+    });
+    store.update(&id(1), first).unwrap();
+    let running = state.lock().unwrap().running.take();
+    running.expect("the second save started").join().unwrap();
+    reopen(&keychain).unwrap().unwrap()
+}
+
+#[test]
+fn two_stores_lose_no_save() {
+    let account = save_during_a_save(
+        0,
+        |a| {
+            a.set_tokens(tokens('b'));
+            Ok(())
+        },
+        |a| set_epoch(a, 5),
+    );
+    assert_eq!(account.highest_seen(), 5);
+    assert_eq!(account.tokens().unwrap().access(), tokens('b').access());
+}
+
+#[test]
+fn two_stores_saving_parts_leave_a_whole_record() {
+    // Between the first part of one save and its second.
+    let account = save_during_a_save(
+        1,
+        |a| fill(a, 3, 'b'),
+        |a| {
+            a.set_tokens(tokens('c'));
+            Ok(())
+        },
+    );
+    assert_eq!(account.highest_seen(), 3);
+    assert_eq!(account.tokens().unwrap().access(), tokens('c').access());
+}
+
+#[test]
+fn a_store_that_cannot_lock_does_nothing() {
+    let keychain = MemoryKeychain::default();
+    let not_a_folder = std::env::current_exe().unwrap();
+    let store = AccountStore::new(keychain.clone(), &not_a_folder);
+    assert!(matches!(store.enter(&id(1)), Err(Error::Lock(_))));
+    assert!(keychain.items().is_empty());
 }
 
 #[test]
@@ -429,13 +635,12 @@ fn items_keep_their_service_name_and_a_debug_builds_is_apart() {
 #[ignore = "writes to this machine's real keychain"]
 fn the_system_keychain_keeps_an_account() {
     let service = format!("{}.test-{}", service_name(), std::process::id());
-    let open =
-        || AccountStore::new(keychain::SystemKeychain::for_service(service.clone()).unwrap());
-    let store = open();
+    let system = || open(keychain::SystemKeychain::for_service(service.clone()).unwrap());
+    let store = system();
     store.enter(&id(1)).unwrap();
     store.update(&id(1), |a| fill(a, 2, 'a')).unwrap();
-    let loaded = open().load();
+    let loaded = system().load();
     store.wipe().unwrap();
     assert_eq!(loaded.unwrap().unwrap().highest_seen(), 2);
-    assert!(open().load().unwrap().is_none());
+    assert!(system().load().unwrap().is_none());
 }

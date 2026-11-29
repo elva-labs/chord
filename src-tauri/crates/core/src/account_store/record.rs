@@ -298,7 +298,12 @@ pub(super) fn decode_account(expected: &Id, bytes: &[u8]) -> Result<Account, Unr
         .into_iter()
         .flatten()
         .any(|e| e > account.highest_seen);
-    if !named || !seen || above {
+    // Where both are kept, they and the highest epoch seen are one epoch.
+    let apart = match newest {
+        [Some(trusted), Some(keys)] => trusted != keys || keys != account.highest_seen,
+        _ => false,
+    };
+    if !named || !seen || above || apart {
         return Err(Unreadable::Corrupt);
     }
     Ok(account)
