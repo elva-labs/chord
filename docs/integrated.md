@@ -1069,9 +1069,13 @@ read again, with a read asked for whatever the age of the figures held,
 since figures taken before that time say nothing of the window after it.
 The conversation goes on only where figures read since show the session
 window open. A window that reads as used up until a later time is waited
-for until then. Where no figures read since come within a quarter of an
-hour, or the window reads as used up with no time, the wait ends and the
-conversation says so.
+for until then. The usage is tried again until figures read since come.
+Where none have after a quarter of an hour of tries, counted from the
+first one made, so that a machine that wakes long after the reset has the
+whole of it, or where the window reads as used up with no time, the wait
+ends and the conversation says so. A pause in the tries of five minutes
+or more, as when the machine sleeps again, starts the quarter of an hour
+over.
 
 Going on, the run is started again as a fresh conversation from its
 notes, as [sessions](reference/sessions.md#going-on-from-the-notes) describes,
