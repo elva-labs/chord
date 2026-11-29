@@ -726,12 +726,15 @@ had none waiting by then.
   way, the workbench writes the agent one line of its own, beginning
   "From the workbench, not the user:", which says the turn was stopped
   only to deliver the message, and to answer it and then go on with what
-  it was doing unless the message says otherwise. The harness takes the
-  line into the same turn as the messages. A plain interrupt has no such
-  line, nor has a delivery that stops no turn. The conversation shows each
-  message as the user wrote it, also when it is read back from the
-  transcript. While messages wait for the record of a command, sending now
-  interrupts the turn, and the line is written after the last of them.
+  it was doing unless the message says otherwise. The line follows the
+  messages, and the agent reads it with them or just after. A stopped turn
+  gets one such line at most. A plain interrupt has no such line, and drops
+  one still to be written, nor has a delivery that stops no turn. The
+  conversation shows each message as the user wrote it, also when it is read
+  back from the transcript. While messages wait for the record of a command,
+  sending now interrupts the turn, and the line is written after the last of
+  them. A message the agent already had queued by then starts the next turn
+  with no line before it, and the line follows the held ones.
 - **Codex** is given each held message in the turn it runs, in the order
   sent, which it reads at its next step without the turn stopping; its
   settings wait for the next message's turn. Codex names each as taken

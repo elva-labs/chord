@@ -1117,9 +1117,8 @@ interrupted, and they start the next turn straight away; Codex is given
 them in the turn it runs, which goes on. Its tooltip says which.
 Where Claude Code stops the turn, the workbench tells the agent it was
 stopped only to deliver the message, and to answer it and then go on with
-what it was doing unless the message says otherwise.
-The line
-says Sending now until the agent has taken them. Each of the user's own
+what it was doing unless the message says otherwise. The line says Sending
+now until the agent has taken them. Each of the user's own
 waiting messages offers Take back, which takes it from the agent and puts
 its words and images back in the composer as soon as the agent lets go of
 it, unless the agent has taken it first, which the composer then says
