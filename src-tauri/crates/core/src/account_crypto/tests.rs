@@ -1587,7 +1587,10 @@ fn pairing_codes_are_six_digits() {
     let mut rng = Fixed::new(&7u32.to_le_bytes());
     assert_eq!(PairingCode::generate_with(&mut rng).digits(), "000007");
 
-    assert_eq!(PairingCode::parse(" 482 913 ").unwrap(), code);
+    assert_eq!(
+        PairingCode::parse(" 482 913 ").unwrap().digits(),
+        code.digits()
+    );
     assert!(PairingCode::parse("48291").is_none());
     assert!(PairingCode::parse("4829134").is_none());
     assert!(PairingCode::parse("48291a").is_none());

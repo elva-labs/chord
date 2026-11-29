@@ -33,7 +33,7 @@ const NONCE: usize = 24;
 
 /// The six-digit code the joining machine shows and the user types on the
 /// approving machine. It never leaves the joining machine.
-#[derive(Clone, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
+#[derive(Clone, Zeroize, ZeroizeOnDrop)]
 pub struct PairingCode([u8; CODE_DIGITS]);
 
 impl PairingCode {
