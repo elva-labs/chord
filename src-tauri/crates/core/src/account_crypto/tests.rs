@@ -309,13 +309,7 @@ fn account_key_parse_tells_mistyped_from_malformed() {
     let mut bad = text.clone();
     bad.replace_range(6..7, "U");
     let error = AccountKey::parse(&bad).unwrap_err();
-    assert_eq!(
-        error,
-        KeyTextError::Character {
-            position: 0,
-            found: 'U'
-        }
-    );
+    assert_eq!(error, KeyTextError::Character { position: 0 });
     assert!(!error.is_mistyped());
     assert_eq!(
         AccountKey::parse("").unwrap_err(),
@@ -333,6 +327,10 @@ fn secrets_never_print() {
     assert_eq!(format!("{:?}", keys.latest()), "EpochKey(2, ..)");
     let code = PairingCode::parse("123456").unwrap();
     assert_eq!(format!("{code:?}"), "PairingCode(..)");
+    // A key text error does not show the character that was typed.
+    let error = AccountKey::parse("CHORD-U000-0000-0000-0000-0000-0000-0000").unwrap_err();
+    assert!(!format!("{error:?}").contains('U'));
+    assert!(!error.to_string().contains('U'));
     let device = DeviceKeys::from_secret_bytes(&[0x33; 32], [0x44; 32]);
     let printed = format!("{device:?}");
     assert!(!printed.contains(&format!("{:?}", [0x33u8; 32])));

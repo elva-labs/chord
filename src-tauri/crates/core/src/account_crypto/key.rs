@@ -78,10 +78,7 @@ impl AccountKey {
 
         let mut bits = Zeroizing::new([0u8; 18]);
         for (index, ch) in body.chars().enumerate() {
-            let value = decode(ch).ok_or(KeyTextError::Character {
-                position: index,
-                found: ch,
-            })?;
+            let value = decode(ch).ok_or(KeyTextError::Character { position: index })?;
             put_five_bits(&mut bits[..], index, value);
         }
 
@@ -112,8 +109,9 @@ pub enum KeyTextError {
     /// Not 28 characters once the prefix, hyphens and spaces are gone.
     Length { found: usize },
     /// A character outside Crockford's base32, counted from the first
-    /// character after the prefix.
-    Character { position: usize, found: char },
+    /// character after the prefix. The character itself is left out, since
+    /// it may be part of the key.
+    Character { position: usize },
     /// Well formed, but the checksum does not match: a character was
     /// mistyped.
     Checksum,
@@ -134,7 +132,7 @@ impl fmt::Display for KeyTextError {
                 f,
                 "an account key has {CHARACTERS} characters after CHORD, this has {found}"
             ),
-            KeyTextError::Character { position, .. } => write!(
+            KeyTextError::Character { position } => write!(
                 f,
                 "character {} is not one an account key uses",
                 position + 1
