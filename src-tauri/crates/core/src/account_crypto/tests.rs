@@ -1350,6 +1350,25 @@ fn rotation_chains_verify_and_refuse_forgeries() {
         verify_chain(&trusted, &account(), 3, &from_three).unwrap_err(),
         Error::Signature
     );
+    // Statements that start below the epoch this machine holds.
+    assert_eq!(
+        verify_chain(&first.secrets.aspk(), &account(), 3, &keys).unwrap_err(),
+        Error::Chain("a statement starts at another epoch")
+    );
+
+    // Two machines that each rotate from epoch 2 sign two valid statements,
+    // and the chain accepts whichever one the server serves.
+    let rival = rotate_once(&fleet, &fleet.secrets, &fleet.keys);
+    assert_ne!(rival.secrets.aspk(), first.secrets.aspk());
+    for rotation in [&first, &rival] {
+        let served = AccountKeys {
+            aspk: rotation.secrets.aspk(),
+            keyring: rotation.request.keyring.clone(),
+            rotations: vec![rotation.request.statement.clone()],
+        };
+        let end = verify_chain(&trusted, &account(), 2, &served).unwrap();
+        assert_eq!(end.aspk, rotation.secrets.aspk());
+    }
 
     // A statement signed by a key the server made up.
     let forger = AccountKey::from_bytes(&mut [0x5a; 16]).derive(&account());
