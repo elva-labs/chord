@@ -11,6 +11,7 @@
 //! Secret keys are zeroized when dropped, and their `Debug` prints only the
 //! type's name. None of them implements `Display`.
 
+pub mod device;
 pub mod envelope;
 pub mod key;
 pub mod keyring;
