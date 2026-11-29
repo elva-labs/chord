@@ -35,7 +35,9 @@
  * sent one line asking it to go on, unless the choice was turned off or
  * the user wrote to it while it started. A window that reads as used up until
  * a later time is waited for until then. Where the figures cannot be read
- * for a quarter of an hour the wait ends and the conversation says so.
+ * for a quarter of an hour of tries, counted from the first one made, the
+ * wait ends and the conversation says so. A pause in the tries, as when
+ * the machine sleeps, starts the quarter of an hour over.
  * A limit that ends the turn sent is waited for like any other where it is a
  * later session window than the one waited for, so the conversation goes on
  * at every reset. Where the limit refuses the turn sent at once, the window
@@ -60,6 +62,9 @@ export interface Stopped {
   resetsAt: number;
   /** The usage is being read, or the run started again, right now. */
   going: boolean;
+  /** When the unbroken run of tries to read the usage since the reset
+      began, and when its latest was made, in milliseconds. */
+  tries?: { first: number; latest: number };
 }
 
 /** How long after the reset the usage is first read. */
@@ -70,9 +75,12 @@ export const MARGIN = 60_000;
 export const SAME_WINDOW_WITHIN = 15 * 60_000;
 /** How often the waits are looked at. */
 export const LOOK_EVERY = 20_000;
-/** How long after the reset the usage is still asked for where no read of
-    it since the reset has come. */
+/** How long the usage is tried for where no read of it since the reset
+    comes. */
 export const GIVE_UP_AFTER = 15 * 60_000;
+/** How far apart two tries must be for the later one to begin the count
+    towards GIVE_UP_AFTER over. */
+export const PAUSED_AFTER = 5 * 60_000;
 /** The line the agent is sent to go on. */
 export const GO_ON = "The usage limit that stopped you has reset. Go on from where you stopped.";
 
@@ -308,6 +316,9 @@ function standing(session: Session, stopped: Stopped, now: number): "open" | "no
 async function goOn(session: Session, stopped: Stopped, now: number) {
   const key = session.key;
   stopped.going = true;
+  const before = stopped.tries;
+  const first = before === undefined || now - before.latest >= PAUSED_AFTER ? now : before.first;
+  stopped.tries = { first, latest: now };
   try {
     const report = await core().accountLimits({
       project: session.project,
@@ -330,7 +341,7 @@ async function goOn(session: Session, stopped: Stopped, now: number) {
   const stands = standing(row, stopped, now);
   if (stands === "unread") {
     stopped.going = false;
-    if (now - stopped.resetsAt >= GIVE_UP_AFTER) {
+    if (now - first >= GIVE_UP_AFTER) {
       forget(key);
       hands?.say(key, "Did not go on by itself: the usage could not be read after the limit reset.", true);
     }
@@ -338,6 +349,7 @@ async function goOn(session: Session, stopped: Stopped, now: number) {
   }
   if (typeof stands === "number") {
     stopped.resetsAt = stands;
+    delete stopped.tries;
     stopped.going = false;
     return;
   }

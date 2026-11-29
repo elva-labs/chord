@@ -136,6 +136,11 @@ function opens() {
 
 const AFTER = RESET * 1000 + MARGIN;
 
+/** A try a minute from one time until just before another. */
+async function keepsTrying(from: number, until: number) {
+  for (let at = from; at < until; at += 60_000) await look(at);
+}
+
 describe("where going on by itself is offered", () => {
   it("is offered to a Claude Code conversation whose account has a session window, and to no other", () => {
     const one = row();
@@ -388,12 +393,63 @@ describe("going on once the limit resets", () => {
     expect(asked).toHaveLength(2);
     expect(went).toHaveLength(0);
     expect(resumesAt(one)).toBe(RESET * 1000);
-    await look(RESET * 1000 + GIVE_UP_AFTER);
+    await keepsTrying(AFTER + 2 * 60_000, AFTER + GIVE_UP_AFTER);
+    expect(resumesAt(one)).toBe(RESET * 1000);
+    await look(AFTER + GIVE_UP_AFTER);
     expect(resumesAt(one)).toBeNull();
     expect(sent).toHaveLength(0);
     expect(said).toEqual([
       { key: "a", text: "Did not go on by itself: the usage could not be read after the limit reset.", warning: true },
     ]);
+  });
+
+  it("counts towards giving up from the first try, however late after the reset it is made", async () => {
+    withWindow();
+    const one = row();
+    choose("a", true);
+    limitEnded("a", "session", RESET);
+    const woke = RESET * 1000 + 3 * 3600_000;
+    await look(woke);
+    expect(resumesAt(one)).toBe(RESET * 1000);
+    await keepsTrying(woke + 60_000, woke + GIVE_UP_AFTER);
+    expect(resumesAt(one)).toBe(RESET * 1000);
+    expect(said).toHaveLength(0);
+    opens();
+    await look(woke + GIVE_UP_AFTER - 1);
+    expect(sent).toMatchObject([{ key: "a", text: GO_ON }]);
+    await look(woke + GIVE_UP_AFTER);
+    expect(sent).toHaveLength(1);
+    expect(said).toHaveLength(0);
+  });
+
+  it("starts the count over after a pause in the tries, and still gives up on figures that never come", async () => {
+    withWindow();
+    const one = row();
+    choose("a", true);
+    limitEnded("a", "session", RESET);
+    await look(AFTER);
+    const woke = AFTER + 3600_000;
+    await keepsTrying(woke, woke + GIVE_UP_AFTER);
+    expect(resumesAt(one)).toBe(RESET * 1000);
+    expect(said).toHaveLength(0);
+    await look(woke + GIVE_UP_AFTER);
+    expect(resumesAt(one)).toBeNull();
+    expect(said).toHaveLength(1);
+  });
+
+  it("counts afresh for a later reset the figures name", async () => {
+    withWindow();
+    const one = row();
+    choose("a", true);
+    limitEnded("a", "session", RESET);
+    const later = RESET + 120;
+    read = () => report(RESET + 61, [session(100, later, "reached")]);
+    await look(AFTER);
+    read = null;
+    const first = later * 1000 + MARGIN;
+    await keepsTrying(first, first + GIVE_UP_AFTER);
+    expect(resumesAt(one)).toBe(later * 1000);
+    expect(said).toHaveLength(0);
   });
 
   it("goes on only from the notes: where the run cannot start again from them it says so and sends nothing", async () => {
