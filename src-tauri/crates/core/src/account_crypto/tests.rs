@@ -275,6 +275,21 @@ fn account_key_parse_forgives_how_it_was_typed() {
 }
 
 #[test]
+fn account_key_parse_keeps_a_bare_key_that_starts_with_chord() {
+    // The first 25 bits spell C, H, 0, R and D.
+    let mut bytes = [0u8; 16];
+    bytes[..4].copy_from_slice(&[0x64, 0x41, 0x86, 0x80]);
+    let key = AccountKey::from_bytes(bytes);
+    let text = key.to_text().to_string();
+    assert!(text.starts_with("CHORD-CH0R-D"));
+    // Typed without the prefix and with the letter O for the zero.
+    let bare = text[6..].replacen('0', "O", 1);
+    assert!(bare.starts_with("CHOR-D"));
+    assert_eq!(AccountKey::parse(&bare).unwrap().as_bytes(), &bytes);
+    assert_eq!(AccountKey::parse(&text).unwrap().as_bytes(), &bytes);
+}
+
+#[test]
 fn account_key_parse_tells_mistyped_from_malformed() {
     let text = test_key().to_text().to_string();
     let alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";

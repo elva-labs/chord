@@ -59,8 +59,9 @@ impl AccountKey {
 
     /// Reads a key back from what a person typed or pasted. Case is
     /// ignored, hyphens and white space are dropped, `I` and `L` read as
-    /// `1`, `O` as `0`, and one leading `CHORD` is stripped. The checksum is
-    /// checked before the key is returned.
+    /// `1`, `O` as `0`, and one leading `CHORD` is stripped unless the text is
+    /// a bare key's 28 characters. The checksum is checked before the key is
+    /// returned.
     pub fn parse(text: &str) -> Result<Self, KeyTextError> {
         let mut cleaned = Zeroizing::new(String::with_capacity(text.len()));
         for ch in text.chars() {
@@ -69,7 +70,12 @@ impl AccountKey {
             }
             cleaned.push(ch.to_ascii_uppercase());
         }
-        let body = cleaned.strip_prefix(PREFIX).unwrap_or(&cleaned);
+        // A bare key can itself start with CHORD, so text that is already a
+        // key's length keeps its first five characters.
+        let body = match cleaned.strip_prefix(PREFIX) {
+            Some(rest) if cleaned.chars().count() != CHARACTERS => rest,
+            _ => &cleaned,
+        };
 
         let count = body.chars().count();
         if count != CHARACTERS {
