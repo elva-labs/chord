@@ -71,3 +71,7 @@ impl fmt::Display for Error {
 }
 
 impl std::error::Error for Error {}
+
+#[cfg(test)]
+#[path = "account_crypto/tests.rs"]
+mod tests;
