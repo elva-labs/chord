@@ -1,0 +1,113 @@
+//! What is derived with HKDF-SHA256: the key-encryption key and the account
+//! signing key from the account key, the two wrap keys of the keyring, and
+//! the content key of each kind of envelope.
+
+use std::fmt;
+
+use ed25519_dalek::{Signer, SigningKey};
+use hkdf::Hkdf;
+use sha2::Sha256;
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
+
+use super::key::AccountKey;
+use super::wire::{Id, Key, Signature};
+use super::Error;
+
+const KEK_INFO: &[u8] = b"chord account v1 kek";
+const SIGNING_INFO: &[u8] = b"chord account v1 signing";
+pub(crate) const WRAP_LATEST_INFO: &[u8] = b"chord account v1 keyring";
+pub(crate) const WRAP_OLDER_INFO: &[u8] = b"chord account v1 keyring older";
+
+/// 32 bytes of HKDF-SHA256 output.
+pub(crate) fn hkdf32(ikm: &[u8], salt: &[u8], info: &[u8]) -> Zeroizing<[u8; 32]> {
+    let mut okm = Zeroizing::new([0u8; 32]);
+    Hkdf::<Sha256>::new(Some(salt), ikm)
+        .expand(info, &mut okm[..])
+        .expect("32 bytes is a valid HKDF-SHA256 length");
+    okm
+}
+
+/// The key-encryption key, which wraps the newest epoch key.
+#[derive(Zeroize, ZeroizeOnDrop)]
+pub struct Kek([u8; 32]);
+
+impl Kek {
+    pub(crate) fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+}
+
+impl fmt::Debug for Kek {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Kek(..)")
+    }
+}
+
+/// The account signing key, which signs device certificates and the
+/// statement that brings a new account key. Its public half is the ASPK
+/// the server holds.
+pub struct AccountSigningKey(SigningKey);
+
+impl AccountSigningKey {
+    /// The account signing public key.
+    pub fn public(&self) -> Key {
+        Key::from(self.0.verifying_key().to_bytes())
+    }
+
+    pub(crate) fn sign(&self, message: &[u8]) -> Signature {
+        Signature::from(self.0.sign(message).to_bytes())
+    }
+}
+
+impl fmt::Debug for AccountSigningKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "AccountSigningKey({})", self.public())
+    }
+}
+
+/// The two keys an account key derives for one account.
+#[derive(Debug)]
+pub struct AccountSecrets {
+    pub kek: Kek,
+    pub ask: AccountSigningKey,
+}
+
+impl AccountSecrets {
+    /// The account signing public key.
+    pub fn aspk(&self) -> Key {
+        self.ask.public()
+    }
+}
+
+impl AccountKey {
+    /// The KEK and the ASK of this key for the account.
+    pub fn derive(&self, account: &Id) -> AccountSecrets {
+        let salt = account.as_bytes();
+        let kek = Kek(*hkdf32(self.as_bytes(), salt, KEK_INFO));
+        let seed = hkdf32(self.as_bytes(), salt, SIGNING_INFO);
+        let ask = AccountSigningKey(SigningKey::from_bytes(&seed));
+        AccountSecrets { kek, ask }
+    }
+
+    /// Derives this key's secrets and checks them against the account
+    /// signing public key the server holds. A key that derives another
+    /// public key is not this account's.
+    pub fn check(&self, account: &Id, aspk: &Key) -> Result<AccountSecrets, Error> {
+        let secrets = self.derive(account);
+        if secrets.aspk() == *aspk {
+            Ok(secrets)
+        } else {
+            Err(Error::WrongAccountKey)
+        }
+    }
+}
+
+/// The wrap key of the keyring's `wrapped` slot.
+pub(crate) fn wrap_key_latest(kek: &Kek, account: &Id) -> Zeroizing<[u8; 32]> {
+    hkdf32(kek.as_bytes(), account.as_bytes(), WRAP_LATEST_INFO)
+}
+
+/// The wrap key of the keyring's `older` entries, from the newest epoch key.
+pub(crate) fn wrap_key_older(newest: &[u8; 32], account: &Id) -> Zeroizing<[u8; 32]> {
+    hkdf32(newest, account.as_bytes(), WRAP_OLDER_INFO)
+}
