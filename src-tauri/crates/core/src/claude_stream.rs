@@ -82,6 +82,9 @@ const ASK_TOOL: &str = "AskUserQuestion";
 /// only where the turn cannot take them in, and does nothing when none
 /// waits. An agent without it takes the request as a plain interrupt.
 const SEND_NOW: &str = "interrupt_send_now_v1";
+/// What follows the messages a turn was stopped to deliver, since the agent
+/// may take the stop for the user refusing its work and asking it to wait.
+pub(crate) const STOPPED_TO_DELIVER: &str = "From the workbench, not the user: this turn was stopped only to deliver the messages above, so the notice that came with this stop, that the user refused a tool call or wants you to stop and wait, does not apply. The tool call it cut short did not finish. Answer the messages, then go on with what you were doing unless they say otherwise.";
 
 /// The tool that ends plan mode by asking to go ahead with a plan.
 pub(crate) const PLAN_TOOL: &str = "ExitPlanMode";
@@ -399,8 +402,13 @@ enum Sent {
     Interrupt,
     /// A message taken back, which the agent may already have taken.
     Withdraw(String),
-    /// The waiting messages sent now, which the agent answers with how.
-    SendNow,
+    /// The waiting messages sent now, which the agent answers with how:
+    /// `plain` where a bare interrupt asked, and `held` where the messages
+    /// are still to be written.
+    SendNow {
+        plain: bool,
+        held: bool,
+    },
     Model,
     Mode,
     Effort(String),
@@ -411,6 +419,17 @@ enum Sent {
     RewindFiles {
         dry_run: bool,
     },
+}
+
+/// [`STOPPED_TO_DELIVER`] as a message of its own, written with no id of
+/// ours, so it is never echoed live.
+fn stopped_to_deliver() -> String {
+    json!({
+        "type": "user",
+        "message": { "role": "user", "content": STOPPED_TO_DELIVER },
+        "parent_tool_use_id": null,
+    })
+    .to_string()
 }
 
 /// A permission request the agent waits on, kept until it is answered or
@@ -663,6 +682,11 @@ struct Stream {
     /// now itself, when an interrupt asks it to.
     sends_now: bool,
     interrupting: bool,
+    /// A turn was stopped for messages still to be written.
+    line_due: bool,
+    /// The running turn has had its one such line, or the user stopped it,
+    /// so it gets none.
+    told: bool,
     minted: u64,
     /// What passed of a line too long to read: the end of the last piece,
     /// where a key may be cut in two, and the tool calls whose results it
@@ -1251,6 +1275,8 @@ impl Stream {
             withdrawing: HashSet::new(),
             sends_now: false,
             interrupting: false,
+            line_due: false,
+            told: false,
             minted: 0,
             skipped_tail: Vec::new(),
             skipped_calls: Vec::new(),
@@ -1436,6 +1462,16 @@ impl Stream {
             }
         }
         self.ask_usage(out);
+    }
+
+    /// A send now by a bare interrupt, which stops the turn like any other.
+    fn stop(&mut self, held: bool) -> Sending {
+        // An interrupt with no turn running ends nothing, so the next
+        // failure is not taken for one.
+        self.interrupting = self.turn;
+        let sent = Sent::SendNow { plain: true, held };
+        let (line, key) = self.request(sent, json!({ "subtype": "interrupt" }));
+        Sending::Request { line, key }
     }
 
     /// Asks the agent for the account's limits, once it is ready and then
@@ -2206,6 +2242,7 @@ impl Stream {
             _ => Outcome::Failed,
         };
         let stopped = std::mem::take(&mut self.interrupting);
+        self.told = false;
         self.turn = false;
         self.forget_turn();
         if let Some(models) = line["modelUsage"].as_object() {
@@ -2579,8 +2616,10 @@ impl Stream {
                 }
             }
             // A request the agent refused stops nothing.
-            Sent::SendNow => {
-                if let Some(body) = body {
+            Sent::SendNow { plain, held } => {
+                if plain && reply.is_err() {
+                    self.interrupting = false;
+                } else if let Some(body) = body {
                     let how = match body["send_now"].as_str() {
                         Some("delivering") => "delivering",
                         Some("nothing_waiting") => "nothingWaiting",
@@ -2590,6 +2629,14 @@ impl Stream {
                     // interrupted; a turn that takes the messages in goes on.
                     if how == "stopped" {
                         self.interrupting = self.turn;
+                        if self.turn && !self.told {
+                            self.told = true;
+                            if held {
+                                self.line_due = true;
+                            } else {
+                                out.writes.push(stopped_to_deliver());
+                            }
+                        }
                     }
                     reply = Ok(json!({ "sendNow": how }));
                 }
@@ -2804,6 +2851,8 @@ impl Driver for Stream {
             Choice::Cancel => {
                 // The turn this stops ends as interrupted, not as failed.
                 self.interrupting = self.turn;
+                self.line_due = false;
+                self.told = self.turn;
                 json!({
                     "behavior": "deny",
                     "message": said.unwrap_or("The user declined this and stopped the turn."),
@@ -2871,14 +2920,26 @@ impl Driver for Stream {
     /// agent takes them all.
     fn send_now(&mut self, last: &str) -> Result<Sending, String> {
         if !self.sends_now {
-            return self.control(&Control::Interrupt);
+            return Ok(self.stop(false));
         }
         let mut request = json!({ "subtype": "interrupt", "send_now": true });
         if !last.is_empty() {
             request["message_uuid"] = json!(last);
         }
-        let (line, key) = self.request(Sent::SendNow, request);
+        let sent = Sent::SendNow {
+            plain: false,
+            held: false,
+        };
+        let (line, key) = self.request(sent, request);
         Ok(Sending::Request { line, key })
+    }
+
+    fn stop_to_deliver(&mut self) -> Result<Sending, String> {
+        Ok(self.stop(true))
+    }
+
+    fn after_delivery(&mut self) -> Option<String> {
+        std::mem::take(&mut self.line_due).then(stopped_to_deliver)
     }
 
     fn control(&mut self, control: &Control) -> Result<Sending, String> {
@@ -2905,6 +2966,8 @@ impl Driver for Stream {
                 // An interrupt with no turn running ends nothing, so the
                 // next failure is not taken for one.
                 self.interrupting = self.turn;
+                self.line_due = false;
+                self.told = self.turn;
                 self.request(Sent::Interrupt, json!({ "subtype": "interrupt" }))
             }
             Control::Withdraw(message) => {
@@ -2967,6 +3030,14 @@ impl Driver for Stream {
     fn forget(&mut self, key: &str) {
         match self.sent.remove(key) {
             Some(Sent::Interrupt) => self.interrupting = false,
+            Some(Sent::SendNow {
+                plain: true, held, ..
+            }) => {
+                self.interrupting = false;
+                if held {
+                    self.line_due = false;
+                }
+            }
             Some(Sent::Withdraw(message)) => {
                 self.withdrawing.remove(&message);
             }
@@ -5351,6 +5422,7 @@ mod tests {
             reading.replies,
             vec![(key, Ok(json!({"sendNow": "stopped"})))]
         );
+        assert_eq!(go_on_lines(&reading.writes), 1, "{:?}", reading.writes);
         assert!(
             reading.events.iter().any(|e| matches!(
                 e,
@@ -5381,6 +5453,7 @@ mod tests {
                 json!({"type":"result","subtype":"error_during_execution","is_error":true,"errors":["the API failed"]}),
             ],
         );
+        assert_eq!(go_on_lines(&reading.writes), 0);
         assert_eq!(
             reading.replies,
             vec![(key, Err("the agent is busy".to_string()))]
@@ -5415,6 +5488,7 @@ mod tests {
                     json!({"type":"result","subtype":"error_during_execution","is_error":true,"errors":["the API failed"]}),
                 ],
             );
+            assert_eq!(go_on_lines(&reading.writes), 0);
             assert_eq!(reading.replies, vec![(key, Ok(json!({"sendNow": told})))]);
             assert!(
                 reading.events.iter().any(|e| matches!(
@@ -5443,7 +5517,7 @@ mod tests {
         };
         let line: Value = serde_json::from_str(&line).unwrap();
         assert_eq!(line["request"]["subtype"], "interrupt");
-        let out = events(
+        let reading = readings(
             &mut stream,
             &[
                 lifecycle(M2, "queued"),
@@ -5454,6 +5528,19 @@ mod tests {
                 init(),
             ],
         );
+        assert_eq!(go_on_lines(&reading.writes), 1, "{:?}", reading.writes);
+        let line: Value = serde_json::from_str(
+            reading
+                .writes
+                .iter()
+                .find(|line| line.contains(STOPPED_TO_DELIVER))
+                .unwrap(),
+        )
+        .unwrap();
+        // A user message with no id of ours.
+        assert_eq!(line["type"], "user");
+        assert_eq!(line["uuid"], Value::Null);
+        let out = reading.events;
         assert!(
             out.iter().any(|e| matches!(
                 e,
@@ -5465,6 +5552,44 @@ mod tests {
             "{out:?}"
         );
         assert_eq!(started(&out), vec![vec![M2.to_string()]]);
+    }
+
+    /// How many of the lines written say why a turn was stopped.
+    fn go_on_lines(writes: &[String]) -> usize {
+        writes
+            .iter()
+            .filter(|line| line.contains(STOPPED_TO_DELIVER))
+            .count()
+    }
+
+    /// What the agent says as it stops a turn of `M1` for an interrupt.
+    fn stopped_turn(key: &str) -> [Value; 2] {
+        [
+            json!({"type":"control_response","response":{"subtype":"success","request_id":key,"response":{"still_queued":[]}}}),
+            json!({"type":"result","subtype":"error_during_execution","is_error":false,"terminal_reason":"aborted_tools"}),
+        ]
+    }
+
+    #[test]
+    fn a_plain_interrupt_says_nothing_more() {
+        let mut stream = sending_now_agent();
+        let key = interrupt(&mut stream);
+        let reading = readings(&mut stream, &stopped_turn(&key));
+        assert_eq!(go_on_lines(&reading.writes), 0, "{:?}", reading.writes);
+        assert_eq!(stream.after_delivery(), None);
+    }
+
+    #[test]
+    fn a_stop_for_held_messages_says_why_once_they_are_written() {
+        let mut stream = sending_now_agent();
+        let Sending::Request { key, .. } = stream.stop_to_deliver().unwrap() else {
+            panic!("stopping asks the agent");
+        };
+        let reading = readings(&mut stream, &stopped_turn(&key));
+        assert_eq!(go_on_lines(&reading.writes), 0, "{:?}", reading.writes);
+        let line = stream.after_delivery().expect("a line");
+        assert!(line.contains(STOPPED_TO_DELIVER), "{line}");
+        assert_eq!(stream.after_delivery(), None);
     }
 
     fn withdraw(stream: &mut Stream, message: &str) -> (Value, String) {
@@ -5878,6 +6003,75 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn a_send_now_the_agent_never_answered_marks_nothing() {
+        for held in [false, true] {
+            let mut stream = stream();
+            events(&mut stream, &[init()]);
+            let sending = if held {
+                stream.stop_to_deliver()
+            } else {
+                stream.send_now("")
+            };
+            let Sending::Request { key, .. } = sending.unwrap() else {
+                panic!("sending now asks the agent");
+            };
+            stream.forget(&key);
+            let failed =
+                json!({"type":"result","subtype":"error_during_execution","is_error":true});
+            let out = events(&mut stream, &[failed]);
+            assert!(
+                matches!(
+                    out[0],
+                    Event::TurnEnded {
+                        outcome: Outcome::Failed,
+                        ..
+                    }
+                ),
+                "{held}: {out:?}"
+            );
+            assert_eq!(stream.after_delivery(), None);
+        }
+    }
+
+    #[test]
+    fn a_turn_stopped_twice_to_deliver_says_why_once() {
+        let mut stream = stream();
+        events(&mut stream, &[init()]);
+        let (_, first) = send_now(&mut stream, "");
+        let (_, second) = send_now(&mut stream, "");
+        let [reply, result] = stopped_turn(&first);
+        let [again, _] = stopped_turn(&second);
+        let reading = readings(&mut stream, &[reply, again, result]);
+        assert_eq!(go_on_lines(&reading.writes), 1, "{:?}", reading.writes);
+
+        // The next turn stopped for a message has its own.
+        events(&mut stream, &[init()]);
+        let (_, key) = send_now(&mut stream, "");
+        let reading = readings(&mut stream, &stopped_turn(&key));
+        assert_eq!(go_on_lines(&reading.writes), 1, "{:?}", reading.writes);
+    }
+
+    #[test]
+    fn a_plain_stop_drops_the_line_about_a_stop_to_deliver() {
+        for answered in [false, true] {
+            let mut stream = sending_now_agent();
+            let Sending::Request { key, .. } = stream.stop_to_deliver().unwrap() else {
+                panic!("stopping asks the agent");
+            };
+            let [reply, result] = stopped_turn(&key);
+            if answered {
+                readings(&mut stream, std::slice::from_ref(&reply));
+                interrupt(&mut stream);
+                readings(&mut stream, &[result]);
+            } else {
+                interrupt(&mut stream);
+                readings(&mut stream, &[reply, result]);
+            }
+            assert_eq!(stream.after_delivery(), None, "{answered}");
+        }
     }
 
     fn opened(stream: &mut Stream, account: Value, applied: Value) -> Vec<Event> {

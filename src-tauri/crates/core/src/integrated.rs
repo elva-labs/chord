@@ -1168,6 +1168,18 @@ pub trait Driver: Send {
         self.control(&Control::Interrupt)
     }
 
+    /// For the same agent, stops the turn for messages still held here,
+    /// to be written once it takes them. The reply is that of `send_now`.
+    fn stop_to_deliver(&mut self) -> Result<Sending, String> {
+        self.control(&Control::Interrupt)
+    }
+
+    /// The line to write after the held messages a stopped turn made way
+    /// for, once.
+    fn after_delivery(&mut self) -> Option<String> {
+        None
+    }
+
     /// The line that answers a permission request.
     fn answer(
         &mut self,
@@ -2282,6 +2294,11 @@ impl Machine {
         });
     }
 
+    /// Whether a message of the user's waits, a command not being one.
+    fn holds_message(&self) -> bool {
+        self.held.iter().any(|held| !held.command)
+    }
+
     /// Whether a command of the user's runs or waits.
     fn commanding(&self) -> Option<&'static str> {
         if self.running.is_some() {
@@ -2582,7 +2599,22 @@ impl Live {
             }
         }
         let holding = !machine.driver.takes_while_busy();
-        while machine.ready.is_none() && machine.running.is_none() {
+        let mut delivered = false;
+        loop {
+            // The line follows the last of the messages written, and one
+            // with no message left to follow is dropped.
+            if delivered && machine.held.front().is_none_or(|next| next.command) {
+                if let Some(line) = machine.driver.after_delivery() {
+                    let _ = self.enqueue(line);
+                }
+                delivered = false;
+            }
+            if !machine.holds_message() {
+                machine.driver.after_delivery();
+            }
+            if machine.ready.is_some() || machine.running.is_some() {
+                return;
+            }
             let Some(front) = machine.held.front() else {
                 return;
             };
@@ -2613,6 +2645,7 @@ impl Live {
                     if holding {
                         machine.hand(held.message);
                     }
+                    delivered = true;
                 }
                 Err(error) => machine.tracker.observe(
                     Event::message(&held.message, MessageState::Dropped, Some(error)),
@@ -3973,11 +4006,11 @@ fn request(
                     return Err(why.into());
                 }
                 if machine.driver.takes_while_busy() {
-                    if machine.driver.recording() {
+                    if machine.driver.recording() && machine.holds_message() {
                         // The messages wait here for the record of a
                         // command, which the agent takes once the turn
                         // ends.
-                        machine.driver.control(&Control::Interrupt)?
+                        machine.driver.stop_to_deliver()?
                     } else {
                         let last = machine.tracker.pending.last().cloned().unwrap_or_default();
                         machine.driver.send_now(&last)?
@@ -5070,6 +5103,8 @@ mod tests {
         runs: bool,
         /// The command it records, till it reads `recorded`.
         recording: Option<String>,
+        /// Whether its line about a stop to deliver is still to be written.
+        due: bool,
     }
 
     fn fake() -> Box<Fake> {
@@ -5078,6 +5113,7 @@ mod tests {
             busy: false,
             runs: false,
             recording: None,
+            due: false,
         })
     }
 
@@ -5188,6 +5224,16 @@ mod tests {
                     truncated: false,
                     error: None,
                 }],
+                (Some("stopped"), _) => {
+                    self.due = true;
+                    return Reading {
+                        replies: vec![(
+                            "stop".into(),
+                            Ok(serde_json::json!({ "sendNow": "stopped" })),
+                        )],
+                        ..Reading::default()
+                    };
+                }
                 (Some("recorded"), _) => {
                     self.recording = None;
                     vec![]
@@ -5249,6 +5295,23 @@ mod tests {
                 return Err("not a message this agent takes".into());
             }
             Ok(format!("send {message} {text} on {}", self.model))
+        }
+
+        fn send_now(&mut self, last: &str) -> Result<Sending, String> {
+            Ok(Sending::Line {
+                line: format!("send now {last}"),
+            })
+        }
+
+        fn stop_to_deliver(&mut self) -> Result<Sending, String> {
+            Ok(Sending::Request {
+                line: "stop to deliver".into(),
+                key: "stop".into(),
+            })
+        }
+
+        fn after_delivery(&mut self) -> Option<String> {
+            std::mem::take(&mut self.due).then(|| "after delivery".into())
         }
 
         fn steer(&mut self, message: &str, text: &str, _: &[Image]) -> Result<String, String> {
@@ -6463,6 +6526,118 @@ mod tests {
             "{printed:?}"
         );
         assert!(run_command(&bench, C1, "ls").is_err(), "an id is used once");
+    }
+
+    /// A turn of `M3` running, and the record of a command not yet taken.
+    #[cfg(unix)]
+    fn recording_in_a_turn() -> Bench {
+        let bench = shell_bench(Deadlines::default());
+        bench.send(M3, "zero");
+        assert!(bench.next().is_some());
+        bench.live.take(&format!("start {M3}"));
+        run_command(&bench, C1, "true").unwrap();
+        recorded(&bench);
+        bench
+    }
+
+    /// Sends now behind a record: `meanwhile` happens between the request
+    /// to stop and the agent saying it stopped.
+    #[cfg(unix)]
+    fn stop_for_held(bench: &Bench, meanwhile: impl FnOnce()) {
+        std::thread::scope(|scope| {
+            let sessions = &bench.sessions;
+            let sent = scope.spawn(move || control(sessions, "int-bench", &Control::SendNow));
+            assert_eq!(bench.next().as_deref(), Some("stop to deliver"));
+            meanwhile();
+            bench.live.take("stopped");
+            sent.join().unwrap().unwrap();
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sending_now_with_nothing_held_asks_for_the_agent_s_own_send_now() {
+        let bench = shell_bench(Deadlines::default());
+        bench.send(M3, "zero");
+        assert!(bench.next().is_some());
+        bench.live.take(&format!("start {M3}"));
+        bench.send(M1, "one");
+        assert!(bench.next().is_some());
+        run_command(&bench, C1, "true").unwrap();
+        recorded(&bench);
+        control(&bench.sessions, "int-bench", &Control::SendNow).unwrap();
+        assert_eq!(bench.next(), Some(format!("send now {M1}")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sending_now_behind_a_record_says_why_the_turn_stopped_after_the_last_message() {
+        let bench = recording_in_a_turn();
+        bench.send(M1, "one");
+        bench.send(M2, "two");
+        stop_for_held(&bench, || {});
+        assert_eq!(bench.next(), None, "the messages wait for the record");
+        bench.live.take("recorded");
+        for line in [
+            format!("send {M1} one on haiku"),
+            format!("send {M2} two on haiku"),
+            "after delivery".to_string(),
+        ] {
+            assert_eq!(bench.next(), Some(line));
+        }
+        assert_eq!(bench.next(), None);
+        // The messages show as the user wrote them.
+        let events = bench.events();
+        let shown: Vec<&Value> = events
+            .iter()
+            .filter(|e| e["type"] == "message" && !e["text"].is_null())
+            .map(|e| &e["text"])
+            .collect();
+        assert!(
+            shown
+                .iter()
+                .all(|text| ["zero", "one", "two"].iter().any(|said| *text == said)),
+            "{events:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_send_now_whose_messages_are_all_taken_back_leaves_no_line() {
+        let bench = recording_in_a_turn();
+        bench.send(M1, "one");
+        stop_for_held(&bench, || {
+            control(&bench.sessions, "int-bench", &Control::Withdraw(M1.into())).unwrap();
+        });
+        bench.live.take("recorded");
+        bench.send(M2, "two");
+        assert_eq!(bench.next(), Some(format!("send {M2} two on haiku")));
+        assert_eq!(bench.next(), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_send_now_whose_last_message_cannot_be_sent_says_why_after_the_others() {
+        let bench = recording_in_a_turn();
+        bench.send(M1, "one");
+        bench.send(M2, "bad");
+        stop_for_held(&bench, || {});
+        bench.live.take("recorded");
+        assert_eq!(bench.next(), Some(format!("send {M1} one on haiku")));
+        assert_eq!(bench.next().as_deref(), Some("after delivery"));
+        assert_eq!(bench.next(), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_send_now_whose_messages_cannot_be_sent_leaves_no_line() {
+        let bench = recording_in_a_turn();
+        bench.send(M1, "bad");
+        stop_for_held(&bench, || {});
+        bench.live.take("recorded");
+        bench.send(M2, "two");
+        assert_eq!(bench.next(), Some(format!("send {M2} two on haiku")));
+        assert_eq!(bench.next(), None);
     }
 
     #[cfg(unix)]
