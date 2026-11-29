@@ -28,7 +28,9 @@ impl DeviceKeys {
     }
 
     pub(crate) fn generate_with(rng: &mut impl CryptoRng) -> Self {
-        Self::from_secret_bytes(&rng::bytes(rng), rng::bytes(rng))
+        let dsk = Zeroizing::new(rng::bytes(rng));
+        let dxk = Zeroizing::new(rng::bytes(rng));
+        Self::from_secret_bytes(&dsk, *dxk)
     }
 
     /// Keys from the secret halves kept in the keychain.
