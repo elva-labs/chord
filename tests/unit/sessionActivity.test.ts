@@ -147,8 +147,8 @@ describe("when a session was last active", () => {
     const one = create(A);
     started(one.key, "pty-1", "one");
     exact("one", "prompt");
-    one.activeAt = Date.now() - 6 * DAY;
     const now = Date.now();
+    one.activeAt = now - 6 * DAY;
     expect(one.working).toBe(true);
     expect(activeShown(one, now)).toBe(now);
     expect(dotAge(one, now)).toBe("recent");
