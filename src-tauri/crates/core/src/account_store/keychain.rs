@@ -1,0 +1,310 @@
+//! The seam over the operating system's keychain: named items of bytes under
+//! one service name. [`SystemKeychain`] is the Keychain on macOS, the
+//! Credential Manager on Windows and the Secret Service on Linux.
+
+use std::fmt;
+
+use zeroize::Zeroizing;
+
+/// The app's identifier, as `tauri.conf.json` has it.
+const IDENTIFIER: &str = "com.elva-labs.agent-workbench";
+
+/// The service the account's items are kept under. A debug build has the
+/// installed app's identifier, so it takes a name of its own and never reads
+/// or writes the installed app's items.
+pub fn service_name() -> String {
+    let build = if cfg!(debug_assertions) { ".dev" } else { "" };
+    format!("{IDENTIFIER}.account{build}")
+}
+
+/// The keychain an [`AccountStore`](super::AccountStore) keeps its items in.
+pub trait Keychain: Send + Sync {
+    /// The item's bytes, or `None` when there is no such item. An item that
+    /// is there and cannot be read is an error.
+    fn get(&self, name: &str) -> Result<Option<Zeroizing<Vec<u8>>>, KeychainError>;
+
+    /// Creates the item or replaces its bytes, as a whole or not at all.
+    fn set(&self, name: &str, value: &[u8]) -> Result<(), KeychainError>;
+
+    /// Removes the item. Removing one that is not there succeeds.
+    fn delete(&self, name: &str) -> Result<(), KeychainError>;
+
+    /// The most bytes one item holds.
+    fn item_limit(&self) -> usize;
+}
+
+/// Why the keychain did not do what it was asked. The text is the
+/// platform's and never holds an item's bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeychainError {
+    /// There is no keychain to talk to.
+    Unavailable(String),
+    /// The keychain is locked, or access to it was refused.
+    Locked(String),
+    /// Anything else the platform reports.
+    Failed(String),
+}
+
+impl fmt::Display for KeychainError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            #[cfg(target_os = "linux")]
+            KeychainError::Unavailable(why) => write!(
+                f,
+                "Chord keeps your account's keys in the Secret Service, and none answered. \
+                 Start one, such as GNOME Keyring or KWallet, and try again. ({why})"
+            ),
+            #[cfg(not(target_os = "linux"))]
+            KeychainError::Unavailable(why) => {
+                write!(f, "the system keychain is not available: {why}")
+            }
+            KeychainError::Locked(why) => {
+                write!(f, "the system keychain is locked or refused access: {why}")
+            }
+            KeychainError::Failed(why) => write!(f, "the system keychain failed: {why}"),
+        }
+    }
+}
+
+impl std::error::Error for KeychainError {}
+
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+pub use system::SystemKeychain;
+
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+mod system {
+    use std::sync::Arc;
+
+    use keyring_core::{CredentialStore, Entry, Error};
+    use zeroize::Zeroizing;
+
+    use super::{service_name, Keychain, KeychainError};
+
+    /// The operating system's keychain. Its calls block, and may wait for the
+    /// user to unlock it or allow access, so they are made off any thread
+    /// that must stay responsive and outside an async runtime.
+    pub struct SystemKeychain {
+        store: Arc<CredentialStore>,
+        service: String,
+    }
+
+    impl SystemKeychain {
+        /// This build's items in the system keychain. On Linux this fails
+        /// with [`KeychainError::Unavailable`] when no Secret Service
+        /// answers; there is nowhere else the keys are kept.
+        pub fn new() -> Result<Self, KeychainError> {
+            Self::for_service(service_name())
+        }
+
+        pub(crate) fn for_service(service: String) -> Result<Self, KeychainError> {
+            Ok(SystemKeychain {
+                store: platform_store()?,
+                service,
+            })
+        }
+
+        fn entry(&self, name: &str) -> Result<Entry, KeychainError> {
+            // A credential Windows keeps for this machine only: the default
+            // roams with a domain profile, and device keys belong to one
+            // machine.
+            #[cfg(target_os = "windows")]
+            let modifiers = Some(std::collections::HashMap::from([("persistence", "local")]));
+            #[cfg(not(target_os = "windows"))]
+            let modifiers: Option<std::collections::HashMap<&str, &str>> = None;
+            self.store
+                .build(&self.service, name, modifiers.as_ref())
+                .map_err(explain)
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn platform_store() -> Result<Arc<CredentialStore>, KeychainError> {
+        let store = apple_native_keyring_store::keychain::Store::new().map_err(unavailable)?;
+        Ok(store)
+    }
+
+    #[cfg(target_os = "windows")]
+    fn platform_store() -> Result<Arc<CredentialStore>, KeychainError> {
+        let store = windows_native_keyring_store::Store::new().map_err(unavailable)?;
+        Ok(store)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn platform_store() -> Result<Arc<CredentialStore>, KeychainError> {
+        let store = zbus_secret_service_keyring_store::Store::new().map_err(unavailable)?;
+        Ok(store)
+    }
+
+    fn unavailable(error: Error) -> KeychainError {
+        let (KeychainError::Unavailable(why)
+        | KeychainError::Locked(why)
+        | KeychainError::Failed(why)) = explain(error);
+        KeychainError::Unavailable(why)
+    }
+
+    /// The error in words. Only the platform's own failures are quoted: the
+    /// other variants can carry an item's bytes.
+    fn explain(error: Error) -> KeychainError {
+        match error {
+            Error::NoStorageAccess(why) => KeychainError::Locked(why.to_string()),
+            Error::PlatformFailure(why) => KeychainError::Failed(why.to_string()),
+            Error::TooLong(what, limit) => {
+                KeychainError::Failed(format!("{what} is longer than {limit}"))
+            }
+            Error::Ambiguous(_) => {
+                KeychainError::Failed("more than one item has the same name".into())
+            }
+            _ => KeychainError::Failed("the request was not accepted".into()),
+        }
+    }
+
+    impl Keychain for SystemKeychain {
+        fn get(&self, name: &str) -> Result<Option<Zeroizing<Vec<u8>>>, KeychainError> {
+            match self.entry(name)?.get_secret() {
+                Ok(value) => Ok(Some(Zeroizing::new(value))),
+                Err(Error::NoEntry) => Ok(None),
+                Err(error) => Err(explain(error)),
+            }
+        }
+
+        fn set(&self, name: &str, value: &[u8]) -> Result<(), KeychainError> {
+            self.entry(name)?.set_secret(value).map_err(explain)
+        }
+
+        fn delete(&self, name: &str) -> Result<(), KeychainError> {
+            match self.entry(name)?.delete_credential() {
+                Ok(()) | Err(Error::NoEntry) => Ok(()),
+                Err(error) => Err(explain(error)),
+            }
+        }
+
+        fn item_limit(&self) -> usize {
+            // `CRED_MAX_CREDENTIAL_BLOB_SIZE`. The others set no limit an
+            // account's record comes near.
+            if cfg!(target_os = "windows") {
+                5 * 512
+            } else {
+                usize::MAX
+            }
+        }
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub use memory::MemoryKeychain;
+
+#[cfg(any(test, feature = "test-support"))]
+mod memory {
+    use std::collections::BTreeMap;
+    use std::sync::{Arc, Mutex, MutexGuard};
+
+    use zeroize::Zeroizing;
+
+    use super::{Keychain, KeychainError};
+
+    /// A keychain held in memory, for tests. Clones share their items.
+    #[derive(Clone)]
+    pub struct MemoryKeychain(Arc<Mutex<State>>);
+
+    struct State {
+        items: BTreeMap<String, Vec<u8>>,
+        limit: usize,
+        /// How many more changes succeed before every one fails.
+        changes_left: Option<usize>,
+        refusal: Option<KeychainError>,
+    }
+
+    impl Default for MemoryKeychain {
+        fn default() -> Self {
+            Self::with_limit(usize::MAX)
+        }
+    }
+
+    impl MemoryKeychain {
+        pub fn with_limit(limit: usize) -> Self {
+            MemoryKeychain(Arc::new(Mutex::new(State {
+                items: BTreeMap::new(),
+                limit,
+                changes_left: None,
+                refusal: None,
+            })))
+        }
+
+        fn state(&self) -> MutexGuard<'_, State> {
+            self.0.lock().expect("no test panics holding the keychain")
+        }
+
+        /// A copy of everything held, with the same limit and nothing set
+        /// to fail.
+        pub fn copy(&self) -> Self {
+            let copy = Self::with_limit(self.state().limit);
+            copy.state().items = self.state().items.clone();
+            copy
+        }
+
+        pub fn items(&self) -> BTreeMap<String, Vec<u8>> {
+            self.state().items.clone()
+        }
+
+        /// Puts bytes in place of an item, or removes it, past any failure.
+        pub fn tamper(&self, name: &str, value: Option<Vec<u8>>) {
+            let mut state = self.state();
+            match value {
+                Some(value) => state.items.insert(name.to_string(), value),
+                None => state.items.remove(name),
+            };
+        }
+
+        /// Lets `changes` more writes and deletes through and fails the
+        /// rest, as a process that stops partway does.
+        pub fn stop_after(&self, changes: Option<usize>) {
+            self.state().changes_left = changes;
+        }
+
+        /// Fails every call with this error.
+        pub fn refuse(&self, error: Option<KeychainError>) {
+            self.state().refusal = error;
+        }
+
+        fn change(&self) -> Result<MutexGuard<'_, State>, KeychainError> {
+            let mut state = self.state();
+            if let Some(error) = &state.refusal {
+                return Err(error.clone());
+            }
+            match &mut state.changes_left {
+                Some(0) => return Err(KeychainError::Failed("stopped".into())),
+                Some(left) => *left -= 1,
+                None => {}
+            }
+            Ok(state)
+        }
+    }
+
+    impl Keychain for MemoryKeychain {
+        fn get(&self, name: &str) -> Result<Option<Zeroizing<Vec<u8>>>, KeychainError> {
+            let state = self.state();
+            if let Some(error) = &state.refusal {
+                return Err(error.clone());
+            }
+            Ok(state.items.get(name).cloned().map(Zeroizing::new))
+        }
+
+        fn set(&self, name: &str, value: &[u8]) -> Result<(), KeychainError> {
+            let mut state = self.change()?;
+            if value.len() > state.limit {
+                return Err(KeychainError::Failed("the item is too long".into()));
+            }
+            state.items.insert(name.to_string(), value.to_vec());
+            Ok(())
+        }
+
+        fn delete(&self, name: &str) -> Result<(), KeychainError> {
+            self.change()?.items.remove(name);
+            Ok(())
+        }
+
+        fn item_limit(&self) -> usize {
+            self.state().limit
+        }
+    }
+}
