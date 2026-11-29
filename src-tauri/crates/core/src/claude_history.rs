@@ -1541,14 +1541,14 @@ fn prompt(content: &Value, origin: Option<&str>) -> Prompt {
         _ => return Prompt::Nothing,
     }
     let mut text = texts.join("\n");
-    // The workbench's line to the agent, which the agent records as part
-    // of the message it follows or as a message of its own.
+    // The workbench's line to the agent is not part of what the user wrote,
+    // whether it shares an entry with a message or has its own.
     if text.contains(STOPPED_TO_DELIVER) {
         let said: Vec<&str> = text
             .split('\n')
             .filter(|line| *line != STOPPED_TO_DELIVER)
             .collect();
-        text = said.join("\n");
+        text = said.join("\n").trim_end().to_string();
     }
     let trimmed = text.trim();
     if trimmed.starts_with("[Request interrupted by user") {
