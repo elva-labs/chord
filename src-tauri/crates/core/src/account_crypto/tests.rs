@@ -1215,6 +1215,14 @@ fn rotation_reaches_the_other_devices() {
         open_sealed_key(keys, &account(), device, &end, &later).unwrap_err(),
         Error::Chain("the sealed key is for another epoch")
     );
+    // The key the server holds for this device is from before the chain's
+    // end: a later rotation left the device out.
+    let mut earlier = sealed.clone();
+    earlier.epoch = 2;
+    assert_eq!(
+        open_sealed_key(keys, &account(), device, &end, &earlier).unwrap_err(),
+        Error::Removed
+    );
     let mut tampered = sealed.clone();
     let mut ct = tampered.ciphertext.as_slice().to_vec();
     ct[0] ^= 1;

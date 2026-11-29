@@ -51,6 +51,9 @@ pub enum Error {
     OtherAccount,
     /// A certificate for another device than the one it is listed as.
     OtherDevice,
+    /// The newest key sealed to this machine is older than the chain's end:
+    /// a later rotation left this machine out.
+    Removed,
 }
 
 impl fmt::Display for Error {
@@ -69,6 +72,7 @@ impl fmt::Display for Error {
             Error::Chain(why) => write!(f, "the rotation chain breaks: {why}"),
             Error::OtherAccount => f.write_str("it belongs to another account"),
             Error::OtherDevice => f.write_str("the certificate is for another device"),
+            Error::Removed => f.write_str("this machine was left out of a later account key"),
         }
     }
 }

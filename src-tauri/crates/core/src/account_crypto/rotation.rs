@@ -335,7 +335,9 @@ pub fn verify_chain(
 }
 
 /// Opens the account key sealed to this device in the rotation that ended
-/// the chain, and checks that it derives the chain's last ASPK.
+/// the chain, and checks that it derives the chain's last ASPK. A key sealed
+/// for an earlier epoch means a later rotation left this machine out, which
+/// is [`Error::Removed`].
 pub fn open_sealed_key(
     device_keys: &DeviceKeys,
     account: &Id,
@@ -343,6 +345,9 @@ pub fn open_sealed_key(
     end: &ChainEnd,
     sealed: &SealedAccountKey,
 ) -> Result<(AccountKey, AccountSecrets), Error> {
+    if sealed.epoch < end.epoch {
+        return Err(Error::Removed);
+    }
     if sealed.epoch != end.epoch {
         return Err(Error::Chain("the sealed key is for another epoch"));
     }
