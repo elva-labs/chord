@@ -6,15 +6,15 @@ use std::fmt;
 
 use zeroize::Zeroizing;
 
-/// The app's identifier, as `tauri.conf.json` has it.
-const IDENTIFIER: &str = "com.elva-labs.agent-workbench";
+/// Names the account's items in the keychain. It stays as it is, whatever
+/// the app's identifier is, since items kept under it are found by it alone.
+const SERVICE: &str = "com.elva-labs.chord.account";
 
-/// The service the account's items are kept under. A debug build has the
-/// installed app's identifier, so it takes a name of its own and never reads
-/// or writes the installed app's items.
+/// The service the account's items are kept under. A debug build takes a name
+/// of its own and never reads or writes the installed app's items.
 pub fn service_name() -> String {
     let build = if cfg!(debug_assertions) { ".dev" } else { "" };
-    format!("{IDENTIFIER}.account{build}")
+    format!("{SERVICE}{build}")
 }
 
 /// The keychain an [`AccountStore`](super::AccountStore) keeps its items in.
@@ -68,10 +68,17 @@ impl fmt::Display for KeychainError {
 
 impl std::error::Error for KeychainError {}
 
-#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+#[cfg(all(
+    any(target_os = "macos", target_os = "windows", target_os = "linux"),
+    not(target_env = "musl")
+))]
 pub use system::SystemKeychain;
 
-#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+/// A build against musl, which is the daemon's, has no system keychain.
+#[cfg(all(
+    any(target_os = "macos", target_os = "windows", target_os = "linux"),
+    not(target_env = "musl")
+))]
 mod system {
     use std::sync::Arc;
 
@@ -146,6 +153,26 @@ mod system {
     /// other variants can carry an item's bytes.
     fn explain(error: Error) -> KeychainError {
         match error {
+            // `errSecInteractionNotAllowed`, `errSecAuthFailed` and
+            // `errSecUserCanceled`.
+            #[cfg(target_os = "macos")]
+            Error::PlatformFailure(why)
+                if why
+                    .downcast_ref::<security_framework::base::Error>()
+                    .is_some_and(|why| matches!(why.code(), -25308 | -25293 | -128)) =>
+            {
+                KeychainError::Locked(why.to_string())
+            }
+            // The Secret Service has no default collection to keep items in.
+            #[cfg(target_os = "linux")]
+            Error::NoStorageAccess(why)
+                if matches!(
+                    why.downcast_ref::<secret_service::Error>(),
+                    Some(secret_service::Error::NoResult)
+                ) =>
+            {
+                KeychainError::Unavailable(why.to_string())
+            }
             Error::NoStorageAccess(why) => KeychainError::Locked(why.to_string()),
             Error::PlatformFailure(why) => KeychainError::Failed(why.to_string()),
             Error::TooLong(what, limit) => {
@@ -185,6 +212,58 @@ mod system {
                 5 * 512
             } else {
                 usize::MAX
+            }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        type Kind = fn(String) -> KeychainError;
+
+        #[test]
+        fn platform_errors_are_told_apart() {
+            let failed: Kind = KeychainError::Failed;
+            let locked: Kind = KeychainError::Locked;
+            let plain = || Box::<dyn std::error::Error + Send + Sync>::from("why");
+            let mut table = vec![
+                (Error::NoStorageAccess(plain()), locked),
+                (Error::PlatformFailure(plain()), failed),
+                (Error::TooLong("name".into(), 1), failed),
+                (Error::BadEncoding(b"secret".to_vec()), failed),
+            ];
+            #[cfg(target_os = "macos")]
+            for (code, kind) in [
+                (-25308, locked),
+                (-25293, locked),
+                (-128, locked),
+                (-50, failed),
+            ] {
+                let why = security_framework::base::Error::from_code(code);
+                table.push((Error::PlatformFailure(Box::new(why)), kind));
+            }
+            #[cfg(target_os = "linux")]
+            {
+                use secret_service::Error as Service;
+                let unavailable: Kind = KeychainError::Unavailable;
+                for (why, kind) in [
+                    (Service::NoResult, unavailable),
+                    (Service::Locked, locked),
+                    (Service::Prompt, locked),
+                ] {
+                    table.push((Error::NoStorageAccess(Box::new(why)), kind));
+                }
+            }
+            for (error, kind) in table {
+                let shown = format!("{error:?}");
+                let explained = explain(error);
+                assert_eq!(
+                    std::mem::discriminant(&explained),
+                    std::mem::discriminant(&kind(String::new())),
+                    "{shown}"
+                );
+                assert!(!explained.to_string().contains("secret"), "{shown}");
             }
         }
     }

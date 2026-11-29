@@ -411,17 +411,20 @@ fn debug_and_display_show_no_secret() {
 }
 
 #[test]
-fn item_names_are_the_apps_own_and_a_debug_builds_apart() {
-    let config: serde_json::Value =
-        serde_json::from_str(include_str!("../../../../tauri.conf.json")).unwrap();
-    let identifier = config["identifier"].as_str().unwrap();
+fn items_keep_their_service_name_and_a_debug_builds_is_apart() {
     let suffix = if cfg!(debug_assertions) { ".dev" } else { "" };
-    assert_eq!(service_name(), format!("{identifier}.account{suffix}"));
+    assert_eq!(
+        service_name(),
+        format!("com.elva-labs.chord.account{suffix}")
+    );
     let names: BTreeSet<_> = filled(2560).0.items().into_keys().collect();
     assert!(names.contains("index") && names.contains(&head_name(&id(1))));
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+#[cfg(all(
+    any(target_os = "macos", target_os = "windows", target_os = "linux"),
+    not(target_env = "musl")
+))]
 #[test]
 #[ignore = "writes to this machine's real keychain"]
 fn the_system_keychain_keeps_an_account() {
