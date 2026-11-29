@@ -3,6 +3,8 @@
 //! XChaCha20-Poly1305 under a content key derived from the epoch key, with
 //! associated data that names the place the content is stored.
 
+use std::io::Read;
+
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use rand_core::CryptoRng;
@@ -25,6 +27,11 @@ const HEADER: usize = 1 + 4 + NONCE;
 pub const LABEL_SIZE: usize = 64;
 /// The zstd level transcript segments are compressed at.
 pub const SEGMENT_ZSTD_LEVEL: i32 = 3;
+/// The largest archive a segment holds once decompressed: 64 MiB.
+pub const MAX_ARCHIVE: usize = 64 * 1024 * 1024;
+/// The largest zstd window a segment may ask for, 2^26 bytes, which is
+/// `MAX_ARCHIVE`.
+const SEGMENT_WINDOW_LOG_MAX: u32 = 26;
 
 /// The epoch an envelope says its content key comes from.
 pub fn epoch_of(envelope: &[u8]) -> Result<u32, Error> {
@@ -315,8 +322,13 @@ impl<'a> SegmentPlace<'a> {
 }
 
 /// Compresses a segment's archive with zstd and seals it under the newest
-/// epoch.
-pub fn seal_segment(keys: &EpochKeys, place: &SegmentPlace<'_>, archive: &[u8]) -> Vec<u8> {
+/// epoch. An archive above `MAX_ARCHIVE` is refused, since no reader would
+/// open it.
+pub fn seal_segment(
+    keys: &EpochKeys,
+    place: &SegmentPlace<'_>,
+    archive: &[u8],
+) -> Result<Vec<u8>, Error> {
     seal_segment_with(&mut rng::os(), keys, place, archive)
 }
 
@@ -325,22 +337,52 @@ pub(crate) fn seal_segment_with(
     keys: &EpochKeys,
     place: &SegmentPlace<'_>,
     archive: &[u8],
-) -> Vec<u8> {
+) -> Result<Vec<u8>, Error> {
+    if archive.len() > MAX_ARCHIVE {
+        return Err(Error::Malformed("segment too large"));
+    }
     let compressed = Zeroizing::new(
         zstd::encode_all(archive, SEGMENT_ZSTD_LEVEL).expect("compressing from memory succeeds"),
     );
-    seal_content(rng, keys, place.account, &place.content(), &compressed)
-        .expect("a segment has no names to check")
+    seal_compressed_segment_with(rng, keys, place, &compressed)
 }
 
-/// Opens a segment's envelope and decompresses its archive.
+/// Seals bytes that are already a zstd frame as a segment.
+pub(crate) fn seal_compressed_segment_with(
+    rng: &mut impl CryptoRng,
+    keys: &EpochKeys,
+    place: &SegmentPlace<'_>,
+    compressed: &[u8],
+) -> Result<Vec<u8>, Error> {
+    seal_content(rng, keys, place.account, &place.content(), compressed)
+}
+
+/// Opens a segment's envelope and decompresses its archive, refusing one
+/// that decompresses past `MAX_ARCHIVE` or asks for a larger window.
 pub fn open_segment(
     keys: &EpochKeys,
     place: &SegmentPlace<'_>,
     envelope: &[u8],
 ) -> Result<Vec<u8>, Error> {
     let compressed = open_content(keys, place.account, &place.content(), envelope)?;
-    zstd::decode_all(&compressed[..]).map_err(|_| Error::Malformed("segment compression"))
+    decompress_archive(&compressed)
+}
+
+fn decompress_archive(compressed: &[u8]) -> Result<Vec<u8>, Error> {
+    let malformed = |_| Error::Malformed("segment compression");
+    let mut decoder = zstd::stream::read::Decoder::new(compressed).map_err(malformed)?;
+    decoder
+        .window_log_max(SEGMENT_WINDOW_LOG_MAX)
+        .map_err(malformed)?;
+    let mut archive = Vec::new();
+    decoder
+        .take(MAX_ARCHIVE as u64 + 1)
+        .read_to_end(&mut archive)
+        .map_err(malformed)?;
+    if archive.len() > MAX_ARCHIVE {
+        return Err(Error::Malformed("segment too large"));
+    }
+    Ok(archive)
 }
 
 /// Seals an asset's bytes, unpadded, under the newest epoch.

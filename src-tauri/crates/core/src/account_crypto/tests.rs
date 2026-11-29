@@ -4,8 +4,9 @@ use super::derive::{hkdf32, wrap_key_latest, wrap_key_older, WRAP_LATEST_INFO, W
 use super::device::{certify, verify_certificate, verify_strict, DeviceKeys};
 use super::envelope::{
     self, content_key, epoch_of, open_asset, open_label, open_record, open_segment, pad_label,
-    pad_record, padme, seal_asset_with, seal_label_with, seal_record_with, seal_segment_with,
-    segment_sha256, transcript_head, unpad_label, unpad_record, RecordPlace, SegmentPlace,
+    pad_record, padme, seal_asset_with, seal_compressed_segment_with, seal_label_with,
+    seal_record_with, seal_segment_with, segment_sha256, transcript_head, unpad_label,
+    unpad_record, RecordPlace, SegmentPlace, MAX_ARCHIVE,
 };
 use super::key::{AccountKey, KeyTextError};
 use super::keyring::{self, EpochKey, EpochKeys};
@@ -739,7 +740,7 @@ fn segments_round_trip_and_bind_their_place() {
         base: false,
     };
     let archive = b"line one\nline two\n".repeat(200);
-    let sealed = envelope::seal_segment(&keys, &place, &archive);
+    let sealed = envelope::seal_segment(&keys, &place, &archive).unwrap();
     assert!(sealed.len() < archive.len());
     assert_eq!(open_segment(&keys, &place, &sealed).unwrap(), archive);
 
@@ -779,6 +780,67 @@ fn segments_round_trip_and_bind_their_place() {
     assert_eq!(
         open_segment(&keys, &place, &not_zstd).unwrap_err(),
         Error::Open
+    );
+}
+
+#[test]
+fn segments_are_capped_at_the_largest_archive() {
+    let keys = test_keys();
+    let acct = account();
+    let session = id(0x5e);
+    let place = SegmentPlace {
+        account: &acct,
+        session: &session,
+        seq: 7,
+        base: false,
+    };
+    let largest = vec![0; MAX_ARCHIVE];
+    let sealed = envelope::seal_segment(&keys, &place, &largest).unwrap();
+    assert_eq!(
+        open_segment(&keys, &place, &sealed).unwrap().len(),
+        MAX_ARCHIVE
+    );
+
+    let too_large = vec![0; MAX_ARCHIVE + 1];
+    assert_eq!(
+        envelope::seal_segment(&keys, &place, &too_large).unwrap_err(),
+        Error::Malformed("segment too large")
+    );
+
+    // A writer that skips the check makes a small frame that expands past
+    // the cap, and the reader stops at the cap.
+    let bomb = zstd::encode_all(&too_large[..], 19).unwrap();
+    assert!(bomb.len() < 64 * 1024);
+    let sealed = seal_compressed_segment_with(&mut rng::os(), &keys, &place, &bomb).unwrap();
+    assert_eq!(
+        open_segment(&keys, &place, &sealed).unwrap_err(),
+        Error::Malformed("segment too large")
+    );
+}
+
+#[test]
+fn segments_refuse_a_window_above_the_cap() {
+    use std::io::Write;
+
+    let keys = test_keys();
+    let acct = account();
+    let session = id(0x5e);
+    let place = SegmentPlace {
+        account: &acct,
+        session: &session,
+        seq: 7,
+        base: false,
+    };
+    let mut encoder = zstd::stream::write::Encoder::new(Vec::new(), 3).unwrap();
+    encoder
+        .set_parameter(zstd::stream::raw::CParameter::WindowLog(27))
+        .unwrap();
+    encoder.write_all(b"a small archive").unwrap();
+    let wide = encoder.finish().unwrap();
+    let sealed = seal_compressed_segment_with(&mut rng::os(), &keys, &place, &wide).unwrap();
+    assert_eq!(
+        open_segment(&keys, &place, &sealed).unwrap_err(),
+        Error::Malformed("segment compression")
     );
 }
 
@@ -1543,7 +1605,8 @@ fn computed_vectors() -> Value {
         base: true,
     };
     let archive = b"line one\nline two\n";
-    let segment = seal_segment_with(&mut Fixed::new(&nonce), &keys, &segment_place, archive);
+    let segment =
+        seal_segment_with(&mut Fixed::new(&nonce), &keys, &segment_place, archive).unwrap();
     let asset = seal_asset_with(
         &mut Fixed::new(&nonce),
         &keys,
