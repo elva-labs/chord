@@ -122,7 +122,7 @@ pub fn plan(aspk: &Key, account: &Id, list: &DeviceList, removed: &RemovedDevice
     let mut left_out = Vec::new();
     for device in &list.devices {
         let cert = &device.certificate;
-        if cert.device_id != device.id || verify_certificate(aspk, account, cert).is_err() {
+        if verify_certificate(aspk, account, &device.id, cert).is_err() {
             left_out.push((device.id, LeftOut::Certificate));
         } else if removed.contains(&device.id) {
             left_out.push((device.id, LeftOut::Removed));

@@ -49,6 +49,8 @@ pub enum Error {
     Chain(&'static str),
     /// A certificate, statement or seal that names another account.
     OtherAccount,
+    /// A certificate for another device than the one it is listed as.
+    OtherDevice,
 }
 
 impl fmt::Display for Error {
@@ -66,6 +68,7 @@ impl fmt::Display for Error {
             Error::Name(what) => write!(f, "not a valid {what}"),
             Error::Chain(why) => write!(f, "the rotation chain breaks: {why}"),
             Error::OtherAccount => f.write_str("it belongs to another account"),
+            Error::OtherDevice => f.write_str("the certificate is for another device"),
         }
     }
 }

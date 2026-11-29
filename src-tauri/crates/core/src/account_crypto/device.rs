@@ -94,15 +94,20 @@ pub fn certify(
     certificate
 }
 
-/// Checks that a certificate is for this account and that its signature
-/// verifies, strictly, against the ASPK this machine trusts.
+/// Checks that a certificate is for this account and for `device`, the
+/// device it is listed as, and that its signature verifies, strictly,
+/// against the ASPK this machine trusts.
 pub fn verify_certificate(
     aspk: &Key,
     account: &Id,
+    device: &Id,
     certificate: &DeviceCertificate,
 ) -> Result<(), Error> {
     if certificate.account_id != *account {
         return Err(Error::OtherAccount);
+    }
+    if certificate.device_id != *device {
+        return Err(Error::OtherDevice);
     }
     verify_strict(aspk, &certificate.signing_bytes(), &certificate.signature)
 }

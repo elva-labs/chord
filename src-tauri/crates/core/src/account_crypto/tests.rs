@@ -946,7 +946,10 @@ fn certificates_verify_and_refuse_tampering() {
     let aspk = secrets.aspk();
     let keys = device_keys(0x0d);
     let cert = certificate_for(&secrets, &id(0xd1), &keys);
-    assert_eq!(verify_certificate(&aspk, &account(), &cert), Ok(()));
+    assert_eq!(
+        verify_certificate(&aspk, &account(), &id(0xd1), &cert),
+        Ok(())
+    );
 
     let mut bytes = Vec::new();
     for part in [&b"chord device v1"[..], &ACCOUNT, id(0xd1).as_bytes()] {
@@ -958,22 +961,27 @@ fn certificates_verify_and_refuse_tampering() {
     bytes.extend_from_slice(&1_700_000_000u64.to_be_bytes());
     assert_eq!(cert.signing_bytes(), bytes);
 
+    // A valid certificate listed as another device.
+    assert_eq!(
+        verify_certificate(&aspk, &account(), &id(0xd2), &cert),
+        Err(Error::OtherDevice)
+    );
     let mut swapped = cert.clone();
     swapped.device_id = id(0xd2);
     assert_eq!(
-        verify_certificate(&aspk, &account(), &swapped),
+        verify_certificate(&aspk, &account(), &id(0xd2), &swapped),
         Err(Error::Signature)
     );
     let mut tampered = cert.clone();
     tampered.dxk = device_keys(0x0e).dxk_public();
     assert_eq!(
-        verify_certificate(&aspk, &account(), &tampered),
+        verify_certificate(&aspk, &account(), &id(0xd1), &tampered),
         Err(Error::Signature)
     );
     let mut tampered = cert.clone();
     tampered.created += 1;
     assert_eq!(
-        verify_certificate(&aspk, &account(), &tampered),
+        verify_certificate(&aspk, &account(), &id(0xd1), &tampered),
         Err(Error::Signature)
     );
 
@@ -981,7 +989,7 @@ fn certificates_verify_and_refuse_tampering() {
     let foreign = AccountKey::from_bytes([0x5a; 16]).derive(&account());
     let forged = certificate_for(&foreign, &id(0xd1), &keys);
     assert_eq!(
-        verify_certificate(&aspk, &account(), &forged),
+        verify_certificate(&aspk, &account(), &id(0xd1), &forged),
         Err(Error::Signature)
     );
 
@@ -997,17 +1005,17 @@ fn certificates_verify_and_refuse_tampering() {
         1,
     );
     assert_eq!(
-        verify_certificate(&theirs.aspk(), &other_account, &other),
+        verify_certificate(&theirs.aspk(), &other_account, &id(0xd1), &other),
         Ok(())
     );
     assert_eq!(
-        verify_certificate(&theirs.aspk(), &account(), &other),
+        verify_certificate(&theirs.aspk(), &account(), &id(0xd1), &other),
         Err(Error::OtherAccount)
     );
     let mut moved = other.clone();
     moved.account_id = account();
     assert_eq!(
-        verify_certificate(&theirs.aspk(), &account(), &moved),
+        verify_certificate(&theirs.aspk(), &account(), &id(0xd1), &moved),
         Err(Error::Signature)
     );
 }
@@ -1128,11 +1136,11 @@ fn rotation_reaches_the_other_devices() {
     assert_eq!(request.certificates.len(), 2);
     for (cert, old) in request.certificates.iter().zip(plan.keep()) {
         assert_eq!(
-            verify_certificate(&rotation.secrets.aspk(), &account(), cert),
+            verify_certificate(&rotation.secrets.aspk(), &account(), &cert.device_id, cert),
             Ok(())
         );
         assert_eq!(
-            verify_certificate(&fleet.secrets.aspk(), &account(), cert),
+            verify_certificate(&fleet.secrets.aspk(), &account(), &cert.device_id, cert),
             Err(Error::Signature)
         );
         assert_eq!(
