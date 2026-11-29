@@ -24,7 +24,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::claude_stream::{
-    file_changes, steps, text_of, tool_kind, usage_limit, PLAN_TOOL, TODO_TOOL,
+    file_changes, steps, text_of, tool_kind, usage_limit, PLAN_TOOL, STOPPED_TO_DELIVER, TODO_TOOL,
 };
 use crate::integrated::{
     CommandState, CompactReason, Event, History, Image, LimitKind, MessageState, Outcome, Said,
@@ -1540,7 +1540,16 @@ fn prompt(content: &Value, origin: Option<&str>) -> Prompt {
         }
         _ => return Prompt::Nothing,
     }
-    let text = texts.join("\n");
+    let mut text = texts.join("\n");
+    // The workbench's line to the agent, which the agent records as part
+    // of the message it follows or as a message of its own.
+    if text.contains(STOPPED_TO_DELIVER) {
+        let said: Vec<&str> = text
+            .split('\n')
+            .filter(|line| *line != STOPPED_TO_DELIVER)
+            .collect();
+        text = said.join("\n");
+    }
     let trimmed = text.trim();
     if trimmed.starts_with("[Request interrupted by user") {
         return Prompt::Interrupted;
