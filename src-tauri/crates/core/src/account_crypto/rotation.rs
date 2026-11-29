@@ -361,10 +361,10 @@ pub fn open_sealed_key(
         )
         .map_err(|_| Error::Open)?,
     );
-    let bytes: [u8; 16] = plaintext[..]
+    let mut bytes: [u8; 16] = plaintext[..]
         .try_into()
         .map_err(|_| Error::Malformed("sealed key length"))?;
-    let key = AccountKey::from_bytes(bytes);
+    let key = AccountKey::from_bytes(&mut bytes);
     let secrets = key.check(account, &end.aspk)?;
     Ok((key, secrets))
 }

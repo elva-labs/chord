@@ -49,7 +49,7 @@ fn account() -> Id {
 }
 
 fn test_key() -> AccountKey {
-    AccountKey::from_bytes(arr("000102030405060708090a0b0c0d0e0f"))
+    AccountKey::from_bytes(&mut arr("000102030405060708090a0b0c0d0e0f"))
 }
 
 fn test_keys() -> EpochKeys {
@@ -223,7 +223,7 @@ fn hpke_matches_rfc_9180_a_2_1() {
 #[test]
 fn account_key_text_round_trips() {
     for seed in 0..64u8 {
-        let key = AccountKey::from_bytes([seed.wrapping_mul(37); 16].map(|b| b ^ seed));
+        let key = AccountKey::from_bytes(&mut [seed.wrapping_mul(37); 16].map(|b| b ^ seed));
         let text = key.to_text();
         assert_eq!(text.len(), 5 + 7 * 5);
         assert!(text.starts_with("CHORD-"));
@@ -254,7 +254,7 @@ fn account_key_parse_forgives_how_it_was_typed() {
     // I and L read as 1 and O as 0.
     let mut found = false;
     for seed in 0..=255u8 {
-        let key = AccountKey::from_bytes([seed; 16]);
+        let key = AccountKey::from_bytes(&mut [seed; 16]);
         let text = key.to_text().to_string();
         let body = &text[6..];
         if body.contains('1') || body.contains('0') {
@@ -275,11 +275,19 @@ fn account_key_parse_forgives_how_it_was_typed() {
 }
 
 #[test]
+fn account_key_from_bytes_zeroizes_its_input() {
+    let mut bytes = [0x5a; 16];
+    let key = AccountKey::from_bytes(&mut bytes);
+    assert_eq!(key.as_bytes(), &[0x5a; 16]);
+    assert_eq!(bytes, [0; 16]);
+}
+
+#[test]
 fn account_key_parse_keeps_a_bare_key_that_starts_with_chord() {
     // The first 25 bits spell C, H, 0, R and D.
     let mut bytes = [0u8; 16];
     bytes[..4].copy_from_slice(&[0x64, 0x41, 0x86, 0x80]);
-    let key = AccountKey::from_bytes(bytes);
+    let key = AccountKey::from_bytes(&mut bytes.clone());
     let text = key.to_text().to_string();
     assert!(text.starts_with("CHORD-CH0R-D"));
     // Typed without the prefix and with the letter O for the zero.
@@ -364,7 +372,7 @@ fn check_tells_another_key() {
     let key = test_key();
     let aspk = key.derive(&account()).aspk();
     assert!(key.check(&account(), &aspk).is_ok());
-    let other = AccountKey::from_bytes([0x5a; 16]);
+    let other = AccountKey::from_bytes(&mut [0x5a; 16]);
     assert_eq!(
         other.check(&account(), &aspk).unwrap_err(),
         Error::WrongAccountKey
@@ -495,7 +503,7 @@ fn keyring_refuses_tampering() {
     let kek = &secrets.kek;
     let sealed = keyring::seal(kek, &account(), &test_keys());
 
-    let other = AccountKey::from_bytes([0x5a; 16]).derive(&account());
+    let other = AccountKey::from_bytes(&mut [0x5a; 16]).derive(&account());
     assert_eq!(
         keyring::open(&other.kek, &account(), &sealed, 0).unwrap_err(),
         Error::Open
@@ -999,7 +1007,7 @@ fn certificates_verify_and_refuse_tampering() {
     );
 
     // Signed by another account's key.
-    let foreign = AccountKey::from_bytes([0x5a; 16]).derive(&account());
+    let foreign = AccountKey::from_bytes(&mut [0x5a; 16]).derive(&account());
     let forged = certificate_for(&foreign, &id(0xd1), &keys);
     assert_eq!(
         verify_certificate(&aspk, &account(), &id(0xd1), &forged),
@@ -1094,7 +1102,7 @@ fn plan_sorts_the_devices() {
     misfiled.id = id(0xe1);
     list.devices.push(misfiled);
     // A device certified by another account key.
-    let foreign = AccountKey::from_bytes([0x5a; 16]).derive(&account());
+    let foreign = AccountKey::from_bytes(&mut [0x5a; 16]).derive(&account());
     let stranger = device_keys(0x0f);
     list.devices.push(listed(
         &id(0xe2),
@@ -1286,7 +1294,7 @@ fn rotation_chains_verify_and_refuse_forgeries() {
     );
 
     // A statement signed by a key the server made up.
-    let forger = AccountKey::from_bytes([0x5a; 16]).derive(&account());
+    let forger = AccountKey::from_bytes(&mut [0x5a; 16]).derive(&account());
     let mut forged = statements[1].clone();
     forged.aspk = forger.aspk();
     forged.signature = forge(&first.secrets, &forged);
@@ -1487,7 +1495,7 @@ fn pairing_fails_with_a_swapped_message() {
 
     // A machine that holds another account key.
     let (joiner, code, msg_a) = Joiner::start(ids);
-    let other_key = AccountKey::from_bytes([0x5a; 16]);
+    let other_key = AccountKey::from_bytes(&mut [0x5a; 16]);
     let answer = pairing::approve(&other_key, &ids, &id(0xd1), &code, &msg_a).unwrap();
     assert_eq!(
         joiner.finish(&aspk, &id(0xd1), &answer).unwrap_err(),
@@ -1824,7 +1832,7 @@ fn pinned_vectors_open() {
         open_record(&keys, &record_place(&acct), &record).unwrap(),
         get(&["envelope", "record", "json"])
     );
-    let key = AccountKey::from_bytes(arr(&hex::encode(get(&["account_key", "bytes"]))));
+    let key = AccountKey::from_bytes(&mut arr(&hex::encode(get(&["account_key", "bytes"]))));
     let ring = super::wire::Keyring {
         latest: 2,
         wrapped: Bytes::from(get(&["keyring", "wrapped"])),

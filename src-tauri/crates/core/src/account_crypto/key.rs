@@ -30,8 +30,11 @@ impl AccountKey {
         AccountKey(rng::bytes(rng))
     }
 
-    pub fn from_bytes(bytes: [u8; 16]) -> Self {
-        AccountKey(bytes)
+    /// A key from its 16 bytes, which are zeroized once copied.
+    pub fn from_bytes(bytes: &mut [u8; 16]) -> Self {
+        let key = AccountKey(*bytes);
+        bytes.zeroize();
+        key
     }
 
     pub fn as_bytes(&self) -> &[u8; 16] {

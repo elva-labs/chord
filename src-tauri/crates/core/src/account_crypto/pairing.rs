@@ -254,10 +254,10 @@ impl Joiner {
                 )
                 .map_err(|_| PairingError::Mismatch)?,
         );
-        let bytes: [u8; 16] = plaintext[..]
+        let mut bytes: [u8; 16] = plaintext[..]
             .try_into()
             .map_err(|_| PairingError::Mismatch)?;
-        let account_key = AccountKey::from_bytes(bytes);
+        let account_key = AccountKey::from_bytes(&mut bytes);
         let secrets = account_key
             .check(&self.ids.account, aspk)
             .map_err(|_| PairingError::Mismatch)?;
