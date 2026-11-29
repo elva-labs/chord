@@ -24,9 +24,12 @@ pub struct EpochKey {
 }
 
 impl EpochKey {
-    /// A key the caller already holds, such as one kept in the keychain.
-    pub fn from_bytes(epoch: u32, key: [u8; 32]) -> Self {
-        EpochKey { epoch, key }
+    /// A key the caller already holds, such as one kept in the keychain,
+    /// from its 32 bytes, which are zeroized once copied.
+    pub fn from_bytes(epoch: u32, bytes: &mut [u8; 32]) -> Self {
+        let key = EpochKey { epoch, key: *bytes };
+        bytes.zeroize();
+        key
     }
 
     pub fn epoch(&self) -> u32 {

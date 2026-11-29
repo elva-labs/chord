@@ -271,7 +271,8 @@ pub(super) fn decode_account(expected: &Id, bytes: &[u8]) -> Result<Account, Unr
                 for chunk in chunks {
                     let mut rest = &chunk[..];
                     let epoch = take_u32(&mut rest)?;
-                    keys.push(EpochKey::from_bytes(epoch, array(rest)?));
+                    let mut key = array::<32>(rest)?;
+                    keys.push(EpochKey::from_bytes(epoch, &mut key));
                 }
                 account.epoch_keys =
                     Some(EpochKeys::from_keys(keys).map_err(|_| Unreadable::Corrupt)?);

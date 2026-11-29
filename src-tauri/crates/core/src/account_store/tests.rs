@@ -19,7 +19,7 @@ fn id(n: u8) -> Id {
 
 fn epoch_keys(latest: u32) -> EpochKeys {
     let keys = (1..=latest)
-        .map(|epoch| EpochKey::from_bytes(epoch, [0x40 + epoch as u8; 32]))
+        .map(|epoch| EpochKey::from_bytes(epoch, &mut [0x40 + epoch as u8; 32]))
         .collect();
     EpochKeys::from_keys(keys).unwrap()
 }
