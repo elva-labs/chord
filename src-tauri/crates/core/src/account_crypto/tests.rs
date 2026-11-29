@@ -1141,8 +1141,15 @@ fn rotation_reaches_the_other_devices() {
     let mut removed = RemovedDevices::default();
     removed.insert(id(0xd3));
     let plan = plan(&fleet.secrets.aspk(), &account(), &fleet.list, &removed);
-    let rotation =
-        rotation::rotate(&plan, &fleet.secrets, &fleet.keys, &id(0xd1), 1_800_000_000).unwrap();
+    let rotation = rotation::rotate(
+        &plan,
+        &fleet.secrets,
+        &fleet.keys,
+        &fleet.end(),
+        &id(0xd1),
+        1_800_000_000,
+    )
+    .unwrap();
     assert_eq!(rotation.left_out, [id(0xd3)]);
     let request = &rotation.request;
     assert_eq!(request.devices_version, 9);
@@ -1242,9 +1249,40 @@ fn rotation_reaches_the_other_devices() {
     );
 
     assert_eq!(
-        rotation::rotate(&plan, &fleet.secrets, &fleet.keys, &id(0xd3), 1).unwrap_err(),
+        rotation::rotate(
+            &plan,
+            &fleet.secrets,
+            &fleet.keys,
+            &fleet.end(),
+            &id(0xd3),
+            1
+        )
+        .unwrap_err(),
         Error::Malformed("the rotating device is not kept")
     );
+
+    // Secrets or epoch keys that do not match the chain this machine trusts.
+    let rotated = end_of(&rotation.secrets, &rotation.keys);
+    assert_eq!(
+        rotation::rotate(&plan, &fleet.secrets, &fleet.keys, &rotated, &id(0xd1), 1).unwrap_err(),
+        Error::Chain("the old key is not the trusted chain's")
+    );
+    let stale = ChainEnd {
+        epoch: 3,
+        ..fleet.end()
+    };
+    assert_eq!(
+        rotation::rotate(&plan, &fleet.secrets, &fleet.keys, &stale, &id(0xd1), 1).unwrap_err(),
+        Error::Chain("the epoch keys are not at the trusted chain's end")
+    );
+}
+
+/// The chain end a machine holding `secrets` and `keys` trusts.
+fn end_of(secrets: &AccountSecrets, keys: &EpochKeys) -> ChainEnd {
+    ChainEnd {
+        epoch: keys.latest().epoch(),
+        aspk: secrets.aspk(),
+    }
 }
 
 fn rotate_once(fleet: &Fleet, old: &AccountSecrets, keys: &EpochKeys) -> rotation::Rotation {
@@ -1254,10 +1292,22 @@ fn rotate_once(fleet: &Fleet, old: &AccountSecrets, keys: &EpochKeys) -> rotatio
         &fleet.list_under(old),
         &RemovedDevices::default(),
     );
-    rotation::rotate(&plan, old, keys, &id(0xd1), 1_800_000_000).unwrap()
+    rotation::rotate(
+        &plan,
+        old,
+        keys,
+        &end_of(old, keys),
+        &id(0xd1),
+        1_800_000_000,
+    )
+    .unwrap()
 }
 
 impl Fleet {
+    fn end(&self) -> ChainEnd {
+        end_of(&self.secrets, &self.keys)
+    }
+
     /// The device list as it reads once every device is certified by `secrets`.
     fn list_under(&self, secrets: &AccountSecrets) -> DeviceList {
         DeviceList {
@@ -1677,7 +1727,16 @@ fn computed_vectors() -> Value {
         &rotation_nonces[2],
         &ikm_e,
     ]);
-    let rotation = rotate_with(&mut rng, &plan, &secrets, &keys, &id(0xd1), 1_800_000_000).unwrap();
+    let rotation = rotate_with(
+        &mut rng,
+        &plan,
+        &secrets,
+        &keys,
+        &end_of(&secrets, &keys),
+        &id(0xd1),
+        1_800_000_000,
+    )
+    .unwrap();
     assert!(rng.is_empty());
 
     // A pairing with both sides' random values written down.

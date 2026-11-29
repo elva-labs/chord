@@ -164,8 +164,9 @@ fn rekey_info(account: &Id, device: &Id, to: u32) -> Vec<u8> {
 
 /// Steps 5 to 9 of a new account key, once the user has confirmed the
 /// plan. `old` are the secrets of the current key, `keys` the epoch keys it
-/// holds, `this_device` the rotating machine, which must be among those
-/// kept, and `created` the time of the statement.
+/// holds, `trusted` the chain end this machine last verified, which `old`
+/// and `keys` must match, `this_device` the rotating machine, which must be
+/// among those kept, and `created` the time of the statement.
 ///
 /// The new certificates keep each device's keys and the time of the
 /// certificate they replace.
@@ -173,10 +174,19 @@ pub fn rotate(
     plan: &RotationPlan,
     old: &AccountSecrets,
     keys: &EpochKeys,
+    trusted: &ChainEnd,
     this_device: &Id,
     created: u64,
 ) -> Result<Rotation, Error> {
-    rotate_with(&mut rng::os(), plan, old, keys, this_device, created)
+    rotate_with(
+        &mut rng::os(),
+        plan,
+        old,
+        keys,
+        trusted,
+        this_device,
+        created,
+    )
 }
 
 pub(crate) fn rotate_with(
@@ -184,9 +194,18 @@ pub(crate) fn rotate_with(
     plan: &RotationPlan,
     old: &AccountSecrets,
     keys: &EpochKeys,
+    trusted: &ChainEnd,
     this_device: &Id,
     created: u64,
 ) -> Result<Rotation, Error> {
+    if old.aspk() != trusted.aspk {
+        return Err(Error::Chain("the old key is not the trusted chain's"));
+    }
+    if keys.latest().epoch() != trusted.epoch {
+        return Err(Error::Chain(
+            "the epoch keys are not at the trusted chain's end",
+        ));
+    }
     if !plan.keep.iter().any(|cert| cert.device_id == *this_device) {
         return Err(Error::Malformed("the rotating device is not kept"));
     }
