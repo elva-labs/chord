@@ -257,7 +257,8 @@ impl Api {
     }
 
     /// `POST /v1/transcripts/<session>/segments/<n>/commit`. Committing it
-    /// again answers with the transcript as it is and no sessions removed.
+    /// again changes nothing of the segment and answers with the transcript
+    /// as it is. `evicted` lists only the sessions that call removed.
     pub fn commit_segment(&self, session: &Id, seq: u32) -> Result<CommitResult, Error> {
         let path = format!("transcripts/{session}/segments/{seq}/commit");
         self.call(Call::change(Method::Post, path).listing().repeatable())
