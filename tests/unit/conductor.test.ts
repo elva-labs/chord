@@ -132,7 +132,7 @@ import { pickResume, resume } from "$lib/resume.svelte";
 import { AGENT_READS_ONLY, agentNote, OUTCOME_ASK, UNANSWERED_END, UNANSWERED_HEAD } from "$lib/instructions";
 import { harnesses } from "$lib/harness.svelte";
 import { resetSessionKinds, sessionKinds } from "$lib/sessionKind.svelte";
-import { agentOfRow, agentStartsAt, forgetAgentRow } from "$lib/sessionAgents.svelte";
+import { agentOfRow, agentStartsAt, forgetAgentRow, ownStartsAt } from "$lib/sessionAgents.svelte";
 import { agents } from "$lib/agents.svelte";
 import { CODEX_DEFAULT } from "$lib/models";
 
@@ -7709,6 +7709,66 @@ describe("a start that names an agent to work as", () => {
     expect(row.model).toBeNull();
     expect(agentStartsAt(row.key)).toBeNull();
     expect(agentOfRow(row.key, null)?.title).toBe("Reviewer");
+  });
+
+  it("starts at the effort the start names before the agent's, and at the agent's before none", async () => {
+    const own = await startAllowed(
+      call("start", { project: A, prompt: "Check it", agent: "reviewer", harness: "claude-code", effort: "max" }, { session: "caller-1" }),
+      "pty-1",
+      "sid-own",
+    );
+    expect(ownStartsAt(own.key)).toBe("max");
+    expect(agentStartsAt(own.key)).toBe("high");
+    const agents = await startAllowed(
+      call("start", { project: A, prompt: "Check it too", agent: "reviewer" }, { session: "caller-1" }),
+      "pty-2",
+      "sid-agent",
+    );
+    expect(ownStartsAt(agents.key)).toBeNull();
+    expect(agentStartsAt(agents.key)).toBe("high");
+    const none = await startAllowed(
+      call("start", { project: A, prompt: "No agent", harness: "claude-code" }, { session: "caller-1" }),
+      "pty-3",
+      "sid-none",
+    );
+    expect(ownStartsAt(none.key)).toBeNull();
+    expect(agentStartsAt(none.key)).toBeNull();
+  });
+
+  it("leaves the agent's effort off where the start runs another model than the agent's", async () => {
+    const row = await startAllowed(
+      call("start", { project: A, prompt: "Check it", agent: "reviewer", harness: "claude-code", model: "haiku" }, { session: "caller-1" }),
+      "pty-1",
+      "sid-new",
+    );
+    expect(row.model).toBe("haiku");
+    expect(agentStartsAt(row.key)).toBeNull();
+  });
+
+  it("says which effort a start's own runs at", async () => {
+    await startAllowed(
+      call("start", { project: A, prompt: "Go", harness: "claude-code", effort: "XHigh" }, { session: "caller-1" }),
+      "pty-1",
+      "sid-new",
+    );
+    expect(last().content).toContain("It runs at the effort xhigh.");
+  });
+
+  it("refuses an effort with no harness named, and one the harness has no such effort of, with the ones it has", async () => {
+    await handle(call("start", { project: A, prompt: "Go", effort: "high" }, { session: "caller-1" }));
+    expect(last().error).toContain("names the harness too");
+    await handle(call("start", { project: A, prompt: "Go", harness: "codex", effort: "max" }, { session: "caller-1" }));
+    expect(last().error).toBe('"max" is no effort on Codex. The efforts are minimal, low, medium, high, xhigh.');
+    await handle(call("start", { project: A, prompt: "Go", harness: "claude-code", effort: "fast" }, { session: "caller-1" }));
+    expect(last().error).toContain("The efforts are low, medium, high, xhigh, max.");
+    expect(forProject(A)).toHaveLength(0);
+  });
+
+  it("refuses an effort for a start that runs in a terminal", async () => {
+    resetSessionKinds();
+    await handle(call("start", { project: A, prompt: "Go", harness: "claude-code", effort: "high" }, { session: "caller-1" }));
+    expect(last().error).toContain("runs in a terminal here, which takes no effort from a start");
+    expect(forProject(A)).toHaveLength(0);
   });
 
   it("still reads a harness's name as the harness, as starts named it before", async () => {

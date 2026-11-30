@@ -1069,6 +1069,7 @@ pub fn start_tool() -> Value {
                 "harness": harness_schema(&crate::adapter::harnesses()),
                 "agent": { "type": "string", "description": "An agent of the user's for the session to work as, by its title, such as Reviewer: the session is told the agent's description ahead of the prompt, reads only where the agent does, and runs on the agent's model and effort unless the start or its step names another harness or model. Only for a harness that runs as a conversation in Chord; a title there is no agent of is refused with the ones there are. Left out, the session works as none. A harness's name, claude-code or codex, is still read as harness for one more release." },
                 "model": { "type": "string", "description": "The model to run the session on, by the name the harness takes on its command line: an alias such as sonnet or opus, or a model's full name. The harness is named with it, since a model's name belongs to one harness. Chosen here, before the session's first turn, rather than sent to it afterwards. The harness's own default when left out." },
+                "effort": { "type": "string", "description": "The effort to run the session at, by the name the harness takes, such as low, high or xhigh, from its first turn. Needs the harness, like model; the nearest lower one where the model takes none such, which the answer says. The agent's own, else the account's, when left out." },
                 "account": { "type": "string", "description": "The account to run the session under, by the name the user gave it in Chord's settings, or Default for the harnesses' own login: a login kept apart from the others. Left out, it is the one you run under when the user started you under an account other than your project's, and the project's own otherwise. Name one only when the user asked for the work under a particular account, or to move work to the other login once the one you run under has reached its usage limit; a start under another account than yours is put to the user." },
                 "worktree": { "type": "boolean", "description": "True to run in a worktree of its own, on a branch named after it, so its changes stay off the branch the user is on." },
                 "session": { "type": "string", "description": "The id of a session you started before, or enough of its start to tell it from your other sessions, eight characters at least, to resume it instead of starting a new one, listed or not. It comes back where it ran, worktree and all, in the step it was started for; project and worktree are then taken from it, and the prompt is optional." },
@@ -3681,6 +3682,10 @@ mod tests {
             "string"
         );
         assert_eq!(
+            start["inputSchema"]["properties"]["effort"]["type"],
+            "string"
+        );
+        assert_eq!(
             start["inputSchema"]["properties"]["session"]["type"],
             "string"
         );
@@ -4439,6 +4444,26 @@ mod tests {
         assert_eq!(call.session.as_deref(), Some("s-1"));
         // The answer is taken away once it has been read.
         assert!(!show::answer_path(&home, &call.id).exists());
+    }
+
+    #[test]
+    fn a_start_s_effort_reaches_the_request_as_it_was_given_and_the_apps_refusal_comes_back() {
+        let home = home("conduct-start-effort");
+        answer_the_conduct_call(
+            &home,
+            Answer {
+                content: None,
+                error: Some("xtreme is no effort on claude-code. They are low, medium, high, xhigh and max.".into()),
+            },
+        );
+        let answer = handle_within(&home, Path::new("/p"), Some("s-1"), r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"start","arguments":{"project":"/p","prompt":"go","harness":"claude-code","model":"opus","effort":"xtreme"}}}"#, Duration::from_secs(10)).unwrap();
+        assert_eq!(answer["result"]["isError"], true);
+        let Request::Conduct(call) = first(&home) else {
+            panic!("not a conduct request");
+        };
+        assert_eq!(call.arguments["effort"], "xtreme");
+        assert_eq!(call.arguments["harness"], "claude-code");
+        assert_eq!(call.arguments["model"], "opus");
     }
 
     #[test]

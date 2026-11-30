@@ -223,7 +223,7 @@ A start can name an [agent](reference/settings.md#agents) to work as with
 `agent`, by its title among the agents in the settings and those installed
 for the project. Its description goes ahead of the prompt, the session
 reads only where the agent does, and the agent's effort applies where the
-session runs on the agent's harness. The agent's model runs where the start
+session runs on the agent's harness and model. The agent's model runs where the start
 names none, the session runs on the agent's harness, and no workflow step
 limits the models a start may run. A title no agent has is refused with the
 titles there are, and so is an agent for a harness set to run in a
@@ -235,6 +235,18 @@ of work when it starts it rather than sending a model command afterwards.
 A model's name belongs to one harness, so a start that names a model names
 the harness too, and one that leaves the harness out is refused rather than
 given the project's last.
+A start can name an effort with `effort`, by the name the harness takes:
+`low`, `medium`, `high`, `xhigh` and `max` for Claude Code, and `minimal`,
+`low`, `medium`, `high` and `xhigh` for Codex. It holds from the session's
+first turn, goes before the agent's effort and before what the account's
+settings keep for the model, and may be named for a workflow step that fixes
+the model. An effort's name belongs to one harness, so a start that names an
+effort names the harness too, as it does for a model. A name the harness has
+no effort of is refused with the names it has, and so is an effort for a
+harness set to run in a terminal, which takes none from a start. Where the
+model does not take the effort named, the session runs at the nearest lower
+one it does, as a new session the user starts does, and the answer says which
+effort it runs at. Resuming a session with `effort` works the same way.
 A start that names no model, for a step that names none either, runs one
 model below its starter's when both run Claude Code, the starter is a
 conversation, whose harness reports the model it runs on, and that model is

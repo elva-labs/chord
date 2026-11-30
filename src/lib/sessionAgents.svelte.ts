@@ -40,6 +40,9 @@ const byRow = $state<Record<string, SessionAgent | null>>({});
 const ahead = new Map<string, string>();
 /** The effort a started row's first run starts at, its agent's. */
 const startsAt = new Map<string, string>();
+/** The effort a start named for the row's first run, which goes before
+    its agent's. */
+const startsOwn = new Map<string, string>();
 let byId: Map<string, SessionAgent> | null = null;
 /** The agent last picked for a new session in each project, by its key,
     or null where none was: the window's own memory, kept between runs on
@@ -120,6 +123,18 @@ export function startAs(key: string, agent: { key: string; title: string; readsO
 export function startAtEffort(key: string, effort: string | null) {
   if (effort !== null) startsAt.set(key, effort);
   else startsAt.delete(key);
+}
+
+/** The row's first run starts at `effort`, the one its starter named, or
+    at what its agent and the account say where that is null. */
+export function startAtOwnEffort(key: string, effort: string | null) {
+  if (effort !== null) startsOwn.set(key, effort);
+  else startsOwn.delete(key);
+}
+
+/** The effort the row's starter named for its first run, or null. */
+export function ownStartsAt(key: string): string | null {
+  return startsOwn.get(key) ?? null;
 }
 
 /** The effort the row's agent has its session start at, or null for the

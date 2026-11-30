@@ -10,6 +10,7 @@ import {
   agentOfRow,
   agentReadsOnly,
   agentStartsAt,
+  ownStartsAt,
   forgetAgentRow,
   keepLastAgent,
   pickAgent,
@@ -800,10 +801,12 @@ async function begin(key: string, link: Link, starting: Session, told: Told) {
   settleAutoResume(key);
   const mode = startMode(starting, link);
   starting.modeNamed = mode ?? null;
-  // A session started as an agent starts at the agent's effort, and one
-  // taken up again at the effort it last ran at, each lowered as a carried
-  // one is where its model does not take it.
+  // A session started at an effort its starter named starts there, else
+  // as an agent at the agent's effort, and one taken up again at the
+  // effort it last ran at, each lowered as a carried one is where its
+  // model does not take it.
   const startsAt =
+    ownStartsAt(key) ??
     (switches.agents ? agentStartsAt(key) : null) ??
     (starting.resumedFrom === null ? null : (ranOn(starting.resumedFrom, starting.agent)?.effort ?? null));
   const kept = carriedFor(starting);
@@ -1150,15 +1153,29 @@ async function fallBackCarried(key: string, link: Link, session: Session, carrie
     }
   }
   if (carried.effort !== null && change.model === undefined) {
-    const efforts = link.conversation.efforts;
-    if (efforts.length > 0 && !efforts.includes(carried.effort) && ready.effort !== carried.effort) {
-      const effort = lowerEffort(carried.effort, efforts, effortScale(ready.models));
-      if (effort !== null && effort !== ready.effort) change.effort = effort;
-    }
+    const effort = nearestEffort(link, ready, carried.effort);
+    if (effort !== carried.effort && effort !== ready.effort) change.effort = effort;
   }
   if (Object.keys(change).length === 0) return;
   await configure(key, change, false);
   for (const message of said) link.conversation.apply({ type: "notice", level: "info", message });
+}
+
+/** The effort a session runs at when it was asked to run at `effort`: that
+    one where the model takes it or lists none, else the nearest lower. */
+function nearestEffort(link: Link, ready: Ready, effort: string): string {
+  const efforts = link.conversation.efforts;
+  if (efforts.length === 0 || efforts.includes(effort) || ready.effort === effort) return effort;
+  return lowerEffort(effort, efforts, effortScale(ready.models)) ?? effort;
+}
+
+/** The effort the row's session runs at, which was asked to start at
+    `asked`: the same where the model takes it, the nearest lower where it
+    does not, and `asked` while the agent has not said. */
+export function effortRunsAt(key: string, asked: string): string {
+  const link = linkOf(key);
+  const ready = link?.conversation.ready ?? null;
+  return link === null || ready === null ? asked : nearestEffort(link, ready, asked);
 }
 
 /** The efforts from the least to the most, for an effort none of the
