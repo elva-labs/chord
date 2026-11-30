@@ -127,10 +127,12 @@ down without asking anyone. Chord tells the thread who reviews when it
 starts or resumes it and with every message, and reads the mode back from
 what the thread reports, so a thread the user's configuration sets to
 Codex's reviewer with the same policy and sandbox shows as auto review.
-Each decision shows in the conversation as a notice with the risk the
-reviewer saw and its reason: one it allowed as information, one it turned
-down or did not decide in time as a warning, and the command it turned
-down ends as failed. The tool calls it answers include those of Chord's
+A request it turned down or did not decide on in time shows in the
+conversation as a warning with the risk the reviewer saw and its reason,
+and the command it turned down ends as failed. The requests it allowed are
+counted, and the turn's end says how many. A failed review, and a turn
+whose reviewer turned down too many requests, show as warnings of their
+own. The tool calls it answers include those of Chord's
 own tools that ask as the policy says (see
 [hooks](hooks.md#the-agents-tools)), so in auto review a session may start
 sessions in its own project, which begin in auto review too, act in
@@ -139,7 +141,10 @@ sessions, and type a command into a terminal, without asking the user. Nothing i
 a question the agent asks the user still does. While the session reads
 only, or is in a team's run, its approvals go to the user instead, since
 reading only and the run's holds are kept by answering them, and the mode
-still shows as auto review.
+still shows as auto review. The first turn of such a stretch says so once.
+A thread that reports Codex's reviewer though Chord sent the user, as a
+requirement of the user's Codex configuration may force, gets a warning
+once.
 
 In a folder that is a linked worktree of a repository, git keeps the
 worktree's index, branches and objects in the repository's own git

@@ -5553,12 +5553,9 @@ fn the_reviewer_s_decisions_show_in_the_conversation_with_their_reasons() {
                     .into(),
         }]
     );
+    // What it allowed adds no line of its own.
     let tool = json!({"type": "mcpToolCall", "server": "spike", "toolName": "post_note"});
-    assert!(matches!(
-        &events(&mut driver, &[done("approved", tool)])[..],
-        [Event::Notice { level: NoticeLevel::Info, message }]
-        if message.starts_with("Codex's reviewer allowed the spike tool post_note (high risk): ")
-    ));
+    assert_eq!(events(&mut driver, &[done("approved", tool.clone())]), []);
     let network = json!({"type": "networkAccess", "host": "example.com", "port": 443,
                          "protocol": "https", "target": "example.com:443"});
     assert!(matches!(
@@ -5608,4 +5605,96 @@ fn the_reviewer_s_decisions_show_in_the_conversation_with_their_reasons() {
         ),
         []
     );
+    // The turn's end says how many it allowed, once.
+    let ended = events(
+        &mut driver,
+        &[done("approved", tool.clone()), completed("completed")],
+    );
+    assert!(
+        matches!(&ended[..], [Event::Notice { level: NoticeLevel::Info, message }, Event::TurnEnded { .. }]
+            if message == "Codex's reviewer allowed 2 requests in this turn."),
+        "{ended:?}"
+    );
+    turn(&mut driver, M2);
+    let ended = events(&mut driver, &[completed("completed")]);
+    assert!(matches!(&ended[..], [Event::TurnEnded { .. }]), "{ended:?}");
+}
+
+#[test]
+fn approvals_held_for_the_user_are_told_once_as_a_turn_begins() {
+    let (mut driver, _, _) = ready_in("auto-review", "user", |launch| {
+        launch.reads_only = true;
+    });
+    let told = |events: &[Event]| {
+        events
+            .iter()
+            .filter_map(|event| match event {
+                Event::Notice { level, message } => Some((*level, message.clone())),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let first = turn(&mut driver, M1);
+    assert_eq!(
+        told(&first),
+        [(
+            NoticeLevel::Info,
+            "Approvals come to you rather than to Codex's reviewer while this session reads only."
+                .to_string()
+        )]
+    );
+    events(&mut driver, &[completed("completed")]);
+    assert_eq!(told(&turn(&mut driver, M2)), []);
+    events(&mut driver, &[completed("completed")]);
+    // Given back to the reviewer and held again, it is told again.
+    driver.control(&Control::SetReadsOnly(false)).unwrap();
+    assert_eq!(told(&turn(&mut driver, M1)), []);
+    events(&mut driver, &[completed("completed")]);
+    driver.control(&Control::SetReadsOnly(true)).unwrap();
+    assert_eq!(told(&turn(&mut driver, M2)).len(), 1);
+    // A session in Auto has nothing held to tell.
+    let (mut driver, _, _) = ready_in("auto", "user", |launch| {
+        launch.reads_only = true;
+    });
+    assert_eq!(told(&turn(&mut driver, M1)), []);
+}
+
+#[test]
+fn a_thread_that_reports_its_own_reviewer_while_held_is_warned_of_once() {
+    let (mut driver, start, out) = ready_in("auto-review", "auto_review", |launch| {
+        launch.reads_only = true;
+    });
+    assert_eq!(start["approvalsReviewer"], "user");
+    assert_eq!(ready_mode(&out).as_deref(), Some("auto-review"));
+    let warned: Vec<&String> = out
+        .iter()
+        .filter_map(|event| match event {
+            Event::Notice {
+                level: NoticeLevel::Warning,
+                message,
+            } => Some(message),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(warned.len(), 1, "{out:?}");
+    assert!(warned[0].starts_with("Codex's reviewer answers this session's approvals though Chord asked for them to come to you while it reads only."));
+    // Said again, it is not repeated.
+    let settings = notification(
+        "thread/settings/updated",
+        json!({"threadId": THREAD, "threadSettings": {"model": "gpt-a",
+               "approvalPolicy": "on-request", "approvalsReviewer": "auto_review",
+               "sandboxPolicy": {"type": "readOnly"}}}),
+    );
+    let again = events(&mut driver, &[settings]);
+    assert!(
+        !again
+            .iter()
+            .any(|event| matches!(event, Event::Notice { .. })),
+        "{again:?}"
+    );
+    // Where nothing is held, a thread's own reviewer is its mode.
+    let (_, _, out) = ready_in("auto-review", "auto_review", |_| {});
+    assert!(!out
+        .iter()
+        .any(|event| matches!(event, Event::Notice { .. })));
 }

@@ -1001,6 +1001,16 @@ struct AppServer {
     /// of the mode's own, since the session reads only or is in a team's
     /// run, so a thread that reports the user is still in the mode.
     reviewer_held: bool,
+    /// Who the thread was last sent as its reviewer.
+    reviewer_sent: &'static str,
+    /// Whether the conversation was told that approvals come to the user
+    /// while the reviewer is held, since it last was not.
+    held_told: bool,
+    /// Whether the conversation was told that the thread reports Codex's
+    /// reviewer though Chord sent the user, since it last did not.
+    unheld_told: bool,
+    /// How many requests Codex's reviewer allowed in the turn running.
+    reviews_allowed: usize,
 
     /// The turn running, once its id is known.
     turn: Option<String>,
@@ -1658,6 +1668,10 @@ impl AppServer {
             configured_model: None,
             workspace: None,
             reviewer_held: false,
+            reviewer_sent: USER,
+            held_told: false,
+            unheld_told: false,
+            reviews_allowed: 0,
             turn: None,
             starting: None,
             offering: None,
@@ -1912,7 +1926,68 @@ impl AppServer {
             mode.reviewer
         };
         self.reviewer_held = reviewer != mode.reviewer;
+        if !self.reviewer_held {
+            self.held_told = false;
+        }
+        self.reviewer_sent = reviewer;
         reviewer
+    }
+
+    /// Why approvals come to the user in place of Codex's reviewer: the
+    /// session reads only, or is in a team's run.
+    fn held_because(&self) -> &'static str {
+        if self.reads_only {
+            "reads only"
+        } else {
+            "is in a team's run"
+        }
+    }
+
+    /// Says once, as a turn begins, that approvals come to the user while
+    /// the session's mode has Codex's reviewer answer them, until the
+    /// reviewer is the mode's own again.
+    fn tell_held(&mut self, out: &mut Reading) {
+        if !self.reviewer_held || self.held_told {
+            return;
+        }
+        self.held_told = true;
+        let why = self.held_because();
+        self.notice(
+            NoticeLevel::Info,
+            Some(format!(
+                "Approvals come to you rather than to Codex's reviewer while this session {why}."
+            )),
+            out,
+        );
+    }
+
+    /// Warns once where the thread reports a reviewer other than the user
+    /// though Chord sent the user while the session reads only or is in a
+    /// team's run, as a requirement of Codex's configuration may force:
+    /// what that holds then rests on a review stopping the turn.
+    fn reviewer_reported(&mut self, reported: &Value, out: &mut Reading) {
+        let own = !reported.is_null() && reviewer_name(reported) != USER;
+        if !own {
+            if !reported.is_null() {
+                self.unheld_told = false;
+            }
+            return;
+        }
+        let holds = self.reviewer_sent == USER && (self.reads_only || self.in_run());
+        if !holds || self.unheld_told {
+            return;
+        }
+        self.unheld_told = true;
+        let why = self.held_because();
+        self.notice(
+            NoticeLevel::Warning,
+            Some(format!(
+                "Codex's reviewer answers this session's approvals though Chord asked for them \
+                 to come to you while it {why}. A review of a held push or of network access, \
+                 or any while the session reads only, stops the turn."
+            )),
+            out,
+        );
     }
 
     /// The mode a thread's settings make. A reviewer of the user that
@@ -1981,6 +2056,7 @@ impl AppServer {
                 &started["approvalsReviewer"],
             )
             .or(self.start_mode.clone());
+        self.reviewer_reported(&started["approvalsReviewer"], out);
         self.ready = true;
         out.events.push(Event::Ready {
             session_id: thread,
@@ -2266,6 +2342,7 @@ impl AppServer {
                 out.writes.push(line);
             }
         }
+        self.tell_held(out);
     }
 
     /// Codex took a message, as the turn named, where it named one.
@@ -2475,6 +2552,14 @@ impl AppServer {
         self.calls.clear();
         self.streamed.clear();
         self.compacting.clear();
+        let allowed = match std::mem::take(&mut self.reviews_allowed) {
+            0 => None,
+            1 => Some("Codex's reviewer allowed one request in this turn.".to_string()),
+            many => Some(format!(
+                "Codex's reviewer allowed {many} requests in this turn."
+            )),
+        };
+        self.notice(NoticeLevel::Info, allowed, out);
         let end = Event::TurnEnded {
             outcome,
             error,
@@ -2780,17 +2865,18 @@ impl AppServer {
         );
     }
 
-    /// A review by Codex's reviewer is over: what it allowed, turned down
-    /// or did not decide in time, and why, as a notice in the conversation.
-    /// A review cut short with its turn says nothing.
+    /// A review by Codex's reviewer is over. What it turned down or did not
+    /// decide in time shows as a notice in the conversation, with why; what
+    /// it allowed is counted, and the turn's end says how many. A review
+    /// cut short with its turn says nothing.
     fn review_completed(&mut self, params: &Value, out: &mut Reading) {
         let review = &params["review"];
         let what = reviewed(&params["action"]);
         let verdict = match review["status"].as_str() {
-            Some("approved") => (
-                NoticeLevel::Info,
-                format!("Codex's reviewer allowed {what}"),
-            ),
+            Some("approved") => {
+                self.reviews_allowed += 1;
+                return;
+            }
             Some("denied") => (
                 NoticeLevel::Warning,
                 format!("Codex's reviewer turned down {what}"),
@@ -2947,6 +3033,7 @@ impl AppServer {
                         &settings["approvalsReviewer"],
                     )
                     .filter(|_| self.changes.mode.is_none() && own_sandbox);
+                self.reviewer_reported(&settings["approvalsReviewer"], out);
                 for (now, new) in [(&mut self.model, model), (&mut self.mode, mode)] {
                     if new.is_some() && new != *now {
                         *now = new;
