@@ -1,0 +1,320 @@
+//! One method per endpoint, in the order and groups the design lists them.
+
+use super::{check_kind, check_record_id, record_path, Api, Call, Error};
+use crate::account_crypto::wire::{
+    Account, AccountKeys, AccountSettings, AnswerPairing, Asset, AssetList, BeginAsset,
+    BeginSegment, Changes, CommitResult, CreateKeys, Device, DeviceList, Download, EvictResult,
+    EvictTranscripts, FinishPairing, HistoryList, Id, Pairing, PairingList, PutRecord, Record,
+    RecordPage, RegisterDevice, RotateKeys, SealedAccountKey, StartPairing, Transcript,
+    TranscriptPage, UpdateDevice, Upload, WriteResult,
+};
+use crate::account_signin::http::Method;
+
+/// What `GET /v1/history` lists: the whole account, a kind, or one record
+/// of a kind, a page at a time.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct HistoryQuery<'a> {
+    pub kind: Option<&'a str>,
+    /// A record of `kind`; it needs the kind.
+    pub id: Option<&'a str>,
+    /// At most this many entries; the API takes at most 500.
+    pub limit: Option<u32>,
+    /// The `next` of the page before.
+    pub cursor: Option<&'a str>,
+}
+
+/// The account.
+impl Api {
+    /// `GET /v1/account`.
+    pub fn account(&self) -> Result<Account, Error> {
+        self.call(Call::get("account".into()))
+    }
+
+    /// `PUT /v1/account/settings`.
+    pub fn put_account_settings(
+        &self,
+        settings: &AccountSettings,
+    ) -> Result<AccountSettings, Error> {
+        self.call(Call::change(Method::Put, "account/settings".into()).json(settings)?)
+    }
+
+    /// `POST /v1/account/sign-out-everywhere`.
+    pub fn sign_out_everywhere(&self) -> Result<(), Error> {
+        self.call_empty(Call::change(
+            Method::Post,
+            "account/sign-out-everywhere".into(),
+        ))
+    }
+
+    /// `POST /v1/account/reset`.
+    pub fn reset_account(&self) -> Result<(), Error> {
+        self.call_empty(Call::change(Method::Post, "account/reset".into()))
+    }
+
+    /// `DELETE /v1/account`. It needs a sign-in made in the last ten
+    /// minutes.
+    pub fn delete_account(&self) -> Result<(), Error> {
+        self.call_empty(Call::change(Method::Delete, "account".into()))
+    }
+}
+
+/// The keys.
+impl Api {
+    /// `GET /v1/account/keys`, with the rotation statements for every epoch
+    /// above `after_epoch`, or all of them.
+    pub fn account_keys(&self, after_epoch: Option<u32>) -> Result<AccountKeys, Error> {
+        self.call(Call::get("account/keys".into()).query("after_epoch", after_epoch))
+    }
+
+    /// `PUT /v1/account/keys`, made by the first machine. Another machine
+    /// that got there first is [`Error::KeysExist`].
+    pub fn create_account_keys(&self, keys: &CreateKeys) -> Result<Device, Error> {
+        self.call(Call::change(Method::Put, "account/keys".into()).json(keys)?)
+    }
+
+    /// `POST /v1/account/keys/rotate`.
+    pub fn rotate_account_keys(&self, rotation: &RotateKeys) -> Result<AccountKeys, Error> {
+        self.call(Call::change(Method::Post, "account/keys/rotate".into()).json(rotation)?)
+    }
+
+    /// `GET /v1/devices/me/sealed-key`.
+    pub fn sealed_account_key(&self) -> Result<SealedAccountKey, Error> {
+        self.call(Call::get("devices/me/sealed-key".into()))
+    }
+}
+
+/// The devices.
+impl Api {
+    /// `GET /v1/devices`.
+    pub fn devices(&self) -> Result<DeviceList, Error> {
+        self.call(Call::get("devices".into()))
+    }
+
+    /// `POST /v1/devices`.
+    pub fn register_device(&self, device: &RegisterDevice) -> Result<Device, Error> {
+        self.call(Call::change(Method::Post, "devices".into()).json(device)?)
+    }
+
+    /// `PATCH /v1/devices/me`.
+    pub fn update_this_device(&self, update: &UpdateDevice) -> Result<Device, Error> {
+        self.call(Call::change(Method::Patch, "devices/me".into()).json(update)?)
+    }
+
+    /// `DELETE /v1/devices/me`.
+    pub fn remove_this_device(&self) -> Result<(), Error> {
+        self.call_empty(Call::change(Method::Delete, "devices/me".into()))
+    }
+
+    /// `DELETE /v1/devices/<id>`.
+    pub fn remove_device(&self, device: &Id) -> Result<(), Error> {
+        self.call_empty(Call::change(Method::Delete, format!("devices/{device}")))
+    }
+}
+
+/// The records and the change feed.
+impl Api {
+    /// `GET /v1/records`: one page of the account's records, or of one
+    /// kind's, from the `next` of the page before. A page can hold no
+    /// records and still carry a cursor; the listing ends at the page
+    /// without one.
+    pub fn records(&self, kind: Option<&str>, after: Option<&str>) -> Result<RecordPage, Error> {
+        kind.map(check_kind).transpose()?;
+        self.call(
+            Call::get("records".into())
+                .query("kind", kind)
+                .query("after", after)
+                .listing(),
+        )
+    }
+
+    /// `GET /v1/records/<kind>/<id>`.
+    pub fn record(&self, kind: &str, id: &str) -> Result<Record, Error> {
+        self.call(Call::get(record_path("records", kind, id)?))
+    }
+
+    /// `PUT /v1/records/<kind>/<id>`. A version other than the current one
+    /// is [`Error::Conflict`] with the record as it is now.
+    pub fn put_record(
+        &self,
+        kind: &str,
+        id: &str,
+        record: &PutRecord,
+    ) -> Result<WriteResult, Error> {
+        let path = record_path("records", kind, id)?;
+        self.call(Call::change(Method::Put, path).json(record)?)
+    }
+
+    /// `DELETE /v1/records/<kind>/<id>?if_version=<n>`.
+    pub fn delete_record(
+        &self,
+        kind: &str,
+        id: &str,
+        if_version: u64,
+    ) -> Result<WriteResult, Error> {
+        let path = record_path("records", kind, id)?;
+        self.call(Call::change(Method::Delete, path).query("if_version", Some(if_version)))
+    }
+
+    /// `GET /v1/history`: one page of the versions kept. A page can hold no
+    /// entries and still carry a cursor.
+    pub fn history(&self, query: &HistoryQuery<'_>) -> Result<HistoryList, Error> {
+        if query.id.is_some() && query.kind.is_none() {
+            return Err(Error::NotSent("a record id without its kind"));
+        }
+        query.kind.map(check_kind).transpose()?;
+        query.id.map(check_record_id).transpose()?;
+        self.call(
+            Call::get("history".into())
+                .query("kind", query.kind)
+                .query("id", query.id)
+                .query("limit", query.limit)
+                .query("cursor", query.cursor)
+                .listing(),
+        )
+    }
+
+    /// `GET /v1/history/<kind>/<id>/<version>`.
+    pub fn history_record(&self, kind: &str, id: &str, version: u64) -> Result<Record, Error> {
+        let path = record_path("history", kind, id)?;
+        self.call(Call::get(format!("{path}/{version}")))
+    }
+
+    /// `GET /v1/changes?since=<n>`: the changes after `since`, at most
+    /// `limit` of them (200 unless given, and the API takes at most 500).
+    /// `more` says whether more follow; a page can hold none and still move
+    /// the position on.
+    pub fn changes(&self, since: u64, limit: Option<u32>) -> Result<Changes, Error> {
+        self.call(
+            Call::get("changes".into())
+                .query("since", Some(since))
+                .query("limit", limit)
+                .listing(),
+        )
+    }
+}
+
+/// The pairings.
+impl Api {
+    /// `POST /v1/pairings`, made by the joining machine.
+    pub fn start_pairing(&self, start: &StartPairing) -> Result<Pairing, Error> {
+        self.call(Call::change(Method::Post, "pairings".into()).json(start)?)
+    }
+
+    /// `GET /v1/pairings`: those pending or answered.
+    pub fn pairings(&self) -> Result<PairingList, Error> {
+        self.call(Call::get("pairings".into()))
+    }
+
+    /// `GET /v1/pairings/<id>`.
+    pub fn pairing(&self, pairing: &Id) -> Result<Pairing, Error> {
+        self.call(Call::get(format!("pairings/{pairing}")))
+    }
+
+    /// `POST /v1/pairings/<id>/answer`.
+    pub fn answer_pairing(&self, pairing: &Id, answer: &AnswerPairing) -> Result<Pairing, Error> {
+        let path = format!("pairings/{pairing}/answer");
+        self.call(Call::change(Method::Post, path).json(answer)?)
+    }
+
+    /// `POST /v1/pairings/<id>/decline`.
+    pub fn decline_pairing(&self, pairing: &Id) -> Result<Pairing, Error> {
+        self.call(Call::change(
+            Method::Post,
+            format!("pairings/{pairing}/decline"),
+        ))
+    }
+
+    /// `POST /v1/pairings/<id>/finish`, made by the joining machine.
+    pub fn finish_pairing(&self, pairing: &Id, finish: &FinishPairing) -> Result<Pairing, Error> {
+        let path = format!("pairings/{pairing}/finish");
+        self.call(Call::change(Method::Post, path).json(finish)?)
+    }
+}
+
+/// The transcripts.
+impl Api {
+    /// `GET /v1/transcripts`: one page of the account's transcripts, removed
+    /// ones included, without their segments.
+    pub fn transcripts(&self, after: Option<&str>) -> Result<TranscriptPage, Error> {
+        self.call(
+            Call::get("transcripts".into())
+                .query("after", after)
+                .listing(),
+        )
+    }
+
+    /// `GET /v1/transcripts/<session>`, with its committed segments.
+    pub fn transcript(&self, session: &Id) -> Result<Transcript, Error> {
+        self.call(Call::get(format!("transcripts/{session}")).listing())
+    }
+
+    /// `POST /v1/transcripts/<session>/segments`: the presigned address to
+    /// put the segment to. Beginning the same segment again answers with
+    /// the same upload and a new address.
+    pub fn begin_segment(&self, session: &Id, segment: &BeginSegment) -> Result<Upload, Error> {
+        let path = format!("transcripts/{session}/segments");
+        self.call(Call::change(Method::Post, path).json(segment)?.repeatable())
+    }
+
+    /// `POST /v1/transcripts/<session>/segments/<n>/commit`. Committing it
+    /// again changes nothing of the segment and answers with the transcript
+    /// as it is. `evicted` lists only the sessions that call removed.
+    pub fn commit_segment(&self, session: &Id, seq: u32) -> Result<CommitResult, Error> {
+        let path = format!("transcripts/{session}/segments/{seq}/commit");
+        self.call(Call::change(Method::Post, path).listing().repeatable())
+    }
+
+    /// `GET /v1/transcripts/<session>/segments/<n>`: the presigned address
+    /// to fetch the segment from.
+    pub fn segment(&self, session: &Id, seq: u32) -> Result<Download, Error> {
+        self.call(Call::get(format!("transcripts/{session}/segments/{seq}")))
+    }
+
+    /// `DELETE /v1/transcripts/<session>`.
+    pub fn delete_transcript(&self, session: &Id) -> Result<(), Error> {
+        self.call_empty(Call::change(
+            Method::Delete,
+            format!("transcripts/{session}"),
+        ))
+    }
+
+    /// `POST /v1/transcripts/evict`.
+    pub fn evict_transcripts(&self, evict: &EvictTranscripts) -> Result<EvictResult, Error> {
+        self.call(Call::change(Method::Post, "transcripts/evict".into()).json(evict)?)
+    }
+}
+
+/// The assets.
+impl Api {
+    /// `GET /v1/assets`: the committed assets.
+    pub fn assets(&self) -> Result<AssetList, Error> {
+        self.call(Call::get("assets".into()))
+    }
+
+    /// `POST /v1/assets`: the presigned address to put the asset to.
+    /// Beginning the same asset again answers with the same upload and a
+    /// new address.
+    pub fn begin_asset(&self, asset: &BeginAsset) -> Result<Upload, Error> {
+        self.call(
+            Call::change(Method::Post, "assets".into())
+                .json(asset)?
+                .repeatable(),
+        )
+    }
+
+    /// `POST /v1/assets/<id>/commit`.
+    pub fn commit_asset(&self, asset: &Id) -> Result<Asset, Error> {
+        let path = format!("assets/{asset}/commit");
+        self.call(Call::change(Method::Post, path).repeatable())
+    }
+
+    /// `GET /v1/assets/<id>`: the presigned address to fetch it from.
+    pub fn asset(&self, asset: &Id) -> Result<Download, Error> {
+        self.call(Call::get(format!("assets/{asset}")))
+    }
+
+    /// `DELETE /v1/assets/<id>`.
+    pub fn delete_asset(&self, asset: &Id) -> Result<(), Error> {
+        self.call_empty(Call::change(Method::Delete, format!("assets/{asset}")))
+    }
+}

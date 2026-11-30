@@ -1091,6 +1091,45 @@ fn a_refresh_that_finds_the_token_already_replaced_uses_it() {
 }
 
 #[test]
+fn a_token_the_api_refused_is_renewed_though_fresh() {
+    let machine = Machine::new();
+    let client = machine.client();
+    machine.signed_in(&client);
+    let (stale, _, _) = tokens_of(&machine.kept().unwrap());
+
+    let renewed = client.renew_access_token(&stale).unwrap();
+
+    assert_ne!(*renewed, stale);
+    assert_eq!(machine.fake.seen(|seen| seen.refreshes), 1);
+    assert_eq!(tokens_of(&machine.kept().unwrap()).0, *renewed);
+    // Another caller that held the same stale token gets the renewed one
+    // without a second refresh.
+    assert_eq!(*client.renew_access_token(&stale).unwrap(), *renewed);
+    assert_eq!(machine.fake.seen(|seen| seen.refreshes), 1);
+}
+
+#[test]
+fn a_renewal_that_finds_the_token_already_replaced_uses_it() {
+    let machine = Machine::new();
+    machine.signed_in(&machine.client());
+    let (stale, _, _) = tokens_of(&machine.kept().unwrap());
+    let client = machine.client_racing(|kept| {
+        let fresh = Tokens::new(
+            copy("replaced-access"),
+            now() + 900,
+            copy("replaced-refresh"),
+        );
+        kept.set_tokens(fresh);
+    });
+
+    assert_eq!(
+        *client.renew_access_token(&stale).unwrap(),
+        "replaced-access"
+    );
+    assert_eq!(machine.fake.seen(|seen| seen.refreshes), 0);
+}
+
+#[test]
 fn invalid_grant_drops_the_session_and_keeps_the_account_key() {
     let machine = Machine::new();
     let client = machine.client();

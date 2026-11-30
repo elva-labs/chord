@@ -36,7 +36,7 @@ impl Endpoints {
 }
 
 /// The issuer's address, parsed, when it is one a sign-in may use.
-pub(super) fn check_issuer(issuer: &str) -> Result<Url, Error> {
+pub(crate) fn check_issuer(issuer: &str) -> Result<Url, Error> {
     let url = Url::parse(issuer).map_err(|_| Error::Address("it is not a URL".into()))?;
     if url.query().is_some() || url.fragment().is_some() || !url.username().is_empty() {
         return Err(Error::Address(

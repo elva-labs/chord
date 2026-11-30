@@ -48,6 +48,7 @@ use zeroize::Zeroizing;
 
 use crate::account_crypto::wire::Id;
 use crate::account_store::{self, AccountStore, Change, Profile, Tokens};
+pub(crate) use discovery::check_issuer;
 use discovery::Endpoints;
 use http::Http;
 use loopback::{Answer, Loopback};
@@ -337,11 +338,29 @@ impl Client {
     /// the session has been dropped. A network failure or an issuer that
     /// does not answer changes nothing kept.
     pub fn access_token(&self) -> Result<Zeroizing<String>, Error> {
+        self.token_other_than(None)
+    }
+
+    /// A new access token in place of `stale`, one the sync API refused
+    /// although its expiry had not passed. The kept token is refreshed when
+    /// it is still `stale` or is not fresh; when another caller has already
+    /// replaced it, the replacement is handed out without a refresh. The
+    /// errors are those of [`Client::access_token`].
+    pub fn renew_access_token(&self, stale: &str) -> Result<Zeroizing<String>, Error> {
+        self.token_other_than(Some(stale))
+    }
+
+    /// A fresh access token that is not `stale`, refreshed when the kept one
+    /// will not do.
+    fn token_other_than(&self, stale: Option<&str>) -> Result<Zeroizing<String>, Error> {
+        let usable = |tokens: &Tokens, now: u64| {
+            is_fresh(tokens, now) && stale.is_none_or(|stale| tokens.access() != stale)
+        };
         let account = self.store.load()?.ok_or(Error::NotSignedIn)?;
         let id = *account.id();
         match account.tokens() {
             None => return Err(Error::NotSignedIn),
-            Some(tokens) if is_fresh(tokens, now()) => return Ok(copy(tokens.access())),
+            Some(tokens) if usable(tokens, now()) => return Ok(copy(tokens.access())),
             Some(_) => {}
         }
         drop(account);
@@ -355,7 +374,7 @@ impl Client {
                 return Ok(Change::Leave(Refreshed::Gone));
             };
             // Another thread or process refreshed while this one waited.
-            if is_fresh(tokens, now) {
+            if usable(tokens, now) {
                 return Ok(Change::Leave(Refreshed::Token(copy(tokens.access()))));
             }
             let refresh = copy(tokens.refresh());

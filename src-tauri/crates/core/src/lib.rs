@@ -6,6 +6,11 @@
 //! [`Sink`]. Rust owns state; whatever is on the other side owns pixels.
 
 pub mod account;
+#[cfg(all(
+    any(target_os = "macos", target_os = "windows", target_os = "linux"),
+    not(target_env = "musl")
+))]
+pub mod account_api;
 pub mod account_crypto;
 #[cfg(all(
     any(target_os = "macos", target_os = "windows", target_os = "linux"),
