@@ -342,6 +342,7 @@ impl Client {
                 return Ok(Change::Leave(Refreshed::Token(copy(tokens.access()))));
             }
             let refresh = copy(tokens.refresh());
+            let held_device = oauth::device_of(tokens.access(), &id).ok();
             match oauth::refresh(&*self.http, &endpoints, &refresh) {
                 Ok(TokenAnswer {
                     access,
@@ -349,6 +350,13 @@ impl Client {
                     expires_in,
                     ..
                 }) => {
+                    // A token for another account or device is not kept. The
+                    // refresh token presented is spent, so the next refresh
+                    // is refused and the machine is signed out.
+                    let device = oauth::device_of(&access, &id)?;
+                    if held_device.is_some_and(|held| held != device) {
+                        return Err(Error::Invalid("an access token for another device"));
+                    }
                     let kept = rotated.unwrap_or(refresh);
                     let expires = now.saturating_add(expires_in);
                     account.set_tokens(Tokens::new(access.clone(), expires, kept));

@@ -50,6 +50,8 @@ struct Behaviour {
     authorize_error: Option<&'static str>,
     /// Claims put over the ID token's.
     id_claims: Map<String, Value>,
+    /// Claims put over the access token's.
+    access_claims: Map<String, Value>,
     refresh: RefreshAnswer,
     refresh_delay: Duration,
     /// The token answer's `expires_in`.
@@ -63,6 +65,7 @@ impl Default for Behaviour {
             request_lifetime: 600,
             authorize_error: None,
             id_claims: Map::new(),
+            access_claims: Map::new(),
             refresh: RefreshAnswer::Rotate,
             refresh_delay: Duration::ZERO,
             expires_in: 900,
@@ -364,14 +367,19 @@ fn token(
     let refresh = format!("refresh-{serial}");
     state.seen.live_refresh.insert(refresh.clone());
     let exp = now() + 900;
-    let access = jwt(&json!({
+    let mut access_claims = json!({
         "iss": issuer,
         "sub": account().to_string(),
         "aud": "chord-account-api",
         "did": device().to_string(),
         "exp": exp,
         "jti": serial,
-    }));
+    });
+    access_claims
+        .as_object_mut()
+        .unwrap()
+        .extend(state.behaviour.access_claims.clone());
+    let access = jwt(&access_claims);
     let mut id_claims = json!({
         "iss": issuer,
         "sub": account().to_string(),
@@ -1230,4 +1238,25 @@ fn an_expiry_past_the_clock_s_end_is_kept_as_the_end() {
     client.access_token().unwrap();
     assert_eq!(tokens_of(&machine.kept().unwrap()).2, u64::MAX);
     assert_eq!(machine.fake.seen(|seen| seen.refreshes), 1);
+}
+
+#[test]
+fn a_refreshed_token_for_another_account_or_device_is_not_kept() {
+    let other = Id::from([9; 16]).to_string();
+    for claim in ["sub", "did"] {
+        let machine = Machine::new();
+        let client = machine.client();
+        machine.signed_in(&client);
+        machine.age_tokens();
+        let before = tokens_of(&machine.kept().unwrap());
+        machine.fake.set(|b| {
+            b.access_claims.insert(claim.to_string(), json!(other));
+        });
+
+        let refused = client.access_token().unwrap_err();
+
+        assert!(matches!(refused, Error::Invalid(_)), "{claim}: {refused:?}");
+        assert_eq!(tokens_of(&machine.kept().unwrap()), before, "{claim}");
+        assert_eq!(machine.fake.seen(|seen| seen.refreshes), 1, "{claim}");
+    }
 }
