@@ -1,7 +1,7 @@
 # Settings
 
 Settings open from the native menu, or with <kbd>Cmd</kbd><kbd>,</kbd>
-(<kbd>Ctrl</kbd> on Windows and Linux), over the workbench. A choice applies
+(<kbd>Ctrl</kbd> on Windows and Linux), over Chord. A choice applies
 at once.
 
 The settings are in eight tabs down the left. Appearance carries the
@@ -30,7 +30,7 @@ switch. A row that has been changed from what it started as shows Reset,
 and a row that has not shows nothing. The close button at the top right,
 or <kbd>Esc</kbd>, closes the dialog.
 
-![The settings over the workbench: the tabs down the left, and the Appearance tab with its appearance, theme, font and colour choices.](../settings.png)
+![The settings over Chord: the tabs down the left, and the Appearance tab with its appearance, theme, font and colour choices.](../settings.png)
 
 ## Appearance
 
@@ -792,7 +792,7 @@ of the machine the window runs on.
 Sources of plugins, each a git repository or a directory on this machine, with
 the plugins each names, what each plugin is for and how it is faring, and a
 switch per plugin. Check for updates, at the top, asks every fetched source at
-once. The sources the workbench knows are listed from the first launch with
+once. The sources Chord knows are listed from the first launch with
 every plugin off, and turning one on fetches its source first. A source of
 your own goes in behind Add a source, in a card under them; with no
 sources at all, that card says so. What adding, enabling,
@@ -836,9 +836,8 @@ the settings.
 
 ## An agent changing them
 
-An agent can read the settings and ask to change them, with two tools the
-workbench offers it alongside the others in [hooks](../hooks.md). They are for
-when the user asks the agent for a change to the workbench itself, a darker
+An agent can read the settings and ask to change them, with two tools Chord offers it alongside the others in [hooks](../hooks.md). They are for
+when the user asks the agent for a change to Chord itself, a darker
 appearance or a shortcut of their own, and the agent is told so.
 
 Reading answers at once, with every setting, what it takes, and the shortcut

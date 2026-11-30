@@ -41,10 +41,10 @@ For Codex, entries in the project's `.codex/hooks.json` for prompt
 submitted, stop and permission request, appending to the same log.
 
 Where the daemon is on the machine, both files also get a second entry for
-prompt submitted, which runs the daemon to ask the workbench what the agent
+prompt submitted, which runs the daemon to ask Chord what the agent
 is told of the sessions it started, and prints it for the agent with the
 user's message; see [orchestrator](orchestrator.md#when-the-user-writes-to-it).
-It asks only for an agent the workbench started, whose environment names its
+It asks only for an agent Chord started, whose environment names its
 session or its role, so an agent run by hand in the project is not held up,
 and only while a core on the machine that hands the window its calls says
 it is there, which it does by rewriting a small file of its own every few
@@ -62,7 +62,7 @@ file the first time it writes one; the app does it in case it gets there
 first, and for the Codex file, which Codex leaves alone. The two lines stay
 in the exclude list when the hooks are turned off, where they do nothing.
 
-A worktree the workbench makes for a session is a checkout of its own, and
+A worktree Chord makes for a session is a checkout of its own, and
 each harness reads its local settings from the directory it runs in, so the
 project's files do not reach a session there. When the project has the
 hooks, the worktree is given the same entries, and the same pointer to the
@@ -132,7 +132,7 @@ a line of its own, `tools.notify.approval_mode = "approve"`:
 - `sessions`, `read` and `wait`, which list, read and wait on the
   sessions the caller started and no others;
 - `projects`, which lists the open projects' paths and names;
-- `settings`, which reads the workbench's settings;
+- `settings`, which reads Chord's settings;
 - `settings_change`, `theme_save` and `styles_write`, for which the window
   shows the change and asks the user every time before making it.
 - `plan`, `gate_add`, `keep`, `verdict` and `gates`, which write and read
@@ -142,7 +142,7 @@ a line of its own, `tools.notify.approval_mode = "approve"`:
 It says nothing for the server as a whole, so every other tool asks as
 the user's approval policy says, with Codex's question the only one before
 it acts, but for the calls of a [team's lead](teams.md#what-a-run-holds)
-in Chord that the workbench answers itself:
+in Chord that Chord answers itself:
 
 - `terminal`, which types a command into a terminal for the user to run
   and moves the keyboard there;
@@ -154,7 +154,7 @@ in Chord that the workbench answers itself:
   Codex terminal, unless a setting says to, so Codex's question, where its
   policy asks, is the only one before it (see
   [orchestrator](orchestrator.md#what-the-user-is-asked));
-- the browser's tools, which act in sites signed into in the workbench's
+- the browser's tools, which act in sites signed into in Chord's
   browser, and `send` and `stop`;
 - every plugin's tools, since a plugin's tool reaches the agent under the
   plugin's name and the tool's, which any plugin enabled under that name
@@ -173,7 +173,7 @@ server, `default_tools_approval_mode`, of any value, which leaves the
 entry as it is. A session in that project keeps them too, since the
 server is named again on its command line with nothing of approval. A
 Codex older than 0.117.0 does not know a tool's own approval and passes
-over it, and there each call to the workbench's tools asks.
+over it, and there each call to Chord's tools asks.
 
 A machine kind the app has no daemon build for gets the hooks without the
 tool. An app run from the source uses the daemon built beside it.
@@ -360,7 +360,7 @@ has room for a few words on one line and cuts the rest off, which the agent
 is told. Looking at the session clears it. A line from an agent run by
 hand in the project's directory, which has the same tools but no row of
 its own, goes nowhere. What the agent is told follows where the user reads
-it, which the workbench puts in the agent's environment for the tool server
+it, which Chord puts in the agent's environment for the tool server
 to read.
 
 In a terminal the agent is told to call notify in every turn it hands back,
@@ -374,8 +374,7 @@ watching, so it calls regardless, and never for progress. A turn that ends
 without the call leaves a line all the same: the stop hook brings the
 agent's last message, and the row takes its first line.
 
-A session drawn as a conversation is not asked to call notify. The
-workbench sees each of its turns end, puts the first line of the turn's
+A session drawn as a conversation is not asked to call notify. Chord sees each of its turns end, puts the first line of the turn's
 final message on the row and marks the row as wanting attention itself, so
 the agent is told to open that message with the line that matters, to write
 its answer whole there, after the work it reports, and to make no call
@@ -389,9 +388,9 @@ the row in place of that line until its next turn. A turn that said nothing
 leaves no line, and the row is only marked.
 
 A starter the user writes to while its sessions run answers as its turn's
-final message and ends its turn, and the workbench wakes it when one of the
+final message and ends its turn, and Chord wakes it when one of the
 sessions stops or asks (see [orchestrator](orchestrator.md)). In a terminal
-that holds only with these hooks on, since they are how the workbench hears
+that holds only with these hooks on, since they are how Chord hears
 the turn end; without them the starter is told to answer and then wait
 again.
 
@@ -414,7 +413,7 @@ clicking and typing by ref, reading its console, a screenshot, and running
 script in its page. See
 [browser](browser.md).
 
-Four more read and change the workbench's own settings, the appearance,
+Four more read and change Chord's own settings, the appearance,
 look, palette and its background, fonts, shortcuts and workflows, save a theme of the user's own and write
 the user's own stylesheet, for when the user asks an agent for that: every
 change is put to the user first. See [settings](reference/settings.md#an-agent-changing-them).

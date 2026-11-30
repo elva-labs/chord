@@ -184,7 +184,7 @@ The tools act within the calling session's own tabs. `browser_tabs` lists
 only those, the tools that act on a tab take its id, and a call that names
 no tab means the session's front tab, whichever session the user is looking
 at. A tab id that belongs to another session is refused with a plain
-message. Each session the workbench starts names itself in every call by
+message. Each session Chord starts names itself in every call by
 the token it was given, a Codex session included, so a call from an agent
 the window does not know, one run in a terminal inside an open project,
 acts on the tabs of the project it runs in and never on a session's. A

@@ -213,7 +213,7 @@ A list in it replaces the configured one, so the window is given whole.
 ```
 SCRATCH=$(mktemp -d)
 npm run build
-TAURI_CONFIG='{"build":{"devUrl":"http://localhost:14431"},"app":{"windows":[{"title":"Workbench Probe","width":706,"height":560,"minWidth":706,"minHeight":560,"x":800,"y":400,"focus":false,"titleBarStyle":"Overlay","hiddenTitle":true}]}}' \
+TAURI_CONFIG='{"build":{"devUrl":"http://localhost:14431"},"app":{"windows":[{"title":"Chord Probe","width":706,"height":560,"minWidth":706,"minHeight":560,"x":800,"y":400,"focus":false,"titleBarStyle":"Overlay","hiddenTitle":true}]}}' \
   cargo build --manifest-path src-tauri/Cargo.toml
 
 mkdir -p "$SCRATCH/Probe.app/Contents/MacOS" "$SCRATCH/home" "$SCRATCH/tmp"
@@ -224,7 +224,7 @@ cat > "$SCRATCH/Probe.app/Contents/Info.plist" <<'PLIST'
 <plist version="1.0"><dict>
 <key>CFBundleExecutable</key><string>chord</string>
 <key>CFBundleIdentifier</key><string>local.scratch.workbench-probe</string>
-<key>CFBundleName</key><string>Workbench Probe</string>
+<key>CFBundleName</key><string>Chord Probe</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>

@@ -51,8 +51,7 @@ A run begins when its lead starts, with the team as it was then and the
 commit the lead's folder was at. It records the sessions the lead starts as
 the team's members, each with its agent, its brief and the folder it works
 in, the plan the lead writes, the verdicts on its gates, the lead's keeps of
-approvals and the user's waivers. It is kept in a small database in the
-workbench's directory in the user's home, and nothing of it is written into
+approvals and the user's waivers. It is kept in a small database in Chord's directory in the user's home, and nothing of it is written into
 the project. A lead started again with the team goes on with the run it has.
 The lead starts only the team's agents in its run, and a session it starts
 outside the team is refused.
@@ -313,8 +312,8 @@ through. Nothing is deleted. See
 
 ## The run's tools
 
-A session in a run has tools of the run beside the
-[workbench's](hooks.md#the-agents-tools), listed only to the run's sessions:
+A session in a run has tools of the run beside
+[Chord's](hooks.md#the-agents-tools), listed only to the run's sessions:
 
 - `plan`, for the lead: writes the plan, in Markdown, with the paths it
   touches, in place of the one before, which puts the approvals of the one
@@ -378,7 +377,7 @@ lead's stop.
 
 A start is held unless the session's agent only reads, or, for a session
 resumed, the member it resumes only read. A send is held to the same rule
-for the session it goes to. Both are refused by the workbench's tools, so
+for the session it goes to. Both are refused by Chord's tools, so
 they hold whatever runs the lead. A start is refused as well when the
 settings cannot be read, since what the agent may do is not known.
 
@@ -400,8 +399,8 @@ send or a stop where the session it names is a member of its run, while
 agents are switched on. A lead that reads only in Full access is the
 exception: Codex turns these calls down itself, without asking. Where the
 user's own Codex configuration gives one of these tools an approval of its
-own, or gives one to the workbench's server as a whole, that approval
-decides instead. Until Codex gives the workbench its configuration, or
+own, or gives one to Chord's server as a whole, that approval
+decides instead. Until Codex gives Chord its configuration, or
 where it gives none, these calls are asked as well. Any other call of them, and a Codex lead in a terminal, is asked as the
 [approval policy](hooks.md#the-agents-tools) says, and the window's own
 questions stand as for a Claude Code lead.

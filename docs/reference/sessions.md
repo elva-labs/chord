@@ -73,7 +73,7 @@ Closing the session on screen leaves none selected, and the agent pane shows
 its empty state with the New session button. No other row takes its place,
 since a row left from the last quit would start as soon as it was on screen.
 Closing a session that is not on screen changes nothing on screen. The same
-holds for a session its starter stops and for one the workbench puts away.
+holds for a session its starter stops and for one Chord puts away.
 
 Closing a session also closes the browser tabs it owns; see
 [browser](../browser.md#whose-tabs-they-are), and the shells opened beside it;
@@ -217,7 +217,7 @@ before the quit stays closed, and a session whose project did not open
 again is left out. A session another session started comes back under its
 starter, where it stood among the others, with the starter folded or
 open as it was at the quit, and a line sent to it, by the user or by its
-starter, starts it in its row. One the workbench had put away before the
+starter, starts it in its row. One Chord had put away before the
 quit stays put away, one whose work was over at the quit is put away by
 the same rest as before it, and one the quit cut off at work stays until
 it is woken, closed or stopped; see
@@ -357,7 +357,7 @@ waits on, the line the agent left when there is one, and a chime if that is
 turned on. A question that waits on the user says so the same way, once for
 each question, when it comes while the window is in the background: an
 in-Chord session's permission or question, one asked by a session another
-started included, the workbench's question when a session wants to start
+started included, Chord's question when a session wants to start
 another, and an agent's change to the settings. The notification names the
 project and the session that asks, and says what for in a line, with no
 more than the row would show of what is asked: a question's own words, a
@@ -635,7 +635,7 @@ escaped as Finder pastes it, all count as only a place; a line with any
 other word does not.
 
 Neither harness titles a session drawn as a conversation by itself, so the
-agent names it. It is told, in a conversation only, to call the workbench's
+agent names it. It is told, in a conversation only, to call Chord's
 `name` tool once per conversation, in its first turn: alongside the first
 other call it makes, or on its own before it answers when that turn makes
 no other call. Only the conversation's own agent calls it, never a
@@ -644,13 +644,13 @@ behind its tool search. The name is a few words like a commit subject. The
 tool joins the words onto one line, takes off quotes, backticks or
 asterisks that wrap the whole name and a trailing full stop, and refuses a
 name with no letters or digits or longer than 60 characters, or a call
-from a session that is not a conversation. Its reply says the workbench
+from a session that is not a conversation. Its reply says Chord
 names the row with it unless the row already has a name. The row takes the
 name in place of the first words of the first message, which stand only
 until it arrives, and takes it once: a later call changes nothing. A name
 the user gave, the name a start gave a session another started, a name
 kept from before and a title the harness set all stay, and a name that
-reads as another live session's, the user's, the workbench's or an agent's
+reads as another live session's, the user's, Chord's or an agent's
 is not taken, the first words staying. The first words stay the agent's to
 replace across a restart and across closing the conversation and resuming
 it, until the agent's name arrives. Both Claude Code and Codex make the
@@ -753,15 +753,15 @@ where the app knows its turn ended, an in-Chord one or a terminal one
 whose hooks report its turns, and `running` where its activity is
 guessed. A session another session
 started is named by the name its start gave, cut to 60 characters, or by
-the first line of its prompt; a name that reads as You or Workbench, in any
+the first line of its prompt; a name that reads as You or Chord, in any
 case or with anything unseen around it, is never taken, since the thread
-says You for the user alone and Workbench for the workbench's own
+says You for the user alone and Chord for Chord's own
 messages, and nor is a harness's own name, Claude, Claude Code or Codex,
 whatever marks stand between its words, since the dock names an agent's
 own requests by it, nor a name another live session has, ignoring case,
 spaces, accents, anything unseen and letters of other scripts that look
 like Latin ones, or a name whose letters mix scripts, so no message, row
-or request can pass for another session's, the workbench's or an agent's; the start
+or request can pass for another session's, Chord's or an agent's; the start
 tool says which it was to its caller, and the session is named by its
 prompt instead. A name the start gave is kept by the session's id, so the
 session is called so after a restart too. Under it is the thread. The
@@ -781,8 +781,8 @@ the prompt it started the session with or a message it sent later, stands
 on the left with everything not the user's, as a notice rather than a
 message: no bubble, lined up with the agent's text, in the quieter ink of
 the thread's own notes, under From and that session's name, its time and a
-way to go to it. What the workbench sends of its own, to wake a session
-that started others, stands the same way under Workbench, with nothing to
+way to go to it. What Chord sends of its own, to wake a session
+that started others, stands the same way under Chord, with nothing to
 go to and nothing to put back in the composer; see
 [orchestrator](../orchestrator.md#when-it-is-idle). Each session in it is
 named as the user knows it: by its row's name, and once its row has gone,
@@ -790,8 +790,7 @@ as it does when the starter stops it, by the name it was started with or
 known by, and as a session where none is kept. Its id is for the agent
 alone. A message is known as
 another session's by the id it was sent under, never by its words, so the
-user's own message reads as theirs whatever another session sent; the sentence the
-workbench adds to a started session's prompt, asking it to end with a report, is
+user's own message reads as theirs whatever another session sent; the sentence Chord adds to a started session's prompt, asking it to end with a report, is
 never shown as part of it, only behind a fold of its own. The agent's run
 on the left under the model it ran on, or the harness's own name where that is
 not known, with the time, down a quiet line at the side. Codex's app-server
@@ -862,7 +861,7 @@ A fenced block keeps its lines and scrolls sideways. A message with none of
 this reads exactly as typed. Anything unseen in a message, inside code and
 in a link's address too, shows as its marker. A message waiting to be sent,
 one read back after a rewind or a restart, draws the same way; a command
-run with `!`, what another session sent and what the workbench sends of its
+run with `!`, what another session sent and what Chord sends of its
 own show as typed.
 
 A conversation of any length opens and scrolls as a short one does. The
@@ -886,7 +885,7 @@ each tool call with what it did to what, its input, a command's output as it
 came, the files it changed as diffs, and a subagent's own run under the call
 that started it. The changes pane stays the place to review changes. While a
 turn runs, a line at its foot says what the agent is doing now: running a
-command, reading a file, thinking, waiting for an answer. The workbench's own
+command, reading a file, thinking, waiting for an answer. Chord's own
 tools are worded for a person, by the session's name in the sessions list
 where a call names one, between quotes: starting a session, writing to it,
 reading what it did, and the same in the past tense once the call is done,
@@ -894,14 +893,14 @@ a start then with the mode the session begins in, as its answer says.
 A session whose row has gone keeps the name its caller gave it. An agent's
 request to use one of them reads the same way in the dock, as what it would
 do: asks to start a session, to write to one. Another server's tool reads as
-using that server's tool, by the server's own name. Some of the workbench's tools are not
+using that server's tool, by the server's own name. Some of Chord's tools are not
 drawn at all: wait, which an agent calls to hear from the sessions it
 started, notify, which leaves a line on its row, name, which names the
 row, and note and notes. None has a step, a
 count in the line work folds into, or a line at the foot of its own, and
 none folds anything: what the agent wrote before them stays the last
 thing in its run, in full, and a wait that follows a wake leaves it so as
-well. Thinking that one of the workbench's own calls comes right after,
+well. Thinking that one of Chord's own calls comes right after,
 with nothing between them but more of those calls and empty thinking, is
 not folded into work, whatever the run does next: it is drawn in sight
 under a label that calls it a summary of the agent's thinking, as an agent
@@ -913,7 +912,7 @@ wait's own words: waiting on a session by its name, or on the sessions it
 started. A plan is drawn
 where it came and changed in place, a question the user answered with the
 answer, a secret one without it, and a compaction, a notice or an error
-where it happened. The sessions an agent started with the workbench's start
+where it happened. The sessions an agent started with Chord's start
 tool show under its run as rows, each with its state, name and model and a
 way to open it.
 
@@ -921,7 +920,7 @@ Five things in the thread can be copied whole, each with a quiet Copy that
 shows while the pointer is over it or the keyboard is on the Copy: the
 user's message, a reply as Markdown, a code block, a command and a
 command's output. A message is copied as its words, as typed rather than as
-drawn, without what the workbench added to it. A reply is everything the agent said in that run,
+drawn, without what Chord added to it. A reply is everything the agent said in that run,
 its text joined, without its work or the sessions it started. A code block,
 at the top or in a list or a quote, is its code without the fences, and a
 command is the command alone, from a Copy drawn over the end of its step's
@@ -998,7 +997,7 @@ in place, and the line says in the warning colour how many characters the
 cut leaves out, a subagent's description included. A request the core cut
 before it reached the window, as it does past what a connection should
 carry, says so on its line in the warning colour, that it is longer than
-the workbench can show and its end is hidden; its folds say they show it as
+Chord can show and its end is hidden; its folds say they show it as
 far as it came, never whole, and a step whose input was cut says so on its
 row. An address is read
 after trimming, whatever its slashes, and the line names the host it really
@@ -1131,7 +1130,7 @@ every waiting message at once, in the order sent: Claude Code takes them
 into its running turn, or stops the turn for them, which is then drawn as
 interrupted, and they start the next turn straight away; Codex is given
 them in the turn it runs, which goes on. Its tooltip says which.
-Where Claude Code stops the turn, the workbench tells the agent it was
+Where Claude Code stops the turn, Chord tells the agent it was
 stopped only to deliver the message, and to answer it and then go on with
 what it was doing unless the message says otherwise. The line says Sending
 now until the agent has taken them. Each of the user's own
@@ -1368,7 +1367,7 @@ from and a reminder that what commands changed stays. Where they went back
 and the conversation did not, as with only the files, or where Claude Code
 went on with the whole conversation or did not start again, the composer
 says so too, and the agent is told ahead of the user's next message, which
-the thread shows folded under it as `Files put back, from the workbench`;
+the thread shows folded under it as `Files put back, from Chord`;
 a message that never reaches the agent, or that the conversation goes back
 on, has it told again with the next. Codex goes back in place, puts no files back
 and cannot undo it, which the choices say. A report of a session it
@@ -1393,7 +1392,7 @@ Before a session can run it may need the user. In a folder the harness has
 not been told to trust, the pane asks whether to trust it, and on a yes the
 trust is recorded where the harness's own question records it and the session
 starts. Under an account that is not signed in, the pane says so and gives
-the command to sign in with in a terminal; the workbench never signs in. A
+the command to sign in with in a terminal; Chord never signs in. A
 session that ended or could not start says why, and Resume starts it again
 on the same conversation, the thread drawn so far staying above what comes,
 with a quiet line saying when it resumed. One that could not start because
@@ -1453,7 +1452,7 @@ every agent at once is a burst of work for sessions nobody is looking at.
 The switch never cuts a session short. One at work, asking for a
 permission or a question, with messages waiting for its turn, with
 subagents at work, watched by a wait of the session that started it,
-about to be woken by the workbench, or with words in its composer or on
+about to be woken by Chord, or with words in its composer or on
 its terminal's line goes on as it is, its row and its pane showing it as
 they always do, and moves once all of that is over. Nor is a session moved
 under its reader: one that comes to rest, or is let go of by what held it,
@@ -1530,7 +1529,7 @@ opens the new wording in the same call. At most twelve are open at once,
 each of two hundred characters at most; one more is refused with a line
 telling the agent to close or merge items, and none is ever dropped.
 
-The agent keeps and reads them with the workbench's own tools, as
+The agent keeps and reads them with Chord's own tools, as
 [hooks](../hooks.md#the-agents-tools) describes. It is told as it connects to
 keep a note whenever something settles: a decision and why, a finding,
 what the user asked for or prefers, and to open an item for each thing
@@ -1543,7 +1542,7 @@ no step of its own, and the conversation does not draw it. When the user
 refers to something the agent has no context for, it is told to read the
 matching notes before asking or guessing.
 
-The core keeps them in a small database in the workbench's directory in
+The core keeps them in a small database in Chord's directory in
 the user's home on the machine the session runs on, under the session's
 token, so they follow the session across its runs and across restarts of
 the app. The folder and its files are readable by the user alone, and
@@ -1600,7 +1599,7 @@ user's that the limit left unanswered go with it as the user's own, as
 [sessions in Chord](../integrated.md#going-on-after-a-limit) describes.
 
 Going on, the row starts a fresh conversation of the harness's, with the
-same row, name and token, on the same model and effort, so the notes and everything the workbench
+same row, name and token, on the same model and effort, so the notes and everything Chord
 keeps of the session follow it. The core writes a briefing, a few
 thousand tokens whatever the size of what came before: the open items, the
 brief and the list of notes, the user's first message, the last three of the user's
@@ -1614,16 +1613,17 @@ gives a permission the user did not give, since anything holding the session's t
 write a note and an agent can copy a page's words into one; the notes
 tool says the same. Every line of a record, in the briefing and in the
 notes tool's answers, starts with a quote mark, so no record can hold a
-line that passes for the workbench's, the user's, or the briefing's end:
+line that passes for Chord's, the user's, or the briefing's end:
 the window and a later briefing take the briefing to end at its first
-line that is exactly its end line. For a conversation held at a point, the quoted
+line that is exactly its end line. Headers and the briefing's end line
+under the app's earlier name are recognised too. For a conversation held at a point, the quoted
 messages are those up to that point, and a note kept or an item opened
 after it is marked as kept on a turn the conversation went back on. An
 item opened before that point and closed after it is given again among
 the open ones, marked as closed on such a turn, since its work may be
 undone; it does not count toward the twelve. The briefing goes ahead of the first message the fresh
 conversation is sent, the user's, a line from the session's starter, or
-the workbench's own. A message Claude Code would run as a slash command
+Chord's own. A message Claude Code would run as a slash command
 goes alone, as typed, and the briefing waits for the next message that
 is not one. Such a message starts with a slash as its very first
 character, followed by the name of a command the agent lists or another
@@ -1632,7 +1632,7 @@ it has listed any, a name shaped as one, and carries no images. A
 command the agent answered or used a tool for counts as speaking to the
 fresh conversation; one that did neither, such as a rename, leaves resume
 whole going back to the old one. A briefing still waiting is kept with
-the fresh conversation, so a row stopped and resumed, or the workbench
+the fresh conversation, so a row stopped and resumed, or Chord
 started again, still briefs it, for 30 days from when it was last kept,
 and for at most 100 conversations. Codex takes no slash commands here, so
 its briefing goes with whatever is sent first. A
@@ -1722,17 +1722,17 @@ session started, that is when its starter stops it, or when the starter
 is itself gone from its project's history. For a session of the user's
 own, it is when its conversation is gone from the project's history,
 which happens when its transcript is deleted, by the user or by the
-harness's own clean-up. Closing a row, or the workbench putting a finished
+harness's own clean-up. Closing a row, or Chord putting a finished
 one away, keeps them.
 
 ## Usage log
 
-The workbench keeps a log of what each session spends, for tuning the
+Chord keeps a log of what each session spends, for tuning the
 points at which it saves tokens: when a conversation counts as cold and
 large, how long a starter's wake is held, and where a started session's
 context is capped. Nothing in the app shows it, and nothing in it is a
 warning. It is kept where the session's project is, in the usage folder
-of the workbench's directory in the user's home, one file per session
+of Chord's directory in the user's home, one file per session
 named by the session's token, readable by the user alone, with one JSON
 object per line. A file that reaches two megabytes is moved aside to one
 older file, which it replaces. A file not written for thirty days is
@@ -1755,7 +1755,7 @@ read off the lines around it. The events are:
   the id that held nothing where it went on with an earlier one or fresh
   for that reason, and whether nothing was stored where it was resumed
   whole anyway.
-- **wake**: the workbench woke a starter, with how many reports went in
+- **wake**: Chord woke a starter, with how many reports went in
   the message and how many sessions were still at work.
 - **start**: a session another session started came up, with its
   starter's token and whether it runs one model below its starter's.
@@ -1809,7 +1809,7 @@ once for all of them.
 ## Chats
 
 A chat is a conversation with an agent that belongs to no project. Every
-chat runs in one folder, `chats` under the workbench's home, which the core
+chat runs in one folder, `chats` under Chord's home, which the core
 makes the first time a chat needs it. The folder is never a project: it is
 not listed among the projects in the sessions pane or the palette, never
 folds under Inactive, takes no place in the projects' order, has no project
@@ -1887,16 +1887,16 @@ that started it.
 ### The chats folder
 
 Every chat shares the one folder, so whatever is in it reaches every chat.
-The workbench writes only its hooks there. Each time the app starts, the
+Chord writes only its hooks there. Each time the app starts, the
 core looks in the folder, and when it holds anything else that can change
 what an agent does, such as an instruction file like `CLAUDE.md` or
 `AGENTS.md`, a server file, the harnesses' own settings or hooks that are
-not the workbench's, the window says so once and names the files. Show
+not Chord's, the window says so once and names the files. Show
 folder opens the folder; nothing in it is removed, and what to keep is
 yours to decide. The permissions Claude Code keeps when you allow
 something in a chat are not counted. As in any folder, an instruction file
 in a folder above it, such as `CLAUDE.md` in your home, reaches every chat
-as well, and trusting your home or the workbench's home trusts the chats
+as well, and trusting your home or Chord's home trusts the chats
 folder with it.
 
 The folder is readable by you alone. When a link or a file stands where
@@ -1941,5 +1941,5 @@ the row its exact state, as above. A setup from before the choice existed
 has them off until asked for, since they write into your configuration.
 They go where the harness keeps local, uncommitted settings,
 so they never turn up in a diff, and turning them off removes only what was
-added. A worktree the workbench makes for a session gets them too, as
+added. A worktree Chord makes for a session gets them too, as
 [hooks](../hooks.md) describes.

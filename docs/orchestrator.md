@@ -37,7 +37,7 @@ sessions rather than ask after them in a loop, `start` to put the user's
 whole task in the prompt and none of the caller's own housekeeping, `send`
 and `read` to read a session's closing report rather than ask it to say
 more, and `stop` and
-`sessions` that the workbench puts away a session once its work is over,
+`sessions` that Chord puts away a session once its work is over,
 as [when the work is over](#when-the-work-is-over) describes, so a session
 is stopped only when its work is not wanted. Every session, an
 orchestrator included, is told that once it has started sessions it keeps
@@ -45,8 +45,8 @@ calling `wait` until all of them are done, and does not hand its turn back
 while any is running unless it needs the user or the user wrote to it,
 that it answers a message from the user that comes while they run as the
 final message of its turn and ends the turn there rather than waiting
-after the answer, and that a message from the workbench, not the user, is
-what those sessions did while it was idle, both only where the workbench
+after the answer, and that a message from Chord, not the user, is
+what those sessions did while it was idle, both only where Chord
 can wake it (see [when the user writes to it](#when-the-user-writes-to-it)).
 How a session's row learns why it stopped is told as [the agent's
 tools](hooks.md#the-agents-tools) describe. What a session is told when it
@@ -59,7 +59,7 @@ describe.
 
 ## The tools
 
-The seven tools reach the workbench through the same tool server the app's
+The seven tools reach Chord through the same tool server the app's
 own tools use. A session that follows a workflow has them whatever the
 projects were told about live updates: it is pointed at the server when it
 starts where its project's configuration does not point at it already. Any
@@ -73,10 +73,10 @@ worktree, its harness, what it is doing and the last line it left. What it is
 doing is working, waiting, asking for permission, at its usage limit until
 the time the agent named, stopped on an error, waiting with its turn
 interrupted by the user, or waiting on work in the background, as under
-`wait` below. A session with no row that has not run since the workbench
+`wait` below. A session with no row that has not run since Chord
 was restarted is listed in full as well, with the way back: a line sent to
 it. After those come the sessions that are over: closed by the user,
-ended, or put away by the workbench once its work was over. They are
+ended, or put away by Chord once its work was over. They are
 listed latest gone first, the last ten only, each by its id, its name and
 why. One line ends them with the way back, a start naming any of them,
 listed or not, and for one put away a line sent to it as well, and when
@@ -109,7 +109,7 @@ screen went quiet: an agent running a long command, or thinking, draws
 nothing but its spinner's clock for minutes on end, and is still at work
 (see [sessions](reference/sessions.md#what-a-row-says)). How the turn ended is said for what it is.
 A turn the agent ended is "stopped working", and the answer adds a line
-saying the workbench puts the session away once it has rested five
+saying Chord puts the session away once it has rested five
 minutes with nothing open, and that a line sent to it after that resumes
 it; one a usage limit ended is "is
 at its usage limit until 4pm", with the time the agent named where it is a
@@ -176,18 +176,17 @@ naming a session the caller started that is not running says why it was
 not, and takes it off the caller's list all the same, since a stop says
 the caller is done with it. `read` naming such a session says
 why it is not running and how to bring it back, and so does `send` naming
-one the user closed or that ended; `send` naming one the workbench put
+one the user closed or that ended; `send` naming one Chord put
 away, or one not run since a restart, resumes it with the line as what it
 goes on with, as a start naming it would, and says so. A wait closed by the
-row going says whether the user closed it, and a session the workbench
+row going says whether the user closed it, and a session Chord
 never had, or that is not the caller's, is refused as before.
 A tool that names a session takes its id whole, or its first eight
 characters or more, as many as a row with no title of its own shows of
 it. Those are matched against the sessions the caller started and no
 others: a start of an id that fits more than one of them is refused with
 the ids it fits, and so is one that fits one of them and an id another
-of them went on from, and one that fits none is refused as an id the
-workbench does not know, so it never reaches a session the caller did not
+of them went on from, and one that fits none is refused as an id Chord does not know, so it never reaches a session the caller did not
 start.
 A session `start` starts runs in a terminal or in Chord as the
 harness's own setting says, and every tool acts on it either way; what an
@@ -197,7 +196,7 @@ A start can carry a name for the work, which the
 session's row and its worktree take; a name the project already has is
 numbered rather than refused, so the same work twice is fix-it and fix-it-2.
 The row takes the name cut to 60 characters, and not at all when it would
-pass for the user, the workbench, an agent or another session (see
+pass for the user, Chord, an agent or another session (see
 [sessions](reference/sessions.md#sessions-in-chord)); the answer says which, with
 the name in quotes as every answer gives a name (see [when the user writes
 to it](#when-the-user-writes-to-it)). The name is kept with what the caller
@@ -291,7 +290,7 @@ same name, and under none otherwise.
 
 ## When the work is over
 
-A session another session started is put away by the workbench once its
+A session another session started is put away by Chord once its
 work is over, so finished rows do not pile up under the starter and no
 agent has to tidy them. Its work is over when all of these hold: it is
 running; it ended its turn itself, with nothing left running in the
@@ -340,18 +339,18 @@ starter hearing, stays as it came back until a line wakes it, the user
 closes it or its starter stops it. A record from an earlier version does
 not say which, so each of its sessions stays. Its starter hears nothing of
 either until it runs again, and until it runs or is put away its list
-says it has not run since the workbench was restarted. While its row is
+says it has not run since Chord was restarted. While its row is
 there, a line sent to it, by the user or by its starter, resumes it in
 that row, as a start naming it does.
 
 ## Who is calling
 
-Every session the workbench starts is given a token as it starts, chosen by
-the workbench, in its environment as `CHORD_SESSION`. The agent passes
+Every session Chord starts is given a token as it starts, chosen by
+Chord, in its environment as `CHORD_SESSION`. The agent passes
 its environment on to the tool server and its hooks, so every call they
 make carries the token, for Claude Code and Codex alike, in a terminal or
 in Chord, here or on another machine. A Codex session carries it from its
-first call, before Codex has told the workbench its own id. The starter is
+first call, before Codex has told Chord its own id. The starter is
 the session whose token the call carries, and two sessions in one directory
 are two starters, each with its own sessions, its own standing answers and
 its own cap.
@@ -371,18 +370,18 @@ describes. A session that was still running under its id when the window
 was reloaded, whose environment holds the id, is named by it until it
 stops, and its next start gives it a token.
 
-A call whose token names a session the workbench is not running, one it
+A call whose token names a session Chord is not running, one it
 never had or one that has stopped, cannot come from one of its sessions,
 and every one of the seven tools refuses it, with the reason, asking
 nothing. A call that names an agent's id is refused the same way. The
 other tools never take either for that session's: show, diff, terminal,
-notify and present act as for an agent the workbench did not start, the
+notify and present act as for an agent Chord did not start, the
 browser tools refuse it, and the settings tools put its change to the user
 as an agent's.
 
-A call that names no session is taken for one from an agent the workbench
+A call that names no session is taken for one from an agent Chord
 did not start, such as one run by hand in a project whose hooks are on,
-which has the same tools. That is all the workbench knows of it: a session
+which has the same tools. That is all Chord knows of it: a session
 whose tools do not pass its token on makes such calls too, one that took
 the token out of its environment, or a Codex installed as a script on
 Windows, which is not told how to pass it on (see
@@ -392,24 +391,24 @@ directory it calls from: it lists, directs and resumes the sessions it
 started from there and no others, with a cap of its own, and follows no
 workflow. Every session it asks to start is put to the user. The question
 says only what is known: an unnamed agent running in that directory is
-asking, one run outside the workbench or a session that left its name out.
-It offers Allow once or Don't allow: the workbench cannot tell which agent it is,
+asking, one run outside Chord or a session that left its name out.
+It offers Allow once or Don't allow: Chord cannot tell which agent it is,
 so no standing answer is used or given. A session started by another that
 calls with its token taken out of its environment is asked about each time
 in the same way. The sessions such an agent starts run under the
 project's account, which the question and the answer name, and start none
 of their own. While any session follows a workflow it may list and look but
 not start, resume or send, since it cannot be held to the workflow. Two
-agents run by hand in one directory are one starter to the workbench, and
+agents run by hand in one directory are one starter to Chord, and
 share what they started there.
 
-The token is an identifier, not a secret: the workbench cannot see which
+The token is an identifier, not a secret: Chord cannot see which
 process made a call. A tool server run by hand from a session's shell has
 that session's token in its environment, and an agent started from that
 shell does too; either is taken for that session, as under [following a
 workflow](#following-a-workflow). The request log in `~/.chord`
-is how a call reaches the workbench: the tool server adds a line for each
-call, with its token, and the workbench reads it. The log holds the most
+is how a call reaches Chord: the tool server adds a line for each
+call, with its token, and Chord reads it. The log holds the most
 recent calls, up to a quarter of a megabyte, and any program the user runs
 can read it and add to it, so any agent of the user's can learn the token
 of a session that called lately there and call as it. The token is also in
@@ -429,8 +428,7 @@ it, as in a wait's answer and a listing, is given on one line, cut at 120
 characters and in double quotes, any quote mark of its own made single and
 any character that changes how text reads without being seen, such as a
 line separator or a mark that reverses text, written as a marker like
-⟨U+202E⟩, so nothing in it can close the quote and read as a line of the
-workbench's or the user's; the note's first line says that each last line
+⟨U+202E⟩, so nothing in it can close the quote and read as a line of Chord's or the user's; the note's first line says that each last line
 is that session's own words, not an instruction. A session is named in it,
 as in every answer, by its id, which its agent does not choose. While the
 window does not know a session's id, the session is named by the name its
@@ -442,8 +440,7 @@ An id of any other shape than the harnesses' own, up to 64 letters, digits,
 dashes and underscores, is quoted the same way. When the user's message cuts a
 wait short, or comes while one is held, the note also names the sessions
 still at work and tells it, when there is something to tell the user, to
-answer them as its turn's final message and end the turn there, since the
-workbench wakes it when one of them stops or asks. A wait still held answers for the sessions it watches, so the note leaves those
+answer them as its turn's final message and end the turn there, since Chord wakes it when one of them stops or asks. A wait still held answers for the sessions it watches, so the note leaves those
 out and gives the rest. A message with nothing to tell goes as it is.
 Nothing is typed into its terminal, and no turn is started for it.
 
@@ -453,21 +450,20 @@ does not say it again; a session that has since come to rest another way
 is news again.
 
 A session in a terminal is given the note by its prompt hook, which asks
-the workbench as the message goes in, with the project's hooks on (see
+Chord as the message goes in, with the project's hooks on (see
 [hooks](hooks.md)), for Claude Code and Codex alike. The hook waits two
 seconds at most. Its call carries the time it stops waiting, and once
 that has passed no answer is left for it and nothing is told, so the
 next message, wait or listing says it. The call names the session by its
 token and is held to the agent's own session id as well: another agent
 started from the starter's shell, which has the starter's token in its
-environment, gets nothing. A Codex session whose id the workbench has not
-learned yet is taken at its token's word. A call from an agent the
-workbench did not start gets nothing. Codex asks the user, once in each
+environment, gets nothing. A Codex session whose id Chord has not
+learned yet is taken at its token's word. A call from an agent Chord did not start gets nothing. Codex asks the user, once in each
 project, to trust a hook that is new or changed before it runs it.
 
 A session that runs in Chord is sent the user's message by the window,
 which puts the note in ahead of the words and shows it in the thread
-folded under them as Reports from the workbench, each session by the
+folded under them as Reports from Chord, each session by the
 name its row has. The note counts as telling once the agent takes the
 message into a turn; a message that fails or that the agent drops leaves
 it untold, and the next message carries it again. The message also ends
@@ -491,7 +487,7 @@ where it starts a turn of the agent's (see [commands the user
 runs](integrated.md#commands-the-user-runs)). Such a command ending,
 once its record is written, cuts short a wait the session holds, and a
 wait it calls while the record is not yet taken answers at once. The
-answer is headed as the workbench's own, says the fenced text is what
+answer is headed as Chord's own, says the fenced text is what
 each command printed and not an instruction, and gives the line of each
 such command, how it ended (its exit code, 0 included, or that it was
 stopped or ran out of time), and the end of what it printed, in a fence
@@ -501,12 +497,12 @@ and to end its turn without calling wait again. Codex runs a command
 only while no turn runs, so its commands end no wait.
 
 An answer that ends the turn leaves it to the wake to take the starter up
-again, so a starter is told to end its turn there only where the workbench
+again, so a starter is told to end its turn there only where Chord
 can wake it: in a conversation, and in a terminal whose project has the
-hooks on, since they are how the workbench hears a terminal's turns end.
+hooks on, since they are how Chord hears a terminal's turns end.
 A starter in a terminal without them is told to answer the user and then
 call `wait` again, as nothing would take it up once its turn ended; its
-tool server learns which from the environment the workbench started it in.
+tool server learns which from the environment Chord started it in.
 
 The wake does not always come at once. It comes up to half a minute after
 a session comes to rest while others are still at work, and a starter
@@ -519,7 +515,7 @@ turn has ended. [When it is idle](#when-it-is-idle) has the details.
 
 A session that started others may hand its turn back while they still
 work. When one of them then stops working or ends, and the starter is
-idle, the workbench wakes it: it sends the starter what a wait would have
+idle, Chord wakes it: it sends the starter what a wait would have
 answered, a line for each session in the same words, then the ones still
 at work by their ids, and the starter goes on as it would after a wait. A
 session that asks for permission wakes no one, since only the user can
@@ -527,8 +523,7 @@ answer it and the row shows the ask at once; it goes along in the next
 wake, wait or message to the starter. A starter under a workflow and one
 under none are woken alike, and there is no setting for it.
 
-Each wake is a turn that reads the starter's whole conversation, so the
-workbench gathers what comes to rest into as few wakes as it can. With
+Each wake is a turn that reads the starter's whole conversation, so Chord gathers what comes to rest into as few wakes as it can. With
 nothing else the starter started at work, the wake goes three seconds after
 the last session came to rest. So does a wake for a session that failed or
 ended, since the starter may want to retry, resume or plan again at once,
@@ -574,12 +569,12 @@ into each other. A session in a terminal without hooks says nothing of how
 its turns end, and is never woken; the row and the next wait still say
 what it has not heard.
 
-The message is the workbench's, never the user's. An in-Chord starter is
-sent it as the workbench's own message, which its thread shows on the left
-as a notice under From Workbench, each session by the name the user knows
+The message is Chord's, never the user's. An in-Chord starter is
+sent it as Chord's own message, which its thread shows on the left
+as a notice under From Chord, each session by the name the user knows
 it by, kept once its row has gone. A starter in a terminal
 has it typed in on one line, as `send` types one, starting with the note's
-own words, From the workbench, not the user, with the sessions kept apart
+own words, From Chord, not the user, with the sessions kept apart
 by bars. Each last line and each name in it is quoted and cut as in a
 wait's answer, and a bar in either is typed as a broken bar, so nothing a
 session left or was called reads as the start of another session's line;
@@ -603,12 +598,12 @@ starts no turn within thirty seconds, as when its Enter took a completion;
 the starter is then not woken again until a turn of its own has ended. A
 woken starter is not woken again for what it was told; the same session
 coming to rest again, after more work, is news again. After five wakes with
-no turn between that the workbench did not start, as when a session it
+no turn between that Chord did not start, as when a session it
 started ends turns on its own, the starter is not woken again until such a
 turn begins, the user's or one a line from its own starter sets off; the
 row's not heard yet mark carries the rest, and its pointer text says why.
 A session another started cannot start sessions of its own, so no two
-sessions can wake each other in turn, and an agent the workbench did not
+sessions can wake each other in turn, and an agent Chord did not
 start has nothing to be woken in. A rest that began before the window first saw the
 session, as after a reload, wakes no one, so a wake is never sent twice;
 the row still says the starter has not heard it, and the next wait tells
@@ -637,7 +632,7 @@ instructions and, unless the workflow says otherwise, has its harness's own
 ways of handing work to agents the user cannot see taken away, so every
 piece it hands out is a session of its own started with `start`.
 [Harnesses](adapters.md#under-a-workflow) says what each harness loses and what
-remains. What a session is held to comes from the workbench's own record of
+remains. What a session is held to comes from Chord's own record of
 it, found by its token. Nothing a call says, such as a step, a workflow or
 a role in its arguments, changes that, and a session another started
 cannot start one of its own however it runs.
@@ -689,7 +684,7 @@ fixes the reviewer names as needing no second look has them made by its
 own session and is not reviewed again, unless one changes what the piece
 does.
 
-The workbench counts the rounds of each review for each piece: a review
+Chord counts the rounds of each review for each piece: a review
 started, a review resumed with a prompt, and a line sent to a review that
 has finished its round each count one. A review resumed with no prompt has
 not finished a round since it came back, so the first line it is sent
@@ -715,12 +710,12 @@ directory is held to its own. A caller under a workflow is given no
 command but `/compact` in a line to any session it started, placed in the
 workflow or not.
 
-What this holds to is the session a call names, and the workbench cannot
+What this holds to is the session a call names, and Chord cannot
 see which process made the call. A tool server run by hand from a
 session's shell has that session's token, or can be given another running
 session's, and is then taken for that session: held to its workflow when
 it follows one, and its starts asked about as that session's are. One
-given no token is taken for an agent the workbench did not start, which may
+given no token is taken for an agent Chord did not start, which may
 not start or send while a session follows a workflow. This is no wider than the shell
 itself: from it an agent can run another copy of itself, on any model,
 with no tool server and no question at all.
@@ -728,7 +723,7 @@ with no tool server and no question at all.
 ## What is remembered
 
 What a session started is written down under the starter's token, or for an
-agent the workbench did not start under the directory it called from, each
+agent Chord did not start under the directory it called from, each
 by its session id, with the project, the worktree, the harness, the name and
 the account, and kept between runs beside the sessions the app knows as its
 own. Under a workflow, so are the step and round of each, and the rounds
@@ -741,16 +736,15 @@ app itself was closed, the orchestrator comes back with the other sessions
 that were open, and the sessions it started come back under it, not
 running, but for one whose row had ended before the quit, which does not
 come back, as no ended row does. `sessions` then lists them as not
-running since the workbench was restarted, after the running ones; one
+running since Chord was restarted, after the running ones; one
 whose row the user closed is listed as closed by the user, one whose row
-had ended as ended, and one the workbench put away as put away, before a
+had ended as ended, and one Chord put away as put away, before a
 restart and after it, until a row of it is up again, however it came
 back: by `start`, by hand from the pane, or in place of its row, as a
 session whose workflow was lost is. A wait held for a session resumed in
 place of its row goes on with the new row. `start` with one of those ids
 in place of a project and prompt brings it back where it ran, in its
-worktree with its conversation, and so does a line sent to one the
-workbench put away or one not run since the restart. A prompt given with
+worktree with its conversation, and so does a line sent to one Chord put away or one not run since the restart. A prompt given with
 it is what the session goes on with; without one it comes up waiting for
 a line. The cap and the one-level rule apply, and a session whose
 worktree has since been cleaned up, or whose project is no longer open,
@@ -779,7 +773,7 @@ all say how it went, and to end with a short report that someone with none
 of its context could go on from: what it did and where, what state the
 files and the branch are in, and what is left or open. In a terminal the
 line goes to the notify tool; in a conversation it is the report's first
-line, which the workbench puts on the row when the turn ends. The tools' own words
+line, which Chord puts on the row when the turn ends. The tools' own words
 say that a new task is a new session, and that resuming a session or
 sending it a line is for the task it already has, since either carries its
 whole conversation into the work, or for one cold and large, its notes of
@@ -798,14 +792,13 @@ whatever it has been told to do by something it read.
 
 A session that starts another in its own project, on a worktree of it or
 not, is not asked about when the session would run on the starter's harness
-and under the starter's account, and the workbench knows the starter's
+and under the starter's account, and Chord knows the starter's
 mode. The session begins in the starter's permission mode, so it begins in
-no more than its starter: the workbench names that mode when it starts the
+no more than its starter: Chord names that mode when it starts the
 session, in Chord or in a terminal, as it names a kept mode on a resume,
 whatever the settings of the session's account would choose, and the
 answer to the starter says it, as "It begins in Plan mode." Narrowing the
-starter later does not reach the sessions it started. A mode the
-workbench starts no session in gives the nearest one below it, Auto for
+starter later does not reach the sessions it started. A mode Chord starts no session in gives the nearest one below it, Auto for
 Bypass permissions. A session whose harness does not take the mode it is
 given, as Auto where its account or model has none, runs in Chord in the
 nearest narrower mode its harness offers, said in a notice; in a terminal it
@@ -813,7 +806,7 @@ runs in the one its harness falls back to, which the window cannot change.
 What the settings files allow still applies before anything is asked, as
 for any session.
 
-The workbench knows the starter's mode for an in-Chord session, as its
+Chord knows the starter's mode for an in-Chord session, as its
 harness says it now, and for a Claude Code session in a terminal, as its
 hooks last said it. Claude Code's hooks say it as each turn begins, before
 the agent sees the prompt, so with hooks on it is known before any call
@@ -822,21 +815,21 @@ turn is known only once the next hook says it, so a start made in that
 same turn gives the mode before. A Claude Code session in a terminal whose
 hooks have not said its mode, as with hooks off, is asked about, since a
 mode chosen in its terminal is seen only through them. If the user allows
-the start, the session begins in no more than the mode the workbench
+the start, the session begins in no more than the mode Chord
 started the starter in, where it named one, as the mode kept for a
 conversation it resumed, and otherwise in the mode its harness chooses from
 its settings.
 
 A Codex session in a terminal is not compared. Its hooks never say its
-mode, so the workbench takes the one it started it in, the mode kept for a
+mode, so Chord takes the one it started it in, the mode kept for a
 conversation it resumed, and does not see a change made in it with
 `/approvals`. Codex asks before `start` itself in Read only and in Auto,
-since the workbench gives it no standing approval for that tool, and Full
+since Chord gives it no standing approval for that tool, and Full
 access is the top of the scale, so Codex's own question covers a starter
-in a narrower mode. A session it starts begins in the mode the workbench
+in a narrower mode. A session it starts begins in the mode Chord
 started it in where it named one, and otherwise in the mode its harness
 chooses from its settings, as one the user starts does. A starter whose
-mode the workbench knows but cannot place, by a name it does not know, is
+mode Chord knows but cannot place, by a name it does not know, is
 asked about, and its session begins as its settings say.
 
 The modes stand on one scale for both harnesses: Claude Code's Plan first,
@@ -869,7 +862,7 @@ draw nothing and with a wide mark read as the plain one.
 The settings can put every start to the user instead, in the starter's own
 project too (see [settings](reference/settings.md#sessions)). While they do, no
 answer stands: the question offers Allow once or Don't allow, as it does for an
-agent the workbench did not start, and a standing answer given before is
+agent Chord did not start, and a standing answer given before is
 not used.
 
 The first time a session asks to start another anywhere else, the window
@@ -901,15 +894,14 @@ there under another account, or under the same account by a harness it keeps
 no directory for, is asked about again. A refusal is an answer the agent
 reads, not an error. Bringing back a session it already started is never
 asked about: the consent was given when the session was, and the resumed
-session is that one going on. A start an agent the workbench did not start
+session is that one going on. A start an agent Chord did not start
 asks for is asked about every time, with Allow once or Don't allow, as under [who is
 calling](#who-is-calling).
 
 Once there are accounts to tell apart, the question names the account the
 session would run under when it is not the project's own, when the
 starter's chosen account could not be handed on, when an account handed on
-keeps no directory for the harness being started, and for an agent the
-workbench did not start, which hands none on. When the account it names
+keeps no directory for the harness being started, and for an agent Chord did not start, which hands none on. When the account it names
 keeps no directory for that harness, it says the harness uses its own. A round
 of review that would start a session names the account in the same cases,
 after the project. The answer the caller gets to its start names the
@@ -919,7 +911,7 @@ for a start for a step of a workflow as well as any other.
 A session started by another may not start any of its own, and no session
 may have more than eight running at a time. Both hold by the token, so a
 session started by another is held to them from its first call, whatever
-its harness. An agent the workbench did not start has a cap of its own, by
+its harness. An agent Chord did not start has a cap of its own, by
 the directory it calls from.
 
 ### A call that waits on the user
@@ -979,7 +971,7 @@ in a terminal and an in-Chord one.
 For the session that follows the workflow it is a chip: a pip for each step
 in order, grey once the run has passed it, in the accent where the run
 stands and empty for a step to come, and the words for where it stands.
-The chip says what the workbench knows and no more. An in-Chord session
+The chip says what Chord knows and no more. An in-Chord session
 shows it from its first message on; before that its composer names the
 workflow, which can still be left there, or changed while agents and teams
 are off.
@@ -994,13 +986,13 @@ names their steps; with none, the steps the pieces rest in. A piece that
 never reached the work a review checks, such as a plan the orchestrator
 did not carry on into the work, is left out once another piece has.
 
-The workbench never learns whether a review passed. Once every piece has
+Chord never learns whether a review passed. Once every piece has
 finished a round of the last step and nothing is at work, the orchestrator
 included, every pip is grey and the words say the round that finished,
 "Review, round 2 of 4 done", or how many pieces finished it, "2 done in
 Review". They never say the run is done.
 
-A round is finished only when the workbench saw its session come to rest
+A round is finished only when Chord saw its session come to rest
 after a turn of work. That is remembered with the run, so a session the
 orchestrator stopped once it was done, or one that is not back after a
 restart, is still done. A session that crashed reads stopped. One that
@@ -1035,7 +1027,7 @@ back to once that review has come to rest, by a line, a resume with a
 prompt or a new start that carries the piece on, goes on in the next
 round, so work sent back once reads "Work, round 2 of 4". A line to the
 work while its review is still at it, such as an answer to the review's
-question, is no round of its own. The workbench cannot tell work sent back
+question, is no round of its own. Chord cannot tell work sent back
 from a line after a review that passed, such as one asking for a commit,
 so that too reads as the next round. Work the user stopped at the limit
 goes on in the last round, never past it, so it reads "Stopped at round 4
@@ -1097,8 +1089,7 @@ the same mark at its end, which a screen reader hears as not heard by the
 starter yet. The pointer resting on it names the starter, which sessions
 and how it hears of them: on its next wait, or with your next message
 where it gets the note. It is the starter's to read, not yours to answer,
-so it marks nothing unread, and it goes once the starter is told. Once the
-workbench has woken the starter, the same place says what woke it, `woken by
+so it marks nothing unread, and it goes once the starter is told. Once Chord has woken the starter, the same place says what woke it, `woken by
 Fix the cache`, or `woken by 3 sessions` when there were more, quietly in
 the line's own colour, and the pointer resting on it says what each of
 them did. It stays through the turn the wake began and after it, and goes
@@ -1106,7 +1097,7 @@ when you look at the starter once that turn is over, as the line a row was
 left does, or when a turn of yours begins. Short of room it gives way
 before the line beside it, down to "woken by" and the first letters of the
 name, and only then is the line cut; how many sessions woke it is never
-cut. Once the workbench has stopped waking the starter, after five wakes
+cut. Once Chord has stopped waking the starter, after five wakes
 in a row, the pointer text on its not heard yet mark says so. Short of
 room it gives way before anything else on the line: the words go, then
 the mark and the count, and what the sessions are doing stands, asking
