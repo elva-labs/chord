@@ -412,7 +412,7 @@ const MOVED_SETTINGS: &str = ".moved/settings.json";
 
 /// The name `Moved` files a folder's records under.
 fn moved_name(folder: &Path) -> String {
-    folder.to_string_lossy().replace(['/', '\\'], "_")
+    folder.to_string_lossy().replace(['/', '\\', ':'], "_")
 }
 
 impl crate::adapter::AgentAdapter for Moved {
@@ -505,10 +505,12 @@ fn a_harness_s_files_move_to_chords_names_as_its_installer_says() {
     let state = home.join(".moved/state.json");
     write(
         &state,
-        &format!(
-            r#"{{"projects":{{"{}":{{"allowedTools":["mcp__agent-workbench__start"]}}}}}}"#,
-            project.display()
-        ),
+        &serde_json::json!({
+            "projects": {
+                project.to_string_lossy(): {"allowedTools": ["mcp__agent-workbench__start"]}
+            }
+        })
+        .to_string(),
     );
     let rules = home.join(".moved/rules.json");
     write(&rules, r#"{"deny":["mcp__agent-workbench__stop"]}"#);
