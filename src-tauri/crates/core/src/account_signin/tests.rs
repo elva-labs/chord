@@ -37,6 +37,9 @@ fn device() -> Id {
 enum RefreshAnswer {
     Rotate,
     InvalidGrant,
+    InvalidClient,
+    /// A 200 whose body is not JSON.
+    Garbled,
     Unavailable,
 }
 
@@ -56,6 +59,8 @@ struct Behaviour {
     refresh_delay: Duration,
     /// The token answer's `expires_in`.
     expires_in: u64,
+    /// The account the tokens are for.
+    subject: Id,
 }
 
 impl Default for Behaviour {
@@ -69,6 +74,7 @@ impl Default for Behaviour {
             refresh: RefreshAnswer::Rotate,
             refresh_delay: Duration::ZERO,
             expires_in: 900,
+            subject: account(),
         }
     }
 }
@@ -349,6 +355,8 @@ fn token(
             match answer {
                 RefreshAnswer::Unavailable => return respond(stream, 503, "", ""),
                 RefreshAnswer::InvalidGrant => return oauth_error(stream, "invalid_grant"),
+                RefreshAnswer::InvalidClient => return oauth_error(stream, "invalid_client"),
+                RefreshAnswer::Garbled => return respond(stream, 200, "", "{\"access_token\":"),
                 RefreshAnswer::Rotate => {
                     // A refresh token is taken once.
                     if !state.lock().unwrap().seen.live_refresh.remove(&presented) {
@@ -365,11 +373,12 @@ fn token(
     state.seen.issued += 1;
     let serial = state.seen.issued;
     let refresh = format!("refresh-{serial}");
+    let subject = state.behaviour.subject.to_string();
     state.seen.live_refresh.insert(refresh.clone());
     let exp = now() + 900;
     let mut access_claims = json!({
         "iss": issuer,
-        "sub": account().to_string(),
+        "sub": subject,
         "aud": "chord-account-api",
         "did": device().to_string(),
         "exp": exp,
@@ -382,7 +391,7 @@ fn token(
     let access = jwt(&access_claims);
     let mut id_claims = json!({
         "iss": issuer,
-        "sub": account().to_string(),
+        "sub": subject,
         "aud": CLIENT_ID,
         "exp": exp,
         "preferred_username": "octocat",
@@ -1363,4 +1372,71 @@ fn a_replaced_token_the_issuer_does_not_take_back_does_not_fail_the_sign_in() {
     assert_eq!(machine.signed_in(&client).account, account());
     assert!(machine.fake.seen(|seen| seen.revoked.is_empty()));
     assert!(machine.kept().unwrap().tokens().is_some());
+}
+
+#[test]
+fn a_refresh_refused_otherwise_or_garbled_changes_nothing() {
+    for (answer, expected) in [
+        (
+            RefreshAnswer::InvalidClient,
+            Error::Refused("invalid_client".into()),
+        ),
+        (
+            RefreshAnswer::Garbled,
+            Error::Invalid("a token answer that does not parse"),
+        ),
+    ] {
+        let machine = Machine::new();
+        let client = machine.client();
+        machine.signed_in(&client);
+        machine.age_tokens();
+        let before = machine.kept().unwrap();
+        machine.fake.set(|b| b.refresh = answer);
+
+        assert_eq!(client.access_token().unwrap_err(), expected);
+
+        let kept = machine.kept().unwrap();
+        assert_eq!(tokens_of(&kept), tokens_of(&before), "{expected:?}");
+        assert_eq!(kept.profile(), before.profile(), "{expected:?}");
+    }
+}
+
+#[test]
+fn a_session_dropped_while_waiting_for_the_lock_is_not_refreshed() {
+    let machine = Machine::new();
+    machine.signed_in(&machine.client());
+    machine.age_tokens();
+    let client = machine.client_racing(Account::drop_session);
+
+    assert_eq!(client.access_token().unwrap_err(), Error::NotSignedIn);
+    assert_eq!(machine.fake.seen(|seen| seen.refreshes), 0);
+    assert!(machine.kept().unwrap().tokens().is_none());
+}
+
+#[test]
+fn signing_in_to_a_second_account_leaves_the_first_as_it_was() {
+    let machine = Machine::new();
+    let client = machine.client();
+    machine.signed_in(&client);
+    machine
+        .store()
+        .update(&account(), |kept| {
+            kept.set_key(AccountKey::from_bytes(&mut [3; 16]));
+            Ok(())
+        })
+        .unwrap();
+    let first = tokens_of(&machine.kept().unwrap());
+    let second = Id::from([9; 16]);
+    machine.fake.set(|b| b.subject = second);
+
+    let signed_in = machine.signed_in(&client);
+
+    assert_eq!(signed_in.account, second);
+    let kept = machine.kept().unwrap();
+    assert_eq!(kept.id(), &second);
+    assert!(kept.key().is_none());
+    let left = machine.store().account(&account()).unwrap().unwrap();
+    assert!(left.key().is_some());
+    assert_eq!(tokens_of(&left), first);
+    assert!(machine.fake.seen(|seen| seen.revoked.is_empty()));
 }
