@@ -386,12 +386,24 @@ takes, to 1,000,000. Typing none in either field chooses Claude Code's own
 limit, which the field shows as None and the file keeps as `"none"`. An
 empty field is no choice, written as null, and a file from before has
 neither, which reads as empty. A session takes the figure when it starts
-or is resumed, through Claude Code's `--autocompact` flag. Your own
-setting or variable wins: where `CLAUDE_CODE_AUTO_COMPACT_WINDOW` is in
-the environment or the `env` of a Claude Code settings file, or
+or is resumed, through Claude Code's `--autocompact` flag. A conversation
+running in Chord whose figure changed takes the new one with the next
+message sent to it while it rests: before the message goes, its Claude
+Code is ended and started again as a resume of the same conversation, on
+the model, effort, mode, account, folder and workflow a resume keeps, and
+the thread says so. One at work, asking, or with a background task, a
+scheduled wake-up or a message waiting, takes the message as it is, and
+one nothing is sent to keeps running as it is. Permissions allowed for
+the rest of a run alone end with the run, as on any resume. A session in
+a terminal keeps the figure it started with until it is next started or
+resumed.
+
+Your own setting or variable wins: where `CLAUDE_CODE_AUTO_COMPACT_WINDOW`
+is in the environment or the `env` of a Claude Code settings file, or
 `autoCompactWindow` is set in one, for every model or for one under
-`modelSettings`, the flag is left out. They are the user's to change, and
-an agent's settings tools refuse them.
+`modelSettings`, the flag is left out, and a changed figure starts
+nothing again. They are the user's to change, and an agent's settings
+tools refuse them.
 
 ### Keep notes
 

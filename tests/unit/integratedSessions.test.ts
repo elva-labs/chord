@@ -101,6 +101,7 @@ import { adoptAccounts, reset as resetAccounts } from "$lib/accounts.svelte";
 import { orchestratorPrompt } from "$lib/workflowInstructions";
 import { limitsOf, resetLimits } from "$lib/limits.svelte";
 import { catalogName, catalogOf, resetCatalogs } from "$lib/modelCatalog.svelte";
+import { compactAt, resetCompactAt } from "$lib/compactAt.svelte";
 import { fakeIntegrated, type FakeIntegrated, type FakeIntegratedOptions } from "../fakeIntegrated";
 
 const PROJECT = "/home/ada/dev/demo";
@@ -3930,5 +3931,168 @@ describe("when a session was last active", () => {
     fake.emit(handleOf(row.key)!, { type: "state", state: "working" });
     await settled();
     expect(Date.now() - lastActive(byKey(row.key)!)).toBeLessThan(5000);
+  });
+});
+
+describe("a running Claude Code session whose figure to compact at changed", () => {
+  const starts = () =>
+    fake.calls.filter((call) => call.method === "start") as unknown as { options: Record<string, unknown>; id: string }[];
+  const sends = () => fake.calls.filter((call) => call.method === "send") as { id: string; text: string }[];
+  const stops = () => fake.calls.filter((call) => call.method === "stop");
+
+  beforeEach(() => {
+    resetCompactAt();
+    resetConductor();
+  });
+
+  afterEach(() => {
+    resetCompactAt();
+    resetHarnesses();
+  });
+
+  /** A row of the user's own, its first turn over and its run at rest. */
+  async function resting() {
+    const row = await started();
+    send(row.key, "first");
+    fake.turn(row.handle, "done");
+    await settled();
+    return row;
+  }
+
+  it("sends to the run as it is while the figure is the one it was started on", async () => {
+    compactAt.own = 400_000;
+    const { key, handle } = await resting();
+    expect(starts()[0].options.compactAt).toBe(400_000);
+    send(key, "next");
+    await settled();
+    expect(starts()).toHaveLength(1);
+    expect(sends().at(-1)).toMatchObject({ id: handle, text: "next" });
+    expect(stops()).toHaveLength(0);
+  });
+
+  it("starts the run again as a resume with the new figure before the next message, which goes to the new run", async () => {
+    const { key, handle, session } = await resting();
+    expect(starts()[0].options.compactAt).toBeUndefined();
+    compactAt.own = 400_000;
+    send(key, "next");
+    // The composer holds what the user sends until the new run is up.
+    expect(linkFor(key).restarting).toBe(true);
+    await vi.waitFor(() => expect(sends().at(-1)?.text).toBe("next"));
+    expect(stops()).toMatchObject([{ id: handle }]);
+    expect(starts()).toHaveLength(2);
+    expect(starts()[1].options).toMatchObject({ session: session.id, compactAt: 400_000 });
+    expect(sends().at(-1)!.id).toBe(handleOf(key));
+    expect(handleOf(key)).not.toBe(handle);
+    expect(linkFor(key).restarting).toBe(false);
+    expect(byKey(key)!.status).toBe("running");
+    const notes = conversationOf(key).entries.flatMap((entry) => (entry.kind === "note" ? [entry.text] : []));
+    expect(notes).toContain(
+      "Claude Code started again on this conversation to compact at 400,000 tokens, as the settings now say.",
+    );
+    // Once started on it, the figure is the run's: no further start.
+    fake.turn(handleOf(key)!, "ok");
+    await settled();
+    send(key, "and again");
+    await settled();
+    expect(starts()).toHaveLength(2);
+    // None chosen starts it again without the figure.
+    fake.turn(handleOf(key)!, "ok");
+    await settled();
+    compactAt.own = "none";
+    send(key, "last");
+    await vi.waitFor(() => expect(starts()).toHaveLength(3));
+    expect(starts()[2].options.compactAt).toBeUndefined();
+  });
+
+  it("never cuts a turn under way short, nor starts again a run nothing is sent to", async () => {
+    const { key, handle } = await resting();
+    compactAt.own = 400_000;
+    await settled();
+    expect(starts()).toHaveLength(1);
+    fake.startTurn(handle);
+    await settled();
+    send(key, "while it works");
+    await settled();
+    expect(starts()).toHaveLength(1);
+    expect(stops()).toHaveLength(0);
+    expect(sends().at(-1)).toMatchObject({ id: handle, text: "while it works" });
+  });
+
+  it("leaves the run as it is where the user's own Claude Code figure wins", async () => {
+    await install({ compactsAsSet: true });
+    const { key, handle } = await resting();
+    compactAt.own = 400_000;
+    send(key, "next");
+    await settled();
+    expect(starts()).toHaveLength(1);
+    expect(sends().at(-1)).toMatchObject({ id: handle, text: "next" });
+  });
+
+  it("takes the started sessions' figure for a session another started, and the user's own for theirs", async () => {
+    const starter = create(PROJECT, "conversation-0", "claude-code", null, null, null, null, undefined, "terminal");
+    startedTerminal(starter.key, "pty-7", "conversation-0");
+    const row = create(PROJECT, null, "claude-code", null, null, null, null, undefined, "integrated");
+    conductor.startedBy[row.key] = byKey(starter.key)!.token;
+    await launch(row.key);
+    const handle = handleOf(row.key)!;
+    expect(starts()[0].options.compactAt).toBe(300_000);
+    send(row.key, "first", [], "Starter");
+    fake.turn(handle, "done");
+    await settled();
+    // The user's own figure is not this session's.
+    compactAt.own = 500_000;
+    send(row.key, "next", [], "Starter");
+    await settled();
+    expect(starts()).toHaveLength(1);
+    fake.turn(handle, "done");
+    await settled();
+    compactAt.started = 200_000;
+    send(row.key, "after", [], "Starter");
+    await vi.waitFor(() => expect(sends().at(-1)?.text).toContain("after"));
+    expect(starts()[1].options).toMatchObject({ session: byKey(row.key)!.id, compactAt: 200_000 });
+  });
+
+  it("starts the run again on what a resume of it starts on", async () => {
+    applyDetect(
+      {
+        id: "claude-code",
+        path: "/usr/local/bin/claude-code",
+        caps: { resumable: true, titles: true, acp: false, integrated: true },
+        fromLoginShell: true,
+      },
+      true,
+    );
+    adoptAccounts({ list: { Work: { claude: "~/.claude-work", codex: null } }, everywhere: null, overrides: {} });
+    const worktree = `${PROJECT}/.claude/worktrees/fix`;
+    const made = create(PROJECT, null, "claude-code", worktree, null, "sonnet", "Work", defaultWorkflow(), "integrated");
+    await launch(made.key);
+    const handle = handleOf(made.key)!;
+    await configure(made.key, { effort: "high", mode: "plan" });
+    send(made.key, "first");
+    fake.turn(handle, "done");
+    await settled();
+    compactAt.own = 400_000;
+    send(made.key, "next");
+    await vi.waitFor(() => expect(sends().at(-1)?.text).toBe("next"));
+    const again = starts()[1].options;
+    expect(again).toMatchObject({
+      session: byKey(made.key)!.id,
+      cwd: worktree,
+      model: "sonnet",
+      effort: "high",
+      mode: "plan",
+      configDir: "~/.claude-work",
+      compactAt: 400_000,
+    });
+    expect(again.instructions).toBe(starts()[0].options.instructions);
+    expect(again.instructions).toEqual(expect.any(String));
+    // A resume of the run once it ended starts on the same, its token
+    // made new as every resume's is.
+    fake.end(handleOf(made.key)!, true);
+    await resume(made.key);
+    const resumed = starts()[2].options;
+    const { token: _again, ...kept } = again;
+    const { token: _resumed, ...same } = resumed;
+    expect(same).toEqual(kept);
   });
 });

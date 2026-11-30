@@ -1051,7 +1051,8 @@
                 <p class="s-after">
                   Every turn reads the whole context, so a smaller one costs less. Empty is the default: Claude Code's own
                   limit for your sessions, {STARTED_COMPACT_AT.toLocaleString("en")} for started ones. None leaves it to Claude
-                  Code. A session takes the figure when it starts or is resumed.
+                  Code. A session takes the figure when it starts or is resumed, and a running conversation with its next
+                  message once it rests.
                 </p>
               </div>
 

@@ -304,6 +304,12 @@ export interface Joining {
 export interface IntegratedStarted {
   id: string;
   sessionId: string | null;
+  /** The context the agent was given to compact at, null for none, where
+      the core says. */
+  compactAt?: number | null;
+  /** Whether the user's own figure for the agent wins over any given,
+      where the core says. */
+  compactsAsSet?: boolean;
 }
 
 /** Where `integratedTrust` records the user's yes. */
@@ -819,6 +825,9 @@ export interface IntegratedSnapshot {
   resumedAt?: number | null;
   tasks?: Extract<IntegratedEventBody, { type: "taskStarted" }>[];
   commands?: Extract<IntegratedEventBody, { type: "command" }>[];
+  /** Where the session was started to compact, as on its start. */
+  compactAt?: number | null;
+  compactsAsSet?: boolean;
 }
 
 /** What a conversation said and did before a window took it up, read

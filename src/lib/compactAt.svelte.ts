@@ -8,7 +8,9 @@
  * choice at all: the user's own sessions then keep the agent's limit, and
  * started ones compact at STARTED_COMPACT_AT. Both are settings kept with
  * the others for the machine, and the user's alone to change. A session
- * takes the figure when it starts or is resumed.
+ * takes the figure when it starts or is resumed, and a running one before
+ * the next message sent to it while it rests, as `integrated.svelte`
+ * says.
  */
 
 import type { Settings } from "$lib/core";
@@ -51,6 +53,23 @@ export function compactFigure(which: "own" | "started"): number | null {
   const chosen = compactAt[which];
   if (chosen === null) return which === "started" ? STARTED_COMPACT_AT : null;
   return chosen === NO_COMPACT_AT ? null : chosen;
+}
+
+/** What the core says a Claude Code run was started with: the figure it
+    was given, null for none, and whether the user's own Claude Code figure
+    wins over it. Either is missing where the core does not say. */
+export interface RanWith {
+  compactAt?: number | null;
+  compactsAsSet?: boolean;
+}
+
+/** Whether a Claude Code run started as `ran` says compacts elsewhere than
+    `wanted`, the figure its session is given now: never where the core did
+    not say what it gave the run, nor where the user's own Claude Code
+    figure wins, which a start again would not change. */
+export function figureChanged(ran: RanWith | null, wanted: number | null): boolean {
+  if (ran === null || ran.compactAt === undefined || ran.compactsAsSet !== false) return false;
+  return ran.compactAt !== wanted;
 }
 
 /** This part of the settings. */

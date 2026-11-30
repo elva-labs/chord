@@ -99,6 +99,7 @@ import {
   runUp,
   toldAtStart,
   toldFor,
+  compactsAt,
   originOf,
   starterTokenOf,
   NAME_LENGTH,
@@ -110,6 +111,7 @@ import { orchestratorPrompt, startsOnly } from "$lib/workflowInstructions";
 import { workflowNamed } from "$lib/workflows.svelte";
 import type { HarnessId } from "$lib/core";
 import { onAgentsSwitched, switches } from "$lib/switches.svelte";
+import { figureChanged, type RanWith } from "$lib/compactAt.svelte";
 
 /**
  * The integrated sessions behind their rows.
@@ -240,6 +242,9 @@ export class Link {
   effortChosen = false;
   /** What the run behind the row was started on. */
   ranOn: Run | null = null;
+  /** Where the run behind the row was started to compact, as the core
+      said on its start or when the window took it up. */
+  ranWith: RanWith | null = null;
   /** The agent the row was started on, once a workflow picked for it may
       have put it on another: no workflow puts it back. */
   startedOn = $state<HarnessId | null>(null);
@@ -813,6 +818,7 @@ async function begin(key: string, link: Link, starting: Session, told: Told) {
     return;
   }
   link.handle = started.id;
+  link.ranWith = { compactAt: started.compactAt, compactsAsSet: started.compactsAsSet };
   byHandle.set(started.id, key);
   if (row.status !== "running") {
     row.status = "running";
@@ -1277,6 +1283,7 @@ export function reattach(key: string, handle: string, spoken = true): Promise<Re
       const held = link.held ?? [];
       link.held = null;
       link.handle = handle;
+      link.ranWith = { compactAt: snapshot.compactAt, compactsAsSet: snapshot.compactsAsSet };
       session.status = "running";
       for (const body of held) deliver(key, link, body);
       const before = link.conversation.state;
@@ -1429,6 +1436,8 @@ export function send(
   const session = byKey(key);
   if (link === undefined || link.handle === null || session === null) return null;
   if (words.trim() === "" && images.length === 0) return null;
+  // Decided before the message counts as on its way.
+  const anew = newFigure(key);
   touched(session);
   // A message the harness runs as a command goes alone, as typed: nothing
   // joined ahead of it would leave it a command. What waits to go ahead of
@@ -1485,6 +1494,7 @@ export function send(
     .join("\n\n");
   const sent = [...carried.flatMap((said) => said.images), ...images];
   const id = crypto.randomUUID();
+  if (anew !== null) link.conversation.apply({ type: "notice", level: "info", message: anew.said });
   mentionedIn(id, mentions);
   if (from === null) typedAs(id, words.length, images.length);
   if (lost > 0) leftOut(id, lost);
@@ -1525,15 +1535,74 @@ export function send(
       line === null ? null : line.length > NAME_LENGTH ? `${line.slice(0, NAME_LENGTH - 1)}…` : line;
     if (title !== null && !nameTaken(title, key) && !reservedName(title)) namedForNow(key, title);
   }
-  core()
-    .integratedSend(link.handle, id, text, sent)
-    .catch((error) => {
-      link.conversation.sendFailed(id, message(error));
-      settleNotes(key, link);
-      if (briefing !== null) briefingBack(key, briefing);
-      if (agent !== null) agentAheadBack(key, agent);
-    });
+  const missed = (error: unknown) => {
+    link.conversation.sendFailed(id, message(error));
+    settleNotes(key, link);
+    if (briefing !== null) briefingBack(key, briefing);
+    if (agent !== null) agentAheadBack(key, agent);
+  };
+  if (anew === null) core().integratedSend(link.handle, id, text, sent).catch(missed);
+  else
+    void startAnew(key, link, session)
+      .then(() => {
+        if (link.handle === null) throw new Error("the session did not start again");
+        return core().integratedSend(link.handle, id, text, sent);
+      })
+      .catch(missed);
   return id;
+}
+
+/**
+ * Whether a message sent to a row now first starts its run again, and
+ * what the thread says of it: a Claude Code run at rest, with nothing on
+ * its way and nothing of its own a stop would end, that was started to
+ * compact elsewhere than its settings now say. Never where the core did
+ * not say what the run was given, nor where the user's own Claude Code
+ * figure wins over any given. Null where the message goes to the run as
+ * it is.
+ */
+export function newFigure(key: string): { said: string } | null {
+  const found = atRest(key);
+  if (found === null || found.link.restarting) return null;
+  const { session, link } = found;
+  if (link.conversation.tasks.some((task) => task.status === "running" && !task.ambient)) return null;
+  if (wakeUpPending(link.conversation)) return null;
+  // A run that went on from notes and has not been briefed yet takes its
+  // briefing with this message, as it is.
+  if (wentOn(key)?.briefing != null) return null;
+  const wanted = compactsAt(session);
+  if (!figureChanged(link.ranWith, wanted)) return null;
+  const at = wanted === null ? "where its own limit says" : `at ${wanted.toLocaleString("en")} tokens`;
+  return { said: `Claude Code started again on this conversation to compact ${at}, as the settings now say.` };
+}
+
+/**
+ * Starts a row's run at rest again as a resume of its own conversation,
+ * the way a resumed row starts, so it takes what the settings say now:
+ * its model, effort, mode, account, folder and workflow stay as a resume
+ * keeps them, and nothing goes on from notes. The row counts as starting
+ * again until it is up, so a message the user sends meanwhile waits for
+ * the new run.
+ */
+async function startAnew(key: string, link: Link, session: Session): Promise<void> {
+  const handle = link.handle;
+  if (handle === null || session.id === null) return;
+  session.resumedFrom = session.id;
+  link.restarting = true;
+  link.handle = null;
+  byHandle.delete(handle);
+  stopped.add(handle);
+  core()
+    .integratedStop(handle)
+    .catch(() => {});
+  link.busy = true;
+  try {
+    await begin(key, link, session, toldFor(session));
+  } catch (error) {
+    startFailed(key, link, error);
+  } finally {
+    link.restarting = false;
+  }
 }
 
 /** Runs a line the user typed after a `!`, without it, in the session's

@@ -167,6 +167,8 @@ struct Run {
     /// the run that session is in.
     joining: Option<crate::run::Joining>,
     undo: Option<Undo>,
+    /// Where the running session was started to compact, once it is.
+    compaction: Option<crate::integrated::Compaction>,
 }
 
 /// A session recorded as a member of a team's run as it starts, and what
@@ -884,7 +886,7 @@ impl Core {
         let prompt = prompt.filter(|prompt| !prompt.trim().is_empty());
         let prompt = first_prompt(prompt, through_cmd, &mut files, self.home.as_deref())?;
         let model = model.filter(|model| !model.trim().is_empty());
-        let (spending, compact_at) = self.spending(
+        let (spending, compact_at, _) = self.spending(
             agent, project, config_dir, model, cache_ttl, compact_at, vars,
         );
         let ctx = LaunchCtx {
@@ -1007,6 +1009,7 @@ impl Core {
                 .map(str::to_string),
             joining,
             undo: None,
+            compaction: None,
         };
         // A conversation held at the point it went back to goes on from
         // there.
@@ -1108,7 +1111,7 @@ impl Core {
         );
         let joining = self.engage(&run, project, session.as_deref())?;
         let model = model.filter(|model| !model.trim().is_empty());
-        let (spending, compact_at) = self.spending(
+        let (spending, compact_at, compacts_as_set) = self.spending(
             agent,
             project,
             config_dir,
@@ -1117,6 +1120,10 @@ impl Core {
             run.compact_at,
             &environment.vars,
         );
+        let compaction = crate::integrated::Compaction {
+            compact_at,
+            compacts_as_set,
+        };
         let launch = crate::integrated::Launch {
             project,
             env: &environment.vars,
@@ -1156,6 +1163,7 @@ impl Core {
         };
         let kept = Run {
             session: session.clone(),
+            compaction: Some(compaction),
             ..run.clone()
         };
         let (runs, gone) = (Arc::clone(&self.runs), Arc::clone(&self.runs));
@@ -1206,6 +1214,10 @@ impl Core {
                 }
             }),
         )
+        .map(|started| crate::integrated::Started {
+            compaction: Some(compaction),
+            ..started
+        })
     }
 
     /// Tells a lead given no instructions the members and gates of its
@@ -1445,7 +1457,14 @@ impl Core {
     /// What a window that comes to an integrated session late reads to
     /// catch up, after every event that went out before it.
     pub fn integrated_snapshot(&self, id: &str) -> Result<crate::integrated::Snapshot, String> {
-        crate::integrated::snapshot(&self.integrated, id)
+        let mut snapshot = crate::integrated::snapshot(&self.integrated, id)?;
+        snapshot.compaction = self
+            .runs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(id)
+            .and_then(|run| run.compaction);
+        Ok(snapshot)
     }
 
     /// The models Codex offers the account whose configuration directory
@@ -1479,8 +1498,8 @@ impl Core {
     /// as [`adapter::claude_spending`] says from the settings files that
     /// apply under the account, and the context it compacts at from
     /// `compact_at`, which is None where the user set their own, as
-    /// [`adapter::claude_compacts_as_set`] says. None and `compact_at` for
-    /// another harness.
+    /// [`adapter::claude_compacts_as_set`] says, and whether they did.
+    /// None, `compact_at` and false for another harness.
     #[allow(clippy::too_many_arguments)]
     fn spending(
         &self,
@@ -1491,9 +1510,9 @@ impl Core {
         cache_ttl: Option<&str>,
         compact_at: Option<u64>,
         vars: &HashMap<String, String>,
-    ) -> (Vec<(String, String)>, Option<u64>) {
+    ) -> (Vec<(String, String)>, Option<u64>, bool) {
         if agent != crate::claude_stream::AGENT {
-            return (Vec::new(), compact_at);
+            return (Vec::new(), compact_at, false);
         }
         let settings = match self.home.as_deref() {
             Some(home) => {
@@ -1501,9 +1520,11 @@ impl Core {
             }
             None => Vec::new(),
         };
+        let as_set = adapter::claude_compacts_as_set(vars, &settings);
         (
             adapter::claude_spending(vars, &settings, model, cache_ttl),
-            compact_at.filter(|_| !adapter::claude_compacts_as_set(vars, &settings)),
+            compact_at.filter(|_| !as_set),
+            as_set,
         )
     }
 
@@ -3377,6 +3398,65 @@ mod tests {
         );
     }
 
+    /// A start says where the session was given to compact and whether the
+    /// user's own Claude Code figure wins, so the window knows whether a
+    /// start again would change it; one the core cannot say that of says
+    /// nothing.
+    #[test]
+    fn a_start_says_where_it_compacts_and_whether_the_user_s_own_figure_wins() {
+        let home = Scratch::new("api-compaction");
+        let project = home.join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let account = home.join("work");
+        std::fs::create_dir_all(&account).unwrap();
+        let vars = HashMap::new();
+        let dir = account.to_string_lossy().to_string();
+        let spent = |compact_at| {
+            let (_, at, as_set) = core_at(&home).spending(
+                "claude-code",
+                &project,
+                Some(&dir),
+                None,
+                None,
+                compact_at,
+                &vars,
+            );
+            (at, as_set)
+        };
+        assert_eq!(spent(Some(300_000)), (Some(300_000), false));
+        assert_eq!(spent(None), (None, false));
+        std::fs::write(
+            account.join("settings.json"),
+            r#"{ "autoCompactWindow": 500000 }"#,
+        )
+        .unwrap();
+        assert_eq!(spent(Some(300_000)), (None, true));
+        assert_eq!(spent(None), (None, true));
+        let (_, at, as_set) =
+            core_at(&home).spending("codex", &project, None, None, None, None, &vars);
+        assert_eq!((at, as_set), (None, false));
+
+        let told = |compaction| {
+            serde_json::to_value(crate::integrated::Started {
+                id: "int-1".into(),
+                session_id: Some("s-1".into()),
+                compaction,
+            })
+            .unwrap()
+        };
+        assert_eq!(
+            told(Some(crate::integrated::Compaction {
+                compact_at: Some(300_000),
+                compacts_as_set: false,
+            })),
+            serde_json::json!({ "id": "int-1", "sessionId": "s-1", "compactAt": 300000, "compactsAsSet": false })
+        );
+        assert_eq!(
+            told(None),
+            serde_json::json!({ "id": "int-1", "sessionId": "s-1" })
+        );
+    }
+
     /// A Claude Code session, fresh or resumed, searches tools, and keeps
     /// its cache for the lifetime its start names, unless the user's
     /// settings for it say how; a Codex one is given neither.
@@ -3800,6 +3880,7 @@ mod tests {
             team: None,
             joining: None,
             undo: None,
+            compaction: None,
         };
         let again = |session: Option<&str>, at: Option<&str>| Again {
             session: session.map(str::to_string),
@@ -3865,6 +3946,7 @@ mod tests {
             team: team.map(str::to_string),
             joining,
             undo: None,
+            compaction: None,
         };
         // The window reads the teams a start finds.
         let names: Vec<String> = core
