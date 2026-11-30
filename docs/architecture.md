@@ -52,7 +52,9 @@ log. [Hooks](hooks.md) has the tools.
 A harness, Claude Code or Codex, is a binary on the login shell's PATH,
 started in a pty with the environment that shell would give it. The
 differences between harnesses, how each is started and resumed, where its
-past sessions are, what it calls a session, sit behind one seam.
+past sessions are, what it calls a session, sit behind one seam. The core
+describes each harness as data, and the lists and labels that name one, in
+the core and in the window, are built from that description.
 [Harnesses](adapters.md) lists them. A harness with a structured protocol
 can instead run as a process the core speaks to in messages; see
 [sessions in Chord](integrated.md).
