@@ -198,10 +198,17 @@ impl Loopback {
         None
     }
 
-    fn accept(&mut self) {
-        // An error other than there being nothing to take, such as running
-        // out of file handles, is tried again at the next step.
-        while let Ok((stream, _)) = self.listener.accept() {
+    /// Takes at most [`CONNECTIONS`] of the connections waiting, so that a
+    /// step ends however fast connections come, and says how many it took.
+    fn accept(&mut self) -> usize {
+        let mut taken = 0;
+        while taken < CONNECTIONS {
+            // An error other than there being nothing to take, such as
+            // running out of file handles, is tried again at the next step.
+            let Ok((stream, _)) = self.listener.accept() else {
+                break;
+            };
+            taken += 1;
             if stream.set_nonblocking(true).is_err() {
                 continue;
             }
@@ -214,6 +221,7 @@ impl Loopback {
                 since: Instant::now(),
             });
         }
+        taken
     }
 }
 
@@ -371,5 +379,75 @@ impl Connection {
                 Err(_) => return Progress::Gone,
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_step_takes_a_bounded_number_of_connections() {
+        let mut loopback = Loopback::bind().unwrap();
+        let address = (Ipv4Addr::LOCALHOST, loopback.port);
+        let waiting: Vec<_> = (0..CONNECTIONS * 2 + 3)
+            .map(|_| TcpStream::connect(address).unwrap())
+            .collect();
+        // Connected sockets reach the listener's queue a moment after
+        // `connect` returns on some systems.
+        thread::sleep(Duration::from_millis(200));
+
+        assert_eq!(loopback.accept(), CONNECTIONS);
+        assert_eq!(loopback.accept(), CONNECTIONS);
+        assert_eq!(loopback.accept(), 3);
+        assert_eq!(loopback.connections.len(), CONNECTIONS);
+        drop(waiting);
+    }
+
+    #[test]
+    fn a_flood_of_connections_does_not_hold_off_the_cancel() {
+        let mut loopback = Loopback::bind().unwrap();
+        let address = (Ipv4Addr::LOCALHOST, loopback.port);
+        let flooding = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let flooders: Vec<_> = (0..2)
+            .map(|_| {
+                let flooding = flooding.clone();
+                thread::spawn(move || {
+                    while flooding.load(std::sync::atomic::Ordering::SeqCst) {
+                        let _ = TcpStream::connect(address);
+                    }
+                })
+            })
+            .collect();
+        let issuer = Url::parse("https://chord.elva.land/").unwrap();
+        let expected = Expected {
+            state: "state",
+            issuer: issuer.as_str(),
+            issuer_required: true,
+        };
+        let cancel = Cancel::new();
+        let canceller = {
+            let cancel = cancel.clone();
+            thread::spawn(move || {
+                thread::sleep(Duration::from_millis(100));
+                cancel.cancel();
+            })
+        };
+
+        let started = Instant::now();
+        let ended = loopback.wait(
+            &expected,
+            &Pages::new(&issuer),
+            Instant::now() + Duration::from_secs(60),
+            &cancel,
+        );
+
+        flooding.store(false, std::sync::atomic::Ordering::SeqCst);
+        canceller.join().unwrap();
+        for flooder in flooders {
+            flooder.join().unwrap();
+        }
+        assert!(matches!(ended, Err(Error::Cancelled)));
+        assert!(started.elapsed() < Duration::from_secs(10));
     }
 }
