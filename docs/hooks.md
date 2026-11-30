@@ -127,8 +127,10 @@ a line of its own, `tools.notify.approval_mode = "approve"`:
 - `show`, `diff` and `present`, which change only what the viewer shows. A
   drawn Markdown document loads an image from the web only when the user
   clicks to load it, under the viewer's own rules for what a drawn file may
-  load, and a diagram in it or of its own is drawn where nothing can be
-  fetched, so opening one sends nothing anywhere. The three
+  load. A diagram in it or of its own is laid out in a frame that can fetch
+  nothing and shown as a picture; that frame's own navigation is not
+  blocked by its policy, so this rests on a diagram's text not becoming
+  markup or script there (see `present` below). The three
   are marked read-only in the tool list, so Claude Code runs them
   alongside an open question and in plan mode;
 - `sessions`, `read` and `wait`, which list, read and wait on the
@@ -253,11 +255,14 @@ open in that view, also when it changes on disk and is drawn again, while
 any new address waits; it is forgotten when the view shows another file,
 when the document closes or when the app restarts. A Mermaid diagram, in a
 document or a file of its own, is laid out in a frame of its own that
-loads nothing from the network or from files, and is then shown in the
-viewer with everything that could load from outside it taken out. A
-diagram that names an image or a style on the web is drawn without it,
-and a link in a diagram opens outside the app, as one in the document
-would. An address with no scheme
+can fetch nothing from the network or from files, and is then shown in
+the viewer as a picture, which loads nothing either. A diagram that names
+an image or a style on the web is drawn without it. Being a picture, a
+diagram's labels cannot be selected or found with Find, and a link in it
+does not open. The frame's policy does not stop the frame navigating
+itself, so this holds while a diagram's text never becomes markup or
+script there: Mermaid draws labels as text, and the frame runs only the
+scripts that carry its own nonce. An address with no scheme
 that starts with two slashes, an absolute path, and any scheme but
 `http`, `https` and `data:` images show as their text. Such a file
 is drawn only when it is still inside the project once its links are
