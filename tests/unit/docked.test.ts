@@ -577,7 +577,7 @@ describe("a question the session's agent waits on", () => {
     return { session, handle, request };
   }
 
-  it("shows what the agent presents while it waits, and still takes the answer", async () => {
+  it("opens a file presented while a question docks without taking the question away", async () => {
     const { session, handle, request } = await asking();
     presented({ files: [`${A}/layout.png`], caption: "The layout.", cwd: A, session: session.token });
     expect(files.media?.files).toEqual([`${A}/layout.png`]);
