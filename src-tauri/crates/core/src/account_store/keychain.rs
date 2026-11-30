@@ -227,6 +227,8 @@ mod system {
             let failed: Kind = KeychainError::Failed;
             let locked: Kind = KeychainError::Locked;
             let plain = || Box::<dyn std::error::Error + Send + Sync>::from("why");
+            // Only macOS and Linux have errors of their own to add.
+            #[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(unused_mut))]
             let mut table = vec![
                 (Error::NoStorageAccess(plain()), locked),
                 (Error::PlatformFailure(plain()), failed),
