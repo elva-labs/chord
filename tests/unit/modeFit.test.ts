@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { fitMode, modeName, narrowerOf, nextNarrower } from "$lib/modeFit";
+import type { HarnessId } from "$lib/core";
+import { fitMode, fitsBetween, modeName, narrowerOf, nextNarrower } from "$lib/modeFit";
 
 // The mode a session another started begins in: its starter's own as far
 // as its agent has it, and never a wider one.
@@ -39,6 +40,13 @@ describe("the mode a started session is given", () => {
     expect(modeName("codex", "read-only")).toBe("Read only");
     expect(modeName("codex", "auto-review")).toBe("Auto review");
     expect(modeName("claude-code", "constructor")).toBe("constructor");
+  });
+
+  it("can be fitted between two harnesses whose modes are known, and not to or from one whose are not", () => {
+    expect(fitsBetween("claude-code", "codex")).toBe(true);
+    expect(fitsBetween("codex", "codex")).toBe(true);
+    expect(fitsBetween("claude-code", "gemini" as HarnessId)).toBe(false);
+    expect(fitsBetween("gemini" as HarnessId, "codex")).toBe(false);
   });
 
   it("is none for a mode not on the scale", () => {

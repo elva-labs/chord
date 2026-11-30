@@ -53,6 +53,12 @@ export function fitMode(from: HarnessId, mode: string, agent: HarnessId): string
   return (modes.find((each) => each.standing <= most) ?? modes[modes.length - 1]).id;
 }
 
+/** Whether a mode of `from` can be fitted to `agent` at all: the modes of
+    both are known, and `agent` has one a session starts in. */
+export function fitsBetween(from: HarnessId, agent: HarnessId): boolean {
+  return modesOf(from).length > 0 && startedIn(agent).length > 0;
+}
+
 /** The nearest mode below `mode` that the workbench starts a session of
     the agent in. Null where none is, and for a mode not on the scale. */
 export function nextNarrower(agent: HarnessId, mode: string): string | null {
