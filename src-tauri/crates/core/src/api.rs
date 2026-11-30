@@ -4829,6 +4829,13 @@ mod tests {
         assert_eq!(after[0], before[0]);
         assert_eq!(after[1].name, "Fixed agent");
         assert_eq!(after[1].path, home.join(".fixed").join("agent"));
+
+        let named = core.installed_agents(&project, Some("~/c"), Some("~/x"));
+        assert_eq!(named[named.len() - 1].name, "Fixed agent");
+        assert_eq!(
+            named[named.len() - 1].path,
+            home.join(".fixed").join("agent")
+        );
     }
 
     #[test]
