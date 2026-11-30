@@ -18,11 +18,14 @@ import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { resolve } from "node:path";
+import ts from "typescript";
 
 const root = join(fileURLToPath(import.meta.url), "..", "..");
 
 /** The shown name, the release assets named after it, and the
-    repository's address, in order. */
+    repository's address, in order.
+    @type {Array<[RegExp, string]>} */
 const WORDS = [
   [/Agent\.Workbench_/g, "Chord_"],
   [/Agent Workbench/g, "Chord"],
@@ -50,11 +53,12 @@ const SKIP = new Set(["scripts/chord-words.mjs", "src-tauri/windows/hooks.nsh"])
     and the core crate. */
 const OLD_NAME = /agent[ ._-]?workbench/i;
 const OLD_IDENTIFIER = /\bWORKBENCH_[A-Z]|["'`]workbench\.[a-z]|awb-page|\bawb\b|workbench[-_]core/;
-const OLD = { test: (line) => OLD_NAME.test(line) || OLD_IDENTIFIER.test(line) };
+const OLD = { test: (/** @type {string} */ line) => OLD_NAME.test(line) || OLD_IDENTIFIER.test(line) };
 
 /** What still names the app the old way, and why it stays: the first rule
     whose pattern matches a line, in a file its path picks when it names
-    one. */
+    one.
+    @type {Array<[RegExp | { test: (line: string) => boolean }, string, RegExp?]>} */
 const KEPT = [
   [/com\.elva-labs\.agent-workbench/, "the bundle identifier, which the window's storage, notifications and grants are kept under"],
   [/former = \[.*agent-workbench-plugins|`elva-labs\/agent-workbench-plugins`/, "the plugins repository's former address, which installs that stored it are moved off", /known-plugins\.toml$|release\.md$/],
@@ -69,57 +73,135 @@ const KEPT = [
 ];
 
 
-const files = execFileSync("git", ["ls-files", "-z"], { cwd: root, encoding: "utf8" })
-  .split("\0")
-  .filter((file) => file !== "" && !SKIP.has(file));
-
-/** The file as text, or null for one that is not. */
-function text(file) {
-  const bytes = readFileSync(join(root, file));
-  return bytes.includes(0) ? null : bytes.toString("utf8");
-}
-
-const check = process.argv.includes("--check");
-let changed = 0;
-const kept = new Map();
-const unexplained = [];
-
-for (const file of files) {
-  const before = text(file);
-  if (before === null) continue;
-  const lines = before.split("\n");
-  const after = lines.map((line) =>
-    HISTORY.test(line) || MIGRATION.test(file) ? line : WORDS.reduce((done, [from, to]) => done.replace(from, to), line),
-  );
-  if (!check && after.join("\n") !== before) {
-    writeFileSync(join(root, file), after.join("\n"));
-    changed += 1;
-  }
-  (check ? lines : after).forEach((line, index) => {
-    if (!OLD.test(line)) return;
-    const where = `${file}:${index + 1}`;
-    if (OLD_REPOSITORY.test(line) && !HISTORY.test(line)) {
-      unexplained.push(`${where}: ${line.trim()} (the repository is elva-labs/chord)`);
-      return;
+/** Reader-facing text keeps comments and protocol identifiers out of the
+    wording check. Quoted strings are kept whole before comments are removed.
+    @param {string} file
+    @param {string} source */
+export function readerText(file, source) {
+  if (/^(docs\/|README(?:\.|$))/.test(file)) return source;
+  if (file.endsWith(".ts")) {
+    const parsed = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
+    /** @type {Map<number, number>} */
+    const comments = new Map();
+    const visit = (/** @type {ts.Node} */ node) => {
+      for (const range of [
+        ...(ts.getLeadingCommentRanges(source, node.pos) ?? []),
+        ...(ts.getTrailingCommentRanges(source, node.end) ?? []),
+      ]) comments.set(range.pos, range.end);
+      ts.forEachChild(node, visit);
+    };
+    visit(parsed);
+    let visible = source;
+    for (const [start, end] of [...comments].sort(([a], [b]) => b - a)) {
+      visible = visible.slice(0, start) + visible.slice(start, end).replace(/[^\n]/g, " ") + visible.slice(end);
     }
-    const reason = KEPT.find(([pattern, , path]) => pattern.test(line) && (path === undefined || path.test(file)))?.[1];
-    if (reason === undefined) unexplained.push(`${where}: ${line.trim()}`);
-    else kept.set(reason, [...(kept.get(reason) ?? []), where]);
-  });
+    return visible;
+  }
+  return source.replace(
+    /r(#+|)"[\s\S]*?"\1|"(?:\\[\s\S]|[^"\\])*"|'(?:\\.|[^'\\\n])*'|`(?:\\[\s\S]|[^`\\])*`|<!--[^]*?-->|\/\*[^]*?\*\/|\/\/[^\n]*/g,
+    (token) => /^(<!--|\/\*|\/\/)/.test(token) ? token.replace(/[^\n]/g, " ") : token,
+  );
 }
 
-if (!check) console.log(`rewrote ${changed} files`);
-for (const [reason, places] of kept) {
-  const byFile = new Map();
-  for (const place of places) {
-    const file = place.slice(0, place.lastIndexOf(":"));
-    byFile.set(file, (byFile.get(file) ?? 0) + 1);
+/** Exact source lines that read the old wording, never write it. A new
+    sentence on the same line cannot inherit their exception. */
+const LEGACY_WORDING = new Map([
+  ["src-tauri/crates/core/src/going_on_tests.rs", new Set([
+    'for head in [HEAD.to_string(), HEAD.replacen("Chord", "the workbench", 1)] {',
+    'for end in [END.to_string(), END.replacen("Chord", "the workbench", 1)] {',
+    'UNANSWERED_HEAD.replacen("Chord", "the workbench", 1),',
+  ])],
+  ["src-tauri/crates/core/src/claude_history_tests.rs", new Set([
+    'for name in ["Chord", "the workbench"] {',
+  ])],
+  ["src/lib/instructions.ts", new Set([
+    'const legacyMarker = (marker: string) => marker.replace("Chord", "the workbench");',
+    'const AGENT_HEAD = /^From (?:Chord|the workbench), not the user: from this message on, work as the agent "(.*)", as described below\\.$/;',
+  ])],
+  ["src-tauri/crates/core/src/going_on.rs", new Set([
+    'line == marker || line == marker.replacen("Chord", "the workbench", 1)',
+  ])],
+  ["src-tauri/crates/core/src/claude_stream.rs", new Set([
+    'line == STOPPED_TO_DELIVER || line == STOPPED_TO_DELIVER.replacen("Chord", "the workbench", 1)',
+  ])],
+]);
+
+/** Old wording in runtime text or docs, with the line it begins on.
+    @param {string} file
+    @param {string} source */
+export function oldWording(file, source) {
+  if (!/^(src\/|src-tauri\/.*\.(?:rs|json|toml)$|docs\/.*\.md$|README(?:\.|$))/.test(file)) return [];
+  const visible = readerText(file, source);
+  const found = [];
+  for (const match of visible.matchAll(/\bthe\s+workbench\b/gi)) {
+    const line = source.slice(0, match.index).split("\n").length;
+    const text = source.split("\n")[line - 1].trim();
+    if (LEGACY_WORDING.get(file)?.has(text)) continue;
+    found.push({ line, text });
   }
-  console.log(`\n${places.length} kept: ${reason}`);
-  for (const [file, count] of byFile) console.log(`  ${file} (${count})`);
+  return found;
 }
-if (unexplained.length > 0) {
-  console.log(`\n${unexplained.length} name the old app for no known reason:`);
-  for (const line of unexplained) console.log(`  ${line}`);
-  process.exitCode = 1;
+
+function main() {
+  const files = execFileSync("git", ["ls-files", "-z"], { cwd: root, encoding: "utf8" })
+    .split("\0")
+    .filter((file) => file !== "" && !SKIP.has(file));
+
+  /** The file as text, or null for one that is not.
+      @param {string} file */
+  function text(file) {
+    const bytes = readFileSync(join(root, file));
+    return bytes.includes(0) ? null : bytes.toString("utf8");
+  }
+
+  const check = process.argv.includes("--check");
+  let changed = 0;
+  const kept = new Map();
+  const unexplained = [];
+
+  for (const file of files) {
+    const before = text(file);
+    if (before === null) continue;
+    for (const { line, text } of oldWording(file, before)) {
+      unexplained.push(`${file}:${line}: ${text} (reader-facing text says Chord)`);
+    }
+    const lines = before.split("\n");
+    const after = lines.map((line) =>
+      HISTORY.test(line) || MIGRATION.test(file) ? line : WORDS.reduce((done, [from, to]) => done.replace(from, to), line),
+    );
+    if (!check && after.join("\n") !== before) {
+      writeFileSync(join(root, file), after.join("\n"));
+      changed += 1;
+    }
+    (check ? lines : after).forEach((line, index) => {
+      if (!OLD.test(line)) return;
+      const where = `${file}:${index + 1}`;
+      if (OLD_REPOSITORY.test(line) && !HISTORY.test(line)) {
+        unexplained.push(`${where}: ${line.trim()} (the repository is elva-labs/chord)`);
+        return;
+      }
+      const reason = KEPT.find(([pattern, , path]) => pattern.test(line) && (path === undefined || path.test(file)))?.[1];
+      if (reason === undefined) unexplained.push(`${where}: ${line.trim()}`);
+      else kept.set(reason, [...(kept.get(reason) ?? []), where]);
+    });
+  }
+
+  if (!check) console.log(`rewrote ${changed} files`);
+  for (const [reason, places] of kept) {
+    const byFile = new Map();
+    for (const place of places) {
+      const file = place.slice(0, place.lastIndexOf(":"));
+      byFile.set(file, (byFile.get(file) ?? 0) + 1);
+    }
+    console.log(`\n${places.length} kept: ${reason}`);
+    for (const [file, count] of byFile) console.log(`  ${file} (${count})`);
+  }
+  if (unexplained.length > 0) {
+    console.log(`\n${unexplained.length} name the old app for no known reason:`);
+    for (const line of unexplained) console.log(`  ${line}`);
+    process.exitCode = 1;
+  }
+
 }
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main();
