@@ -33,10 +33,9 @@ pub struct Caps {
 }
 
 /// What a harness is, as plain data: what it is called, the program that
-/// runs it, where it keeps its configuration, and what it can do. Every
-/// list or label that names a harness, in the core and in the window, is
-/// built from these, so a harness the core does not describe is named
-/// nowhere.
+/// runs it, where it keeps its configuration, and what it can do. The
+/// harness lists, enums and checks of the core, and the order and names the
+/// window offers harnesses by, are built from these.
 #[derive(Debug, Clone, Copy, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Harness {
@@ -1081,17 +1080,6 @@ pub fn adapter_for(id: &str) -> Option<&'static dyn AgentAdapter> {
     adapters().find(|adapter| adapter.id() == id)
 }
 
-/// The harnesses' product names as a sentence lists them: "A", "A or B",
-/// "A, B or C".
-pub fn either<'a>(names: impl IntoIterator<Item = &'a str>) -> String {
-    let names: Vec<&str> = names.into_iter().collect();
-    match names.split_last() {
-        None => String::new(),
-        Some((last, [])) => last.to_string(),
-        Some((last, rest)) => format!("{} or {last}", rest.join(", ")),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1162,17 +1150,6 @@ mod tests {
             assert_eq!(adapter.id(), adapter.harness().id);
             assert_eq!(adapter_for(adapter.id()).unwrap().id(), adapter.id());
         }
-    }
-
-    #[test]
-    fn names_are_listed_as_a_sentence_lists_them() {
-        assert_eq!(either([]), "");
-        assert_eq!(either(["Claude Code"]), "Claude Code");
-        assert_eq!(either(["Claude Code", "Codex"]), "Claude Code or Codex");
-        assert_eq!(
-            either(["Claude Code", "Codex", "Gemini CLI"]),
-            "Claude Code, Codex or Gemini CLI"
-        );
     }
 
     #[test]

@@ -1033,10 +1033,21 @@ pub fn sessions_tool() -> Value {
     })
 }
 
+/// The harnesses' product names as a sentence lists them: "A", "A or B",
+/// "A, B or C".
+fn either<'a>(names: impl IntoIterator<Item = &'a str>) -> String {
+    let names: Vec<&str> = names.into_iter().collect();
+    match names.split_last() {
+        None => String::new(),
+        Some((last, [])) => last.to_string(),
+        Some((last, rest)) => format!("{} or {last}", rest.join(", ")),
+    }
+}
+
 /// The start tool's `harness`: one of the harnesses described, named in
 /// its text by product.
 fn harness_schema(harnesses: &[crate::adapter::Harness]) -> Value {
-    let products = crate::adapter::either(harnesses.iter().map(|harness| harness.product));
+    let products = either(harnesses.iter().map(|harness| harness.product));
     json!({
         "type": "string",
         "enum": harnesses.iter().map(|harness| harness.id).collect::<Vec<_>>(),
@@ -2747,6 +2758,20 @@ fn run_text(state: &crate::run::State) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn names_are_listed_as_a_sentence_lists_them() {
+        assert_eq!(super::either([]), "");
+        assert_eq!(super::either(["Claude Code"]), "Claude Code");
+        assert_eq!(
+            super::either(["Claude Code", "Codex"]),
+            "Claude Code or Codex"
+        );
+        assert_eq!(
+            super::either(["Claude Code", "Codex", "Gemini CLI"]),
+            "Claude Code, Codex or Gemini CLI"
+        );
+    }
+
     use super::*;
     use crate::scratch::Scratch;
 
