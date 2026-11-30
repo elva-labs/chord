@@ -4394,11 +4394,22 @@ mod tests {
             &self,
             ctx: &InstallCtx,
             add: &[PathBuf],
-            _drop: &dyn Fn(&str) -> bool,
+            drop: &dyn Fn(&str) -> bool,
         ) -> Result<(), String> {
             let mut calls = std::fs::read_to_string(staged_calls(ctx.home)).unwrap_or_default();
             calls.push_str(&format!("{add:?} {:?}\n", ctx.accounts));
-            std::fs::write(staged_calls(ctx.home), calls).map_err(|e| e.to_string())
+            std::fs::write(staged_calls(ctx.home), calls).map_err(|e| e.to_string())?;
+            let added: Vec<String> = add.iter().map(|folder| state_key(folder)).collect();
+            let mut keys: Vec<String> = staged_keys(ctx.home)
+                .into_iter()
+                .filter(|key| added.contains(key) || !drop(key))
+                .collect();
+            for key in added {
+                if !keys.contains(&key) {
+                    keys.push(key);
+                }
+            }
+            std::fs::write(staged_state(ctx.home), keys.join("\n")).map_err(|e| e.to_string())
         }
         fn point_folder(
             &self,
@@ -4425,6 +4436,59 @@ mod tests {
         ) -> bool {
             std::fs::read_to_string(dir.join(STAGED_SERVER)).is_ok_and(|text| text == command)
         }
+        fn remove_hooks(&self, _home: &Path, folder: &Path, leave: &[&str]) -> Result<(), String> {
+            if leave.contains(&STAGED_HOOKS) {
+                return Ok(());
+            }
+            let _ = std::fs::remove_file(folder.join(STAGED_HOOKS));
+            Ok(())
+        }
+        fn unpoint_folder(&self, folder: &Path, leave: &[&str]) -> Result<(), String> {
+            if leave.contains(&STAGED_SERVER) {
+                return Ok(());
+            }
+            let _ = std::fs::remove_file(folder.join(STAGED_SERVER));
+            Ok(())
+        }
+        fn trust_like(&self, ctx: &InstallCtx, from: &str, to: &str) -> Result<(), String> {
+            let path = ctx.home.join("staged-trust");
+            let mut text = std::fs::read_to_string(&path).unwrap_or_default();
+            text.push_str(&format!("{from} -> {to}\n"));
+            std::fs::write(path, text).map_err(|e| e.to_string())
+        }
+        fn holds_more_than_ours(&self, home: &Path, folder: &Path, file: &str) -> bool {
+            let ours = if file == STAGED_HOOKS {
+                activity_command(home)
+            } else {
+                daemon_path(home).to_string_lossy().to_string()
+            };
+            std::fs::read_to_string(folder.join(file)).is_ok_and(|text| text != ours)
+        }
+        fn log_kind(
+            &self,
+            event: &str,
+            _line: &serde_json::Value,
+        ) -> Option<crate::installer::LogKind> {
+            match event {
+                "BeforeAgent" => Some(crate::installer::LogKind::Prompt),
+                "AfterAgent" => Some(crate::installer::LogKind::Stop),
+                _ => None,
+            }
+        }
+    }
+
+    /// Where `Staged` keeps, for every account, the folders it is pointed
+    /// at the daemon for.
+    fn staged_state(home: &Path) -> PathBuf {
+        home.join("staged-state")
+    }
+
+    fn staged_keys(home: &Path) -> Vec<String> {
+        std::fs::read_to_string(staged_state(home))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_string)
+            .collect()
     }
 
     /// A harness Chord does not drive, with no installer.
@@ -4673,5 +4737,124 @@ mod tests {
                 "{agent}"
             );
         }
+    }
+
+    #[test]
+    fn a_harness_s_removal_and_forgetting_are_served_by_its_installer() {
+        let (home, project) = fixture("installer-staged-removal");
+        crate::adapter::added::add(&STAGED);
+        with_daemon(&home);
+        committed(&project, &[]);
+        let none = HashMap::new();
+        install(&home, &project, &[], &none).unwrap();
+        let tree = PathBuf::from(crate::git::worktree_add(&project, "fix").unwrap());
+        let gone = PathBuf::from(crate::git::worktree_add(&project, "gone").unwrap());
+        for folder in [&tree, &gone] {
+            assert!(share(&home, &project, folder, &[], &none).unwrap());
+        }
+        assert_eq!(
+            staged_keys(&home),
+            [state_key(&project), state_key(&tree), state_key(&gone)]
+        );
+
+        crate::git::worktree_remove(&project, "gone").unwrap();
+        forget(&home, &gone, &[], &none).unwrap();
+        assert_eq!(staged_keys(&home), [state_key(&project), state_key(&tree)]);
+
+        uninstall(&home, &project, &[], &none).unwrap();
+        assert!(staged_keys(&home).is_empty());
+        for folder in [project.to_path_buf(), tree] {
+            let folder = &folder;
+            assert!(!folder.join(STAGED_HOOKS).exists());
+            assert!(!folder.join(STAGED_SERVER).exists());
+            assert!(!hears_turns(&home, folder, "staged"));
+        }
+        assert!(!status(&home, &project, &[], &none).installed);
+    }
+
+    #[test]
+    fn a_harness_s_trust_reaches_a_worktree_through_its_installer() {
+        let (home, project) = fixture("installer-staged-trust");
+        crate::adapter::added::add(&STAGED);
+        let tree = project.join(".claude/worktrees/fix");
+        std::fs::create_dir_all(&tree).unwrap();
+        trust_like(&home, &project, &tree, &[], &HashMap::new()).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(home.join("staged-trust")).unwrap(),
+            format!("{} -> {}\n", state_key(&project), state_key(&tree))
+        );
+    }
+
+    #[test]
+    fn a_harness_s_files_in_the_chats_folder_are_judged_by_its_installer() {
+        let (home, _project) = fixture("installer-staged-chats");
+        crate::adapter::added::add(&STAGED);
+        with_daemon(&home);
+        let dir = crate::chats::path(&home);
+        crate::chats::make(&dir).unwrap();
+        install(&home, &dir, &[], &HashMap::new()).unwrap();
+        assert_eq!(crate::chats::foreign(&home, &dir), Vec::<String>::new());
+
+        std::fs::write(dir.join(".staged/notes"), "theirs").unwrap();
+        std::fs::write(dir.join(STAGED_HOOKS), "theirs").unwrap();
+        assert_eq!(
+            crate::chats::foreign(&home, &dir),
+            [STAGED_HOOKS, ".staged/notes"]
+        );
+    }
+
+    #[test]
+    fn a_harness_s_hook_events_reach_the_log_kinds_through_its_installer() {
+        crate::adapter::added::add(&STAGED);
+        let kind = |line: &str| crate::activity::classify(line).map(|event| event.kind);
+        assert_eq!(
+            kind(r#"{"session_id":"s1","hook_event_name":"BeforeAgent"}"#).as_deref(),
+            Some("prompt")
+        );
+        assert_eq!(
+            kind(r#"{"session_id":"s1","hook_event_name":"AfterAgent"}"#).as_deref(),
+            Some("stop")
+        );
+        assert_eq!(
+            kind(r#"{"session_id":"s1","hook_event_name":"AfterAgent","background_tasks":[{"type":"subagent"}]}"#).as_deref(),
+            Some("delegated")
+        );
+        assert_eq!(
+            kind(r#"{"session_id":"s1","hook_event_name":"AfterTool"}"#),
+            None
+        );
+    }
+
+    #[test]
+    fn a_harness_with_no_installer_has_nothing_removed_trusted_or_named() {
+        let (home, project) = fixture("installer-bare-removal");
+        crate::adapter::added::add(&BARE);
+        let none = HashMap::new();
+        let bare = project.join(".bare/hooks");
+        std::fs::create_dir_all(bare.parent().unwrap()).unwrap();
+        std::fs::write(&bare, activity_command(&home)).unwrap();
+        install(&home, &project, &[], &none).unwrap();
+        let tree = project.join("tree");
+        std::fs::create_dir_all(&tree).unwrap();
+        trust_like(&home, &project, &tree, &[], &none).unwrap();
+        uninstall(&home, &project, &[], &none).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&bare).unwrap(),
+            activity_command(&home)
+        );
+        assert_eq!(
+            crate::chats::foreign(&home, &project),
+            Vec::<String>::new(),
+            "its folder is not one Chord knows of"
+        );
+        let kind = |line: &str| crate::activity::classify(line).map(|event| event.kind);
+        assert_eq!(
+            kind(r#"{"session_id":"s1","hook_event_name":"AfterAgent"}"#),
+            None
+        );
+        assert_eq!(
+            kind(r#"{"session_id":"s1","hook_event_name":"Stop"}"#).as_deref(),
+            Some("stop")
+        );
     }
 }
