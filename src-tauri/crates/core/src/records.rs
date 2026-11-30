@@ -587,10 +587,14 @@ mod tests {
         }
     }
 
-    /// The `CODEX_HOME` a Codex started by `CodexRecords::history` runs
-    /// with, seen by a `codex` on the PATH that writes its environment and
-    /// exits.
-    fn codex_home_seen(config_dir: Option<&str>, variable: Option<&str>) -> Vec<String> {
+    /// The `CODEX_HOME` a Codex started by `CodexRecords::history`, or by
+    /// `CodexRecords::points` where `points` is set, runs with, seen by a
+    /// `codex` on the PATH that writes its environment and exits.
+    fn codex_home_seen(
+        config_dir: Option<&str>,
+        variable: Option<&str>,
+        points: bool,
+    ) -> Vec<String> {
         let dir = Scratch::new("records-codex-home");
         crate::executable::write(
             dir.join("codex"),
@@ -602,7 +606,12 @@ mod tests {
         let held = Held::new(None);
         let ctx = context(&CODEX_HARNESS, config_dir, &vars, &held);
         let project = dir.join("project");
-        let _ = CODEX_RECORDS.history(&ctx, &project, None, "019a0000-0000-7000-8000-000000000001");
+        let session = "019a0000-0000-7000-8000-000000000001";
+        if points {
+            let _ = CODEX_RECORDS.points(&ctx, &project, None, session);
+        } else {
+            let _ = CODEX_RECORDS.history(&ctx, &project, None, session);
+        }
         std::fs::read_to_string(dir.join("env"))
             .unwrap_or_default()
             .lines()
@@ -612,21 +621,25 @@ mod tests {
     }
 
     #[test]
-    fn codex_history_is_read_with_the_account_s_directory_as_given() {
-        assert_eq!(
-            codex_home_seen(Some("~/a"), None),
-            ["CODEX_HOME=/home/u/a".to_string()]
-        );
+    fn codex_history_and_points_are_read_with_the_account_s_directory_as_given() {
+        for points in [false, true] {
+            assert_eq!(
+                codex_home_seen(Some("~/a"), None, points),
+                ["CODEX_HOME=/home/u/a".to_string()]
+            );
+        }
     }
 
     #[test]
-    fn codex_history_leaves_its_own_home_to_codex_where_no_account_is_named() {
+    fn codex_history_and_points_leave_its_own_home_to_codex_where_no_account_is_named() {
         // The resolved directory would be the default under the home, which
         // Codex would not use for a relative variable it was started with.
-        assert_eq!(
-            codex_home_seen(None, Some("rel")),
-            ["CODEX_HOME=rel".to_string()]
-        );
-        assert!(codex_home_seen(None, None).is_empty());
+        for points in [false, true] {
+            assert_eq!(
+                codex_home_seen(None, Some("rel"), points),
+                ["CODEX_HOME=rel".to_string()]
+            );
+            assert!(codex_home_seen(None, None, points).is_empty());
+        }
     }
 }
