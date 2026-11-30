@@ -215,6 +215,9 @@ the reviewer named or a change in no behaviour, such as a rename, a comment
 or formatting, needs no second look. The lead is told to keep for those
 and to ask the gate's agent again for a change in behaviour, for anything
 that touches what the agent flagged as a risk, and whenever it is unsure.
+It is told as well to ask for a review once the change is whole, with all
+of a verdict's findings fixed, rather than after each batch of fixes or
+each rebase.
 
 The lead keeps an approval only where:
 
