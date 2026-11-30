@@ -13,12 +13,12 @@ rather than the program it runs in; the
 Each harness is described by the core as plain data: its id, its name as a
 product and its short name, its binary, the variable that names its
 configuration directory and that directory's default under the home, and
-what it can do. Every list and label that names a harness is built from these
-descriptions: the harnesses a workflow or an agent may name, the start and
-settings tools' choices, the setup checks, and in the window the order
-harnesses are offered in and the names they go by. The window asks the core
-for them before it draws anything, and asks the core of each remote machine
-as its first project opens, so it names no harness a core did not describe.
+what it can do. The harnesses a workflow or an agent may name, the start and
+settings tools' choices and the setup checks are built from these
+descriptions, and in the window so are the order harnesses are offered in and
+the names they go by. The window asks the core for them before it draws
+anything. The app and a remote machine's core run the same version, so the
+list is that machine's too.
 
 |               | Claude Code                                                        | Codex CLI                                                |
 | ------------- | ------------------------------------------------------------------ | -------------------------------------------------------- |
