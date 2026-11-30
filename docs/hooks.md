@@ -124,6 +124,11 @@ a line of its own, `tools.notify.approval_mode = "approve"`:
 - `note` and `notes`, which keep and read the session's own notes;
 - `selection`, which says what the user has open in the viewer and which
   lines are highlighted;
+- `show`, `diff` and `present`, which change only what the viewer shows. A
+  drawn Markdown or HTML file may load images or a page from any address
+  on the web, under the viewer's own rules for what a drawn file may load.
+  The three are marked read-only in the tool list, so Claude Code runs
+  them alongside an open question and in plan mode;
 - `sessions`, `read` and `wait`, which list, read and wait on the
   sessions the caller started and no others;
 - `projects`, which lists the open projects' paths and names;
@@ -139,11 +144,6 @@ the user's approval policy says, with Codex's question the only one before
 it acts, but for the calls of a [team's lead](teams.md#what-a-run-holds)
 in Chord that the workbench answers itself:
 
-- `show` and `diff`, which open a file the agent names, or its diff, in
-  the viewer, where a Markdown document can be drawn with images loaded
-  from any address on the web and from its own project;
-- `present`, which draws what the agent names, an HTML page that runs
-  its scripts and loads the files in its folder among them;
 - `terminal`, which types a command into a terminal for the user to run
   and moves the keyboard there;
 - `start`, for which the window asks before the first session in

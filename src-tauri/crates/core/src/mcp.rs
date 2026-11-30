@@ -292,6 +292,13 @@ pub const RUN_UNASKED: &[&str] = &[
     "wait",
     // Lists the open projects' paths and names.
     "projects",
+    // Change only what the viewer shows. A drawn file may load images or a
+    // page from any address, under the viewer's own rules for what a drawn
+    // file may load. Each is marked read-only in the tool list, so Claude
+    // Code runs it alongside an open question and in plan mode.
+    "show",
+    "diff",
+    "present",
     // Reads the workbench's settings: looks, keys, workflows, theme names.
     "settings",
     // The window shows the change and asks the user every time before it
@@ -317,15 +324,6 @@ pub const RUN_UNASKED: &[&str] = &[
 /// Named so that a tool added to the server is never left off either list
 /// by accident.
 pub const ASK_AS_POLICY_SAYS: &[&str] = &[
-    // Open a file the agent names, or its diff, in the viewer, where a
-    // Markdown document can be drawn with images loaded from any address:
-    // `diff` of a file git has no change in opens it drawn, and `show`
-    // keeps the view a tab of it already has.
-    "show",
-    "diff",
-    // Draws what the agent names: an HTML page in a frame that can reach
-    // the network, or a document with images from any address.
-    "present",
     // Types a command into a terminal for the user to run, and moves the
     // keyboard there.
     "terminal",
@@ -656,6 +654,7 @@ pub fn notes_tool() -> Value {
 pub fn diff_tool() -> Value {
     json!({
         "name": "diff",
+        "annotations": { "readOnlyHint": true },
         "description": "Opens a file's diff against the last commit in the user's Chord viewer, with a short note above: one call, for the file you are telling them about. A file with no changes opens as it is.",
         "inputSchema": {
             "type": "object",
@@ -680,6 +679,7 @@ pub fn selection_tool() -> Value {
 pub fn present_tool() -> Value {
     json!({
         "name": "present",
+        "annotations": { "readOnlyHint": true },
         "description": "Opens one or more images, PDFs, Markdown documents, HTML pages or Mermaid diagrams in front of the user in Chord, rendered, one under the other with a caption, and keeps them on this session's media list. Give each file where it is: the file in the project when that is the one being worked on, never a copy of it. The same files presented again show as they are now on the same row of the list, so present a document again after changing it rather than making a new one. An HTML page runs in a frame of its own: its inline scripts run, but nothing it asks for is fetched from the network, and it reaches nothing of the app or the machine. It may load images, stylesheets, fonts, audio and video by a relative path from its own folder or a folder under it, so screenshots beside the page show; nothing above its folder, no hidden file, no address on the web and no script from a file loads, and the user is told what did not. A link to a picture, a film or a sound in its folder opens it over the window. A Mermaid file or a mermaid fence in a document is drawn. Files must exist; give them all in one call, in the order to look at them.",
         "inputSchema": {
             "type": "object",
@@ -1136,6 +1136,7 @@ pub fn read_tool() -> Value {
 pub fn tool() -> Value {
     json!({
         "name": "show",
+        "annotations": { "readOnlyHint": true },
         "description": "Opens a file in the user's Chord viewer, scrolled to a range of lines with those lines highlighted, and shows a short note above it. Use it when the user asks where something is, or when your answer points at a specific place in a file: one call, for the place you are telling them about.",
         "inputSchema": {
             "type": "object",
@@ -2787,11 +2788,33 @@ mod tests {
         for tool in RUN_UNASKED {
             assert!(own.iter().any(|name| name == tool), "{tool}");
         }
-        // Nor does a tool that draws what the agent names, types into a
-        // terminal or starts a session.
-        for tool in ["show", "diff", "present", "terminal", "start"] {
+        // Nor does a tool that types into a terminal or starts a session.
+        for tool in ["terminal", "start"] {
             assert!(ASK_AS_POLICY_SAYS.contains(&tool), "{tool}");
         }
+    }
+
+    /// The viewer's tools are marked read-only in the list the server gives,
+    /// which lets Claude Code run them alongside an open question and in plan
+    /// mode, and are given Codex's per-tool approval through `RUN_UNASKED`.
+    #[test]
+    fn the_viewer_tools_are_read_only_and_run_unasked() {
+        let listed = all_tools(&home("viewer"), None);
+        for name in ["show", "diff", "present"] {
+            let tool = listed.iter().find(|tool| tool["name"] == name).unwrap();
+            assert_eq!(tool["annotations"]["readOnlyHint"], true, "{name}");
+            assert!(RUN_UNASKED.contains(&name), "{name}");
+            assert!(!ASK_AS_POLICY_SAYS.contains(&name), "{name}");
+        }
+        for name in ["terminal", "start", "browser_open"] {
+            assert!(ASK_AS_POLICY_SAYS.contains(&name), "{name}");
+        }
+        let marked: Vec<&str> = listed
+            .iter()
+            .filter(|tool| tool["annotations"]["readOnlyHint"] == true)
+            .map(|tool| tool["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(marked, ["show", "diff", "present"]);
     }
 
     fn first(home: &Path) -> Request {
