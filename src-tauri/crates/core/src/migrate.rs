@@ -188,14 +188,23 @@ pub fn run(
     }
     let renames = Renames::of(home);
     let mut projects = vec![new_orchestrator];
+    let mut seen: Vec<PathBuf> = Vec::new();
     for installer in installers() {
         for (state, edit) in installer.account_states(&ctx) {
+            if seen.contains(&state) {
+                continue;
+            }
+            seen.push(state.clone());
             rename_in(&state, edit, &renames, &mut changes);
             projects.extend(folders_in(&state, edit));
         }
     }
     for installer in installers() {
         for (file, edit) in installer.account_settings(&ctx) {
+            if seen.contains(&file) {
+                continue;
+            }
+            seen.push(file.clone());
             rename_in(&file, edit, &renames, &mut changes);
         }
     }
@@ -616,8 +625,13 @@ fn carry_orchestrator(ctx: &InstallCtx, from: &Path, to: &Path, changes: &mut Ch
         }
     }
     let pairs: Vec<(String, String)> = keys(from).into_iter().zip(keys(to)).collect();
+    let mut seen: Vec<PathBuf> = Vec::new();
     for installer in installers() {
         for (state, edit) in installer.account_states(ctx) {
+            if seen.contains(&state) {
+                continue;
+            }
+            seen.push(state.clone());
             match edit {
                 Edit::Json => move_json_entry(&state, &pairs, changes),
                 Edit::Toml => move_toml_entry(&state, &pairs, changes),
@@ -1256,9 +1270,16 @@ fn take_approvals(from: &toml_edit::Item, into: &mut dyn toml_edit::TableLike) {
 /// and not tried again until the project is opened again.
 fn project_files(home: &Path, folder: &Path, changes: &mut Changes) {
     let mut here = Changes::default();
+    let mut offered: Vec<&str> = Vec::new();
     let named: Vec<(&str, Edit)> = installers()
         .flat_map(|installer| installer.renamed_in_project().iter().copied())
-        .filter(|(file, _)| read_named(&folder.join(file), &mut here).is_some())
+        .filter(|(file, _)| {
+            if offered.contains(file) {
+                return false;
+            }
+            offered.push(file);
+            read_named(&folder.join(file), &mut here).is_some()
+        })
         .collect();
     if !named.is_empty() {
         let files: Vec<&str> = named.iter().map(|(file, _)| *file).collect();

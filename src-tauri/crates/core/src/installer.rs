@@ -161,7 +161,9 @@ pub trait Installer: Send + Sync {
     }
 
     /// The harness's files in a project that the move to Chord's names
-    /// edits, as paths inside it, each with how. None, by default.
+    /// edits, as paths inside it, each with how. A file that several
+    /// installers name is edited and noted once, as the first installer
+    /// in the order the harnesses are offered names it. None, by default.
     fn renamed_in_project(&self) -> &'static [(&'static str, Edit)] {
         &[]
     }
@@ -169,13 +171,17 @@ pub trait Installer: Send + Sync {
     /// Each account's file of the harness's that keeps its servers and its
     /// records of the folders it ran in, each once, with how the move to
     /// Chord's names edits it. The folders it has records of are the
-    /// projects the move looks in. None, by default.
+    /// projects the move looks in. A file that several installers name is
+    /// edited and noted once, as the first installer in the order the
+    /// harnesses are offered names it. None, by default.
     fn account_states(&self, _ctx: &InstallCtx) -> Vec<(PathBuf, Edit)> {
         Vec::new()
     }
 
     /// Each account's other files of the harness's that can name Chord's
-    /// server, each once, with how the move to Chord's names edits it.
+    /// server, each once, with how the move to Chord's names edits it. A
+    /// file that several installers name is edited and noted once, as the
+    /// first installer in the order the harnesses are offered names it.
     /// None, by default.
     fn account_settings(&self, _ctx: &InstallCtx) -> Vec<(PathBuf, Edit)> {
         Vec::new()

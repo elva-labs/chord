@@ -530,3 +530,133 @@ fn a_harness_s_files_move_to_chords_names_as_its_installer_says() {
     assert_eq!(read(&moved.join("a")), "kept");
     assert!(!kept.exists());
 }
+
+/// A harness that names files the built-in installers name too: a
+/// project's `.mcp.json`, the default account's state and its settings.
+/// It edits them as TOML, which a JSON file cannot be, so a second edit
+/// of a file that its first installer already edited shows as a failure.
+struct Twin;
+static TWIN_HARNESS: crate::adapter::Harness = crate::adapter::Harness {
+    id: "twin",
+    product: "Twin",
+    name: "Twin",
+    binary: "twin",
+    dir_var: "TWIN_HOME",
+    default_dir: ".twin",
+    modes: &[],
+    caps: crate::adapter::Caps {
+        resumable: false,
+        titles: false,
+        acp: false,
+        integrated: false,
+    },
+};
+static TWIN: Twin = Twin;
+
+impl crate::adapter::AgentAdapter for Twin {
+    fn harness(&self) -> &'static crate::adapter::Harness {
+        &TWIN_HARNESS
+    }
+    fn detect(&self, _vars: &HashMap<String, String>) -> Option<PathBuf> {
+        None
+    }
+    fn launch(
+        &self,
+        _ctx: &crate::adapter::LaunchCtx,
+        _session: &str,
+    ) -> Result<crate::adapter::Surface, String> {
+        Err("not started here".into())
+    }
+    fn resume(
+        &self,
+        _ctx: &crate::adapter::LaunchCtx,
+        _session: &str,
+    ) -> Result<crate::adapter::Surface, String> {
+        Err("not started here".into())
+    }
+    fn installer(&self) -> Option<&'static dyn crate::installer::Installer> {
+        Some(&TWIN)
+    }
+}
+
+impl crate::installer::Installer for Twin {
+    fn files(&self) -> &'static [&'static str] {
+        &[]
+    }
+    fn settings(&self, folder: &Path) -> PathBuf {
+        folder.join(".twin/settings.json")
+    }
+    fn add_hooks(&self, _ctx: &InstallCtx, _folder: &Path, _leave: &[&str]) -> Result<(), String> {
+        Ok(())
+    }
+    fn has_hooks(&self, _home: &Path, _folder: &Path) -> bool {
+        false
+    }
+    fn status(&self, _ctx: &InstallCtx, _projects: &[PathBuf]) -> Vec<crate::installer::Part> {
+        Vec::new()
+    }
+    fn hears_turns(&self, _home: &Path, _folder: &Path) -> bool {
+        false
+    }
+    fn points_at(
+        &self,
+        _home: &Path,
+        _env: &HashMap<String, String>,
+        _dir: &Path,
+        _config_dir: Option<&str>,
+        _command: &str,
+    ) -> bool {
+        false
+    }
+    fn renamed_in_project(&self) -> &'static [(&'static str, Edit)] {
+        &[(".mcp.json", Edit::Toml)]
+    }
+    fn account_states(&self, ctx: &InstallCtx) -> Vec<(PathBuf, Edit)> {
+        vec![(ctx.home.join(".claude.json"), Edit::Toml)]
+    }
+    fn account_settings(&self, ctx: &InstallCtx) -> Vec<(PathBuf, Edit)> {
+        vec![(ctx.home.join(".claude/settings.json"), Edit::Toml)]
+    }
+}
+
+/// A file that two installers name is edited as the first installer in
+/// the order the harnesses are offered says, and noted once.
+#[test]
+fn a_file_two_installers_name_is_edited_and_noted_once() {
+    let (_scratch, home) = old_home("migrate-twin-harness");
+    crate::adapter::added::add(&TWIN);
+    let project = home.join("dev").join("demo");
+    let mcp = project.join(".mcp.json");
+    write(
+        &mcp,
+        r#"{"mcpServers":{"agent-workbench":{"command":"theirs"}}}"#,
+    );
+    let state = home.join(".claude.json");
+    write(
+        &state,
+        &serde_json::json!({
+            "projects": {
+                (project.to_string_lossy().to_string()): {"allowedTools": ["mcp__agent-workbench__start"]}
+            }
+        })
+        .to_string(),
+    );
+    let settings = home.join(".claude/settings.json");
+    write(
+        &settings,
+        r#"{"permissions":{"deny":["mcp__agent-workbench__stop"]}}"#,
+    );
+
+    let note = run(&home, Some(&home.join("daemon")), &HashMap::new())
+        .unwrap()
+        .unwrap();
+    assert!(read(&mcp).contains("\"chord\""));
+    assert!(read(&state).contains("mcp__chord__start"));
+    assert!(read(&settings).contains("mcp__chord__stop"));
+    let note = read(&note);
+    assert!(!note.contains("### Not changed"), "{note}");
+    for file in [&mcp, &state, &settings] {
+        let line = format!("`{}`:", file.display());
+        assert_eq!(note.matches(&line).count(), 1, "{line}\n{note}");
+    }
+}
