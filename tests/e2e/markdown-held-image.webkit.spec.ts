@@ -6,7 +6,8 @@ import { installFakeCore, PROJECT, type GitFixture } from "./fake";
  * only once the user loads it. Until then the image's place says where it
  * is from and shows its address; one click loads it, Load all loads every
  * one, and a document drawn again after a change keeps what was loaded and
- * holds back a new address. A Mermaid diagram, in a document or a file of its own, is shown as
+ * holds back a new address; another file shown in the same view holds them
+ * again. A Mermaid diagram, in a document or a file of its own, is shown as
  * a picture and fetches nothing when it is drawn, whatever it names. Every
  * request that is not to the dev server is watched, in Chromium and in
  * WebKit, the app's own webview on macOS.
@@ -15,8 +16,11 @@ import { installFakeCore, PROJECT, type GitFixture } from "./fake";
 const MOD = "ControlOrMeta";
 const AGENT = "section[data-pane='agent']";
 const FIXTURE: GitFixture = {
-  status: [{ path: "report.md", status: "M", add: 1, del: 1, binary: false }],
-  files: ["report.md"],
+  status: [
+    { path: "report.md", status: "M", add: 1, del: 1, binary: false },
+    { path: "notes.md", status: "M", add: 1, del: 1, binary: false },
+  ],
+  files: ["report.md", "notes.md"],
 };
 /** A one pixel PNG. */
 const PIXEL = Buffer.from(
@@ -168,6 +172,29 @@ test("fetches an image from the web only once the user loads it", async ({ page 
   for (const alt of ["chart", "logo", "shot", "new"])
     await expect(document.getByAltText(alt)).toHaveJSProperty("naturalWidth", 1);
   expect([...new Set(fetched)].sort()).toEqual([CHART, LOGO, NEW, SHOT].sort());
+});
+
+test("holds a document's images again once the view has shown another file", async ({ page }) => {
+  const fetched = await watch(page);
+  await preview(page, REPORT);
+  const document = page.getByTestId("media-document");
+  const held = document.getByTestId("held-image");
+  await expect(held).toHaveCount(3);
+  await page.getByTestId("held-load-all").click();
+  await expect(held).toHaveCount(0);
+  await expect(document.getByAltText("chart")).toHaveJSProperty("naturalWidth", 1);
+
+  // Another file in the same view holds its own, and coming back to the
+  // first holds its images again.
+  const tree = page.getByTestId("file-tree");
+  await tree.getByText("notes.md").first().click();
+  await expect(held).toHaveCount(3);
+  await tree.getByText("report.md").first().click();
+  await expect(held).toHaveCount(3);
+  await expect(page.getByTestId("held-load-all")).toBeVisible();
+  await expect(document.locator("img")).toHaveCount(0);
+  await settle(page);
+  expect([...new Set(fetched)].sort()).toEqual([CHART, LOGO, SHOT].sort());
 });
 
 test("loads nothing a held image's HTML could reach some other way", async ({ page }) => {
