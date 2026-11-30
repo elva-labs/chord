@@ -32,6 +32,30 @@ pub struct Caps {
     pub integrated: bool,
 }
 
+/// What a harness is, as plain data: what it is called, the program that
+/// runs it, where it keeps its configuration, and what it can do. Every
+/// list or label that names a harness, in the core and in the window, is
+/// built from these, so a harness the core does not describe is named
+/// nowhere.
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Harness {
+    /// What settings, stored sessions and the tools name it by.
+    pub id: &'static str,
+    /// Its name as a product, such as Claude Code.
+    pub product: &'static str,
+    /// The short name it goes by beside a model or on a tag, such as Claude.
+    pub name: &'static str,
+    /// The program looked up on the PATH.
+    pub binary: &'static str,
+    /// The variable it reads its configuration directory from.
+    pub dir_var: &'static str,
+    /// Its configuration directory when that variable is not set, under the
+    /// home.
+    pub default_dir: &'static str,
+    pub caps: Caps,
+}
+
 /// How the workbench talks to a running agent. `Acp` joins in phase 5; the
 /// enum exists now so that adding it does not move the seam.
 #[derive(Debug)]
@@ -197,7 +221,12 @@ pub const WAKE_VAR: &str = "CHORD_WAKE";
 pub const WAKES: &str = "1";
 
 pub trait AgentAdapter: Send + Sync {
-    fn id(&self) -> &'static str;
+    /// What the harness is: its names, its program and its directory.
+    fn harness(&self) -> &'static Harness;
+
+    fn id(&self) -> &'static str {
+        self.harness().id
+    }
 
     /// Where the agent's binary lives, looked up on the captured environment's
     /// PATH rather than on this process's own.
@@ -210,7 +239,9 @@ pub trait AgentAdapter: Send + Sync {
 
     fn resume(&self, ctx: &LaunchCtx, session: &str) -> Result<Surface, String>;
 
-    fn caps(&self) -> Caps;
+    fn caps(&self) -> Caps {
+        self.harness().caps
+    }
 
     /// How the agent is driven as an integrated session, for an agent that
     /// has a structured protocol to drive it by.
@@ -816,6 +847,21 @@ fn with_prompt<'a>(ctx: &LaunchCtx<'a>, mut args: Vec<&'a str>) -> Vec<&'a str> 
 
 pub struct ClaudeCode;
 
+pub static CLAUDE_CODE_HARNESS: Harness = Harness {
+    id: "claude-code",
+    product: "Claude Code",
+    name: "Claude",
+    binary: "claude",
+    dir_var: CLAUDE_CONFIG_VAR,
+    default_dir: ".claude",
+    caps: Caps {
+        resumable: true,
+        titles: true,
+        acp: false,
+        integrated: true,
+    },
+};
+
 impl ClaudeCode {
     fn command(&self, ctx: &LaunchCtx, args: &[&str]) -> Result<Surface, String> {
         let binary = self.detect(ctx.env).ok_or_else(|| {
@@ -860,12 +906,12 @@ fn name_session(command: &mut CommandBuilder, ctx: &LaunchCtx) {
 }
 
 impl AgentAdapter for ClaudeCode {
-    fn id(&self) -> &'static str {
-        "claude-code"
+    fn harness(&self) -> &'static Harness {
+        &CLAUDE_CODE_HARNESS
     }
 
     fn detect(&self, vars: &HashMap<String, String>) -> Option<PathBuf> {
-        find_on_path(vars, "claude")
+        find_on_path(vars, self.harness().binary)
     }
 
     fn launch(&self, ctx: &LaunchCtx, session: &str) -> Result<Surface, String> {
@@ -888,15 +934,6 @@ impl AgentAdapter for ClaudeCode {
         self.command(ctx, &with_prompt(ctx, args))
     }
 
-    fn caps(&self) -> Caps {
-        Caps {
-            resumable: true,
-            titles: true,
-            acp: false,
-            integrated: true,
-        }
-    }
-
     fn reads_files(&self) -> bool {
         true
     }
@@ -910,6 +947,21 @@ impl AgentAdapter for ClaudeCode {
 /// integrated session through its app-server. It mints its own session ids
 /// and resumes by `codex resume <id>`.
 pub struct Codex;
+
+pub static CODEX_HARNESS: Harness = Harness {
+    id: "codex",
+    product: "Codex",
+    name: "Codex",
+    binary: "codex",
+    dir_var: CODEX_HOME_VAR,
+    default_dir: ".codex",
+    caps: Caps {
+        resumable: true,
+        titles: true,
+        acp: false,
+        integrated: true,
+    },
+};
 
 impl Codex {
     fn command(&self, ctx: &LaunchCtx, args: &[&str]) -> Result<Surface, String> {
@@ -955,12 +1007,12 @@ impl Codex {
 }
 
 impl AgentAdapter for Codex {
-    fn id(&self) -> &'static str {
-        "codex"
+    fn harness(&self) -> &'static Harness {
+        &CODEX_HARNESS
     }
 
     fn detect(&self, vars: &HashMap<String, String>) -> Option<PathBuf> {
-        find_on_path(vars, "codex")
+        find_on_path(vars, self.harness().binary)
     }
 
     fn launch(&self, ctx: &LaunchCtx, _session: &str) -> Result<Surface, String> {
@@ -980,15 +1032,6 @@ impl AgentAdapter for Codex {
         self.command(ctx, &with_prompt(ctx, args))
     }
 
-    fn caps(&self) -> Caps {
-        Caps {
-            resumable: true,
-            titles: true,
-            acp: false,
-            integrated: true,
-        }
-    }
-
     fn integrated(&self) -> Option<&'static dyn crate::integrated::Protocol> {
         Some(&crate::codex_app_server::CODEX_APP_SERVER)
     }
@@ -1005,25 +1048,47 @@ impl AgentAdapter for Codex {
 static CLAUDE_CODE: ClaudeCode = ClaudeCode;
 static CODEX: Codex = Codex;
 
-/// Every agent the workbench drives, by id.
-pub const AGENT_IDS: &[&str] = &["claude-code", "codex"];
+/// Every harness the workbench drives, in the order they are offered.
+static ADAPTERS: [&dyn AgentAdapter; 2] = [&CLAUDE_CODE, &CODEX];
+
+/// Every harness's adapter, in the order they are offered.
+pub fn adapters() -> impl Iterator<Item = &'static dyn AgentAdapter> {
+    ADAPTERS.iter().copied()
+}
+
+/// Every harness the workbench drives, described, in the order they are
+/// offered. What the window learns them from.
+pub fn harnesses() -> Vec<Harness> {
+    adapters().map(|adapter| *adapter.harness()).collect()
+}
+
+/// Every harness's id, in the order they are offered.
+pub fn agent_ids() -> Vec<&'static str> {
+    adapters().map(|adapter| adapter.id()).collect()
+}
 
 /// The agents whose sessions can run integrated: the ones whose adapter
 /// drives them in messages. Asked here alone, so the settings, the window
 /// and every start agree.
 pub fn integrated_agents() -> Vec<&'static str> {
-    AGENT_IDS
-        .iter()
-        .copied()
-        .filter(|id| adapter_for(id).is_some_and(|adapter| adapter.caps().integrated))
+    adapters()
+        .filter(|adapter| adapter.caps().integrated)
+        .map(|adapter| adapter.id())
         .collect()
 }
 
 pub fn adapter_for(id: &str) -> Option<&'static dyn AgentAdapter> {
-    match id {
-        "claude-code" => Some(&CLAUDE_CODE),
-        "codex" => Some(&CODEX),
-        _ => None,
+    adapters().find(|adapter| adapter.id() == id)
+}
+
+/// The harnesses' product names as a sentence lists them: "A", "A or B",
+/// "A, B or C".
+pub fn either<'a>(names: impl IntoIterator<Item = &'a str>) -> String {
+    let names: Vec<&str> = names.into_iter().collect();
+    match names.split_last() {
+        None => String::new(),
+        Some((last, [])) => last.to_string(),
+        Some((last, rest)) => format!("{} or {last}", rest.join(", ")),
     }
 }
 
@@ -1064,6 +1129,50 @@ mod tests {
         let bin = dir.join("claude");
         crate::executable::write(&bin, b"#!/bin/sh\n").unwrap();
         dir
+    }
+
+    #[test]
+    fn each_harness_is_described_by_its_adapter() {
+        assert_eq!(agent_ids(), vec!["claude-code", "codex"]);
+        let described = serde_json::to_value(harnesses()).unwrap();
+        assert_eq!(
+            described,
+            json!([
+                {
+                    "id": "claude-code",
+                    "product": "Claude Code",
+                    "name": "Claude",
+                    "binary": "claude",
+                    "dirVar": "CLAUDE_CONFIG_DIR",
+                    "defaultDir": ".claude",
+                    "caps": { "resumable": true, "titles": true, "acp": false, "integrated": true }
+                },
+                {
+                    "id": "codex",
+                    "product": "Codex",
+                    "name": "Codex",
+                    "binary": "codex",
+                    "dirVar": "CODEX_HOME",
+                    "defaultDir": ".codex",
+                    "caps": { "resumable": true, "titles": true, "acp": false, "integrated": true }
+                }
+            ])
+        );
+        for adapter in adapters() {
+            assert_eq!(adapter.id(), adapter.harness().id);
+            assert_eq!(adapter_for(adapter.id()).unwrap().id(), adapter.id());
+        }
+    }
+
+    #[test]
+    fn names_are_listed_as_a_sentence_lists_them() {
+        assert_eq!(either([]), "");
+        assert_eq!(either(["Claude Code"]), "Claude Code");
+        assert_eq!(either(["Claude Code", "Codex"]), "Claude Code or Codex");
+        assert_eq!(
+            either(["Claude Code", "Codex", "Gemini CLI"]),
+            "Claude Code, Codex or Gemini CLI"
+        );
     }
 
     #[test]
