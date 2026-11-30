@@ -5513,7 +5513,7 @@ fn the_reviewer_s_decisions_show_in_the_conversation_with_their_reasons() {
     // under way.
     assert_eq!(events(&mut driver, &[done("aborted", command.clone())]), []);
     // The warning Codex sends with each decision says the same, so only
-    // other warnings show.
+    // other warnings show, a failed review and a turn cut short among them.
     let warning = |message: &str| {
         notification(
             "guardianWarning",
@@ -5529,11 +5529,26 @@ fn the_reviewer_s_decisions_show_in_the_conversation_with_their_reasons() {
         ),
         []
     );
+    for message in [
+        "The reviewer is unavailable",
+        "Automatic approval review failed: the reviewer could not be reached",
+        "Automatic approval review rejected too many approval requests for this turn (3 denials)",
+    ] {
+        assert_eq!(
+            events(&mut driver, &[warning(message)]),
+            [Event::Notice {
+                level: NoticeLevel::Warning,
+                message: message.into(),
+            }]
+        );
+    }
     assert_eq!(
-        events(&mut driver, &[warning("The reviewer is unavailable")]),
-        [Event::Notice {
-            level: NoticeLevel::Warning,
-            message: "The reviewer is unavailable".into(),
-        }]
+        events(
+            &mut driver,
+            &[warning(
+                "Automatic approval review timed out while evaluating the requested approval."
+            )]
+        ),
+        []
     );
 }

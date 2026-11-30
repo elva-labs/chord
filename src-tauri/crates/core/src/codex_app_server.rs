@@ -194,9 +194,15 @@ fn reviewer_name(reviewer: &Value) -> &str {
     }
 }
 
-/// How the warning Codex sends alongside each decision of its reviewer
-/// begins.
-const REVIEW_WARNING: &str = "Automatic approval review ";
+/// How the warnings begin that Codex sends alongside a decision of its
+/// reviewer which a completed review reports as well. A review that failed,
+/// or a turn whose reviewer turned down too many requests, has a warning
+/// of its own that no review reports.
+const REVIEW_DECIDED: &[&str] = &[
+    "Automatic approval review approved",
+    "Automatic approval review denied",
+    "Automatic approval review timed out",
+];
 
 /// The command a review of Codex's reviewer is about, while it is under
 /// way: the shell command, or a program run with its arguments.
@@ -3014,8 +3020,11 @@ impl AppServer {
             }
             // The same decision a completed review gives in full.
             "guardianWarning"
-                if text(&params["message"])
-                    .is_some_and(|message| message.starts_with(REVIEW_WARNING)) => {}
+                if text(&params["message"]).is_some_and(|message| {
+                    REVIEW_DECIDED
+                        .iter()
+                        .any(|start| message.starts_with(start))
+                }) => {}
             "item/autoApprovalReview/started" => self.review_started(params, out),
             "item/autoApprovalReview/completed" => self.review_completed(params, out),
             "warning" | "guardianWarning" => {

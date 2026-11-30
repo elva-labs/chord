@@ -801,8 +801,9 @@ fn codex_mode(ctx: &LaunchCtx) -> Result<Vec<String>, String> {
     };
     let (approval, sandbox, reviewer) = crate::codex_app_server::mode_flags(mode)
         .ok_or_else(|| format!("{mode:?} is not a mode Codex runs in"))?;
-    let mut flags: Vec<String> =
-        ["--ask-for-approval", approval, "--sandbox", sandbox].map(str::to_string).into();
+    let mut flags: Vec<String> = ["--ask-for-approval", approval, "--sandbox", sandbox]
+        .map(str::to_string)
+        .into();
     if let Some(reviewer) = reviewer {
         flags.push("-c".into());
         flags.push(format!("approvals_reviewer=\"{reviewer}\""));
