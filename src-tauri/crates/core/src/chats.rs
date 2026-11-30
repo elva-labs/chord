@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
-use crate::hook::{CLAUDE_LOCAL, CODEX_CONFIG, CODEX_HOOKS};
+use crate::hook::installers;
 
 /// The chats folder, and the files in it that the workbench did not write
 /// and that can change what an agent does there.
@@ -32,13 +32,6 @@ const INSTRUCTIONS: [&str; 5] = [
     "AGENTS.md",
     "AGENTS.override.md",
     ".mcp.json",
-];
-
-/// The agents' own folders, with the one file the hooks write in each
-/// besides Codex's config.
-const HARNESS: [(&str, &[&str]); 2] = [
-    (".claude", &["settings.local.json"]),
-    (".codex", &["hooks.json", "config.toml"]),
 ];
 
 /// Makes the folder where there is none, readable by the user alone. A
@@ -70,16 +63,17 @@ pub fn make(dir: &Path) -> Result<(), String> {
 
 /// The files in the folder, as paths inside it and in order, that can
 /// change what an agent does there and that the workbench did not write:
-/// an instruction or server file, anything in the agents' own folders
+/// an instruction or server file, anything in the harnesses' own folders
 /// other than the files the hooks write, and those files where they hold
-/// more than the hooks put in them.
+/// more than the hooks put in them, as each harness's installer says of
+/// its own.
 pub fn foreign(home: &Path, dir: &Path) -> Vec<String> {
     let mut found: Vec<String> = INSTRUCTIONS
         .iter()
         .filter(|name| std::fs::symlink_metadata(dir.join(name)).is_ok())
         .map(|name| name.to_string())
         .collect();
-    for (folder, own) in HARNESS {
+    for (folder, own) in harness_folders() {
         let Ok(entries) = std::fs::read_dir(dir.join(folder)) else {
             continue;
         };
@@ -91,13 +85,31 @@ pub fn foreign(home: &Path, dir: &Path) -> Vec<String> {
             found.push(format!("{folder}/{name}"));
         }
     }
-    for file in [CLAUDE_LOCAL, CODEX_HOOKS, CODEX_CONFIG] {
-        if crate::hook::holds_more_than_ours(home, dir, file) {
-            found.push(file.to_string());
+    for installer in installers() {
+        for file in installer.files() {
+            if installer.holds_more_than_ours(home, dir, file) {
+                found.push(file.to_string());
+            }
         }
     }
     found.sort();
     found
+}
+
+/// The harnesses' own folders in a folder: each folder the hooks write a
+/// file in, once, with the names of the files they write there.
+fn harness_folders() -> Vec<(&'static str, Vec<&'static str>)> {
+    let mut folders: Vec<(&'static str, Vec<&'static str>)> = Vec::new();
+    for file in installers().flat_map(|installer| installer.files().iter().copied()) {
+        let Some((folder, name)) = file.split_once('/') else {
+            continue;
+        };
+        match folders.iter_mut().find(|(known, _)| *known == folder) {
+            Some((_, names)) => names.push(name),
+            None => folders.push((folder, vec![name])),
+        }
+    }
+    folders
 }
 
 /// Whether a name is one the hooks give a file while they write it, before
@@ -109,6 +121,7 @@ fn is_written(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::hook::{CLAUDE_LOCAL, CODEX_CONFIG, CODEX_HOOKS};
     use crate::scratch::Scratch;
 
     #[test]

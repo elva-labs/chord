@@ -143,6 +143,15 @@ pub trait Installer: Send + Sync {
     fn trust_like(&self, _ctx: &InstallCtx, _from: &str, _to: &str) -> Result<(), String> {
         Ok(())
     }
+
+    /// Whether `file`, one of the harness's [`Installer::files`], holds in
+    /// `folder` anything the hooks do not write there: an entry of the
+    /// user's or another tool's, a setting, another server. A file that is
+    /// not there holds nothing. By default, one that is there holds more,
+    /// as nothing tells what in it is Chord's.
+    fn holds_more_than_ours(&self, _home: &Path, folder: &Path, file: &str) -> bool {
+        std::fs::symlink_metadata(folder.join(file)).is_ok()
+    }
 }
 
 /// Claude Code's install: the hooks in the folder's local settings, the
@@ -221,6 +230,12 @@ impl Installer for ClaudeCodeInstaller {
     /// folder's resolved path.
     fn trust_like(&self, ctx: &InstallCtx, from: &str, to: &str) -> Result<(), String> {
         hook::claude_trust_like(ctx, from, to)
+    }
+
+    /// The permissions in its local settings are not counted, since Claude
+    /// Code keeps there what the user allowed in answer to its own prompts.
+    fn holds_more_than_ours(&self, home: &Path, folder: &Path, file: &str) -> bool {
+        hook::json_holds_more(home, &folder.join(file), &["permissions"])
     }
 }
 
@@ -304,5 +319,14 @@ impl Installer for CodexInstaller {
     /// folder's resolved path. A config that is not there is not made.
     fn trust_like(&self, ctx: &InstallCtx, from: &str, to: &str) -> Result<(), String> {
         hook::codex_trust_like(ctx, from, to)
+    }
+
+    fn holds_more_than_ours(&self, home: &Path, folder: &Path, file: &str) -> bool {
+        let path = folder.join(file);
+        if file == hook::CODEX_CONFIG {
+            hook::codex_config_holds_more(home, &path)
+        } else {
+            hook::json_holds_more(home, &path, &[])
+        }
     }
 }
