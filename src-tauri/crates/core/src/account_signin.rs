@@ -375,11 +375,20 @@ impl Client {
 
     /// Signs this machine out: its refresh token is revoked at the issuer,
     /// and everything kept for every account is deleted, the account key
-    /// included. The deleting goes ahead when the issuer cannot be reached.
+    /// included. The deleting goes ahead when the issuer cannot be reached,
+    /// and when the account's record cannot be read, in which case nothing
+    /// is revoked. An error is the wipe's.
     pub fn sign_out(&self) -> Result<SignedOut, Error> {
+        let revoked = self.revoke_for_sign_out().unwrap_or(false);
+        self.store.wipe()?;
+        Ok(SignedOut { revoked })
+    }
+
+    /// Revokes the refresh token of the account the machine is in and drops
+    /// its session, and says whether the issuer took the token back.
+    fn revoke_for_sign_out(&self) -> Result<bool, Error> {
         let Some(account) = self.store.load()? else {
-            self.store.wipe()?;
-            return Ok(SignedOut { revoked: false });
+            return Ok(false);
         };
         let id = *account.id();
         let holds_tokens = account.tokens().is_some();
@@ -401,8 +410,7 @@ impl Client {
             account.drop_session();
             Ok::<_, Error>(Change::Save(revoked))
         })?;
-        self.store.wipe()?;
-        Ok(SignedOut { revoked })
+        Ok(revoked)
     }
 }
 

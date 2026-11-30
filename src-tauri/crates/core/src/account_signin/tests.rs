@@ -1083,3 +1083,30 @@ fn signing_out_offline_still_wipes_the_keychain() {
     assert!(machine.fake.seen(|seen| seen.revoked.is_empty()));
     assert!(machine.keychain.items().is_empty());
 }
+
+#[test]
+fn signing_out_wipes_the_keychain_when_the_record_cannot_be_read() {
+    let machine = Machine::new();
+    let client = machine.client();
+    machine.signed_in(&client);
+    machine
+        .store()
+        .update(&account(), |kept| {
+            kept.set_key(AccountKey::from_bytes(&mut [3; 16]));
+            Ok(())
+        })
+        .unwrap();
+    let head: String = account()
+        .as_bytes()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    machine.keychain.tamper(&head, Some(b"not a record".to_vec()));
+    assert!(machine.store().load().is_err());
+
+    assert_eq!(client.sign_out().unwrap(), SignedOut { revoked: false });
+
+    assert!(machine.keychain.items().is_empty());
+    assert!(machine.fake.seen(|seen| seen.revoked.is_empty()));
+    assert_eq!(client.access_token().unwrap_err(), Error::NotSignedIn);
+}
