@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::adapter::{CLAUDE_CODE_HARNESS, CLAUDE_CONFIG_VAR, CODEX_HARNESS, CODEX_HOME_VAR};
+use crate::adapter::{Harness, CLAUDE_CODE_HARNESS, CLAUDE_CONFIG_VAR, CODEX_HARNESS};
 
 /// The directories of one account, as the window gives them.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -87,10 +87,24 @@ fn launch_dir(home: &Path, env: &HashMap<String, String>, var: &str) -> Option<P
 /// the one a process started with `env` runs with, else `.claude` under the
 /// home.
 pub fn claude_dir(home: &Path, dir: Option<&str>, env: &HashMap<String, String>) -> PathBuf {
+    harness_dir(&CLAUDE_CODE_HARNESS, home, dir, env)
+}
+
+/// Where a harness keeps its configuration and its records: the account's
+/// directory, else the one a process started with `env` runs with, as the
+/// harness's directory variable names it, else its default directory under
+/// the home.
+pub fn harness_dir(
+    harness: &Harness,
+    home: &Path,
+    dir: Option<&str>,
+    env: &HashMap<String, String>,
+) -> PathBuf {
     match dir.filter(|dir| !dir.trim().is_empty()) {
         Some(dir) => expand(home, dir),
-        None => launch_dir(home, env, CLAUDE_CONFIG_VAR)
-            .unwrap_or_else(|| home.join(CLAUDE_CODE_HARNESS.default_dir)),
+        None => {
+            launch_dir(home, env, harness.dir_var).unwrap_or_else(|| home.join(harness.default_dir))
+        }
     }
 }
 
@@ -113,11 +127,7 @@ const CLAUDE_STATE: &str = ".claude.json";
 /// Where Codex keeps its state: the account's home, else the one a process
 /// started with `env` runs with, else `.codex` under the home.
 pub fn codex_home(home: &Path, dir: Option<&str>, env: &HashMap<String, String>) -> PathBuf {
-    match dir.filter(|dir| !dir.trim().is_empty()) {
-        Some(dir) => expand(home, dir),
-        None => launch_dir(home, env, CODEX_HOME_VAR)
-            .unwrap_or_else(|| home.join(CODEX_HARNESS.default_dir)),
-    }
+    harness_dir(&CODEX_HARNESS, home, dir, env)
 }
 
 /// Claude Code's state file for the agent's own account and for each
@@ -150,6 +160,7 @@ pub fn codex_homes(home: &Path, accounts: &[Dirs], env: &HashMap<String, String>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::adapter::CODEX_HOME_VAR;
 
     #[test]
     fn a_tilde_stands_for_the_home() {
