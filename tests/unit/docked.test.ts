@@ -543,3 +543,69 @@ describe("the dock of a session that started others", () => {
     ]);
   });
 });
+
+describe("a question the session's agent waits on", () => {
+  const replies = () => fake.calls.filter((call) => call.method === "reply");
+
+  /** A session on screen whose agent asks two questions in a turn: one to
+      pick in, one to answer in words. */
+  async function asking() {
+    const session = await integrated("Pick a colour");
+    sessions.active = session.key;
+    render(Dock, { sessionKey: session.key, agent: "Claude", active: true });
+    const handle = handleOf(session.key)!;
+    fake.startTurn(handle);
+    const request = fake.question(handle, [
+      {
+        header: "Colour",
+        question: "Which colour?",
+        options: [
+          { label: "Red", description: "" },
+          { label: "Blue", description: "" },
+        ],
+        multiple: false,
+      },
+      { header: null, question: "Anything else?", options: [], multiple: false },
+    ]);
+    flushSync();
+    return { session, handle, request };
+  }
+
+  it("keeps what was picked and typed while the dock is drawn again, and sends it", async () => {
+    const { handle, request } = await asking();
+    await fireEvent.click(screen.getAllByTestId("question-option")[1]);
+    await fireEvent.input(screen.getAllByTestId("question-words")[1], { target: { value: "make it bold" } });
+    // A permission asked meanwhile waits behind the question, and the dock
+    // is drawn again.
+    fake.ask(handle, "Bash", { command: "ls" });
+    flushSync();
+    expect(screen.getAllByTestId("question-option")[1]).toHaveAttribute("aria-checked", "true");
+    expect(screen.getAllByTestId("question-words")[1]).toHaveValue("make it bold");
+    await fireEvent.click(screen.getByTestId("question-send"));
+    await settle();
+    expect(replies()).toEqual([{ method: "reply", id: handle, request, answers: [["Blue"], ["make it bold"]] }]);
+  });
+
+  it("gives a question back as it was left once a request that took the dock first goes", async () => {
+    const starter = await integrated("Fix the slow startup");
+    const cache = await startedBy(starter, "Fix the cache", "Work");
+    sessions.active = starter.key;
+    render(Dock, { sessionKey: starter.key, agent: "Claude", active: true });
+    fake.question(handleOf(cache.key)!, [
+      { header: "Stage", question: "Which stage?", options: [{ label: "dev", description: "" }], multiple: false },
+    ]);
+    flushSync();
+    await fireEvent.input(screen.getByTestId("question-words"), { target: { value: "staging, once it is up" } });
+    // The session's own request comes first, while the user is not at the
+    // dock.
+    const own = handleOf(starter.key)!;
+    fake.startTurn(own);
+    const asked = fake.ask(own, "Bash", { command: "ls" });
+    flushSync();
+    expect(screen.queryByTestId("question-dock")).toBeNull();
+    fake.answer(own, asked, "allow");
+    await settle();
+    flushSync();
+    expect(screen.getByTestId("question-words")).toHaveValue("staging, once it is up");
+  });
+});

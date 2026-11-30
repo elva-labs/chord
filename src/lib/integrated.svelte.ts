@@ -142,6 +142,13 @@ export interface Attached {
   from: string | null;
 }
 
+/** What the user has given of a question so far: per question, the
+    options picked and their own words. */
+export interface QuestionDraft {
+  picked: string[][];
+  own: string[];
+}
+
 /** What runs behind one row. */
 export class Link {
   /** The core's id for the session, while it runs. */
@@ -182,6 +189,10 @@ export class Link {
       and that have not ended: each goes to the agent as a turn once it
       ends. */
   offered = new Set<string>();
+  /** What the user picked and wrote of each question still open, by its
+      request, kept while it waits however often the dock is drawn again
+      or shows something else. */
+  questionDrafts = new Map<string, QuestionDraft>();
   /** The commands the agent offered that ended with a record no turn has
       taken yet, oldest first: the next turn to start takes them. */
   recorded: Command[] = [];
@@ -421,6 +432,10 @@ function deliver(key: string, link: Link, body: IntegratedEventBody) {
   if (backRun !== undefined) link.commandsBack.delete(backRun.id);
   const granting = body.type === "answered" && body.choice === "allowSession" ? grantOf(link, body.request) : null;
   link.conversation.apply(body);
+  // What the user gave a question goes with it once it is settled.
+  if (link.questionDrafts.size > 0 && (body.type === "answered" || body.type === "withdrawn" || body.type === "ended"))
+    for (const request of [...link.questionDrafts.keys()])
+      if (!link.conversation.open.some((open) => open.request === request)) link.questionDrafts.delete(request);
   if (body.type === "readsOnly") agentReadsOnly(key, byKey(key)?.id ?? null, body.on);
   if (granting !== null) link.granted = [...link.granted, granting];
   if (back !== undefined) restore(key, back);
@@ -2366,6 +2381,18 @@ export function answer(key: string, request: string, choice: PermissionChoice, w
   core()
     .integratedAnswer(link.handle, request, choice, words?.trim() ? words.trim() : undefined)
     .catch((error) => link.conversation.answering(request, false, message(error)));
+}
+
+/** What the user has picked and written so far of the question `request`
+    the session `key` waits on, kept with the session until the question is
+    settled. Each call while it waits gives the same draft. */
+export function questionDraft(key: string, request: string): QuestionDraft {
+  const link = links.get(key);
+  const kept = link?.questionDrafts.get(request);
+  if (kept !== undefined) return kept;
+  const draft = $state<QuestionDraft>({ picked: [], own: [] });
+  link?.questionDrafts.set(request, draft);
+  return draft;
 }
 
 /** Answers a question: per question, the options picked or the user's own

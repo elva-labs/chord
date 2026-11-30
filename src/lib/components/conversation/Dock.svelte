@@ -3,7 +3,7 @@
   import type { Request } from "$lib/conversation.svelte";
   import type { IntegratedEventBody, PermissionOffer } from "$lib/core";
   import { askerOf, dockedFor, folderOf, type Docked } from "$lib/docked.svelte";
-  import { answer, reply } from "$lib/integrated.svelte";
+  import { answer, questionDraft, reply } from "$lib/integrated.svelte";
   import { focusPane } from "$lib/layout.svelte";
   import { showCall } from "$lib/callShown.svelte";
   import { goTo } from "$lib/workspace.svelte";
@@ -247,23 +247,33 @@
   /** The answers behind More are shown. */
   let moreOpen = $state(false);
 
+  /** The entry shown, by id: what is drawn for it starts afresh only when
+      another takes its place, never when the dock is merely drawn again. */
+  let shownId = $derived(entry?.id ?? null);
+
   $effect(() => {
-    entry?.id;
-    const asked = request?.asked;
-    // A command of several lines is shown whole from the start, so no line
-    // of it is out of sight when the choice is made.
-    const command = (asked?.type === "permissionAsked" ? (asked.input as Record<string, unknown> | null) : null)
-      ?.command;
-    shown = typeof command === "string" && command.includes("\n");
-    showChange = false;
-    showWhole = false;
-    showLong = false;
-    pointed = null;
-    moreOpen = false;
-    denying = null;
-    words = "";
-    picked = [];
-    own = [];
+    shownId;
+    untrack(() => {
+      const asked = request?.asked;
+      // A command of several lines is shown whole from the start, so no
+      // line of it is out of sight when the choice is made.
+      const command = (asked?.type === "permissionAsked" ? (asked.input as Record<string, unknown> | null) : null)
+        ?.command;
+      shown = typeof command === "string" && command.includes("\n");
+      showChange = false;
+      showWhole = false;
+      showLong = false;
+      pointed = null;
+      moreOpen = false;
+      denying = null;
+      words = "";
+      // A question's picks and words are its session's while it waits, so
+      // it comes back as the user left it.
+      const draft =
+        entry?.kind === "request" && asked?.type === "questionAsked" ? questionDraft(entry.key, entry.request.request) : null;
+      picked = draft?.picked ?? [];
+      own = draft?.own ?? [];
+    });
   });
 
   /** Whether the request shown takes an answer now: not while one is on its
@@ -466,7 +476,8 @@
 
   // ---- questions ----
 
-  /** Per question, the options picked and the user's own words. */
+  /** Per question, the options picked and the user's own words: those the
+      question's session keeps for it while it waits. */
   let picked = $state<string[][]>([]);
   let own = $state<string[]>([]);
 
