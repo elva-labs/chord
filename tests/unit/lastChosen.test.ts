@@ -61,6 +61,9 @@ describe("what new sessions of an agent start on", () => {
     expect(carriedOver("claude-code", "auto")).toBe(true);
     expect(carriedOver("claude-code", "dontAsk")).toBe(true);
     expect(carriedOver("codex", "read-only")).toBe(true);
+    expect(carriedOver("codex", "auto-review")).toBe(true);
+    choose("codex", "mode", "auto-review");
+    expect(chosenFor("codex").mode).toBe("auto-review");
     expect(carriedOver("claude-code", "plan")).toBe(false);
   });
 

@@ -8,12 +8,14 @@ import type { HarnessId } from "$lib/core";
  * only asks before it changes anything, as Default does; its Auto changes
  * files and runs commands without asking, but only inside its sandbox,
  * which takes it past Accept edits and short of Claude Code's Auto, which
- * has none. Full access and bypassing permissions ask nothing. A mode not
- * named here stands nowhere.
+ * has none. Its Auto review has Codex's reviewer answer what goes beyond
+ * the sandbox, as Claude Code's Auto has a classifier answer what it would
+ * ask, so the two stand on one step. Full access and bypassing permissions
+ * ask nothing. A mode not named here stands nowhere.
  */
 const STANDING: Record<HarnessId, Record<string, number>> = {
   "claude-code": { plan: 0, dontAsk: 1, default: 1, acceptEdits: 2, auto: 4, bypassPermissions: 5 },
-  codex: { "read-only": 1, auto: 3, "full-access": 5 },
+  codex: { "read-only": 1, auto: 3, "auto-review": 4, "full-access": 5 },
 };
 
 /** The modes the workbench starts a session of each agent in, widest
@@ -22,7 +24,7 @@ const STANDING: Record<HarnessId, Record<string, number>> = {
     Code takes it only from a flag of its own. */
 const STARTED_IN: Record<HarnessId, readonly string[]> = {
   "claude-code": ["auto", "acceptEdits", "default", "dontAsk", "plan"],
-  codex: ["full-access", "auto", "read-only"],
+  codex: ["full-access", "auto-review", "auto", "read-only"],
 };
 
 /** What each mode is called, as the agents' own lists of modes name it. */
@@ -35,7 +37,7 @@ const NAMES: Record<HarnessId, Record<string, string>> = {
     auto: "Auto",
     bypassPermissions: "Bypass permissions",
   },
-  codex: { "read-only": "Read only", auto: "Auto", "full-access": "Full access" },
+  codex: { "read-only": "Read only", auto: "Auto", "auto-review": "Auto review", "full-access": "Full access" },
 };
 
 /** What a mode is called, else the agent's own name for it. */

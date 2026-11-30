@@ -1502,7 +1502,13 @@ test.describe("the model and the mode", () => {
     await expect(chip).toHaveText("Untrusted, workspace write");
     await chip.click();
     await expect(page.getByTestId("mode-option").first()).toContainText("comes back only in a new session");
-    await expect(page.getByTestId("mode-option").locator(".name")).toHaveText(["Untrusted, workspace write", "Read only", "Auto", "Full access"]);
+    await expect(page.getByTestId("mode-option").locator(".name")).toHaveText([
+      "Untrusted, workspace write",
+      "Read only",
+      "Auto",
+      "Auto review",
+      "Full access",
+    ]);
   });
 });
 
