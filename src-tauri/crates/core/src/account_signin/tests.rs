@@ -1167,3 +1167,17 @@ fn a_callback_with_a_long_head_is_taken() {
     assert_eq!(landed.location, Some(machine.page("signed-in")));
     assert_eq!(signed_in.unwrap().account, account());
 }
+
+#[test]
+fn an_issuer_configured_without_its_slash_is_the_same_issuer() {
+    let machine = Machine::new();
+    let written = machine
+        .fake
+        .issuer
+        .trim_end_matches('/')
+        .replace("http://", "HTTP://");
+    let client = Client::new(&written, Ureq::new(), machine.store()).unwrap();
+
+    assert_eq!(client.issuer(), machine.fake.issuer);
+    assert_eq!(machine.signed_in(&client).account, account());
+}

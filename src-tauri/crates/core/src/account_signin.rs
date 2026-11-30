@@ -205,15 +205,18 @@ pub struct Client {
 
 impl Client {
     /// A client of the issuer at `issuer`, which must be https, or plain
-    /// http on a loopback address.
+    /// http on a loopback address. The address is kept as a URL writes it,
+    /// with a lowercase scheme and host and a path of at least `/`, which
+    /// is how the issuer writes its identifier, and every `iss` it sends is
+    /// compared with it as written.
     pub fn new(
         issuer: &str,
         http: impl Http + 'static,
         store: AccountStore,
     ) -> Result<Self, Error> {
-        discovery::check_issuer(issuer)?;
+        let issuer = discovery::check_issuer(issuer)?;
         Ok(Client {
-            issuer: issuer.to_string(),
+            issuer: issuer.into(),
             http: Arc::new(http),
             store,
             endpoints: Mutex::new(None),
