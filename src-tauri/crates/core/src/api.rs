@@ -1602,7 +1602,7 @@ impl Core {
         &'static dyn crate::records::Records,
         crate::records::RecordsCtx<'_>,
     )> {
-        self.records_in(agent, config_dir, &env::environment().vars)
+        self.records_in(agent, config_dir, || &env::environment().vars)
     }
 
     /// A harness's records as [`Core::records`] gives them, its account's
@@ -1611,7 +1611,7 @@ impl Core {
         &'a self,
         agent: &str,
         config_dir: Option<&str>,
-        vars: &'a HashMap<String, String>,
+        vars: impl FnOnce() -> &'a HashMap<String, String>,
     ) -> Option<(
         &'static dyn crate::records::Records,
         crate::records::RecordsCtx<'a>,
@@ -1619,6 +1619,7 @@ impl Core {
         let home = self.home.as_deref()?;
         let adapter = adapter_for(agent)?;
         let records = adapter.records()?;
+        let vars = vars();
         let ctx =
             crate::records::RecordsCtx::new(adapter.harness(), home, config_dir, vars, &self.held);
         Some((records, ctx))
@@ -1878,7 +1879,7 @@ impl Core {
         config_dir: Option<&str>,
         vars: &HashMap<String, String>,
     ) -> bool {
-        self.records_in(agent, config_dir, vars)
+        self.records_in(agent, config_dir, || vars)
             .and_then(|(records, ctx)| records.held(&ctx, project, cwd, session))
             .is_some()
     }
