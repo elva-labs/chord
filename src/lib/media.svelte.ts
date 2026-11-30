@@ -483,6 +483,31 @@ function hostOf(address: string): string {
   }
 }
 
+/** How many hosts the line over a document names before it counts the
+    rest. */
+const HOSTS_NAMED = 3;
+
+/** What the line over a document says of the images it holds back: how
+    many, and the hosts they are from, those with the most first, each with
+    its count when there are several, and past `HOSTS_NAMED` how many more
+    hosts there are. */
+export function heldFrom(addresses: string[]): string {
+  const counts = new Map<string, number>();
+  for (const address of addresses) {
+    const host = shown(hostOf(address));
+    counts.set(host, (counts.get(host) ?? 0) + 1);
+  }
+  const hosts = [...counts].sort((a, b) => b[1] - a[1]);
+  const named = hosts
+    .slice(0, HOSTS_NAMED)
+    .map(([host, count]) => (hosts.length > 1 ? `${host} (${count})` : host))
+    .join(", ");
+  const rest = hosts.length - HOSTS_NAMED;
+  const more = rest > 0 ? ` and ${rest} more ${rest > 1 ? "hosts" : "host"}` : "";
+  const many = addresses.length === 1 ? "1 image" : `${addresses.length} images`;
+  return `${many} from the web: ${named}${more}`;
+}
+
 /** What a document draws in place of images from the web it holds back:
     that they are not loaded, the hosts they are from, each address in
     full, and a button that loads them. The addresses ride on the element

@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   arrived,
+  heldFrom,
   itemsFor,
   listed,
   load,
@@ -1128,6 +1129,39 @@ describe("the HTML a document may draw", () => {
     expect(image?.getAttribute("alt")).toBe('say "hi" <b>');
     expect(box.querySelector("a")?.textContent).toBe("u");
     expect(box.querySelector("b")).toBeNull();
+  });
+});
+
+describe("the line over a document that holds images back", () => {
+  it("names the one host", () => {
+    expect(heldFrom(["https://a.example/1.png", "https://a.example/2.png"])).toBe(
+      "2 images from the web: a.example",
+    );
+  });
+
+  it("counts each host when there are several, most first", () => {
+    const addresses = [
+      ...Array.from({ length: 298 }, (_, i) => `https://track.example/p.png?i=${i}`),
+      "https://cdn.example/a.png",
+      "https://cdn.example/b.png",
+    ];
+    expect(heldFrom(addresses)).toBe("300 images from the web: track.example (298), cdn.example (2)");
+  });
+
+  it("names three hosts and counts the rest", () => {
+    const hosts = ["a", "b", "c", "d", "e"].map((h) => `https://${h}.example/x.png`);
+    expect(heldFrom(hosts)).toBe(
+      "5 images from the web: a.example (1), b.example (1), c.example (1) and 2 more hosts",
+    );
+    expect(heldFrom(hosts.slice(0, 4))).toBe(
+      "4 images from the web: a.example (1), b.example (1), c.example (1) and 1 more host",
+    );
+  });
+
+  it("names a host as it parses", () => {
+    expect(heldFrom(["https:evil.example/c", "https://xn--e1afmkfd.example/a"])).toBe(
+      "2 images from the web: evil.example (1), xn--e1afmkfd.example (1)",
+    );
   });
 });
 

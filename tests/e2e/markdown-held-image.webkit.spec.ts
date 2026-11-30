@@ -88,7 +88,11 @@ test("fetches an image from the web only once the user loads it", async ({ page 
 
   const held = document.getByTestId("held-image");
   await expect(held).toHaveCount(3);
-  await expect(page.getByTestId("held-all")).toContainText("3 images from the web");
+  const line = page.getByTestId("held-all");
+  await expect(line).toContainText("3 images from the web: track.example (2), other.example (1)");
+  await expect(page.getByTestId("held-load-all")).toHaveAccessibleName(
+    "Load all 3 images from the web: track.example (2), other.example (1)",
+  );
   await expect(document.locator("img")).toHaveCount(0);
   await settle(page);
   expect(fetched).toEqual([]);
@@ -141,6 +145,7 @@ test("fetches an image from the web only once the user loads it", async ({ page 
   expect(fetched.filter((url) => url !== CHART)).toEqual([]);
 
   // Load all loads every image still held.
+  await expect(line).toContainText("3 images from the web: track.example (2), other.example (1)");
   await page.getByTestId("held-load-all").click();
   await expect(held).toHaveCount(0);
   await expect(page.getByTestId("held-all")).toHaveCount(0);

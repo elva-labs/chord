@@ -1,6 +1,6 @@
 <script lang="ts">
   import { untrack } from "svelte";
-  import { load, type Loaded } from "$lib/media.svelte";
+  import { heldFrom, load, type Loaded } from "$lib/media.svelte";
   import { core } from "$lib/core";
   import { fences, renderDiagram } from "$lib/mermaid";
   import MediaPage from "$lib/components/MediaPage.svelte";
@@ -158,11 +158,16 @@
 {:else if "html" in loaded}
   {#if loaded.held.length > 1}
     {@const all = loaded.held}
+    {@const from = heldFrom(all)}
     <p class="held-all" data-testid="held-all">
       <span class="held-head">Not loaded</span>
-      <span>{all.length} images from the web</span>
-      <button type="button" class="held-load" onclick={() => loadHeld(all, null)} data-testid="held-load-all"
-        >Load all</button
+      <span class="held-from">{from}</span>
+      <button
+        type="button"
+        class="held-load"
+        aria-label="Load all {from}"
+        onclick={() => loadHeld(all, null)}
+        data-testid="held-load-all">Load all</button
       >
     </p>
   {/if}
@@ -377,6 +382,10 @@
     background: none;
     font-size: 11.5px;
     color: var(--ink);
+    overflow-wrap: anywhere;
+  }
+
+  .held-all .held-from {
     overflow-wrap: anywhere;
   }
 
