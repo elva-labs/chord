@@ -130,7 +130,8 @@ Codex's reviewer with the same policy and sandbox shows as auto review.
 A request it turned down or did not decide on in time shows in the
 conversation as a warning with the risk the reviewer saw and its reason,
 and the command it turned down ends as failed. The requests it allowed are
-counted, and the turn's end says how many. A failed review, and a turn
+counted, and the turn's end says how many. A request it turned down cannot
+be allowed from the window. A failed review, and a turn
 whose reviewer turned down too many requests, show as warnings of their
 own. The tool calls it answers include those of Chord's
 own tools that ask as the policy says (see
