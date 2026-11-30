@@ -1284,6 +1284,52 @@ fn a_download_reads_the_size_listed_and_no_more() {
 }
 
 #[test]
+fn a_presigned_address_is_plain_http_on_loopback_only_for_a_loopback_api() {
+    let loopback = [
+        "http://127.0.0.1:9/o/key?X-Amz-Signature=s",
+        "http://[::1]:9/o/key?X-Amz-Signature=s",
+    ];
+    let s = setup();
+    for url in loopback {
+        let put = Upload {
+            url: url.into(),
+            ..upload()
+        };
+        assert!(matches!(
+            s.api.upload(put, b"seal").unwrap_err(),
+            Error::Address(_)
+        ));
+        let get = Download {
+            url: url.into(),
+            expires: u64::MAX,
+        };
+        assert!(matches!(
+            s.api.download(get, 4).unwrap_err(),
+            Error::Address(_)
+        ));
+    }
+    assert!(s.fake.sent().is_empty());
+
+    let fake = Fake::default();
+    let api = Api::new("http://127.0.0.1:8123/", fake.clone(), Tokens::default()).unwrap();
+    for url in loopback {
+        fake.empty(200);
+        let put = Upload {
+            url: url.into(),
+            ..upload()
+        };
+        api.upload(put, b"seal").unwrap();
+        fake.bytes(200, b"seal");
+        let get = Download {
+            url: url.into(),
+            expires: u64::MAX,
+        };
+        assert_eq!(api.download(get, 4).unwrap(), b"seal");
+    }
+    assert_eq!(fake.sent().len(), 4);
+}
+
+#[test]
 fn a_transfer_over_the_largest_object_is_not_sent() {
     let s = setup();
     assert!(matches!(

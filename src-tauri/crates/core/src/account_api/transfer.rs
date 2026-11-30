@@ -28,7 +28,7 @@ impl Api {
     /// upload is used once: after a failure, begin it again for a new
     /// address. The length must be the one the upload was begun with.
     pub fn upload(&self, upload: Upload, bytes: &[u8]) -> Result<(), Error> {
-        check_address(&upload.url)?;
+        self.check_address(&upload.url)?;
         if bytes.len() as u64 > TRANSFER_LIMIT {
             return Err(Error::NotSent("bytes over the largest object"));
         }
@@ -72,7 +72,7 @@ impl Api {
     /// list says. More is not read; fewer is [`Error::Invalid`]. The bytes
     /// are an envelope, checked and opened by the caller.
     pub fn download(&self, download: Download, size: u64) -> Result<Vec<u8>, Error> {
-        check_address(&download.url)?;
+        self.check_address(&download.url)?;
         if size > TRANSFER_LIMIT {
             return Err(Error::Invalid("a download listed over the largest object"));
         }
@@ -98,21 +98,23 @@ impl Api {
         }
         Ok(std::mem::take(&mut *response.body))
     }
-}
 
-/// A presigned address is https, or plain http on a loopback address. The
-/// address itself is never repeated.
-fn check_address(address: &str) -> Result<(), Error> {
-    let refused = || Error::Address("a transfer's address is not https".into());
-    let url = Url::parse(address).map_err(|_| refused())?;
-    if !url.username().is_empty() || url.password().is_some() {
-        return Err(refused());
-    }
-    match (url.scheme(), url.host()) {
-        ("https", Some(_)) => Ok(()),
-        ("http", Some(Host::Ipv4(ip))) if ip.is_loopback() => Ok(()),
-        ("http", Some(Host::Ipv6(ip))) if ip.is_loopback() => Ok(()),
-        _ => Err(refused()),
+    /// A presigned address is https. It is plain http on a loopback address
+    /// only when the API itself is a plain http origin, which the API's own
+    /// address allows on loopback only. The address itself is never repeated.
+    fn check_address(&self, address: &str) -> Result<(), Error> {
+        let refused = || Error::Address("a transfer's address is not https".into());
+        let url = Url::parse(address).map_err(|_| refused())?;
+        if !url.username().is_empty() || url.password().is_some() {
+            return Err(refused());
+        }
+        let local_api = self.base.starts_with("http://");
+        match (url.scheme(), url.host()) {
+            ("https", Some(_)) => Ok(()),
+            ("http", Some(Host::Ipv4(ip))) if local_api && ip.is_loopback() => Ok(()),
+            ("http", Some(Host::Ipv6(ip))) if local_api && ip.is_loopback() => Ok(()),
+            _ => Err(refused()),
+        }
     }
 }
 
