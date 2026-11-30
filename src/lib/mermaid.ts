@@ -1,44 +1,56 @@
 /**
- * Mermaid diagrams the agent presents, rendered to SVG: a `.mmd` file on
+ * Mermaid diagrams the agent presents, drawn as pictures: a `.mmd` file on
  * its own, or a fenced block in a Markdown document.
  *
- * Mermaid lays a diagram out in a frame of its own, never in the window.
+ * Mermaid lays a diagram out in a frame of its own, never in the window,
+ * one frame for each document drawn, removed once its diagrams are done.
  * The frame is sandboxed with scripts allowed and nothing else, and its
- * document carries a policy that loads nothing from anywhere: no network,
- * no files, images and fonts only from `data:` addresses. Mermaid's code
- * reaches it as text in a message, which the frame runs as a script of its
- * own, so the policy allows scripts the frame's document makes and nothing
- * fetched. Whatever a diagram names, an image shape, an image in a label, a
- * style's `url()`, an `@import`, is asked for there and goes nowhere.
+ * document carries a policy that loads nothing: no network, no files,
+ * images and fonts only from `data:` addresses. Scripts run there only
+ * when they carry the frame's nonce, a fresh random value each time: the
+ * frame's own, and Mermaid's code, which reaches it as text in a message
+ * and is run as a script the frame makes. An image shape, an image in a
+ * label, a style's `url()` or an `@import` a diagram names is asked for
+ * there and goes nowhere.
  *
- * The SVG the frame hands back is parsed in the window without being drawn,
- * cleared of everything that could load from outside the document, and only
- * then put in the window. The library is large and sent to the frame on the
- * first diagram only.
+ * That policy does not cover the frame navigating itself. What holds a
+ * diagram's text back from doing so is that it never becomes markup or
+ * script there: Mermaid's strict mode makes labels text, and only scripts
+ * with the nonce run.
+ *
+ * The SVG the frame hands back is shown in the window as an image from a
+ * `data:` address, with the window's fonts carried inside it. A picture
+ * runs no script, loads nothing it names, takes no clicks and cannot
+ * style the page. The library is large: its text is read once and handed
+ * to each frame.
  */
 
 import type { MermaidConfig } from "mermaid";
 import { resolvedTheme } from "$lib/theme.svelte";
 
-/** What the frame's document may load: nothing but `data:` images and
-    fonts, the styles and scripts it makes itself. */
-export const FRAME_POLICY = [
-  "default-src 'none'",
-  "script-src 'unsafe-inline'",
-  "style-src 'unsafe-inline'",
-  "img-src data:",
-  "font-src data:",
-  "form-action 'none'",
-  "base-uri 'none'",
-].join("; ");
+/** What a frame's document may load: nothing but `data:` images and
+    fonts and the styles it makes itself, and run only the scripts that
+    carry `nonce`. */
+export function framePolicy(nonce: string): string {
+  return [
+    "default-src 'none'",
+    `script-src 'nonce-${nonce}'`,
+    "style-src 'unsafe-inline'",
+    "img-src data:",
+    "font-src data:",
+    "form-action 'none'",
+    "base-uri 'none'",
+    "webrtc 'block'",
+  ].join("; ");
+}
 
-/** Runs in the frame. Takes Mermaid's code from the window and runs it,
-    then draws each diagram asked for, one at a time, in the fonts the
-    window gives, and posts back its SVG or why it could not be drawn. An
-    image that cannot load decodes as an empty one, so a diagram that names
-    one is drawn without it rather than not at all. */
+/** Runs in the frame. Takes Mermaid's code from the window and runs it
+    under its own nonce, then draws each diagram asked for, one at a time,
+    in the fonts the window gives, and posts back its SVG or why it could
+    not be drawn. An image that cannot load decodes as an empty one, so a
+    diagram that names one is drawn without it rather than not at all. */
 const BOOT = String.raw`(function(){
-var queue=Promise.resolve(),decode=HTMLImageElement.prototype.decode;
+var nonce=document.currentScript.nonce,queue=Promise.resolve(),decode=HTMLImageElement.prototype.decode;
 HTMLImageElement.prototype.decode=function(){return decode.call(this).catch(function(){})};
 function say(m){parent.postMessage(m,"*")}
 function draw(d){document.getElementById("faces").textContent=d.faces;document.body.style.fontFamily=d.font;
@@ -46,34 +58,77 @@ var loads=[];document.fonts.forEach(function(f){loads.push(f.load().catch(functi
 return Promise.all(loads).then(function(){mermaid.initialize(d.config);return mermaid.render(d.id,d.code)}).then(
 function(r){say({drawn:d.draw,svg:r.svg})},function(x){say({drawn:d.draw,error:String(x&&x.message||x)})})}
 addEventListener("message",function(e){if(e.source!==parent)return;var d=e.data;if(!d||typeof d!=="object")return;
-if(typeof d.library==="string"){var s=document.createElement("script");s.textContent=d.library;document.head.appendChild(s);say({library:typeof mermaid!=="undefined"});return}
+if(typeof d.library==="string"){var s=document.createElement("script");s.nonce=nonce;s.textContent=d.library;document.head.appendChild(s);say({library:typeof mermaid!=="undefined"});return}
 if(typeof d.draw==="number"&&typeof mermaid!=="undefined")queue=queue.then(function(){return draw(d)})});
 say({ready:true});
 })()`;
 
-function frameDocument(): string {
+function frameDocument(nonce: string): string {
   return (
     `<!doctype html><html><head>` +
-    `<meta http-equiv="Content-Security-Policy" content="${FRAME_POLICY}">` +
+    `<meta http-equiv="Content-Security-Policy" content="${framePolicy(nonce)}">` +
     `<meta http-equiv="x-dns-prefetch-control" content="off">` +
     `<style id="faces"></style>` +
-    `<script>${BOOT}</script>` +
+    `<script nonce="${nonce}">${BOOT}</script>` +
     `</head><body></body></html>`
   );
 }
 
+/** A fresh nonce: 16 random bytes, in base64. */
+function freshNonce(): string {
+  return btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(16))));
+}
+
 type Drawn = { svg: string } | { error: string };
 
-let frame: Promise<Window> | null = null;
-const waiting = new Map<number, (drawn: Drawn) => void>();
-let count = 0;
+/** A diagram as the window shows it: a picture and what it is called, or
+    why it could not be drawn. */
+export type Diagram = { src: string; alt: string } | { error: string };
 
-/** The frame diagrams are drawn in, once Mermaid runs there. Made on the
-    first diagram and kept for the window's life, out of sight. */
-function diagramFrame(): Promise<Window> {
-  if (frame !== null) return frame;
-  frame = new Promise((resolve, reject) => {
+/** Mermaid's code as text, read once. */
+let library: Promise<string> | null = null;
+
+function libraryText(): Promise<string> {
+  library ??= import("mermaid/dist/mermaid.min.js?raw").then((module) => module.default);
+  return library;
+}
+
+/** Draws diagrams in a frame of its own, made on the first one, until
+    `close` removes it. The frame answers only what was asked of it. */
+export function diagrams() {
+  let made: {
+    element: HTMLIFrameElement;
+    ready: Promise<Window>;
+    listen: (e: MessageEvent) => void;
+  } | null = null;
+  const waiting = new Map<number, (drawn: Drawn) => void>();
+  let count = 0;
+
+  function frame(): Promise<Window> {
+    if (made !== null) return made.ready;
     const element = document.createElement("iframe");
+    let listen: (e: MessageEvent) => void = () => {};
+    const ready = new Promise<Window>((resolve, reject) => {
+      listen = (e: MessageEvent) => {
+        const inside = element.contentWindow;
+        if (inside === null || e.source !== inside) return;
+        const data = e.data as Record<string, unknown> | null;
+        if (data === null || typeof data !== "object") return;
+        if (data.ready === true) {
+          libraryText().then(
+            (text) => inside.postMessage({ library: text }, "*"),
+            (error: unknown) => reject(error instanceof Error ? error : new Error(String(error))),
+          );
+        } else if (typeof data.library === "boolean") {
+          if (data.library) resolve(inside);
+          else reject(new Error("Mermaid could not be started"));
+        } else if (typeof data.drawn === "number") {
+          const answer = waiting.get(data.drawn);
+          waiting.delete(data.drawn);
+          answer?.(typeof data.svg === "string" ? { svg: data.svg } : { error: String(data.error) });
+        }
+      };
+    });
     element.sandbox.add("allow-scripts");
     element.setAttribute("aria-hidden", "true");
     element.tabIndex = -1;
@@ -82,40 +137,74 @@ function diagramFrame(): Promise<Window> {
     // Laid out, for Mermaid measures its labels, but never seen.
     element.style.cssText =
       "position:fixed;left:-10000px;top:0;width:1200px;height:800px;border:0;visibility:hidden;pointer-events:none";
-    element.srcdoc = frameDocument();
-    window.addEventListener("message", (e: MessageEvent) => {
-      const inside = element.contentWindow;
-      if (inside === null || e.source !== inside) return;
-      const data = e.data as Record<string, unknown> | null;
-      if (data === null || typeof data !== "object") return;
-      if (data.ready === true) {
-        import("mermaid/dist/mermaid.min.js?raw").then(
-          (library) => inside.postMessage({ library: library.default }, "*"),
-          (error: unknown) => reject(error instanceof Error ? error : new Error(String(error))),
-        );
-      } else if (typeof data.library === "boolean") {
-        if (data.library) resolve(inside);
-        else reject(new Error("Mermaid could not be started"));
-      } else if (typeof data.drawn === "number") {
-        const answer = waiting.get(data.drawn);
-        waiting.delete(data.drawn);
-        answer?.(typeof data.svg === "string" ? { svg: data.svg } : { error: String(data.error) });
-      }
-    });
+    element.srcdoc = frameDocument(freshNonce());
+    window.addEventListener("message", listen);
     document.body.append(element);
-  });
-  return frame;
+    made = { element, ready, listen };
+    return ready;
+  }
+
+  /** The diagram as a picture, or the reason it could not be drawn. */
+  async function draw(code: string): Promise<Diagram> {
+    try {
+      const inside = await frame();
+      const font = getComputedStyle(document.body).fontFamily;
+      const rules = await facesFor(font);
+      const id = ++count;
+      const drawn = await new Promise<Drawn>((answer) => {
+        waiting.set(id, answer);
+        inside.postMessage(
+          {
+            draw: id,
+            id: `diagram-${id}`,
+            code,
+            config: config(font),
+            font,
+            faces: rules,
+          },
+          "*",
+        );
+      });
+      if ("error" in drawn) return drawn;
+      const src = asImage(drawn.svg, rules);
+      return src === null ? { error: "The diagram could not be drawn" } : { src, alt: altFor(code) };
+    } catch (error) {
+      return { error: String(error instanceof Error ? error.message : error) };
+    }
+  }
+
+  /** Removes the frame. A diagram still being drawn is not answered. */
+  function close() {
+    if (made === null) return;
+    window.removeEventListener("message", made.listen);
+    made.element.remove();
+    made = null;
+    waiting.clear();
+  }
+
+  return { draw, close };
+}
+
+/** One diagram drawn in a frame of its own. */
+export async function renderDiagram(code: string): Promise<Diagram> {
+  const drawer = diagrams();
+  try {
+    return await drawer.draw(code);
+  } finally {
+    drawer.close();
+  }
 }
 
 /** What Mermaid is set up with for each diagram. A diagram's own
     directives and front matter cannot change what is on `secure`. */
-function config(): MermaidConfig {
+function config(font: string): MermaidConfig {
   return {
     startOnLoad: false,
     // Labels are text: the diagram is the agent's.
     securityLevel: "strict",
     theme: resolvedTheme() === "dark" ? "dark" : "neutral",
-    fontFamily: "inherit",
+    // Named, for a picture inherits no font from the page.
+    fontFamily: font,
     layout: "dagre",
     look: "classic",
     secure: [
@@ -134,7 +223,7 @@ function config(): MermaidConfig {
 }
 
 /** The window's text faces, as `@font-face` rules whose fonts are `data:`
-    addresses, for the frame to measure labels in what the window draws
+    addresses, for the frame to measure labels in and the picture to draw
     them in. Read from the window's own stylesheets and its own files, by
     the families the text is set in. */
 const faces = new Map<string, Promise<string>>();
@@ -162,7 +251,9 @@ function facesFor(font: string): Promise<string> {
       const from = /url\(\s*["']?([^"')]+)["']?\s*\)/.exec(rule.style.getPropertyValue("src"))?.[1];
       if (from === undefined) return "";
       const url = new URL(from, rule.parentStyleSheet?.href ?? location.href);
-      if (url.origin !== location.origin) return "";
+      // By scheme and host: `URL.origin` is "null" for the app's own
+      // scheme in a packaged build.
+      if (url.protocol !== location.protocol || url.host !== location.host) return "";
       try {
         const blob = await (await fetch(url)).blob();
         const data = await new Promise<string>((done, fail) => {
@@ -190,160 +281,100 @@ function facesFor(font: string): Promise<string> {
   return made;
 }
 
-/** The diagram as SVG for the window, or the reason it could not be
-    drawn. */
-export async function renderDiagram(
-  code: string,
-): Promise<{ svg: SVGSVGElement } | { error: string }> {
-  try {
-    const inside = await diagramFrame();
-    const font = getComputedStyle(document.body).fontFamily;
-    const draw = ++count;
-    const drawn = await new Promise<Drawn>((answer) => {
-      waiting.set(draw, answer);
-      void facesFor(font).then((rules) =>
-        inside.postMessage(
-          { draw, id: `workbench-diagram-${draw}`, code, config: config(), font, faces: rules },
-          "*",
-        ),
-      );
-    });
-    if ("error" in drawn) return drawn;
-    const svg = cleanDiagram(drawn.svg);
-    return svg === null ? { error: "The diagram could not be drawn" } : { svg };
-  } catch (error) {
-    return { error: String(error instanceof Error ? error.message : error) };
-  }
-}
+/** Largest SVG the frame may hand back, in characters. */
+export const MOST = 8_000_000;
 
-/** Elements that load what they name, or could change what another names,
-    or that a diagram has no use for. Lower case. */
-const DROPPED = new Set([
-  "image",
-  "use",
-  "feimage",
-  "script",
-  "animate",
-  "animatemotion",
-  "animatetransform",
-  "set",
-  "discard",
-  "cursor",
-  "font-face-uri",
-  "color-profile",
-  "img",
-  "picture",
-  "source",
-  "video",
-  "audio",
-  "track",
-  "iframe",
-  "frame",
-  "frameset",
-  "object",
-  "embed",
-  "applet",
-  "portal",
-  "link",
-  "meta",
-  "base",
-  "input",
-  "form",
-]);
-
-/** Attributes whose element loads what they name. */
-const LOADING = new Set(["src", "srcset", "background", "poster", "lowsrc", "dynsrc", "imagesrcset"]);
-
-/** Attributes that send or open somewhere: dropped wherever they are. */
-const SENDING = new Set([
-  "action",
-  "formaction",
-  "ping",
-  "target",
-  "download",
-  "codebase",
-  "archive",
-  "longdesc",
-  "manifest",
-]);
-
-/** Whether CSS could load something from outside the document: a `url()`
-    that is not a `#` reference, an `@import`, an image set, or `src()`. A
-    backslash counts too, since an escape can spell any of them. */
-export function cssLoads(css: string): boolean {
-  return /\\|@import|image-set|\bsrc\s*\(|url\s*\((?!\s*["']?\s*#)/i.test(css);
-}
-
-/** The SVG Mermaid drew, parsed without being drawn, cleared of all that
-    could load from outside the document, and taken into the window. Null
-    when it is not an SVG.
-
-    Dropped whole: elements that load or could make another load (see
-    `DROPPED`), any with an attribute that loads (see `LOADING`), and a
-    `style` element whose CSS could load. Dropped from an element: event
-    handlers, attributes that send or open (see `SENDING`), an `href` that
-    is not a `#` reference or a `data:` address, and any attribute whose
-    value could load as CSS. A link keeps an `http:` or `https:` address,
-    as a plain `href`, which the viewer opens outside the app. */
-export function cleanDiagram(svg: string): SVGSVGElement | null {
+/** The SVG Mermaid drew as a picture: a `data:` address of the SVG with
+    the window's faces in a style of its own, at the size it was laid out
+    at. Null when it is not an SVG or is larger than `MOST`. */
+export function asImage(svg: string, faces: string): string | null {
+  if (svg.length > MOST) return null;
   const parsed = new DOMParser().parseFromString(`<!doctype html><body>${svg}`, "text/html");
   const root = parsed.body.firstElementChild;
   if (root === null || root.namespaceURI !== "http://www.w3.org/2000/svg" || root.localName !== "svg")
     return null;
-  for (const element of [root, ...root.querySelectorAll("*")]) {
-    if (element !== root && !root.contains(element)) continue;
-    const name = element.localName.toLowerCase();
-    if (
-      DROPPED.has(name) ||
-      [...element.attributes].some((one) => LOADING.has(one.localName.toLowerCase())) ||
-      (name === "style" && cssLoads(element.textContent ?? ""))
-    ) {
-      element.remove();
-      continue;
-    }
-    for (const attribute of [...element.attributes]) {
-      const local = attribute.localName.toLowerCase();
-      const value = attribute.value.trim();
-      if (local === "href" && name === "a") {
-        element.removeAttributeNode(attribute);
-        if (/^https?:\/\//i.test(value) && !cssLoads(value)) element.setAttribute("href", value);
-        continue;
-      }
-      if (
-        local.startsWith("on") ||
-        SENDING.has(local) ||
-        (local === "href" && !value.startsWith("#") && !/^data:/i.test(value)) ||
-        cssLoads(attribute.value)
-      )
-        element.removeAttributeNode(attribute);
-    }
+  // Mermaid sizes the SVG to its box; a picture needs its own size.
+  const box = (root.getAttribute("viewBox") ?? "")
+    .trim()
+    .split(/[\s,]+/)
+    .map(Number);
+  if (box.length === 4 && box.every(Number.isFinite) && box[2] > 0 && box[3] > 0) {
+    root.setAttribute("width", String(box[2]));
+    root.setAttribute("height", String(box[3]));
+    (root as SVGSVGElement).style.removeProperty("max-width");
   }
-  return document.importNode(root, true) as SVGSVGElement;
+  // An HTML label's `xmlns` is a plain attribute once parsed as HTML; the
+  // serialiser writes each element's namespace itself.
+  for (const element of root.querySelectorAll("[xmlns]"))
+    if (element.getAttributeNodeNS(null, "xmlns") !== null) element.removeAttributeNS(null, "xmlns");
+  if (faces !== "") {
+    const style = parsed.createElementNS("http://www.w3.org/2000/svg", "style");
+    style.textContent = faces;
+    root.prepend(style);
+  }
+  const xml = new XMLSerializer().serializeToString(root);
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(xml)}`;
+}
+
+/** What a diagram is called for a screen reader: its title, or its first
+    line that is not front matter or a comment, or "Diagram". */
+export function altFor(code: string): string {
+  const lines = code.split(/\r?\n/).map((line) => line.trim());
+  let first = 0;
+  if (lines[0] === "---") {
+    const end = lines.indexOf("---", 1);
+    const title = lines
+      .slice(1, end === -1 ? lines.length : end)
+      .map((line) => /^title:\s*(.+)$/.exec(line)?.[1])
+      .find((one) => one !== undefined);
+    if (title !== undefined) return title.replace(/^["']|["']$/g, "");
+    first = end === -1 ? lines.length : end + 1;
+  }
+  const line = lines.slice(first).find((one) => one !== "" && !one.startsWith("%%"));
+  return line === undefined ? "Diagram" : line.slice(0, 200);
 }
 
 /** A Svelte action: every fenced mermaid block in a rendered document is
-    replaced by its diagram, as it is drawn. Given the document's HTML, so
-    it runs again when that changes. */
+    replaced by its diagram, as it is drawn, in one frame for the document
+    that is removed once they are. Given the document's HTML, so it runs
+    again when that changes. */
 export function fences(node: HTMLElement, _html: string) {
+  const open = new Set<() => void>();
   const draw = () => {
-    for (const code of node.querySelectorAll("pre > code.language-mermaid")) {
-      const pre = code.parentElement;
-      if (pre === null || pre.dataset.drawn === "1") continue;
+    const blocks = [...node.querySelectorAll<HTMLElement>("pre > code.language-mermaid")].filter(
+      (code) => code.parentElement !== null && code.parentElement.dataset.drawn !== "1",
+    );
+    if (blocks.length === 0) return;
+    const drawer = diagrams();
+    open.add(drawer.close);
+    const done = blocks.map(async (code) => {
+      const pre = code.parentElement!;
       pre.dataset.drawn = "1";
-      void renderDiagram(code.textContent ?? "").then((result) => {
-        if (!pre.isConnected) return;
-        if ("error" in result) {
-          pre.title = result.error;
-          return;
-        }
-        const figure = document.createElement("figure");
-        figure.className = "diagram";
-        figure.dataset.testid = "document-diagram";
-        figure.append(result.svg);
-        pre.replaceWith(figure);
-      });
-    }
+      const result = await drawer.draw(code.textContent ?? "");
+      if (!pre.isConnected) return;
+      if ("error" in result) {
+        pre.title = result.error;
+        return;
+      }
+      const figure = document.createElement("figure");
+      figure.className = "diagram";
+      figure.dataset.testid = "document-diagram";
+      const image = document.createElement("img");
+      image.src = result.src;
+      image.alt = result.alt;
+      figure.append(image);
+      pre.replaceWith(figure);
+    });
+    void Promise.allSettled(done).then(() => {
+      drawer.close();
+      open.delete(drawer.close);
+    });
   };
   draw();
-  return { update: draw };
+  return {
+    update: draw,
+    destroy: () => {
+      for (const close of open) close();
+    },
+  };
 }

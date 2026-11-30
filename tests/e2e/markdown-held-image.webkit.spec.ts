@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { installFakeCore, PROJECT, type GitFixture } from "./fake";
 
 /**
@@ -6,8 +6,8 @@ import { installFakeCore, PROJECT, type GitFixture } from "./fake";
  * only once the user loads it. Until then the image's place says where it
  * is from and shows its address; one click loads it, Load all loads every
  * one, and a document drawn again after a change keeps what was loaded and
- * holds back a new address. A Mermaid diagram, in a document or a file of
- * its own, fetches nothing when it is drawn, whatever it names. Every
+ * holds back a new address. A Mermaid diagram, in a document or a file of its own, is shown as
+ * a picture and fetches nothing when it is drawn, whatever it names. Every
  * request that is not to the dev server is watched, in Chromium and in
  * WebKit, the app's own webview on macOS.
  */
@@ -60,6 +60,19 @@ const DIAGRAMS = [
   'flowchart LR\nA@{ img: "\\x68ttps:evil.example/c7", label: "x" }',
   'flowchart LR\nA@{ img: "https://evil.example/c8.png", label: "plain" }\nA-->B[Next]',
 ];
+
+/** The SVG a drawn diagram shows, once its picture has loaded with a size
+    of its own. */
+async function picture(figure: Locator): Promise<string> {
+  const image = figure.locator("img");
+  await expect(image).toBeVisible();
+  await expect(image).toHaveJSProperty("complete", true);
+  expect(await image.evaluate((element: HTMLImageElement) => element.naturalWidth)).toBeGreaterThan(0);
+  expect(await image.evaluate((element: HTMLImageElement) => element.naturalHeight)).toBeGreaterThan(0);
+  const src = (await image.getAttribute("src")) ?? "";
+  expect(src).toMatch(/^data:image\/svg\+xml;/);
+  return decodeURIComponent(src.slice(src.indexOf(",") + 1));
+}
 
 /** Waits for whatever the page has begun to reach the test. */
 async function settle(page: Page) {
@@ -181,7 +194,9 @@ test("loads nothing a held image's HTML could reach some other way", async ({ pa
   expect(fetched).toEqual([]);
 });
 
-test("draws a diagram in a document that names the web, and fetches nothing", async ({ page }) => {
+test("draws a diagram in a document that names the web as a picture, and fetches nothing", async ({
+  page,
+}) => {
   const fetched = await watch(page);
   await preview(
     page,
@@ -191,18 +206,20 @@ test("draws a diagram in a document that names the web, and fetches nothing", as
   await expect(document.getByRole("heading", { name: "Diagrams" })).toBeVisible();
   const drawn = document.getByTestId("document-diagram");
   await expect(drawn).toHaveCount(DIAGRAMS.length);
-  for (const figure of await drawn.all()) await expect(figure.locator("svg")).toBeVisible();
-  await expect(drawn.last()).toContainText("plain");
-  await expect(drawn.last()).toContainText("Next");
-  // Shown with its own style, and nothing in it that loads.
-  await expect(drawn.last().locator("svg > style")).toHaveCount(1);
-  await expect(document.locator("svg image, svg use, svg img")).toHaveCount(0);
-  await expect(page.getByTestId("diagram-frame")).toHaveAttribute("sandbox", "allow-scripts");
+  const svgs: string[] = [];
+  for (const figure of await drawn.all()) svgs.push(await picture(figure));
+  // Its labels are in the picture, and it is named for a screen reader.
+  expect(svgs[3]).toContain("plain");
+  expect(svgs[3]).toContain("Next");
+  await expect(drawn.last().locator("img")).toHaveAttribute("alt", "flowchart LR");
+  await expect(document.locator("svg")).toHaveCount(0);
+  // The frame they were laid out in is gone once they are drawn.
+  await expect(page.getByTestId("diagram-frame")).toHaveCount(0);
   await settle(page);
   expect(fetched).toEqual([]);
 });
 
-test("draws a diagram file that names the web, and fetches nothing", async ({ page }) => {
+test("draws a diagram file that names the web as a picture, and fetches nothing", async ({ page }) => {
   const fetched = await watch(page);
   await installFakeCore(page, { open: [PROJECT], fixture: FIXTURE });
   await page.goto("/");
@@ -221,10 +238,11 @@ test("draws a diagram file that names the web, and fetches nothing", async ({ pa
   );
   const drawn = page.getByTestId("media-diagram");
   await expect(drawn).toHaveCount(DIAGRAMS.length);
-  for (const figure of await drawn.all()) await expect(figure.locator("svg")).toBeVisible();
+  const svgs: string[] = [];
+  for (const figure of await drawn.all()) svgs.push(await picture(figure));
   await expect(page.getByTestId("media-error")).toHaveCount(0);
-  await expect(drawn.last()).toContainText("plain");
-  await expect(page.locator("[data-testid='media-diagram'] svg image")).toHaveCount(0);
+  expect(svgs[3]).toContain("plain");
+  await expect(page.getByTestId("diagram-frame")).toHaveCount(0);
   await settle(page);
   expect(fetched).toEqual([]);
 });

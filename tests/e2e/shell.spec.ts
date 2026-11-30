@@ -850,7 +850,7 @@ test.describe("the file viewer", () => {
   });
 
   // A page runs in a frame with no origin; a diagram is laid out in one and
-  // shown in the window.
+  // shown in the window as a picture.
   test("presents an HTML page in a frame of its own and a Mermaid diagram drawn", async ({
     page,
   }) => {
@@ -874,10 +874,16 @@ test.describe("the file viewer", () => {
     await expect
       .poll(async () => (await frame.boundingBox())!.height)
       .toBeLessThan(300);
-    await expect(
-      page.getByTestId("media-diagram").locator("svg"),
-    ).toBeVisible();
-    await expect(page.getByTestId("media-diagram")).toContainText("Start");
+    const diagram = page.getByTestId("media-diagram").locator("img");
+    await expect(diagram).toBeVisible();
+    await expect(diagram).toHaveJSProperty("complete", true);
+    expect(
+      await diagram.evaluate((image: HTMLImageElement) => image.naturalWidth),
+    ).toBeGreaterThan(0);
+    const src = (await diagram.getAttribute("src")) ?? "";
+    expect(decodeURIComponent(src.slice(src.indexOf(",") + 1))).toContain(
+      "Start",
+    );
   });
 
   // Lines selected with the mouse stay marked once the keyboard has gone to

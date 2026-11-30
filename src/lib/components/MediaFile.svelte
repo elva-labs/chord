@@ -2,7 +2,7 @@
   import { untrack } from "svelte";
   import { heldFrom, load, type Loaded } from "$lib/media.svelte";
   import { core } from "$lib/core";
-  import { fences, renderDiagram } from "$lib/mermaid";
+  import { fences, renderDiagram, type Diagram } from "$lib/mermaid";
   import MediaPage from "$lib/components/MediaPage.svelte";
 
   /**
@@ -17,8 +17,9 @@
    * them, one at a time or all at once. What they allowed lasts while this
    * view shows the same file, by address, so the file drawn again after a
    * change keeps what was allowed and holds back any new address; it is
-   * forgotten once the view shows another file. A diagram is drawn where
-   * nothing can be fetched (see `renderDiagram`), so it is never held.
+   * forgotten once the view shows another file. A diagram is laid out where
+   * nothing can be fetched and shown as a picture (see `renderDiagram`), so
+   * it is never held.
    */
 
   interface Props {
@@ -67,8 +68,8 @@
 
   let loaded = $state<(Loaded & { from?: string }) | null>(null);
 
-  /** The diagram drawn, when the file is one: the SVG, or why not. */
-  let drawn = $state.raw<{ svg: SVGSVGElement } | { error: string } | null>(null);
+  /** The diagram drawn, when the file is one: its picture, or why not. */
+  let drawn = $state.raw<Diagram | null>(null);
 
   /** Which read is the current one: a slow read of an earlier state must
       not land over a newer one, and stops reading a document's images. */
@@ -128,8 +129,8 @@
     allowImages(addresses);
   }
 
-  /** A link in a rendered document or a diagram opens outside, never in
-      this window. */
+  /** A link in a rendered document opens outside, never in this
+      window. */
   function openLink(e: MouseEvent) {
     const anchor = (e.target as Element | null)?.closest("a");
     if (anchor === null || anchor === undefined) return;
@@ -152,12 +153,6 @@
       return;
     }
     openLink(e);
-  }
-
-  /** A Svelte action: the drawn diagram, in its figure. */
-  function shown(node: HTMLElement, svg: SVGSVGElement) {
-    node.replaceChildren(svg);
-    return { update: (next: SVGSVGElement) => node.replaceChildren(next) };
   }
 </script>
 
@@ -203,9 +198,7 @@
   {:else if "error" in drawn}
     <p class="empty" data-testid="media-error">{drawn.error}</p>
   {:else}
-    <!-- svelte-ignore a11y_click_events_have_key_events -->
-    <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-    <figure class="diagram" data-testid="media-diagram" onclick={openLink} use:shown={drawn.svg}></figure>
+    <figure class="diagram" data-testid="media-diagram"><img src={drawn.src} alt={drawn.alt} /></figure>
   {/if}
 {:else if loaded.mime === "application/pdf"}
   <embed src={loaded.url} type="application/pdf" title={alt} />
@@ -430,9 +423,12 @@
     overflow: auto;
   }
 
-  .diagram :global(svg),
-  .document :global(figure.diagram svg) {
+  .diagram img,
+  .document :global(figure.diagram img) {
     max-width: 100%;
     height: auto;
+    border: 0;
+    border-radius: 0;
+    background: none;
   }
 </style>
