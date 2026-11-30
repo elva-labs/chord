@@ -611,6 +611,26 @@ fn harness_files_and_note(home: &Path) -> String {
     out
 }
 
+/// The note as the migration wrote it, whole and in order, with the home
+/// written as HOME and the time of each run as TIME.
+fn note_as_written(home: &Path) -> String {
+    let spelled = |text: &str| {
+        text.replace(&mangle(home), "HOME")
+            .replace(&*home.to_string_lossy(), "HOME")
+    };
+    let note = read(&home.join(".chord/migration.md"));
+    let mut out = String::new();
+    for line in note.lines() {
+        if line.starts_with("## ") {
+            out.push_str("## TIME");
+        } else {
+            out.push_str(&spelled(line));
+        }
+        out.push('\n');
+    }
+    out
+}
+
 /// The project's files that can carry the old names, each with them, and
 /// some of the user's own beside them.
 fn old_project_files(project: &Path, old: &Path) {
@@ -672,6 +692,10 @@ fn the_files_an_upgrade_leaves_are_as_pinned() {
         harness_files_and_note(&fixture.home),
         include_str!("../fixtures/migrate/upgrade.txt")
     );
+    assert_eq!(
+        note_as_written(&fixture.home),
+        include_str!("../fixtures/migrate/upgrade-note.txt")
+    );
 }
 
 #[test]
@@ -685,5 +709,9 @@ fn the_files_of_a_project_opened_later_are_as_pinned() {
     assert_eq!(
         harness_files_and_note(&fixture.home),
         include_str!("../fixtures/migrate/opened-later.txt")
+    );
+    assert_eq!(
+        note_as_written(&fixture.home),
+        include_str!("../fixtures/migrate/opened-later-note.txt")
     );
 }
