@@ -38,7 +38,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use zeroize::Zeroizing;
 
-pub use account::{Account, Tokens};
+pub use account::{Account, Profile, Tokens};
 pub use keychain::{Keychain, KeychainError};
 
 use crate::account_crypto::wire::Id;
@@ -48,6 +48,13 @@ use record::{Index, Parts, Unreadable};
 const INDEX_ITEM: &str = "index";
 const LOCK_FILE: &str = "account.lock";
 const SLOTS: [u8; 2] = [0, 1];
+
+/// What [`AccountStore::update_waiting`] does with a change: save it, or
+/// leave the record as it was read.
+pub enum Change<T> {
+    Save(T),
+    Leave(T),
+}
 
 /// Which item an error is about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -271,25 +278,47 @@ impl AccountStore {
         id: &Id,
         change: impl FnOnce(&mut Account) -> Result<(), Error>,
     ) -> Result<Account, Error> {
+        self.update_waiting(id, |account| change(account).map(Change::Save))
+            .map(|((), account)| account)
+    }
+
+    /// Like [`update`](Self::update), for a change that needs one call to
+    /// another machine made with the record in hand, such as redeeming a
+    /// token that may be redeemed once. `change` says whether its change is
+    /// saved, and what it returns is handed back with the account as saved,
+    /// or as read when nothing was.
+    ///
+    /// Every other call to every store waits while `change` runs, so it
+    /// must bound what it waits on with a timeout. It must not call a store,
+    /// which would never return.
+    pub fn update_waiting<T, E: From<Error>>(
+        &self,
+        id: &Id,
+        change: impl FnOnce(&mut Account) -> Result<Change<T>, E>,
+    ) -> Result<(T, Account), E> {
         let held = self.lock()?;
         let keychain = &**held.keychain;
         if !read_index(keychain)?.accounts.contains(id) {
-            return Err(Error::UnknownAccount);
+            return Err(Error::UnknownAccount.into());
         }
         let mut account = read_account(keychain, id)?;
         let seen = account.highest_seen();
-        change(&mut account)?;
+        let value = match change(&mut account)? {
+            Change::Save(value) => value,
+            Change::Leave(value) => return Ok((value, read_account(keychain, id)?)),
+        };
         if account.id() != id {
-            return Err(Error::UnknownAccount);
+            return Err(Error::UnknownAccount.into());
         }
         if account.highest_seen() < seen {
             return Err(Error::Rollback {
                 epoch: account.highest_seen(),
                 seen,
-            });
+            }
+            .into());
         }
         write_account(keychain, &account)?;
-        Ok(account)
+        Ok((value, account))
     }
 
     /// Deletes everything kept for every account, for signing the machine

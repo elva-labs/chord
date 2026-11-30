@@ -782,7 +782,7 @@
       [...link.mentions, ...typedPaths(null)],
       link.files.map((file) => file.path),
     );
-    const id = send(sessionKey, sent.text, link.images, null, sent.mentions);
+    const id = send(sessionKey, sent.text, link.images, null, sent.mentions, true);
     if (id === null) return false;
     notice = null;
     link.draft = "";

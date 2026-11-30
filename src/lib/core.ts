@@ -304,6 +304,12 @@ export interface Joining {
 export interface IntegratedStarted {
   id: string;
   sessionId: string | null;
+  /** The context the agent was given to compact at, null for none, where
+      the core says. */
+  compactAt?: number | null;
+  /** Whether the user's own figure for the agent wins over any given,
+      where the core says. */
+  compactsAsSet?: boolean;
 }
 
 /** Where `integratedTrust` records the user's yes. */
@@ -821,6 +827,9 @@ export interface IntegratedSnapshot {
   resumedAt?: number | null;
   tasks?: Extract<IntegratedEventBody, { type: "taskStarted" }>[];
   commands?: Extract<IntegratedEventBody, { type: "command" }>[];
+  /** Where the session was started to compact, as on its start. */
+  compactAt?: number | null;
+  compactsAsSet?: boolean;
 }
 
 /** What a conversation said and did before a window took it up, read
@@ -1959,13 +1968,15 @@ export interface Settings {
       before has none, which reads as off. */
   wordWrap?: boolean;
   /** The context, in tokens, at which the user's own Claude Code sessions
-      compact, or null for the agent's default. A file from before has
-      none, which reads as null. */
-  ownCompactAt?: number | null;
+      compact, "none" for the agent's own limit, or null where the user
+      never chose, which is the agent's own limit too. A file from before
+      has none, which reads as null. */
+  ownCompactAt?: number | "none" | null;
   /** The context, in tokens, at which a Claude Code session another
-      session started compacts, or null for the agent's default. A file
-      from before has none, which reads as null. */
-  startedCompactAt?: number | null;
+      session started compacts, "none" for the agent's own limit, or null
+      where the user never chose, which is 300,000 tokens. A file from
+      before has none, which reads as null. */
+  startedCompactAt?: number | "none" | null;
 }
 
 /** The conversation a session is about to take up again. */

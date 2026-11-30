@@ -90,6 +90,7 @@ import {
   onIntegratedClose,
   onIntegratedHalt,
   onSaid,
+  onStartingAgain,
   putUnder,
   rang,
   rejoined,
@@ -99,6 +100,7 @@ import {
   runUp,
   toldAtStart,
   toldFor,
+  compactsAt,
   originOf,
   starterTokenOf,
   NAME_LENGTH,
@@ -110,6 +112,7 @@ import { orchestratorPrompt, startsOnly } from "$lib/workflowInstructions";
 import { workflowNamed } from "$lib/workflows.svelte";
 import type { HarnessId } from "$lib/core";
 import { onAgentsSwitched, switches } from "$lib/switches.svelte";
+import { figureChanged, type RanWith } from "$lib/compactAt.svelte";
 
 /**
  * The integrated sessions behind their rows.
@@ -233,6 +236,10 @@ export class Link {
       just picked. The session counts as ready meanwhile: a message sent
       waits for the new run, and a change of model or mode is made on it. */
   restarting = $state(false);
+  /** Messages sent while the run behind the row starts again, in the order
+      sent: each goes to the new run once it is up, or fails with why there
+      is none. */
+  queued: { go: (handle: string) => void; miss: (error: unknown) => void }[] = [];
   /** The agent's word that the usage limit refused the running turn, as
       it came just before the turn's end: the window used up and when it
       starts over, in seconds. */
@@ -251,6 +258,9 @@ export class Link {
   effortChosen = false;
   /** What the run behind the row was started on. */
   ranOn: Run | null = null;
+  /** Where the run behind the row was started to compact, as the core
+      said on its start or when the window took it up. */
+  ranWith: RanWith | null = null;
   /** The agent the row was started on, once a workflow picked for it may
       have put it on another: no workflow puts it back. */
   startedOn = $state<HarnessId | null>(null);
@@ -292,6 +302,11 @@ const byHandle = new Map<string, string>();
 const early = new Map<string, { at: number; events: IntegratedEventBody[] }>();
 /** Ids this window stopped, whose last events are let go. */
 const stopped = new Set<string>();
+/** What waits on the end of a run this window stopped, by the core's id. */
+const ending = new Map<string, () => void>();
+
+/** How long a run started again waits for the run it stops to end. */
+const END_WAIT = 20_000;
 
 /** How long unclaimed events are kept, and how many for one id. */
 const EARLY_FOR = 120_000;
@@ -344,7 +359,12 @@ export async function listenIntegrated(): Promise<() => void> {
 export function heard(event: IntegratedEvent) {
   const { id, ...body } = event;
   if (stopped.has(id)) {
-    if (body.type === "ended") stopped.delete(id);
+    if (body.type === "ended") {
+      stopped.delete(id);
+      const done = ending.get(id);
+      ending.delete(id);
+      done?.();
+    }
     return;
   }
   const key = byHandle.get(id);
@@ -828,6 +848,7 @@ async function begin(key: string, link: Link, starting: Session, told: Told) {
     return;
   }
   link.handle = started.id;
+  link.ranWith = { compactAt: started.compactAt, compactsAsSet: started.compactsAsSet };
   byHandle.set(started.id, key);
   if (row.status !== "running") {
     row.status = "running";
@@ -1003,7 +1024,7 @@ async function restart(key: string, session: Session, link: Link) {
   } catch (error) {
     startFailed(key, link, error);
     link.after = null;
-    link.restarting = false;
+    upAgain(link, error);
     return;
   }
   // A pick made while this run came up starts it again at once, and what
@@ -1013,16 +1034,41 @@ async function restart(key: string, session: Session, link: Link) {
     settleRun(key);
     return;
   }
+  await applyAfter(key, link, true);
+  upAgain(link);
+  settleRun(key);
+}
+
+/** Makes on the run now behind the row what was asked while it started
+    again, before a message waiting for it is sent: as the user's choice
+    where `chosen` says so. */
+async function applyAfter(key: string, link: Link, chosen: boolean) {
   const change = link.after;
   link.after = null;
-  if (change !== null && link.handle !== null) {
-    // Made before a message waiting for the new run is sent.
-    link.busy = true;
-    await configure(key, change);
-    link.busy = false;
+  if (change === null || link.handle === null) return;
+  link.busy = true;
+  await configure(key, change, chosen);
+  link.busy = false;
+}
+
+/** The run behind the row is up again, or did not come up: the messages
+    sent meanwhile go to it in the order sent, or fail with `error`, before
+    the row takes messages as it did. */
+function upAgain(link: Link, error: unknown = null) {
+  const handle = link.handle;
+  for (const { go, miss } of link.queued.splice(0)) {
+    if (handle !== null) go(handle);
+    else miss(error ?? new Error("the session did not start again"));
   }
   link.restarting = false;
-  settleRun(key);
+}
+
+/** Whether a row takes a message now: its run is up, or starting again,
+    when the message waits for the new run. */
+export function takesMessage(key: string): boolean {
+  const link = links.get(key);
+  if (link === undefined) return false;
+  return link.handle !== null || (link.restarting && byKey(key)?.status === "running");
 }
 
 /** The mode a session starts in: the one it last ran in, where the window
@@ -1292,6 +1338,7 @@ export function reattach(key: string, handle: string, spoken = true): Promise<Re
       const held = link.held ?? [];
       link.held = null;
       link.handle = handle;
+      link.ranWith = { compactAt: snapshot.compactAt, compactsAsSet: snapshot.compactsAsSet };
       session.status = "running";
       for (const body of held) deliver(key, link, body);
       const before = link.conversation.state;
@@ -1431,19 +1478,24 @@ export function sendAsWorkbench(key: string, text: string, lost: () => void): st
 /** Sends a message to the agent: the user's, or with `from` another
     session's, which the thread then shows under that session's name. The
     user's goes with the workbench's note on the sessions it started ahead
-    of their words, when there is one. */
+    of their words, when there is one. While the run starts again, the
+    message waits for the new run. `composed` says it was written in the
+    composer, which takes its words back where the new run never comes up. */
 export function send(
   key: string,
   words: string,
   images: IntegratedImage[] = [],
   from: string | null = null,
   mentions: readonly Sent[] = [],
+  composed = false,
 ): string | null {
   words = withoutArrowControls(words);
   const link = links.get(key);
   const session = byKey(key);
-  if (link === undefined || link.handle === null || session === null) return null;
+  if (link === undefined || session === null || !takesMessage(key)) return null;
   if (words.trim() === "" && images.length === 0) return null;
+  // Decided before the message counts as on its way.
+  const anew = newFigure(key);
   touched(session);
   // A message the harness runs as a command goes alone, as typed: nothing
   // joined ahead of it would leave it a command. What waits to go ahead of
@@ -1540,16 +1592,156 @@ export function send(
       line === null ? null : line.length > NAME_LENGTH ? `${line.slice(0, NAME_LENGTH - 1)}…` : line;
     if (title !== null && !nameTaken(title, key) && !reservedName(title)) namedForNow(key, title);
   }
-  const answering = from === null && !command ? questionsAMessageAnswers(link) : [];
-  core()
-    .integratedSend(link.handle, id, text, sent, answering)
-    .catch((error) => {
-      link.conversation.sendFailed(id, message(error));
-      settleNotes(key, link);
-      if (briefing !== null) briefingBack(key, briefing);
-      if (agent !== null) agentAheadBack(key, agent);
-    });
+  const missed = (error: unknown) => {
+    link.conversation.sendFailed(id, message(error));
+    settleNotes(key, link);
+    if (briefing !== null) briefingBack(key, briefing);
+    if (agent !== null) agentAheadBack(key, agent);
+  };
+  // The questions it answers are those open when it goes, which a wait
+  // behind a restart may have changed.
+  const go = (handle: string) => {
+    const answering = from === null && !command ? questionsAMessageAnswers(link) : [];
+    core().integratedSend(handle, id, text, sent, answering).catch(missed);
+  };
+  // The user's words, where the run they waited for never came up, go back
+  // to the composer they were written in.
+  const miss = (error: unknown) => {
+    missed(error);
+    const said = link.conversation.messages[id];
+    if (!composed || said === undefined) return;
+    restore(key, said, "end");
+    link.nowError = `Not sent: ${message(error)}`;
+  };
+  // While the row starts again, and until what was sent meanwhile has
+  // gone, a message waits its turn behind them.
+  if (link.handle !== null && anew === null && !link.restarting && link.queued.length === 0) go(link.handle);
+  else {
+    link.queued.push({ go, miss });
+    if (anew !== null) void startAnew(key, link, anew);
+  }
   return id;
+}
+
+/**
+ * Whether a message sent to a row now first starts its run again, and
+ * what the thread says of it: a Claude Code run at rest, with nothing on
+ * its way and nothing of its own a stop would end, that was started to
+ * compact elsewhere than its settings now say. Never where the core did
+ * not say what the run was given, nor where the user's own Claude Code
+ * figure wins over any given. Null where the message goes to the run as
+ * it is.
+ */
+function newFigure(key: string): { said: string } | null {
+  const found = atRest(key);
+  if (found === null || found.link.restarting) return null;
+  const { session, link } = found;
+  if (link.conversation.tasks.some((task) => task.status === "running" && !task.ambient)) return null;
+  if (wakeUpPending(link.conversation)) return null;
+  // A run that went on from notes and has not been briefed yet takes its
+  // briefing with this message, as it is.
+  if (wentOn(key)?.briefing != null) return null;
+  const wanted = compactsAt(session);
+  if (!figureChanged(link.ranWith, wanted)) return null;
+  const at = wanted === null ? "where its own limit says" : `at ${wanted.toLocaleString("en")} tokens`;
+  return { said: `Claude Code started again on this conversation to compact ${at}, as the settings now say.` };
+}
+
+/**
+ * Starts a row's run at rest again as a resume of its own conversation,
+ * the way a resumed row starts, so it takes what the settings say now:
+ * its model, effort, mode, account, folder and workflow stay as a resume
+ * keeps them, and nothing goes on from notes. The run is stopped, and the
+ * new one started once it has ended. The row counts as starting again
+ * until then, so every message sent meanwhile waits for the run that
+ * follows, in the order sent, and the row is not reopened the other way.
+ * A mode, model or effort asked of the run being left and not answered
+ * yet, or asked meanwhile, is made on the new run: the mode as it starts,
+ * the rest before the first message goes, a model only where no workflow
+ * sets it. The thread says so once the new run is up.
+ *
+ * A run still there after a while fails the start again as a failed start
+ * does: the messages fail, the user's words go back to the composer, and
+ * the end the core still owes is let go as one this window asked for. So
+ * do the messages of a row closed meanwhile, or no longer the integrated
+ * row this began for.
+ */
+async function startAnew(key: string, link: Link, figure: { said: string }): Promise<void> {
+  const handle = link.handle;
+  if (handle === null) return;
+  link.restarting = true;
+  link.busy = true;
+  const asked: Change = Object.assign({}, ...link.unanswered);
+  link.unanswered.clear();
+  const carried: Change = { ...asked, ...link.after };
+  link.after = Object.keys(carried).length === 0 ? null : carried;
+  link.handle = null;
+  byHandle.delete(handle);
+  stopped.add(handle);
+  const gone = await endOf(handle);
+  const row = byKey(key);
+  const ours = row !== null && row.kind === "integrated" && !reopeningRow(key) && links.get(key) === link;
+  if (row === null || !ours || !gone) {
+    const why =
+      row === null
+        ? "the session was closed"
+        : !ours
+          ? "the session was reopened another way"
+          : `${agentName(row)} did not stop in time to start again`;
+    const error = new Error(why);
+    link.after = null;
+    // A row closed or reopened meanwhile is no longer this run's to mark.
+    if (ours) startFailed(key, link, error);
+    else link.busy = false;
+    upAgain(link, error);
+    return;
+  }
+  const { mode, model, ...rest } = link.after ?? {};
+  const before = link.conversation.settings.mode;
+  if (mode !== undefined) link.conversation.settings = { ...link.conversation.settings, mode };
+  const later: Change = { ...rest, ...(model === undefined || row.workflow !== null ? {} : { model }) };
+  link.after = Object.keys(later).length === 0 ? null : later;
+  const granted = link.granted.length > 0;
+  row.resumedFrom = row.id;
+  try {
+    await begin(key, link, row, toldFor(row));
+  } catch (error) {
+    if (mode !== undefined) link.conversation.settings = { ...link.conversation.settings, mode: before };
+    startFailed(key, link, error);
+    link.after = null;
+    upAgain(link, error);
+    return;
+  }
+  if (link.handle !== null) {
+    const again = granted ? " What was allowed for the rest of the last run is asked again." : "";
+    link.conversation.apply({ type: "notice", level: "info", message: `${figure.said}${again}` });
+  }
+  await applyAfter(key, link, false);
+  upAgain(link);
+}
+
+/** Stops a run, and resolves once it has ended: false where it has not
+    ended in time. A run the core no longer has has ended. */
+function endOf(handle: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      ending.delete(handle);
+      resolve(false);
+    }, END_WAIT);
+    const done = () => {
+      clearTimeout(timer);
+      resolve(true);
+    };
+    ending.set(handle, done);
+    core()
+      .integratedStop(handle)
+      .catch(() => {
+        if (ending.get(handle) !== done) return;
+        ending.delete(handle);
+        stopped.delete(handle);
+        done();
+      });
+  });
 }
 
 /** Runs a line the user typed after a `!`, without it, in the session's
@@ -1723,7 +1915,8 @@ function restingLarge(key: string, now: number): { session: Session; link: Link 
  *
  * The run counts as starting again while the core judges it, so the
  * composer holds what is sent meanwhile; a message another session sends
- * meanwhile goes to the run, and the run is then left as it is. Whether it
+ * meanwhile waits for the judging and goes to the run, which is then left
+ * as it is. Whether it
  * goes on is decided, and the run stopped, in one step after the judging,
  * so no message lands in the conversation being left.
  */
@@ -1753,7 +1946,7 @@ export async function goOnIfCold(key: string, now = Date.now(), sending = false)
   if (resume !== null || row === null || link.handle !== handle || row.id !== id) {
     if (resume === null) forgetWent(key);
     else warmAt.set(key, Date.now());
-    link.restarting = false;
+    upAgain(link);
     return false;
   }
   return startFresh(key, link, row, id, handle, null);
@@ -1791,10 +1984,12 @@ async function startFresh(
     await begin(key, link, row, toldFor(row));
   } catch (error) {
     startFailed(key, link, error);
+    link.after = null;
+    upAgain(link, error);
     return false;
-  } finally {
-    link.restarting = false;
   }
+  await applyAfter(key, link, true);
+  upAgain(link);
   return true;
 }
 
@@ -1841,7 +2036,7 @@ export async function goOnAfterLimit(key: string, resetAt: number): Promise<bool
   const row = atRest(key)?.session ?? null;
   if (resume !== null || row === null || link.handle !== handle || row.id !== id) {
     if (resume === null) forgetWent(key);
-    link.restarting = false;
+    upAgain(link);
     return false;
   }
   return startFresh(key, link, row, id, handle, resetAt);
@@ -2285,7 +2480,7 @@ function agentName(session: Session): string {
     take messages again. */
 function settleBack(key: string, link: Link, events: IntegratedEventBody[]) {
   link.held = null;
-  link.restarting = false;
+  upAgain(link);
   for (const body of events) deliver(key, link, body);
 }
 
@@ -2617,6 +2812,8 @@ function halt(session: Session) {
 
 onIntegratedHalt(halt);
 
+onStartingAgain((key) => links.get(key)?.restarting ?? false);
+
 // Anything said in a conversation, or before it in an earlier run, is
 // there to resume; one never spoken to, nothing read before it, is not.
 onSaid((session) => {
@@ -2635,6 +2832,7 @@ export function resetIntegrated(time: () => number = Date.now) {
   byHandle.clear();
   early.clear();
   stopped.clear();
+  ending.clear();
   notes.clear();
   toldBy.clear();
   looked.clear();

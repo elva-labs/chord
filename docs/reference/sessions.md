@@ -1653,8 +1653,8 @@ the run as it is. Such a message waits until it is decided and then
 goes to the fresh run or the old one. The core is asked once for that
 message: an answer that the conversation is warm, or a judging that
 failed, stands for half a minute, within the margin the core leaves before
-a cache lapses. While the core judges, the row
-counts as starting again; a message another session sends it meanwhile
+a cache lapses. While the core judges, the row counts as starting again;
+a message another session sends it meanwhile waits for the judging and
 goes to the run, which is then left as it is, so nothing lands in the
 conversation being left. It is not weighed with anything running in the
 run's background or with a wake-up the agent scheduled still pending,

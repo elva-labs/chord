@@ -93,6 +93,9 @@
   import {
     FEWEST_COMPACT_AT,
     MOST_COMPACT_AT,
+    NO_COMPACT_AT,
+    STARTED_COMPACT_AT,
+    type CompactChoice,
     compactAt,
     fitsCompactAt,
     setOwnCompactAt,
@@ -369,35 +372,50 @@
 
   /** The rows that say where Claude Code sessions compact. */
   const COMPACT_ROWS = [
-    { which: "own", label: "Compact my sessions at", hint: "The sessions you start yourself." },
-    { which: "started", label: "Compact started sessions at", hint: "The sessions another session starts." },
+    { which: "own", label: "Compact my sessions at", hint: "The sessions you start yourself.", unset: "Default" },
+    {
+      which: "started",
+      label: "Compact started sessions at",
+      hint: "The sessions another session starts.",
+      unset: STARTED_COMPACT_AT.toLocaleString("en"),
+    },
   ] as const;
   /** Each row's refusal, kept until a figure in that row is taken. */
   const compactProblems = $state<Record<"own" | "started", string | null>>({ own: null, started: null });
 
-  /** A figure as the field shows it, with separators between its
-      thousands, and empty for Claude Code's default. */
-  function shownTokens(tokens: number | null): string {
-    return tokens === null ? "" : tokens.toLocaleString("en");
+  /** A choice as the field shows it: a figure with separators between its
+      thousands, None for Claude Code's own limit, and empty where none
+      was made, which the placeholder then shows. */
+  function shownTokens(choice: CompactChoice): string {
+    if (choice === null) return "";
+    return choice === NO_COMPACT_AT ? "None" : choice.toLocaleString("en");
   }
 
   /** Sets where a kind of session compacts from what its field holds:
-      empty for Claude Code's default, or a whole number in range, with
-      or without separators between its thousands. A figure refused puts
-      the field back to the one kept, under the row's refusal. */
+      empty for the default, none for Claude Code's own limit, or a whole
+      number in range, with or without separators between its thousands.
+      A figure refused puts the field back to the choice kept, under the
+      row's refusal. */
   function changeCompactAt(which: "own" | "started", field: HTMLInputElement) {
     const trimmed = field.value.replace(/[\s,_]/g, "");
-    const tokens = trimmed === "" ? null : /^\d+$/.test(trimmed) ? Number(trimmed) : NaN;
-    if (tokens !== null && !fitsCompactAt(tokens)) {
+    const choice: CompactChoice =
+      trimmed === ""
+        ? null
+        : trimmed.toLowerCase() === NO_COMPACT_AT
+          ? NO_COMPACT_AT
+          : /^\d+$/.test(trimmed)
+            ? Number(trimmed)
+            : NaN;
+    if (typeof choice === "number" && !fitsCompactAt(choice)) {
       compactProblems[which] =
-        `${field.value.trim()} is not taken: a whole number of tokens from ${FEWEST_COMPACT_AT.toLocaleString("en")} to ${MOST_COMPACT_AT.toLocaleString("en")}, or empty for Claude Code's default.`;
+        `${field.value.trim()} is not taken: a whole number of tokens from ${FEWEST_COMPACT_AT.toLocaleString("en")} to ${MOST_COMPACT_AT.toLocaleString("en")}, none for Claude Code's own limit, or empty for the default.`;
       field.value = shownTokens(compactAt[which]);
       return;
     }
     compactProblems[which] = null;
-    if (which === "own") setOwnCompactAt(tokens);
-    else setStartedCompactAt(tokens);
-    field.value = shownTokens(tokens);
+    if (which === "own") setOwnCompactAt(choice);
+    else setStartedCompactAt(choice);
+    field.value = shownTokens(choice);
   }
 
   /** What new sessions of an agent start on, as its row says it. */
@@ -1013,7 +1031,7 @@
                           inputmode="numeric"
                           spellcheck="false"
                           autocomplete="off"
-                          placeholder="Default"
+                          placeholder={row.unset}
                           value={shownTokens(compactAt[row.which])}
                           onchange={(e) => changeCompactAt(row.which, e.currentTarget)}
                           aria-invalid={compactProblems[row.which] !== null}
@@ -1031,8 +1049,10 @@
                   {/each}
                 </div>
                 <p class="s-after">
-                  Every turn reads the whole context, so a smaller one costs less. Empty leaves it to Claude Code. A session
-                  takes the figure when it starts or is resumed.
+                  Every turn reads the whole context, so a smaller one costs less. Empty is the default: Claude Code's own
+                  limit for your sessions, {STARTED_COMPACT_AT.toLocaleString("en")} for started ones. None leaves it to Claude
+                  Code. A session takes the figure when it starts or is resumed, and a running conversation with its next
+                  message once it rests.
                 </p>
               </div>
 

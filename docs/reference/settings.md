@@ -379,17 +379,41 @@ every project in the list.
 Where Claude Code sessions compact their conversation, in tokens of
 context, under Claude Code context: one figure for the sessions the user
 starts, kept as `ownCompactAt`, and one for those another session starts,
-kept as `startedCompactAt`. Both are empty to begin with, which leaves it
-to Claude Code. A figure is a whole number from 100,000, the
-fewest Claude Code takes, to 1,000,000, and empty is written as null. A
-session takes the figure when it starts or is resumed, through Claude
-Code's `--autocompact` flag. Your own setting or variable wins: where
-`CLAUDE_CODE_AUTO_COMPACT_WINDOW` is in the environment or the `env` of a
-Claude Code settings file, or `autoCompactWindow` is set in one, for every
-model or for one under `modelSettings`, the flag is left out. A file from
-before has neither, which
-reads as empty. They are the user's to change, and an agent's
-settings tools refuse them.
+kept as `startedCompactAt`. Both are empty to begin with: the user's own
+sessions are then left to Claude Code, and started ones compact at
+300,000. A figure is a whole number from 100,000, the fewest Claude Code
+takes, to 1,000,000. Typing none in either field chooses Claude Code's
+own limit, which the field shows as None and the file keeps as `"none"`.
+An empty field is no choice, written as null, and a file from before has
+neither, which reads as empty. A session takes the figure when it starts
+or is resumed, through Claude Code's `--autocompact` flag. A conversation
+running in Chord whose figure changed takes the new one with the next
+message sent to it while it rests: before the message goes, its Claude
+Code is ended, and once it has ended it is started again as a resume of
+the same conversation, on the model, effort, mode, account, folder and
+workflow a resume keeps. A mode, model or effort the user chose that the
+old run had not answered yet, or chose meanwhile, is made on the new run
+before the message goes. Messages sent meanwhile, by the user or by
+another session or a plugin, wait for the new run and go after the one
+that started it, in the order sent. Once the new run is up the thread
+says so. Permissions allowed for the rest of a run alone end with the
+run, as on any resume, and where there were any the thread says they are
+asked again. The session cannot be reopened in a terminal until the new
+run is up. Where the old run has not ended after twenty seconds, or the
+new run does not start, the session shows it failed with the reason, the
+messages fail with it, and the user's own words go back to the composer;
+the old run's end, when it comes, changes nothing. One at work, asking,
+or with a background task, a scheduled wake-up or a message waiting,
+takes the message as it is, and one nothing is sent to keeps running as
+it is. A session in a terminal keeps the figure it started with until it
+is next started or resumed.
+
+Your own setting or variable wins: where `CLAUDE_CODE_AUTO_COMPACT_WINDOW`
+is in the environment or the `env` of a Claude Code settings file, or
+`autoCompactWindow` is set in one, for every model or for one under
+`modelSettings`, the flag is left out, and a changed figure starts
+nothing again. They are the user's to change, and an agent's settings
+tools refuse them.
 
 ### Keep notes
 

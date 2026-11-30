@@ -27,7 +27,7 @@ import {
   treesMadeBy,
   typeLine,
 } from "$lib/conductor.svelte";
-import { handleOf, linkFor, send as sendIntegrated } from "$lib/integrated.svelte";
+import { linkFor, send as sendIntegrated, takesMessage } from "$lib/integrated.svelte";
 import { lastSegment } from "$lib/paths";
 import { isChatsFolder } from "$lib/chats.svelte";
 import { activeShown, isLive, shownName, sessions, since, statusLabel, type Session } from "$lib/sessions.svelte";
@@ -372,8 +372,8 @@ export function quotedStarted(session: Session): string {
 /** Whether a line can be sent from the board: the session runs, with a
     terminal to type into or a conversation that takes a message. */
 export function canSend(session: Session): boolean {
-  if (session.status !== "running") return false;
-  return session.kind === "integrated" ? handleOf(session.key) !== null : session.ptyId !== null;
+  if (session.kind === "integrated") return takesMessage(session.key);
+  return session.status === "running" && session.ptyId !== null;
 }
 
 /** Sends the user's line to a started session: typed into its terminal as

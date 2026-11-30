@@ -48,6 +48,16 @@ impl fmt::Debug for Tokens {
     }
 }
 
+/// Who the account's user is, as the issuer named them at the last sign-in,
+/// for showing. Neither part is secret, and neither is trusted for anything.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Profile {
+    /// The user's login, such as a GitHub handle.
+    pub login: Option<String>,
+    /// The address of the user's avatar.
+    pub picture: Option<String>,
+}
+
 /// Everything kept under one account's id. A part is `None` until it is
 /// first saved.
 pub struct Account {
@@ -60,6 +70,7 @@ pub struct Account {
     pub(super) removed: RemovedDevices,
     pub(super) epoch_keys: Option<EpochKeys>,
     pub(super) tokens: Option<Tokens>,
+    pub(super) profile: Option<Profile>,
     /// Fields a later version wrote, saved again as they were read.
     pub(super) unknown: Vec<(u8, Zeroizing<Vec<u8>>)>,
 }
@@ -76,6 +87,7 @@ impl Account {
             removed: RemovedDevices::default(),
             epoch_keys: None,
             tokens: None,
+            profile: None,
             unknown: Vec::new(),
         }
     }
@@ -88,7 +100,9 @@ impl Account {
         self.key.as_ref()
     }
 
-    /// The id the issuer gave this machine at its last sign-in.
+    /// The device id this machine's device keys were registered under. A
+    /// sign-in brings a new device id in its tokens and leaves this one, so
+    /// that the device it names can be removed.
     pub fn device(&self) -> Option<&Id> {
         self.device.as_ref()
     }
@@ -119,6 +133,10 @@ impl Account {
 
     pub fn tokens(&self) -> Option<&Tokens> {
         self.tokens.as_ref()
+    }
+
+    pub fn profile(&self) -> Option<&Profile> {
+        self.profile.as_ref()
     }
 
     pub fn set_key(&mut self, key: AccountKey) {
@@ -171,9 +189,14 @@ impl Account {
         self.tokens = Some(tokens);
     }
 
+    pub fn set_profile(&mut self, profile: Profile) {
+        self.profile = Some(profile);
+    }
+
     /// What a machine does on finding itself removed or signed out: the
     /// tokens and device keys go, and everything else stays, the device id
-    /// included so that the next sign-in can remove it.
+    /// included so that the next sign-in can remove it, and the profile so
+    /// that the user can be told whose account to sign in to again.
     pub fn drop_session(&mut self) {
         self.tokens = None;
         self.device_keys = None;
@@ -192,6 +215,7 @@ impl fmt::Debug for Account {
             .field("removed", &self.removed)
             .field("epoch_keys", &self.epoch_keys)
             .field("tokens", &self.tokens)
+            .field("profile", &self.profile)
             .finish_non_exhaustive()
     }
 }

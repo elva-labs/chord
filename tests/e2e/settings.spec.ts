@@ -700,7 +700,7 @@ test("asks before every start only once turned on, and keeps it", async ({ page 
   await expect.poll(file).toMatchObject({ askEveryStart: false });
 });
 
-test("compacts started sessions and the user's own at the agent's default, and keeps a change", async ({
+test("compacts started sessions at 300,000 and the user's own at the agent's default, and keeps a change", async ({
   page,
 }) => {
   const file = () =>
@@ -715,7 +715,7 @@ test("compacts started sessions and the user's own at the agent's default, and k
   await expect(own).toHaveValue("");
   await expect(own).toHaveAttribute("placeholder", "Default");
   await expect(started).toHaveValue("");
-  await expect(started).toHaveAttribute("placeholder", "Default");
+  await expect(started).toHaveAttribute("placeholder", "300,000");
 
   // Below the fewest Claude Code takes is refused, nothing is kept, and the
   // field goes back to the figure kept under the row's own refusal.
@@ -745,13 +745,19 @@ test("compacts started sessions and the user's own at the agent's default, and k
   await started.fill("");
   await started.press("Enter");
   await expect.poll(file).toMatchObject({ startedCompactAt: null });
+  // None is Claude Code's own limit, kept apart from no choice.
+  await started.fill("none");
+  await started.press("Enter");
+  await expect(started).toHaveValue("None");
+  await expect(startedProblem).toHaveCount(0);
+  await expect.poll(file).toMatchObject({ startedCompactAt: "none" });
 
   await page.reload();
   await expect(page.locator(AGENT)).toBeVisible();
   await page.keyboard.press(`${MOD}+,`);
   await page.getByTestId("settings-tab-sessions").click();
   await expect(page.getByTestId("compact-at-own")).toHaveValue("400,000");
-  await expect(page.getByTestId("compact-at-started")).toHaveValue("");
+  await expect(page.getByTestId("compact-at-started")).toHaveValue("None");
 });
 
 test.describe("a change the settings file refuses", () => {

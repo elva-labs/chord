@@ -895,6 +895,19 @@ pub struct Image {
 pub struct Started {
     pub id: String,
     pub session_id: Option<String>,
+    /// Where the session was started to compact, where the core knows.
+    #[serde(flatten)]
+    pub compaction: Option<Compaction>,
+}
+
+/// Where a session was started to compact: the context, in tokens, its
+/// agent was given, or None for none, and whether the user's own figure
+/// for the agent wins over any given, so a start again changes nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Compaction {
+    pub compact_at: Option<u64>,
+    pub compacts_as_set: bool,
 }
 
 impl Event {
@@ -1331,6 +1344,9 @@ pub struct Snapshot {
     pub resumed_at: Option<u64>,
     pub tasks: Vec<Event>,
     pub commands: Vec<Event>,
+    /// Where the session was started to compact, where the core knows.
+    #[serde(flatten)]
+    pub compaction: Option<Compaction>,
 }
 
 /// What a conversation said and did before a window took it up, read from
@@ -1958,6 +1974,7 @@ impl Tracker {
             resumed_at: self.resumed_at,
             tasks: self.started.clone(),
             commands: self.commands.clone(),
+            compaction: None,
         }
     }
 
@@ -3251,6 +3268,7 @@ pub fn start(
     let started = Started {
         id: id.clone(),
         session_id: launch.session.map(str::to_string),
+        compaction: None,
     };
     on_start(&started);
     let (lines, queued) = mpsc::channel::<Line>();
@@ -4641,7 +4659,7 @@ mod stand_in;
 mod codex_stand_in;
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     const M1: &str = "11111111-1111-4111-8111-111111111111";
@@ -6345,7 +6363,7 @@ mod tests {
 
     /// An agent that makes its own conversation ids, run as `cat`.
     #[cfg(unix)]
-    struct Minting;
+    pub(crate) struct Minting;
 
     #[cfg(unix)]
     impl Protocol for Minting {
@@ -6387,7 +6405,7 @@ mod tests {
 
     /// A launch in the root folder with nothing else set.
     #[cfg(unix)]
-    fn bare(vars: &HashMap<String, String>) -> Launch<'_> {
+    pub(crate) fn bare(vars: &HashMap<String, String>) -> Launch<'_> {
         Launch {
             project: Path::new("/"),
             env: vars,
