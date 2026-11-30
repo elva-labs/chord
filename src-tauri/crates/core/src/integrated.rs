@@ -6367,6 +6367,7 @@ pub(crate) mod tests {
 
     /// Has a session started on [`Minting`] say it is ready, on the
     /// conversation `session`.
+    #[cfg(unix)]
     pub(crate) fn ready(sessions: &Sessions, id: &str, session: &str) {
         sessions.get(id).unwrap().take(&format!("ready {session}"));
     }
