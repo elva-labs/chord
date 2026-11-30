@@ -414,7 +414,9 @@ export function openItem(item: MediaItem) {
     Markdown document rendered to HTML, or the reason it cannot be shown. */
 export type Loaded =
   | { mime: string; url: string }
-  | { mime: string; html: string }
+  /** A document, and the addresses on the web of the images it holds
+      back, in the order it names them. */
+  | { mime: string; html: string; held: string[] }
   /** An HTML page, shown in a frame of its own. */
   | { mime: string; page: string }
   /** A Mermaid diagram's source, drawn in the window. */
@@ -426,9 +428,10 @@ export type Loaded =
 /** Where a link or an image in a document may point: the web, mail, or a
     place in the document, and for a document's image also a file of its
     project (see `image`). Anything else, a `javascript:` link above all,
-    is rendered as its text. */
+    is rendered as its text. An image from the web is drawn only once the
+    user allows its address (see `image`). */
 const LINK = /^(?:https?:|mailto:|#)/i;
-const IMAGE = /^(?:https?:|data:image\/)/i;
+const IMAGE = /^https?:/i;
 
 /** Whether a link's words read as an address: one with its scheme or
     `www.`, or a host under one of the common endings. */
@@ -465,9 +468,71 @@ renderer.link = ({ href, title, tokens }) => {
 renderer.image = ({ href, title, text }) => {
   const src = image(href);
   if (src === null) return escapeText(text);
+  if (typeof src === "object") return placeholder([src.held], text);
   const named = title ? ` title="${escapeAttribute(title)}"` : "";
   return `<img src="${escapeAttribute(src)}" alt="${escapeAttribute(text)}"${named}>`;
 };
+
+/** The host an address on the web names, as it reads, or the address
+    itself when it names none the window can read. */
+function hostOf(address: string): string {
+  try {
+    return new URL(address).host || address;
+  } catch {
+    return address;
+  }
+}
+
+/** How many hosts the line over a document names before it counts the
+    rest. */
+const HOSTS_NAMED = 3;
+
+/** What the line over a document says of the images it holds back: how
+    many, and the hosts they are from, those with the most first, each with
+    its count when there are several, and past `HOSTS_NAMED` how many more
+    hosts there are. */
+export function heldFrom(addresses: string[]): string {
+  const counts = new Map<string, number>();
+  for (const address of addresses) {
+    const host = shown(hostOf(address));
+    counts.set(host, (counts.get(host) ?? 0) + 1);
+  }
+  const hosts = [...counts].sort((a, b) => b[1] - a[1]);
+  const named = hosts
+    .slice(0, HOSTS_NAMED)
+    .map(([host, count]) => (hosts.length > 1 ? `${host} (${count})` : host))
+    .join(", ");
+  const rest = hosts.length - HOSTS_NAMED;
+  const more = rest > 0 ? ` and ${rest} more ${rest > 1 ? "hosts" : "host"}` : "";
+  const many = addresses.length === 1 ? "1 image" : `${addresses.length} images`;
+  return `${many} from the web: ${named}${more}`;
+}
+
+/** What a document draws in place of images from the web it holds back:
+    that they are not loaded, the hosts they are from, each address in
+    full, and a button that loads them. The addresses ride on the element
+    for the viewer to read back on the click; a document's own HTML can
+    carry neither a button nor a data attribute, so none can pass itself
+    off as this. `alt` is the image's own words, as text. */
+function placeholder(addresses: string[], alt: string): string {
+  for (const address of addresses) if (!heldBack.includes(address)) heldBack.push(address);
+  const hosts = [...new Set(addresses.map(hostOf))].map((host) => escapeAttribute(shown(host)));
+  const words = shown(alt.trim());
+  const what = addresses.length > 1 ? "Images" : words === "" ? "An image" : `The image \u201c${escapeAttribute(words)}\u201d`;
+  const from = hosts.map((host) => `<strong>${host}</strong>`).join(", ");
+  const label = `Load ${addresses.length > 1 ? "the images" : "the image"} from ${hosts.join(", ")}`;
+  const listed = addresses
+    .map((address) => `<code class="held-address">${escapeAttribute(shown(address))}</code>`)
+    .join("");
+  return (
+    `<span class="held" role="group" aria-label="${addresses.length > 1 ? "Images" : "Image"} not loaded" data-held="${escapeAttribute(JSON.stringify(addresses))}" data-testid="held-image">` +
+    `<span class="held-head">Not loaded</span>` +
+    `<span class="held-what">${what} from ${from}</span>` +
+    listed +
+    `<button type="button" class="held-load" aria-label="${label}" data-testid="held-load">Load</button>` +
+    `</span>`
+  );
+}
 
 /** The renderer for what an agent says in a conversation: the same, except
     that an image is loaded only from the text itself. One from anywhere
@@ -626,7 +691,14 @@ const HREF: Check = (value) => {
   const href = value.trim();
   return (speaking ? WEB : LINK).test(href) ? href : null;
 };
-const SRC: Check = (value) => image(value);
+/** An image's source: one held back is noted in `pending` for the tag
+    that names it, which then draws the image's placeholder. */
+const SRC: Check = (value) => {
+  const src = image(value);
+  if (src === null || typeof src === "string") return src;
+  pending.push(src.held);
+  return "";
+};
 /** A value that is one of `values`, in any case, written in lower case. */
 const oneOf =
   (...values: string[]): Check =>
@@ -653,10 +725,12 @@ const NONE = new Map<string, Check>();
 
 /** The HTML a document or a reply may draw, a subset of what GitHub draws
     in a README: each element and the attributes it may carry. An image or
-    a link points only where one written in Markdown may. No `id`, `name` or
-    `class`, which could stand in for the app's own elements, no `style`,
-    and no `srcset` on an image, which would load what its `src` was
-    checked not to. */
+    a link points only where one written in Markdown may. No `id`, `name`,
+    `class` or `data-` attribute, which could stand in for the app's own
+    elements or a held image's placeholder, no `style`, which could load
+    from a `url()`, and no `srcset` on an image, which would load what its
+    `src` was checked not to. No element that loads anything but an image,
+    so no frame, object, embed, video, audio, stylesheet link or SVG. */
 const ALLOWED = new Map<string, Map<string, Check>>([
   ["p", ALIGN],
   ["div", ALIGN],
@@ -737,10 +811,13 @@ const DEEPEST = 100;
     the browser reads it: each address, and after it a width or a density
     if it has one. Null when an address or a descriptor is anything else.
     Every address is put to `image`, so each of the project's is read for
-    the document even when one before it is not there yet. */
+    the document even when one before it is not there yet. An address held
+    back is left out and noted in `pending`; when that leaves none, the
+    value is empty and the source is not drawn. */
 function sources(srcset: string): string | null {
   const space = (at: number) => /[\t\n\f\r ]/.test(srcset[at]);
   const candidates: string[] = [];
+  const heldHere: string[] = [];
   let refused = false;
   let at = 0;
   for (;;) {
@@ -761,9 +838,13 @@ function sources(srcset: string): string | null {
     }
     const src = image(url);
     if (src === null || (descriptor !== "" && !/^\d+(?:\.\d+)?[wx]$/.test(descriptor))) refused = true;
+    else if (typeof src === "object") heldHere.push(src.held);
     else candidates.push(descriptor === "" ? src : `${src} ${descriptor}`);
   }
-  return refused || candidates.length === 0 ? null : candidates.join(", ");
+  if (refused) return null;
+  pending.push(...heldHere);
+  if (candidates.length === 0) return heldHere.length === 0 ? null : "";
+  return candidates.join(", ");
 }
 
 /** A file of its project read for a document: the image as a data URL,
@@ -806,18 +887,41 @@ function mixes(place: "web" | "project"): boolean {
     an image only from the text itself, as its Markdown may. */
 let speaking = false;
 
-/** An image's address as it is drawn, or null when the image is shown as
-    its text: an address `IMAGE` allows, or a path relative to the
-    document, drawn from the file of its project `load` read for it while
-    the images of the project drawn before it leave room for it. In a
-    picture, an image from the web or the project is drawn only when the
-    picture's others come from the same place. A conversation draws only an
-    image held in the address itself. */
-function image(address: string): string | null {
+/** The addresses on the web the user allowed images of the document to
+    load from, and those it names and holds back, in the order it first
+    names them. */
+let allowedHere: ReadonlySet<string> = new Set();
+let heldBack: string[] = [];
+
+/** The addresses held back by the tag being read, which it draws a
+    placeholder for once it is drawn at all. */
+let pending: string[] = [];
+
+/** For each `<picture>` drawn and still open, the innermost last, the
+    addresses its sources hold back. Its image draws one placeholder for
+    them and its own, so a picture is loaded as one. */
+let pictureHeld: string[][] = [];
+
+/** An image's address as it is drawn, `held` when it is held back, or null
+    when the image is shown as its text. An image written into the
+    address itself, a `data:` image, is drawn. One on the web, an address
+    `IMAGE` allows, is drawn only when the user allowed that address, and
+    held back otherwise, so nothing is fetched until they do. One by a
+    path relative to the document is drawn from the file of its project
+    `load` read for it while the images of the project drawn before it
+    leave room for it. Any other, an absolute path, a protocol-relative
+    address or another scheme, shows as its text. In a picture, an image
+    from the web or the project is drawn only when the picture's others
+    come from the same place. A conversation draws only an image held in
+    the address itself. */
+function image(address: string): string | { held: string } | null {
   const src = address.trim();
   if (/^data:image\//i.test(src)) return src;
   if (speaking) return null;
-  if (IMAGE.test(src)) return mixes("web") ? null : src;
+  if (IMAGE.test(src)) {
+    if (mixes("web")) return null;
+    return allowedHere.has(src) ? src : { held: src };
+  }
   if (src === "" || /^[a-z][a-z0-9+.-]*:|^[/\\#?]/i.test(src) || mixes("project")) return null;
   const read = local.get(src);
   if (read === undefined) {
@@ -841,7 +945,10 @@ const counted = new Map<string, number>();
 function push(name: string) {
   opened.push(name);
   counted.set(name, (counted.get(name) ?? 0) + 1);
-  if (name === "picture") pictures.push(null);
+  if (name === "picture") {
+    pictures.push(null);
+    pictureHeld.push([]);
+  }
 }
 
 /** How many of the elements open were opened outside the block being
@@ -855,7 +962,10 @@ function closeFrom(at: number): string {
   while (opened.length > at) {
     const name = opened.pop()!;
     counted.set(name, counted.get(name)! - 1);
-    if (name === "picture") pictures.pop();
+    if (name === "picture") {
+      pictures.pop();
+      pictureHeld.pop();
+    }
     out += `</${written(name)}>`;
   }
   return out;
@@ -864,8 +974,14 @@ function closeFrom(at: number): string {
 /** An opening tag as it is drawn, or null when it is shown as its text: an
     element `ALLOWED` names, with no attribute it does not name, none
     twice, and each value one its check keeps, within `DEEPEST` of what is
-    open. A `<source>` is drawn only directly in a `<picture>`. */
+    open. A `<source>` is drawn only directly in a `<picture>`.
+
+    An image whose source is held back is drawn as its placeholder, and a
+    source whose every image is held back is not drawn; their addresses
+    join the picture's, whose image draws one placeholder for them all,
+    after itself when it is drawn. */
 function opening(name: string, attributes: [string, string][], closes: boolean): string | null {
+  pending = [];
   const allowed = ALLOWED.get(name);
   if (allowed === undefined) return null;
   if (name === "source" && opened.at(-1) !== "picture") return null;
@@ -873,13 +989,32 @@ function opening(name: string, attributes: [string, string][], closes: boolean):
   if (stays && opened.length >= DEEPEST) return null;
   const seen = new Set<string>();
   let tag = `<${written(name)}`;
+  let alt = "";
+  let dropped = false;
   for (const [attribute, value] of attributes) {
     const check = allowed.get(attribute);
     if (check === undefined || seen.has(attribute)) return null;
     seen.add(attribute);
     const kept = check(value);
     if (kept === null) return null;
+    if (attribute === "alt") alt = kept;
+    // An empty source or set of sources is one held back.
+    if (kept === "" && (attribute === "src" || attribute === "srcset")) {
+      dropped = true;
+      continue;
+    }
     if (written(name) === name) tag += ` ${attribute}="${escapeAttribute(kept)}"`;
+  }
+  const inPicture = pictureHeld.length > 0 && opened.at(-1) === "picture";
+  if (name === "source") {
+    pictureHeld.at(-1)?.push(...pending);
+    if (dropped) return "";
+  }
+  if (name === "img") {
+    const picture = inPicture ? pictureHeld.at(-1)!.splice(0) : [];
+    const holding = [...picture, ...pending];
+    if (dropped) return placeholder(holding, alt);
+    if (holding.length > 0) return `${tag}>${placeholder(holding, alt)}`;
   }
   if (name === "a") tag += ' rel="noopener noreferrer"';
   tag += ">";
@@ -1032,22 +1167,30 @@ function clear() {
   wanted = new Set();
   spent = 0;
   full = false;
+  allowedHere = new Set();
+  heldBack = [];
+  pending = [];
+  pictureHeld = [];
 }
 
 /** A document drawn as `render` draws it, except that an image named by a
     path relative to it is drawn from `images`, the files of its project
-    read for it by that path, as far as `image` allows; and the addresses
-    of the images it names in its project that are not among them. */
+    read for it by that path, as far as `image` allows, and an image from
+    the web is drawn when `allowed` holds its address. Also the addresses
+    of the images it names in its project that are not among `images`, and
+    the addresses on the web it holds back. */
 function drawDocument(
   markdown: string,
   images: ReadonlyMap<string, ProjectImage>,
-): { html: string; wanted: string[] } {
+  allowed: ReadonlySet<string> = new Set(),
+): { html: string; wanted: string[]; held: string[] } {
   clear();
   local = images;
+  allowedHere = allowed;
   try {
     const options = { ...marked.defaults, async: false, gfm: true };
     const html = new Scoped({ ...options, renderer }).parse(marked.lexer(markdown, options));
-    return { html: html + closeFrom(0), wanted: [...wanted] };
+    return { html: html + closeFrom(0), wanted: [...wanted], held: [...heldBack] };
   } finally {
     clear();
   }
@@ -1056,14 +1199,21 @@ function drawDocument(
 /** Markdown rendered for the viewer. Raw HTML in the document is drawn
     only as far as `ALLOWED` goes and shown as its text beyond that, and a
     link or an image may point only where `LINK` and `IMAGE` allow, since
-    the document is the agent's and the window is the app's. An image
-    named by a path relative to the document is shown as its text here;
-    `load` draws it from the document's project. A `<picture>` draws
-    images from the web or from the project, never both. An element the
-    document leaves open is closed at the end of its block, or of the
-    document. */
-export function render(markdown: string): string {
-  return drawDocument(markdown, new Map()).html;
+    the document is the agent's and the window is the app's. An image from
+    the web is held back, drawn as a placeholder that names its address,
+    unless `allowed` holds that address. An image named by a path relative
+    to the document is shown as its text here; `load` draws it from the
+    document's project. A `<picture>` draws images from the web or from
+    the project, never both. An element the document leaves open is closed
+    at the end of its block, or of the document. */
+export function render(markdown: string, allowed: ReadonlySet<string> = new Set()): string {
+  return drawDocument(markdown, new Map(), allowed).html;
+}
+
+/** The addresses on the web a document holds back when `allowed` are
+    allowed, in the order it names them. */
+export function heldIn(markdown: string, allowed: ReadonlySet<string> = new Set()): string[] {
+  return drawDocument(markdown, new Map(), allowed).held;
 }
 
 /** The top-level tokens of a reply drawn in order, `each` called with what
@@ -1594,18 +1744,20 @@ async function readImages(
     `root` draws the images it names by a path relative to itself from the
     project, and stops reading them once `stale` says the file is no
     longer wanted; one outside it, or with no project, draws only those
-    from the web or written in it. When the file is gone, the `copy` kept
-    of it is read in its place. */
+    written in it. An image from the web is drawn only when `allowed`
+    holds its address. When the file is gone, the `copy` kept of it is
+    read in its place. */
 export async function load(
   path: string,
   root: string | null = null,
   stale: () => boolean = () => false,
   copy: string | null = null,
+  allowed: ReadonlySet<string> = new Set(),
 ): Promise<Loaded & { from?: string }> {
-  const found = await loadAt(path, root, stale);
+  const found = await loadAt(path, root, stale, allowed);
   if (!("gone" in found)) return found;
   if (copy !== null) {
-    const kept = await loadAt(copy, null, stale);
+    const kept = await loadAt(copy, null, stale, allowed);
     if (!("gone" in kept)) return { ...kept, from: copy };
   }
   media.missed += 1;
@@ -1616,16 +1768,19 @@ async function loadAt(
   path: string,
   root: string | null,
   stale: () => boolean,
+  allowed: ReadonlySet<string>,
 ): Promise<Loaded> {
   try {
     const found: Media = await core().readMedia(path);
     if (found.mime === "text/markdown") {
       const markdown = decode(found.data);
-      const first = drawDocument(markdown, new Map());
+      const first = drawDocument(markdown, new Map(), allowed);
       const at = root === null ? null : relativeTo(path, root);
-      if (root === null || !at || first.wanted.length === 0) return { mime: found.mime, html: first.html };
+      if (root === null || !at || first.wanted.length === 0)
+        return { mime: found.mime, html: first.html, held: first.held };
       const images = await readImages(root, at, first.wanted, stale);
-      return { mime: found.mime, html: images.size === 0 ? first.html : drawDocument(markdown, images).html };
+      const drawn = images.size === 0 ? first : drawDocument(markdown, images, allowed);
+      return { mime: found.mime, html: drawn.html, held: drawn.held };
     }
     if (found.mime === "text/html") {
       return { mime: found.mime, page: decode(found.data) };

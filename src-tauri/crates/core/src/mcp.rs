@@ -292,10 +292,15 @@ pub const RUN_UNASKED: &[&str] = &[
     "wait",
     // Lists the open projects' paths and names.
     "projects",
-    // Change only what the viewer shows. A drawn Markdown document may
-    // load images from any address, under the viewer's own rules for what
-    // a drawn file may load. Each is marked read-only in the tool list, so
-    // Claude Code runs it alongside an open question and in plan mode.
+    // Change only what the viewer shows. A drawn Markdown document loads
+    // an image from the web only when the user clicks to load it, under the
+    // viewer's own rules for what a drawn file may load. A diagram is laid
+    // out in a frame that can fetch nothing and shown as a picture, which
+    // loads nothing; that frame's policy does not stop it navigating
+    // itself, so this rests on a diagram's text never becoming markup or
+    // script there, which Mermaid's strict mode and the frame's nonce see
+    // to. Each is marked read-only in the tool list, so Claude Code runs
+    // it alongside an open question and in plan mode.
     "show",
     "diff",
     "present",

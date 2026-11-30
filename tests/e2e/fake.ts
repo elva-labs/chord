@@ -1642,6 +1642,10 @@ export async function installFakeCore(
               ),
               size: 100,
             };
+          // A diagram a test wrote, by its path.
+          const diagrams = (window as unknown as { __diagrams?: Record<string, string> }).__diagrams;
+          if (diagrams?.[path] !== undefined)
+            return { mime: "text/vnd.mermaid", data: btoa(diagrams[path]), size: diagrams[path].length };
           if (path.endsWith(".mmd"))
             return {
               mime: "text/vnd.mermaid",

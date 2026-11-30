@@ -664,7 +664,9 @@ A file opens as its diff or as it is, with a line or a range a tool pointed
 at highlighted and the tool's note above. A Markdown, HTML, Mermaid or SVG
 file has a third view, rendered as a reader sees it, drawn as what the agent
 presents is, with the same limits: an HTML page keeps to its own frame and
-fetches nothing from the network. The rendered view follows the file on disk.
+fetches nothing from the network, and a Markdown document fetches an image
+from the web only when the user clicks Load on it (see
+[the agent's tools](../hooks.md#the-agents-tools)). The rendered view follows the file on disk.
 A Markdown document opens on it when it has no diff, and a rendered view
 chosen on one Markdown file carries to the next. For HTML, Mermaid and SVG
 the rendered view lasts only for the file it was chosen on: any other file
