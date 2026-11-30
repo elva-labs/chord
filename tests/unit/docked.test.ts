@@ -4,6 +4,8 @@ import { fireEvent, render, screen } from "@testing-library/svelte";
 import { conductor, resetConductor } from "$lib/conductor.svelte";
 import { dockedFor, askDockedIn } from "$lib/docked.svelte";
 import { handleOf, launch, linkFor, listenIntegrated, resetIntegrated, send } from "$lib/integrated.svelte";
+import { presented, resetMedia } from "$lib/media.svelte";
+import { closeViewer, files } from "$lib/files.svelte";
 import { byKey, create, reset as resetSessions, sessions, started, type Session } from "$lib/sessions.svelte";
 import { applyDetect, resetHarnesses } from "$lib/harness.svelte";
 import { reset as resetWorkspace, workspace } from "$lib/workspace.svelte";
@@ -61,6 +63,8 @@ beforeEach(async () => {
   resetHarnesses();
   localStorage.clear();
   resetSenders();
+  resetMedia();
+  closeViewer();
   applyDetect(
     { id: "claude-code", path: "/usr/local/bin/claude", caps: { resumable: true, titles: true, acp: false, integrated: true }, fromLoginShell: true },
     true,
@@ -572,6 +576,18 @@ describe("a question the session's agent waits on", () => {
     flushSync();
     return { session, handle, request };
   }
+
+  it("shows what the agent presents while it waits, and still takes the answer", async () => {
+    const { session, handle, request } = await asking();
+    presented({ files: [`${A}/layout.png`], caption: "The layout.", cwd: A, session: session.token });
+    expect(files.media?.files).toEqual([`${A}/layout.png`]);
+    flushSync();
+    await fireEvent.click(screen.getAllByTestId("question-option")[0]);
+    await fireEvent.input(screen.getAllByTestId("question-words")[1], { target: { value: "no" } });
+    await fireEvent.click(screen.getByTestId("question-send"));
+    await settle();
+    expect(replies()).toEqual([{ method: "reply", id: handle, request, answers: [["Red"], ["no"]] }]);
+  });
 
   it("keeps what was picked and typed while the dock is drawn again, and sends it", async () => {
     const { handle, request } = await asking();
