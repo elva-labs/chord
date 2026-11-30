@@ -144,10 +144,13 @@ test("fetches an image from the web only once the user loads it", async ({ page 
   await settle(page);
   expect(fetched.filter((url) => url !== CHART)).toEqual([]);
 
-  // Load all loads every image still held.
+  // Load all, from the keyboard, loads every image still held and leaves
+  // the keyboard on the document.
   await expect(line).toContainText("3 images from the web: track.example (2), other.example (1)");
-  await page.getByTestId("held-load-all").click();
+  await page.getByTestId("held-load-all").focus();
+  await page.keyboard.press("Enter");
   await expect(held).toHaveCount(0);
+  await expect(document).toBeFocused();
   await expect(page.getByTestId("held-all")).toHaveCount(0);
   for (const alt of ["chart", "logo", "shot", "new"])
     await expect(document.getByAltText(alt)).toHaveJSProperty("naturalWidth", 1);

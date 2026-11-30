@@ -94,9 +94,9 @@
   });
 
   /** Where the keyboard goes once the document is drawn again after a
-      Load pressed from it: the placeholder at that place among those left,
-      or the document when none is. */
-  let refocus: number | null = null;
+      Load or Load all pressed with it: the placeholder at that place among
+      those left, or the document when none is or Load all was pressed. */
+  let refocus: number | "document" | null = null;
 
   $effect(() => {
     void loaded;
@@ -104,15 +104,17 @@
     if (at === null || documentElement === undefined) return;
     refocus = null;
     const left = documentElement.querySelectorAll<HTMLElement>("button.held-load");
-    (left[Math.min(at, left.length - 1)] ?? documentElement).focus();
+    const next = at === "document" ? undefined : left[Math.min(at, left.length - 1)];
+    (next ?? documentElement).focus();
   });
 
   /** Loads held images: the placeholder's button at `at` among the
-      document's was pressed, or Load all when `at` is null. The keyboard
-      stays where it was: on the placeholder that took the pressed one's
-      place, or on the document. */
-  function loadHeld(addresses: string[], at: number | null) {
-    if (at !== null && documentElement?.contains(document.activeElement)) refocus = at;
+      document's was pressed, or Load all when `at` is null. When the
+      keyboard was on what was pressed it stays in the document: on the
+      placeholder that took the pressed one's place, or on the document
+      itself. */
+  function loadHeld(addresses: string[], at: number | null, from: HTMLElement) {
+    if (document.activeElement === from) refocus = at ?? "document";
     allowImages(addresses);
   }
 
@@ -136,7 +138,7 @@
       const addresses = JSON.parse(box.dataset.held ?? "[]") as unknown;
       if (!Array.isArray(addresses)) return;
       const at = [...documentElement.querySelectorAll("button.held-load")].indexOf(button);
-      loadHeld(addresses.filter((one): one is string => typeof one === "string"), at);
+      loadHeld(addresses.filter((one): one is string => typeof one === "string"), at, button);
       return;
     }
     openLink(e);
@@ -166,7 +168,7 @@
         type="button"
         class="held-load"
         aria-label="Load all {from}"
-        onclick={() => loadHeld(all, null)}
+        onclick={(e) => loadHeld(all, null, e.currentTarget)}
         data-testid="held-load-all">Load all</button
       >
     </p>
