@@ -34,9 +34,14 @@
         "value": "read-only"
       },
       {
-        "description": "Changes files and runs commands in the project, and asks before going beyond it",
+        "description": "Changes files and runs commands in the project, and asks you before going beyond it",
         "name": "Auto",
         "value": "auto"
+      },
+      {
+        "description": "Changes files and runs commands in the project, and Codex's reviewer decides what goes beyond it",
+        "name": "Auto review",
+        "value": "auto-review"
       },
       {
         "description": "Changes anything and runs anything without asking",
