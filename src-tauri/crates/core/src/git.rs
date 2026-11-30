@@ -1141,6 +1141,44 @@ fn followed_remote(repo: &Repository) -> Option<String> {
     followed.then_some(name)
 }
 
+/// The commit the default branch of the remote the repository follows
+/// was at when last fetched: the branch its `HEAD` names, or else its
+/// `main` or `master`. See [`followed_remote`].
+fn followed_tip(repo: &Repository) -> Option<git2::Oid> {
+    let remote = followed_remote(repo)?;
+    ["HEAD", "main", "master"].iter().find_map(|name| {
+        repo.find_reference(&format!("refs/remotes/{remote}/{name}"))
+            .ok()?
+            .resolve()
+            .ok()?
+            .peel_to_commit()
+            .ok()
+            .map(|commit| commit.id())
+    })
+}
+
+/// Whether all of the folder's work is in the default branch of the
+/// remote it follows, as last fetched, where [`moved_base`] reads it: the
+/// folder's tree, as [`tree_hash`] gives it, is that branch's, or it is
+/// its commit's, with nothing uncommitted, and that commit is the
+/// branch's or comes before it. False where there is no such branch or
+/// it cannot be read.
+pub fn merged(dir: &Path, tree: &str) -> bool {
+    (|| -> Option<bool> {
+        let repo = open(dir).ok()?;
+        let tip = repo.find_commit(followed_tip(&repo)?).ok()?;
+        if tip.tree_id().to_string() == tree {
+            return Some(true);
+        }
+        let head = repo.head().ok()?.peel_to_commit().ok()?;
+        if head.tree_id().to_string() != tree {
+            return Some(false);
+        }
+        Some(head.id() == tip.id() || repo.graph_descendant_of(tip.id(), head.id()).ok()?)
+    })()
+    .unwrap_or(false)
+}
+
 /// The commit the change in the folder counts from, given the one it
 /// began at: the newest commit the folder's branch shares with the default
 /// branch of the remote it follows, as the folder last fetched it, when
@@ -1160,16 +1198,7 @@ pub fn moved_base(dir: &Path, start: Option<&str>) -> Option<String> {
         let repo = open(dir).ok()?;
         let start = git2::Oid::from_str(start_text).ok()?;
         let head = repo.head().ok()?.peel_to_commit().ok()?.id();
-        let remote = followed_remote(&repo)?;
-        let tip = ["HEAD", "main", "master"].iter().find_map(|name| {
-            repo.find_reference(&format!("refs/remotes/{remote}/{name}"))
-                .ok()?
-                .resolve()
-                .ok()?
-                .peel_to_commit()
-                .ok()
-                .map(|commit| commit.id())
-        })?;
+        let tip = followed_tip(&repo)?;
         let base = repo.merge_base(head, tip).ok()?;
         (base == start || repo.graph_descendant_of(base, start).unwrap_or(false))
             .then(|| base.to_string())

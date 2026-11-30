@@ -1631,6 +1631,7 @@ fn a_place_that_cannot_be_read_says_why_in_its_own_field() {
         tree: Err("no such folder".into()),
         change: Err("no such folder".into()),
         changed: Err("no such folder".into()),
+        merged: false,
     };
     let value = serde_json::to_value(&place).unwrap();
     assert_eq!(
@@ -2171,7 +2172,71 @@ fn work_that_reached_the_remotes_default_branch_stays_approved() {
         "a base that leaves nothing changed is no base"
     );
     assert_eq!(now.paths, vec!["list.txt"]);
+    assert!(now.places[0].merged);
+    assert_eq!(
+        now.gates[0].folders.len(),
+        1,
+        "the lead's folder is judged while no other is"
+    );
     assert_eq!(now.gates[0].standing, Standing::Approved);
+}
+
+#[test]
+fn a_folder_whose_work_is_all_in_the_remotes_default_branch_is_no_longer_judged() {
+    let (home, dir) = on_a_branch("merged", &[("list.txt", LETTERS)]);
+    let fresh = state(home.path(), "lead").unwrap().unwrap();
+    assert!(
+        !fresh.places[0].merged,
+        "a folder with no work of its own is not merged work"
+    );
+    assert_eq!(fresh.gates[0].folders.len(), 1);
+    assert_eq!(
+        fresh.gates[0].standing,
+        Standing::Waiting,
+        "a gate on the change never passes on no work"
+    );
+    let tree_dir = worktree(&dir, "dev");
+    join(
+        home.path(),
+        "lead",
+        "dev",
+        "Developer",
+        &tree_dir,
+        None,
+        false,
+        "",
+    )
+    .unwrap();
+    write(&dir, "list.txt", &LETTERS.replace("c\n", "C\n"));
+    write(&tree_dir, "src/dev.rs", "fn dev() {}\n");
+    commit(&tree_dir);
+    assert_eq!(change_gate(home.path()).folders.len(), 2);
+
+    git(&dir, &["update-ref", "refs/remotes/origin/main", "dev"]);
+    let now = state(home.path(), "lead").unwrap().unwrap();
+    assert!(now.places[1].merged);
+    let gate = &now.gates[0];
+    assert_eq!(gate.folders.len(), 1, "{:?}", gate.folders);
+    assert!(same(&gate.folders[0].folder, &dir));
+
+    write(&tree_dir, "src/dev.rs", "fn dev() { more() }\n");
+    let gate = change_gate(home.path());
+    assert_eq!(
+        gate.folders.len(),
+        2,
+        "work beyond the branch is judged again"
+    );
+    git(&tree_dir, &["checkout", "-q", "--", "src/dev.rs"]);
+
+    write(&dir, "list.txt", LETTERS);
+    let gate = change_gate(home.path());
+    assert_eq!(
+        gate.folders.len(),
+        1,
+        "with no other work, the lead's folder is judged"
+    );
+    assert!(same(&gate.folders[0].folder, &dir));
+    let _ = std::fs::remove_dir_all(&tree_dir);
 }
 
 #[test]

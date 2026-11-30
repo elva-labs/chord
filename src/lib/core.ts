@@ -1793,6 +1793,9 @@ export interface RunPlace {
   change: Reading<string>;
   /** The paths changed there since the base. */
   changed: Reading<string[]>;
+  /** Whether something changed there and all of it is in the default
+      branch of the remote the folder follows, so no gate judges it. */
+  merged: boolean;
 }
 
 /** A gate as it stands now. */

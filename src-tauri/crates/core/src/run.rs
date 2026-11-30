@@ -28,9 +28,13 @@
 //! recorded on a tree approves while the place has that tree. A
 //! member that only reads makes no place of its folder; reading there, it
 //! approves the change in the place whose tree, or failing that whose
-//! change, that folder has. A gate on the change is judged in each place
-//! something changed in, and a push is judged against them all, since
-//! worktrees share their branches.
+//! change, that folder has. A place is merged when something changed there
+//! and all of it is in the followed remote's default branch as last
+//! fetched: its commit is that branch's or comes before it, with nothing
+//! uncommitted, or its tree is that branch's. A gate on the change is
+//! judged in each place something changed in that is not merged, or in
+//! the lead's folder, as it stands, while there is none, and a push is
+//! judged against them all, since worktrees share their branches.
 //!
 //! A gate is Waiting, Approved, Kept, Out of date, Waived or Not needed.
 //! While a gate on the plan is open, building is held: starting a session
@@ -415,6 +419,10 @@ pub struct Place {
     /// read.
     #[serde(serialize_with = "outcome")]
     pub changed: Result<Vec<String>, String>,
+    /// Whether something changed there and all of it is in the default
+    /// branch of the remote the folder follows, as last fetched; see
+    /// [`git::merged`].
+    pub merged: bool,
 }
 
 /// A reading that may have failed, as `{"ok": ...}` or `{"error": why}`.
@@ -442,7 +450,13 @@ impl Place {
     /// from `start`, so a remote's branch moved onto the work never empties
     /// it.
     fn read(folder: &Path, from: &str, start: Option<&str>) -> Place {
-        Place::of_tree(folder, from, start, git::tree_hash(folder))
+        let mut place = Place::of_tree(folder, from, start, git::tree_hash(folder));
+        place.merged = place.changed_any()
+            && place
+                .tree
+                .as_deref()
+                .is_ok_and(|tree| git::merged(folder, tree));
+        place
     }
 
     /// The place a folder with the tree `tree` is.
@@ -490,6 +504,7 @@ impl Place {
             tree,
             change,
             changed,
+            merged: false,
         }
     }
 
@@ -555,9 +570,9 @@ pub struct State {
 }
 
 impl State {
-    /// The places a gate on the change is judged in: those something
-    /// changed in, or the lead's folder while nothing changed anywhere.
-    fn judged(&self) -> Vec<&Place> {
+    /// The places a gate on the change is judged in; see
+    /// [`judged_places`].
+    pub(crate) fn judged(&self) -> Vec<&Place> {
         judged_places(&self.places)
     }
 
@@ -2021,9 +2036,13 @@ pub fn state(home: &Path, lead: &str) -> Result<Option<State>, String> {
 }
 
 /// The places a gate on the change is judged in: those something changed
-/// in, or the lead's folder while nothing changed anywhere.
+/// in that is not merged, or the lead's folder while there are none, as it
+/// stands, merged or not, so a gate on the change never passes on no work.
 fn judged_places(places: &[Place]) -> Vec<&Place> {
-    let changed: Vec<&Place> = places.iter().filter(|place| place.changed_any()).collect();
+    let changed: Vec<&Place> = places
+        .iter()
+        .filter(|place| place.changed_any() && !place.merged)
+        .collect();
     if changed.is_empty() {
         places.iter().take(1).collect()
     } else {

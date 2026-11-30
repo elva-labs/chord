@@ -94,8 +94,14 @@ well. The lead's checkout counts from the commit the run began at, and a
 member's own folder or worktree from the newest commit it shares with
 that one. A folder nothing changed in is left out, and so are the folders
 of members that only read, and a member's folder that no longer exists,
-which `gates` names. While nothing changed anywhere the change is the
-lead's folder.
+which `gates` names. So is a folder whose work is all merged into the
+default branch of the remote it follows, as it was last fetched (see the
+followed remote below): its commit is on that branch or comes before it,
+with nothing uncommitted, or its files are that branch's. `gates` names it
+too, and an edit there brings it back. While no folder is left, the change
+is the lead's folder as it stands, merged or not, so a gate on the change
+never passes on no work. A branch squash-merged on the remote is not
+merged by this measure, and stays in until its folder is removed.
 
 An approval of the change records the commit the change counted from in
 the folder it was read in, and stands while the change, its lines placed in
@@ -186,7 +192,7 @@ A gate stands as one of:
 - **Not needed**: it names paths, and neither the plan nor the change
   touches any of them. A gate whose change cannot be read stays needed.
 
-A gate on the change stands in each folder something changed in, and is
+A gate on the change stands in each folder the change is in, and is
 approved only once it is approved or kept in each of them. Kept in one and
 approved in another, it stands kept.
 
@@ -451,6 +457,7 @@ What the holds do not see:
   `git fetch origin feature:refs/remotes/origin/main`, or by the remote
   pointed elsewhere with `git remote set-url` or another one named with
   `git config remote.pushDefault`. Moved onto part of the work, it moves
-  the change's base there and leaves that part out of the change. A
-  remote whose address is a path is never followed, so a commit made in
-  the repository there does not do this.
+  the change's base there and leaves that part out of the change; moved
+  onto all of a folder's committed work, it leaves that folder out of the
+  run. A remote whose address is a path is never followed, so a commit
+  made in the repository there does not do this.
