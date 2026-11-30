@@ -2592,6 +2592,7 @@ fn a_folder_whose_work_is_all_in_the_remotes_default_branch_is_no_longer_judged(
     );
     assert_eq!(now.gates[0].folders.len(), 2);
     assert!(command_held(home.path(), "dev", "git push origin dev").is_some());
+    asked_in(home.path(), &tree_dir).unwrap();
 
     git(&dir, &["update-ref", "refs/remotes/origin/main", "main"]);
     fetched(&dir, "dev");
@@ -2600,6 +2601,10 @@ fn a_folder_whose_work_is_all_in_the_remotes_default_branch_is_no_longer_judged(
     let gate = &now.gates[0];
     assert_eq!(gate.folders.len(), 1, "{:?}", gate.folders);
     assert!(same(&gate.folders[0].folder, &dir));
+    assert_eq!(
+        gate.folders[0].asks, 0,
+        "merged work takes its asks with it"
+    );
     assert_eq!(
         command_held(home.path(), "dev", "git push origin dev"),
         None,
@@ -3355,6 +3360,82 @@ fn a_gate_counts_its_rounds_in_each_folder_and_waits_for_the_user_only_where_it_
     assert!(now.waits_for_the_user());
     assert_eq!(stop_held(home.path(), "lead"), None);
     let _ = std::fs::remove_dir_all(&tree_dir);
+}
+
+/// Members of the lead's run that change files, each in a worktree of
+/// its own named as the member is, with a file of its own written there.
+fn developers(home: &Path, dir: &Path, names: &[&str]) -> Vec<PathBuf> {
+    names
+        .iter()
+        .map(|name| {
+            let tree_dir = worktree(dir, name);
+            join(home, "lead", name, "Developer", &tree_dir, None, false, "").unwrap();
+            write(&tree_dir, &format!("src/{name}.rs"), "fn work() {}\n");
+            tree_dir
+        })
+        .collect()
+}
+
+#[test]
+fn a_folder_removed_with_its_rounds_spent_carries_them_to_where_the_work_went() {
+    let (home, dir) = started("rounds-moved", QUICK_FIX, &[("rev", "Reviewer", true)]);
+    let first = developers(home.path(), &dir, &["b"]).remove(0);
+    for round in 1..=ROUNDS {
+        write(&first, "src/b.rs", &format!("// round {round}\n"));
+        asked_in(home.path(), &first).unwrap();
+    }
+    assert!(given_in(home.path(), Some(&first)).is_err());
+    git(
+        &dir,
+        &["worktree", "remove", "--force", &first.to_string_lossy()],
+    );
+    let second = developers(home.path(), &dir, &["b2"]).remove(0);
+    let gate = change_gate(home.path());
+    assert_eq!(gate.folders.len(), 1);
+    assert!(same(&gate.folders[0].folder, &second));
+    assert_eq!(
+        (gate.folders[0].asks, gate.folders[0].at_limit),
+        (ROUNDS, true),
+        "the rounds spent on the work stay spent"
+    );
+    let refused = given_in(home.path(), Some(&second)).unwrap_err();
+    assert!(
+        refused.contains("as many times as its rounds and waits for the user"),
+        "{refused}"
+    );
+    assert!(state(home.path(), "lead")
+        .unwrap()
+        .unwrap()
+        .waits_for_the_user());
+    let _ = std::fs::remove_dir_all(&second);
+}
+
+#[test]
+fn a_folder_reset_carries_its_asks_on_unless_its_last_verdict_approved() {
+    let (home, dir) = started("rounds-reset", QUICK_FIX, &[("rev", "Reviewer", true)]);
+    let trees = developers(home.path(), &dir, &["one", "two"]);
+    asked_in(home.path(), &trees[0]).unwrap();
+    given_in(home.path(), Some(&trees[0])).unwrap();
+    for round in 1..=2 {
+        write(&trees[1], "src/two.rs", &format!("// round {round}\n"));
+        asked_in(home.path(), &trees[1]).unwrap();
+    }
+    for (tree_dir, name) in trees.iter().zip(["one", "two"]) {
+        std::fs::remove_file(tree_dir.join(format!("src/{name}.rs"))).unwrap();
+    }
+    write(&dir, "src/main.rs", "fn main() { lead() }\n");
+    let gate = change_gate(home.path());
+    assert_eq!(gate.folders.len(), 1);
+    assert!(same(&gate.folders[0].folder, &dir));
+    assert_eq!(
+        gate.folders[0].asks, 2,
+        "two's asks go with the work, one's approval leaves none"
+    );
+    asked_in(home.path(), &dir).unwrap();
+    assert!(change_gate(home.path()).at_limit);
+    for tree_dir in trees {
+        let _ = std::fs::remove_dir_all(&tree_dir);
+    }
 }
 
 #[test]

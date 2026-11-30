@@ -206,8 +206,12 @@ A gate that has asked for changes as many times as it may takes no more
 verdicts and waits for the user, whose waiver is the only way past it. On
 the change it counts its asks in each folder on its own: a folder where it
 reached its limit waits for the user, and takes no verdict or keep, while
-it goes on in the others. It waits for the user as a whole once every
-folder it holds in has reached its limit. The `gates` tool and the window
+it goes on in the others. A folder it no longer judges, because the folder
+is gone or nothing is changed there any more, adds its asks to every
+folder it still judges, unless its last verdict there was an approval or
+its work is merged, so moving the work to another folder does not start
+its rounds again. It waits for the user as a whole once every folder it
+holds in has reached its limit. The `gates` tool and the window
 say which folder waits.
 Gates are never taken away from a run, and none of the run's tools waives
 one: the user waives a gate in the window, with a reason, as

@@ -53,7 +53,9 @@
 //! reason, is the only way past it, and lasts for this run. A gate on the
 //! change counts its rounds in each place on its own: one at its limit in
 //! a place waits for the user there and takes no verdict there, and goes
-//! on in the others.
+//! on in the others. A place it judges no more, gone or with nothing
+//! changed, adds its rounds to every place it judges, unless its last
+//! verdict there was an approval or its work is merged.
 //!
 //! An approval may name follow-ups: small fixes the reviewer needs no
 //! second look at. The lead may keep a gate on the change whose last
@@ -2173,13 +2175,53 @@ fn asks_in(verdicts: &[&Verdict], folder: Option<&Path>) -> u32 {
         .count() as u32
 }
 
+/// How many times a gate asked for changes in folders it judges no more,
+/// which count in each folder it judges: one that is gone, or where
+/// nothing changed any longer, carries its rounds to wherever the work
+/// went, unless its last verdict was an approval or its work is merged.
+fn asks_left_in(verdicts: &[&Verdict], judged: &[&Place], places: &[Place]) -> u32 {
+    let mut left: Vec<&Path> = Vec::new();
+    for folder in verdicts.iter().filter_map(|given| given.folder.as_deref()) {
+        let judged_now = judged.iter().any(|place| same(&place.folder, folder));
+        if !judged_now && !left.iter().any(|known| same(known, folder)) {
+            left.push(folder);
+        }
+    }
+    let named = |given: &&&Verdict, folder: &Path| {
+        given
+            .folder
+            .as_deref()
+            .is_some_and(|given| same(given, folder))
+    };
+    left.into_iter()
+        .filter(|folder| {
+            let merged = places
+                .iter()
+                .any(|place| place.merged && same(&place.folder, folder));
+            let approved = verdicts
+                .iter()
+                .rev()
+                .find(|given| named(given, folder))
+                .is_some_and(|last| last.approved);
+            !merged && !approved
+        })
+        .map(|folder| {
+            verdicts
+                .iter()
+                .filter(|given| !given.approved && named(given, folder))
+                .count() as u32
+        })
+        .sum()
+}
+
 /// How a gate stands, by its verdicts, the lead's keeps of them and the
 /// user's waiver. A place where the last verdict was an approval that is
 /// out of date stands kept while a keep of that verdict names the change
 /// there as it is now. Its rounds count on the plan, or in each place on
-/// its own, so a place at its limit waits for the user while the others
-/// go on; the gate gives the reason of a place it holds in that does not
-/// wait for the user before one that does.
+/// its own, with those of places it judges no more added, so a place at
+/// its limit waits for the user while the others go on; the gate gives
+/// the reason of a place it holds in that does not wait for the user
+/// before one that does.
 fn stand(
     gate: RunGate,
     verdicts: &[&Verdict],
@@ -2258,13 +2300,14 @@ fn stand(
     }
     let judged = judged_places(places);
     let several = judged.len() > 1;
+    let left = asks_left_in(verdicts, &judged, places);
     let (folders, kept): (Vec<FolderStanding>, Vec<Option<Keep>>) = judged
         .iter()
         .map(|place| {
             let mut approved_tree = None;
             let mut keepable = false;
             let mut at_limit = false;
-            let asks = asks_in(verdicts, Some(&place.folder));
+            let asks = asks_in(verdicts, Some(&place.folder)) + left;
             let of = if several {
                 format!("the change in {}", place.folder.display())
             } else {
@@ -2396,6 +2439,7 @@ fn judge(
             false,
             format!("{who} asked for changes to {of}"),
         ),
+        None if at_limit => (Standing::Waiting, true, waits_for_the_user(who, of, asks)),
         None => (
             Standing::Waiting,
             false,
