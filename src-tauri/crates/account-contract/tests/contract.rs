@@ -1,0 +1,637 @@
+//! The core's client of the account's sync API against the API's own
+//! handlers, on DynamoDB Local. The client's requests are turned into the
+//! events API Gateway hands the API's function, with the claims its JWT
+//! authorizer would pass and the header CloudFront adds, and the function's
+//! answers back into responses, so both sides' reading of the wire crate
+//! and of each endpoint is checked with no network and no AWS.
+//!
+//! The tests are ignored by default, since they need the server's
+//! repository and DynamoDB Local. To run them:
+//!
+//! ```text
+//! docker run --rm -d -p 8000:8000 amazon/dynamodb-local:3.3.2
+//! AWS_ENDPOINT_URL_DYNAMODB=http://localhost:8000 AWS_REGION=eu-north-1 \
+//!   AWS_ACCESS_KEY_ID=local AWS_SECRET_ACCESS_KEY=local \
+//!   cargo test --manifest-path src-tauri/crates/account-contract/Cargo.toml -- --ignored
+//! ```
+//!
+//! The API's stand-in for S3 hands out `memory:` addresses that are never
+//! fetched, which the client refuses as not https, so the objects are put
+//! into the stand-in directly, as the API's own tests do.
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+
+use aws_sdk_dynamodb::types::{
+    AttributeDefinition, AttributeValue, BillingMode, GlobalSecondaryIndex, KeySchemaElement,
+    KeyType, Projection, ProjectionType, ScalarAttributeType,
+};
+use chord_account_api::storage::{Memory, Object};
+use chord_account_api::{handle, App, Clock, Config, Storage};
+use chord_core::account_api::{Api, Error, HistoryQuery, TokenSource};
+use chord_core::account_crypto::wire::{
+    AccountSettings, AnswerPairing, BeginAsset, BeginSegment, Bytes, Change, CreateKeys,
+    DeviceCertificate, FinishPairing, Id, Key, Keyring, PairingOutcome, PairingState, Platform,
+    PutRecord, RegisterDevice, Signature, StartPairing, Upload,
+};
+use chord_core::account_signin::http::{Failure, Http, Request, Response};
+use chord_core::account_signin::Error as SignInError;
+use ed25519_dalek::{Signer, SigningKey};
+use serde_json::{json, Value};
+use zeroize::Zeroizing;
+
+const NOW: u64 = 1_800_000_000;
+const SECRET: &str = "the-origin-secret";
+const BASE: &str = "https://chord.test";
+
+static TABLES: AtomicU32 = AtomicU32::new(0);
+
+/// The API's function on a table of its own, with the account the issuer
+/// would have made.
+struct Server {
+    app: App,
+    bucket: Memory,
+    runtime: tokio::runtime::Runtime,
+    account: Id,
+    signer: SigningKey,
+}
+
+impl Server {
+    fn start(settings: &[(&str, &str)]) -> Arc<Server> {
+        assert!(
+            std::env::var_os("AWS_ENDPOINT_URL_DYNAMODB").is_some(),
+            "AWS_ENDPOINT_URL_DYNAMODB names DynamoDB Local"
+        );
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let account = Id::from([0xA0; 16]);
+        let table = format!(
+            "chord-contract-{}-{}",
+            std::process::id(),
+            TABLES.fetch_add(1, Ordering::SeqCst)
+        );
+        let db = runtime.block_on(async {
+            let sdk = aws_config::load_defaults(aws_config::BehaviorVersion::latest()).await;
+            let db = aws_sdk_dynamodb::Client::new(&sdk);
+            create_table(&db, &table).await;
+            put_account(&db, &table, account).await;
+            db
+        });
+        let mut env: HashMap<String, String> = settings
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+            .collect();
+        env.insert("CHORD_ACCOUNT_TABLE".into(), table);
+        env.insert("CHORD_ORIGIN_SECRET".into(), SECRET.into());
+        env.entry("CHORD_MIN_VERSION".into())
+            .or_insert_with(|| "1.0.0".into());
+        let config = Config::from_lookup(|name| env.get(name).cloned()).unwrap();
+        let bucket = Memory::default();
+        Arc::new(Server {
+            app: App {
+                db,
+                storage: Storage::Memory(bucket.clone()),
+                config,
+                clock: Clock::fixed(NOW),
+            },
+            bucket,
+            runtime,
+            account,
+            signer: SigningKey::from_bytes(&[7; 32]),
+        })
+    }
+
+    /// A client for the machine whose sign-in gave it `device` at
+    /// `auth_time`.
+    fn machine(self: &Arc<Self>, device: Id, auth_time: u64) -> (Api, Tokens) {
+        let tokens = Tokens::signed_in(self.account, device, auth_time);
+        let gateway = Gateway(self.clone());
+        (Api::new(BASE, gateway, tokens.clone()).unwrap(), tokens)
+    }
+
+    /// The first machine, which sets the account's keys up.
+    fn first_machine(self: &Arc<Self>, device: Id) -> Api {
+        let (api, _) = self.machine(device, NOW - 60);
+        api.create_account_keys(&self.create_keys(device)).unwrap();
+        api
+    }
+
+    fn create_keys(&self, device: Id) -> CreateKeys {
+        CreateKeys {
+            aspk: Key::from(self.signer.verifying_key().to_bytes()),
+            keyring: Keyring {
+                latest: 1,
+                wrapped: Bytes(vec![1; 48]),
+                older: Vec::new(),
+            },
+            device: self.registration(device),
+        }
+    }
+
+    fn certificate(&self, device: Id) -> DeviceCertificate {
+        let key = |salt: u8| {
+            let mut key = [salt; 32];
+            key[..16].copy_from_slice(device.as_bytes());
+            Key::from(key)
+        };
+        let mut certificate = DeviceCertificate {
+            account_id: self.account,
+            device_id: device,
+            dsk: key(1),
+            dxk: key(2),
+            created: NOW,
+            signature: Signature::from([0; 64]),
+        };
+        certificate.signature =
+            Signature::from(self.signer.sign(&certificate.signing_bytes()).to_bytes());
+        certificate
+    }
+
+    fn registration(&self, device: Id) -> RegisterDevice {
+        RegisterDevice {
+            certificate: self.certificate(device),
+            platform: Platform::Macos,
+            chord_version: "1.4.0".into(),
+            label: Bytes(vec![6; 64]),
+        }
+    }
+
+    /// Puts the object an upload names, as the storage would on a PUT.
+    fn put(&self, upload: &Upload, size: u64, sha256: [u8; 32]) {
+        let key = upload
+            .url
+            .strip_prefix("memory:put:")
+            .expect("an address of the stand-in");
+        self.bucket.put(
+            key,
+            Object {
+                size,
+                sha256: Some(sha256),
+            },
+        );
+    }
+}
+
+async fn create_table(db: &aws_sdk_dynamodb::Client, table: &str) {
+    let attribute = |name: &str, kind| {
+        AttributeDefinition::builder()
+            .attribute_name(name)
+            .attribute_type(kind)
+            .build()
+            .unwrap()
+    };
+    let key = |name: &str, kind| {
+        KeySchemaElement::builder()
+            .attribute_name(name)
+            .key_type(kind)
+            .build()
+            .unwrap()
+    };
+    db.create_table()
+        .table_name(table)
+        .billing_mode(BillingMode::PayPerRequest)
+        .attribute_definitions(attribute("pk", ScalarAttributeType::S))
+        .attribute_definitions(attribute("sk", ScalarAttributeType::S))
+        .attribute_definitions(attribute("sweep_pk", ScalarAttributeType::S))
+        .attribute_definitions(attribute("sweep_due", ScalarAttributeType::N))
+        .key_schema(key("pk", KeyType::Hash))
+        .key_schema(key("sk", KeyType::Range))
+        .global_secondary_indexes(
+            GlobalSecondaryIndex::builder()
+                .index_name("sweep")
+                .key_schema(key("sweep_pk", KeyType::Hash))
+                .key_schema(key("sweep_due", KeyType::Range))
+                .projection(
+                    Projection::builder()
+                        .projection_type(ProjectionType::KeysOnly)
+                        .build(),
+                )
+                .build()
+                .unwrap(),
+        )
+        .send()
+        .await
+        .expect("the table is created");
+}
+
+/// The account's `META` item as the issuer writes it when it creates one.
+async fn put_account(db: &aws_sdk_dynamodb::Client, table: &str, account: Id) {
+    let number = |value: u64| AttributeValue::N(value.to_string());
+    db.put_item()
+        .table_name(table)
+        .item("pk", AttributeValue::S(format!("ACCOUNT#{account}")))
+        .item("sk", AttributeValue::S("META".into()))
+        .item("created", number(NOW - 3600))
+        .item("github_hash", AttributeValue::S("hash".into()))
+        .item("signed_out_at", number(0))
+        .item("feed", number(0))
+        .item("feed_floor", number(0))
+        .item("devices_version", number(0))
+        .item("records", number(0))
+        .item("record_bytes", number(0))
+        .item("transcript_bytes", number(0))
+        .item("assets", number(0))
+        .item("asset_bytes", number(0))
+        .item("devices", number(0))
+        .item("schemas", AttributeValue::M(HashMap::new()))
+        .item("settings", AttributeValue::M(HashMap::new()))
+        .item("sweep_pk", AttributeValue::S("SWEEP".into()))
+        .item("sweep_due", number(NOW - 3600 + 86_400))
+        .send()
+        .await
+        .expect("the META item is written");
+}
+
+/// API Gateway and CloudFront in front of the function. A token is
+/// `<sub>.<did>.<auth_time>`, which stands for the claims the authorizer
+/// would read from a JWT; any other token passes no claims, which the API
+/// refuses as unauthorized.
+struct Gateway(Arc<Server>);
+
+impl Http for Gateway {
+    fn send(&self, request: &Request) -> Result<Response, Failure> {
+        let url = url::Url::parse(&request.url).map_err(|_| Failure("not a URL".into()))?;
+        assert_eq!(
+            url.origin().ascii_serialization(),
+            BASE,
+            "only the API is called"
+        );
+        let mut headers: HashMap<String, String> = HashMap::new();
+        let mut claims = Value::Null;
+        for (name, value) in &request.headers {
+            let name = name.to_ascii_lowercase();
+            if name == "authorization" {
+                let token = value.strip_prefix("Bearer ").expect("a bearer token");
+                if let [sub, did, auth_time] = token.split('.').collect::<Vec<_>>()[..] {
+                    claims = json!({"sub": sub, "did": did, "auth_time": auth_time});
+                }
+            } else {
+                headers.insert(name, value.to_string());
+            }
+        }
+        headers.insert("x-chord-origin-secret".into(), SECRET.into());
+        let query: HashMap<String, String> = url.query_pairs().into_owned().collect();
+        let body = request
+            .body
+            .as_ref()
+            .map(|body| String::from_utf8(body.to_vec()).expect("a JSON body"));
+        let mut context = json!({"http": {"method": request.method.as_str()}});
+        if !claims.is_null() {
+            context["authorizer"] = json!({"jwt": {"claims": claims}});
+        }
+        let event = json!({
+            "version": "2.0",
+            "rawPath": url.path(),
+            "headers": headers,
+            "queryStringParameters": query,
+            "requestContext": context,
+            "body": body,
+            "isBase64Encoded": false,
+        });
+        let server = &self.0;
+        let answer = server.runtime.block_on(handle(&server.app, event));
+        let status = answer["statusCode"].as_u64().expect("a status") as u16;
+        let body = answer["body"]
+            .as_str()
+            .unwrap_or_default()
+            .as_bytes()
+            .to_vec();
+        assert!(
+            body.len() as u64 <= request.limit,
+            "an answer over the read bound"
+        );
+        Ok(Response {
+            status,
+            body: Zeroizing::new(body),
+        })
+    }
+}
+
+/// A sign-in's tokens: a token that stands for its claims, which can be
+/// made stale to see it renewed.
+#[derive(Clone)]
+struct Tokens(Arc<Mutex<TokenState>>);
+
+struct TokenState {
+    good: String,
+    current: String,
+    renewals: u32,
+}
+
+impl Tokens {
+    fn signed_in(account: Id, device: Id, auth_time: u64) -> Tokens {
+        let good = format!("{account}.{device}.{auth_time}");
+        Tokens(Arc::new(Mutex::new(TokenState {
+            current: good.clone(),
+            good,
+            renewals: 0,
+        })))
+    }
+
+    fn make_stale(&self) {
+        self.0.lock().unwrap().current = "stale".into();
+    }
+
+    fn renewals(&self) -> u32 {
+        self.0.lock().unwrap().renewals
+    }
+}
+
+impl TokenSource for Tokens {
+    fn access_token(&self) -> Result<Zeroizing<String>, SignInError> {
+        Ok(Zeroizing::new(self.0.lock().unwrap().current.clone()))
+    }
+
+    fn renew_access_token(&self, _stale: &str) -> Result<Zeroizing<String>, SignInError> {
+        let mut state = self.0.lock().unwrap();
+        state.renewals += 1;
+        state.current = state.good.clone();
+        Ok(Zeroizing::new(state.current.clone()))
+    }
+}
+
+fn record(body: &[u8], if_version: u64) -> PutRecord {
+    PutRecord {
+        if_version,
+        schema: 1,
+        body: Bytes(body.to_vec()),
+    }
+}
+
+#[test]
+#[ignore = "needs DynamoDB Local and the account's repository"]
+fn keys_devices_records_and_the_feed() {
+    let server = Server::start(&[]);
+    let (a, b) = (Id::from([1; 16]), Id::from([2; 16]));
+    let (first, first_tokens) = server.machine(a, NOW - 60);
+
+    let account = first.account().unwrap();
+    assert_eq!(account.id, server.account);
+    assert_eq!(first.account_keys(None).unwrap_err(), Error::NoKeys);
+    assert_eq!(first.devices().unwrap_err(), Error::DeviceRequired);
+
+    let create = server.create_keys(a);
+    assert_eq!(first.create_account_keys(&create).unwrap().id, a);
+    assert_eq!(
+        first.create_account_keys(&create).unwrap_err(),
+        Error::KeysExist
+    );
+    assert_eq!(first.account_keys(None).unwrap().aspk, create.aspk);
+
+    // A token the API refuses is renewed once and the call made again.
+    first_tokens.make_stale();
+    assert_eq!(first.devices().unwrap().devices.len(), 1);
+    assert_eq!(first_tokens.renewals(), 1);
+
+    let (second, _) = server.machine(b, NOW - 60);
+    assert_eq!(
+        second.register_device(&server.registration(b)).unwrap().id,
+        b
+    );
+    assert_eq!(first.devices().unwrap().devices.len(), 2);
+
+    // Records, a conflict with the record as it is now, the feed.
+    let written = first.put_record("note", "s1", &record(b"one", 0)).unwrap();
+    assert_eq!(written.version, 1);
+    let Error::Conflict {
+        current: Some(current),
+    } = second
+        .put_record("note", "s1", &record(b"two", 0))
+        .unwrap_err()
+    else {
+        panic!("a conflict with the current record");
+    };
+    assert_eq!(current.record().version, 1);
+    assert_eq!(current.record().body, Some(Bytes(b"one".to_vec())));
+    assert_eq!(
+        second
+            .put_record("note", "s1", &record(b"two", 1))
+            .unwrap()
+            .version,
+        2
+    );
+    assert_eq!(
+        first.record("note", "s1").unwrap().body,
+        Some(Bytes(b"two".to_vec()))
+    );
+
+    let mut listed = Vec::new();
+    let mut after = None;
+    loop {
+        let page = first.records(Some("note"), after.as_deref()).unwrap();
+        listed.extend(page.records);
+        match page.next {
+            Some(next) => after = Some(next),
+            None => break,
+        }
+    }
+    assert_eq!(listed.len(), 1);
+
+    let changes = first.changes(0, Some(500)).unwrap();
+    assert!(changes
+        .changes
+        .iter()
+        .any(|change| matches!(change, Change::Record { record, .. } if record.id == "s1")));
+    assert!(changes
+        .changes
+        .iter()
+        .any(|change| matches!(change, Change::Device { .. })));
+
+    assert_eq!(first.delete_record("note", "s1", 2).unwrap().version, 3);
+    let history = first
+        .history(&HistoryQuery {
+            kind: Some("note"),
+            id: Some("s1"),
+            ..HistoryQuery::default()
+        })
+        .unwrap();
+    assert_eq!(history.entries.len(), 2);
+    assert_eq!(
+        first.history_record("note", "s1", 1).unwrap().body,
+        Some(Bytes(b"one".to_vec()))
+    );
+
+    let settings = AccountSettings {
+        transcript_retention_days: Some(30),
+    };
+    assert_eq!(first.put_account_settings(&settings).unwrap(), settings);
+    assert_eq!(first.account().unwrap().settings, settings);
+
+    // Removing a machine shuts it out at once.
+    first.remove_device(&b).unwrap();
+    assert_eq!(second.devices().unwrap_err(), Error::DeviceRemoved);
+
+    // Deleting the account needs a recent sign-in.
+    let (stale_sign_in, _) = server.machine(a, NOW - 3600);
+    assert_eq!(
+        stale_sign_in.delete_account().unwrap_err(),
+        Error::SignInRequired
+    );
+
+    first.sign_out_everywhere().unwrap();
+    assert_eq!(first.account().unwrap_err(), Error::SignedOutEverywhere);
+}
+
+#[test]
+#[ignore = "needs DynamoDB Local and the account's repository"]
+fn a_pairing_from_start_to_mismatch() {
+    let server = Server::start(&[]);
+    let (a, joiner) = (Id::from([1; 16]), Id::from([3; 16]));
+    let approver = server.first_machine(a);
+    let (joining, _) = server.machine(joiner, NOW - 60);
+
+    let id = Id::from([9; 16]);
+    let start = StartPairing {
+        pairing_id: id,
+        msg_a: Bytes(vec![4; 33]),
+        platform: Platform::Linux,
+        chord_version: "1.4.0".into(),
+    };
+    assert_eq!(
+        joining.start_pairing(&start).unwrap().state,
+        PairingState::Pending
+    );
+    assert_eq!(approver.pairings().unwrap().pairings.len(), 1);
+
+    let answer = AnswerPairing {
+        msg_b: Bytes(vec![5; 33]),
+        sealed: Bytes(vec![6; 72]),
+    };
+    let answered = approver.answer_pairing(&id, &answer).unwrap();
+    assert_eq!(answered.state, PairingState::Answered);
+    let read = joining.pairing(&id).unwrap();
+    assert_eq!(
+        (read.msg_b, read.sealed),
+        (Some(answer.msg_b), Some(answer.sealed))
+    );
+
+    let mismatch = FinishPairing {
+        outcome: PairingOutcome::Mismatch,
+    };
+    assert_eq!(
+        joining.finish_pairing(&id, &mismatch).unwrap().state,
+        PairingState::Mismatch
+    );
+    assert_eq!(
+        joining.finish_pairing(&id, &mismatch).unwrap_err(),
+        Error::PairingClosed
+    );
+    assert_eq!(
+        approver.decline_pairing(&id).unwrap_err(),
+        Error::PairingClosed
+    );
+}
+
+#[test]
+#[ignore = "needs DynamoDB Local and the account's repository"]
+fn a_transcript_and_an_asset_through_their_uploads() {
+    let server = Server::start(&[]);
+    let a = Id::from([1; 16]);
+    let machine = server.first_machine(a);
+
+    let session = Id::from([8; 16]);
+    let begin = BeginSegment {
+        seq: 1,
+        size: 10,
+        sha256: Bytes(vec![2; 32]),
+        epoch: 1,
+        base: false,
+        more: false,
+    };
+    let upload = machine.begin_segment(&session, &begin).unwrap();
+    assert!(matches!(
+        machine.upload(upload.clone(), &[0; 10]).unwrap_err(),
+        Error::Address(_)
+    ));
+    // Begun again, the same upload with a new address.
+    assert_eq!(
+        machine.begin_segment(&session, &begin).unwrap().url,
+        upload.url
+    );
+    server.put(&upload, 10, [2; 32]);
+    let committed = machine.commit_segment(&session, 1).unwrap();
+    assert_eq!(committed.transcript.segment_count, 1);
+    // Committed again, the transcript as it is.
+    assert_eq!(
+        machine.commit_segment(&session, 1).unwrap().transcript,
+        committed.transcript
+    );
+    assert_eq!(machine.transcript(&session).unwrap().segments.len(), 1);
+    assert!(machine
+        .segment(&session, 1)
+        .unwrap()
+        .url
+        .starts_with("memory:get:"));
+    let page = machine.transcripts(None).unwrap();
+    assert_eq!(page.transcripts.len(), 1);
+    machine.delete_transcript(&session).unwrap();
+    assert!(machine.transcript(&session).unwrap().removed_at.is_some());
+    let evicted = machine
+        .evict_transcripts(&chord_core::account_crypto::wire::EvictTranscripts {
+            older_than: NOW + 1,
+        })
+        .unwrap();
+    assert!(evicted.evicted.is_empty());
+
+    let asset = Id::from([7; 16]);
+    let begin = BeginAsset {
+        id: asset,
+        size: 5,
+        sha256: Bytes(vec![3; 32]),
+        epoch: 1,
+    };
+    let upload = machine.begin_asset(&begin).unwrap();
+    server.put(&upload, 5, [3; 32]);
+    assert_eq!(machine.commit_asset(&asset).unwrap().size, 5);
+    assert_eq!(
+        machine.begin_asset(&begin).unwrap_err(),
+        Error::Conflict { current: None }
+    );
+    assert_eq!(machine.assets().unwrap().assets.len(), 1);
+    assert!(machine
+        .asset(&asset)
+        .unwrap()
+        .url
+        .starts_with("memory:get:"));
+    machine.delete_asset(&asset).unwrap();
+    assert!(machine.assets().unwrap().assets.is_empty());
+}
+
+#[test]
+#[ignore = "needs DynamoDB Local and the account's repository"]
+fn limits_and_versions_are_refused_as_variants() {
+    let server = Server::start(&[("CHORD_LIMIT_PAIRINGS_PER_HOUR", "1")]);
+    server.first_machine(Id::from([1; 16]));
+    let (joining, _) = server.machine(Id::from([3; 16]), NOW - 60);
+    let start = |byte: u8| StartPairing {
+        pairing_id: Id::from([byte; 16]),
+        msg_a: Bytes(vec![4; 33]),
+        platform: Platform::Linux,
+        chord_version: "1.4.0".into(),
+    };
+    joining.start_pairing(&start(1)).unwrap();
+    let Error::RateLimited {
+        retry_after: Some(after),
+    } = joining.start_pairing(&start(2)).unwrap_err()
+    else {
+        panic!("a rate limit with when to try again");
+    };
+    assert!(after.as_secs() > 0);
+
+    let server = Server::start(&[("CHORD_MIN_VERSION", "99.0.0")]);
+    let (machine, _) = server.machine(Id::from([1; 16]), NOW - 60);
+    assert_eq!(
+        machine.account().unwrap_err(),
+        Error::UpgradeRequired {
+            min_version: Some("99.0.0".into())
+        }
+    );
+    assert!(machine
+        .devices()
+        .unwrap_err()
+        .to_string()
+        .contains("99.0.0"));
+}
