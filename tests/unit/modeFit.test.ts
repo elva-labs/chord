@@ -5,7 +5,7 @@ import { fitMode, modeName, narrowerOf, nextNarrower } from "$lib/modeFit";
 // as its agent has it, and never a wider one.
 
 describe("the mode a started session is given", () => {
-  it("is the starter's own on the same agent, where the workbench starts a session in it", () => {
+  it("is the starter's own on the same agent, where Chord starts a session in it", () => {
     for (const mode of ["plan", "default", "dontAsk", "acceptEdits", "auto"])
       expect(fitMode("claude-code", mode, "claude-code")).toBe(mode);
     for (const mode of ["read-only", "auto", "full-access"]) expect(fitMode("codex", mode, "codex")).toBe(mode);

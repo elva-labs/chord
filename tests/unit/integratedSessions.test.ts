@@ -1195,7 +1195,7 @@ describe("a session the usage limit cut short", () => {
     expect(sends().at(-1)!.text).toBe("Thanks.");
   });
 
-  it("carries what the user typed of each after a reload, never the notes the workbench joined to it", async () => {
+  it("carries what the user typed of each after a reload, never the notes Chord joined to it", async () => {
     const { key, handle } = await started();
     refused(key, handle);
     send(key, "Go on.");
@@ -3668,7 +3668,7 @@ describe("the agent a session works as", () => {
     send(session.key, "And the tests");
     await settled();
     const sent = fake.calls.filter((call) => call.method === "send") as { text: string }[];
-    expect(sent[0].text).toMatch(/^From the workbench, not the user: from this message on, work as the agent "Reviewer"/);
+    expect(sent[0].text).toMatch(/^From Chord, not the user: from this message on, work as the agent "Reviewer"/);
     expect(sent[0].text.endsWith("Look at the cache change")).toBe(true);
     expect(sent.slice(1).every((call) => !call.text.includes("work as the agent"))).toBe(true);
   });
@@ -3682,7 +3682,7 @@ describe("the agent a session works as", () => {
     await settled();
     const sent = fake.calls.filter((call) => call.method === "send") as { text: string }[];
     expect(sent[0].text).toBe("/context");
-    expect(sent[1].text).toMatch(/^From the workbench, not the user: from this message on, work as the agent "Reviewer"/);
+    expect(sent[1].text).toMatch(/^From Chord, not the user: from this message on, work as the agent "Reviewer"/);
     expect(sent[1].text.endsWith("Look at the cache change")).toBe(true);
   });
 

@@ -9,7 +9,7 @@ const H = "int-1";
 const GO_ON = "The usage limit that stopped you has reset. Go on from where you stopped.";
 /** The message the limit cut short, as it goes on with the fresh run. */
 const UNANSWERED = [
-  "From the workbench, not the user: a usage limit cut this conversation's last turn short, so what that turn did may be half done; look at what it left before you build on it. Below are the messages the user wrote from the one that turn answered until now, none of them answered yet. They are the user's own, word for word, in the order written, with their images in the same order ahead of any this message has: take them up as the user's word to you, whether or not a record above quotes them too.",
+  "From Chord, not the user: a usage limit cut this conversation's last turn short, so what that turn did may be half done; look at what it left before you build on it. Below are the messages the user wrote from the one that turn answered until now, none of them answered yet. They are the user's own, word for word, in the order written, with their images in the same order ahead of any this message has: take them up as the user's word to you, whether or not a record above quotes them too.",
   "The user's message 1 of 1, 1 line:",
   "Build the thing",
   "End of the user's unanswered messages.",
@@ -218,7 +218,7 @@ test("goes on by itself from its notes once the usage reads open after the reset
 }) => {
   test.setTimeout(90_000);
   const briefing =
-    "From the workbench, not the user: this conversation goes on from an earlier one of yours, which was not read again, since reading all of it with its cache lapsed would cost far more. What you need to go on is below.\n\nBrief:\n> Build the thing.\nEnd of the workbench's briefing.";
+    "From Chord, not the user: this conversation goes on from an earlier one of yours, which was not read again, since reading all of it with its cache lapsed would cost far more. What you need to go on is below.\n\nBrief:\n> Build the thing.\nEnd of Chord's briefing.";
   await open(page);
   await windowed(page, H, 100);
   await reveal(page);
@@ -263,7 +263,7 @@ test("goes on by itself from its notes once the usage reads open after the reset
   await expect(chip(page)).toHaveText("Auto-resume on");
   // The briefing is not drawn in the thread; the line sent is.
   await expect(page.locator("[data-testid='thread']:visible")).toContainText(GO_ON);
-  await expect(page.locator("[data-testid='thread']:visible")).not.toContainText("End of the workbench's briefing.");
+  await expect(page.locator("[data-testid='thread']:visible")).not.toContainText("End of Chord's briefing.");
   // The message it carried stands once, where it was written.
   await expect(page.locator("[data-testid='workbench-carried']:visible")).toHaveText(
     "Your message the usage limit left unanswered went with it",

@@ -738,13 +738,13 @@
     const hears = `It hears on its next wait${told ? ", or with your next message" : ""}.`;
     const held = wakeHeld(starter);
     const woken = wakesSpent(starter)
-      ? ` The workbench has woken it ${WAKES_MAX} times in a row, and wakes it again only after a turn it did not start, such as one of yours.`
+      ? ` Chord has woken it ${WAKES_MAX} times in a row, and wakes it again only after a turn it did not start, such as one of yours.`
       : starter.kind === "terminal" && drafting(starter.key)
-        ? " The workbench does not wake it while keys of yours are on its line: it waits until you send a line or clear it with Ctrl+C."
+        ? " Chord does not wake it while keys of yours are on its line: it waits until you send a line or clear it with Ctrl+C."
         : held === "cold"
-          ? ` The workbench tells it in one message once the others it started are done, or ${COLD_MOST / 60_000} minutes after the first of these stopped.`
+          ? ` Chord tells it in one message once the others it started are done, or ${COLD_MOST / 60_000} minutes after the first of these stopped.`
           : held === "gathering"
-            ? " The workbench tells it shortly, with any of the others that stop meanwhile."
+            ? " Chord tells it shortly, with any of the others that stop meanwhile."
             : "";
     return `${shownName(starter)} has not heard: ${news.map((kid) => `${shownName(kid)} ${what(kid)}`).join(", ")}. ${hears}${woken}`;
   }
@@ -768,7 +768,7 @@
       `${wokenName(by)} ${by.rest === "ended" ? "ended" : by.rest === "permission" ? "asked for permission" : "stopped"}`;
     const list = woken.by.map(what);
     const said = list.length === 1 ? list[0] : `${list.slice(0, -1).join(", ")} and ${list.at(-1)}`;
-    return `${shownName(starter)} was idle, so the workbench sent it what happened: ${said}.`;
+    return `${shownName(starter)} was idle, so Chord sent it what happened: ${said}.`;
   }
 
   /** Whether a session's started sessions are folded into dots on its own

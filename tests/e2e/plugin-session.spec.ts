@@ -447,7 +447,7 @@ for (const [appearance, look] of [
         (await page.evaluate(() => (window as unknown as { __integrated: { calls: { method: string; text?: string }[] } }).__integrated.calls))
           .find((call) => call.method === "send")?.text ?? "",
       )
-      .toMatch(/^From the workbench, not the user: from this message on, work as the agent "Security reviewer"/);
+      .toMatch(/^From Chord, not the user: from this message on, work as the agent "Security reviewer"/);
     const said = page.getByTestId("user-message").first();
     await expect(said).toHaveAttribute("data-from", "plugin");
     await expect(said.locator(".bubble > p")).toHaveText("Review pull request #12: Add session marks");

@@ -226,7 +226,7 @@ describe("a step's title", () => {
   });
 });
 
-describe("the workbench's wait and notify in a run", () => {
+describe("Chord's wait and notify in a run", () => {
   const WAIT = "mcp__chord__wait";
   const NOTIFY = "mcp__chord__notify";
   const shape = (parts: Part[]) =>
@@ -239,7 +239,7 @@ describe("the workbench's wait and notify in a run", () => {
     return c;
   };
 
-  it("are not drawn, while every other call is, the workbench's others included", () => {
+  it("are not drawn, while every other call is, Chord's others included", () => {
     expect(drawnPart(call({ name: WAIT, tool: "mcp" }))).toBe(false);
     expect(drawnPart(call({ name: NOTIFY, tool: "mcp" }))).toBe(false);
     expect(drawnPart(call({ name: "mcp__chord__note", tool: "mcp" }))).toBe(false);
@@ -559,7 +559,7 @@ describe("the workbench's wait and notify in a run", () => {
       { type: "text", block: "b-1", parent: null, text: "Not yet: the review is still running.", done: true },
       { type: "toolStarted", call: "w-1", parent: null, name: WAIT, kind: "mcp" },
       { type: "toolFinished", call: "w-1", parent: null, output: "Fix the cache stopped.", error: false, truncated: false, changes: [] },
-      { type: "message", message: "wake", state: "taken", error: null, text: "From the workbench: Fix the cache stopped.", images: [] },
+      { type: "message", message: "wake", state: "taken", error: null, text: "From Chord: Fix the cache stopped.", images: [] },
       { type: "toolStarted", call: "w-2", parent: null, name: WAIT, kind: "mcp" },
     ];
     for (const event of events) c.apply(event);
@@ -643,7 +643,7 @@ describe("whose run it is", () => {
 });
 
 describe("the sessions a run started", () => {
-  it("are read off what the workbench's start answered", () => {
+  it("are read off what Chord's start answered", () => {
     expect(
       startedIds([
         call({ tool: "mcp", name: "mcp__chord__start", result: "Started session abc-1 in demo. It has the prompt." }),
@@ -943,7 +943,7 @@ describe("a name an MCP server gave", () => {
   });
 });
 
-describe("the workbench's own tools in a step's title", () => {
+describe("Chord's own tools in a step's title", () => {
   const rows: Record<string, string> = { "s-1": "Fix the flake", "s-2": "Tidy the docs" };
   let watching: string[] | null = null;
   const own = (tool: string, input: unknown, over: Partial<ToolCall> = {}) =>
@@ -1024,10 +1024,10 @@ describe("the workbench's own tools in a step's title", () => {
     expect(own("browser_eval", { script: "1" })).toBe("Ran a script in the page");
     expect(own("browser_tabs", {})).toBe("Listed the open tabs");
     expect(own("browser_close", { tab: 1 }, { done: false })).toBe("Closing a tab");
-    expect(own("settings", {})).toBe("Read the workbench's settings");
-    expect(own("settings_change", {}, { done: false })).toBe("Changing the workbench's settings");
+    expect(own("settings", {})).toBe("Read Chord's settings");
+    expect(own("settings_change", {}, { done: false })).toBe("Changing Chord's settings");
     expect(own("theme_save", { name: "dusk", label: "Dusk" })).toBe("Saved the theme “Dusk”");
-    expect(own("styles_write", { css: "" })).toBe("Wrote the workbench's stylesheet");
+    expect(own("styles_write", { css: "" })).toBe("Wrote Chord's stylesheet");
     expect(own("git_status", {}, { done: false })).toBe("Checking the git status");
     expect(own("git_log", {})).toBe("Read the git log");
     expect(own("git_commit", { message: "fix: a" })).toBe("Committed “fix: a”");
@@ -1108,7 +1108,7 @@ describe("an address", () => {
 });
 
 describe("what a read says of the messages a session was sent", () => {
-  it("gives the user's own words without the workbench's note, and another session's words as sent", () => {
+  it("gives the user's own words without Chord's note, and another session's words as sent", () => {
     const c = new Conversation(() => 0);
     const note = `${REPORTS_HEAD}\nSession sid-1 stopped working. It has left no line.`;
     c.sending("u1", `${note}\n\nHow is it going?`);

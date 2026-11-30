@@ -186,8 +186,8 @@ test("opens the notes of a session left from the last quit without starting it",
 test("a terminal row goes on from its notes in its first prompt, and its menu resumes the old conversation whole", async ({ page }) => {
   const now = Math.floor(Date.now() / 1000);
   const head =
-    "From the workbench, not the user: this conversation goes on from an earlier one of yours, which was not read again, since reading all of it with its cache lapsed would cost far more. What you need to go on is below.";
-  const briefing = `${head}\n\nNo notes were kept of the earlier conversation.\nEnd of the workbench's briefing.`;
+    "From Chord, not the user: this conversation goes on from an earlier one of yours, which was not read again, since reading all of it with its cache lapsed would cost far more. What you need to go on is below.";
+  const briefing = `${head}\n\nNo notes were kept of the earlier conversation.\nEnd of Chord's briefing.`;
   await installFakeCore(page, {
     open: [PROJECT],
     transcripts: [{ id: "past-1", modified: now - 7200, size: 100, title: "Count things" }],

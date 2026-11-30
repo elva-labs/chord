@@ -3270,29 +3270,29 @@ const detachedCore: Core = {
   },
   async chime() {},
   async spawn() {
-    throw new Error("not connected to the workbench core");
+    throw new Error("not connected to Chord core");
   },
   async spawnShell() {
-    throw new Error("not connected to the workbench core");
+    throw new Error("not connected to Chord core");
   },
   async integratedStart() {
-    throw new Error("not connected to the workbench core");
+    throw new Error("not connected to Chord core");
   },
   async integratedTrust() {
-    throw new Error("not connected to the workbench core");
+    throw new Error("not connected to Chord core");
   },
   async integratedSend() {
-    throw new Error("not connected to the workbench core");
+    throw new Error("not connected to Chord core");
   },
   async integratedInterrupt() {},
   async integratedSendNow(): Promise<IntegratedSentNow> {
-    throw new Error("not connected to the workbench core");
+    throw new Error("not connected to Chord core");
   },
   async integratedWithdraw() {
-    throw new Error("not connected to the workbench core");
+    throw new Error("not connected to Chord core");
   },
   async integratedRun() {
-    throw new Error("not connected to the workbench core");
+    throw new Error("not connected to Chord core");
   },
   async integratedStopCommand() {},
   async integratedCompact() {},
@@ -3302,7 +3302,7 @@ const detachedCore: Core = {
     return { model: null, mode: null, effort: null };
   },
   async integratedSnapshot() {
-    throw new Error("not connected to the workbench core");
+    throw new Error("not connected to Chord core");
   },
   async integratedHistory() {
     return null;
@@ -3311,7 +3311,7 @@ const detachedCore: Core = {
     return [];
   },
   async codexModels() {
-    throw new Error("not connected to the workbench core");
+    throw new Error("not connected to Chord core");
   },
   async codexProfiles() {
     return [];
@@ -3323,13 +3323,13 @@ const detachedCore: Core = {
     return { points: [], why: null };
   },
   async integratedRewindPreview(): Promise<IntegratedPreview> {
-    throw new Error("not connected to the workbench core");
+    throw new Error("not connected to Chord core");
   },
   async integratedRewind(): Promise<IntegratedWentBack> {
-    throw new Error("not connected to the workbench core");
+    throw new Error("not connected to Chord core");
   },
   async integratedRewindUndo(): Promise<IntegratedWentBack> {
-    throw new Error("not connected to the workbench core");
+    throw new Error("not connected to Chord core");
   },
   async integratedHeld() {
     return false;
@@ -3450,7 +3450,7 @@ const detachedCore: Core = {
     return null;
   },
   async runWaive() {
-    throw new Error("not connected to the workbench core");
+    throw new Error("not connected to Chord core");
   },
   async onRunChanged() {
     return () => {};

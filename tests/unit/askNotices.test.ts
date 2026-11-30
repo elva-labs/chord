@@ -189,7 +189,7 @@ describe("the other questions that wait on the user", () => {
     expect(told.map((each) => each.body)).toEqual(["Asks: Which store should the cache use?"]);
   });
 
-  it("the workbench's question when a session wants to start another, put over the window", async () => {
+  it("Chord's question when a session wants to start another, put over the window", async () => {
     const caller = await integrated("Fix the slow startup");
     const other = await integrated("Elsewhere");
     sessions.active = other.key;
@@ -215,7 +215,7 @@ describe("the other questions that wait on the user", () => {
     expect(caller.key).not.toBe(other.key);
   });
 
-  it("the workbench's question, taken away once answered", () => {
+  it("Chord's question, taken away once answered", () => {
     conductor.asking = {
       request: { id: "call-1" },
       caller: "A session",

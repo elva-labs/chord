@@ -1478,7 +1478,7 @@
         data-thread-item
         onclick={() => (unfolded[shown] = !unfolded[shown])}
         aria-expanded={unfolded[shown] === true}
-        data-testid="workbench-files">Files put back, from the workbench</button
+        data-testid="workbench-files">Files put back, from Chord</button
       >
       {#if unfolded[shown]}<p class="state reports" data-testid="workbench-files-text"
           ><Plain text={words.filesBack} /></p
@@ -1509,8 +1509,8 @@
       {@const lost = leftOutOf(said.id) ?? 0}
       <p class="state" data-testid="workbench-uncarried">
         {lost === 1
-          ? "1 earlier message the usage limit left unanswered could not go with it, since the workbench could not tell it was yours: send it again"
-          : `${lost} earlier messages the usage limit left unanswered could not go with it, since the workbench could not tell they were yours: send them again`}
+          ? "1 earlier message the usage limit left unanswered could not go with it, since Chord could not tell it was yours: send it again"
+          : `${lost} earlier messages the usage limit left unanswered could not go with it, since Chord could not tell they were yours: send them again`}
       </p>
     {/if}
     {#if words.reports !== null}
@@ -1521,7 +1521,7 @@
         data-thread-item
         onclick={() => (unfolded[shown] = !unfolded[shown])}
         aria-expanded={unfolded[shown] === true}
-        data-testid="workbench-reports">Reports from the workbench</button
+        data-testid="workbench-reports">Reports from Chord</button
       >
       {#if unfolded[shown]}<p class="state reports" data-testid="workbench-reports-text"
           >{reportsShown(words.reports, sessionName)}</p
@@ -1534,7 +1534,7 @@
         data-thread-item
         onclick={() => (unfolded[said.id] = !unfolded[said.id])}
         aria-expanded={unfolded[said.id] === true}
-        data-testid="workbench-instructions">Instructions from the workbench</button
+        data-testid="workbench-instructions">Instructions from Chord</button
       >
       {#if unfolded[said.id]}<p class="state" data-testid="workbench-instructions-text">{words.instructions}</p>{/if}
     {/if}

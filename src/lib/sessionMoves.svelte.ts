@@ -275,7 +275,7 @@ export function holdWords(session: Session): { line: string; short: string; full
     return {
       line: `${stays}: live updates are off`,
       short: "stays",
-      full: `Live updates are off for this project, so the workbench cannot tell when this session is idle. ${move} from its menu when it is.`,
+      full: `Live updates are off for this project, so Chord cannot tell when this session is idle. ${move} from its menu when it is.`,
     };
   if (hold.why === "held")
     return {

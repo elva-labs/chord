@@ -160,8 +160,8 @@
       >{:else if ask.outside !== null}<!-- A call that names no session: the
            workbench cannot tell which session makes it, so each start it asks
            for is asked about. --><span data-testid="conduct-outside"
-        >It runs in <Plain text={ask.outside} /> and does not say which session it is: Claude Code or Codex run outside the
-        workbench, or a session that left its name out. Each new session it asks for is put to you.</span
+        >It runs in <Plain text={ask.outside} /> and does not say which session it is: Claude Code or Codex run outside
+        Chord, or a session that left its name out. Each new session it asks for is put to you.</span
       >{:else}{@render where()}{/if}
   {/snippet}
   {#if ask.round === null && ask.outside !== null}

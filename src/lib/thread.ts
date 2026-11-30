@@ -462,9 +462,9 @@ function workbenchPhrase(
     case "browser_close":
       return say("Closing a tab", "Closed a tab", "close a tab");
     case "settings":
-      return say("Reading the workbench's settings", "Read the workbench's settings", "read the workbench's settings");
+      return say("Reading Chord's settings", "Read Chord's settings", "read Chord's settings");
     case "settings_change":
-      return say("Changing the workbench's settings", "Changed the workbench's settings", "change the workbench's settings");
+      return say("Changing Chord's settings", "Changed Chord's settings", "change Chord's settings");
     case "theme_save": {
       const theme = field(input, "label") ?? field(input, "name");
       return theme === null
@@ -472,7 +472,7 @@ function workbenchPhrase(
         : name("Saving the theme", "Saved the theme", "save the theme", shown(theme));
     }
     case "styles_write":
-      return say("Writing the workbench's stylesheet", "Wrote the workbench's stylesheet", "write the workbench's stylesheet");
+      return say("Writing Chord's stylesheet", "Wrote Chord's stylesheet", "write Chord's stylesheet");
     case "git_status":
       return say("Checking the git status", "Checked the git status", "check the git status");
     case "git_log":

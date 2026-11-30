@@ -243,7 +243,7 @@ describe("what an agent sets a session to", () => {
     expect(agentSettings(c, checker, "claude-code")).toBe("Runs on Sonnet · High · Reads only");
   });
 
-  it("names a model the agent does not offer as the workbench does", () => {
+  it("names a model the agent does not offer as Chord does", () => {
     const c = ready("claude-sonnet-5-5", null, ["low", "medium", "high"]);
     expect(agentSettings(c, agent({ harness: "claude-code", model: "opus" }, null), "claude-code")).toBe("Runs on Opus");
   });

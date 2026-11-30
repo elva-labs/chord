@@ -86,7 +86,7 @@ test("lists the agents before the first message, narrows them as the user types,
   await page.getByTestId("composer-input").fill("Look at the cache change");
   await page.keyboard.press("Enter");
   const sent = (await calls(page)).find((call) => call.method === "send");
-  expect(sent?.text).toMatch(/^From the workbench, not the user: from this message on, work as the agent "Reviewer"/);
+  expect(sent?.text).toMatch(/^From Chord, not the user: from this message on, work as the agent "Reviewer"/);
   expect(sent?.text?.endsWith("\n\nLook at the cache change")).toBe(true);
   expect(sent?.text).toContain("\nYou read only: change no files, whether by editing them or by a command you run.\nEnd of the agent's description.");
   await agent(page, `f.turn("${H}", "The cache change holds.");`);
@@ -188,7 +188,7 @@ test("the palette's new session asks which agent it works as, starts as the one 
   await page.getByTestId("composer-input").fill("Look at the cache change");
   await page.keyboard.press("Enter");
   const sent = (await calls(page)).find((call) => call.method === "send");
-  expect(sent?.text).toMatch(/^From the workbench, not the user: from this message on, work as the agent "Reviewer"/);
+  expect(sent?.text).toMatch(/^From Chord, not the user: from this message on, work as the agent "Reviewer"/);
 
   await page.keyboard.press("ControlOrMeta+Shift+P");
   await page.keyboard.type("new session");
