@@ -10,7 +10,7 @@
 use sha2::{Digest, Sha256};
 use zeroize::{Zeroize, Zeroizing};
 
-use super::account::{Account, Tokens};
+use super::account::{Account, Profile, Tokens};
 use crate::account_crypto::device::DeviceKeys;
 use crate::account_crypto::key::AccountKey;
 use crate::account_crypto::keyring::{EpochKey, EpochKeys};
@@ -40,6 +40,8 @@ mod tag {
     pub const REMOVED: u8 = 7;
     pub const EPOCH_KEYS: u8 = 8;
     pub const TOKENS: u8 = 9;
+    /// The login and the picture, each length-prefixed, empty for none.
+    pub const PROFILE: u8 = 10;
 }
 
 mod parts_tag {
@@ -219,6 +221,18 @@ pub(super) fn encode_account(account: &Account) -> Zeroizing<Vec<u8>> {
         }
         fields.push((tag::TOKENS, value));
     }
+    if let Some(profile) = &account.profile {
+        let parts = [&profile.login, &profile.picture].map(|part| part.as_deref().unwrap_or(""));
+        let mut value = Zeroizing::new(Vec::with_capacity(
+            8 + parts.iter().map(|p| p.len()).sum::<usize>(),
+        ));
+        for part in parts {
+            let len = u32::try_from(part.len()).expect("a profile fits in a u32 length");
+            value.extend_from_slice(&len.to_be_bytes());
+            value.extend_from_slice(part.as_bytes());
+        }
+        fields.push((tag::PROFILE, value));
+    }
     for (tag, value) in &account.unknown {
         fields.push((*tag, secret(value)));
     }
@@ -286,6 +300,19 @@ pub(super) fn decode_account(expected: &Id, bytes: &[u8]) -> Result<Account, Unr
                     return Err(Unreadable::Corrupt);
                 }
                 account.tokens = Some(Tokens::new(access, expires, refresh));
+            }
+            tag::PROFILE => {
+                let mut rest = value;
+                let mut part = || -> Result<Option<String>, Unreadable> {
+                    let text = std::str::from_utf8(take_lp(&mut rest)?)
+                        .map_err(|_| Unreadable::Corrupt)?;
+                    Ok((!text.is_empty()).then(|| text.to_string()))
+                };
+                let (login, picture) = (part()?, part()?);
+                if !rest.is_empty() {
+                    return Err(Unreadable::Corrupt);
+                }
+                account.profile = Some(Profile { login, picture });
             }
             other => account.unknown.push((other, secret(value))),
         }

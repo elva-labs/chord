@@ -76,6 +76,10 @@ fn fill(account: &mut Account, epoch: u32, mark: char) -> Result<(), Error> {
     removed.insert(id(100 + epoch as u8));
     account.remember_removed(&removed);
     account.set_tokens(tokens(mark));
+    account.set_profile(Profile {
+        login: Some(format!("user-{mark}")),
+        picture: None,
+    });
     Ok(())
 }
 
@@ -130,6 +134,9 @@ fn everything_comes_back_after_a_restart() {
         assert_eq!(kept.access(), tokens('a').access());
         assert_eq!(kept.refresh(), tokens('a').refresh());
         assert_eq!(kept.access_expires(), 1_800_000_000);
+        let profile = account.profile().unwrap();
+        assert_eq!(profile.login.as_deref(), Some("user-a"));
+        assert_eq!(profile.picture, None);
     }
 }
 
@@ -404,6 +411,71 @@ fn a_removed_machine_keeps_all_but_its_session() {
     assert!(account.trusted().is_some());
     assert!(account.epoch_keys().is_some());
     assert_eq!(account.highest_seen(), 2);
+    assert!(account.profile().is_some());
+}
+
+#[test]
+fn a_waiting_update_saves_only_what_it_is_told_to() {
+    let (keychain, store) = filled(usize::MAX);
+    let before = state(&reopen(&keychain).unwrap().unwrap());
+
+    let (value, account) = store
+        .update_waiting(&id(1), |a| {
+            a.drop_session();
+            Ok::<_, Error>(Change::Leave(7))
+        })
+        .unwrap();
+    assert_eq!(value, 7);
+    assert_eq!(state(&account), before);
+
+    let failed = store.update_waiting(&id(1), |a| {
+        a.drop_session();
+        Err::<Change<()>, _>(Error::Lock("stopped".into()))
+    });
+    assert!(failed.is_err());
+    assert_eq!(state(&reopen(&keychain).unwrap().unwrap()), before);
+
+    store
+        .update_waiting(&id(1), |a| {
+            a.drop_session();
+            Ok::<_, Error>(Change::Save(()))
+        })
+        .unwrap();
+    assert!(reopen(&keychain).unwrap().unwrap().tokens().is_none());
+}
+
+#[test]
+fn a_waiting_update_holds_every_other_store_off() {
+    let (keychain, store) = filled(usize::MAX);
+    let (entered, go) = (
+        Arc::new(std::sync::Barrier::new(2)),
+        Arc::new(Mutex::new(())),
+    );
+    let gate = go.lock().unwrap();
+    let waiting = {
+        let (store, entered, go) = (store.clone(), entered.clone(), go.clone());
+        thread::spawn(move || {
+            store
+                .update_waiting(&id(1), |a| {
+                    entered.wait();
+                    drop(go.lock().unwrap());
+                    a.set_tokens(tokens('b'));
+                    Ok::<_, Error>(Change::Save(()))
+                })
+                .unwrap();
+        })
+    };
+    entered.wait();
+    let other = {
+        let other = open(keychain.clone());
+        thread::spawn(move || other.load().unwrap().unwrap())
+    };
+    thread::sleep(Duration::from_millis(100));
+    assert!(!other.is_finished());
+    drop(gate);
+    waiting.join().unwrap();
+    let seen = other.join().unwrap();
+    assert_eq!(seen.tokens().unwrap().access(), tokens('b').access());
 }
 
 #[test]
