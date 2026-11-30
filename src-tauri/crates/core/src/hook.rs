@@ -3949,15 +3949,30 @@ mod tests {
     }
 
     /// Every file an install writes for a project: its own three, then the
-    /// Claude Code state under the home.
+    /// Claude Code state under the home and in the account `~/work`.
     #[cfg(unix)]
-    fn written_by_install(home: &Path, project: &Path) -> [String; 4] {
+    fn written_by_install(home: &Path, project: &Path) -> [String; 5] {
         [
             written(home, project, &settings_path(project)),
             written(home, project, &codex_hooks_path(project)),
             written(home, project, &codex_config_path(project)),
             written(home, project, &claude_json_path(home)),
+            written(
+                home,
+                project,
+                &account::claude_json(home, Some("~/work"), &HashMap::new()),
+            ),
         ]
+    }
+
+    /// The accounts an install is given in the pinned tests: one named
+    /// account beside the default.
+    #[cfg(unix)]
+    fn pinned_accounts() -> [Dirs; 1] {
+        [Dirs {
+            claude: Some("~/work".into()),
+            codex: None,
+        }]
     }
 
     #[cfg(unix)]
@@ -3966,7 +3981,7 @@ mod tests {
         let (home, project) = fixture("pinned-fresh");
         with_daemon(&home);
         let env = claude_saying(&home.join("bin-new"), "2.1.325");
-        install(&home, &project, &[], &env).unwrap();
+        install(&home, &project, &pinned_accounts(), &env).unwrap();
         let files = written_by_install(&home, &project);
         assert_eq!(files, PINNED_FRESH);
     }
@@ -3998,7 +4013,7 @@ mod tests {
             r#"{"numStartups":3,"projects":{"/elsewhere":{"allowedTools":[]}},"userID":"x"}"#,
         )
         .unwrap();
-        install(&home, &project, &[], &HashMap::new()).unwrap();
+        install(&home, &project, &pinned_accounts(), &HashMap::new()).unwrap();
         let files = written_by_install(&home, &project);
         assert_eq!(files, PINNED_THEIRS);
     }
@@ -4006,21 +4021,23 @@ mod tests {
     /// What an install writes into a fresh project, under a home with a
     /// daemon and a Claude Code that knows the failed-turn event.
     #[cfg(unix)]
-    const PINNED_FRESH: [&str; 4] = [
+    const PINNED_FRESH: [&str; 5] = [
         include_str!("../fixtures/hook-install/fresh/settings.local.json"),
         include_str!("../fixtures/hook-install/fresh/hooks.json"),
         include_str!("../fixtures/hook-install/fresh/config.toml"),
         include_str!("../fixtures/hook-install/fresh/claude.json"),
+        include_str!("../fixtures/hook-install/fresh/claude-work.json"),
     ];
 
     /// What an install writes beside the user's own hooks, settings,
     /// servers and Claude Code state.
     #[cfg(unix)]
-    const PINNED_THEIRS: [&str; 4] = [
+    const PINNED_THEIRS: [&str; 5] = [
         include_str!("../fixtures/hook-install/theirs/settings.local.json"),
         include_str!("../fixtures/hook-install/theirs/hooks.json"),
         include_str!("../fixtures/hook-install/theirs/config.toml"),
         include_str!("../fixtures/hook-install/theirs/claude.json"),
+        include_str!("../fixtures/hook-install/theirs/claude-work.json"),
     ];
 
     /// A harness Chord does not drive, whose installer keeps its hooks and
