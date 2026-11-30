@@ -115,6 +115,7 @@ import {
 import { screen, takesPaste } from "$lib/screens";
 import {
   conversationOf,
+  effortRunsAt,
   handleOf,
   linkOf,
   notesFrom,
@@ -131,8 +132,8 @@ import { logUsage } from "$lib/usageLog";
 import { defaultModelOf } from "$lib/lastChosen.svelte";
 import { failureOnScreen, type Failure } from "$lib/turnFailure";
 import { agentNote, atWorkLine, holdsAgentNote, holdsUnansweredNote, OUTCOME_ASK, OUTCOME_ASK_TERMINAL, REPORTS_HEAD, stillOutLine } from "$lib/instructions";
-import { agentByKey, agentByTitle, allAgents, loadInstalled, type Agent } from "$lib/agents.svelte";
-import { startAs } from "$lib/sessionAgents.svelte";
+import { agentByKey, agentByTitle, agentEfforts, allAgents, loadInstalled, type Agent } from "$lib/agents.svelte";
+import { startAs, startAtOwnEffort } from "$lib/sessionAgents.svelte";
 import { nameKeptBy, outsideCaller, outsideFolder, senderOf, startersFrom } from "$lib/senders.svelte";
 import { pluginMark, pluginStarted, pluginStartOf } from "$lib/pluginStarts.svelte";
 import { mixesScripts, readsAsWorkbench, readsAsYou, reservedName, shown } from "$lib/unseen";
@@ -1479,6 +1480,7 @@ function callWords(request: Placed): { same: string; what: string } {
       agentOf(request, project),
       word("agent"),
       word("model"),
+      word("effort"),
       login,
       word("name"),
       prompt,
@@ -2824,6 +2826,10 @@ async function startSession(request: Placed): Promise<Answered> {
     return refused(
       "A start that names a model names the harness too, claude-code or codex: the model's name is the harness's to read.",
     );
+  if (text(request, "effort") !== null && harnessText(request) === null)
+    return refused(
+      "A start that names an effort names the harness too, claude-code or codex: the effort's name is the harness's to read.",
+    );
   if (!isStartable(project))
     return refused(`No project at ${project} is open in Chord.`);
   const wanted = wantedAccount(request);
@@ -2923,6 +2929,8 @@ async function startFitted(
       }
     : null;
   const beyond = fit?.beyond ?? null;
+  const asked = effortAsked(request, agent);
+  if (asked !== null && typeof asked === "object") return refused(asked.refusal);
   if (kindFor(agent) === "terminal" && runsShell(oneLine(prompt))) return refused(SHELL_PROMPT);
   if (role !== null && kindFor(agent) === "terminal")
     return refused(
@@ -2988,9 +2996,14 @@ async function startFitted(
   session.madeTree = startIn !== null;
   session.profile = profileHandedOn(callingSession(request), agent, account, project);
   // The agent's effort is its own harness's, so it goes only with its model
-  // or where it names none.
+  // or where it names none. An effort the start names goes before it.
   if (role !== null)
-    startAs(session.key, role, role.model === null || role.model.harness === agent ? role.effort : null);
+    startAs(
+      session.key,
+      role,
+      role.model === null || (role.model.harness === agent && model === role.model.model) ? role.effort : null,
+    );
+  startAtOwnEffort(session.key, asked);
   const works =
     role === null ? "" : ` It works as the agent ${quoted(role.title)}${role.readsOnly ? ", reading only" : ""}.`;
   // It begins in its starter's mode, the narrower of the one asked about
@@ -3058,6 +3071,7 @@ async function startFitted(
       : called !== null && called !== oneLine(name!)
         ? ` Its name is cut to ${NAME_MOST} characters: ${quotedName(called)}.`
         : "";
+  const runsAtText = effortWords(session.key, asked);
   const runsOn =
     model === null
       ? ` It runs on ${harnessLabel(agent)}'s default model.`
@@ -3066,15 +3080,43 @@ async function startFitted(
         : ` It runs on ${sessionModelName({ agent, model, account, project })}.`;
   if (fit === null)
     return said(
-      `Started session ${idText(id)} in ${where}${underWords(named)}. It has the prompt.${works}${runsOn}${begins}${notCalled} ${KEEP_WAITING}`,
+      `Started session ${idText(id)} in ${where}${underWords(named)}. It has the prompt.${works}${runsOn}${runsAtText}${begins}${notCalled} ${KEEP_WAITING}`,
     );
   // A work session that began a piece is the piece's name from here.
   const at: Place = { ...fit.place, piece: fit.place.piece ?? id };
   conductor.places[session.key] = at;
   place(caller, id, at);
   return said(
-    `Started session ${idText(id)} for ${placeText(at)} in ${where}${underWords(named)}. It has the prompt.${works}${runsOn}${begins}${notCalled} ${KEEP_WAITING}`,
+    `Started session ${idText(id)} for ${placeText(at)} in ${where}${underWords(named)}. It has the prompt.${works}${runsOn}${runsAtText}${begins}${notCalled} ${KEEP_WAITING}`,
   );
+}
+
+/** The effort a start or a resume names for `agent`'s session, or null
+    where it names none, or why it is refused: a terminal takes none, and a
+    name the harness has no effort of is refused with the ones it has. */
+function effortAsked(request: ConductRequest, agent: HarnessId): string | { refusal: string } | null {
+  const named = text(request, "effort");
+  if (named === null) return null;
+  if (kindFor(agent) === "terminal")
+    return {
+      refusal: `${harnessLabel(agent)} runs in a terminal here, which takes no effort from a start: start it on a harness that runs as a conversation, or leave the effort out.`,
+    };
+  const effort = named.toLowerCase();
+  const names = agentEfforts(agent);
+  if (!names.includes(effort))
+    return { refusal: `${quoted(named)} is no effort on ${harnessLabel(agent)}. The efforts are ${names.join(", ")}.` };
+  return effort;
+}
+
+/** What a start answers of the effort it named: where the session runs,
+    and, where its model takes no such effort, the nearest lower one it
+    does. Nothing where the start named none. */
+function effortWords(key: string, asked: string | null): string {
+  if (asked === null) return "";
+  const runs = effortRunsAt(key, asked);
+  return runs === asked
+    ? ` It runs at the effort ${runs}.`
+    : ` It runs at the effort ${runs}, the nearest below ${asked}, which its model does not take.`;
 }
 
 /** The states of a row that never came up and will not. */
@@ -3589,6 +3631,8 @@ async function resumeSession(
     return refused(
       `Session ${id} ran for the step ${quoted(at.step)}, which the workflow ${quoted(flow.workflow.name)} no longer has. The steps are ${stepsText(flow.workflow)}. Start a new session for the step its work is in now.`,
     );
+  const asked = effortAsked(request, agent);
+  if (asked !== null && typeof asked === "object") return refused(asked.refusal);
   let model = text(request, "model");
   let goesOn = at;
   let release: (started: boolean) => void = () => {};
@@ -3687,9 +3731,11 @@ async function resumeSession(
     if (now !== null && left === null) handOver(now.key, { project, session: session.key });
     sessions.active = reading ? session.key : looking;
 
+    startAtOwnEffort(session.key, asked);
     const trouble = await cameUp(session.key);
     if (trouble !== null) return refused(trouble);
     started = true;
+    const runsAt = effortWords(session.key, asked);
     if (owesRound) owed.add(session.key);
     // A cold and large conversation went on fresh from its notes, under
     // an id of its own that the old one still names. An agent that mints
@@ -3705,13 +3751,13 @@ async function resumeSession(
     if (fresh) {
       const ids = own === null || own === id ? " Its old id names it." : ` Its id is ${idText(own)}, and either id names it.`;
       return said(
-        `Session ${id}${round} went on in ${where} as a fresh conversation from its notes and last exchanges: its own was cold and large, so it was not read again.${ids} ${prompt === null ? "It is waiting. Send it a line to go on, then call wait." : `It has the prompt. ${KEEP_WAITING}`}`,
+        `Session ${id}${round} went on in ${where} as a fresh conversation from its notes and last exchanges: its own was cold and large, so it was not read again.${ids}${runsAt} ${prompt === null ? "It is waiting. Send it a line to go on, then call wait." : `It has the prompt. ${KEEP_WAITING}`}`,
       );
     }
     return said(
       prompt === null
-        ? `Resumed session ${id} in ${where}. It has its conversation and is waiting. Send it a line to go on, then call wait.`
-        : `Resumed session ${id}${round} in ${where}. It has its conversation and the prompt. ${KEEP_WAITING}`,
+        ? `Resumed session ${id} in ${where}. It has its conversation and is waiting.${runsAt} Send it a line to go on, then call wait.`
+        : `Resumed session ${id}${round} in ${where}. It has its conversation and the prompt.${runsAt} ${KEEP_WAITING}`,
     );
   } finally {
     release(started);

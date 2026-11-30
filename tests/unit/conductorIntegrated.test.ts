@@ -116,6 +116,47 @@ afterEach(() => {
   delete (window as unknown as { __CHORD_CORE__?: unknown }).__CHORD_CORE__;
 });
 
+describe("a start that names an effort", () => {
+  async function startsWith(args: Record<string, unknown>) {
+    setKind("claude-code", "integrated");
+    const request = call("start", { project: A, prompt: "Scan the history", harness: "claude-code", model: "sonnet", ...args });
+    const answering = handle(request);
+    if (conductor.asking !== null) allow();
+    await settle();
+    const row = forProject(A).at(-1)!;
+    await launch(row.key);
+    flushSync();
+    await answering;
+    return { request, row };
+  }
+  const startOptions = () =>
+    (fake.calls.find((made) => made.method === "start") as unknown as { options: { effort?: string } }).options;
+
+  it("runs the session at it from the first turn and says so", async () => {
+    const { request } = await startsWith({ effort: "high" });
+    expect(startOptions().effort).toBe("high");
+    expect(answerTo(request)?.content).toContain("It runs at the effort high.");
+  });
+
+  it("lowers an effort the model does not take to the nearest below and says which", async () => {
+    // The agent does not report the effort it was given as taken.
+    const core = (window as unknown as { __CHORD_CORE__: Record<string, unknown> }).__CHORD_CORE__;
+    core.integratedConfigure = async (id: string, settings: Parameters<FakeIntegrated["configure"]>[1]) =>
+      fake.configure(id, settings);
+    core.integratedStart = async (options: Parameters<FakeIntegrated["start"]>[0]) =>
+      fake.start({ ...options, effort: undefined });
+    const { request } = await startsWith({ effort: "max" });
+    expect(answerTo(request)?.content).toContain("It runs at the effort high, the nearest below max, which its model does not take.");
+    await settle();
+    expect(fake.calls.filter((made) => made.method === "configure").at(-1)).toMatchObject({ settings: { effort: "high" } });
+  });
+
+  it("says nothing of effort where the start names none", async () => {
+    const { request } = await startsWith({});
+    expect(answerTo(request)?.content).not.toContain("effort");
+  });
+});
+
 describe("the orchestrator's tools with an integrated session", () => {
   it("starts the session the way the agent's setting says, with the prompt as its first message", async () => {
     setKind("claude-code", "integrated");
