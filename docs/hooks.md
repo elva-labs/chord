@@ -40,6 +40,10 @@ rest as they are.
 For Codex, entries in the project's `.codex/hooks.json` for prompt
 submitted, stop and permission request, appending to the same log.
 
+Each harness's adapter says what is installed for it, as
+[harnesses](adapters.md#hooks-and-the-tool-server) describes; a harness it
+gives nothing to install for has no hooks.
+
 Where the daemon is on the machine, both files also get a second entry for
 prompt submitted, which runs the daemon to ask Chord what the agent
 is told of the sessions it started, and prints it for the agent with the
