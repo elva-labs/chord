@@ -136,13 +136,11 @@ only, or is in a team's run, its approvals go to the user instead, since
 reading only and the run's holds are kept by answering them, and the mode
 still shows as auto review.
 
-In a folder that is a linked worktree of a repository, auto and auto
-review may write as well to the git directory the worktree shares with
-its repository, where git keeps the worktree's index, branches and
-objects, so that staging and committing there ask nothing. Chord adds it,
-by its full path with links resolved, to the folders the sandbox writes
-to and sends that sandbox with the first message. Read only and a plain
-checkout add nothing.
+In a folder that is a linked worktree of a repository, git keeps the
+worktree's index, branches and objects in the repository's own git
+directory, which is outside the sandbox, so a `git add` or a `git commit`
+there asks for approval. In auto review Codex's reviewer answers it, and in
+auto the user does.
 
 Chord's tool server is attached to each thread through the
 thread's own configuration, under the name the hooks install it by, so it

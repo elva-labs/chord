@@ -594,10 +594,6 @@ struct Next {
     effort: Option<String>,
     mode: Option<String>,
     reads_only: Option<bool>,
-    /// Whether the sandbox goes with the next turn though neither the mode
-    /// nor reading only changed: the thread began without the writable
-    /// root a worktree's git needs.
-    sandbox: bool,
 }
 
 impl Next {
@@ -609,7 +605,6 @@ impl Next {
             effort: self.effort.or(older.effort),
             mode: self.mode.or(older.mode),
             reads_only: self.reads_only.or(older.reads_only),
-            sandbox: self.sandbox || older.sandbox,
         }
     }
 }
@@ -996,11 +991,6 @@ struct AppServer {
     /// The sandbox the auto mode runs in, with the writable roots and the
     /// network access the user configured.
     workspace: Option<Value>,
-    /// The git directory the session's folder shares with its repository
-    /// where the folder is a linked worktree, which the sandbox that
-    /// writes in the workspace lets the agent write to as well, so that
-    /// git can commit there.
-    shared_git: Option<PathBuf>,
     /// Whether the thread was last sent the user as its reviewer in place
     /// of the mode's own, since the session reads only or is in a team's
     /// run, so a thread that reports the user is still in the mode.
@@ -1661,7 +1651,6 @@ impl AppServer {
             config_known: false,
             configured_model: None,
             workspace: None,
-            shared_git: crate::git::shared_git_dir(launch.project),
             reviewer_held: false,
             turn: None,
             starting: None,
@@ -1888,35 +1877,13 @@ impl AppServer {
     }
 
     /// The sandbox the session's mode runs in, as `turn/start` takes it:
-    /// the mode's own, or the one a mode of the user's configuration names,
-    /// with a worktree's shared git directory among the roots it writes to.
+    /// the mode's own, or the one a mode of the user's configuration names.
     fn mode_sandbox(&self) -> Option<Value> {
         let name = match self.mode.as_deref().and_then(mode) {
             Some(mode) => mode.sandbox,
             None => self.mode.as_deref()?.split_once(", ")?.1,
         };
-        let mut policy = sandbox_policy(name, self.workspace.as_ref());
-        if let Some(root) = self.missing_root(&policy) {
-            let roots = &mut policy["writableRoots"];
-            match roots.as_array_mut() {
-                Some(list) => list.push(json!(root)),
-                None => *roots = json!([root]),
-            }
-        }
-        Some(policy)
-    }
-
-    /// The worktree's shared git directory, where a sandbox that writes in
-    /// the workspace does not name it among its writable roots yet.
-    fn missing_root(&self, policy: &Value) -> Option<String> {
-        if policy["type"] != "workspaceWrite" {
-            return None;
-        }
-        let root = self.shared_git.as_ref()?.to_string_lossy().to_string();
-        let named = policy["writableRoots"]
-            .as_array()
-            .is_some_and(|roots| roots.iter().any(|named| named.as_str() == Some(&root)));
-        (!named).then_some(root)
+        Some(sandbox_policy(name, self.workspace.as_ref()))
     }
 
     /// Whether the session is in a team's run that holds, as its lead or a
@@ -2008,18 +1975,6 @@ impl AppServer {
                 &started["approvalsReviewer"],
             )
             .or(self.start_mode.clone());
-        // The thread starts in the sandbox its configuration gives, which
-        // knows nothing of a worktree's shared git directory, so the first
-        // turn sends the sandbox with it.
-        if self.shared_git.is_some()
-            && !self.reads_only
-            && self.mode_sandbox().is_some_and(|policy| {
-                policy["type"] == "workspaceWrite"
-                    && self.missing_root(&started["sandbox"]).is_some()
-            })
-        {
-            self.changes.sandbox = true;
-        }
         self.ready = true;
         out.events.push(Event::Ready {
             session_id: thread,
@@ -2601,10 +2556,9 @@ impl AppServer {
             params["approvalPolicy"] = json!(mode.approval);
         }
         // Codex keeps a turn's sandbox for the turns after it, so it is sent
-        // when the mode or reading only changed, or the thread lacks a root
-        // it needs: read only while the session reads only, the mode's own
-        // otherwise.
-        if carried.mode.is_some() || carried.reads_only.is_some() || carried.sandbox {
+        // when the mode or reading only changed: read only while the session
+        // reads only, the mode's own otherwise.
+        if carried.mode.is_some() || carried.reads_only.is_some() {
             let sandbox = if self.reads_only {
                 Some(json!({ "type": "readOnly" }))
             } else {

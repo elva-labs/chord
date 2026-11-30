@@ -1249,17 +1249,6 @@ pub fn common_dir(dir: &Path) -> Option<PathBuf> {
     Some(dunce::canonicalize(common).unwrap_or_else(|_| common.to_path_buf()))
 }
 
-/// The git directory a linked worktree shares with its repository, where
-/// its index, branches and objects are, as a canonical path: for a folder
-/// in a worktree whose own git directory is not that one. None for a
-/// folder in a plain checkout, and for one that is not in a repository.
-pub fn shared_git_dir(dir: &Path) -> Option<PathBuf> {
-    let repo = open(dir).ok()?;
-    let canonical = |path: &Path| dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let common = canonical(repo.commondir());
-    (canonical(repo.path()) != common).then_some(common)
-}
-
 /// The branch the folder has checked out, by its name under
 /// `refs/heads/`; none for a commit checked out alone, a branch with no
 /// commit yet, or a folder that is not a repository.

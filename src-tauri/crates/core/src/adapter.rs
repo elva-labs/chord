@@ -794,88 +794,20 @@ fn claude_mode<'a>(ctx: &LaunchCtx<'a>) -> Result<Vec<&'a str>, String> {
 /// Codex's flags for the mode a session starts in: the approval policy and
 /// the sandbox its integrated sessions make that mode of, with the reviewer
 /// where the mode has Codex's own answer what the policy asks. Any other
-/// mode is refused. A sandbox that writes in the workspace of a folder in a
-/// linked worktree may write in the git directory the worktree shares with
-/// its repository too, as [`codex_writable_roots`] says.
-fn codex_mode(ctx: &LaunchCtx, windows: bool, script: bool) -> Result<Vec<String>, String> {
-    let mut flags: Vec<String> = Vec::new();
-    let mut sandbox = None;
-    if let Some(mode) = ctx.mode {
-        let (approval, named, reviewer) = crate::codex_app_server::mode_flags(mode)
-            .ok_or_else(|| format!("{mode:?} is not a mode Codex runs in"))?;
-        flags.extend(["--ask-for-approval", approval, "--sandbox", named].map(str::to_string));
-        if let Some(reviewer) = reviewer {
-            flags.push("-c".into());
-            flags.push(format!("approvals_reviewer=\"{reviewer}\""));
-        }
-        sandbox = Some(named);
-    }
-    // A sandbox the user's configuration chooses may write in the
-    // workspace, and roots are passed over by one that does not. The
-    // command interpreter a script runs through on Windows mangles a line
-    // with more than two quotes.
-    let writes = sandbox.is_none_or(|sandbox| sandbox == "workspace-write");
-    if writes && !(windows && script) {
-        if let Some(roots) = codex_writable_roots(ctx) {
-            flags.push("-c".into());
-            flags.push(roots);
-        }
+/// mode is refused.
+fn codex_mode(ctx: &LaunchCtx) -> Result<Vec<String>, String> {
+    let Some(mode) = ctx.mode else {
+        return Ok(vec![]);
+    };
+    let (approval, sandbox, reviewer) = crate::codex_app_server::mode_flags(mode)
+        .ok_or_else(|| format!("{mode:?} is not a mode Codex runs in"))?;
+    let mut flags: Vec<String> =
+        ["--ask-for-approval", approval, "--sandbox", sandbox].map(str::to_string).into();
+    if let Some(reviewer) = reviewer {
+        flags.push("-c".into());
+        flags.push(format!("approvals_reviewer=\"{reviewer}\""));
     }
     Ok(flags)
-}
-
-/// The setting that adds the git directory a linked worktree shares with
-/// its repository to the roots Codex's workspace sandbox writes to, for a
-/// session whose folder is in one: git keeps the worktree's index, branches
-/// and objects there, outside the folder. A setting on the command line
-/// stands for the whole list, so it holds the roots the user's own
-/// configuration gives as well, and those of the project's own where the
-/// user trusts the project; a profile gives no sandbox settings. None for a folder in a plain checkout or in no
-/// repository.
-fn codex_writable_roots(ctx: &LaunchCtx) -> Option<String> {
-    const KEY: &str = "sandbox_workspace_write.writable_roots";
-    let shared = crate::git::shared_git_dir(ctx.project)?;
-    let home = crate::api::home_directory().unwrap_or_default();
-    let dir = ctx.config_dir.map(|dir| dir.to_string_lossy().to_string());
-    let user = crate::account::codex_home(&home, dir.as_deref(), ctx.env).join("config.toml");
-    // Codex reads a project's own configuration only where the user
-    // trusts the project, so only then are its roots kept.
-    let mut files = vec![user.clone()];
-    if crate::hook::codex_trusts(&user, ctx.project) {
-        files.push(crate::hook::codex_config_path(ctx.project));
-    }
-    let mut roots: Vec<String> = Vec::new();
-    for file in files {
-        let Ok(text) = std::fs::read_to_string(&file) else {
-            continue;
-        };
-        let Ok(doc) = text.parse::<toml_edit::DocumentMut>() else {
-            continue;
-        };
-        if let Some(listed) = doc
-            .get("sandbox_workspace_write")
-            .and_then(|table| table.get("writable_roots"))
-            .and_then(|item| item.as_array())
-        {
-            roots.extend(
-                listed
-                    .iter()
-                    .filter_map(|root| root.as_str().map(str::to_string)),
-            );
-        }
-    }
-    roots.push(shared.to_string_lossy().to_string());
-    let mut kept: Vec<String> = Vec::new();
-    for root in roots {
-        if !kept.contains(&root) {
-            kept.push(root);
-        }
-    }
-    let listed: Vec<String> = kept
-        .iter()
-        .map(|root| serde_json::Value::from(root.as_str()).to_string())
-        .collect();
-    Some(format!("{KEY}=[{}]", listed.join(", ")))
 }
 
 /// The most characters of a first prompt given on the command line where
@@ -1090,7 +1022,7 @@ impl AgentAdapter for Codex {
     fn launch(&self, ctx: &LaunchCtx, _session: &str) -> Result<Surface, String> {
         let workflow = codex_workflow(ctx, cfg!(windows), self.script(ctx))?;
         self.names_itself(ctx)?;
-        let mode = codex_mode(ctx, cfg!(windows), self.script(ctx))?;
+        let mode = codex_mode(ctx)?;
         let mut args: Vec<&str> = workflow.iter().map(String::as_str).collect();
         args.extend(mode.iter().map(String::as_str));
         self.command(ctx, &with_prompt(ctx, args))
@@ -1099,7 +1031,7 @@ impl AgentAdapter for Codex {
     fn resume(&self, ctx: &LaunchCtx, session: &str) -> Result<Surface, String> {
         let workflow = codex_workflow(ctx, cfg!(windows), self.script(ctx))?;
         self.names_itself(ctx)?;
-        let mode = codex_mode(ctx, cfg!(windows), self.script(ctx))?;
+        let mode = codex_mode(ctx)?;
         let mut args = vec!["resume", session];
         args.extend(workflow.iter().map(String::as_str));
         args.extend(mode.iter().map(String::as_str));
@@ -2163,11 +2095,13 @@ mod tests {
         let home = Scratch::new("adapter-codex-reviewer");
         let env = HashMap::new();
         let flags = |mode| {
-            codex_mode(
-                &codex_in(Path::new("/tmp"), Some(mode), home.path(), &[], &env),
-                false,
-                false,
-            )
+            codex_mode(&codex_in(
+                Path::new("/tmp"),
+                Some(mode),
+                home.path(),
+                &[],
+                &env,
+            ))
             .unwrap()
         };
         assert_eq!(
@@ -2199,64 +2133,6 @@ mod tests {
                 "danger-full-access"
             ]
         );
-    }
-
-    #[test]
-    fn a_worktree_s_shared_git_directory_is_added_to_the_user_s_writable_roots() {
-        let (run_home, folder) =
-            crate::run::tests::started("adapter-roots", crate::team::QUICK_FIX, &[]);
-        let tree = run_home.path().join("tree");
-        let made = std::process::Command::new("git")
-            .args(["worktree", "add", "-q", "-b", "work"])
-            .arg(&tree)
-            .current_dir(folder.path())
-            .output()
-            .unwrap();
-        assert!(made.status.success(), "{made:?}");
-        let shared = dunce::canonicalize(folder.path().join(".git")).unwrap();
-        let shared = serde_json::Value::from(shared.to_string_lossy().as_ref()).to_string();
-        let home = Scratch::new("adapter-roots-codex");
-        std::fs::write(
-            home.join("config.toml"),
-            "[sandbox_workspace_write]\nwritable_roots = [\"/work/shared\"]\nnetwork_access = true\n",
-        )
-        .unwrap();
-        let profile = vec!["model=\"gpt-a\"".to_string()];
-        let env = HashMap::new();
-        let flags = |project: &Path, mode: Option<&str>, windows_script: bool| {
-            codex_mode(
-                &codex_in(project, mode, home.path(), &profile, &env),
-                windows_script,
-                windows_script,
-            )
-            .unwrap()
-        };
-        let roots = format!("sandbox_workspace_write.writable_roots=[\"/work/shared\", {shared}]");
-        assert_eq!(
-            flags(&tree, Some("auto"), false),
-            [
-                "--ask-for-approval",
-                "on-request",
-                "--sandbox",
-                "workspace-write",
-                "-c",
-                &roots
-            ]
-        );
-        let reviewed = flags(&tree, Some("auto-review"), false);
-        assert_eq!(
-            &reviewed[4..],
-            ["-c", "approvals_reviewer=\"auto_review\"", "-c", &roots]
-        );
-        // With no mode named the configuration's sandbox may write.
-        assert_eq!(flags(&tree, None, false), ["-c", &roots]);
-        // Read only and full access write nowhere the root would matter, a
-        // plain checkout has its git directory inside it, and a script run
-        // through Windows' command interpreter would lose the quotes.
-        assert_eq!(flags(&tree, Some("read-only"), false).len(), 4);
-        assert_eq!(flags(&tree, Some("full-access"), false).len(), 4);
-        assert_eq!(flags(folder.path(), Some("auto"), false).len(), 4);
-        assert_eq!(flags(&tree, Some("auto"), true).len(), 4);
     }
 
     #[test]
