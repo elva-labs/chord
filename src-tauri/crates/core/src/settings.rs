@@ -522,9 +522,7 @@ pub enum CompactAt {
     Harness,
 }
 
-/// How the file writes the choice of the harness's own limit. The version
-/// before reads it as a value it does not use, keeps it as written, and
-/// leaves the limit to the harness.
+/// How the file writes the choice of the harness's own limit.
 pub const NO_COMPACT_AT: &str = "none";
 
 impl Serialize for CompactAt {
