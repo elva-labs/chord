@@ -1,4 +1,5 @@
 import type {
+  HarnessDescriptor,
   IntegratedCommand,
   IntegratedEvent,
   IntegratedEventBody,
@@ -109,6 +110,9 @@ export interface FakeIntegratedOptions {
     one is: it makes its own ids, offers its own models and modes, and
     withdraws what a turn asked when the turn ends, with no answer. */
 export interface FakeIntegrated {
+  /** The harnesses the core describes: Claude Code and Codex, as the real
+      one does. */
+  harnesses(): HarnessDescriptor[];
   /** Every call, in order. */
   calls: IntegratedCall[];
   /** Everything said so far, in order. */
@@ -609,6 +613,21 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
   };
 
   const fake: FakeIntegrated = {
+    harnesses: () => {
+      const caps = { resumable: true, titles: true, acp: false, integrated: true };
+      return [
+        {
+          id: "claude-code",
+          product: "Claude Code",
+          name: "Claude",
+          binary: "claude",
+          dirVar: "CLAUDE_CONFIG_DIR",
+          defaultDir: ".claude",
+          caps,
+        },
+        { id: "codex", product: "Codex", name: "Codex", binary: "codex", dirVar: "CODEX_HOME", defaultDir: ".codex", caps },
+      ];
+    },
     calls: [],
     events: [],
     untrusted: new Set(),

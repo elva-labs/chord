@@ -701,6 +701,7 @@ pub fn dispatch(
         "home" => Ok(json!(core
             .home()
             .map(|home| home.to_string_lossy().to_string()))),
+        "agent_harnesses" => value(crate::adapter::harnesses()),
         "agent_detect" => {
             let p: AgentParams = parse(params)?;
             value(core.detect(&p.id)?)
@@ -1499,6 +1500,17 @@ mod tests {
     fn answers_a_ping_with_the_version() {
         let result = dispatch(&core(), "ping", Value::Null, no_output).unwrap();
         assert_eq!(result["version"], env!("CARGO_PKG_VERSION"));
+    }
+
+    #[test]
+    fn describes_the_harnesses_it_drives() {
+        let result = dispatch(&core(), "agent_harnesses", Value::Null, no_output).unwrap();
+        assert_eq!(
+            result,
+            serde_json::to_value(crate::adapter::harnesses()).unwrap()
+        );
+        assert_eq!(result[0]["id"], "claude-code");
+        assert_eq!(result[1]["product"], "Codex");
     }
 
     #[test]

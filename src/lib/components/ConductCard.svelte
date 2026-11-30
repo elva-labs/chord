@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
-  import { installed } from "$lib/harness.svelte";
+  import { harnessName, installed } from "$lib/harness.svelte";
   import { agentByKey, allAgents, READS_ONLY_ABOUT } from "$lib/agents.svelte";
   import {
     accountWords,
@@ -13,7 +13,7 @@
     type Choice,
   } from "$lib/conductor.svelte";
   import type { HarnessId } from "$lib/core";
-  import { HARNESS_LABELS, modelFromKey, modelKey, offeredHarnesses, offeredModels } from "$lib/models";
+  import { modelFromKey, modelKey, offeredHarnesses, offeredModels } from "$lib/models";
   import { kindFor } from "$lib/sessionKind.svelte";
   import { switches } from "$lib/switches.svelte";
   import AskCard from "$lib/components/AskCard.svelte";
@@ -192,7 +192,7 @@
         <span>Runs on</span>
         <select value={modelKey(pick)} onchange={picked} data-testid="conduct-model">
           {#each harnesses as harness (harness)}
-            <optgroup label={HARNESS_LABELS[harness]}>
+            <optgroup label={harnessName(harness)}>
               {#each modelsFor(harness) as option (option.model)}
                 <option value={modelKey(option)}>{option.label}</option>
               {/each}

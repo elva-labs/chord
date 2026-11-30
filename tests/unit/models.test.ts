@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { HARNESS_ORDER, modelLabel, modelsOf, mostCapable, offeredModels, sameModel } from "$lib/models";
+import { modelLabel, modelsOf, mostCapable, offeredModels, sameModel } from "$lib/models";
 import { heardCatalog, resetCatalogs } from "$lib/modelCatalog.svelte";
+import { HARNESSES } from "$lib/harness.svelte";
 
 describe("the models an agent offers", () => {
   it("offers Claude Code the aliases its command line takes, the most capable first", () => {
@@ -18,7 +19,7 @@ describe("the models an agent offers", () => {
   });
 
   it("belongs each model to one agent", () => {
-    for (const agent of HARNESS_ORDER) {
+    for (const agent of HARNESSES) {
       for (const option of modelsOf(agent)) expect(option.agent).toBe(agent);
     }
     expect(sameModel({ agent: "claude-code", model: "opus" }, { agent: "codex", model: "opus" })).toBe(false);

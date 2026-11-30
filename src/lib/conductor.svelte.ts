@@ -50,7 +50,7 @@ import {
   namesOwn,
   OWN_LABEL,
 } from "$lib/accounts.svelte";
-import { harnessLabel, installed } from "$lib/harness.svelte";
+import { harnessLabel, installed, isHarness, isStoredHarness } from "$lib/harness.svelte";
 import { offeredHarnesses } from "$lib/models";
 import { untrack } from "svelte";
 import { SvelteMap, SvelteSet } from "svelte/reactivity";
@@ -908,7 +908,7 @@ function isStarted(entry: unknown): entry is Started {
     typeof id === "string" &&
     typeof project === "string" &&
     (worktree === null || typeof worktree === "string") &&
-    (agent === "claude-code" || agent === "codex") &&
+    isStoredHarness(agent) &&
     (name === null || typeof name === "string") &&
     (account === undefined || account === null || typeof account === "string")
   );
@@ -3457,8 +3457,7 @@ function modelFor(
   model: string | null,
   step: WorkflowStep,
 ): { agent: HarnessId | null; model: string | null; anyModel: boolean } | { refusal: string } {
-  const named: HarnessId | null =
-    agent === "claude-code" || agent === "codex" ? agent : null;
+  const named: HarnessId | null = isHarness(agent) ? agent : null;
   if (step.models.length === 0) return { agent: named, model, anyModel: true };
   const fits = step.models.filter(
     (allowed) =>
@@ -4702,7 +4701,7 @@ function harnessText(request: ConductRequest): string | null {
     project's own. */
 function agentOf(request: ConductRequest, project: string): HarnessId {
   const wanted = harnessText(request);
-  if (wanted === "claude-code" || wanted === "codex") return wanted;
+  if (isHarness(wanted)) return wanted;
   return roleNamed(request, project)?.model?.harness ?? defaultAgent(project);
 }
 

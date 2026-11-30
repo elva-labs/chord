@@ -1,14 +1,65 @@
-import type { HarnessId, DetectReport } from "$lib/core";
+import { core, type HarnessId, type DetectReport, type HarnessDescriptor } from "$lib/core";
 
 /**
- * Which harnesses there are to run at all: Claude Code and Codex.
+ * Which harnesses there are to run at all, as the core describes them.
  *
  * One question per harness, asked once, about the machine rather than about any
  * session. What individual sessions are doing lives in `sessions.svelte.ts`.
  */
 
-/** Every harness the workbench can drive, in the order they are offered. */
-export const HARNESSES: HarnessId[] = ["claude-code", "codex"];
+/** Every harness the core describes, in the order they are offered. Filled
+    before the window draws anything. The app and a remote daemon run the same
+    version, so this list is the remote core's too. */
+export const HARNESSES: HarnessId[] = $state([]);
+
+const described = $state<Record<string, HarnessDescriptor>>({});
+
+/** Why the core could not describe its harnesses, or null. */
+export const harnessLoad = $state({ error: null as string | null });
+
+/** Takes the harnesses a core describes: ones already known keep their
+    place and their description, new ones join at the end. */
+export function describeHarnesses(list: HarnessDescriptor[]) {
+  for (const harness of list) {
+    if (described[harness.id] !== undefined) continue;
+    described[harness.id] = harness;
+    HARNESSES.push(harness.id);
+  }
+}
+
+/** Learns the harnesses this machine's core describes. Asks twice; a core
+    that still cannot say is logged and recorded in `harnessLoad`, which the
+    window shows. */
+export async function loadHarnesses(): Promise<void> {
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      describeHarnesses(await core().harnesses());
+      harnessLoad.error = null;
+      return;
+    } catch (error) {
+      if (attempt === 2) {
+        console.error("could not learn which harnesses the core describes", error);
+        harnessLoad.error = `Could not learn which agents there are to run: ${String(error)}`;
+      }
+    }
+  }
+}
+
+/** Whether `id` names a harness a core described. */
+export function isHarness(id: unknown): id is HarnessId {
+  return typeof id === "string" && described[id] !== undefined;
+}
+
+/** Whether a harness id read from stored state may be kept: it names a
+    harness the core described, or no harness is known at all, when every
+    record is kept as it is rather than judged against an empty list. */
+export function isStoredHarness(id: unknown): id is HarnessId {
+  return typeof id === "string" && (HARNESSES.length === 0 || described[id] !== undefined);
+}
+
+export function harnessDescriptor(id: HarnessId): HarnessDescriptor | undefined {
+  return described[id];
+}
 
 /** What the window says of a harness, in one place: what it is called as a
     product and as the one speaking in a conversation, how the user signs
@@ -16,7 +67,8 @@ export const HARNESSES: HarnessId[] = ["claude-code", "codex"];
     directory, whether it lists slash commands once ready, and whether its
     record of a conversation names the model each turn ran on. A run of a
     harness whose record does not goes under the harness's name, live or read
-    back, so that a reload draws it under the same name. */
+    back, so that a reload draws it under the same name. The names and the
+    variable are the core's description. */
 export interface HarnessProfile {
   product: string;
   name: string;
@@ -38,12 +90,11 @@ export interface HarnessProfile {
   sendNow: "interrupts" | "steers";
 }
 
-const PROFILES: Record<HarnessId, HarnessProfile> = {
+type Behaviour = Omit<HarnessProfile, "product" | "name" | "configVar">;
+
+const BEHAVIOUR: Record<HarnessId, Behaviour> = {
   "claude-code": {
-    product: "Claude Code",
-    name: "Claude",
     signIn: "claude",
-    configVar: "CLAUDE_CONFIG_DIR",
     commands: true,
     turnModels: true,
     catalogNames: false,
@@ -51,10 +102,7 @@ const PROFILES: Record<HarnessId, HarnessProfile> = {
     sendNow: "interrupts",
   },
   codex: {
-    product: "Codex",
-    name: "Codex",
     signIn: "codex login",
-    configVar: "CODEX_HOME",
     commands: false,
     turnModels: false,
     catalogNames: true,
@@ -64,16 +112,28 @@ const PROFILES: Record<HarnessId, HarnessProfile> = {
 };
 
 export function harnessProfile(id: HarnessId): HarnessProfile {
-  return PROFILES[id];
+  const harness = described[id];
+  return {
+    ...BEHAVIOUR[id],
+    product: harness?.product ?? id,
+    name: harness?.name ?? id,
+    configVar: harness?.dirVar ?? "",
+  };
 }
 
+/** A harness's name as a product, such as Claude Code. */
 export function harnessLabel(id: HarnessId): string {
-  return PROFILES[id].product;
+  return described[id]?.product ?? id;
+}
+
+/** A harness's short name, such as Claude, beside a model. */
+export function harnessName(id: HarnessId): string {
+  return described[id]?.name ?? id;
 }
 
 /** The short form for a tag beside a row. */
 export function harnessTag(id: HarnessId): string {
-  return id === "codex" ? "codex" : "claude";
+  return harnessName(id).toLowerCase();
 }
 
 export type Availability =
@@ -147,6 +207,7 @@ export function installed(): HarnessId[] {
 
 /** Why no harness can be started, or null when one can. */
 export function unavailableReason(): string | null {
+  if (HARNESSES.length === 0) return harnessLoad.error ?? "No agents are described by Chord's core.";
   switch (harnesses.availability) {
     case "unknown":
       return "Looking for Claude Code and Codex…";
@@ -162,6 +223,13 @@ export function unavailableReason(): string | null {
     case "ready":
       return null;
   }
+}
+
+/** Test seam: no harness is described, as before the core answers. */
+export function forgetHarnesses() {
+  HARNESSES.splice(0);
+  for (const id of Object.keys(described)) delete described[id];
+  harnessLoad.error = null;
 }
 
 /** Test seam. */

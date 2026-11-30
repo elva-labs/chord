@@ -1,4 +1,5 @@
 import type { HarnessId } from "$lib/core";
+import { HARNESSES, isHarness } from "$lib/harness.svelte";
 import { catalogName, catalogsOf } from "$lib/modelCatalog.svelte";
 
 /**
@@ -18,14 +19,6 @@ export interface ModelOption {
   /** What is shown. */
   label: string;
 }
-
-export const HARNESS_LABELS: Record<HarnessId, string> = {
-  "claude-code": "Claude",
-  codex: "Codex",
-};
-
-/** The agents in the order they are offered. */
-export const HARNESS_ORDER: HarnessId[] = ["claude-code", "codex"];
 
 /** The name that means whatever model Codex runs by default. */
 export const CODEX_DEFAULT = "default";
@@ -85,10 +78,10 @@ export function sameModel(
 
 /** The agents a model can be chosen from: the installed ones, then any a
     workflow already uses so its choice can be shown. When none is found,
-    both, so a workflow can still be edited. */
+    every one described, so a workflow can still be edited. */
 export function offeredHarnesses(installed: HarnessId[], inUse: HarnessId[]): HarnessId[] {
-  const wanted = installed.length === 0 ? HARNESS_ORDER : installed;
-  return HARNESS_ORDER.filter((agent) => wanted.includes(agent) || inUse.includes(agent));
+  const wanted = installed.length === 0 ? HARNESSES : installed;
+  return HARNESSES.filter((agent) => wanted.includes(agent) || inUse.includes(agent));
 }
 
 /** A model as one string, for a control that holds a single value. */
@@ -100,6 +93,6 @@ export function modelFromKey(key: string): { agent: HarnessId; model: string } |
   const at = key.indexOf(":");
   if (at < 0) return null;
   const agent = key.slice(0, at);
-  if (agent !== "claude-code" && agent !== "codex") return null;
+  if (!isHarness(agent)) return null;
   return { agent, model: key.slice(at + 1) };
 }

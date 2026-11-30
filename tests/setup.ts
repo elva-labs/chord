@@ -1,6 +1,12 @@
 import "@testing-library/jest-dom/vitest";
 import { afterEach, beforeEach, vi } from "vitest";
 import { resetModels } from "$lib/sessionModels";
+import { describeHarnesses } from "$lib/harness.svelte";
+import { fakeIntegrated } from "./fakeIntegrated";
+
+// The harnesses the core describes, known before any test runs as they are
+// before the window draws anything.
+describeHarnesses(fakeIntegrated().harnesses());
 
 // jsdom has no matchMedia, and the theme module asks it what the system prefers.
 if (!window.matchMedia) {

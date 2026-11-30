@@ -16,7 +16,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::workflow::{self, Step, Workflows, AGENTS as HARNESSES};
+use crate::workflow::{self, Step, Workflows};
 
 /// How many teams the settings may hold, how many members and gates one
 /// may have, how many models a member may list, how many globs a gate,
@@ -203,13 +203,7 @@ fn is_word(text: &str) -> bool {
 }
 
 fn check_model(owner: &str, model: &Model) -> Result<(), String> {
-    if !HARNESSES.contains(&model.harness.as_str()) {
-        return Err(format!(
-            "{owner} names the harness {:?}, which is one of {}",
-            model.harness,
-            HARNESSES.join(", ")
-        ));
-    }
+    workflow::check_harness(&crate::adapter::agent_ids(), owner, &model.harness)?;
     if !is_word(&model.model) {
         return Err(format!(
             "{owner} names a model that is one word, {LONGEST_WORD} characters at most, not {:?}",

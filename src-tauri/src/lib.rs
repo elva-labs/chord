@@ -104,6 +104,23 @@ async fn setup_checks(core: State<'_, Arc<Core>>, fresh: Option<bool>) -> Result
     blocking(move || core.setup_checks(fresh).and_then(value)).await
 }
 
+/// The harnesses the core on the machine `path` is on drives, described:
+/// this machine's when no path is given.
+#[tauri::command]
+async fn agent_harnesses(
+    remotes: State<'_, Arc<Remotes>>,
+    path: Option<String>,
+) -> Result<Value, String> {
+    let remotes = Arc::clone(&remotes);
+    blocking(move || match path.as_deref().map(route) {
+        None | Some(Route::Local(_)) => value(chord_core::adapter::harnesses()),
+        Some(Route::Remote { host, .. }) => remotes
+            .connection(&host)?
+            .call("agent_harnesses", Value::Null),
+    })
+    .await
+}
+
 #[tauri::command]
 async fn agent_detect(core: State<'_, Arc<Core>>, id: String) -> Result<Value, String> {
     let core = Arc::clone(&core);
@@ -2822,6 +2839,7 @@ pub fn run() {
             welcome::welcome_show,
             welcome::about_open,
             welcome::about_info,
+            agent_harnesses,
             agent_detect,
             read_media,
             keep_media,

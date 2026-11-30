@@ -3,6 +3,7 @@ import { untrack } from "svelte";
 import { core, type HarnessId, type ProjectInfo, type Workflow } from "$lib/core";
 import { closeOwner } from "$lib/browser.svelte";
 import { lastSegment } from "$lib/paths";
+import { harnessLoad } from "$lib/harness.svelte";
 import { accountToStart } from "$lib/accounts.svelte";
 import { focusPane } from "$lib/layout.svelte";
 import {
@@ -513,6 +514,7 @@ export function restoredInFront() {
  */
 export async function restore(): Promise<Map<string, Promise<void>>> {
   const arriving = new Map<string, Promise<void>>();
+  if (harnessLoad.error !== null) workspace.error = harnessLoad.error;
   let raw: string | null = null;
   try {
     raw = localStorage.getItem(KEY);

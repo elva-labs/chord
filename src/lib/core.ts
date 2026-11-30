@@ -23,16 +23,36 @@ import { playChime } from "$lib/chime";
 /** The agents the core knows how to drive. */
 export type HarnessId = "claude-code" | "codex";
 
+/** What a harness can do, as the core says. */
+export interface HarnessCaps {
+  resumable: boolean;
+  titles: boolean;
+  acp: boolean;
+  /** Can run as an integrated session, drawn by the window. */
+  integrated: boolean;
+}
+
+/** A harness as the core describes it: every list and label naming a
+    harness in the window is built from these. */
+export interface HarnessDescriptor {
+  id: HarnessId;
+  /** Its name as a product, such as Claude Code. */
+  product: string;
+  /** Its short name, such as Claude. */
+  name: string;
+  /** The program looked up on the PATH. */
+  binary: string;
+  /** The variable it reads its configuration directory from. */
+  dirVar: string;
+  /** Its configuration directory under the home when that variable is not set. */
+  defaultDir: string;
+  caps: HarnessCaps;
+}
+
 export interface DetectReport {
   id: string;
   path: string | null;
-  caps: {
-    resumable: boolean;
-    titles: boolean;
-    acp: boolean;
-    /** Can run as an integrated session, drawn by the window. */
-    integrated: boolean;
-  } | null;
+  caps: HarnessCaps | null;
   /** False when the login shell could not be read, which changes what a
       missing binary means. */
   fromLoginShell: boolean;
@@ -2038,6 +2058,9 @@ export interface StoredSettings {
 }
 
 export interface Core {
+  /** The harnesses the core drives, described: this machine's core's, or
+      with `path` the core's on the machine that path is on. */
+  harnesses(path?: string): Promise<HarnessDescriptor[]>;
   detect(agent: string): Promise<DetectReport>;
   /** Looks for the agents and git on the login shell's PATH. Nothing is
       sent anywhere and no agent is asked anything. Fresh reads the login
@@ -2740,6 +2763,7 @@ export function toBytes(payload: unknown): Uint8Array {
 }
 
 const tauriCore: Core = {
+  harnesses: (path) => invoke<HarnessDescriptor[]>("agent_harnesses", { path: path ?? null }),
   detect: (agent) => invoke<DetectReport>("agent_detect", { id: agent }),
   setupChecks: (fresh) => invoke<Setup>("setup_checks", { fresh: fresh ?? false }),
   welcomeContinue: (motion) => invoke("welcome_continue", { motion: motion ?? false }),
@@ -3227,6 +3251,9 @@ const tauriCore: Core = {
 
 /** What the app does when there is no core behind it: say so, do nothing. */
 const detachedCore: Core = {
+  async harnesses() {
+    return [];
+  },
   async detect(agent) {
     return { id: agent, path: null, caps: null, fromLoginShell: false };
   },

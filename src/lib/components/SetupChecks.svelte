@@ -8,6 +8,7 @@
   import { SvelteSet } from "svelte/reactivity";
   import { risen } from "$lib/blade";
   import { core } from "$lib/core";
+  import { HARNESSES, harnessDescriptor, harnessLabel } from "$lib/harness.svelte";
   import { setup } from "$lib/setup.svelte";
   import { groups, type Icon, type SetupRow } from "$lib/setupRows";
   import CopyButton from "./CopyButton.svelte";
@@ -38,7 +39,7 @@
     open: false,
   });
   const PENDING = {
-    agents: [pending("claude-code", "Claude Code", "claude"), pending("codex", "Codex", "codex")],
+    agents: HARNESSES.map((id) => pending(id, harnessLabel(id), harnessDescriptor(id)?.binary ?? id)),
     tools: [pending("git", "git", null)],
   };
 

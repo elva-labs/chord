@@ -10,6 +10,16 @@ and an id to resume by. An agent, in Chord, is a role a session takes on
 rather than the program it runs in; the
 [settings](reference/settings.md#agents) keep them.
 
+Each harness is described by the core as plain data: its id, its name as a
+product and its short name, its binary, the variable that names its
+configuration directory and that directory's default under the home, and
+what it can do. The harnesses a workflow or an agent may name, the start and
+settings tools' choices and the setup checks are built from these
+descriptions, and in the window so are the order harnesses are offered in and
+the names they go by. The window asks the core for them before it draws
+anything. The app and a remote machine's core run the same version, so the
+list is that machine's too.
+
 |               | Claude Code                                                        | Codex CLI                                                |
 | ------------- | ------------------------------------------------------------------ | -------------------------------------------------------- |
 | Binary        | `claude`, on the login shell's PATH                                | `codex`, likewise                                        |

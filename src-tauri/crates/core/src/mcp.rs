@@ -898,7 +898,7 @@ pub fn settings_change_tool() -> Value {
                     "description": "A whole workflow that replaces the one of its name or adds one: a name, the orchestrator's model, and steps in order. The settings tool says what a step holds and what each field takes.",
                     "properties": {
                         "name": { "type": "string" },
-                        "orchestrator": { "type": "object", "properties": { "agent": { "type": "string", "enum": ["claude-code", "codex"] }, "model": { "type": "string" } }, "required": ["agent", "model"] },
+                        "orchestrator": { "type": "object", "properties": { "agent": { "type": "string", "enum": crate::adapter::agent_ids() }, "model": { "type": "string" } }, "required": ["agent", "model"] },
                         "steps": { "type": "array", "items": { "type": "object" } }
                     },
                     "required": ["name", "orchestrator", "steps"]
@@ -1033,6 +1033,28 @@ pub fn sessions_tool() -> Value {
     })
 }
 
+/// The harnesses' product names as a sentence lists them: "A", "A or B",
+/// "A, B or C".
+fn either<'a>(names: impl IntoIterator<Item = &'a str>) -> String {
+    let names: Vec<&str> = names.into_iter().collect();
+    match names.split_last() {
+        None => String::new(),
+        Some((last, [])) => last.to_string(),
+        Some((last, rest)) => format!("{} or {last}", rest.join(", ")),
+    }
+}
+
+/// The start tool's `harness`: one of the harnesses described, named in
+/// its text by product.
+fn harness_schema(harnesses: &[crate::adapter::Harness]) -> Value {
+    let products = either(harnesses.iter().map(|harness| harness.product));
+    json!({
+        "type": "string",
+        "enum": harnesses.iter().map(|harness| harness.id).collect::<Vec<_>>(),
+        "description": format!("Which harness to run the session in, {products}. Required with a model, since a model's name belongs to one harness. The one this project last used when left out otherwise."),
+    })
+}
+
 /// The start tool as the agent sees it.
 pub fn start_tool() -> Value {
     json!({
@@ -1044,7 +1066,7 @@ pub fn start_tool() -> Value {
                 "project": { "type": "string", "description": "The project's path, as the projects tool gives it." },
                 "prompt": { "type": "string", "description": "What the session is to do, whole: it knows nothing of this conversation. Never a placeholder to fill in with send afterwards, and nothing of your own housekeeping: no session links, attribution lines or footers, since every session reads the user's instruction files as you do. Every session is asked to end with a short report, so the prompt need not ask for one." },
                 "name": { "type": "string", "description": "A few words naming the work, the way a commit subject reads: the session's row and its worktree take the name." },
-                "harness": { "type": "string", "enum": ["claude-code", "codex"], "description": "Which harness to run the session in, Claude Code or Codex. Required with a model, since a model's name belongs to one harness. The one this project last used when left out otherwise." },
+                "harness": harness_schema(&crate::adapter::harnesses()),
                 "agent": { "type": "string", "description": "An agent of the user's for the session to work as, by its title, such as Reviewer: the session is told the agent's description ahead of the prompt, reads only where the agent does, and runs on the agent's model and effort unless the start or its step names another harness or model. Only for a harness that runs as a conversation in Chord; a title there is no agent of is refused with the ones there are. Left out, the session works as none. A harness's name, claude-code or codex, is still read as harness for one more release." },
                 "model": { "type": "string", "description": "The model to run the session on, by the name the harness takes on its command line: an alias such as sonnet or opus, or a model's full name. The harness is named with it, since a model's name belongs to one harness. Chosen here, before the session's first turn, rather than sent to it afterwards. The harness's own default when left out." },
                 "account": { "type": "string", "description": "The account to run the session under, by the name the user gave it in Chord's settings, or Default for the harnesses' own login: a login kept apart from the others. Left out, it is the one you run under when the user started you under an account other than your project's, and the project's own otherwise. Name one only when the user asked for the work under a particular account, or to move work to the other login once the one you run under has reached its usage limit; a start under another account than yours is put to the user." },
@@ -2736,6 +2758,20 @@ fn run_text(state: &crate::run::State) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn names_are_listed_as_a_sentence_lists_them() {
+        assert_eq!(super::either([]), "");
+        assert_eq!(super::either(["Claude Code"]), "Claude Code");
+        assert_eq!(
+            super::either(["Claude Code", "Codex"]),
+            "Claude Code or Codex"
+        );
+        assert_eq!(
+            super::either(["Claude Code", "Codex", "Gemini CLI"]),
+            "Claude Code, Codex or Gemini CLI"
+        );
+    }
+
     use super::*;
     use crate::scratch::Scratch;
 
@@ -3690,6 +3726,10 @@ mod tests {
         assert_eq!(
             start["inputSchema"]["properties"]["harness"]["enum"],
             json!(["claude-code", "codex"])
+        );
+        assert_eq!(
+            start["inputSchema"]["properties"]["harness"]["description"],
+            "Which harness to run the session in, Claude Code or Codex. Required with a model, since a model's name belongs to one harness. The one this project last used when left out otherwise."
         );
         assert!(start["inputSchema"]["properties"]["agent"]["enum"].is_null());
         assert!(start["inputSchema"]["properties"]["agent"]["description"]
@@ -5419,5 +5459,35 @@ mod tests {
             .filter(|request| matches!(request, Request::Run(_)))
             .count();
         assert_eq!(told, 2, "the approval and the keep each told the window");
+    }
+
+    #[test]
+    fn the_harnesses_a_start_and_a_workflow_name_are_the_ones_described() {
+        let mut harnesses = crate::adapter::harnesses();
+        harnesses.push(crate::adapter::Harness {
+            id: "gemini",
+            product: "Gemini CLI",
+            name: "Gemini",
+            binary: "gemini",
+            dir_var: "GEMINI_CLI_HOME",
+            default_dir: ".gemini",
+            caps: crate::adapter::CODEX_HARNESS.caps,
+        });
+        let schema = harness_schema(&harnesses);
+        assert_eq!(schema["enum"], json!(["claude-code", "codex", "gemini"]));
+        assert!(schema["description"]
+            .as_str()
+            .unwrap()
+            .starts_with("Which harness to run the session in, Claude Code, Codex or Gemini CLI."));
+
+        assert_eq!(
+            start_tool()["inputSchema"]["properties"]["harness"],
+            harness_schema(&crate::adapter::harnesses())
+        );
+        assert_eq!(
+            settings_change_tool()["inputSchema"]["properties"]["workflow"]["properties"]
+                ["orchestrator"]["properties"]["agent"]["enum"],
+            json!(crate::adapter::agent_ids())
+        );
     }
 }
