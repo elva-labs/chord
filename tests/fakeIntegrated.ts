@@ -405,69 +405,6 @@ export interface FakeIntegrated {
  * Builds the fake. Self-contained on purpose: the browser tests hand its
  * source to the page as it is, so it may refer to nothing outside itself.
  */
-const CAPS = { resumable: true, titles: true, acp: false, integrated: true };
-
-/** A permission mode as the core describes it, kept under its own id. */
-const described = (
-  id: string,
-  label: string,
-  standing: number,
-  more: Partial<HarnessMode> = {},
-): HarnessMode => ({
-  id,
-  label,
-  description: null,
-  standing,
-  startable: true,
-  kept: standing > 0 && standing < 5,
-  asksFirst: false,
-  storedAs: null,
-  ...more,
-});
-
-/** The harnesses as the core describes them: Claude Code and Codex, with
-    their modes in the order their menus offer them. */
-const HARNESSES: HarnessDescriptor[] = [
-  {
-    id: "claude-code",
-    product: "Claude Code",
-    name: "Claude",
-    binary: "claude",
-    dirVar: "CLAUDE_CONFIG_DIR",
-    defaultDir: ".claude",
-    caps: CAPS,
-    modes: [
-      described("default", "Default", 1, { asksFirst: true }),
-      described("acceptEdits", "Accept edits", 2),
-      described("plan", "Plan", 0),
-      described("auto", "Auto", 4),
-      described("dontAsk", "Don't ask", 1),
-      described("bypassPermissions", "Bypass permissions", 5, { startable: false }),
-    ],
-  },
-  {
-    id: "codex",
-    product: "Codex",
-    name: "Codex",
-    binary: "codex",
-    dirVar: "CODEX_HOME",
-    defaultDir: ".codex",
-    caps: CAPS,
-    modes: [
-      described("read-only", "Read only", 1, {
-        asksFirst: true,
-        description: "Reads, and asks before it changes anything",
-      }),
-      described("auto", "Auto", 3, { description: "Works in the project, and asks you before going outside it" }),
-      described("auto-review", "Auto review", 4, {
-        description: "Works in the project, and Codex's reviewer decides what goes outside it",
-        storedAs: { mode: "auto", reviewer: "auto_review" },
-      }),
-      described("full-access", "Full access", 5, { description: "Works anywhere without asking" }),
-    ],
-  },
-];
-
 export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegrated {
   type Asking = Extract<IntegratedEventBody, { type: "permissionAsked" | "questionAsked" }>;
   type Told = Extract<IntegratedEventBody, { type: "message" }>;
@@ -533,6 +470,68 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
   // The core's limits on what goes to the window.
   const OUTPUT_KEEP = 64 * 1024;
   const CONTENT_KEEP = 256 * 1024;
+  const CAPS = { resumable: true, titles: true, acp: false, integrated: true };
+
+  /** A permission mode as the core describes it, kept under its own id. */
+  const described = (
+    id: string,
+    label: string,
+    standing: number,
+    more: Partial<HarnessMode> = {},
+  ): HarnessMode => ({
+    id,
+    label,
+    description: null,
+    standing,
+    startable: true,
+    kept: standing > 0 && standing < 5,
+    asksFirst: false,
+    storedAs: null,
+    ...more,
+  });
+
+  /** The harnesses as the core describes them: Claude Code and Codex, with
+      their modes in the order their menus offer them. */
+  const HARNESSES: HarnessDescriptor[] = [
+    {
+      id: "claude-code",
+      product: "Claude Code",
+      name: "Claude",
+      binary: "claude",
+      dirVar: "CLAUDE_CONFIG_DIR",
+      defaultDir: ".claude",
+      caps: CAPS,
+      modes: [
+        described("default", "Default", 1, { asksFirst: true }),
+        described("acceptEdits", "Accept edits", 2),
+        described("plan", "Plan", 0),
+        described("auto", "Auto", 4),
+        described("dontAsk", "Don't ask", 1),
+        described("bypassPermissions", "Bypass permissions", 5, { startable: false }),
+      ],
+    },
+    {
+      id: "codex",
+      product: "Codex",
+      name: "Codex",
+      binary: "codex",
+      dirVar: "CODEX_HOME",
+      defaultDir: ".codex",
+      caps: CAPS,
+      modes: [
+        described("read-only", "Read only", 1, {
+          asksFirst: true,
+          description: "Reads, and asks before it changes anything",
+        }),
+        described("auto", "Auto", 3, { description: "Works in the project, and asks you before going outside it" }),
+        described("auto-review", "Auto review", 4, {
+          description: "Works in the project, and Codex's reviewer decides what goes outside it",
+          storedAs: { mode: "auto", reviewer: "auto_review" },
+        }),
+        described("full-access", "Full access", 5, { description: "Works anywhere without asking" }),
+      ],
+    },
+  ];
   /** A harness's menu of modes, as its sessions offer it when ready. */
   const menu = (harness: HarnessDescriptor) =>
     harness.modes
