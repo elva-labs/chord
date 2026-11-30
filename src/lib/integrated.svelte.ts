@@ -224,6 +224,10 @@ export class Link {
       just picked. The session counts as ready meanwhile: a message sent
       waits for the new run, and a change of model or mode is made on it. */
   restarting = $state(false);
+  /** Messages sent while the run behind the row starts again, in the order
+      sent: each goes to the new run once it is up, or fails with why there
+      is none. */
+  queued: { go: (handle: string) => void; miss: (error: unknown) => void }[] = [];
   /** The agent's word that the usage limit refused the running turn, as
       it came just before the turn's end: the window used up and when it
       starts over, in seconds. */
@@ -286,6 +290,11 @@ const byHandle = new Map<string, string>();
 const early = new Map<string, { at: number; events: IntegratedEventBody[] }>();
 /** Ids this window stopped, whose last events are let go. */
 const stopped = new Set<string>();
+/** What waits on the end of a run this window stopped, by the core's id. */
+const ending = new Map<string, () => void>();
+
+/** How long a run started again waits for the run it stops to end. */
+const END_WAIT = 20_000;
 
 /** How long unclaimed events are kept, and how many for one id. */
 const EARLY_FOR = 120_000;
@@ -338,7 +347,12 @@ export async function listenIntegrated(): Promise<() => void> {
 export function heard(event: IntegratedEvent) {
   const { id, ...body } = event;
   if (stopped.has(id)) {
-    if (body.type === "ended") stopped.delete(id);
+    if (body.type === "ended") {
+      stopped.delete(id);
+      const done = ending.get(id);
+      ending.delete(id);
+      done?.();
+    }
     return;
   }
   const key = byHandle.get(id);
@@ -994,7 +1008,7 @@ async function restart(key: string, session: Session, link: Link) {
   } catch (error) {
     startFailed(key, link, error);
     link.after = null;
-    link.restarting = false;
+    upAgain(link, error);
     return;
   }
   // A pick made while this run came up starts it again at once, and what
@@ -1004,16 +1018,41 @@ async function restart(key: string, session: Session, link: Link) {
     settleRun(key);
     return;
   }
+  await applyAfter(key, link, true);
+  upAgain(link);
+  settleRun(key);
+}
+
+/** Makes on the run now behind the row what was asked while it started
+    again, before a message waiting for it is sent: as the user's choice
+    where `chosen` says so. */
+async function applyAfter(key: string, link: Link, chosen: boolean) {
   const change = link.after;
   link.after = null;
-  if (change !== null && link.handle !== null) {
-    // Made before a message waiting for the new run is sent.
-    link.busy = true;
-    await configure(key, change);
-    link.busy = false;
+  if (change === null || link.handle === null) return;
+  link.busy = true;
+  await configure(key, change, chosen);
+  link.busy = false;
+}
+
+/** The run behind the row is up again, or did not come up: the messages
+    sent meanwhile go to it in the order sent, or fail with `error`, before
+    the row takes messages as it did. */
+function upAgain(link: Link, error: unknown = null) {
+  const handle = link.handle;
+  for (const { go, miss } of link.queued.splice(0)) {
+    if (handle !== null) go(handle);
+    else miss(error ?? new Error("the session did not start again"));
   }
   link.restarting = false;
-  settleRun(key);
+}
+
+/** Whether a row takes a message now: its run is up, or starting again,
+    when the message waits for the new run. */
+export function takesMessage(key: string): boolean {
+  const link = links.get(key);
+  if (link === undefined) return false;
+  return link.handle !== null || (link.restarting && byKey(key)?.status === "running");
 }
 
 /** The mode a session starts in: the one it last ran in, where the window
@@ -1423,18 +1462,21 @@ export function sendAsWorkbench(key: string, text: string, lost: () => void): st
 /** Sends a message to the agent: the user's, or with `from` another
     session's, which the thread then shows under that session's name. The
     user's goes with the workbench's note on the sessions it started ahead
-    of their words, when there is one. */
+    of their words, when there is one. While the run starts again, the
+    message waits for the new run. `composed` says it was written in the
+    composer, which takes its words back where the new run never comes up. */
 export function send(
   key: string,
   words: string,
   images: IntegratedImage[] = [],
   from: string | null = null,
   mentions: readonly Sent[] = [],
+  composed = false,
 ): string | null {
   words = withoutArrowControls(words);
   const link = links.get(key);
   const session = byKey(key);
-  if (link === undefined || link.handle === null || session === null) return null;
+  if (link === undefined || session === null || !takesMessage(key)) return null;
   if (words.trim() === "" && images.length === 0) return null;
   // Decided before the message counts as on its way.
   const anew = newFigure(key);
@@ -1494,7 +1536,6 @@ export function send(
     .join("\n\n");
   const sent = [...carried.flatMap((said) => said.images), ...images];
   const id = crypto.randomUUID();
-  if (anew !== null) link.conversation.apply({ type: "notice", level: "info", message: anew.said });
   mentionedIn(id, mentions);
   if (from === null) typedAs(id, words.length, images.length);
   if (lost > 0) leftOut(id, lost);
@@ -1541,14 +1582,23 @@ export function send(
     if (briefing !== null) briefingBack(key, briefing);
     if (agent !== null) agentAheadBack(key, agent);
   };
-  if (anew === null) core().integratedSend(link.handle, id, text, sent).catch(missed);
-  else
-    void startAnew(key, link, session)
-      .then(() => {
-        if (link.handle === null) throw new Error("the session did not start again");
-        return core().integratedSend(link.handle, id, text, sent);
-      })
-      .catch(missed);
+  const go = (handle: string) => {
+    core().integratedSend(handle, id, text, sent).catch(missed);
+  };
+  // The user's words, where the run they waited for never came up, go back
+  // to the composer they were written in.
+  const miss = (error: unknown) => {
+    missed(error);
+    const said = link.conversation.messages[id];
+    if (!composed || said === undefined) return;
+    restore(key, said, "end");
+    link.nowError = `Not sent: ${message(error)}`;
+  };
+  if (link.handle !== null && anew === null) go(link.handle);
+  else {
+    link.queued.push({ go, miss });
+    if (anew !== null) void startAnew(key, link, anew);
+  }
   return id;
 }
 
@@ -1561,7 +1611,7 @@ export function send(
  * figure wins over any given. Null where the message goes to the run as
  * it is.
  */
-export function newFigure(key: string): { said: string } | null {
+function newFigure(key: string): { said: string } | null {
   const found = atRest(key);
   if (found === null || found.link.restarting) return null;
   const { session, link } = found;
@@ -1580,29 +1630,85 @@ export function newFigure(key: string): { said: string } | null {
  * Starts a row's run at rest again as a resume of its own conversation,
  * the way a resumed row starts, so it takes what the settings say now:
  * its model, effort, mode, account, folder and workflow stay as a resume
- * keeps them, and nothing goes on from notes. The row counts as starting
- * again until it is up, so a message the user sends meanwhile waits for
- * the new run.
+ * keeps them, and nothing goes on from notes. The run is stopped, and the
+ * new one started once it has ended; one still there after a while is
+ * left as it was, and what was sent meanwhile goes to it. The row counts
+ * as starting again until then, so every message sent meanwhile waits for
+ * the run that follows, in the order sent. A mode, model or effort asked
+ * of the run being left and not answered yet, or asked meanwhile, is made
+ * on the new run: the mode as it starts, the rest before the first
+ * message goes. The thread says so once the new run is up.
  */
-async function startAnew(key: string, link: Link, session: Session): Promise<void> {
+async function startAnew(key: string, link: Link, figure: { said: string }): Promise<void> {
   const handle = link.handle;
-  if (handle === null || session.id === null) return;
-  session.resumedFrom = session.id;
+  if (handle === null) return;
   link.restarting = true;
+  link.busy = true;
+  const asked: Change = Object.assign({}, ...link.unanswered);
+  link.unanswered.clear();
+  const carried: Change = { ...asked, ...link.after };
+  link.after = Object.keys(carried).length === 0 ? null : carried;
   link.handle = null;
   byHandle.delete(handle);
   stopped.add(handle);
-  core()
-    .integratedStop(handle)
-    .catch(() => {});
-  link.busy = true;
-  try {
-    await begin(key, link, session, toldFor(session));
-  } catch (error) {
-    startFailed(key, link, error);
-  } finally {
-    link.restarting = false;
+  const gone = await endOf(handle);
+  const row = byKey(key);
+  // The row was closed meanwhile: nothing owns the messages now.
+  if (row === null) {
+    link.busy = false;
+    upAgain(link);
+    return;
   }
+  if (!gone) {
+    stopped.delete(handle);
+    link.handle = handle;
+    byHandle.set(handle, key);
+    link.busy = false;
+  } else {
+    const { mode, ...rest } = link.after ?? {};
+    if (mode !== undefined) link.conversation.settings = { ...link.conversation.settings, mode };
+    link.after = Object.keys(rest).length === 0 ? null : rest;
+    const granted = link.granted.length > 0;
+    row.resumedFrom = row.id;
+    try {
+      await begin(key, link, row, toldFor(row));
+    } catch (error) {
+      startFailed(key, link, error);
+      link.after = null;
+      upAgain(link, error);
+      return;
+    }
+    if (link.handle !== null) {
+      const again = granted ? " What was allowed for the rest of the last run is asked again." : "";
+      link.conversation.apply({ type: "notice", level: "info", message: `${figure.said}${again}` });
+    }
+  }
+  await applyAfter(key, link, false);
+  upAgain(link);
+}
+
+/** Stops a run, and resolves once it has ended: false where it has not
+    ended in time. A run the core no longer has has ended. */
+function endOf(handle: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      ending.delete(handle);
+      resolve(false);
+    }, END_WAIT);
+    const done = () => {
+      clearTimeout(timer);
+      resolve(true);
+    };
+    ending.set(handle, done);
+    core()
+      .integratedStop(handle)
+      .catch(() => {
+        if (ending.get(handle) !== done) return;
+        ending.delete(handle);
+        stopped.delete(handle);
+        done();
+      });
+  });
 }
 
 /** Runs a line the user typed after a `!`, without it, in the session's
@@ -1844,10 +1950,12 @@ async function startFresh(
     await begin(key, link, row, toldFor(row));
   } catch (error) {
     startFailed(key, link, error);
+    link.after = null;
+    upAgain(link, error);
     return false;
-  } finally {
-    link.restarting = false;
   }
+  await applyAfter(key, link, true);
+  upAgain(link);
   return true;
 }
 

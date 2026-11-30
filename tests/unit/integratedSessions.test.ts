@@ -6,6 +6,7 @@ import {
   configure,
   conversationOf,
   follow,
+  goBack,
   goOnAfterLimit,
   goOnIfCold,
   handleOf,
@@ -28,6 +29,7 @@ import {
   stopCommand,
   takeBack,
   takeBackCommand,
+  takesMessage,
   trust,
   unspoken,
   workAs,
@@ -3338,15 +3340,23 @@ describe("a new conversation put under a workflow", () => {
     const link = linkFor(row.key);
     expect(link.restarting).toBe(true);
     expect(handleOf(row.key)).toBeNull();
-    // Nothing reaches the run being left, or the one not up yet.
-    expect(send(row.key, "too soon")).toBeNull();
+    // Nothing reaches the run being left, or the one not up yet: a message
+    // sent meanwhile waits for the new run, and goes once the change of
+    // mode asked meanwhile is made on it.
+    const early = send(row.key, "too soon");
+    expect(early).not.toBeNull();
+    expect(fake.calls.filter((call) => call.method === "send")).toEqual([]);
     await configure(row.key, { mode: "plan" });
     await gate.next();
     await vi.waitFor(() => expect(link.restarting).toBe(false));
     await vi.waitFor(() => expect(conversationOf(row.key).settings.mode).toBe("plan"));
+    expect(
+      fake.calls.filter((call) => call.method === "configure" || call.method === "send").map((call) => call.method),
+    ).toEqual(["configure", "send"]);
     expect(fake.calls.filter((call) => call.method === "configure")).toEqual([
       { method: "configure", id: "int-2", settings: { mode: "plan" } },
     ]);
+    expect(fake.calls.find((call) => call.method === "send")).toMatchObject({ id: "int-2", text: "too soon" });
   });
 
   it("keeps the mode chosen with the same agent, and starts another agent as its own settings say", async () => {
@@ -4094,5 +4104,251 @@ describe("a running Claude Code session whose figure to compact at changed", () 
     const { token: _again, ...kept } = again;
     const { token: _resumed, ...same } = resumed;
     expect(same).toEqual(kept);
+  });
+
+  /** The core's seam, for a test to hold or fail what it answers. */
+  const seam = () =>
+    (window as unknown as { __CHORD_CORE__: Record<string, (...args: never[]) => unknown> }).__CHORD_CORE__;
+
+  /** Says whether the run was started again, after a message sent once
+      the figure changed. */
+  async function relaunchedBy(key: string, words = "next") {
+    compactAt.own = 400_000;
+    send(key, words);
+    await settled();
+    await settled();
+    return starts().length > 1;
+  }
+
+  it("sends what is sent while it starts again after the message that started it, in the order sent", async () => {
+    const { key } = await resting();
+    const sendNow = seam().integratedSend;
+    const restartingAt: boolean[] = [];
+    seam().integratedSend = ((...args: never[]) => {
+      restartingAt.push(linkFor(key).restarting);
+      return sendNow(...args);
+    }) as never;
+    compactAt.own = 400_000;
+    send(key, "next");
+    expect(linkFor(key).restarting).toBe(true);
+    expect(takesMessage(key)).toBe(true);
+    // Another session's line, and the user's, wait for the new run.
+    expect(send(key, "from the starter", [], "Starter")).not.toBeNull();
+    expect(send(key, "and mine")).not.toBeNull();
+    await vi.waitFor(() => expect(linkFor(key).restarting).toBe(false));
+    const after = sends().slice(1);
+    expect(after.map((call) => call.text.split("\n\n").at(-1))).toEqual(["next", "from the starter", "and mine"]);
+    expect(after.every((call) => call.id === handleOf(key))).toBe(true);
+    // All went before the row took messages as before, so a message the
+    // composer held for the new run goes after them.
+    expect(restartingAt).toEqual([true, true, true]);
+    expect(starts()).toHaveLength(2);
+  });
+
+  it("starts the new run in a mode asked of the old one and not answered, and makes an effort asked so on it", async () => {
+    const { key } = await resting();
+    const configureNow = seam().integratedConfigure;
+    seam().integratedConfigure = (() => new Promise(() => {})) as never;
+    void configure(key, { mode: "plan" });
+    void configure(key, { effort: "low" });
+    await settled();
+    seam().integratedConfigure = configureNow;
+    compactAt.own = 400_000;
+    send(key, "next");
+    await vi.waitFor(() => expect(sends().at(-1)?.text).toBe("next"));
+    expect(starts()[1].options.mode).toBe("plan");
+    expect(conversationOf(key).settings.mode).toBe("plan");
+    const handle = handleOf(key)!;
+    const made = fake.calls.filter((call) => call.method === "configure" || call.method === "send").slice(-2);
+    expect(made).toMatchObject([
+      { method: "configure", id: handle, settings: { effort: "low" } },
+      { method: "send", id: handle, text: "next" },
+    ]);
+  });
+
+  it("makes a change asked while it starts again on the new run before the message goes", async () => {
+    const { key } = await resting();
+    const startNow = seam().integratedStart;
+    let release = () => {};
+    seam().integratedStart = ((options: never) =>
+      new Promise((resolve) => (release = () => resolve(startNow(options))))) as never;
+    compactAt.own = 400_000;
+    send(key, "next");
+    await vi.waitFor(() => expect(starts()).toHaveLength(1));
+    await settled();
+    await configure(key, { effort: "low" });
+    expect(linkFor(key).after).toEqual({ effort: "low" });
+    release();
+    await vi.waitFor(() => expect(sends().at(-1)?.text).toBe("next"));
+    const handle = handleOf(key)!;
+    const made = fake.calls.filter((call) => call.method === "configure" || call.method === "send").slice(-2);
+    expect(made).toMatchObject([
+      { method: "configure", id: handle, settings: { effort: "low" } },
+      { method: "send", id: handle },
+    ]);
+    expect(linkFor(key).after).toBeNull();
+  });
+
+  it("starts the new run only once the old one has ended", async () => {
+    const { key, handle } = await resting();
+    const stopNow = seam().integratedStop;
+    let end = () => {};
+    seam().integratedStop = (async (id: string) => {
+      fake.calls.push({ method: "stop", id } as never);
+      end = () => fake.end(id, true);
+    }) as never;
+    compactAt.own = 400_000;
+    send(key, "next");
+    await settled();
+    await settled();
+    expect(stops()).toMatchObject([{ id: handle }]);
+    expect(starts()).toHaveLength(1);
+    end();
+    await vi.waitFor(() => expect(sends().at(-1)?.text).toBe("next"));
+    expect(starts()).toHaveLength(2);
+    expect(byKey(key)!.status).toBe("running");
+    seam().integratedStop = stopNow;
+  });
+
+  it("leaves a run that does not end in time as it is, and sends the message to it", async () => {
+    const { key, handle } = await resting();
+    seam().integratedStop = (async () => {}) as never;
+    vi.useFakeTimers();
+    try {
+      compactAt.own = 400_000;
+      send(key, "next");
+      await vi.advanceTimersByTimeAsync(19_000);
+      expect(linkFor(key).restarting).toBe(true);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(starts()).toHaveLength(1);
+      expect(handleOf(key)).toBe(handle);
+      expect(sends().at(-1)).toMatchObject({ id: handle, text: "next" });
+      expect(linkFor(key).restarting).toBe(false);
+      const notes = conversationOf(key).entries.filter((entry) => entry.kind === "note");
+      expect(notes).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("says in the thread once the new run is up, and that what was allowed for the last run is asked again", async () => {
+    const { key } = await resting();
+    linkFor(key).granted = ["Bash(npm test)"];
+    compactAt.own = 400_000;
+    send(key, "next");
+    // Nothing is said while the new run is not up.
+    expect(conversationOf(key).entries.filter((entry) => entry.kind === "note")).toHaveLength(0);
+    await vi.waitFor(() => expect(sends().at(-1)?.text).toBe("next"));
+    const notes = conversationOf(key).entries.flatMap((entry) => (entry.kind === "note" ? [entry.text] : []));
+    expect(notes).toEqual([
+      "Claude Code started again on this conversation to compact at 400,000 tokens, as the settings now say. What was allowed for the rest of the last run is asked again.",
+    ]);
+  });
+
+  it("fails the messages with why the new run did not start, and puts the user's words back in the composer", async () => {
+    const { key } = await resting();
+    seam().integratedStart = (async () => {
+      throw new Error("resume refused");
+    }) as never;
+    compactAt.own = 400_000;
+    const mine = send(key, "next", [], null, [], true)!;
+    const theirs = send(key, "from the starter", [], "Starter")!;
+    await vi.waitFor(() => expect(linkFor(key).restarting).toBe(false));
+    const conversation = conversationOf(key);
+    expect(conversation.messages[mine]).toBeUndefined();
+    expect(linkFor(key).draft).toBe("next");
+    expect(linkFor(key).nowError).toBe("Not sent: resume refused");
+    expect(conversation.messages[theirs]).toMatchObject({ state: "failed", error: "resume refused" });
+    expect(conversation.entries.filter((entry) => entry.kind === "note")).toHaveLength(0);
+    expect(byKey(key)!.error).toBe("resume refused");
+  });
+
+  it("leaves the run as it is where the core says nothing of what it was given", async () => {
+    const startNow = seam().integratedStart;
+    seam().integratedStart = (async (options: never) => {
+      const { compactAt: _at, compactsAsSet: _set, ...older } = (await startNow(options)) as Record<string, unknown>;
+      return older;
+    }) as never;
+    const { key, handle } = await resting();
+    expect(await relaunchedBy(key)).toBe(false);
+    expect(sends().at(-1)).toMatchObject({ id: handle, text: "next" });
+  });
+
+  describe("leaves a run that is not at rest as it is", () => {
+    it("while a permission asked waits", async () => {
+      const { key, handle } = await resting();
+      fake.ask(handle, "Bash", { command: "ls" });
+      await settled();
+      expect(await relaunchedBy(key)).toBe(false);
+    });
+
+    it("while a question asked waits", async () => {
+      const { key, handle } = await resting();
+      fake.question(handle, [{ question: "Which?", header: "Pick", options: [{ label: "A" }, { label: "B" }], multiSelect: false }] as never);
+      await settled();
+      expect(await relaunchedBy(key)).toBe(false);
+    });
+
+    it("while a task of its own runs in the background", async () => {
+      const { key, handle } = await resting();
+      fake.task(handle, null, { kind: "shell", background: true, description: "watch" });
+      await settled();
+      expect(await relaunchedBy(key)).toBe(false);
+    });
+
+    it("while a wake-up its last turn scheduled is pending", async () => {
+      const { key, handle } = await resting();
+      send(key, "wake later");
+      fake.startTurn(handle);
+      fake.tool(handle, "ScheduleWakeup", { delaySeconds: 600, prompt: "again" }, "scheduled");
+      fake.endTurn(handle);
+      await settled();
+      expect(await relaunchedBy(key)).toBe(false);
+    });
+
+    it("while a message waits for it", async () => {
+      const { key } = await resting();
+      const sendNow = seam().integratedSend;
+      seam().integratedSend = (() => new Promise(() => {})) as never;
+      send(key, "waiting");
+      seam().integratedSend = sendNow;
+      await settled();
+      expect(conversationOf(key).waiting.length).toBeGreaterThan(0);
+      expect(await relaunchedBy(key)).toBe(false);
+    });
+
+    it("while a command of the user's runs", async () => {
+      const { key } = await resting();
+      run(key, "sleep 10");
+      await settled();
+      expect(await relaunchedBy(key)).toBe(false);
+    });
+
+    it("while going back is on its way", async () => {
+      const { key } = await resting();
+      seam().integratedRewind = (() => new Promise(() => {})) as never;
+      const first = conversationOf(key).order[0];
+      void goBack(key, first, "conversation", []);
+      await settled();
+      expect(linkFor(key).goingBack).not.toBeNull();
+      expect(await relaunchedBy(key)).toBe(false);
+    });
+
+    it("while a briefing from its notes is owed", async () => {
+      const { key, handle } = await started();
+      seam().goingOn = (async () => ({ context: 400_000, idle: 7_200, goesOn: true, briefing: "BRIEFING" })) as never;
+      fake.emit(handle, { type: "context", used: 400_000, size: 1_000_000 });
+      await settled();
+      expect(await goOnIfCold(key, Date.now(), true)).toBe(true);
+      await settled();
+      expect(wentOn(key)).toMatchObject({ briefing: "BRIEFING" });
+      const before = starts().length;
+      compactAt.own = 400_000;
+      send(key, "next");
+      await settled();
+      await settled();
+      expect(starts()).toHaveLength(before);
+      expect(sends().at(-1)!.text).toContain("BRIEFING");
+    });
   });
 });

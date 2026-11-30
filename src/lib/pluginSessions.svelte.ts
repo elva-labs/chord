@@ -27,7 +27,7 @@ import {
 import { say } from "$lib/flash.svelte";
 import { agentNote, holdsAgentNote, holdsUnansweredNote } from "$lib/instructions";
 import { wentOnFrom } from "$lib/goingOn.svelte";
-import { handleOf, send as sendIntegrated } from "$lib/integrated.svelte";
+import { send as sendIntegrated, takesMessage } from "$lib/integrated.svelte";
 import { choose, modelToStart } from "$lib/lastChosen.svelte";
 import { startsIn } from "$lib/orchestratorFolder.svelte";
 import { switches } from "$lib/switches.svelte";
@@ -269,7 +269,7 @@ async function deliver(event: PluginSendEvent): Promise<PluginSentOutcome> {
   const up = byKey(row.key);
   if (up === null || up.status !== "running") return "refused";
   if (integrated) {
-    if (handleOf(up.key) === null) return "refused";
+    if (!takesMessage(up.key)) return "refused";
     if (sendIntegrated(up.key, typed, [], from) === null) return "refused";
     up.turnEnd = null;
     goTo(up.key);

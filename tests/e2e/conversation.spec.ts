@@ -3692,3 +3692,32 @@ test("shows a chip while its value is away from the default, and keeps it only w
   await agent(page, `f.configure("${H}", { mode: "acceptEdits" });`);
   await expect(mode).toBeVisible();
 });
+
+test("says above the next message that Claude Code started again to compact where the settings now say", async ({ page }) => {
+  await openIntegrated(page);
+  await page.getByTestId("composer-input").fill("first");
+  await page.keyboard.press("Enter");
+  await agent(page, `f.turn("${H}", "Done.");`);
+  await page.keyboard.press("ControlOrMeta+,");
+  await page.getByTestId("settings-tab-sessions").click();
+  const own = page.getByTestId("compact-at-own");
+  await own.fill("400000");
+  await own.press("Enter");
+  await expect(own).toHaveValue("400,000");
+  await page.keyboard.press("Escape");
+  await page.getByTestId("composer-input").fill("next");
+  await page.keyboard.press("Enter");
+  const note = page.getByTestId("note").filter({ hasText: "Claude Code started again" });
+  await expect(note).toHaveText(
+    "Claude Code started again on this conversation to compact at 400,000 tokens, as the settings now say.",
+  );
+  const sent = page.getByTestId("user-message").filter({ hasText: "next" });
+  await expect(sent).toBeVisible();
+  const noted = (await note.boundingBox())!;
+  const below = (await sent.boundingBox())!;
+  expect(noted.y + noted.height).toBeLessThanOrEqual(below.y);
+  await expect(page.getByTestId("composer-input")).toHaveValue("");
+  const made = await calls(page);
+  expect(made.filter((call) => call.method === "stop")).toEqual([{ method: "stop", id: H }]);
+  expect(made.filter((call) => call.method === "send").at(-1)).toMatchObject({ id: "int-2", text: "next" });
+});
