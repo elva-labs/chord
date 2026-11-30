@@ -5,9 +5,9 @@
 //! of [`HEAD_LIMIT`] bytes from each, and drops one that has not sent its
 //! head within [`READ_LIMIT`], so that another process on the machine can
 //! neither hold it up nor feed it without limit. A request other than
-//! `GET /callback` is answered 404 and a callback other than the one
-//! awaited 400, with a line of text for the user, and neither ends the
-//! wait.
+//! `GET /callback` is answered 404, and a callback other than the one
+//! awaited or a request whose `Host` is not the address bound 400, with a
+//! line of text for the user. Neither ends the wait.
 //!
 //! The callback awaited sends the browser on to the issuer's `/signed-in`
 //! page, or to `/cancelled` when it carries an error. After the wait the
@@ -187,7 +187,7 @@ impl Loopback {
                 }
                 Progress::Head => {
                     let connection = self.connections.remove(index);
-                    let (reply, outcome) = handle(&parse(&connection.head));
+                    let (reply, outcome) = handle(&parse(&connection.head, self.port));
                     write(connection.stream, &reply);
                     if outcome.is_some() {
                         return outcome;
@@ -280,11 +280,24 @@ fn answer(parameters: &[(String, Zeroizing<String>)], expected: &Expected) -> Op
     }
 }
 
-fn parse(head: &[u8]) -> Request {
+/// Reads a request's head. One whose `Host` is not the address the
+/// listener is bound to, as a page reached by another name for this
+/// machine would send, is malformed.
+fn parse(head: &[u8], port: u16) -> Request {
     let Ok(text) = std::str::from_utf8(head) else {
         return Request::Malformed;
     };
-    let line = text.split("\r\n").next().unwrap_or_default();
+    let mut lines = text.split("\r\n");
+    let line = lines.next().unwrap_or_default();
+    let mut hosts = lines.filter_map(|header| {
+        let (name, value) = header.split_once(':')?;
+        name.eq_ignore_ascii_case("host").then(|| value.trim())
+    });
+    let bound = format!("127.0.0.1:{port}");
+    match (hosts.next(), hosts.next()) {
+        (Some(host), None) if host == bound => {}
+        _ => return Request::Malformed,
+    }
     let mut parts = line.split(' ');
     let (Some(method), Some(target), Some(version), None) =
         (parts.next(), parts.next(), parts.next(), parts.next())

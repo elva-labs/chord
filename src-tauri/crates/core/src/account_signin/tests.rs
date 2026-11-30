@@ -707,19 +707,31 @@ fn stray_requests_do_not_end_the_wait() {
                 }
                 answered.status
             };
-            let at = |query: String| raw(format!("GET /callback?{query} HTTP/1.1\r\n\r\n"));
+            let host = format!("Host: {address}\r\n");
+            let at = |query: String| raw(format!("GET /callback?{query} HTTP/1.1\r\n{host}\r\n"));
             let statuses = vec![
-                raw("GET / HTTP/1.1\r\n\r\n".into()),
-                raw("GET /favicon.ico HTTP/1.1\r\n\r\n".into()),
+                raw(format!("GET / HTTP/1.1\r\n{host}\r\n")),
+                raw(format!("GET /favicon.ico HTTP/1.1\r\n{host}\r\n")),
                 raw(format!(
-                    "POST /callback?{query} HTTP/1.1\r\nContent-Length: 0\r\n\r\n"
+                    "POST /callback?{query} HTTP/1.1\r\n{host}Content-Length: 0\r\n\r\n"
                 )),
                 raw("hello\r\n\r\n".into()),
                 // A head over the limit, though it is the callback awaited.
                 raw(format!(
-                    "GET /callback?{query} HTTP/1.1\r\nX: {}\r\n\r\n",
+                    "GET /callback?{query} HTTP/1.1\r\n{host}X: {}\r\n\r\n",
                     "a".repeat(loopback::HEAD_LIMIT)
                 )),
+                // The callback awaited, sent to another name for this
+                // machine, to no name, or to two.
+                raw(format!(
+                    "GET /callback?{query} HTTP/1.1\r\nHost: localhost:{}\r\n\r\n",
+                    back.port().unwrap()
+                )),
+                raw(format!(
+                    "GET /callback?{query} HTTP/1.1\r\nHost: rebound.example\r\n\r\n"
+                )),
+                raw(format!("GET /callback?{query} HTTP/1.1\r\n\r\n")),
+                raw(format!("GET /callback?{query} HTTP/1.1\r\n{host}{host}\r\n")),
                 at(edited(&|name, value| (name != "code").then_some(value))),
                 at(format!(
                     "{query}&{}",
@@ -737,7 +749,10 @@ fn stray_requests_do_not_end_the_wait() {
     });
 
     let (statuses, landed) = browser.unwrap().join().unwrap();
-    assert_eq!(statuses, [404, 404, 404, 400, 400, 400, 400, 400, 400]);
+    assert_eq!(
+        statuses,
+        [404, 404, 404, 400, 400, 400, 400, 400, 400, 400, 400, 400, 400]
+    );
     assert_eq!(landed.location, Some(format!("{issuer}signed-in")));
     assert_eq!(signed_in.unwrap().account, account());
 }
