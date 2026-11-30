@@ -437,13 +437,25 @@ mod tests {
         (port, waiting)
     }
 
-    /// Whether the listener has closed `stream`, waiting up to `within`.
+    /// Whether the listener has closed `stream`, waiting up to `within`. A
+    /// read a signal interrupts, as a child process of another test ending
+    /// can, is taken up again for the time left.
     fn closed_within(stream: &mut TcpStream, within: Duration) -> bool {
-        stream.set_read_timeout(Some(within)).unwrap();
-        match stream.read(&mut [0u8; 16]) {
-            Ok(0) => true,
-            Ok(_) => false,
-            Err(error) => !matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut),
+        let until = Instant::now() + within;
+        loop {
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return false;
+            }
+            stream.set_read_timeout(Some(left)).unwrap();
+            match stream.read(&mut [0u8; 16]) {
+                Ok(0) => return true,
+                Ok(_) => return false,
+                Err(error) if error.kind() == ErrorKind::Interrupted => {}
+                Err(error) => {
+                    return !matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut)
+                }
+            }
         }
     }
 
