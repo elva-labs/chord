@@ -31,6 +31,29 @@ export interface Chosen {
 
 type Setting = keyof Chosen;
 
+/** What is kept for one agent as the settings file holds it. Codex's Auto
+    review is kept as Auto with Codex's reviewer beside it, which a version
+    that does not know Auto review reads as Auto. */
+interface Stored extends Omit<Chosen, "mode"> {
+  mode?: string;
+  reviewer?: string;
+}
+
+/** Codex's own reviewer, as the settings file names it beside Auto. */
+const AUTO_REVIEWER = "auto_review";
+
+/** The choices as the settings file holds them. */
+function stored(byAgent: Record<string, Chosen>): Record<string, Stored> {
+  return Object.fromEntries(
+    Object.entries(byAgent).map(([agent, chosen]) => [
+      agent,
+      agent === "codex" && chosen.mode === "auto-review"
+        ? { ...chosen, mode: "auto", reviewer: AUTO_REVIEWER }
+        : chosen,
+    ]),
+  );
+}
+
 /** Claude Code's entry for its own default model, which keeps none. */
 const DEFAULT_MODEL = "default";
 /** How long a kept value may be. */
@@ -51,7 +74,7 @@ function offersKey(agent: HarnessId, account: string | null): string {
 
 /** This part of the settings. */
 export function lastChosenSettings(): Pick<Settings, "lastChosen"> {
-  return { lastChosen: $state.snapshot(lastChosen.byAgent) };
+  return { lastChosen: stored($state.snapshot(lastChosen.byAgent)) };
 }
 
 function readable(value: unknown): value is string {
@@ -72,6 +95,8 @@ export function adoptLastChosen(value: unknown) {
         // wrote it to the file.
         if (readable(one) && (setting !== "mode" || carriedOver(agent as HarnessId, one))) kept[setting] = one;
       }
+      if (agent === "codex" && kept.mode === "auto" && (entry as Stored).reviewer === AUTO_REVIEWER)
+        kept.mode = "auto-review";
       if (Object.keys(kept).length > 0) byAgent[agent] = kept;
     }
   lastChosen.byAgent = byAgent;
@@ -92,7 +117,7 @@ function store(agent: HarnessId, next: Chosen) {
   if (Object.keys(next).length === 0) delete byAgent[agent];
   else byAgent[agent] = next;
   lastChosen.byAgent = byAgent;
-  persist({ lastChosen: $state.snapshot(byAgent) });
+  persist({ lastChosen: stored($state.snapshot(byAgent)) });
 }
 
 /** The user chose `value` for an agent's sessions. Claude Code's default

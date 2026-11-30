@@ -302,6 +302,11 @@ pub struct Chosen {
     pub effort: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
+    /// Who answers approvals in the mode, where it is not the user: Codex's
+    /// Auto review is kept as Auto with Codex's reviewer here, so a version
+    /// that reads only the mode begins in Auto.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewer: Option<String>,
 }
 
 /// How many agents the choices may name, and how long a name or a value
@@ -316,7 +321,7 @@ const LONGEST_CHOSEN: usize = 100;
 fn carried_over(agent: &str, mode: &str) -> bool {
     match agent {
         "claude-code" => matches!(mode, "default" | "dontAsk" | "acceptEdits" | "auto"),
-        "codex" => matches!(mode, "read-only" | "auto" | "auto-review"),
+        "codex" => matches!(mode, "read-only" | "auto"),
         _ => false,
     }
 }
@@ -365,6 +370,7 @@ fn last_chosen(value: &Value) -> Result<BTreeMap<String, Chosen>, String> {
                 model: field("model")?,
                 effort: field("effort")?,
                 mode,
+                reviewer: field("reviewer")?,
             },
         );
     }
@@ -3686,11 +3692,42 @@ mod tests {
             &json!({ "lastChosen": { "codex": { "mode": "read-only" } } })
         )
         .is_ok());
+        // Codex's Auto review is kept as Auto with its reviewer beside it,
+        // and both shapes read.
+        let reviewed = apply(
+            &next,
+            &json!({ "lastChosen": { "codex": { "mode": "auto", "reviewer": "auto_review" } } }),
+        )
+        .unwrap();
+        let kept = &reviewed.last_chosen["codex"];
+        assert_eq!(kept.mode.as_deref(), Some("auto"));
+        assert_eq!(kept.reviewer.as_deref(), Some("auto_review"));
+        let written: Value = serde_json::from_str(&render(&reviewed)).unwrap();
+        assert_eq!(
+            written["lastChosen"]["codex"],
+            json!({ "mode": "auto", "reviewer": "auto_review" })
+        );
+        let plain = apply(
+            &next,
+            &json!({ "lastChosen": { "codex": { "mode": "auto" } } }),
+        )
+        .unwrap();
+        assert_eq!(plain.last_chosen["codex"].reviewer, None);
+        // The version before checks a kept mode as this does, and so
+        // begins what this one writes in Auto rather than setting every
+        // choice aside.
+        let before = |agent: &str, mode: &str| match agent {
+            "claude-code" => matches!(mode, "default" | "dontAsk" | "acceptEdits" | "auto"),
+            "codex" => matches!(mode, "read-only" | "auto"),
+            _ => false,
+        };
+        let mode = written["lastChosen"]["codex"]["mode"].as_str().unwrap();
+        assert!(before("codex", mode));
         assert!(apply(
             &next,
             &json!({ "lastChosen": { "codex": { "mode": "auto-review" } } })
         )
-        .is_ok());
+        .is_err());
         assert!(apply(
             &next,
             &json!({ "lastChosen": { "codex": { "mode": "a\nb" } } })
