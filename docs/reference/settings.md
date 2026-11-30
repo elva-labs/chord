@@ -398,13 +398,15 @@ another session or a plugin, wait for the new run and go after the one
 that started it, in the order sent. Once the new run is up the thread
 says so. Permissions allowed for the rest of a run alone end with the
 run, as on any resume, and where there were any the thread says they are
-asked again. Where the old run has not ended after twenty seconds it is
-left as it is and the messages go to it; where the new run does not
-start, the messages fail with the reason, and the user's own words go
-back to the composer. One at work, asking, or with a background task, a
-scheduled wake-up or a message waiting, takes the message as it is, and
-one nothing is sent to keeps running as it is. A session in a terminal
-keeps the figure it started with until it is next started or resumed.
+asked again. The session cannot be reopened in a terminal until the new
+run is up. Where the old run has not ended after twenty seconds, or the
+new run does not start, the session shows it failed with the reason, the
+messages fail with it, and the user's own words go back to the composer;
+the old run's end, when it comes, changes nothing. One at work, asking,
+or with a background task, a scheduled wake-up or a message waiting,
+takes the message as it is, and one nothing is sent to keeps running as
+it is. A session in a terminal keeps the figure it started with until it
+is next started or resumed.
 
 Your own setting or variable wins: where `CLAUDE_CODE_AUTO_COMPACT_WINDOW`
 is in the environment or the `env` of a Claude Code settings file, or

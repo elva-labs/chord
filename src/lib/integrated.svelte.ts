@@ -90,6 +90,7 @@ import {
   onIntegratedClose,
   onIntegratedHalt,
   onSaid,
+  onStartingAgain,
   putUnder,
   rang,
   rejoined,
@@ -1633,13 +1634,19 @@ function newFigure(key: string): { said: string } | null {
  * the way a resumed row starts, so it takes what the settings say now:
  * its model, effort, mode, account, folder and workflow stay as a resume
  * keeps them, and nothing goes on from notes. The run is stopped, and the
- * new one started once it has ended; one still there after a while is
- * left as it was, and what was sent meanwhile goes to it. The row counts
- * as starting again until then, so every message sent meanwhile waits for
- * the run that follows, in the order sent. A mode, model or effort asked
- * of the run being left and not answered yet, or asked meanwhile, is made
- * on the new run: the mode as it starts, the rest before the first
- * message goes. The thread says so once the new run is up.
+ * new one started once it has ended. The row counts as starting again
+ * until then, so every message sent meanwhile waits for the run that
+ * follows, in the order sent, and the row is not reopened the other way.
+ * A mode, model or effort asked of the run being left and not answered
+ * yet, or asked meanwhile, is made on the new run: the mode as it starts,
+ * the rest before the first message goes, a model only where no workflow
+ * sets it. The thread says so once the new run is up.
+ *
+ * A run still there after a while fails the start again as a failed start
+ * does: the messages fail, the user's words go back to the composer, and
+ * the end the core still owes is let go as one this window asked for. So
+ * do the messages of a row closed meanwhile, or no longer the integrated
+ * row this began for.
  */
 async function startAnew(key: string, link: Link, figure: { said: string }): Promise<void> {
   const handle = link.handle;
@@ -1655,35 +1662,41 @@ async function startAnew(key: string, link: Link, figure: { said: string }): Pro
   stopped.add(handle);
   const gone = await endOf(handle);
   const row = byKey(key);
-  // The row was closed meanwhile: nothing owns the messages now.
-  if (row === null) {
-    link.busy = false;
-    upAgain(link);
+  const ours = row !== null && row.kind === "integrated" && !reopeningRow(key) && links.get(key) === link;
+  if (row === null || !ours || !gone) {
+    const why =
+      row === null
+        ? "the session was closed"
+        : !ours
+          ? "the session was reopened another way"
+          : `${agentName(row)} did not stop in time to start again`;
+    const error = new Error(why);
+    link.after = null;
+    // A row closed or reopened meanwhile is no longer this run's to mark.
+    if (ours) startFailed(key, link, error);
+    else link.busy = false;
+    upAgain(link, error);
     return;
   }
-  if (!gone) {
-    stopped.delete(handle);
-    link.handle = handle;
-    byHandle.set(handle, key);
-    link.busy = false;
-  } else {
-    const { mode, ...rest } = link.after ?? {};
-    if (mode !== undefined) link.conversation.settings = { ...link.conversation.settings, mode };
-    link.after = Object.keys(rest).length === 0 ? null : rest;
-    const granted = link.granted.length > 0;
-    row.resumedFrom = row.id;
-    try {
-      await begin(key, link, row, toldFor(row));
-    } catch (error) {
-      startFailed(key, link, error);
-      link.after = null;
-      upAgain(link, error);
-      return;
-    }
-    if (link.handle !== null) {
-      const again = granted ? " What was allowed for the rest of the last run is asked again." : "";
-      link.conversation.apply({ type: "notice", level: "info", message: `${figure.said}${again}` });
-    }
+  const { mode, model, ...rest } = link.after ?? {};
+  const before = link.conversation.settings.mode;
+  if (mode !== undefined) link.conversation.settings = { ...link.conversation.settings, mode };
+  const later: Change = { ...rest, ...(model === undefined || row.workflow !== null ? {} : { model }) };
+  link.after = Object.keys(later).length === 0 ? null : later;
+  const granted = link.granted.length > 0;
+  row.resumedFrom = row.id;
+  try {
+    await begin(key, link, row, toldFor(row));
+  } catch (error) {
+    if (mode !== undefined) link.conversation.settings = { ...link.conversation.settings, mode: before };
+    startFailed(key, link, error);
+    link.after = null;
+    upAgain(link, error);
+    return;
+  }
+  if (link.handle !== null) {
+    const again = granted ? " What was allowed for the rest of the last run is asked again." : "";
+    link.conversation.apply({ type: "notice", level: "info", message: `${figure.said}${again}` });
   }
   await applyAfter(key, link, false);
   upAgain(link);
@@ -2757,6 +2770,8 @@ function halt(session: Session) {
 
 onIntegratedHalt(halt);
 
+onStartingAgain((key) => links.get(key)?.restarting ?? false);
+
 // Anything said in a conversation, or before it in an earlier run, is
 // there to resume; one never spoken to, nothing read before it, is not.
 onSaid((session) => {
@@ -2775,6 +2790,7 @@ export function resetIntegrated(time: () => number = Date.now) {
   byHandle.clear();
   early.clear();
   stopped.clear();
+  ending.clear();
   notes.clear();
   toldBy.clear();
   looked.clear();

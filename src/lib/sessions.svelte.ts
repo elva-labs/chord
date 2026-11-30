@@ -2824,6 +2824,14 @@ export function onClosed(handler: ((session: Session) => void) | null) {
   closing = handler ?? (() => {});
 }
 
+/** Whether an integrated row's run is being started again: such a row is
+    not reopened the other way until its next run is up. */
+let startingAgain: (key: string) => boolean = () => false;
+
+export function onStartingAgain(handler: (key: string) => boolean) {
+  startingAgain = handler;
+}
+
 /** What stops an integrated session's agent and keeps its row, whose run
     then ends as any run does. */
 let haltIntegrated: (session: Session) => void = () => {};
@@ -2888,12 +2896,13 @@ export function runEnded(key: string): boolean {
  * The way a row can be reopened the other way: integrated for a terminal
  * session whose agent can run so, a terminal for an integrated one. Null
  * where it cannot be: its agent runs one way only, its conversation's id
- * is not known yet, a start or a reopen of it is on its way, or it waits on
- * the user's word about a workflow it lost.
+ * is not known yet, a start, a reopen or a start again of it is on its
+ * way, or it waits on the user's word about a workflow it lost.
  */
 export function otherWayFor(session: Session): SessionKind | null {
   if (session.id === null || !canIntegrate(session.agent)) return null;
   if (session.status === "starting" || session.workflowLost !== null || reopening.has(session.key)) return null;
+  if (startingAgain(session.key)) return null;
   return session.kind === "terminal" ? "integrated" : "terminal";
 }
 

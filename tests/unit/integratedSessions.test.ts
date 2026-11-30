@@ -4210,22 +4210,43 @@ describe("a running Claude Code session whose figure to compact at changed", () 
     seam().integratedStop = stopNow;
   });
 
-  it("leaves a run that does not end in time as it is, and sends the message to it", async () => {
+  /** Holds the old run's stop: `end()` ends it, as the core would. */
+  function heldStop() {
+    const held = { end: () => {} };
+    seam().integratedStop = (async (id: string) => {
+      fake.calls.push({ method: "stop", id } as never);
+      held.end = () => fake.end(id, true);
+    }) as never;
+    return held;
+  }
+
+  it("fails the start again where the old run does not end in time, and lets its late end go", async () => {
     const { key, handle } = await resting();
-    seam().integratedStop = (async () => {}) as never;
+    const held = heldStop();
     vi.useFakeTimers();
     try {
       compactAt.own = 400_000;
-      send(key, "next");
+      const mine = send(key, "next", [], null, [], true)!;
+      const theirs = send(key, "from the starter", [], "Starter")!;
       await vi.advanceTimersByTimeAsync(19_000);
       expect(linkFor(key).restarting).toBe(true);
       await vi.advanceTimersByTimeAsync(2_000);
       expect(starts()).toHaveLength(1);
-      expect(handleOf(key)).toBe(handle);
-      expect(sends().at(-1)).toMatchObject({ id: handle, text: "next" });
+      expect(handleOf(key)).toBeNull();
+      expect(sends().filter((call) => call.id === handle)).toHaveLength(1);
       expect(linkFor(key).restarting).toBe(false);
-      const notes = conversationOf(key).entries.filter((entry) => entry.kind === "note");
-      expect(notes).toHaveLength(0);
+      const why = "Claude Code did not stop in time to start again";
+      const conversation = conversationOf(key);
+      expect(conversation.messages[mine]).toBeUndefined();
+      expect(linkFor(key).draft).toBe("next");
+      expect(linkFor(key).nowError).toBe(`Not sent: ${why}`);
+      expect(conversation.messages[theirs]).toMatchObject({ state: "failed", error: why });
+      expect(byKey(key)).toMatchObject({ status: "failed", error: why });
+      // The end the core still owes is one this window asked for.
+      held.end();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(byKey(key)).toMatchObject({ status: "failed", error: why });
+      expect(conversation.messages[theirs]).toMatchObject({ state: "failed", error: why });
     } finally {
       vi.useRealTimers();
     }
@@ -4251,6 +4272,51 @@ describe("a running Claude Code session whose figure to compact at changed", () 
     await vi.waitFor(() => expect(linkFor(key).restarting).toBe(false));
     const after = sends().slice(1);
     expect(after.map((call) => call.text.split("\n\n").at(-1))).toEqual(["next", "from the starter"]);
+  });
+
+  it("is not reopened the other way while it starts again", async () => {
+    applyDetect(
+      {
+        id: "claude-code",
+        path: "/usr/local/bin/claude-code",
+        caps: { resumable: true, titles: true, acp: false, integrated: true },
+        fromLoginShell: true,
+      },
+      true,
+    );
+    const { key } = await resting();
+    expect(otherWayFor(byKey(key)!)).toBe("terminal");
+    const held = heldStop();
+    compactAt.own = 400_000;
+    send(key, "next");
+    await settled();
+    expect(linkFor(key).restarting).toBe(true);
+    expect(otherWayFor(byKey(key)!)).toBeNull();
+    expect(await reopenOtherWay(key)).toBe(false);
+    held.end();
+    await vi.waitFor(() => expect(sends().at(-1)?.text).toBe("next"));
+    expect(starts()).toHaveLength(2);
+    expect(byKey(key)).toMatchObject({ kind: "integrated", status: "running" });
+    expect(otherWayFor(byKey(key)!)).toBe("terminal");
+  });
+
+  it("starts nothing for a row no longer the integrated row it began for once the old run ends", async () => {
+    const { key } = await resting();
+    const held = heldStop();
+    compactAt.own = 400_000;
+    const theirs = send(key, "next", [], "Starter")!;
+    await settled();
+    // Turned the other way meanwhile by a path that does not ask.
+    byKey(key)!.kind = "terminal";
+    held.end();
+    await vi.waitFor(() => expect(linkFor(key).restarting).toBe(false));
+    expect(starts()).toHaveLength(1);
+    expect(handleOf(key)).toBeNull();
+    expect(conversationOf(key).messages[theirs]).toMatchObject({
+      state: "failed",
+      error: "the session was reopened another way",
+    });
+    expect(byKey(key)!.error).toBeNull();
   });
 
   it("says in the thread once the new run is up, and that what was allowed for the last run is asked again", async () => {
@@ -4283,6 +4349,21 @@ describe("a running Claude Code session whose figure to compact at changed", () 
     expect(conversation.messages[theirs]).toMatchObject({ state: "failed", error: "resume refused" });
     expect(conversation.entries.filter((entry) => entry.kind === "note")).toHaveLength(0);
     expect(byKey(key)!.error).toBe("resume refused");
+  });
+
+  it("puts the mode back where the new run carrying a mode did not start", async () => {
+    const { key } = await resting();
+    const before = conversationOf(key).settings.mode;
+    seam().integratedConfigure = (() => new Promise(() => {})) as never;
+    void configure(key, { mode: "plan" });
+    await settled();
+    seam().integratedStart = (async () => {
+      throw new Error("resume refused");
+    }) as never;
+    compactAt.own = 400_000;
+    send(key, "next");
+    await vi.waitFor(() => expect(linkFor(key).restarting).toBe(false));
+    expect(conversationOf(key).settings.mode).toBe(before);
   });
 
   it("leaves the run as it is where the core says nothing of what it was given", async () => {
