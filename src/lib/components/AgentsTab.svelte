@@ -46,8 +46,8 @@
     shippedAgents,
   } from "$lib/agents.svelte";
   import { isChatsFolder } from "$lib/chats.svelte";
-  import { installed } from "$lib/harness.svelte";
-  import { HARNESS_LABELS, modelFromKey, modelKey, modelLabel, offeredHarnesses, offeredModels } from "$lib/models";
+  import { harnessName, installed } from "$lib/harness.svelte";
+  import { modelFromKey, modelKey, modelLabel, offeredHarnesses, offeredModels } from "$lib/models";
   import { askCodexCatalog } from "$lib/modelCatalog.svelte";
   import { hostOf } from "$lib/remote.svelte";
   import { effortName } from "$lib/settingChoices";
@@ -399,7 +399,7 @@
         >
           <option value="">Session's model</option>
           {#each harnesses as harness (harness)}
-            <optgroup label={HARNESS_LABELS[harness]}>
+            <optgroup label={harnessName(harness)}>
               {#each modelsOf(harness) as option (option.model)}
                 <option value={modelKey(option)}>{option.label}</option>
               {/each}

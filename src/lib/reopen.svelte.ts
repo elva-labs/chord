@@ -1,6 +1,7 @@
 import type { HarnessId } from "$lib/core";
 import type { SessionKind } from "$lib/sessionKind.svelte";
 import { isProfileName } from "$lib/codexProfiles.svelte";
+import { isHarness } from "$lib/harness.svelte";
 import { pendingMove, recordMove } from "$lib/sessionMoves.svelte";
 import { cameBackOver, carryOver, workOver } from "$lib/conductor.svelte";
 import { handleOf, reattach } from "$lib/integrated.svelte";
@@ -163,7 +164,7 @@ function isOpenEntry(entry: unknown): entry is Open {
   return (
     typeof project === "string" &&
     typeof id === "string" &&
-    (agent === "claude-code" || agent === "codex") &&
+    isHarness(agent) &&
     (startIn === null || typeof startIn === "string") &&
     (model === null || typeof model === "string") &&
     (runsOn === undefined || typeof runsOn === "string") &&

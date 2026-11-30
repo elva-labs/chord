@@ -1,14 +1,61 @@
-import type { HarnessId, DetectReport } from "$lib/core";
+import { core, type HarnessId, type DetectReport, type HarnessDescriptor } from "$lib/core";
 
 /**
- * Which harnesses there are to run at all: Claude Code and Codex.
+ * Which harnesses there are to run at all, as the core describes them.
  *
  * One question per harness, asked once, about the machine rather than about any
  * session. What individual sessions are doing lives in `sessions.svelte.ts`.
  */
 
-/** Every harness the workbench can drive, in the order they are offered. */
-export const HARNESSES: HarnessId[] = ["claude-code", "codex"];
+/** Every harness the cores describe, in the order they are offered. Filled
+    before the window draws anything, and by each remote core as its first
+    project opens. */
+export const HARNESSES: HarnessId[] = $state([]);
+
+const described = $state<Record<string, HarnessDescriptor>>({});
+
+/** Takes the harnesses a core describes: ones already known keep their
+    place and their description, new ones join at the end. */
+export function describeHarnesses(list: HarnessDescriptor[]) {
+  for (const harness of list) {
+    if (described[harness.id] !== undefined) continue;
+    described[harness.id] = harness;
+    HARNESSES.push(harness.id);
+  }
+}
+
+/** Learns the harnesses this machine's core describes. A core that cannot
+    say leaves the list empty, which reads as no harness to run. */
+export async function loadHarnesses(): Promise<void> {
+  try {
+    describeHarnesses(await core().harnesses());
+  } catch {
+    // No core to describe them.
+  }
+}
+
+const hostsAsked = new Set<string>();
+
+/** Learns the harnesses the core on the machine `host` describes, once per
+    machine, asking it by `path`, a path there. */
+export async function learnHarnessesOn(host: string, path: string): Promise<void> {
+  if (hostsAsked.has(host)) return;
+  hostsAsked.add(host);
+  try {
+    describeHarnesses(await core().harnesses(path));
+  } catch {
+    // A core that does not describe its harnesses runs the ones this one does.
+  }
+}
+
+/** Whether `id` names a harness a core described. */
+export function isHarness(id: unknown): id is HarnessId {
+  return typeof id === "string" && described[id] !== undefined;
+}
+
+export function harnessDescriptor(id: HarnessId): HarnessDescriptor | undefined {
+  return described[id];
+}
 
 /** What the window says of a harness, in one place: what it is called as a
     product and as the one speaking in a conversation, how the user signs
@@ -16,7 +63,8 @@ export const HARNESSES: HarnessId[] = ["claude-code", "codex"];
     directory, whether it lists slash commands once ready, and whether its
     record of a conversation names the model each turn ran on. A run of a
     harness whose record does not goes under the harness's name, live or read
-    back, so that a reload draws it under the same name. */
+    back, so that a reload draws it under the same name. The names and the
+    variable are the core's description. */
 export interface HarnessProfile {
   product: string;
   name: string;
@@ -38,12 +86,11 @@ export interface HarnessProfile {
   sendNow: "interrupts" | "steers";
 }
 
-const PROFILES: Record<HarnessId, HarnessProfile> = {
+type Behaviour = Omit<HarnessProfile, "product" | "name" | "configVar">;
+
+const BEHAVIOUR: Record<HarnessId, Behaviour> = {
   "claude-code": {
-    product: "Claude Code",
-    name: "Claude",
     signIn: "claude",
-    configVar: "CLAUDE_CONFIG_DIR",
     commands: true,
     turnModels: true,
     catalogNames: false,
@@ -51,10 +98,7 @@ const PROFILES: Record<HarnessId, HarnessProfile> = {
     sendNow: "interrupts",
   },
   codex: {
-    product: "Codex",
-    name: "Codex",
     signIn: "codex login",
-    configVar: "CODEX_HOME",
     commands: false,
     turnModels: false,
     catalogNames: true,
@@ -64,16 +108,28 @@ const PROFILES: Record<HarnessId, HarnessProfile> = {
 };
 
 export function harnessProfile(id: HarnessId): HarnessProfile {
-  return PROFILES[id];
+  const harness = described[id];
+  return {
+    ...BEHAVIOUR[id],
+    product: harness?.product ?? id,
+    name: harness?.name ?? id,
+    configVar: harness?.dirVar ?? "",
+  };
 }
 
+/** A harness's name as a product, such as Claude Code. */
 export function harnessLabel(id: HarnessId): string {
-  return PROFILES[id].product;
+  return described[id]?.product ?? id;
+}
+
+/** A harness's short name, such as Claude, beside a model. */
+export function harnessName(id: HarnessId): string {
+  return described[id]?.name ?? id;
 }
 
 /** The short form for a tag beside a row. */
 export function harnessTag(id: HarnessId): string {
-  return id === "codex" ? "codex" : "claude";
+  return harnessName(id).toLowerCase();
 }
 
 export type Availability =

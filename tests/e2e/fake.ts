@@ -774,6 +774,7 @@ export async function installFakeCore(
       (
         window as unknown as { __CHORD_CORE__: unknown }
       ).__CHORD_CORE__ = {
+        harnesses: async () => integrated().harnesses(),
         detect: async (agent: string) => ({
           id: agent,
           path: agents.includes(agent) ? `/usr/local/bin/${agent}` : null,

@@ -7,7 +7,8 @@ import type {
   WorkflowModel,
   WorkflowStep,
 } from "$lib/core";
-import { HARNESS_ORDER, modelLabel, mostCapable, sameModel } from "$lib/models";
+import { modelLabel, mostCapable, sameModel } from "$lib/models";
+import { HARNESSES, isHarness } from "$lib/harness.svelte";
 import { core } from "$lib/core";
 import { persist, recovering } from "$lib/persist";
 import { startsOnly } from "$lib/workflowInstructions";
@@ -169,7 +170,7 @@ export function nameProblem(name: string, others: string[]): string | null {
 }
 
 function modelProblem(model: WorkflowModel): string | null {
-  if (model.agent !== "claude-code" && model.agent !== "codex") {
+  if (!isHarness(model.agent)) {
     return `${model.agent} is not an agent.`;
   }
   const name = model.model.trim();
@@ -330,8 +331,8 @@ function only(value: Record<string, unknown>, allowed: string[], what: string) {
 function readModel(value: unknown, what: string): WorkflowModel {
   if (!isObject(value)) throw new Error(`${what} is a model: {"agent": ..., "model": ...}.`);
   only(value, ["agent", "model"], what);
-  if (!HARNESS_ORDER.includes(value.agent as HarnessId)) {
-    throw new Error(`${what} names a harness that is one of ${HARNESS_ORDER.join(", ")}.`);
+  if (!isHarness(value.agent)) {
+    throw new Error(`${what} names a harness that is one of ${HARNESSES.join(", ")}.`);
   }
   if (typeof value.model !== "string") throw new Error(`${what} names its model as text.`);
   return { agent: value.agent as HarnessId, model: value.model.trim() };
