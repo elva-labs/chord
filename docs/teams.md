@@ -333,11 +333,22 @@ files. While any gate is open, **handing over** is held: the lead does not
 stop with the work done, and no session in the run pushes, or opens or
 merges a pull request, from whichever folder it works in.
 
+A push or a pull request is judged by what it sends, where its own words
+name that plainly: the branches a `git push` names after its remote, the
+folder of `git -C <absolute folder> push <remote> HEAD`, or the one
+`--head` of `gh pr create`. It is held only by a gate on the plan, or by a
+gate of the change that is open in a folder on one of those branches. Any
+other hand-over is judged in every folder: a push that names no branch or
+names `HEAD` without a folder, one with an option the workbench does not
+know, one sent by any other program or through `sh -c`, a branch no folder
+of the run is on, and every merge of a pull request.
+
 Only commits go out, so an approval of the change holds the hand-over as
 well while the files in that folder differ from its last commit: work
 approved and not yet committed, or committed with more left beside it.
-Commit the approved work, or remove what should not go out, and the
-hand-over is free. Uncommitted work does not hold the lead's stop.
+A push judged by its branch looks only at the folders on it. Commit the
+approved work, or remove what should not go out, and the hand-over is
+free. Uncommitted work does not hold the lead's stop.
 
 | Hold | Claude Code in Chord | Codex in Chord | Either in a terminal |
 | --- | --- | --- | --- |

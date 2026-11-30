@@ -25,6 +25,216 @@ pub fn hands_over(command: &str) -> bool {
     hands_over_in(command, 0)
 }
 
+/// What a push or a pull request sends, as its command names it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Sent {
+    /// A branch, by its name under `refs/heads/`.
+    Branch(String),
+    /// The commit checked out in a folder, by the folder's absolute path.
+    Head(std::path::PathBuf),
+}
+
+/// What the hand-overs in a shell command send, where each says it in its
+/// own words, as [`hands_over`] reads the command: a git push given its
+/// remote and refspecs whose sources are branches, or `HEAD` in a folder
+/// named by `git -C` with an absolute path, and `gh pr create` or `gh pr
+/// new` given one `--head`. None, for every folder to be judged, when the
+/// command hands nothing over, or any hand-over in it says no more than
+/// that: a push with no refspec, whose branches the configuration decides,
+/// or with `--all`, `--mirror`, `--tags`, `--delete`, an option not known
+/// here or a refspec that is not a plain branch; a pull request merged or
+/// written with gh api; a command run by a wrapper, after an assignment,
+/// under a name with a path, or read from a string, an eval or a
+/// here-document.
+pub fn sent(command: &str) -> Option<Vec<Sent>> {
+    let mut lexer = Lexer {
+        chars: command.chars().collect(),
+        at: 0,
+        found: Vec::new(),
+        piped: Vec::new(),
+        bodies: Vec::new(),
+        depth: 0,
+        too_deep: false,
+    };
+    lexer.read(None, false);
+    while lexer.at < lexer.chars.len() {
+        lexer.double_quoted(&mut Words::default());
+    }
+    if lexer.too_deep
+        || lexer
+            .bodies
+            .iter()
+            .any(|(body, whole)| reads_a_hand_over(body, 1, *whole))
+    {
+        return None;
+    }
+    let mut sent = Vec::new();
+    for (at, words) in lexer.found.iter().enumerate() {
+        let words: Vec<&str> = words.iter().map(String::as_str).collect();
+        if runs_a_hand_over(&words, 0, lexer.piped.contains(&at)) {
+            sent.extend(sent_by(&words)?);
+        }
+    }
+    (!sent.is_empty()).then_some(sent)
+}
+
+/// What one simple command that hands the work over sends, where its words
+/// say it; see [`sent`].
+fn sent_by(words: &[&str]) -> Option<Vec<Sent>> {
+    let (first, rest) = words.split_first()?;
+    match *first {
+        "git" => git_sends(rest),
+        "gh" => gh_sends(rest),
+        _ => None,
+    }
+}
+
+/// git's own options that change nothing about what a push sends.
+const GIT_PLAIN: &[&str] = &["--no-pager", "-P", "--paginate", "--no-optional-locks"];
+
+/// What git's words send, where they are a push named as [`sent`] says.
+fn git_sends(words: &[&str]) -> Option<Vec<Sent>> {
+    // The folder git runs in, where `-C` names it from an absolute path.
+    let mut dir: Option<std::path::PathBuf> = None;
+    let mut rest = words.iter();
+    loop {
+        match *rest.next()? {
+            "-C" => {
+                let path = std::path::Path::new(*rest.next()?);
+                dir = if path.is_absolute() {
+                    Some(path.to_path_buf())
+                } else {
+                    dir.map(|dir| dir.join(path))
+                };
+            }
+            "push" => break,
+            word if GIT_PLAIN.contains(&word) => {}
+            _ => return None,
+        }
+    }
+    let mut named = Vec::new();
+    while let Some(&word) = rest.next() {
+        if word == "--" {
+            named.extend(rest.by_ref().copied());
+            break;
+        }
+        if let Some(long) = word.strip_prefix("--") {
+            let (name, value) = long
+                .split_once('=')
+                .map_or((long, None), |(n, v)| (n, Some(v)));
+            match name {
+                "push-option" if value.is_none() => {
+                    rest.next()?;
+                }
+                "push-option" | "force-with-lease" | "signed" => {}
+                "set-upstream"
+                | "force"
+                | "force-if-includes"
+                | "no-force-if-includes"
+                | "no-verify"
+                | "verify"
+                | "quiet"
+                | "verbose"
+                | "progress"
+                | "no-progress"
+                | "atomic"
+                | "no-atomic"
+                | "porcelain"
+                | "ipv4"
+                | "ipv6"
+                | "thin"
+                | "no-thin"
+                | "follow-tags"
+                | "no-follow-tags"
+                | "no-signed"
+                | "no-recurse-submodules"
+                    if value.is_none() => {}
+                _ => return None,
+            }
+        } else if let Some(flags) = word.strip_prefix('-').filter(|flags| !flags.is_empty()) {
+            for (at, flag) in flags.char_indices() {
+                match flag {
+                    'u' | 'f' | 'q' | 'v' | '4' | '6' => {}
+                    'o' => {
+                        if at + 1 == flags.len() {
+                            rest.next()?;
+                        }
+                        break;
+                    }
+                    _ => return None,
+                }
+            }
+        } else {
+            named.push(word);
+        }
+    }
+    let (_remote, refspecs) = named.split_first()?;
+    if refspecs.is_empty() {
+        return None;
+    }
+    refspecs
+        .iter()
+        .map(|refspec| {
+            let refspec = refspec.strip_prefix('+').unwrap_or(refspec);
+            let source = refspec
+                .split_once(':')
+                .map_or(refspec, |(source, _)| source);
+            if source == "HEAD" {
+                return dir.clone().map(Sent::Head);
+            }
+            plain_branch(source).map(Sent::Branch)
+        })
+        .collect()
+}
+
+/// What gh's words send, where they open a pull request from one branch
+/// named with `--head`.
+fn gh_sends(words: &[&str]) -> Option<Vec<Sent>> {
+    let found = subcommands(words, GH_VALUED);
+    match found.as_slice() {
+        [pr, create] if words[*pr] == "pr" && matches!(words[*create], "create" | "new") => {}
+        _ => return None,
+    }
+    let mut heads = words
+        .iter()
+        .enumerate()
+        .filter_map(|(at, word)| match *word {
+            "--head" | "-H" => Some(words.get(at + 1).copied()),
+            word => word
+                .strip_prefix("--head=")
+                .or_else(|| word.strip_prefix("-H"))
+                .map(Some),
+        });
+    let head = heads.next()??;
+    if heads.next().is_some() {
+        return None;
+    }
+    plain_branch(head).map(|branch| vec![Sent::Branch(branch)])
+}
+
+/// A branch's name under `refs/heads/`, as a refspec's source or a
+/// pull request's head names it, where it is plainly one: written short
+/// or in full, with nothing git or the shell would read as more than a
+/// name.
+fn plain_branch(name: &str) -> Option<String> {
+    let name = name.strip_prefix("refs/heads/").unwrap_or(name);
+    let plain = !name.is_empty()
+        && !name.starts_with(['-', '/', '.'])
+        && !name.starts_with("refs/")
+        && !name.ends_with(['/', '.'])
+        && name != "HEAD"
+        && name != "@"
+        && !name.contains("..")
+        && !name.contains("@{")
+        && !name.contains("//")
+        && !name.chars().any(|c| {
+            c.is_whitespace()
+                || c.is_control()
+                || matches!(c, '~' | '^' | ':' | '?' | '*' | '[' | '\\' | '$' | '`')
+        });
+    plain.then(|| name.to_string())
+}
+
 /// How deep commands are read inside one another before the command
 /// counts as a hand-over, unread.
 const DEEPEST: u32 = 16;

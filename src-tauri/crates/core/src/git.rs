@@ -1179,6 +1179,16 @@ pub fn merged(dir: &Path, tree: &str) -> bool {
     .unwrap_or(false)
 }
 
+/// The branch the folder has checked out, by its name under
+/// `refs/heads/`; none for a commit checked out alone, a branch with no
+/// commit yet, or a folder that is not a repository.
+pub fn branch(dir: &Path) -> Option<String> {
+    let repo = open(dir).ok()?;
+    let head = repo.head().ok()?;
+    let name = head.name().ok()?.strip_prefix("refs/heads/")?;
+    head.is_branch().then(|| name.to_string())
+}
+
 /// The commit the change in the folder counts from, given the one it
 /// began at: the newest commit the folder's branch shares with the default
 /// branch of the remote it follows, as the folder last fetched it, when

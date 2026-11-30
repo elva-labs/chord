@@ -33,16 +33,19 @@
 //! fetched: its commit is that branch's or comes before it, with nothing
 //! uncommitted, or its tree is that branch's. A gate on the change is
 //! judged in each place something changed in that is not merged, or in
-//! the lead's folder, as it stands, while there is none, and a push is
-//! judged against them all, since worktrees share their branches.
+//! the lead's folder, as it stands, while there is none. A push or a pull
+//! request is judged in the places on the branches it names, and against
+//! them all when its command does not name them or names one no place is
+//! on, since worktrees share their branches.
 //!
 //! A gate is Waiting, Approved, Kept, Out of date, Waived or Not needed.
 //! While a gate on the plan is open, building is held: starting a session
 //! that changes files. While any gate is open, handing over is held: the
-//! lead's done, a pull request, a merge and a push. A push and a pull
-//! request send commits alone, so they are held too while a place where a
-//! gate on the change stands approved or kept holds work that is not
-//! committed. A gate that asked for changes as many times as its rounds
+//! lead's done, a pull request, a merge and a push, where a push or a
+//! pull request is held by a gate on the plan, and by a gate on the change
+//! only in the places it is judged in. A push and a pull request send
+//! commits alone, so they are held too while such a place where a gate on
+//! the change stands approved or kept holds work that is not committed. A gate that asked for changes as many times as its rounds
 //! waits for the user, whose waiver, with a reason, is the only way past
 //! it, and lasts for this run. A gate on the change counts its rounds in
 //! each place on its own: one at its limit in a place waits for the user
@@ -700,13 +703,18 @@ impl State {
     /// where a gate on the change stands approved or kept holds work that
     /// is not committed, and only commits go out.
     pub fn uncommitted_held(&self) -> Option<String> {
+        self.uncommitted_in(&self.places.iter().collect::<Vec<_>>())
+    }
+
+    /// [`State::uncommitted_held`] for some of the places alone.
+    fn uncommitted_in(&self, places: &[&Place]) -> Option<String> {
         let approved = |place: &Place| {
             self.gates
                 .iter()
                 .flat_map(|gate| &gate.folders)
                 .any(|folder| folder.standing.approved() && same(&folder.folder, &place.folder))
         };
-        let place = self.places.iter().find(|place| {
+        let place = places.iter().find(|place| {
             place
                 .tree
                 .as_ref()
@@ -717,6 +725,65 @@ impl State {
             "Sending is held: the approved change in {} is not all committed, and only commits go out. Commit it, or remove what should not go out.",
             place.folder.display()
         ))
+    }
+
+    /// The places what a push or a pull request sends is in: those on a
+    /// branch it sends, or whose checked-out commit it sends. None when
+    /// one of them is in no place, or the command does not say.
+    fn sent_from(&self, sent: Option<&[Sent]>) -> Option<Vec<&Place>> {
+        let mut from: Vec<&Place> = Vec::new();
+        for one in sent? {
+            let found: Vec<&Place> = match one {
+                Sent::Branch(name) => self
+                    .places
+                    .iter()
+                    .filter(|place| git::branch(&place.folder).as_deref() == Some(name))
+                    .collect(),
+                Sent::Head(dir) => self
+                    .places
+                    .iter()
+                    .filter(|place| same(&place.folder, dir))
+                    .collect(),
+            };
+            if found.is_empty() {
+                return None;
+            }
+            from.extend(found);
+        }
+        Some(from)
+    }
+
+    /// Why a push or a pull request that sends `sent` is held: a gate on
+    /// the plan that is open, a gate on the change open in a place it
+    /// sends from, or approved work there not committed. Where what it
+    /// sends is not known, or is in no place, every place is judged, as
+    /// handing over is.
+    fn sending_held(&self, sent: Option<&[Sent]>) -> Option<String> {
+        let Some(from) = self.sent_from(sent) else {
+            return self
+                .handing_over_held()
+                .map(|held| format!("{held} Pushing and opening or merging a pull request wait until every gate passes or the user waives it."))
+                .or_else(|| self.uncommitted_held());
+        };
+        let open = self.gates.iter().find_map(|gate| {
+            if !gate.standing.open() {
+                return None;
+            }
+            if gate.gate.when == When::Plan || gate.folders.is_empty() {
+                return Some(&gate.reason);
+            }
+            gate.folders
+                .iter()
+                .find(|folder| {
+                    folder.standing.open()
+                        && from.iter().any(|place| same(&place.folder, &folder.folder))
+                })
+                .map(|folder| &folder.reason)
+        });
+        match open {
+            Some(reason) => Some(format!("Handing over is held: {reason}. A push or a pull request waits until every gate passes in the folders on what it sends, or the user waives the gate.")),
+            None => self.uncommitted_in(&from),
+        }
     }
 
     /// Whether every open gate waits for the user, so nothing the lead
@@ -2613,21 +2680,18 @@ pub fn stop_hold(home: &Path, token: &str) -> Option<StopHold> {
 }
 
 /// Why a shell command a session in a run would run is refused: it hands
-/// the work over while a gate holds that, or while approved work is not
-/// committed. A run that cannot be read holds
-/// it too. None for a command that hands nothing over, a session in no
-/// run, a run with no gate open, or while agents are switched off.
+/// the work over while a gate holds what it sends, or while approved work
+/// it sends is not committed. A push or a pull request that names the
+/// branches it sends is judged in the places on them, and any other in
+/// every place; see [`sent`]. A run that cannot be read holds it too.
+/// None for a command that hands nothing over, a session in no run, a run
+/// with no gate open, or while agents are switched off.
 pub fn command_held(home: &Path, token: &str, command: &str) -> Option<String> {
     if !hands_over(command) || paused(home) {
         return None;
     }
     match state_of(home, token) {
-        Ok(state) => state.and_then(|state| {
-            state
-                .handing_over_held()
-                .map(|held| format!("{held} Pushing and opening or merging a pull request wait until every gate passes or the user waives it."))
-                .or_else(|| state.uncommitted_held())
-        }),
+        Ok(state) => state.and_then(|state| state.sending_held(sent(command).as_deref())),
         Err(e) => Some(format!(
             "Handing over is held: the team's run this session is in cannot be read: {e}"
         )),
@@ -2715,7 +2779,7 @@ pub const SESSION_PREFIX: usize = 8;
 
 #[path = "run_command.rs"]
 mod command;
-pub use command::hands_over;
+pub use command::{hands_over, sent, Sent};
 
 #[cfg(test)]
 #[path = "run_tests.rs"]

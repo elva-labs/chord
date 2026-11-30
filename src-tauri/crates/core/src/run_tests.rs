@@ -1134,6 +1134,136 @@ fn a_push_from_a_members_worktree_is_judged_on_the_change_there() {
 }
 
 #[test]
+fn what_a_push_or_a_pull_request_sends_is_read_from_its_own_words_or_not_at_all() {
+    let branch = |name: &str| Sent::Branch(name.to_string());
+    for (command, branches) in [
+        ("git push origin work", vec!["work"]),
+        ("git push -u origin feature/x:feature/x", vec!["feature/x"]),
+        ("git push origin +refs/heads/a:refs/heads/b", vec!["a"]),
+        ("git push --force-with-lease -q origin a b", vec!["a", "b"]),
+        ("git --no-pager push origin work 2>&1", vec!["work"]),
+        ("gh pr create --head work --fill", vec!["work"]),
+        ("gh -R owner/app pr create -H work", vec!["work"]),
+        (
+            "git push origin work && gh pr create --head=work",
+            vec!["work", "work"],
+        ),
+    ] {
+        let sent: Vec<Sent> = branches.into_iter().map(branch).collect();
+        assert_eq!(super::sent(command), Some(sent), "{command}");
+    }
+    let folder = std::env::temp_dir().join("wt");
+    assert_eq!(
+        super::sent(&format!("git -C '{}' push origin HEAD", folder.display())),
+        Some(vec![Sent::Head(folder)])
+    );
+    for command in [
+        "git status",
+        "git push",
+        "git push origin",
+        "git push origin HEAD",
+        "git -C ../wt push origin HEAD",
+        "git push --all origin",
+        "git push --mirror origin",
+        "git push origin --tags",
+        "git push --delete origin work",
+        "git push origin :work",
+        "git push origin work~1:work",
+        "git push origin $BRANCH",
+        "git push origin @",
+        "git -c push.default=matching push origin work",
+        "GIT_DIR=/x git push origin work",
+        "env git push origin work",
+        "/usr/bin/git push origin work",
+        "sh -c 'git push origin work'",
+        "eval git push origin work",
+        "git push origin work && gh pr merge 3",
+        "gh pr create --fill",
+        "gh pr create --head a --head b",
+        "gh api -X PUT repos/owner/app/pulls/3/merge",
+        "git subtree push --prefix d origin work",
+        "git send-pack origin work",
+    ] {
+        assert_eq!(super::sent(command), None, "{command}");
+    }
+}
+
+#[test]
+fn a_push_or_a_pull_request_is_judged_in_the_folders_on_the_branch_it_sends() {
+    let (home, dir) = started("by-branch", QUICK_FIX, &[("rev", "Reviewer", true)]);
+    let mut trees = Vec::new();
+    for name in ["one", "two"] {
+        let tree_dir = worktree(&dir, name);
+        join(
+            home.path(),
+            "lead",
+            &format!("dev-{name}"),
+            "Developer",
+            &tree_dir,
+            None,
+            false,
+            "",
+        )
+        .unwrap();
+        write(&tree_dir, &format!("src/{name}.rs"), "fn work() {}\n");
+        commit(&tree_dir);
+        trees.push(tree_dir);
+    }
+    given_in(home.path(), Some(&trees[0])).unwrap();
+    assert_eq!(
+        command_held(home.path(), "lead", "git push origin one"),
+        None
+    );
+    assert_eq!(
+        command_held(home.path(), "dev-one", "gh pr create --head one --fill"),
+        None
+    );
+    let held_path = format!("git -C '{}' push origin HEAD", trees[0].display());
+    assert_eq!(command_held(home.path(), "lead", &held_path), None);
+    let held = command_held(home.path(), "lead", "git push origin two").unwrap();
+    assert_eq!(
+        held,
+        format!(
+            "Handing over is held: Reviewer has not approved the change in {} yet. A push or a pull request waits until every gate passes in the folders on what it sends, or the user waives the gate.",
+            trees[1].display()
+        )
+    );
+    for unknown in [
+        "git push",
+        "git push origin HEAD",
+        "git push origin elsewhere",
+        "gh pr merge 3",
+    ] {
+        assert!(
+            command_held(home.path(), "lead", unknown).is_some_and(
+                |held| held.ends_with("wait until every gate passes or the user waives it.")
+            ),
+            "{unknown}"
+        );
+    }
+    assert_eq!(
+        command_held(home.path(), "lead", "git push origin one two"),
+        Some(held)
+    );
+    assert_eq!(
+        command_held(home.path(), "lead", "git push origin main"),
+        None,
+        "nothing changed in the lead's folder"
+    );
+
+    write(&trees[0], "src/one.rs", "fn work() { more() }\n");
+    assert!(command_held(home.path(), "lead", "git push origin one").is_some());
+
+    gate_add(home.path(), "lead", REVIEWER, When::Plan, None).unwrap();
+    git(&trees[0], &["checkout", "-q", "--", "src/one.rs"]);
+    let plan_held = command_held(home.path(), "lead", "git push origin one").unwrap();
+    assert!(plan_held.contains("no plan is written yet"), "{plan_held}");
+    for tree_dir in trees {
+        let _ = std::fs::remove_dir_all(&tree_dir);
+    }
+}
+
+#[test]
 fn a_members_folder_that_is_gone_is_left_out_of_the_change() {
     let (home, dir) = started("worktree-gone", QUICK_FIX, &[("rev", "Reviewer", true)]);
     let tree_dir = worktree(&dir, "gone");
@@ -2218,6 +2348,11 @@ fn a_folder_whose_work_is_all_in_the_remotes_default_branch_is_no_longer_judged(
     let gate = &now.gates[0];
     assert_eq!(gate.folders.len(), 1, "{:?}", gate.folders);
     assert!(same(&gate.folders[0].folder, &dir));
+    assert_eq!(
+        command_held(home.path(), "dev", "git push origin dev"),
+        None,
+        "a merged folder's branch is not held by the others"
+    );
 
     write(&tree_dir, "src/dev.rs", "fn dev() { more() }\n");
     let gate = change_gate(home.path());
