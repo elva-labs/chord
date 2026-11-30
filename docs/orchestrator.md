@@ -824,7 +824,8 @@ A Codex session in a terminal is not compared. Its hooks never say its
 mode, so Chord takes the one it started it in, the mode kept for a
 conversation it resumed, and does not see a change made in it with
 `/approvals`. Codex asks before `start` itself in Read only and in Auto,
-since Chord gives it no standing approval for that tool, and Full
+and has its reviewer decide in Auto review, since Chord gives it no
+standing approval for that tool, and Full
 access is the top of the scale, so Codex's own question covers a starter
 in a narrower mode. A session it starts begins in the mode Chord
 started it in where it named one, and otherwise in the mode its harness
@@ -836,7 +837,11 @@ The modes stand on one scale for both harnesses: Claude Code's Plan first,
 then Default and Don't ask together, since Don't ask refuses what Default
 would ask about, with Codex's Read only beside them, then Accept edits,
 Codex's Auto, which runs commands without asking only inside its sandbox,
-Claude Code's Auto, and last Bypass permissions with Codex's Full access.
+Claude Code's Auto with Codex's Auto review beside it, since each has a
+reviewer of the harness's own answer what it would ask, and last Bypass
+permissions with Codex's Full access. A Codex session started from Claude
+Code's Auto begins in Auto review, and a Claude Code session started from
+Auto review in Auto.
 A session on the starter's harness begins in the starter's own mode. One on
 the other harness, which is always asked about, begins in the widest of its
 harness's modes that goes no further than the starter's, or in the narrowest

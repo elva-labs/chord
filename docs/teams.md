@@ -375,6 +375,10 @@ lead's stop.
 | A push or a pull request | refused before it runs | turned down when Codex asks to run it | not held |
 | The lead's stop | sent back to work | sent back to work | not held |
 
+A Codex session in Auto review sends its approvals to the user rather than
+to Codex's reviewer while it is in a run, so the reviewer never allows a
+push the run holds (see [permissions](integrated.md#permissions)).
+
 A start is held unless the session's agent only reads, or, for a session
 resumed, the member it resumes only read. A send is held to the same rule
 for the session it goes to. Both are refused by Chord's tools, so

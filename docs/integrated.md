@@ -104,19 +104,45 @@ the model's own default, which ready names. The thread's id is Codex's
 own, known once the thread has started, so the start answers with none and
 ready carries it.
 
-A mode is Codex's approval policy and sandbox together: read only, which
-asks before it changes anything; auto, which changes files and runs
-commands in the project and asks before going beyond it; and full access,
-which asks for nothing, not even for an MCP tool that would ask, which
-fails instead. A user configuration that sets another pair shows as that
-pair, such as `untrusted, workspace-write`, which is not among the modes
-and which a session switched away from cannot switch back to. Auto keeps
-the folders the user's configuration lets Codex write to and whether it
-may reach the network. Codex takes the model, the effort and the mode with
-each message, so a change of any is settled by Chord, answers at
-once, and goes with the next message; a change made while a message is on
-its way goes with the one after, and one a message carried that Codex
-refused goes with the next.
+A mode is Codex's approval policy and sandbox together, with who answers
+what the policy asks: read only, which asks before it changes anything;
+auto, which changes files and runs commands in the project and asks the
+user before going beyond it; auto review, which works in the same sandbox
+and has Codex's reviewer decide what goes beyond it; and full access, which
+asks for nothing, not even for an MCP tool that would ask, which fails
+instead. A user configuration that sets another pair shows as that pair,
+such as `untrusted, workspace-write`, which is not among the modes and
+which a session switched away from cannot switch back to. Auto and auto
+review keep the folders the user's configuration lets Codex write to and
+whether it may reach the network. Codex takes the model, the effort and
+the mode with each message, so a change of any is settled by Chord,
+answers at once, and goes with the next message; a change made while a
+message is on its way goes with the one after, and one a message carried
+that Codex refused goes with the next.
+
+Codex's reviewer is a subagent of Codex's own that weighs the risk of each
+request the approval policy would put to the user, a command outside the
+sandbox, network access, a tool call that asks, and allows it or turns it
+down without asking anyone. Chord tells the thread who reviews when it
+starts or resumes it and with every message, and reads the mode back from
+what the thread reports, so a thread the user's configuration sets to
+Codex's reviewer with the same policy and sandbox shows as auto review.
+Each decision shows in the conversation as a notice with the risk the
+reviewer saw and its reason: one it allowed as information, one it turned
+down or did not decide in time as a warning, and the command it turned
+down ends as failed. Nothing it decides reaches the user as a permission;
+a question the agent asks the user still does. While the session reads
+only, or is in a team's run, its approvals go to the user instead, since
+reading only and the run's holds are kept by answering them, and the mode
+still shows as auto review.
+
+In a folder that is a linked worktree of a repository, auto and auto
+review may write as well to the git directory the worktree shares with
+its repository, where git keeps the worktree's index, branches and
+objects, so that staging and committing there ask nothing. Chord adds it,
+by its full path with links resolved, to the folders the sandbox writes
+to and sends that sandbox with the first message. Read only and a plain
+checkout add nothing.
 
 Chord's tool server is attached to each thread through the
 thread's own configuration, under the name the hooks install it by, so it
@@ -468,7 +494,11 @@ say so.
 
 In a team's run, a Codex request to run a command that pushes or opens or
 merges a pull request is turned down without asking while a gate holds the
-hand-over, and the conversation says which gate holds it. A command Codex
+hand-over, and the conversation says which gate holds it. Such a request
+reaches Chord in auto review too, since a session in a run sends its
+approvals to the user. In the one turn a session joins a run in, which
+began with Codex's reviewer, a review of such a command stops the turn
+before the reviewer decides, and the conversation says why. A command Codex
 runs without asking, whatever the reason, is not seen (see
 [teams](teams.md#what-a-run-holds)).
 

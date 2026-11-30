@@ -32,6 +32,8 @@ list is that machine's too.
 | Session name  | The terminal title, stripped of the glyph and its own name        | The thread's name, else its title, else the first prompt |
 | Fewer tokens  | `ENABLE_TOOL_SEARCH=true`, see [tokens](tokens.md#tool-search)      | Nothing                                                  |
 | Workflow      | `--append-system-prompt-file`, `--disallowedTools`                 | `-c developer_instructions=…`, `-c features.multi_agent=false`, `-c features.multi_agent_v2.disable_native_tools=true`; in Chord, the same in the thread's start |
+| Mode          | `--permission-mode <mode>`                                         | `--ask-for-approval <policy> --sandbox <sandbox>`, with `-c approvals_reviewer="auto_review"` for Auto review |
+| Worktree git  | Nothing                                                            | `-c sandbox_workspace_write.writable_roots=[…]`, see [below](#codex-in-a-worktree) |
 
 ## Accounts
 
@@ -82,6 +84,24 @@ settings themselves, the Windows settings, and whether the Codex home may
 be a link. For a setting left out the session runs on what the account's
 configuration says, and the core lists the keys of the first 64 left out
 with the profile, which the palette counts and the status bar names.
+
+## Codex in a worktree
+
+A linked worktree keeps its index, its branches and its objects in the git
+directory it shares with its repository, outside the worktree's folder, so
+Codex's workspace sandbox would ask before every `git add` and `git
+commit` there. A Codex session whose folder is in a linked worktree may
+write to that directory as well, by its full path with links resolved, in
+any mode whose sandbox writes in the workspace, and in a terminal session
+that names no mode. A setting on the command line stands for the whole
+list of roots, so the one a terminal session is given holds the roots the
+user's own configuration lists, and those of the project's configuration
+where the user trusts the project, with the shared directory last. A
+Codex installed as a script on Windows is not given it, since the command
+interpreter mangles the quotes it holds. A session in Chord adds the
+directory to the sandbox its thread reports, as [sessions in
+Chord](integrated.md#how-codex-is-started) describes. A plain checkout,
+and a session in Read only or Full access, adds nothing.
 
 ## Naming the session to its tools
 
