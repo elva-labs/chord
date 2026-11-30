@@ -567,10 +567,16 @@ fn read_named(path: &Path, changes: &mut Changes) -> Option<String> {
 /// entry in each account's state, the trust it was given with it, each
 /// harness's as its installer names them.
 fn carry_orchestrator(ctx: &InstallCtx, from: &Path, to: &Path, changes: &mut Changes) {
-    let records: Vec<(PathBuf, String, String)> = installers()
-        .flat_map(|installer| installer.records(ctx, from, to))
+    let records: Vec<(&str, (PathBuf, String, String))> = crate::adapter::adapters()
+        .filter_map(|adapter| Some((adapter.harness().product, adapter.installer()?)))
+        .flat_map(|(product, installer)| {
+            installer
+                .records(ctx, from, to)
+                .into_iter()
+                .map(move |record| (product, record))
+        })
         .collect();
-    for (projects, old_name, new_name) in records {
+    for (product, (projects, old_name, new_name)) in records {
         let Ok(entries) = std::fs::read_dir(&projects) else {
             continue;
         };
@@ -587,7 +593,7 @@ fn carry_orchestrator(ctx: &InstallCtx, from: &Path, to: &Path, changes: &mut Ch
                 match move_entry(&source, &target) {
                     Ok(()) => changes.add(
                         &target,
-                        &format!("Claude Code's transcripts, moved from `{name}`"),
+                        &format!("{product}'s transcripts, moved from `{name}`"),
                     ),
                     Err(error) => changes.fail(&source, &error),
                 }
@@ -600,7 +606,7 @@ fn carry_orchestrator(ctx: &InstallCtx, from: &Path, to: &Path, changes: &mut Ch
                         changes.add(
                             &target,
                             &format!(
-                                "Claude Code's transcripts from `{name}` added, {moved} of them"
+                                "{product}'s transcripts from `{name}` added, {moved} of them"
                             ),
                         );
                     }

@@ -518,7 +518,11 @@ fn a_harness_s_files_move_to_chords_names_as_its_installer_says() {
     let kept = records.join(moved_name(&home.join(OLD_DIR).join("orchestrator")));
     write(&kept.join("a"), "kept");
 
-    run(&home, Some(&home.join("daemon")), &HashMap::new()).unwrap();
+    let note = run(&home, Some(&home.join("daemon")), &HashMap::new())
+        .unwrap()
+        .unwrap();
+    assert!(read(&note).contains("Moved's transcripts, moved from"));
+    assert!(!read(&note).contains("Claude Code's transcripts"));
     assert!(read(&state).contains("mcp__chord__start"));
     assert!(read(&settings).contains("mcp__chord__show"));
     assert!(read(&rules).contains("mcp__chord__stop"));
