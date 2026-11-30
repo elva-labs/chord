@@ -34,6 +34,23 @@ list is that machine's too.
 | Workflow      | `--append-system-prompt-file`, `--disallowedTools`                 | `-c developer_instructions=…`, `-c features.multi_agent=false`, `-c features.multi_agent_v2.disable_native_tools=true`; in Chord, the same in the thread's start |
 | Mode          | `--permission-mode <mode>`                                         | `--ask-for-approval <policy> --sandbox <sandbox>`, with `-c approvals_reviewer="auto_review"` for Auto review |
 
+## Past sessions and history
+
+Each harness's adapter can give the core a reader of the harness's own
+records, which answers the same four questions for every harness: the past
+sessions of a project, of several projects at once from one read, what the
+harness calls a session now, and what a conversation said before, as the
+events a session of it would have sent. The core asks them through the
+adapter and never chooses a reader by the harness's name. Every call is
+given the harness's directory under the account it names, resolved from the
+harness's description as [accounts](#accounts) says, and the account's
+directory as the window gave it, which a harness that finds its own home
+reads its history with. A call also gets the captured environment and the
+points conversations are held at after going back. A
+harness whose adapter gives no reader, or an id no adapter has, lists no past
+sessions, has no titles from its records and no history, rather than an
+error.
+
 ## Accounts
 
 Each harness keeps its login, its settings and its record of past sessions in

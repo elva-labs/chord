@@ -248,6 +248,13 @@ pub trait AgentAdapter: Send + Sync {
         None
     }
 
+    /// How the harness's own records of its sessions are read: its past
+    /// sessions, their titles and what was said in them, for a harness
+    /// whose records Chord reads.
+    fn records(&self) -> Option<&'static dyn crate::records::Records> {
+        None
+    }
+
     /// Whether the agent takes a fresh session's id from the workbench,
     /// which then chooses it. When it does not, the agent mints one and the
     /// workbench has to find it afterwards.
@@ -946,6 +953,10 @@ impl AgentAdapter for ClaudeCode {
     fn integrated(&self) -> Option<&'static dyn crate::integrated::Protocol> {
         Some(&crate::claude_stream::CLAUDE_STREAM)
     }
+
+    fn records(&self) -> Option<&'static dyn crate::records::Records> {
+        Some(&crate::records::CLAUDE_CODE_RECORDS)
+    }
 }
 
 /// Codex CLI: a full-screen TUI like Claude Code, run the same way, or an
@@ -1043,6 +1054,10 @@ impl AgentAdapter for Codex {
         Some(&crate::codex_app_server::CODEX_APP_SERVER)
     }
 
+    fn records(&self) -> Option<&'static dyn crate::records::Records> {
+        Some(&crate::records::CODEX_RECORDS)
+    }
+
     fn takes_id(&self) -> bool {
         false
     }
@@ -1085,7 +1100,37 @@ pub fn integrated_agents() -> Vec<&'static str> {
 }
 
 pub fn adapter_for(id: &str) -> Option<&'static dyn AgentAdapter> {
-    adapters().find(|adapter| adapter.id() == id)
+    let found = adapters().find(|adapter| adapter.id() == id);
+    #[cfg(test)]
+    let found = found.or_else(|| added::find(id));
+    found
+}
+
+/// Adapters a test adds for its own thread, so that a harness Chord does
+/// not drive is found by its id as one it drives would be.
+#[cfg(test)]
+pub(crate) mod added {
+    use super::AgentAdapter;
+    use std::cell::RefCell;
+
+    thread_local! {
+        static ADDED: RefCell<Vec<&'static dyn AgentAdapter>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// Lets [`super::adapter_for`] find `adapter` on this thread.
+    pub(crate) fn add(adapter: &'static dyn AgentAdapter) {
+        ADDED.with(|added| added.borrow_mut().push(adapter));
+    }
+
+    pub(super) fn find(id: &str) -> Option<&'static dyn AgentAdapter> {
+        ADDED.with(|added| {
+            added
+                .borrow()
+                .iter()
+                .copied()
+                .find(|adapter| adapter.id() == id)
+        })
+    }
 }
 
 #[cfg(test)]
