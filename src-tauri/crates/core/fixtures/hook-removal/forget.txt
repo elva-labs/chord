@@ -1,0 +1,81 @@
+== ~/.claude.json
+{
+  "numStartups": 3,
+  "projects": {
+    "/elsewhere": {
+      "allowedTools": [],
+      "mcpServers": {
+        "chord": {
+          "command": "elsewhere"
+        }
+      }
+    },
+    "PROJECT": {
+      "hasTrustDialogAccepted": true,
+      "mcpServers": {
+        "chord": {
+          "args": [
+            "mcp"
+          ],
+          "command": "HOME/.chord/bin/chord-remote",
+          "type": "stdio"
+        },
+        "other": {
+          "command": "other"
+        }
+      }
+    },
+    "PROJECT/.claude/worktrees/broken": {
+      "mcpServers": {
+        "chord": {
+          "args": [
+            "mcp"
+          ],
+          "command": "HOME/.chord/bin/chord-remote",
+          "type": "stdio"
+        }
+      }
+    },
+    "PROJECT/.claude/worktrees/fix": {
+      "mcpServers": {}
+    }
+  },
+  "userID": "x"
+}
+== ~/work/.claude.json
+{
+  "projects": {
+    "PROJECT": {
+      "mcpServers": {
+        "chord": {
+          "args": [
+            "mcp"
+          ],
+          "command": "HOME/.chord/bin/chord-remote",
+          "type": "stdio"
+        }
+      }
+    },
+    "PROJECT/.claude/worktrees/broken": {
+      "mcpServers": {
+        "chord": {
+          "args": [
+            "mcp"
+          ],
+          "command": "HOME/.chord/bin/chord-remote",
+          "type": "stdio"
+        }
+      }
+    },
+    "PROJECT/.claude/worktrees/fix": {
+      "mcpServers": {}
+    },
+    "PROJECT/.claude/worktrees/old": {
+      "mcpServers": {
+        "other": {
+          "command": "other"
+        }
+      }
+    }
+  }
+}

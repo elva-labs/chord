@@ -4040,6 +4040,204 @@ mod tests {
         include_str!("../fixtures/hook-install/theirs/claude-work.json"),
     ];
 
+    /// The files named, each under its label, with what it holds or
+    /// `(none)` where it is not there, as [`written`] spells the paths.
+    #[cfg(unix)]
+    fn listing(home: &Path, project: &Path, files: &[(&str, PathBuf)]) -> String {
+        let mut text = String::new();
+        for (label, file) in files {
+            text.push_str(&format!("== {label}\n"));
+            if file.exists() {
+                text.push_str(&written(home, project, file));
+            } else {
+                text.push_str("(none)\n");
+            }
+        }
+        text
+    }
+
+    /// The files of a folder the hooks write, under labels that start with
+    /// `name`.
+    #[cfg(unix)]
+    fn folder_files(name: &str, folder: &Path) -> Vec<(String, PathBuf)> {
+        [CLAUDE_LOCAL, CODEX_HOOKS, CODEX_CONFIG]
+            .iter()
+            .map(|file| (format!("{name}/{file}"), folder.join(file)))
+            .collect()
+    }
+
+    /// A project as the pinned removals find it: the user's own hooks,
+    /// settings and servers beside an install under the default account
+    /// and `~/work`, given to one worktree whose files are whole and to one
+    /// whose Claude Code settings cannot be read. `~/work`'s state holds
+    /// the server for a folder in the worktrees' folder that git no longer
+    /// lists.
+    #[cfg(unix)]
+    fn installed_beside_theirs(name: &str) -> (Scratch, Scratch, PathBuf, PathBuf) {
+        let (home, project) = fixture(name);
+        with_daemon(&home);
+        committed(&project, &[]);
+        let own = state_key(&project);
+        std::fs::create_dir_all(project.join(".claude")).unwrap();
+        std::fs::create_dir_all(project.join(".codex")).unwrap();
+        std::fs::write(
+            settings_path(&project),
+            r#"{"permissions":{"allow":["Bash(ls)"]},"hooks":{"Stop":[{"hooks":[{"type":"command","command":"say done"}]}],"PostToolUse":[{"matcher":"Read","hooks":[{"type":"command","command":"echo read"}]}]},"model":"opus"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            codex_hooks_path(&project),
+            r#"{"description":"mine","hooks":{"Stop":[{"hooks":[{"type":"command","command":"say done"}]}]}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            codex_config_path(&project),
+            "# mine\nmodel = \"o3\"\n\n[mcp_servers.other]\ncommand = \"other\" # theirs\n",
+        )
+        .unwrap();
+        std::fs::write(
+            claude_json_path(&home),
+            format!(
+                r#"{{"numStartups":3,"projects":{{"/elsewhere":{{"allowedTools":[],"mcpServers":{{"chord":{{"command":"elsewhere"}}}}}},"{own}":{{"hasTrustDialogAccepted":true,"mcpServers":{{"other":{{"command":"other"}}}}}}}},"userID":"x"}}"#
+            ),
+        )
+        .unwrap();
+        let work = account::claude_json(&home, Some("~/work"), &HashMap::new());
+        std::fs::create_dir_all(work.parent().unwrap()).unwrap();
+        std::fs::write(
+            &work,
+            format!(
+                r#"{{"projects":{{"{own}/.claude/worktrees/old":{{"mcpServers":{{"chord":{{"command":"old"}},"other":{{"command":"other"}}}}}}}}}}"#
+            ),
+        )
+        .unwrap();
+        let env = claude_saying(&home.join("bin-new"), "2.1.325");
+        install(&home, &project, &pinned_accounts(), &env).unwrap();
+        let tree = PathBuf::from(crate::git::worktree_add(&project, "fix").unwrap());
+        let broken = PathBuf::from(crate::git::worktree_add(&project, "broken").unwrap());
+        for folder in [&tree, &broken] {
+            assert!(share(&home, &project, folder, &pinned_accounts(), &env).unwrap());
+        }
+        std::fs::write(settings_path(&broken), "not json").unwrap();
+        (home, project, tree, broken)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_files_left_by_an_uninstall_are_as_pinned() {
+        let (home, project, tree, broken) = installed_beside_theirs("pinned-uninstall");
+        let env = claude_saying(&home.join("bin-new"), "2.1.325");
+        uninstall(&home, &project, &pinned_accounts(), &env).unwrap();
+        let mut files: Vec<(String, PathBuf)> = folder_files("PROJECT", &project);
+        files.extend(folder_files("fix", &tree));
+        files.extend(folder_files("broken", &broken));
+        files.push(("~/.claude.json".into(), claude_json_path(&home)));
+        files.push((
+            "~/work/.claude.json".into(),
+            account::claude_json(&home, Some("~/work"), &HashMap::new()),
+        ));
+        let files: Vec<(&str, PathBuf)> = files
+            .iter()
+            .map(|(label, path)| (label.as_str(), path.clone()))
+            .collect();
+        assert_eq!(
+            listing(&home, &project, &files),
+            include_str!("../fixtures/hook-removal/uninstall.txt")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_states_left_by_forgetting_a_worktree_are_as_pinned() {
+        let (home, project, tree, _broken) = installed_beside_theirs("pinned-forget");
+        crate::git::worktree_remove(&project, "fix").unwrap();
+        forget(&home, &tree, &pinned_accounts(), &HashMap::new()).unwrap();
+        let files = [
+            ("~/.claude.json", claude_json_path(&home)),
+            (
+                "~/work/.claude.json",
+                account::claude_json(&home, Some("~/work"), &HashMap::new()),
+            ),
+        ];
+        assert_eq!(
+            listing(&home, &project, &files),
+            include_str!("../fixtures/hook-removal/forget.txt")
+        );
+    }
+
+    /// The trust a worktree is given from its project, under the default
+    /// account, `~/work`, and an account whose files are not there: Claude
+    /// Code's and Codex's where the project's says yes, nothing where it
+    /// says no or has no record, and no file made where there was none.
+    #[cfg(unix)]
+    #[test]
+    fn the_trust_copied_to_a_worktree_is_as_pinned() {
+        let (home, project) = fixture("pinned-trust");
+        let tree = project.join(".claude/worktrees/fix");
+        std::fs::create_dir_all(&tree).unwrap();
+        let (from, to) = (state_key(&project), state_key(&tree));
+        let accounts = [
+            Dirs {
+                claude: Some("~/work".into()),
+                codex: Some("~/codex-work".into()),
+            },
+            Dirs {
+                claude: Some("~/never".into()),
+                codex: Some("~/codex-never".into()),
+            },
+        ];
+        let none = HashMap::new();
+        let claude_work = account::claude_json(&home, Some("~/work"), &none);
+        let codex = home.join(".codex/config.toml");
+        let codex_work = home.join("codex-work/config.toml");
+        for file in [&claude_work, &codex, &codex_work] {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        }
+        std::fs::write(
+            claude_json_path(&home),
+            format!(
+                r#"{{"numStartups":3,"projects":{{"{from}":{{"hasTrustDialogAccepted":true,"allowedTools":["Read"]}},"/elsewhere":{{"hasTrustDialogAccepted":true}}}},"userID":"x"}}"#
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            &claude_work,
+            format!(r#"{{"projects":{{"{from}":{{"hasTrustDialogAccepted":false}}}}}}"#),
+        )
+        .unwrap();
+        std::fs::write(
+            &codex,
+            format!(
+                "# mine\nmodel = \"o3\"\n\n[projects.\"{from}\"]\ntrust_level = \"trusted\" # yes\n\n[projects.\"/elsewhere\"]\ntrust_level = \"trusted\"\n\n[mcp_servers.other]\ncommand = \"other\"\n"
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            &codex_work,
+            format!("[projects.\"{from}\"]\ntrust_level = \"untrusted\"\n\n[projects.\"{to}\"]\nmodel = \"o4\"\n"),
+        )
+        .unwrap();
+        trust_like(&home, &project, &tree, &accounts, &none).unwrap();
+        let files = [
+            ("~/.claude.json", claude_json_path(&home)),
+            ("~/work/.claude.json", claude_work),
+            (
+                "~/never/.claude.json",
+                account::claude_json(&home, Some("~/never"), &none),
+            ),
+            ("~/.codex/config.toml", codex),
+            ("~/codex-work/config.toml", codex_work),
+            (
+                "~/codex-never/config.toml",
+                home.join("codex-never/config.toml"),
+            ),
+        ];
+        assert_eq!(
+            listing(&home, &project, &files),
+            include_str!("../fixtures/hook-removal/trust.txt")
+        );
+    }
+
     /// A harness Chord does not drive, whose installer keeps its hooks and
     /// its server in files of its own in the folder, and notes in a file
     /// under the home each call to point it at the daemon per account.
