@@ -2046,6 +2046,13 @@ pub fn lead_of(home: &Path, token: &str) -> Result<Option<String>, String> {
     }
 }
 
+/// Whether the session a token names is in a run that holds, as its lead
+/// or a member, while agents are switched on. A store that cannot be read
+/// says it is, so that nothing the run would hold is left unheld.
+pub fn in_run(home: &Path, token: &str) -> bool {
+    !paused(home) && lead_of(home, token).map_or(true, |lead| lead.is_some())
+}
+
 /// A run as the window reads it: how it stands, with the lines it shows
 /// for it.
 #[derive(Debug, Clone, Serialize, PartialEq)]

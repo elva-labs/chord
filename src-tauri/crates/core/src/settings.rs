@@ -316,7 +316,7 @@ const LONGEST_CHOSEN: usize = 100;
 fn carried_over(agent: &str, mode: &str) -> bool {
     match agent {
         "claude-code" => matches!(mode, "default" | "dontAsk" | "acceptEdits" | "auto"),
-        "codex" => matches!(mode, "read-only" | "auto"),
+        "codex" => matches!(mode, "read-only" | "auto" | "auto-review"),
         _ => false,
     }
 }
@@ -3684,6 +3684,11 @@ mod tests {
         assert!(apply(
             &next,
             &json!({ "lastChosen": { "codex": { "mode": "read-only" } } })
+        )
+        .is_ok());
+        assert!(apply(
+            &next,
+            &json!({ "lastChosen": { "codex": { "mode": "auto-review" } } })
         )
         .is_ok());
         assert!(apply(
