@@ -343,14 +343,20 @@ stop with the work done, and no session in the run pushes, or opens or
 merges a pull request, from whichever folder it works in.
 
 A push or a pull request is judged by what it sends, where its own words
-name that plainly: the branches a `git push` names after its remote, the
-folder of `git -C <absolute folder> push <remote> HEAD`, or the one
-`--head` of `gh pr create`. It is held only by a gate on the plan, or by a
-gate of the change that is open in a folder on one of those branches. Any
-other hand-over is judged in every folder: a push that names no branch or
-names `HEAD` without a folder, one with an option the workbench does not
-know, one sent by any other program or through `sh -c`, a branch no folder
-of the run is on, and every merge of a pull request.
+name that plainly and the command line runs nothing else: the branches a
+`git push` names after its remote, the folder of
+`git -C <absolute folder> push <remote> HEAD`, or the one `--head` of
+`gh pr create`. Only `cat`, `head` or `tail` may take its output through
+a pipe, writing no file. A branch is looked for in the repository of the
+folder `git -C` names, and with no `-C`, only while every folder of the
+run is in one repository. Such a push is held only by a gate on the plan,
+or by a gate of the change that is open in a folder on one of those
+branches. Any other hand-over is judged in every folder: a push that
+names no branch or names `HEAD` without a folder, one with an option the
+workbench does not know, one in a line that runs another command, such
+as `git merge b && git push origin main`, one sent by any other program
+or through `sh -c`, a branch no folder of the run is on, one in another
+repository, and every merge of a pull request.
 
 Only commits go out, so an approval of the change holds the hand-over as
 well while the files in that folder differ from its last commit: work
@@ -442,6 +448,13 @@ a subagent's tool calls to the same checks as the session's own.
 
 What the holds do not see:
 
+- what a command line does before its hand-over runs: the line is judged
+  on the folders as they stand before it runs, so a line that merges,
+  commits or moves a branch and then pushes it is judged on the work as
+  it was, and goes through once every gate has passed;
+- a push from a checkout outside the run's repository, run there after a
+  `cd` in an earlier command, that names a branch a folder of the run is
+  on;
 - a push or a pull request by any program other than git and gh that
   talks to the host, such as curl;
 - git run under another name, as a copy or a link named otherwise, and a

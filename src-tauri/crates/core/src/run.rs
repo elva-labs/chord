@@ -35,9 +35,11 @@
 //! before it, or has its tree. A gate on the change is
 //! judged in each place something changed in that is not merged, or in
 //! the lead's folder, as it stands, while there is none. A push or a pull
-//! request is judged in the places on the branches it names, and against
-//! them all when its command does not name them or names one no place is
-//! on, since worktrees share their branches.
+//! request is judged in the places on the branches it names, in the
+//! repository it runs in, since worktrees share their branches, and
+//! against them all when its command does not name them, runs anything
+//! else that may move them first, names one no place is on, or runs in a
+//! repository that cannot be told.
 //!
 //! A gate is Waiting, Approved, Kept, Out of date, Waived or Not needed.
 //! While a gate on the plan is open, building is held: starting a session
@@ -729,17 +731,43 @@ impl State {
     }
 
     /// The places what a push or a pull request sends is in: those on a
-    /// branch it sends, or whose checked-out commit it sends. None when
-    /// one of them is in no place, or the command does not say.
+    /// branch it sends, or whose checked-out commit it sends. A branch is
+    /// looked for in the repository of the folder the command names, or,
+    /// where it names none, only while every place is in one repository,
+    /// since the command runs in a folder of the run's. None when one of
+    /// them is in no place, the command does not say, or its repository
+    /// cannot be told.
     fn sent_from(&self, sent: Option<&[Sent]>) -> Option<Vec<&Place>> {
+        let sent = sent?;
+        let repositories: Vec<Option<PathBuf>> = self
+            .places
+            .iter()
+            .map(|place| git::common_dir(&place.folder))
+            .collect();
         let mut from: Vec<&Place> = Vec::new();
-        for one in sent? {
+        for one in sent {
             let found: Vec<&Place> = match one {
-                Sent::Branch(name) => self
-                    .places
-                    .iter()
-                    .filter(|place| git::branch(&place.folder).as_deref() == Some(name))
-                    .collect(),
+                Sent::Branch { name, dir } => {
+                    let repository = match dir {
+                        Some(dir) => git::common_dir(dir)?,
+                        None => {
+                            let first = repositories.first()?.clone()?;
+                            if repositories.iter().any(|one| one.as_ref() != Some(&first)) {
+                                return None;
+                            }
+                            first
+                        }
+                    };
+                    self.places
+                        .iter()
+                        .zip(&repositories)
+                        .filter(|(place, of)| {
+                            of.as_ref() == Some(&repository)
+                                && git::branch(&place.folder).as_deref() == Some(name.as_str())
+                        })
+                        .map(|(place, _)| place)
+                        .collect()
+                }
                 Sent::Head(dir) => self
                     .places
                     .iter()

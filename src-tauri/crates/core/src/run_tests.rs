@@ -1135,15 +1135,27 @@ fn a_push_from_a_members_worktree_is_judged_on_the_change_there() {
 
 #[test]
 fn what_a_push_or_a_pull_request_sends_is_read_from_its_own_words_or_not_at_all() {
-    let branch = |name: &str| Sent::Branch(name.to_string());
+    let branch = |name: &str| Sent::Branch {
+        name: name.to_string(),
+        dir: None,
+    };
     for (command, branches) in [
         ("git push origin work", vec!["work"]),
         ("git push -u origin feature/x:feature/x", vec!["feature/x"]),
         ("git push origin +refs/heads/a:refs/heads/b", vec!["a"]),
         ("git push --force-with-lease -q origin a b", vec!["a", "b"]),
         ("git --no-pager push origin work 2>&1", vec!["work"]),
+        ("git push origin work 2>&1 | tail -n 5", vec!["work"]),
+        ("git push origin work | cat | head -3", vec!["work"]),
         ("gh pr create --head work --fill", vec!["work"]),
         ("gh -R owner/app pr create -H work", vec!["work"]),
+        ("gh pr create -dHwork", vec!["work"]),
+        ("gh pr create -H=work -w", vec!["work"]),
+        ("gh pr create --title 'Fix -Hx' --head work", vec!["work"]),
+        (
+            "gh pr create -t x --body-file f -B main -r a -l b --head=work --draft",
+            vec!["work"],
+        ),
         (
             "git push origin work && gh pr create --head=work",
             vec!["work", "work"],
@@ -1155,7 +1167,14 @@ fn what_a_push_or_a_pull_request_sends_is_read_from_its_own_words_or_not_at_all(
     let folder = std::env::temp_dir().join("wt");
     assert_eq!(
         super::sent(&format!("git -C '{}' push origin HEAD", folder.display())),
-        Some(vec![Sent::Head(folder)])
+        Some(vec![Sent::Head(folder.clone())])
+    );
+    assert_eq!(
+        super::sent(&format!("git -C '{}' push origin work", folder.display())),
+        Some(vec![Sent::Branch {
+            name: "work".into(),
+            dir: Some(folder),
+        }])
     );
     for command in [
         "git status",
@@ -1183,6 +1202,29 @@ fn what_a_push_or_a_pull_request_sends_is_read_from_its_own_words_or_not_at_all(
         "gh api -X PUT repos/owner/app/pulls/3/merge",
         "git subtree push --prefix d origin work",
         "git send-pack origin work",
+        // Another command in the line may move what is sent first.
+        "git merge b && git push origin main",
+        "git commit -am x && git push origin one",
+        "git pull origin b && git push origin main",
+        "git checkout -B one evil; git push origin one",
+        "git -C /abs/a reset --hard evil && git -C /abs/a push origin HEAD",
+        "cd /other && git push origin work",
+        "git push origin work; echo done",
+        "git push origin work | tee log",
+        "git push origin work | tail > log",
+        "cat x | git push origin work",
+        "git push origin work <<EOF\n$(git merge b)\nEOF",
+        "alias git='git push origin evil #'\ngit push origin work",
+        "git -C ../copy push origin work",
+        // A value of another option is no `--head`.
+        "gh pr create --title --head=work --fill",
+        "gh pr create -t -Hwork -b x",
+        "gh pr create --body -Hwork",
+        "gh pr create -B -Hwork",
+        "gh pr create -H= work",
+        "gh pr create --head work extra",
+        "gh pr create --head work --unknown",
+        "gh pr create -xHwork",
     ] {
         assert_eq!(super::sent(command), None, "{command}");
     }
@@ -1259,6 +1301,118 @@ fn a_push_or_a_pull_request_is_judged_in_the_folders_on_the_branch_it_sends() {
     let plan_held = command_held(home.path(), "lead", "git push origin one").unwrap();
     assert!(plan_held.contains("no plan is written yet"), "{plan_held}");
     for tree_dir in trees {
+        let _ = std::fs::remove_dir_all(&tree_dir);
+    }
+}
+
+#[test]
+fn a_line_that_moves_a_branch_before_pushing_it_is_judged_in_every_folder() {
+    let (home, dir) = started("move-then-push", QUICK_FIX, &[("rev", "Reviewer", true)]);
+    let one = worktree(&dir, "one");
+    let two = worktree(&dir, "two");
+    for (token, tree_dir) in [("dev-one", &one), ("dev-two", &two)] {
+        join(
+            home.path(),
+            "lead",
+            token,
+            "Developer",
+            tree_dir,
+            None,
+            false,
+            "",
+        )
+        .unwrap();
+        write(tree_dir, &format!("src/{token}.rs"), "fn work() {}\n");
+        commit(tree_dir);
+    }
+    given_in(home.path(), Some(&one)).unwrap();
+    assert_eq!(
+        command_held(home.path(), "lead", "git push origin main"),
+        None,
+        "nothing changed in the lead's folder"
+    );
+    for line in [
+        "git merge two && git push origin main",
+        "git commit -am x && git push origin one",
+    ] {
+        let held = command_held(home.path(), "lead", line).unwrap();
+        assert!(
+            held.ends_with("wait until every gate passes or the user waives it."),
+            "{line}: {held}"
+        );
+    }
+    for tree_dir in [one, two] {
+        let _ = std::fs::remove_dir_all(&tree_dir);
+    }
+}
+
+#[test]
+fn a_branch_is_looked_for_only_in_the_repository_the_push_runs_in() {
+    let (home, dir) = started("by-repository", QUICK_FIX, &[("rev", "Reviewer", true)]);
+    let one = worktree(&dir, "one");
+    let two = worktree(&dir, "two");
+    for (token, tree_dir) in [("dev-one", &one), ("dev-two", &two)] {
+        join(
+            home.path(),
+            "lead",
+            token,
+            "Developer",
+            tree_dir,
+            None,
+            false,
+            "",
+        )
+        .unwrap();
+        write(tree_dir, &format!("src/{token}.rs"), "fn work() {}\n");
+        commit(tree_dir);
+    }
+    given_in(home.path(), Some(&one)).unwrap();
+    let every = |line: &str| {
+        command_held(home.path(), "lead", line).is_some_and(|held| {
+            held.ends_with("wait until every gate passes or the user waives it.")
+        })
+    };
+    assert_eq!(
+        command_held(
+            home.path(),
+            "lead",
+            &format!("git -C '{}' push origin one", dir.display())
+        ),
+        None,
+        "a worktree of the same repository has the same branches"
+    );
+
+    let copy = Scratch::new("run-by-repository-copy");
+    git(
+        &dir,
+        &["clone", "-q", &dir.to_string_lossy(), &copy.to_string_lossy()],
+    );
+    git(&copy, &["checkout", "-q", "-b", "one"]);
+    assert!(
+        every(&format!("git -C '{}' push origin one", copy.display())),
+        "the copy's branch is none of the run's folders'"
+    );
+
+    assert_eq!(command_held(home.path(), "lead", "git push origin one"), None);
+    let other = repo("by-repository-other");
+    write(&other, "README.md", "other\n");
+    commit(&other);
+    join(
+        home.path(),
+        "lead",
+        "dev-other",
+        "Developer",
+        &other,
+        None,
+        false,
+        "",
+    )
+    .unwrap();
+    assert!(
+        every("git push origin one"),
+        "with the run in two repositories, the one the push runs in is not known"
+    );
+    for tree_dir in [one, two] {
         let _ = std::fs::remove_dir_all(&tree_dir);
     }
 }

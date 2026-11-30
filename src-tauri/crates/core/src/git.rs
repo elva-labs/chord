@@ -1240,6 +1240,15 @@ pub fn merged(dir: &Path, tree: &str, start: Option<&str>) -> bool {
     .unwrap_or(false)
 }
 
+/// The git directory of the folder's repository that all of its
+/// worktrees share, where its branches are, as an absolute path; none for
+/// a folder that is not in a repository.
+pub fn common_dir(dir: &Path) -> Option<PathBuf> {
+    let repo = open(dir).ok()?;
+    let common = repo.commondir();
+    Some(dunce::canonicalize(common).unwrap_or_else(|_| common.to_path_buf()))
+}
+
 /// The branch the folder has checked out, by its name under
 /// `refs/heads/`; none for a commit checked out alone, a branch with no
 /// commit yet, or a folder that is not a repository.
