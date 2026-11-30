@@ -1594,7 +1594,9 @@ export function send(
     restore(key, said, "end");
     link.nowError = `Not sent: ${message(error)}`;
   };
-  if (link.handle !== null && anew === null) go(link.handle);
+  // While the row starts again, and until what was sent meanwhile has
+  // gone, a message waits its turn behind them.
+  if (link.handle !== null && anew === null && !link.restarting && link.queued.length === 0) go(link.handle);
   else {
     link.queued.push({ go, miss });
     if (anew !== null) void startAnew(key, link, anew);
@@ -1882,7 +1884,8 @@ function restingLarge(key: string, now: number): { session: Session; link: Link 
  *
  * The run counts as starting again while the core judges it, so the
  * composer holds what is sent meanwhile; a message another session sends
- * meanwhile goes to the run, and the run is then left as it is. Whether it
+ * meanwhile waits for the judging and goes to the run, which is then left
+ * as it is. Whether it
  * goes on is decided, and the run stopped, in one step after the judging,
  * so no message lands in the conversation being left.
  */
@@ -1912,7 +1915,7 @@ export async function goOnIfCold(key: string, now = Date.now(), sending = false)
   if (resume !== null || row === null || link.handle !== handle || row.id !== id) {
     if (resume === null) forgetWent(key);
     else warmAt.set(key, Date.now());
-    link.restarting = false;
+    upAgain(link);
     return false;
   }
   return startFresh(key, link, row, id, handle, null);
@@ -2002,7 +2005,7 @@ export async function goOnAfterLimit(key: string, resetAt: number): Promise<bool
   const row = atRest(key)?.session ?? null;
   if (resume !== null || row === null || link.handle !== handle || row.id !== id) {
     if (resume === null) forgetWent(key);
-    link.restarting = false;
+    upAgain(link);
     return false;
   }
   return startFresh(key, link, row, id, handle, resetAt);
@@ -2446,7 +2449,7 @@ function agentName(session: Session): string {
     take messages again. */
 function settleBack(key: string, link: Link, events: IntegratedEventBody[]) {
   link.held = null;
-  link.restarting = false;
+  upAgain(link);
   for (const body of events) deliver(key, link, body);
 }
 

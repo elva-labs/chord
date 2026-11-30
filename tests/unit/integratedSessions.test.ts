@@ -4231,6 +4231,28 @@ describe("a running Claude Code session whose figure to compact at changed", () 
     }
   });
 
+  it("sends a line sent while a carried change is made on the new run after the line that started it", async () => {
+    const { key } = await resting();
+    const configureNow = seam().integratedConfigure;
+    seam().integratedConfigure = (() => new Promise(() => {})) as never;
+    void configure(key, { effort: "low" });
+    await settled();
+    let release: (() => void) | null = null;
+    seam().integratedConfigure = ((...args: never[]) =>
+      new Promise((resolve) => (release = () => resolve(configureNow(...args))))) as never;
+    compactAt.own = 400_000;
+    send(key, "next");
+    // The carried effort is being made on the new run.
+    await vi.waitFor(() => expect(release).not.toBeNull());
+    expect(handleOf(key)).not.toBeNull();
+    expect(send(key, "from the starter", [], "Starter")).not.toBeNull();
+    await settled();
+    release!();
+    await vi.waitFor(() => expect(linkFor(key).restarting).toBe(false));
+    const after = sends().slice(1);
+    expect(after.map((call) => call.text.split("\n\n").at(-1))).toEqual(["next", "from the starter"]);
+  });
+
   it("says in the thread once the new run is up, and that what was allowed for the last run is asked again", async () => {
     const { key } = await resting();
     linkFor(key).granted = ["Bash(npm test)"];
