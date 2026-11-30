@@ -32,6 +32,7 @@ list is that machine's too.
 | Session name  | The terminal title, stripped of the glyph and its own name        | The thread's name, else its title, else the first prompt |
 | Fewer tokens  | `ENABLE_TOOL_SEARCH=true`, see [tokens](tokens.md#tool-search)      | Nothing                                                  |
 | Workflow      | `--append-system-prompt-file`, `--disallowedTools`                 | `-c developer_instructions=…`, `-c features.multi_agent=false`, `-c features.multi_agent_v2.disable_native_tools=true`; in Chord, the same in the thread's start |
+| Mode          | `--permission-mode <mode>`                                         | `--ask-for-approval <policy> --sandbox <sandbox>`, with `-c approvals_reviewer="auto_review"` for Auto review |
 
 ## Accounts
 

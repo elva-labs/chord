@@ -792,17 +792,23 @@ fn claude_mode<'a>(ctx: &LaunchCtx<'a>) -> Result<Vec<&'a str>, String> {
 }
 
 /// Codex's flags for the mode a session starts in: the approval policy and
-/// the sandbox its integrated sessions make that mode of. Any other mode is
-/// refused.
-fn codex_mode<'a>(ctx: &LaunchCtx<'a>) -> Result<Vec<&'a str>, String> {
-    match ctx.mode {
-        None => Ok(vec![]),
-        Some(mode) => {
-            let (approval, sandbox) = crate::codex_app_server::mode_flags(mode)
-                .ok_or_else(|| format!("{mode:?} is not a mode Codex runs in"))?;
-            Ok(vec!["--ask-for-approval", approval, "--sandbox", sandbox])
-        }
+/// the sandbox its integrated sessions make that mode of, with the reviewer
+/// where the mode has Codex's own answer what the policy asks. Any other
+/// mode is refused.
+fn codex_mode(ctx: &LaunchCtx) -> Result<Vec<String>, String> {
+    let Some(mode) = ctx.mode else {
+        return Ok(vec![]);
+    };
+    let (approval, sandbox, reviewer) = crate::codex_app_server::mode_flags(mode)
+        .ok_or_else(|| format!("{mode:?} is not a mode Codex runs in"))?;
+    let mut flags: Vec<String> = ["--ask-for-approval", approval, "--sandbox", sandbox]
+        .map(str::to_string)
+        .into();
+    if let Some(reviewer) = reviewer {
+        flags.push("-c".into());
+        flags.push(format!("approvals_reviewer=\"{reviewer}\""));
     }
+    Ok(flags)
 }
 
 /// The most characters of a first prompt given on the command line where
@@ -1017,17 +1023,19 @@ impl AgentAdapter for Codex {
     fn launch(&self, ctx: &LaunchCtx, _session: &str) -> Result<Surface, String> {
         let workflow = codex_workflow(ctx, cfg!(windows), self.script(ctx))?;
         self.names_itself(ctx)?;
+        let mode = codex_mode(ctx)?;
         let mut args: Vec<&str> = workflow.iter().map(String::as_str).collect();
-        args.extend(codex_mode(ctx)?);
+        args.extend(mode.iter().map(String::as_str));
         self.command(ctx, &with_prompt(ctx, args))
     }
 
     fn resume(&self, ctx: &LaunchCtx, session: &str) -> Result<Surface, String> {
         let workflow = codex_workflow(ctx, cfg!(windows), self.script(ctx))?;
         self.names_itself(ctx)?;
+        let mode = codex_mode(ctx)?;
         let mut args = vec!["resume", session];
         args.extend(workflow.iter().map(String::as_str));
-        args.extend(codex_mode(ctx)?);
+        args.extend(mode.iter().map(String::as_str));
         self.command(ctx, &with_prompt(ctx, args))
     }
 
@@ -2048,6 +2056,84 @@ mod tests {
         };
         let Surface::Pty(command) = ClaudeCode.launch(&unnamed, "abc-123").unwrap();
         assert!(command.get_env(SESSION_VAR).is_none());
+    }
+
+    /// A Codex session's context in `project`, in `mode`, under the Codex
+    /// home given, with the profile's settings given.
+    fn codex_in<'a>(
+        project: &'a Path,
+        mode: Option<&'a str>,
+        home: &'a Path,
+        profile: &'a [String],
+        env: &'a HashMap<String, String>,
+    ) -> LaunchCtx<'a> {
+        LaunchCtx {
+            project,
+            env,
+            config_dir: Some(home),
+            session: None,
+            token: None,
+            prompt: None,
+            model: None,
+            mode,
+            orchestrator: false,
+            instructions: None,
+            start_only: false,
+            server: None,
+            instructions_file: None,
+            server_file: None,
+            configured: None,
+            afresh: false,
+            compact_at: None,
+            spending: &[],
+            wakes: false,
+            profile,
+        }
+    }
+
+    #[test]
+    fn codex_s_reviewer_goes_on_the_command_line_of_auto_review() {
+        let home = Scratch::new("adapter-codex-reviewer");
+        let env = HashMap::new();
+        let flags = |mode| {
+            codex_mode(&codex_in(
+                Path::new("/tmp"),
+                Some(mode),
+                home.path(),
+                &[],
+                &env,
+            ))
+            .unwrap()
+        };
+        assert_eq!(
+            flags("auto-review"),
+            [
+                "--ask-for-approval",
+                "on-request",
+                "--sandbox",
+                "workspace-write",
+                "-c",
+                "approvals_reviewer=\"auto_review\""
+            ]
+        );
+        assert_eq!(
+            flags("auto"),
+            [
+                "--ask-for-approval",
+                "on-request",
+                "--sandbox",
+                "workspace-write"
+            ]
+        );
+        assert_eq!(
+            flags("full-access"),
+            [
+                "--ask-for-approval",
+                "never",
+                "--sandbox",
+                "danger-full-access"
+            ]
+        );
     }
 
     #[test]

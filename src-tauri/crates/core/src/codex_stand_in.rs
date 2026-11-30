@@ -1352,6 +1352,98 @@ fn model_and_effort_change_between_turns_and_go_with_the_next() {
     h.stop();
 }
 
+/// The handshake of a thread whose approvals Codex's reviewer answers.
+fn reviewed_scenario() -> String {
+    ready_scenario().replace(
+        r#""approvalsReviewer":"user""#,
+        r#""approvalsReviewer":"auto_review""#,
+    )
+}
+
+#[test]
+fn auto_review_starts_reads_back_and_changes_with_the_next_turn() {
+    let review = |status: &str, rationale: &str| {
+        notify(
+            "item/autoApprovalReview/completed",
+            &format!(
+                r#"{{"threadId":"{THREAD}","turnId":"turn-1","reviewId":"r1","startedAtMs":1,"completedAtMs":2,"decisionSource":"agent","targetItemId":"exec-1","review":{{"status":"{status}","riskLevel":"high","userAuthorization":"high","rationale":"{rationale}"}},"action":{{"type":"command","source":"unifiedExec","command":"sudo sh","cwd":"/w"}}}}"#
+            ),
+        )
+    };
+    let scenario = [
+        reviewed_scenario(),
+        take("turn-1"),
+        review("denied", "It runs unknown code as root."),
+        item(
+            "item/completed",
+            "turn-1",
+            r#"{"type":"commandExecution","id":"exec-1","command":"sudo sh","cwd":"/w","status":"declined","commandActions":[],"aggregatedOutput":null,"exitCode":null}"#,
+        ),
+        done("turn-1", "completed"),
+        take("turn-2"),
+        done("turn-2", "completed"),
+        "drain".into(),
+    ]
+    .join("\n");
+    let h = start_with("auto-review", &scenario, |launch| {
+        launch.mode = Some("auto-review");
+    });
+    let ready = h.until_type("ready");
+    assert_eq!(ready.last().unwrap()["mode"], "auto-review");
+    let modes: Vec<Value> = ready.last().unwrap()["modes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|mode| mode["value"].clone())
+        .collect();
+    assert_eq!(modes, ["read-only", "auto", "auto-review", "full-access"]);
+    let started = &h.sent("thread/start")[0]["params"];
+    assert_eq!(started["approvalsReviewer"], "auto_review");
+    assert_eq!(started["approvalPolicy"], "on-request");
+    assert_eq!(started["sandbox"], "workspace-write");
+
+    h.send("go");
+    let told = h.until_type("turnEnded");
+    let denied = told
+        .iter()
+        .find(|event| event["type"] == "notice")
+        .expect("the denial is told");
+    assert_eq!(denied["level"], "warning");
+    assert_eq!(
+        denied["message"],
+        "Codex's reviewer turned down the command `sudo sh` (high risk): It runs unknown code as root."
+    );
+    assert_eq!(
+        h.sent("turn/start")[0]["params"]["approvalsReviewer"],
+        "auto_review"
+    );
+
+    let settings = configure(&h.sessions, &h.id, None, Some("auto"), None, None).unwrap();
+    assert_eq!(settings.mode.as_deref(), Some("auto"));
+    h.send("again");
+    h.until_type("turnEnded");
+    let turn = &h.sent("turn/start")[1]["params"];
+    assert_eq!(turn["approvalsReviewer"], "user");
+    assert_eq!(turn["approvalPolicy"], "on-request");
+    h.stop();
+
+    // Resumed, the thread is asked for the reviewer again.
+    let h = start_with(
+        "auto-review-resume",
+        &format!("{}\ndrain", reviewed_scenario()),
+        |launch| {
+            launch.session = Some("019a-old");
+            launch.resume = true;
+            launch.mode = Some("auto-review");
+        },
+    );
+    assert_eq!(h.until_type("ready").last().unwrap()["mode"], "auto-review");
+    let resume = &h.sent("thread/resume")[0]["params"];
+    assert_eq!(resume["threadId"], "019a-old");
+    assert_eq!(resume["approvalsReviewer"], "auto_review");
+    h.stop();
+}
+
 #[test]
 fn compaction_notices_and_a_retry() {
     let scenario = [

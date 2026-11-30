@@ -61,7 +61,33 @@ describe("what new sessions of an agent start on", () => {
     expect(carriedOver("claude-code", "auto")).toBe(true);
     expect(carriedOver("claude-code", "dontAsk")).toBe(true);
     expect(carriedOver("codex", "read-only")).toBe(true);
+    expect(carriedOver("codex", "auto-review")).toBe(true);
+    choose("codex", "mode", "auto-review");
+    expect(chosenFor("codex").mode).toBe("auto-review");
     expect(carriedOver("claude-code", "plan")).toBe(false);
+  });
+
+  it("stores Codex's Auto review as Auto with its reviewer, which the version before begins in Auto", () => {
+    choose("codex", "model", "gpt-a");
+    choose("codex", "mode", "auto-review");
+    const written = sets.at(-1)!.lastChosen!;
+    expect(written).toEqual({ codex: { model: "gpt-a", mode: "auto", reviewer: "auto_review" } });
+    expect(lastChosenSettings().lastChosen).toEqual(written);
+    // The check the version before makes of a kept mode, as it stands there.
+    const before = (agent: string, mode: string) =>
+      agent === "claude-code"
+        ? ["default", "dontAsk", "acceptEdits", "auto"].includes(mode)
+        : agent === "codex" && ["read-only", "auto"].includes(mode);
+    for (const [agent, entry] of Object.entries(written)) expect(before(agent, entry.mode!)).toBe(true);
+
+    // Both shapes read.
+    adoptLastChosen(written);
+    expect(chosenFor("codex")).toEqual({ model: "gpt-a", mode: "auto-review" });
+    adoptLastChosen({ codex: { mode: "auto" } });
+    expect(chosenFor("codex")).toEqual({ mode: "auto" });
+    // The reviewer goes only with Codex's Auto.
+    adoptLastChosen({ codex: { mode: "read-only", reviewer: "auto_review" } });
+    expect(chosenFor("codex")).toEqual({ mode: "read-only" });
   });
 
   it("goes back to the agent's own: its default model keeps none, and forgetting keeps nothing", () => {

@@ -1899,7 +1899,7 @@ describe("a start in the caller's own project, held to what the caller may do", 
     exact("caller-1", "prompt", null, false, { mode: "auto" });
     const row = (await startAllowed(call("start", { project: A, prompt: "Fix it", agent: "codex" }, { session: "caller-1" }), "pty-1", "sid-1"))!;
     expect(row.agent).toBe("codex");
-    expect(row.modeGiven).toBe("auto");
+    expect(row.modeGiven).toBe("auto-review");
     exact("caller-1", "stop", null, false, { mode: "acceptEdits" });
     const narrower = (await startAllowed(call("start", { project: A, prompt: "Fix it", agent: "codex" }, { session: "caller-1" }), "pty-2", "sid-2"))!;
     expect(narrower.modeGiven).toBe("read-only");

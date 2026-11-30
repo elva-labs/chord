@@ -338,7 +338,9 @@ user's to change, and an agent's settings tools refuse it.
 What a new session starts on, for each harness: the model, the effort and
 the mode the user last chose for it, as
 [sessions in Chord](../integrated.md#what-a-new-session-starts-on) describes, or the
-harness's own defaults where nothing is kept. Each harness's line says what
+harness's own defaults where nothing is kept. Codex's Auto review is kept
+as Auto with Codex's reviewer beside it, so a version of Chord that does
+not know Auto review begins in Auto. Each harness's line says what
 it keeps, and Use defaults beside it lets go of all three. Choosing the
 harness's own default model on a chip lets go of the model alone. The
 choices are kept by the window as the user makes them, and an agent's

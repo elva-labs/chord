@@ -1986,7 +1986,7 @@ export interface Settings {
   /** The model, the effort and the permission mode the user last chose
       for each harness's sessions, by the harness's id, which a new
       session on that harness starts on. A file from before has none. */
-  lastChosen?: Record<string, { model?: string; effort?: string; mode?: string }>;
+  lastChosen?: Record<string, { model?: string; effort?: string; mode?: string; reviewer?: string }>;
   /** Whether a new conversation goes on by itself once the usage limit
       that cut it short resets: the user's last choice on a conversation.
       A file from before has none, which reads as off. */

@@ -507,7 +507,12 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
   ];
   const CODEX_MODES = [
     { value: "read-only", name: "Read only", description: "Reads, and asks before it changes anything" },
-    { value: "auto", name: "Auto", description: "Works in the project, and asks before going outside it" },
+    { value: "auto", name: "Auto", description: "Works in the project, and asks you before going outside it" },
+    {
+      value: "auto-review",
+      name: "Auto review",
+      description: "Works in the project, and Codex's reviewer decides what goes outside it",
+    },
     { value: "full-access", name: "Full access", description: "Works anywhere without asking" },
   ];
   const CODEX_MODELS = [

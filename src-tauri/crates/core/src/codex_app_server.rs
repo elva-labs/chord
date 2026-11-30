@@ -110,14 +110,23 @@ fn user_input(text: &str, images: &[Image]) -> Result<Vec<Value>, String> {
 }
 
 /// A mode the session runs in: how much the agent may do without asking,
-/// as Codex's approval policy and sandbox together.
+/// as Codex's approval policy and sandbox together, and who answers what
+/// the policy asks: the user, or Codex's own reviewer.
 struct Mode {
     value: &'static str,
     name: &'static str,
     description: &'static str,
     approval: &'static str,
     sandbox: &'static str,
+    reviewer: &'static str,
 }
+
+/// Approvals go to the user, through the window.
+const USER: &str = "user";
+
+/// Approvals go to Codex's reviewer, a subagent that weighs the risk and
+/// allows or turns down each one without asking the user.
+const AUTO_REVIEW: &str = "auto_review";
 
 const MODES: &[Mode] = &[
     Mode {
@@ -127,14 +136,25 @@ const MODES: &[Mode] = &[
             "Reads files, and asks before it changes anything or runs a command that would",
         approval: "on-request",
         sandbox: "read-only",
+        reviewer: USER,
     },
     Mode {
         value: "auto",
         name: "Auto",
         description:
-            "Changes files and runs commands in the project, and asks before going beyond it",
+            "Changes files and runs commands in the project, and asks you before going beyond it",
         approval: "on-request",
         sandbox: "workspace-write",
+        reviewer: USER,
+    },
+    Mode {
+        value: "auto-review",
+        name: "Auto review",
+        description: "Changes files and runs commands in the project, and Codex's reviewer \
+             decides what goes beyond it",
+        approval: "on-request",
+        sandbox: "workspace-write",
+        reviewer: AUTO_REVIEW,
     },
     Mode {
         value: "full-access",
@@ -142,17 +162,103 @@ const MODES: &[Mode] = &[
         description: "Changes anything and runs anything without asking",
         approval: "never",
         sandbox: "danger-full-access",
+        reviewer: USER,
     },
 ];
 
 /// The approval policy and the sandbox a mode is made of, as Codex's
-/// command line names them.
-pub(crate) fn mode_flags(value: &str) -> Option<(&'static str, &'static str)> {
-    mode(value).map(|mode| (mode.approval, mode.sandbox))
+/// command line names them, and the reviewer where it is Codex's own.
+pub(crate) fn mode_flags(
+    value: &str,
+) -> Option<(&'static str, &'static str, Option<&'static str>)> {
+    mode(value).map(|mode| {
+        (
+            mode.approval,
+            mode.sandbox,
+            (mode.reviewer != USER).then_some(mode.reviewer),
+        )
+    })
 }
 
 fn mode(value: &str) -> Option<&'static Mode> {
     MODES.iter().find(|mode| mode.value == value)
+}
+
+/// A reviewer as the thread reports it, the legacy name of Codex's own
+/// read as the current one, and none read as the user.
+fn reviewer_name(reviewer: &Value) -> &str {
+    match reviewer.as_str() {
+        Some("guardian_subagent") => AUTO_REVIEW,
+        Some(name) => name,
+        None => USER,
+    }
+}
+
+/// How the warnings begin that Codex sends alongside a decision of its
+/// reviewer which a completed review reports as well. A review that failed,
+/// or a turn whose reviewer turned down too many requests, has a warning
+/// of its own that no review reports.
+const REVIEW_DECIDED: &[&str] = &[
+    "Automatic approval review approved",
+    "Automatic approval review denied",
+    "Automatic approval review timed out",
+];
+
+/// The command a review of Codex's reviewer is about, while it is under
+/// way: the shell command, or a program run with its arguments.
+fn reviewed_command(review: &Value, action: &Value) -> Option<String> {
+    if review["status"] != "inProgress" {
+        return None;
+    }
+    match action["type"].as_str()? {
+        "command" => text(&action["command"]),
+        "execve" => {
+            let argv: Vec<&str> = action["argv"]
+                .as_array()?
+                .iter()
+                .filter_map(Value::as_str)
+                .collect();
+            (!argv.is_empty()).then(|| argv.join(" "))
+        }
+        _ => None,
+    }
+}
+
+/// What a review of Codex's reviewer is about, as a notice names it.
+fn reviewed(action: &Value) -> String {
+    let named = |key: &str| text(&action[key]).filter(|value| !value.is_empty());
+    match action["type"].as_str() {
+        Some("command") | Some("execve") => {
+            match reviewed_command(&json!({ "status": "inProgress" }), action) {
+                Some(command) => format!("the command `{command}`"),
+                None => "a command".into(),
+            }
+        }
+        Some("writeStdin") => "input to a running command".into(),
+        Some("applyPatch") => {
+            let files: Vec<&str> = action["files"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect();
+            match files.as_slice() {
+                [] => "a change of files".into(),
+                files => format!("a change of {}", files.join(", ")),
+            }
+        }
+        Some("networkAccess") => match named("host") {
+            Some(host) => format!("network access to {host}"),
+            None => "network access".into(),
+        },
+        Some("mcpToolCall") => match (named("toolName"), named("server")) {
+            (Some(tool), Some(server)) => format!("the {server} tool {tool}"),
+            (Some(tool), None) => format!("the tool {tool}"),
+            _ => "a tool call".into(),
+        },
+        Some("requestPermissions") => "more permissions".into(),
+        _ => "a request".into(),
+    }
 }
 
 /// A sandbox as `thread/start` spells it, from either spelling.
@@ -222,20 +328,27 @@ fn unapproved(config: &Value) -> Vec<&'static str> {
         .collect()
 }
 
-/// The mode an approval policy and a sandbox make: one of the modes when
-/// they are one, else the two as they are, as the user's own configuration
-/// may set them.
-fn mode_of(approval: &Value, sandbox: &Value) -> Option<String> {
+/// The mode an approval policy, a sandbox and a reviewer make: one of the
+/// modes when they are one, else the policy and the sandbox as they are,
+/// as the user's own configuration may set them. A policy that never asks
+/// has nothing for a reviewer to answer, so the reviewer does not tell
+/// such modes apart.
+fn mode_of(approval: &Value, sandbox: &Value, reviewer: &Value) -> Option<String> {
     let approval = match approval {
         Value::String(policy) => policy.clone(),
         Value::Object(policy) => policy.keys().next()?.clone(),
         _ => return None,
     };
     let sandbox = sandbox_name(sandbox)?;
+    let reviewer = reviewer_name(reviewer);
     Some(
         MODES
             .iter()
-            .find(|mode| mode.approval == approval && mode.sandbox == sandbox)
+            .find(|mode| {
+                mode.approval == approval
+                    && mode.sandbox == sandbox
+                    && (mode.reviewer == reviewer || approval == "never")
+            })
             .map(|mode| mode.value.to_string())
             .unwrap_or_else(|| format!("{approval}, {sandbox}")),
     )
@@ -884,6 +997,20 @@ struct AppServer {
     /// The sandbox the auto mode runs in, with the writable roots and the
     /// network access the user configured.
     workspace: Option<Value>,
+    /// Whether the thread was last sent the user as its reviewer in place
+    /// of the mode's own, since the session reads only or is in a team's
+    /// run, so a thread that reports the user is still in the mode.
+    reviewer_held: bool,
+    /// Who the thread was last sent as its reviewer.
+    reviewer_sent: &'static str,
+    /// Whether the conversation was told that approvals come to the user
+    /// while the reviewer is held, since it last was not.
+    held_told: bool,
+    /// Whether the conversation was told that the thread reports Codex's
+    /// reviewer though Chord sent the user, since it last did not.
+    unheld_told: bool,
+    /// How many requests Codex's reviewer allowed in the turn running.
+    reviews_allowed: usize,
 
     /// The turn running, once its id is known.
     turn: Option<String>,
@@ -1540,6 +1667,11 @@ impl AppServer {
             config_known: false,
             configured_model: None,
             workspace: None,
+            reviewer_held: false,
+            reviewer_sent: USER,
+            held_told: false,
+            unheld_told: false,
+            reviews_allowed: 0,
             turn: None,
             starting: None,
             offering: None,
@@ -1636,11 +1768,16 @@ impl AppServer {
 
     /// What starts or resumes the thread, with the workbench's settings.
     fn thread_request(&mut self) -> String {
+        // Approvals come to the window, whoever the user's own
+        // configuration says reviews them, unless the mode the session
+        // starts in has Codex's reviewer answer them.
+        let reviewer = match self.start_mode.as_deref().and_then(mode) {
+            Some(mode) => self.reviewer_for(mode),
+            None => USER,
+        };
         let mut params = json!({
             "cwd": self.project.to_string_lossy(),
-            // Approvals come to the window, whoever the user's own
-            // configuration says reviews them.
-            "approvalsReviewer": "user",
+            "approvalsReviewer": reviewer,
         });
         if let Some(thread) = &self.resume {
             params["threadId"] = json!(thread);
@@ -1769,6 +1906,109 @@ impl AppServer {
         Some(sandbox_policy(name, self.workspace.as_ref()))
     }
 
+    /// Whether the session is in a team's run that holds, as its lead or a
+    /// member. Read from the run's store each time.
+    fn in_run(&self) -> bool {
+        self.run
+            .as_ref()
+            .is_some_and(|(home, token)| crate::run::in_run(home, token))
+    }
+
+    /// Who answers what a mode's policy asks: the mode's reviewer, but the
+    /// user while the session reads only or is in a team's run. Only an
+    /// approval that reaches Chord is turned down for reading only, or for
+    /// a gate of the run that holds a push, and Codex's reviewer would
+    /// answer it before Chord sees it.
+    fn reviewer_for(&mut self, mode: &Mode) -> &'static str {
+        let reviewer = if mode.reviewer != USER && (self.reads_only || self.in_run()) {
+            USER
+        } else {
+            mode.reviewer
+        };
+        self.reviewer_held = reviewer != mode.reviewer;
+        if !self.reviewer_held {
+            self.held_told = false;
+        }
+        self.reviewer_sent = reviewer;
+        reviewer
+    }
+
+    /// Why approvals come to the user in place of Codex's reviewer: the
+    /// session reads only, or is in a team's run.
+    fn held_because(&self) -> &'static str {
+        if self.reads_only {
+            "reads only"
+        } else {
+            "is in a team's run"
+        }
+    }
+
+    /// Says once, as a turn begins, that approvals come to the user while
+    /// the session's mode has Codex's reviewer answer them, until the
+    /// reviewer is the mode's own again.
+    fn tell_held(&mut self, out: &mut Reading) {
+        if !self.reviewer_held || self.held_told {
+            return;
+        }
+        self.held_told = true;
+        let why = self.held_because();
+        self.notice(
+            NoticeLevel::Info,
+            Some(format!(
+                "Approvals come to you rather than to Codex's reviewer while this session {why}."
+            )),
+            out,
+        );
+    }
+
+    /// Warns once where the thread reports a reviewer other than the user
+    /// though Chord sent the user while the session reads only or is in a
+    /// team's run, as a requirement of Codex's configuration may force:
+    /// what that holds then rests on a review stopping the turn.
+    fn reviewer_reported(&mut self, reported: &Value, out: &mut Reading) {
+        let own = !reported.is_null() && reviewer_name(reported) != USER;
+        if !own {
+            if !reported.is_null() {
+                self.unheld_told = false;
+            }
+            return;
+        }
+        let holds = self.reviewer_sent == USER && (self.reads_only || self.in_run());
+        if !holds || self.unheld_told {
+            return;
+        }
+        self.unheld_told = true;
+        let why = self.held_because();
+        self.notice(
+            NoticeLevel::Warning,
+            Some(format!(
+                "Codex's reviewer answers this session's approvals though Chord asked for them \
+                 to come to you while it {why}. A review of a held push or of network access, \
+                 or any while the session reads only, stops the turn."
+            )),
+            out,
+        );
+    }
+
+    /// The mode a thread's settings make. A reviewer of the user that
+    /// stands in for the mode's own is read as the mode's, and settings
+    /// that name no reviewer keep the one the session's mode has.
+    fn mode_reported(&self, approval: &Value, sandbox: &Value, reviewer: &Value) -> Option<String> {
+        let current = self
+            .mode
+            .as_deref()
+            .and_then(mode)
+            .map_or(USER, |mode| mode.reviewer);
+        let reviewer = match reviewer {
+            Value::Null => current,
+            named => match reviewer_name(named) {
+                USER if self.reviewer_held => AUTO_REVIEW,
+                other => other,
+            },
+        };
+        mode_of(approval, sandbox, &json!(reviewer))
+    }
+
     fn configured(&self) -> Event {
         Event::Configured {
             model: self.model.clone(),
@@ -1809,8 +2049,14 @@ impl AppServer {
         self.effort = text(&started["reasoningEffort"])
             .or_else(|| self.start_effort.clone())
             .or_else(|| self.default_effort(self.model.as_deref()));
-        self.mode =
-            mode_of(&started["approvalPolicy"], &started["sandbox"]).or(self.start_mode.clone());
+        self.mode = self
+            .mode_reported(
+                &started["approvalPolicy"],
+                &started["sandbox"],
+                &started["approvalsReviewer"],
+            )
+            .or(self.start_mode.clone());
+        self.reviewer_reported(&started["approvalsReviewer"], out);
         self.ready = true;
         out.events.push(Event::Ready {
             session_id: thread,
@@ -2096,6 +2342,7 @@ impl AppServer {
                 out.writes.push(line);
             }
         }
+        self.tell_held(out);
     }
 
     /// Codex took a message, as the turn named, where it named one.
@@ -2305,6 +2552,14 @@ impl AppServer {
         self.calls.clear();
         self.streamed.clear();
         self.compacting.clear();
+        let allowed = match std::mem::take(&mut self.reviews_allowed) {
+            0 => None,
+            1 => Some("Codex's reviewer allowed one request in this turn.".to_string()),
+            many => Some(format!(
+                "Codex's reviewer allowed {many} requests in this turn."
+            )),
+        };
+        self.notice(NoticeLevel::Info, allowed, out);
         let end = Event::TurnEnded {
             outcome,
             error,
@@ -2352,11 +2607,9 @@ impl AppServer {
             .as_ref()
             .and_then(|(home, token)| crate::run::stop_held(home, token))?;
         let input = user_input(&held, &[]).ok()?;
-        let (line, _) = self.request(
-            Sent::Hold,
-            "turn/start",
-            json!({ "threadId": thread, "input": input }),
-        );
+        let mut params = json!({ "threadId": thread, "input": input });
+        self.review(&mut params);
+        let (line, _) = self.request(Sent::Hold, "turn/start", params);
         Some(line)
     }
 
@@ -2406,7 +2659,18 @@ impl AppServer {
                 params["sandboxPolicy"] = sandbox;
             }
         }
+        self.review(params);
         carried
+    }
+
+    /// Puts who answers approvals on a turn's request, for a session in
+    /// one of the modes: Codex keeps it for the turns after, and whether
+    /// the session reads only or is in a team's run can change between
+    /// turns.
+    fn review(&mut self, params: &mut Value) {
+        if let Some(mode) = self.mode.as_deref().and_then(mode) {
+            params["approvalsReviewer"] = json!(self.reviewer_for(mode));
+        }
     }
 
     /// The command of the user's that runs, where `item` is it.
@@ -2555,6 +2819,85 @@ impl AppServer {
         }
     }
 
+    /// A review by Codex's reviewer begins. Chord sends the user as the
+    /// reviewer while the session reads only or is in a team's run, but a
+    /// turn keeps the reviewer it began with, so the reviewer still answers
+    /// in a turn during which agents were switched on or reading only was,
+    /// and in any turn of a thread that reports its own reviewer though
+    /// Chord sent the user. Such a review stops the turn before the
+    /// reviewer decides: any while the session reads only, since Chord
+    /// turns down what goes beyond reading; one of a command that pushes or
+    /// opens or merges a pull request while the session's run holds what it
+    /// sends; and one of network access while the run holds handing over,
+    /// since a push may go out by it with no command to judge. It is
+    /// checked in every turn, not only those.
+    fn review_started(&mut self, params: &Value, out: &mut Reading) {
+        let action = &params["action"];
+        let held = if self.reads_only {
+            Some("This session reads only.".to_string())
+        } else {
+            self.run
+                .as_ref()
+                .and_then(|(home, token)| match action["type"].as_str() {
+                    Some("networkAccess") => crate::run::hand_over_held(home, token),
+                    _ => reviewed_command(&params["review"], action)
+                        .and_then(|command| crate::run::command_held(home, token, &command)),
+                })
+        };
+        let Some(held) = held else {
+            return;
+        };
+        if let (Some(thread), Some(turn)) = (self.thread.clone(), text(&params["turnId"])) {
+            let (line, _) = self.request(
+                Sent::LateInterrupt,
+                "turn/interrupt",
+                json!({ "threadId": thread, "turnId": turn }),
+            );
+            out.writes.push(line);
+        }
+        let what = reviewed(action);
+        self.notice(
+            NoticeLevel::Warning,
+            Some(format!(
+                "{held} Codex's reviewer was about to decide on {what}, so the turn is stopped."
+            )),
+            out,
+        );
+    }
+
+    /// A review by Codex's reviewer is over. What it turned down or did not
+    /// decide in time shows as a notice in the conversation, with why; what
+    /// it allowed is counted, and the turn's end says how many. A review
+    /// cut short with its turn says nothing.
+    fn review_completed(&mut self, params: &Value, out: &mut Reading) {
+        let review = &params["review"];
+        let what = reviewed(&params["action"]);
+        let verdict = match review["status"].as_str() {
+            Some("approved") => {
+                self.reviews_allowed += 1;
+                return;
+            }
+            Some("denied") => (
+                NoticeLevel::Warning,
+                format!("Codex's reviewer turned down {what}"),
+            ),
+            Some("timedOut") => (
+                NoticeLevel::Warning,
+                format!("Codex's reviewer did not decide on {what} in time"),
+            ),
+            _ => return,
+        };
+        let (level, mut message) = verdict;
+        if let Some(risk) = text(&review["riskLevel"]) {
+            message.push_str(&format!(" ({risk} risk)"));
+        }
+        match text(&review["rationale"]).filter(|why| !why.trim().is_empty()) {
+            Some(why) => message.push_str(&format!(": {why}")),
+            None => message.push('.'),
+        }
+        self.notice(level, Some(message), out);
+    }
+
     /// The summary of a warning, with its details where it gives them.
     fn summary(params: &Value) -> Option<String> {
         let summary = text(&params["summary"])?;
@@ -2683,8 +3026,14 @@ impl AppServer {
                 let model = text(&settings["model"]).filter(|_| self.changes.model.is_none());
                 // The sandbox reading only holds a turn to is not the mode's.
                 let own_sandbox = !self.reads_only && self.changes.reads_only.is_none();
-                let mode = mode_of(&settings["approvalPolicy"], &settings["sandboxPolicy"])
+                let mode = self
+                    .mode_reported(
+                        &settings["approvalPolicy"],
+                        &settings["sandboxPolicy"],
+                        &settings["approvalsReviewer"],
+                    )
                     .filter(|_| self.changes.mode.is_none() && own_sandbox);
+                self.reviewer_reported(&settings["approvalsReviewer"], out);
                 for (now, new) in [(&mut self.model, model), (&mut self.mode, mode)] {
                     if new.is_some() && new != *now {
                         *now = new;
@@ -2769,6 +3118,15 @@ impl AppServer {
                     out.events.push(Event::Withdrawn { request: key });
                 }
             }
+            // The same decision a completed review gives in full.
+            "guardianWarning"
+                if text(&params["message"]).is_some_and(|message| {
+                    REVIEW_DECIDED
+                        .iter()
+                        .any(|start| message.starts_with(start))
+                }) => {}
+            "item/autoApprovalReview/started" => self.review_started(params, out),
+            "item/autoApprovalReview/completed" => self.review_completed(params, out),
             "warning" | "guardianWarning" => {
                 self.notice(NoticeLevel::Warning, text(&params["message"]), out)
             }
