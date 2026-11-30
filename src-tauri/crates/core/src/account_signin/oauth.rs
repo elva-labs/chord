@@ -302,8 +302,11 @@ pub(super) fn check_id_token(
         Audience::One(audience) => vec![audience],
         Audience::Many(audiences) => audiences,
     };
+    // An `azp`, which several audiences need, names this client.
+    let azp = claims.azp.as_deref();
     let for_client = audiences.iter().any(|audience| audience == CLIENT_ID)
-        && (audiences.len() == 1 || claims.azp.as_deref() == Some(CLIENT_ID));
+        && (audiences.len() == 1 || azp.is_some())
+        && azp.is_none_or(|azp| azp == CLIENT_ID);
     if !for_client {
         return Err(Error::Invalid("an ID token for another client"));
     }

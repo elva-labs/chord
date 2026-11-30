@@ -831,8 +831,9 @@ fn a_late_callback_is_sent_to_not_waiting() {
 
 #[test]
 fn an_id_token_for_another_sign_in_issuer_or_client_is_refused() {
-    let cases: [(&str, Value); 5] = [
+    let cases: [(&str, Value); 6] = [
         ("nonce", json!("another")),
+        ("azp", json!("someone-else")),
         ("iss", json!("https://elsewhere.example/")),
         ("aud", json!("someone-else")),
         ("aud", json!([CLIENT_ID, "someone-else"])),
