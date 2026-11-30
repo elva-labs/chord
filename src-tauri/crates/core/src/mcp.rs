@@ -294,8 +294,10 @@ pub const RUN_UNASKED: &[&str] = &[
     "projects",
     // Change only what the viewer shows. A drawn Markdown document loads
     // an image from the web only when the user clicks to load it, under the
-    // viewer's own rules for what a drawn file may load, so opening one
-    // sends nothing anywhere. Each is marked read-only in the tool list, so
+    // viewer's own rules for what a drawn file may load, and a diagram is
+    // laid out where nothing can be fetched and shown with nothing left
+    // that loads, so opening a document or a diagram sends nothing
+    // anywhere. Each is marked read-only in the tool list, so
     // Claude Code runs it alongside an open question and in plan mode.
     "show",
     "diff",

@@ -127,7 +127,8 @@ a line of its own, `tools.notify.approval_mode = "approve"`:
 - `show`, `diff` and `present`, which change only what the viewer shows. A
   drawn Markdown document loads an image from the web only when the user
   clicks to load it, under the viewer's own rules for what a drawn file may
-  load, so opening one sends nothing anywhere. The three
+  load, and a diagram in it or of its own is drawn where nothing can be
+  fetched, so opening one sends nothing anywhere. The three
   are marked read-only in the tool list, so Claude Code runs them
   alongside an open question and in plan mode;
 - `sessions`, `read` and `wait`, which list, read and wait on the
@@ -244,14 +245,19 @@ document's own project, named by its path from the document. An image
 from the web is not fetched until the user asks for it, since a document
 can carry data out in an image's address: in its place the document says
 an image from that host was not loaded, shows the address in full, and
-offers Load, and a line above the document offers Load all when it holds
-back more than one. A picture is held back and loaded as one. What was
-loaded stays loaded, by address, while the document is open in that
-view, also when it changes on disk and is drawn again, while any new
-address waits; it is forgotten when the document closes or the app
-restarts. A Mermaid diagram in a document, or a diagram file, that names
-an address on the web anywhere is shown as its source, with Draw to draw
-it, since drawing it could fetch from there. An address with no scheme
+offers Load. When it holds back more than one, a line above the document
+names how many and the hosts they are from, with a count for each when
+there are several, and offers Load all. A picture is held back and loaded
+as one. What was loaded stays loaded, by address, while the document is
+open in that view, also when it changes on disk and is drawn again, while
+any new address waits; it is forgotten when the view shows another file,
+when the document closes or when the app restarts. A Mermaid diagram, in a
+document or a file of its own, is laid out in a frame of its own that
+loads nothing from the network or from files, and is then shown in the
+viewer with everything that could load from outside it taken out. A
+diagram that names an image or a style on the web is drawn without it,
+and a link in a diagram opens outside the app, as one in the document
+would. An address with no scheme
 that starts with two slashes, an absolute path, and any scheme but
 `http`, `https` and `data:` images show as their text. Such a file
 is drawn only when it is still inside the project once its links are
