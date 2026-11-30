@@ -6,7 +6,8 @@
 //! head within [`READ_LIMIT`], so that another process on the machine can
 //! neither hold it up nor feed it without limit. A request other than
 //! `GET /callback` is answered 404 and a callback other than the one
-//! awaited 400, and neither ends the wait.
+//! awaited 400, with a line of text for the user, and neither ends the
+//! wait.
 //!
 //! The callback awaited sends the browser on to the issuer's `/signed-in`
 //! page, or to `/cancelled` when it carries an error. After the wait the
@@ -24,8 +25,10 @@ use zeroize::Zeroizing;
 use super::oauth::error_code;
 use super::{Cancel, Error};
 
-/// The most of a request's head that is read.
-const HEAD_LIMIT: usize = 8 * 1024;
+/// The most of a request's head that is read. The callback's URL carries a
+/// self-contained code, and the browser sends every cookie it holds for
+/// 127.0.0.1, whatever the port.
+pub(super) const HEAD_LIMIT: usize = 32 * 1024;
 /// How long a connection has to send its request's head.
 const READ_LIMIT: Duration = Duration::from_secs(5);
 /// How long an answer may take to write.
@@ -293,15 +296,24 @@ fn parse(head: &[u8]) -> Request {
     Request::Callback(parameters)
 }
 
+/// What the browser shows for a request the listener does not take.
+pub(super) const NOT_TAKEN: &str =
+    "Chord is not waiting for this request. If you were signing in, start again from Chord.\n";
+
 fn write(mut stream: TcpStream, reply: &Reply) {
-    let (status, location) = match reply {
-        Reply::Redirect(to) => ("302 Found", format!("Location: {to}\r\n")),
-        Reply::NotFound => ("404 Not Found", String::new()),
-        Reply::BadRequest => ("400 Bad Request", String::new()),
+    let (status, headers, body) = match reply {
+        Reply::Redirect(to) => ("302 Found", format!("Location: {to}\r\n"), ""),
+        Reply::NotFound => ("404 Not Found", String::new(), ""),
+        Reply::BadRequest => (
+            "400 Bad Request",
+            "Content-Type: text/plain; charset=utf-8\r\n".to_string(),
+            NOT_TAKEN,
+        ),
     };
     let text = format!(
-        "HTTP/1.1 {status}\r\n{location}Content-Length: 0\r\nCache-Control: no-store\r\n\
-         Referrer-Policy: no-referrer\r\nConnection: close\r\n\r\n"
+        "HTTP/1.1 {status}\r\n{headers}Content-Length: {}\r\nCache-Control: no-store\r\n\
+         Referrer-Policy: no-referrer\r\nConnection: close\r\n\r\n{body}",
+        body.len()
     );
     // An answer that cannot be written is dropped with its connection.
     let _ = stream.set_nonblocking(false);

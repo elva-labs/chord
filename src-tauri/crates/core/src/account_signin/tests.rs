@@ -398,10 +398,11 @@ fn token(
 
 // The browser.
 
-/// Where an answer sends the browser, with its status.
+/// Where an answer sends the browser, with its status and body.
 struct Answered {
     status: u16,
     location: Option<String>,
+    body: String,
 }
 
 /// Sends raw bytes to `address` and reads the answer.
@@ -422,7 +423,15 @@ fn exchange(address: &str, bytes: &[u8]) -> Answered {
         .lines()
         .find_map(|line| line.strip_prefix("Location: "))
         .map(str::to_string);
-    Answered { status, location }
+    let body = text
+        .split_once("\r\n\r\n")
+        .map(|(_, body)| body.to_string())
+        .unwrap_or_default();
+    Answered {
+        status,
+        location,
+        body,
+    }
 }
 
 fn get(link: &str) -> Answered {
@@ -691,7 +700,13 @@ fn stray_requests_do_not_end_the_wait() {
 
             // A connection that sends nothing holds nothing up.
             let _idle = TcpStream::connect(&address).unwrap();
-            let raw = |text: String| exchange(&address, text.as_bytes()).status;
+            let raw = |text: String| {
+                let answered = exchange(&address, text.as_bytes());
+                if answered.status == 400 {
+                    assert_eq!(answered.body, loopback::NOT_TAKEN);
+                }
+                answered.status
+            };
             let at = |query: String| raw(format!("GET /callback?{query} HTTP/1.1\r\n\r\n"));
             let statuses = vec![
                 raw("GET / HTTP/1.1\r\n\r\n".into()),
@@ -703,7 +718,7 @@ fn stray_requests_do_not_end_the_wait() {
                 // A head over the limit, though it is the callback awaited.
                 raw(format!(
                     "GET /callback?{query} HTTP/1.1\r\nX: {}\r\n\r\n",
-                    "a".repeat(8500)
+                    "a".repeat(loopback::HEAD_LIMIT)
                 )),
                 at(edited(&|name, value| (name != "code").then_some(value))),
                 at(format!(
@@ -1109,4 +1124,31 @@ fn signing_out_wipes_the_keychain_when_the_record_cannot_be_read() {
     assert!(machine.keychain.items().is_empty());
     assert!(machine.fake.seen(|seen| seen.revoked.is_empty()));
     assert_eq!(client.access_token().unwrap_err(), Error::NotSignedIn);
+}
+
+#[test]
+fn a_callback_with_a_long_head_is_taken() {
+    let machine = Machine::new();
+    let client = machine.client();
+
+    let mut browser = None;
+    let signed_in = client.sign_in(&SignInOptions::default(), &Cancel::new(), |link| {
+        let link = link.to_string();
+        browser = Some(thread::spawn(move || {
+            let back = Url::parse(&callback_for(&link)).unwrap();
+            let address = format!("127.0.0.1:{}", back.port().unwrap());
+            // The cookies a browser holds for 127.0.0.1 from other local
+            // servers come with the callback.
+            let cookie = format!("session={}", "c".repeat(24 * 1024));
+            let head = format!(
+                "GET /callback?{} HTTP/1.1\r\nHost: {address}\r\nCookie: {cookie}\r\n\r\n",
+                back.query().unwrap()
+            );
+            exchange(&address, head.as_bytes())
+        }));
+    });
+
+    let landed = browser.unwrap().join().unwrap();
+    assert_eq!(landed.location, Some(machine.page("signed-in")));
+    assert_eq!(signed_in.unwrap().account, account());
 }
