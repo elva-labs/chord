@@ -24,7 +24,7 @@ import {
   workflowsKnown,
 } from "$lib/workflows.svelte";
 import { persist } from "$lib/persist";
-import { compactAt } from "$lib/compactAt.svelte";
+import { compactFigure } from "$lib/compactAt.svelte";
 import { identifiedZoom } from "$lib/zoom.svelte";
 import { HARNESSES, harnessLabel, harnessProfile, installed } from "$lib/harness.svelte";
 import { attention } from "$lib/attention.svelte";
@@ -2076,7 +2076,7 @@ export function toldFor(session: Session): Told {
     the settings' figure for a started session or the user's own, and the
     short cache for a started one. */
 function spending(started: boolean): Told {
-  const tokens = started ? compactAt.started : compactAt.own;
+  const tokens = compactFigure(started ? "started" : "own");
   return {
     ...(tokens === null ? {} : { compactAt: tokens }),
     ...(started ? { cacheTtl: STARTED_CACHE } : {}),

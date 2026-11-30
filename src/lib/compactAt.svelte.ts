@@ -1,13 +1,14 @@
 /**
  * The context, in tokens, at which a Claude Code session compacts its
- * conversation on its own: one figure for the user's own sessions and one
+ * conversation on its own: one choice for the user's own sessions and one
  * for the sessions other sessions start.
  *
  * Every turn reads the whole context, so a smaller one costs less per
- * turn. Both keep the agent's default unless the user names a figure; none
- * leaves it to the agent. Both are settings kept with the others for the
- * machine, and the user's alone to change. A session takes the figure when
- * it starts or is resumed.
+ * turn. Each choice is a figure, none for the agent's own limit, or no
+ * choice at all: the user's own sessions then keep the agent's limit, and
+ * started ones compact at STARTED_COMPACT_AT. Both are settings kept with
+ * the others for the machine, and the user's alone to change. A session
+ * takes the figure when it starts or is resumed.
  */
 
 import type { Settings } from "$lib/core";
@@ -18,14 +19,20 @@ export const FEWEST_COMPACT_AT = 100_000;
 /** The most tokens a session compacts at: the largest context a model
     holds. */
 export const MOST_COMPACT_AT = 1_000_000;
+/** Where a started session compacts while the user has not chosen. */
+export const STARTED_COMPACT_AT = 300_000;
+/** The choice of the agent's own limit, as the settings keep it. */
+export const NO_COMPACT_AT = "none";
+
+/** A kind of session's choice: a figure, none for the agent's own limit,
+    or null where the user has not chosen. */
+export type CompactChoice = number | typeof NO_COMPACT_AT | null;
 
 export const compactAt = $state({
-  /** Where the user's own sessions compact, or null for the agent's
-      default. */
-  own: null as number | null,
-  /** Where a session another session started compacts, or null for the
-      agent's default. */
-  started: null as number | null,
+  /** The choice for the user's own sessions. */
+  own: null as CompactChoice,
+  /** The choice for a session another session started. */
+  started: null as CompactChoice,
 });
 
 /** Whether a figure is one a session may compact at. */
@@ -38,28 +45,41 @@ export function fitsCompactAt(value: unknown): value is number {
   );
 }
 
+/** The figure a kind of session compacts at now, or null for the agent's
+    own limit. */
+export function compactFigure(which: "own" | "started"): number | null {
+  const chosen = compactAt[which];
+  if (chosen === null) return which === "started" ? STARTED_COMPACT_AT : null;
+  return chosen === NO_COMPACT_AT ? null : chosen;
+}
+
 /** This part of the settings. */
 export function compactAtSettings(): Pick<Settings, "ownCompactAt" | "startedCompactAt"> {
   return { ownCompactAt: compactAt.own, startedCompactAt: compactAt.started };
 }
 
-/** Takes the core's word for the machine. A figure that does not fit is
-    none, the agent's default. */
+/** A choice as the core gives it: a figure that does not fit is no
+    choice. */
+function choiceOf(value: unknown): CompactChoice {
+  return value === NO_COMPACT_AT || fitsCompactAt(value) ? value : null;
+}
+
+/** Takes the core's word for the machine. */
 export function adoptCompactAt(own: unknown, started: unknown) {
-  compactAt.own = fitsCompactAt(own) ? own : null;
-  compactAt.started = fitsCompactAt(started) ? started : null;
+  compactAt.own = choiceOf(own);
+  compactAt.started = choiceOf(started);
 }
 
-/** Sets where the user's own sessions compact, from the next one started. */
-export function setOwnCompactAt(tokens: number | null) {
-  compactAt.own = tokens;
-  persist({ ownCompactAt: tokens });
+/** Sets where the user's own sessions compact. */
+export function setOwnCompactAt(choice: CompactChoice) {
+  compactAt.own = choice;
+  persist({ ownCompactAt: choice });
 }
 
-/** Sets where started sessions compact, from the next one started. */
-export function setStartedCompactAt(tokens: number | null) {
-  compactAt.started = tokens;
-  persist({ startedCompactAt: tokens });
+/** Sets where started sessions compact. */
+export function setStartedCompactAt(choice: CompactChoice) {
+  compactAt.started = choice;
+  persist({ startedCompactAt: choice });
 }
 
 /** Test seam. */

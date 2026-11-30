@@ -146,7 +146,7 @@ import { loadTheme, setLook, setPalette, setThemes, theme } from "$lib/theme.sve
 import { notify, resetNotify, setChime, setNotifications } from "$lib/notify.svelte";
 import { resetSwitches, setAgentsOn, setNotesOn, switches } from "$lib/switches.svelte";
 import { workspace } from "$lib/workspace.svelte";
-import { compactAt } from "$lib/compactAt.svelte";
+import { STARTED_COMPACT_AT, compactAt, compactFigure } from "$lib/compactAt.svelte";
 import { unknowWorkflows, workflowsKnown } from "$lib/workflows.svelte";
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
@@ -712,7 +712,7 @@ describe("adopt", () => {
     expect(state.hookCalls).toEqual([]);
   });
 
-  it("takes a compaction figure that does not fit, or none, as the agent's own, and keeps one set", () => {
+  it("takes a compaction figure that does not fit, or none given, as no choice, and keeps a figure or none chosen", () => {
     adopt({ ...DEFAULTS, ownCompactAt: 99_999, startedCompactAt: 150_000.5 });
     expect(compactAt.own).toBeNull();
     expect(compactAt.started).toBeNull();
@@ -723,6 +723,25 @@ describe("adopt", () => {
     adopt({ ...DEFAULTS, ownCompactAt: 1_000_000, startedCompactAt: null });
     expect(compactAt.own).toBe(1_000_000);
     expect(compactAt.started).toBeNull();
+    adopt({ ...DEFAULTS, ownCompactAt: "none", startedCompactAt: "none" });
+    expect(compactAt.own).toBe("none");
+    expect(compactAt.started).toBe("none");
+    expect(currentSettings()).toMatchObject({ ownCompactAt: "none", startedCompactAt: "none" });
+    adopt({ ...DEFAULTS, startedCompactAt: "None" as never });
+    expect(compactAt.started).toBeNull();
+  });
+
+  it("compacts started sessions at 300,000 until the user chooses, and the user's own where Claude Code says", () => {
+    adopt({ ...DEFAULTS, ownCompactAt: null, startedCompactAt: null });
+    expect(compactFigure("started")).toBe(STARTED_COMPACT_AT);
+    expect(STARTED_COMPACT_AT).toBe(300_000);
+    expect(compactFigure("own")).toBeNull();
+    adopt({ ...DEFAULTS, ownCompactAt: "none", startedCompactAt: "none" });
+    expect(compactFigure("started")).toBeNull();
+    expect(compactFigure("own")).toBeNull();
+    adopt({ ...DEFAULTS, ownCompactAt: 400_000, startedCompactAt: 150_000 });
+    expect(compactFigure("own")).toBe(400_000);
+    expect(compactFigure("started")).toBe(150_000);
   });
 
   it("is what currentSettings reads back", () => {

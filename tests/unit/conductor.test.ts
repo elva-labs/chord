@@ -1671,17 +1671,17 @@ describe("a start in the caller's own project", () => {
     expect(originOf(later)).toEqual({});
   });
 
-  it("caps the cache of a session it starts, and leaves the context of both and the caller's cache to the agent", async () => {
+  it("caps the cache of a session it starts and its context at 300,000, and leaves the caller's to the agent", async () => {
     const caller = live(A, "pty-caller", "caller-1");
     heard("caller-1");
     const row = await unasked({ project: A }, "sid-1");
-    expect(toldFor(row).compactAt).toBeUndefined();
+    expect(toldFor(row).compactAt).toBe(300_000);
     expect(toldFor(caller).compactAt).toBeUndefined();
     expect(toldFor(row).cacheTtl).toBe(STARTED_CACHE);
     expect(toldFor(caller).cacheTtl).toBeUndefined();
   });
 
-  it("compacts at the figures the settings give, each left to the agent where none is set", async () => {
+  it("compacts at the figures the settings give, each left to the agent where the user chose none", async () => {
     const caller = live(A, "pty-caller", "caller-1");
     heard("caller-1");
     const row = await unasked({ project: A }, "sid-1");
@@ -1689,8 +1689,10 @@ describe("a start in the caller's own project", () => {
     compactAt.started = 200_000;
     expect(toldFor(caller).compactAt).toBe(400_000);
     expect(toldFor(row).compactAt).toBe(200_000);
-    compactAt.started = null;
+    compactAt.started = "none";
+    compactAt.own = "none";
     expect(toldFor(row).compactAt).toBeUndefined();
+    expect(toldFor(caller).compactAt).toBeUndefined();
     expect(toldFor(row).cacheTtl).toBe(STARTED_CACHE);
   });
 

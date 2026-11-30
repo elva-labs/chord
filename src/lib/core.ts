@@ -1957,13 +1957,15 @@ export interface Settings {
       before has none, which reads as off. */
   wordWrap?: boolean;
   /** The context, in tokens, at which the user's own Claude Code sessions
-      compact, or null for the agent's default. A file from before has
-      none, which reads as null. */
-  ownCompactAt?: number | null;
+      compact, "none" for the agent's own limit, or null where the user
+      never chose, which is the agent's own limit too. A file from before
+      has none, which reads as null. */
+  ownCompactAt?: number | "none" | null;
   /** The context, in tokens, at which a Claude Code session another
-      session started compacts, or null for the agent's default. A file
-      from before has none, which reads as null. */
-  startedCompactAt?: number | null;
+      session started compacts, "none" for the agent's own limit, or null
+      where the user never chose, which is 300,000 tokens. A file from
+      before has none, which reads as null. */
+  startedCompactAt?: number | "none" | null;
 }
 
 /** The conversation a session is about to take up again. */

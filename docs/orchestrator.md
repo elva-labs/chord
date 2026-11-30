@@ -249,11 +249,13 @@ model to the harness. So does a model below that would still be above the
 default the account runs on, as Claude Code reports it to a conversation.
 The start's answer says which model the session runs on.
 
-A session another started compacts its conversation where Claude Code's
-default says, unless the user set a figure for started sessions under
-Claude Code context in the [settings](reference/settings.md#sessions),
-which reaches it through Claude Code's own setting for when it compacts.
-The user's own sessions do the same with their own figure. A started
+A session another started compacts its conversation at 300,000 tokens of
+context, or at the figure the user set for started sessions under Claude
+Code context in the [settings](reference/settings.md#sessions), or where
+Claude Code's own limit says where the user chose none. The figure reaches
+it through Claude Code's own setting for when it compacts. The user's own
+sessions compact where Claude Code says unless the user set a figure of
+their own. A started
 session keeps Claude
 Code's prompt cache for five minutes, whose writes cost less than an
 hour's, unless the user set a lifetime of their own. That covers its own

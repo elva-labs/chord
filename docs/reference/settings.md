@@ -379,17 +379,19 @@ every project in the list.
 Where Claude Code sessions compact their conversation, in tokens of
 context, under Claude Code context: one figure for the sessions the user
 starts, kept as `ownCompactAt`, and one for those another session starts,
-kept as `startedCompactAt`. Both are empty to begin with, which leaves it
-to Claude Code. A figure is a whole number from 100,000, the
-fewest Claude Code takes, to 1,000,000, and empty is written as null. A
-session takes the figure when it starts or is resumed, through Claude
-Code's `--autocompact` flag. Your own setting or variable wins: where
-`CLAUDE_CODE_AUTO_COMPACT_WINDOW` is in the environment or the `env` of a
-Claude Code settings file, or `autoCompactWindow` is set in one, for every
-model or for one under `modelSettings`, the flag is left out. A file from
-before has neither, which
-reads as empty. They are the user's to change, and an agent's
-settings tools refuse them.
+kept as `startedCompactAt`. Both are empty to begin with: the user's own
+sessions are then left to Claude Code, and started ones compact at
+300,000. A figure is a whole number from 100,000, the fewest Claude Code
+takes, to 1,000,000. Typing none in either field chooses Claude Code's own
+limit, which the field shows as None and the file keeps as `"none"`. An
+empty field is no choice, written as null, and a file from before has
+neither, which reads as empty. A session takes the figure when it starts
+or is resumed, through Claude Code's `--autocompact` flag. Your own
+setting or variable wins: where `CLAUDE_CODE_AUTO_COMPACT_WINDOW` is in
+the environment or the `env` of a Claude Code settings file, or
+`autoCompactWindow` is set in one, for every model or for one under
+`modelSettings`, the flag is left out. They are the user's to change, and
+an agent's settings tools refuse them.
 
 ### Keep notes
 

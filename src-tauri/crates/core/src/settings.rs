@@ -482,16 +482,16 @@ pub struct Settings {
     /// it run on past it. A file from before has none, which reads as off.
     #[serde(default)]
     pub word_wrap: bool,
-    /// How many tokens of context the user's own Claude Code sessions hold
-    /// before they compact, or None for the harness's own choice. A file
-    /// from before has none, which reads as None.
+    /// Where the user's own Claude Code sessions compact, or None where the
+    /// user never chose, which is the harness's own choice. A file from
+    /// before has none, which reads as None.
     #[serde(default)]
-    pub own_compact_at: Option<u64>,
-    /// How many tokens of context a Claude Code session another session
-    /// starts holds before it compacts, or None for the harness's own
-    /// choice. A file from before has none, which reads as None.
+    pub own_compact_at: Option<CompactAt>,
+    /// Where a Claude Code session another session starts compacts, or None
+    /// where the user never chose, which the window takes as
+    /// 300,000 tokens. A file from before has none, which reads as None.
     #[serde(default)]
-    pub started_compact_at: Option<u64>,
+    pub started_compact_at: Option<CompactAt>,
     /// The model, the effort and the permission mode the user last chose
     /// for each harness's sessions, by the harness's id, which a new session
     /// on that harness starts on. A file from before has none.
@@ -512,20 +512,56 @@ pub const FEWEST_COMPACT_AT: u64 = 100_000;
 /// holds.
 pub const MOST_COMPACT_AT: u64 = 1_000_000;
 
-/// A number of tokens to compact at from a value: a whole number from
-/// [`FEWEST_COMPACT_AT`] to [`MOST_COMPACT_AT`], or null for the harness's
-/// own choice.
-fn compact_at(field: &str, value: &Value) -> Result<Option<u64>, String> {
+/// Where a kind of Claude Code session compacts, as the user chose it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CompactAt {
+    /// At this many tokens of context, from [`FEWEST_COMPACT_AT`] to
+    /// [`MOST_COMPACT_AT`].
+    Tokens(u64),
+    /// Where the harness's own limit says, written as [`NO_COMPACT_AT`].
+    Harness,
+}
+
+/// How the file writes the choice of the harness's own limit. The version
+/// before reads it as a value it does not use, keeps it as written, and
+/// leaves the limit to the harness.
+pub const NO_COMPACT_AT: &str = "none";
+
+impl Serialize for CompactAt {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            CompactAt::Tokens(tokens) => serializer.serialize_u64(*tokens),
+            CompactAt::Harness => serializer.serialize_str(NO_COMPACT_AT),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for CompactAt {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = Value::deserialize(deserializer)?;
+        compact_at("the figure to compact at", &value)
+            .map_err(serde::de::Error::custom)?
+            .ok_or_else(|| serde::de::Error::custom("the figure to compact at is not null"))
+    }
+}
+
+/// Where to compact from a value: a whole number of tokens from
+/// [`FEWEST_COMPACT_AT`] to [`MOST_COMPACT_AT`], [`NO_COMPACT_AT`] for the
+/// harness's own limit, or null for no choice made.
+fn compact_at(field: &str, value: &Value) -> Result<Option<CompactAt>, String> {
     if value.is_null() {
         return Ok(None);
+    }
+    if value.as_str() == Some(NO_COMPACT_AT) {
+        return Ok(Some(CompactAt::Harness));
     }
     value
         .as_u64()
         .filter(|tokens| (FEWEST_COMPACT_AT..=MOST_COMPACT_AT).contains(tokens))
-        .map(Some)
+        .map(|tokens| Some(CompactAt::Tokens(tokens)))
         .ok_or_else(|| {
             format!(
-                "{field} is a whole number of tokens from {FEWEST_COMPACT_AT} to {MOST_COMPACT_AT}, or null"
+                "{field} is a whole number of tokens from {FEWEST_COMPACT_AT} to {MOST_COMPACT_AT}, \"{NO_COMPACT_AT}\" for the harness's own limit, or null"
             )
         })
 }
@@ -3498,35 +3534,51 @@ mod tests {
     }
 
     #[test]
-    fn sessions_compact_where_the_agent_says_until_the_user_sets_a_figure() {
+    fn a_figure_to_compact_at_is_kept_apart_from_none_and_from_no_choice() {
         let defaults = Settings::default();
         assert_eq!(defaults.own_compact_at, None);
         assert_eq!(defaults.started_compact_at, None);
-        // A file from before has neither.
+        // A file from before has neither, and one written before with no
+        // choice made holds null for each.
         let before = parse(r#"{ "chime": true }"#).unwrap();
         assert_eq!(before.own_compact_at, None);
         assert_eq!(before.started_compact_at, None);
+        let nulls = parse(r#"{ "ownCompactAt": null, "startedCompactAt": null }"#).unwrap();
+        assert_eq!(nulls.started_compact_at, None);
+        assert!(nulls.unread_entries.is_empty());
+        // No choice made is written as null, and stays one.
+        assert!(render(&defaults).contains(r#""startedCompactAt": null"#));
+        assert_eq!(parse(&render(&defaults)).unwrap().started_compact_at, None);
         // A figure the user sets is kept.
         let set = apply(&defaults, &json!({ "startedCompactAt": 200_000 })).unwrap();
         assert_eq!(
             parse(&render(&set)).unwrap().started_compact_at,
-            Some(200_000)
+            Some(CompactAt::Tokens(200_000))
         );
-        // Null is the agent's own choice, and is written as null so it
-        // stays one.
-        let cleared = apply(
-            &defaults,
-            &json!({ "ownCompactAt": 400_000, "startedCompactAt": null }),
+        // The harness's own limit is a choice of its own, written as "none"
+        // and read back as one, never as no choice.
+        let none = apply(
+            &set,
+            &json!({ "ownCompactAt": 400_000, "startedCompactAt": "none" }),
         )
         .unwrap();
-        assert_eq!(cleared.own_compact_at, Some(400_000));
-        assert_eq!(cleared.started_compact_at, None);
-        let text = render(&cleared);
+        assert_eq!(none.own_compact_at, Some(CompactAt::Tokens(400_000)));
+        assert_eq!(none.started_compact_at, Some(CompactAt::Harness));
+        let text = render(&none);
+        assert!(text.contains(r#""startedCompactAt": "none""#), "{text}");
         let read = parse(&text).unwrap();
-        assert_eq!(read.own_compact_at, Some(400_000));
-        assert_eq!(read.started_compact_at, None);
-        // The ends of the range are taken; past them, a fraction or a
-        // string is not.
+        assert_eq!(read.own_compact_at, Some(CompactAt::Tokens(400_000)));
+        assert_eq!(read.started_compact_at, Some(CompactAt::Harness));
+        assert!(read.unread_entries.is_empty());
+        // Null takes the choice back.
+        let cleared = apply(&none, &json!({ "startedCompactAt": null })).unwrap();
+        assert_eq!(cleared.started_compact_at, None);
+        // The window is sent each as the file holds it.
+        let sent = serde_json::to_value(&none).unwrap();
+        assert_eq!(sent["startedCompactAt"], json!("none"));
+        assert_eq!(sent["ownCompactAt"], json!(400_000));
+        // The ends of the range are taken; past them, a fraction, a string
+        // other than "none" or another value is not.
         for tokens in [FEWEST_COMPACT_AT, MOST_COMPACT_AT] {
             assert!(apply(&defaults, &json!({ "ownCompactAt": tokens })).is_ok());
         }
@@ -3536,11 +3588,14 @@ mod tests {
             json!(150_000.5),
             json!(-150_000),
             json!("150000"),
+            json!("None"),
+            json!(false),
         ] {
             let refused = apply(&defaults, &json!({ "startedCompactAt": odd })).unwrap_err();
             assert!(refused.contains("100000 to 1000000"), "{refused}");
         }
-        // A figure in the file that does not fit is none, kept as written.
+        // A figure in the file that does not fit is no choice, kept as
+        // written.
         let odd = parse(r#"{ "startedCompactAt": 50000 }"#).unwrap();
         assert_eq!(odd.started_compact_at, None);
         assert_eq!(odd.unread_entries[0].field, "startedCompactAt");
