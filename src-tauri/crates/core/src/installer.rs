@@ -1,16 +1,22 @@
-//! What Chord installs into a harness's own configuration, through one
-//! trait.
+//! What Chord installs into a harness's own configuration, and takes out
+//! of it again, through one trait.
 //!
 //! Chord hears a harness's sessions through hooks in the harness's own
 //! files in a project, and points the harness at its tool server where the
 //! harness keeps its servers: Claude Code in the project's local settings
 //! and in each account's state, Codex in the project's hooks file and
-//! config. The core adds the hooks, points the harness at the tool server,
-//! reads the status and asks whether a harness's turns are heard through
-//! [`Installer`], reached from its adapter, without choosing a file or a
-//! format by the harness's name. A harness whose adapter gives no installer
-//! has nothing installed for it: its turns in a terminal are not heard, and
-//! a session that needs the tool server has it named on its command line.
+//! config. Through [`Installer`], reached from its adapter, the core adds
+//! and removes the hooks, points the harness at the tool server and takes
+//! it away, reads the status, asks whether a harness's turns are heard,
+//! copies the trust a project was given to its worktrees, asks whether a
+//! harness's file holds more than Chord wrote there, learns which of a
+//! harness's files the move to Chord's names edits and how, and maps each
+//! harness's hook events onto the session log's kinds. None of these
+//! chooses a file, a format or an event by the harness's name. A harness
+//! whose adapter gives no installer has nothing installed for it: its turns
+//! in a terminal are not heard, a session that needs the tool server has it
+//! named on its command line, nothing is removed or trusted for it, and no
+//! event in the session log is read as its own.
 //!
 //! The writing itself lives beside the other hook files' handling, which
 //! reads and writes defensively: a file that cannot be read is left alone,
@@ -45,8 +51,9 @@ pub struct Part {
     pub outdated: bool,
 }
 
-/// How Chord's hooks and its tool server are installed for a harness, and
-/// read back.
+/// How Chord's hooks and its tool server are installed for a harness, read
+/// back and taken out, and what else Chord does in the harness's own
+/// configuration.
 pub trait Installer: Send + Sync {
     /// The files the hooks write in a folder, as paths inside it. They are
     /// kept out of the repository's diffs, and one the folder's checkout
@@ -186,6 +193,14 @@ pub trait Installer: Send + Sync {
     ) -> Vec<(PathBuf, String, String)> {
         Vec::new()
     }
+
+    /// The kind of the session log's line that a hook of the harness's
+    /// wrote for `event`, the hook's own name for it, with the whole line
+    /// as `line`. None for an event the harness does not have, or one the
+    /// log has no kind for, which is every event by default.
+    fn log_kind(&self, _event: &str, _line: &serde_json::Value) -> Option<LogKind> {
+        None
+    }
 }
 
 /// How the move to Chord's names edits a file of a harness's.
@@ -200,6 +215,34 @@ pub enum Edit {
     /// A file the project shares with its team: only the strings that are
     /// the server's name or a rule for it, as text in place.
     Text,
+}
+
+/// What a line of the session log says, as the window is told it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LogKind {
+    /// The user sent a prompt and the agent is at work.
+    Prompt,
+    /// The agent ended its turn.
+    Stop,
+    /// The turn ended on an error.
+    Failed,
+    /// The agent asks for a permission.
+    Permission,
+    /// The agent has waited for the user a while.
+    Idle,
+}
+
+impl LogKind {
+    /// The kind's name in the event the window is sent.
+    pub fn name(self) -> &'static str {
+        match self {
+            LogKind::Prompt => "prompt",
+            LogKind::Stop => "stop",
+            LogKind::Failed => "failed",
+            LogKind::Permission => "permission",
+            LogKind::Idle => "idle",
+        }
+    }
 }
 
 /// Claude Code's install: the hooks in the folder's local settings, the
@@ -325,6 +368,22 @@ impl Installer for ClaudeCodeInstaller {
             .map(|dir| (dir.join("projects"), from.clone(), to.clone()))
             .collect()
     }
+
+    /// A notification is a permission prompt or the agent waiting for the
+    /// user, by its type; one of another type has no kind.
+    fn log_kind(&self, event: &str, line: &serde_json::Value) -> Option<LogKind> {
+        match event {
+            "UserPromptSubmit" => Some(LogKind::Prompt),
+            "Stop" => Some(LogKind::Stop),
+            hook::FAILED_TURN_EVENT => Some(LogKind::Failed),
+            "Notification" => match line.get("notification_type").and_then(|v| v.as_str()) {
+                Some("permission_prompt") => Some(LogKind::Permission),
+                Some("idle_prompt") => Some(LogKind::Idle),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
 }
 
 /// The files a project shares with its team that Claude Code reads, as
@@ -437,5 +496,14 @@ impl Installer for CodexInstaller {
             .into_iter()
             .map(|codex| (codex.join("config.toml"), Edit::Toml))
             .collect()
+    }
+
+    fn log_kind(&self, event: &str, _line: &serde_json::Value) -> Option<LogKind> {
+        match event {
+            "UserPromptSubmit" => Some(LogKind::Prompt),
+            "Stop" => Some(LogKind::Stop),
+            "PermissionRequest" => Some(LogKind::Permission),
+            _ => None,
+        }
     }
 }

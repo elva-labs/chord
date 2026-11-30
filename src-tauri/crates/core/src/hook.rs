@@ -97,7 +97,7 @@ const CLAUDE_SESSION_EVENTS: &[&str] = &["UserPromptSubmit", "Stop", "Notificati
 /// broken settings file and ignores the whole file, the user's own
 /// permissions with it, so the entry goes in only where the Claude Code on
 /// the machine knows the event. Codex has no such event.
-const FAILED_TURN_EVENT: &str = "StopFailure";
+pub(crate) const FAILED_TURN_EVENT: &str = "StopFailure";
 const FAILED_TURN_SINCE: (u64, u64, u64) = (2, 1, 78);
 
 /// What `claude --version` was found to say of each binary, by its path,
