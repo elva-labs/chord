@@ -22,8 +22,11 @@ export const GOING_ON_HEAD =
   "From Chord, not the user: this conversation goes on from an earlier one of yours, which was not read again, since reading all of it with its cache lapsed would cost far more. What you need to go on is below.";
 export const GOING_ON_END = "End of Chord's briefing.";
 
+/** `marker` as an earlier version wrote it, with "the workbench" for Chord. */
 const legacyMarker = (marker: string) => marker.replace("Chord", "the workbench");
+/** Whether `line` is `marker` in either wording. */
 const markerIs = (line: string, marker: string) => line === marker || line === legacyMarker(marker);
+/** Whether the first line of `words` is `marker` in either wording and more follows it. */
 const beginsWithMarker = (words: string, marker: string) => markerIs(words.split("\n", 1)[0], marker) && words.includes("\n");
 
 /** What a terminal session that goes on from its notes is told after the
@@ -290,7 +293,7 @@ const STILL_OUT_END =
     began still holds. */
 const STILL_OUT_ENDED_BEFORE = [
   ". Call wait to hear from them once you have answered.",
-  ". Answer the user as your turn's final message and end the turn there; Chord writes to you when one of them stops or asks.",
+  ". Answer the user as your turn's final message and end the turn there; the workbench writes to you when one of them stops or asks.",
 ];
 
 /** The line that names the sessions still at work, as a note on the
@@ -401,9 +404,9 @@ export function reportsShown(reports: string, name: (id: string) => string | nul
     .map((line) => {
       const session = SESSION_LINE.exec(line);
       if (session !== null) return `${name(session[1]) ?? unnamed(session[1], "A session", "Session")} ${session[2]}`;
-      const ending = [STILL_OUT_END, ...STILL_OUT_ENDED_BEFORE]
-        .flatMap((end) => [end, legacyMarker(end)])
-        .find((end) => line.endsWith(end));
+      const ending = [STILL_OUT_END, legacyMarker(STILL_OUT_END), ...STILL_OUT_ENDED_BEFORE].find((end) =>
+        line.endsWith(end),
+      );
       if (line.startsWith(STILL_OUT) && ending !== undefined)
         return `Still at work when you wrote: ${namesShown(line.slice(STILL_OUT.length, -ending.length), name)}.`;
       if (line.startsWith(AT_WORK) && line.endsWith(AT_WORK_END))

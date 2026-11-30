@@ -94,6 +94,7 @@ const REPLIED_IN_CHAT: &str = "I replied in the chat instead. My next message is
 /// may take the stop for the user refusing its work and asking it to wait.
 pub(crate) const STOPPED_TO_DELIVER: &str = "From Chord, not the user: this turn was stopped only to deliver the messages above, so the notice that came with this stop, that the user refused a tool call or wants you to stop and wait, does not apply. The tool call it cut short did not finish. Answer the messages, then go on with what you were doing unless they say otherwise.";
 
+/// Whether `line` is the delivery notice, or the notice as an earlier version wrote it, with "the workbench" for Chord.
 pub(crate) fn is_delivery_notice(line: &str) -> bool {
     line == STOPPED_TO_DELIVER || line == STOPPED_TO_DELIVER.replacen("Chord", "the workbench", 1)
 }

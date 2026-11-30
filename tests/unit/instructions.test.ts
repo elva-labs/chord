@@ -108,7 +108,7 @@ describe("Chord's note in a message", () => {
     const names: Record<string, string> = { "sid-2": "Run the tests" };
     for (const ending of [
       "Call wait to hear from them once you have answered.",
-      "Answer the user as your turn's final message and end the turn there; Chord writes to you when one of them stops or asks.",
+      "Answer the user as your turn's final message and end the turn there; the workbench writes to you when one of them stops or asks.",
     ]) {
       const before = `${REPORTS_HEAD}\nStill at work when the user wrote: sid-2. ${ending}`;
       expect(reportsShown(spoken(`${before}\n\nHi`, true).reports!, (id) => names[id] ?? null)).toBe(
@@ -456,7 +456,7 @@ describe("markers kept in earlier conversations", () => {
   it("reads both still-working endings, including the earlier sentence", async () => {
     const { stillOutLine } = await import("$lib/instructions");
     const line = stillOutLine("sid-1");
-    for (const text of [line, legacy(line), line.replace(" when there is something to tell them,", ""), legacy(line).replace(" when there is something to tell them,", "")]) {
+    for (const text of [line, legacy(line), legacy(line).replace(" when there is something to tell them,", "")]) {
       expect(reportsShown(text, () => "Reviewer")).toBe("Still at work when you wrote: Reviewer.");
     }
   });

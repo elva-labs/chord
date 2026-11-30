@@ -93,10 +93,12 @@ pub fn without_briefing(text: &str) -> &str {
     without_unanswered(after_briefing(text))
 }
 
+/// Whether `line` is `marker`, or `marker` as an earlier version wrote it, with "the workbench" for Chord.
 fn marker_is(line: &str, marker: &str) -> bool {
     line == marker || line == marker.replacen("Chord", "the workbench", 1)
 }
 
+/// Whether the first line of `text` is `marker` in either wording and more follows it.
 fn begins_with_marker(text: &str, marker: &str) -> bool {
     text.split_once('\n')
         .is_some_and(|(line, _)| marker_is(line, marker))
