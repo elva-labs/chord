@@ -323,8 +323,8 @@ test("names the folder a keep is in when the gate is judged in more than one", a
       standing: "outOfDate",
       reason: "Reviewer's approval of the change in /projects/api is out of date",
       folders: [
-        { folder: "/projects/demo", standing: "kept", reason: "the lead kept Reviewer's approval of the change in /projects/demo: a rename" },
-        { folder: "/projects/api", standing: "outOfDate", reason: "Reviewer's approval of the change in /projects/api is out of date" },
+        { folder: "/projects/demo", standing: "kept", reason: "the lead kept Reviewer's approval of the change in /projects/demo: a rename", asks: 0, atLimit: false },
+        { folder: "/projects/api", standing: "outOfDate", reason: "Reviewer's approval of the change in /projects/api is out of date", asks: 0, atLimit: false },
       ],
       kept: {
         id: 1,
