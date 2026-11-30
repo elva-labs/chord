@@ -165,3 +165,117 @@ impl Records for CodexRecords {
         crate::codex_history::read_thread(ctx.vars, ctx.given.as_deref(), project, cwd, session)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::adapter::{CLAUDE_CODE_HARNESS, CODEX_HARNESS};
+    use crate::scratch::Scratch;
+
+    const HOME: &str = "/home/u";
+
+    fn vars(harness: &Harness, value: Option<&str>) -> HashMap<String, String> {
+        value
+            .map(|value| (harness.dir_var.to_string(), value.to_string()))
+            .into_iter()
+            .collect()
+    }
+
+    fn context<'a>(
+        harness: &Harness,
+        config_dir: Option<&str>,
+        vars: &'a HashMap<String, String>,
+        held: &'a Held,
+    ) -> RecordsCtx<'a> {
+        RecordsCtx::new(harness, Path::new(HOME), config_dir, vars, held)
+    }
+
+    #[test]
+    fn with_no_account_an_absolute_variable_is_the_directory_and_nothing_is_given() {
+        let held = Held::new(None);
+        for harness in [&CLAUDE_CODE_HARNESS, &CODEX_HARNESS] {
+            let vars = vars(harness, Some("/elsewhere/dir"));
+            let ctx = context(harness, None, &vars, &held);
+            assert_eq!(ctx.dir, PathBuf::from("/elsewhere/dir"));
+            assert_eq!(ctx.given, None);
+        }
+    }
+
+    #[test]
+    fn with_no_account_a_relative_variable_leaves_the_default_directory_and_nothing_given() {
+        let held = Held::new(None);
+        for harness in [&CLAUDE_CODE_HARNESS, &CODEX_HARNESS] {
+            let vars = vars(harness, Some("rel"));
+            let ctx = context(harness, None, &vars, &held);
+            assert_eq!(ctx.dir, Path::new(HOME).join(harness.default_dir));
+            assert_eq!(ctx.given, None);
+        }
+    }
+
+    #[test]
+    fn an_account_directory_is_expanded_in_both_the_directory_and_what_is_given() {
+        let held = Held::new(None);
+        for harness in [&CLAUDE_CODE_HARNESS, &CODEX_HARNESS] {
+            let vars = vars(harness, Some("/elsewhere/dir"));
+            let ctx = context(harness, Some("~/a"), &vars, &held);
+            assert_eq!(ctx.dir, PathBuf::from("/home/u/a"));
+            assert_eq!(ctx.given, Some(PathBuf::from("/home/u/a")));
+        }
+    }
+
+    #[test]
+    fn a_blank_account_directory_is_no_account() {
+        let held = Held::new(None);
+        for harness in [&CLAUDE_CODE_HARNESS, &CODEX_HARNESS] {
+            let vars = vars(harness, None);
+            let blank = context(harness, Some("  "), &vars, &held);
+            let none = context(harness, None, &vars, &held);
+            assert_eq!(blank.dir, none.dir);
+            assert_eq!(blank.dir, Path::new(HOME).join(harness.default_dir));
+            assert_eq!(blank.given, None);
+        }
+    }
+
+    /// The `CODEX_HOME` a Codex started by `CodexRecords::history` runs
+    /// with, seen by a `codex` on the PATH that writes its environment and
+    /// exits.
+    fn codex_home_seen(config_dir: Option<&str>, variable: Option<&str>) -> Vec<String> {
+        let dir = Scratch::new("records-codex-home");
+        crate::executable::write(
+            dir.join("codex"),
+            "#!/bin/sh\nenv > \"$(dirname \"$0\")/env\"\nexit 1\n",
+        )
+        .unwrap();
+        let mut vars = vars(&CODEX_HARNESS, variable);
+        vars.insert("PATH".into(), format!("{}:/usr/bin:/bin", dir.display()));
+        let held = Held::new(None);
+        let ctx = context(&CODEX_HARNESS, config_dir, &vars, &held);
+        let project = dir.join("project");
+        let _ = CODEX_RECORDS.history(&ctx, &project, None, "019a0000-0000-7000-8000-000000000001");
+        std::fs::read_to_string(dir.join("env"))
+            .unwrap_or_default()
+            .lines()
+            .filter(|line| line.starts_with("CODEX_HOME="))
+            .map(str::to_string)
+            .collect()
+    }
+
+    #[test]
+    fn codex_history_is_read_with_the_account_s_directory_as_given() {
+        assert_eq!(
+            codex_home_seen(Some("~/a"), None),
+            ["CODEX_HOME=/home/u/a".to_string()]
+        );
+    }
+
+    #[test]
+    fn codex_history_leaves_its_own_home_to_codex_where_no_account_is_named() {
+        // The resolved directory would be the default under the home, which
+        // Codex would not use for a relative variable it was started with.
+        assert_eq!(
+            codex_home_seen(None, Some("rel")),
+            ["CODEX_HOME=rel".to_string()]
+        );
+        assert!(codex_home_seen(None, None).is_empty());
+    }
+}
