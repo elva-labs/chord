@@ -1142,7 +1142,9 @@ function partLines(part: Part): string[] {
         const answer = part.answers?.[at];
         return part.outcome === "answered"
           ? `It asked: ${question.question} The user answered${answer ? `: ${answer.join(", ")}` : ", and the answer is not shown."}`
-          : `It asked: ${question.question} No answer was given.`;
+          : part.outcome === "inChat"
+            ? `It asked: ${question.question} The user replied in a message instead.`
+            : `It asked: ${question.question} No answer was given.`;
       });
     case "tool": {
       const title = phraseText(stepTitle(part));

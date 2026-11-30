@@ -670,13 +670,15 @@ export type IntegratedEventBody =
       another: a permission with its choice, a question with `allow` and
       the answers, or `deny` and none when declined. A secret question's
       answer is left out, as null in its place. `message` is what went to
-      the agent with a denial. */
+      the agent with a denial. `inChat` names the user's message that
+      settled a question in place of an answer. */
   | {
       type: "answered";
       request: string;
       choice: PermissionChoice;
       answers: (string[] | null)[] | null;
       message: string | null;
+      inChat?: string;
     }
   /** The agent stopped waiting for that permission or question. */
   | { type: "withdrawn"; request: string }
@@ -2085,12 +2087,16 @@ export interface Core {
   /** Records that the user trusts the folder a session would run in. */
   integratedTrust(options: IntegratedTrustOptions): Promise<void>;
   /** Sends the user's message under `message`, a UUID the caller chose and
-      has not used in the session; events name the message by it. */
+      has not used in the session; events name the message by it. With
+      `answering`, the message is the user's reply to that question while
+      the agent waits on it, in place of an answer, where the agent takes
+      one so; otherwise the question stays open. */
   integratedSend(
     id: string,
     message: string,
     text: string,
     images?: IntegratedImage[],
+    answering?: string | null,
   ): Promise<void>;
   /** Stops the running turn. Queued messages stay queued. The turn's end
       arrives as an event afterwards. */
@@ -2795,8 +2801,8 @@ const tauriCore: Core = {
   integratedStart: (options) =>
     invoke<IntegratedStarted>("integrated_start", { ...options }),
   integratedTrust: (options) => invoke<void>("integrated_trust", { ...options }),
-  integratedSend: (id, message, text, images) =>
-    invoke<void>("integrated_send", { id, message, text, images: images ?? [] }),
+  integratedSend: (id, message, text, images, answering) =>
+    invoke<void>("integrated_send", { id, message, text, images: images ?? [], answering: answering ?? null }),
   integratedInterrupt: (id) => invoke<void>("integrated_interrupt", { id }),
   integratedSendNow: (id) => invoke<IntegratedSentNow>("integrated_send_now", { id }),
   integratedWithdraw: (id, message) => invoke<void>("integrated_withdraw", { id, message }),

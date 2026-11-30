@@ -78,6 +78,8 @@
         {/each}
         {#if part.outcome === "declined"}
           <p class="answer quiet" data-find-skip>You chose not to answer.</p>
+        {:else if part.outcome === "inChat"}
+          <p class="answer quiet" data-find-skip>You replied in a message instead.</p>
         {:else if part.outcome === "withdrawn"}
           <p class="answer quiet" data-find-skip>The agent stopped waiting for an answer.</p>
         {/if}

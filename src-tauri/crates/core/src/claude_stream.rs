@@ -82,6 +82,11 @@ const ASK_TOOL: &str = "AskUserQuestion";
 /// only where the turn cannot take them in, and does nothing when none
 /// waits. An agent without it takes the request as a plain interrupt.
 const SEND_NOW: &str = "interrupt_send_now_v1";
+/// What the agent lists among its capabilities when a question may be
+/// settled with an annotation saying why it went unanswered, one of them
+/// that the user sent a chat message instead. The model reads only that
+/// the questions went unanswered; the annotation is for the agent's host.
+const UNANSWERED: &str = "ask_user_question_unanswered_v1";
 /// What follows the messages a turn was stopped to deliver, since the agent
 /// may take the stop for the user refusing its work and asking it to wait.
 pub(crate) const STOPPED_TO_DELIVER: &str = "From the workbench, not the user: this turn was stopped only to deliver the messages above, so the notice that came with this stop, that the user refused a tool call or wants you to stop and wait, does not apply. The tool call it cut short did not finish. Answer the messages, then go on with what you were doing unless they say otherwise.";
@@ -681,6 +686,9 @@ struct Stream {
     /// The agent says on starting a turn that it sends waiting messages
     /// now itself, when an interrupt asks it to.
     sends_now: bool,
+    /// The agent says on starting a turn that a question may be settled
+    /// as unanswered, with the reason why.
+    says_unanswered: bool,
     interrupting: bool,
     /// A turn was stopped for messages still to be written.
     line_due: bool,
@@ -1274,6 +1282,7 @@ impl Stream {
             taken: HashSet::new(),
             withdrawing: HashSet::new(),
             sends_now: false,
+            says_unanswered: false,
             interrupting: false,
             line_due: false,
             told: false,
@@ -1939,6 +1948,7 @@ impl Stream {
                 }
                 if let Some(capabilities) = line["capabilities"].as_array() {
                     self.sends_now = capabilities.iter().any(|c| c == SEND_NOW);
+                    self.says_unanswered = capabilities.iter().any(|c| c == UNANSWERED);
                 }
                 self.configure(
                     text(&line["model"]),
@@ -2908,6 +2918,41 @@ impl Driver for Stream {
         Ok(json!({
             "type": "control_response",
             "response": { "subtype": "success", "request_id": request, "response": response },
+        })
+        .to_string())
+    }
+
+    /// Settles the question with no answers, which the model reads as the
+    /// user not answering it, so that it takes the message written just
+    /// before as the user's reply in the same turn. An agent that says it
+    /// takes the reason is told the user replied in the chat.
+    fn reply_in_chat(&mut self, request: &str) -> Result<String, String> {
+        let input = self
+            .questions
+            .get(request)
+            .ok_or("the agent is not waiting on that question")?;
+        let mut updated = input.clone();
+        updated["answers"] = json!({});
+        if self.says_unanswered {
+            let annotations: serde_json::Map<String, Value> = questions(input)
+                .into_iter()
+                .map(|question| {
+                    (
+                        question.question,
+                        json!({ "unanswered": "replied_in_chat" }),
+                    )
+                })
+                .collect();
+            updated["annotations"] = Value::Object(annotations);
+        }
+        self.questions.remove(request);
+        Ok(json!({
+            "type": "control_response",
+            "response": {
+                "subtype": "success",
+                "request_id": request,
+                "response": { "behavior": "allow", "updatedInput": updated },
+            },
         })
         .to_string())
     }
@@ -4534,6 +4579,45 @@ mod tests {
         events(&mut stream, &[asked]);
         let line: Value = serde_json::from_str(&stream.reply("q1", None).unwrap()).unwrap();
         assert_eq!(line["response"]["response"]["behavior"], "deny");
+    }
+
+    #[test]
+    fn a_question_is_settled_by_a_reply_in_the_chat() {
+        let mut stream = stream();
+        let asked = json!({"type":"control_request","request_id":"q1","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","tool_use_id":"t1",
+            "input":{"questions":[
+                {"question":"Which colour?","header":"Colour","options":[{"label":"Red"},{"label":"Blue"}],"multiSelect":false},
+                {"question":"Which sizes?","header":"Size","options":[{"label":"S"},{"label":"M"}],"multiSelect":true}]}}});
+        events(&mut stream, std::slice::from_ref(&asked));
+        let line: Value = serde_json::from_str(&stream.reply_in_chat("q1").unwrap()).unwrap();
+        let response = &line["response"]["response"];
+        assert_eq!(response["behavior"], "allow");
+        assert_eq!(response["updatedInput"]["answers"], json!({}));
+        assert_eq!(response["updatedInput"]["questions"][1]["header"], "Size");
+        assert!(
+            response["updatedInput"].get("annotations").is_none(),
+            "an agent that does not say it takes the reason is not given one"
+        );
+        assert!(stream.reply_in_chat("q1").is_err(), "settled once");
+        assert!(stream.reply("q1", None).is_err(), "settled once");
+
+        events(
+            &mut stream,
+            &[
+                json!({"type":"system","subtype":"init","model":"claude-haiku","permissionMode":"default","session_id":"s","capabilities":[UNANSWERED]}),
+            ],
+        );
+        events(&mut stream, &[asked]);
+        let line: Value = serde_json::from_str(&stream.reply_in_chat("q1").unwrap()).unwrap();
+        let updated = &line["response"]["response"]["updatedInput"];
+        assert_eq!(updated["answers"], json!({}));
+        assert_eq!(
+            updated["annotations"],
+            json!({
+                "Which colour?": {"unanswered": "replied_in_chat"},
+                "Which sizes?": {"unanswered": "replied_in_chat"},
+            })
+        );
     }
 
     #[test]

@@ -3,7 +3,7 @@ import { flushSync } from "svelte";
 import { fireEvent, render, screen } from "@testing-library/svelte";
 import { conductor, resetConductor } from "$lib/conductor.svelte";
 import { dockedFor, askDockedIn } from "$lib/docked.svelte";
-import { handleOf, launch, listenIntegrated, resetIntegrated } from "$lib/integrated.svelte";
+import { handleOf, launch, linkFor, listenIntegrated, resetIntegrated, send } from "$lib/integrated.svelte";
 import { byKey, create, reset as resetSessions, sessions, started, type Session } from "$lib/sessions.svelte";
 import { applyDetect, resetHarnesses } from "$lib/harness.svelte";
 import { reset as resetWorkspace, workspace } from "$lib/workspace.svelte";
@@ -69,7 +69,8 @@ beforeEach(async () => {
   fake = fakeIntegrated();
   (window as unknown as { __CHORD_CORE__: unknown }).__CHORD_CORE__ = {
     integratedStart: async (options: Parameters<FakeIntegrated["start"]>[0]) => fake.start(options),
-    integratedSend: async (id: string, message: string, text: string) => fake.send(id, message, text),
+    integratedSend: async (id: string, message: string, text: string, images?: never[], answering?: string | null) =>
+      fake.send(id, message, text, images, answering),
     integratedAnswer: async (id: string, request: string, choice: never, message?: string) =>
       fake.answer(id, request, choice, message),
     integratedReply: async (id: string, request: string, given: string[][] | null) => fake.reply(id, request, given),
@@ -546,6 +547,7 @@ describe("the dock of a session that started others", () => {
 
 describe("a question the session's agent waits on", () => {
   const replies = () => fake.calls.filter((call) => call.method === "reply");
+  const sends = () => fake.calls.filter((call) => call.method === "send");
 
   /** A session on screen whose agent asks two questions in a turn: one to
       pick in, one to answer in words. */
@@ -607,5 +609,29 @@ describe("a question the session's agent waits on", () => {
     await settle();
     flushSync();
     expect(screen.getByTestId("question-words")).toHaveValue("staging, once it is up");
+  });
+
+  it("takes a message the user sends meanwhile as the reply, sent once, and lets the question go", async () => {
+    const { session, handle, request } = await asking();
+    const id = send(session.key, "Green, and make it bold");
+    await settle();
+    flushSync();
+    expect(sends()).toEqual([
+      { method: "send", id: handle, message: id, text: "Green, and make it bold", images: [], answering: request },
+    ]);
+    expect(replies()).toEqual([]);
+    expect(linkFor(session.key).conversation.open).toEqual([]);
+    expect(screen.queryByTestId("question-dock")).toBeNull();
+  });
+
+  it("leaves a permission open when the user sends a message, which waits behind it", async () => {
+    const session = await integrated("Clean up");
+    const handle = handleOf(session.key)!;
+    fake.startTurn(handle);
+    const asked = fake.ask(handle, "Bash", { command: "rm -rf build" });
+    const id = send(session.key, "keep the cache");
+    await settle();
+    expect(sends()).toEqual([{ method: "send", id: handle, message: id, text: "keep the cache", images: [] }]);
+    expect(linkFor(session.key).conversation.open.map((open) => open.request)).toEqual([asked]);
   });
 });

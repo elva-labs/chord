@@ -1340,15 +1340,28 @@ impl Core {
     }
 
     /// Sends the user's message, with any images, under the id the window
-    /// chose for it, which the turn that answers it names.
+    /// chose for it, which the turn that answers it names. With `answering`,
+    /// the message is the user's reply to that question while it is open,
+    /// in place of an answer.
     pub fn integrated_send(
         &self,
         id: &str,
         message: &str,
         text: &str,
         images: &[crate::integrated::Image],
+        answering: Option<&str>,
     ) -> Result<(), String> {
-        crate::integrated::send(&self.integrated, id, message, text, images)
+        match answering {
+            Some(request) => crate::integrated::reply_in_chat(
+                &self.integrated,
+                id,
+                request,
+                message,
+                text,
+                images,
+            ),
+            None => crate::integrated::send(&self.integrated, id, message, text, images),
+        }
     }
 
     /// Stops the turn that is running. Queued messages stay queued.

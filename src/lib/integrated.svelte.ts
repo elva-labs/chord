@@ -1540,8 +1540,17 @@ export function send(
       line === null ? null : line.length > NAME_LENGTH ? `${line.slice(0, NAME_LENGTH - 1)}…` : line;
     if (title !== null && !nameTaken(title, key) && !reservedName(title)) namedForNow(key, title);
   }
+  // The user's own message while the agent waits on a question of its own
+  // is their reply to it, where the agent takes one so: the question is
+  // settled with no answer and the agent reads the message in that turn.
+  // A permission request stays open, and the message waits behind it.
+  const answering =
+    from === null && !command
+      ? (link.conversation.open.find((request) => request.asked.type === "questionAsked" && !request.answering)
+          ?.request ?? null)
+      : null;
   core()
-    .integratedSend(link.handle, id, text, sent)
+    .integratedSend(link.handle, id, text, sent, answering)
     .catch((error) => {
       link.conversation.sendFailed(id, message(error));
       settleNotes(key, link);

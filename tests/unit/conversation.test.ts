@@ -424,6 +424,20 @@ describe("a conversation, from the core's events", () => {
     expect(agentParts(conversation)[0]).toMatchObject({ kind: "question", outcome: "declined", answers: null });
   });
 
+  it("draws a question the user's message settled in place of an answer, the message waiting once", () => {
+    const { fake, conversation, id, send } = played();
+    send(M1, "go");
+    fake.startTurn(id);
+    const request = fake.question(id, [
+      { header: null, question: "Which colour?", options: [{ label: "Red", description: null }], multiple: false },
+    ]);
+    conversation.sending(M2, "Green, and make it bold");
+    fake.send(id, M2, "Green, and make it bold", [], request);
+    expect(agentParts(conversation)[0]).toMatchObject({ kind: "question", outcome: "inChat", answers: null });
+    expect(conversation.open).toEqual([]);
+    expect(conversation.waiting.map((message) => [message.id, message.text])).toEqual([[M2, "Green, and make it bold"]]);
+  });
+
   it("draws a compaction, asked for or because the context was full", async () => {
     const { fake, conversation, id } = played();
     fake.emit(id, { type: "compacting" });

@@ -308,6 +308,8 @@ struct IntegratedSendParams {
     text: String,
     #[serde(default)]
     images: Vec<crate::integrated::Image>,
+    #[serde(default)]
+    answering: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -775,7 +777,13 @@ pub fn dispatch(
         }
         "integrated_send" => {
             let p: IntegratedSendParams = parse(params)?;
-            core.integrated_send(&p.id, &p.message, &p.text, &p.images)?;
+            core.integrated_send(
+                &p.id,
+                &p.message,
+                &p.text,
+                &p.images,
+                p.answering.as_deref(),
+            )?;
             Ok(Value::Null)
         }
         "integrated_interrupt" => {
