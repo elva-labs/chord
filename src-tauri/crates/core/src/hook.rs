@@ -224,9 +224,11 @@ pub enum ToolServer {
 
 /// Where a session in `dir` finds the tool server: the daemon, when there is
 /// one here, named on the command line unless the agent's own configuration
-/// for the directory already points at it. `config_dir` is the account's
-/// directory for the agent, spelled as the settings spell it, and `env` the
-/// environment the agent is started with.
+/// for the directory already points at it, as the harness's installer
+/// reads it. A harness with no installer is never pointed at it, so the
+/// daemon is named. `config_dir` is the account's directory for the agent,
+/// spelled as the settings spell it, and `env` the environment the agent is
+/// started with.
 pub fn tool_server(
     home: &Path,
     dir: &Path,
@@ -239,38 +241,50 @@ pub fn tool_server(
         return ToolServer::Missing;
     }
     let command = daemon.to_string_lossy().to_string();
-    let installed = match agent {
-        "claude-code" => {
-            let key = dunce::canonicalize(dir)
-                .unwrap_or_else(|_| dir.to_path_buf())
-                .to_string_lossy()
-                .to_string();
-            read_settings(&account::claude_json(home, config_dir, env))
-                .get("projects")
-                .and_then(|projects| projects.get(&key))
-                .and_then(|project| project.get("mcpServers"))
-                .and_then(|servers| servers.get(SERVER_NAME))
-                .and_then(|server| server.get("command"))
-                .and_then(Value::as_str)
-                == Some(command.as_str())
-        }
-        "codex" => std::fs::read_to_string(codex_config_path(dir))
-            .ok()
-            .and_then(|text| text.parse::<toml_edit::DocumentMut>().ok())
-            .is_some_and(|document| {
-                document
-                    .get("mcp_servers")
-                    .and_then(|servers| servers.get(CODEX_SERVER_KEY))
-                    .and_then(|server| server.as_table_like())
-                    .is_some_and(|server| runs_daemon(server, &command))
-            }),
-        _ => true,
-    };
+    let installed = installer_for(agent)
+        .is_some_and(|installer| installer.points_at(home, env, dir, config_dir, &command));
     if installed {
         ToolServer::Configured
     } else {
         ToolServer::Named(daemon)
     }
+}
+
+/// Whether the Claude Code state of the account whose directory is
+/// `config_dir` points Claude Code at the daemon `command` for `dir`.
+pub(crate) fn claude_points_at(
+    home: &Path,
+    env: &HashMap<String, String>,
+    dir: &Path,
+    config_dir: Option<&str>,
+    command: &str,
+) -> bool {
+    let key = dunce::canonicalize(dir)
+        .unwrap_or_else(|_| dir.to_path_buf())
+        .to_string_lossy()
+        .to_string();
+    read_settings(&account::claude_json(home, config_dir, env))
+        .get("projects")
+        .and_then(|projects| projects.get(&key))
+        .and_then(|project| project.get("mcpServers"))
+        .and_then(|servers| servers.get(SERVER_NAME))
+        .and_then(|server| server.get("command"))
+        .and_then(Value::as_str)
+        == Some(command)
+}
+
+/// Whether the Codex config in `dir` points Codex at the daemon `command`.
+pub(crate) fn codex_points_at(dir: &Path, command: &str) -> bool {
+    std::fs::read_to_string(codex_config_path(dir))
+        .ok()
+        .and_then(|text| text.parse::<toml_edit::DocumentMut>().ok())
+        .is_some_and(|document| {
+            document
+                .get("mcp_servers")
+                .and_then(|servers| servers.get(CODEX_SERVER_KEY))
+                .and_then(|server| server.as_table_like())
+                .is_some_and(|server| runs_daemon(server, command))
+        })
 }
 
 /// Every harness's installer, in the order the harnesses are offered.

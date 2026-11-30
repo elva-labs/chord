@@ -105,6 +105,19 @@ pub trait Installer: Send + Sync {
     ) -> Result<(), String> {
         Ok(())
     }
+
+    /// Whether the harness's own configuration for a session in `dir`,
+    /// under the account whose directory for it is `config_dir` as the
+    /// settings spell it, already points at the daemon `command`. `env` is
+    /// the environment the harness is started with.
+    fn points_at(
+        &self,
+        home: &Path,
+        env: &HashMap<String, String>,
+        dir: &Path,
+        config_dir: Option<&str>,
+        command: &str,
+    ) -> bool;
 }
 
 /// Claude Code's install: the hooks in the folder's local settings, the
@@ -159,6 +172,19 @@ impl Installer for ClaudeCodeInstaller {
     ) -> Result<(), String> {
         hook::claude_servers(ctx.home, ctx.accounts, ctx.env, add, drop)
     }
+
+    /// Read from the state of the account named, or of the one the
+    /// environment names, or beside `.claude` under the home.
+    fn points_at(
+        &self,
+        home: &Path,
+        env: &HashMap<String, String>,
+        dir: &Path,
+        config_dir: Option<&str>,
+        command: &str,
+    ) -> bool {
+        hook::claude_points_at(home, env, dir, config_dir, command)
+    }
 }
 
 /// Codex's install: the hooks in the folder's hooks file, and the server
@@ -208,5 +234,17 @@ impl Installer for CodexInstaller {
             return Ok(());
         }
         hook::point_codex(ctx.home, folder)
+    }
+
+    /// Read from the folder's own config, whatever the account.
+    fn points_at(
+        &self,
+        _home: &Path,
+        _env: &HashMap<String, String>,
+        dir: &Path,
+        _config_dir: Option<&str>,
+        command: &str,
+    ) -> bool {
+        hook::codex_points_at(dir, command)
     }
 }
