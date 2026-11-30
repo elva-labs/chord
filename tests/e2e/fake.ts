@@ -933,7 +933,7 @@ export async function installFakeCore(
           message: string,
           text: string,
           images?: Parameters<FakeIntegrated["send"]>[3],
-          answering?: string | null,
+          answering?: string[],
         ) => integrated().send(id, message, text, images, answering),
         integratedInterrupt: async (id: string) => integrated().interrupt(id),
         integratedSendNow: async (id: string) => integrated().sendNow(id),

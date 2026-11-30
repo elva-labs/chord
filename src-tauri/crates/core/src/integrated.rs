@@ -3758,25 +3758,25 @@ pub fn send(
     text: &str,
     images: &[Image],
 ) -> Result<(), String> {
-    deliver(sessions, id, message, text, images, None)
+    deliver(sessions, id, message, text, images, &[])
 }
 
 /// Sends the user's message as [`send`] does, as their reply to the
-/// question `request` the agent waits on: the question is settled in
-/// place of an answer and the agent takes the message into the same turn.
-/// Every window is told the question was answered in the chat. A question
-/// no longer asked, an agent that takes no message in place of an answer,
-/// or a message held to go later leaves the question open, and the message
-/// goes as any other.
+/// questions `requests` the agent waits on: each is settled in place of an
+/// answer, in the same step as the message is written, and the agent takes
+/// the message into the same turn. Every window is told each question was
+/// answered in the chat. A question no longer asked, an agent that takes
+/// no message in place of an answer, or a message held to go later leaves
+/// the questions open, and the message goes as any other.
 pub fn reply_in_chat(
     sessions: &Sessions,
     id: &str,
-    request: &str,
+    requests: &[String],
     message: &str,
     text: &str,
     images: &[Image],
 ) -> Result<(), String> {
-    deliver(sessions, id, message, text, images, Some(request))
+    deliver(sessions, id, message, text, images, requests)
 }
 
 fn deliver(
@@ -3785,7 +3785,7 @@ fn deliver(
     message: &str,
     text: &str,
     images: &[Image],
-    replying: Option<&str>,
+    replying: &[String],
 ) -> Result<(), String> {
     let live = sessions.get(id)?;
     if text.trim().is_empty() && images.is_empty() {
@@ -3807,7 +3807,7 @@ fn deliver(
             || (holding
                 && (machine.ready.is_some() || machine.tracker.turn || machine.handed.is_some()));
         let queued = machine.tracker.send(message)? || hold;
-        let mut answered = None;
+        let mut answered = Vec::new();
         let went = if hold {
             machine.hold(message, text, images, false);
             None
@@ -3821,21 +3821,29 @@ fn deliver(
                     if holding {
                         machine.hand(message.to_string());
                     }
-                    let asked =
-                        replying.filter(|request| machine.tracker.questions(request).is_some());
-                    let settled = asked.and_then(|request| {
-                        let line = machine.driver.reply_in_chat(request).ok()?;
-                        let went = live.enqueue(line).ok()?;
-                        answered = Some(Event::Answered {
-                            request: request.to_string(),
+                    let mut last = went;
+                    for request in replying {
+                        if machine.tracker.questions(request).is_none() {
+                            continue;
+                        }
+                        let Some(went) = machine
+                            .driver
+                            .reply_in_chat(request)
+                            .ok()
+                            .and_then(|line| live.enqueue(line).ok())
+                        else {
+                            continue;
+                        };
+                        last = went;
+                        answered.push(Event::Answered {
+                            request: request.clone(),
                             choice: Choice::Allow,
                             answers: None,
                             message: None,
                             in_chat: Some(message.to_string()),
                         });
-                        Some(went)
-                    });
-                    Some(settled.unwrap_or(went))
+                    }
+                    Some(last)
                 }
                 Err(error) => {
                     machine.tracker.refused(message);
@@ -3859,7 +3867,7 @@ fn deliver(
             .told
             .insert(message.to_string(), told.clone());
         let mut out = vec![told];
-        if let Some(answered) = answered {
+        for answered in answered {
             machine.tracker.observe(answered, &mut out);
         }
         machine.tracker.push_state(&mut out);
@@ -6244,7 +6252,7 @@ mod tests {
         reply_in_chat(
             &bench.sessions,
             "int-bench",
-            "q1",
+            &["q1".to_string()],
             M1,
             "use the default",
             &[],

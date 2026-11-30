@@ -73,7 +73,7 @@ beforeEach(async () => {
   fake = fakeIntegrated();
   (window as unknown as { __CHORD_CORE__: unknown }).__CHORD_CORE__ = {
     integratedStart: async (options: Parameters<FakeIntegrated["start"]>[0]) => fake.start(options),
-    integratedSend: async (id: string, message: string, text: string, images?: never[], answering?: string | null) =>
+    integratedSend: async (id: string, message: string, text: string, images?: never[], answering?: string[]) =>
       fake.send(id, message, text, images, answering),
     integratedAnswer: async (id: string, request: string, choice: never, message?: string) =>
       fake.answer(id, request, choice, message),
@@ -633,11 +633,24 @@ describe("a question the session's agent waits on", () => {
     await settle();
     flushSync();
     expect(sends()).toEqual([
-      { method: "send", id: handle, message: id, text: "Green, and make it bold", images: [], answering: request },
+      { method: "send", id: handle, message: id, text: "Green, and make it bold", images: [], answering: [request] },
     ]);
     expect(replies()).toEqual([]);
     expect(linkFor(session.key).conversation.open).toEqual([]);
     expect(screen.queryByTestId("question-dock")).toBeNull();
+  });
+
+  it("takes a message the user sends as the reply to every question open at once", async () => {
+    const { session, handle, request } = await asking();
+    const second = fake.question(handle, [
+      { header: "Size", question: "Which size?", options: [{ label: "S", description: "" }], multiple: false },
+    ]);
+    const id = send(session.key, "Green, size M");
+    await settle();
+    expect(sends()).toEqual([
+      { method: "send", id: handle, message: id, text: "Green, size M", images: [], answering: [request, second] },
+    ]);
+    expect(linkFor(session.key).conversation.open).toEqual([]);
   });
 
   it("leaves a permission open when the user sends a message, which waits behind it", async () => {

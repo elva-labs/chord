@@ -305,9 +305,10 @@ async fn integrated_send(
     message: String,
     text: String,
     images: Option<Vec<chord_core::integrated::Image>>,
-    answering: Option<String>,
+    answering: Option<Vec<String>>,
 ) -> Result<Value, String> {
     let images = images.unwrap_or_default();
+    let answering = answering.unwrap_or_default();
     let (named, sent, typed, replying) = (
         message.clone(),
         images.clone(),
@@ -322,7 +323,7 @@ async fn integrated_send(
         move |rest| {
             json!({ "id": rest, "message": named, "text": typed, "images": sent, "answering": replying })
         },
-        move |core, id| core.integrated_send(id, &message, &text, &images, answering.as_deref()),
+        move |core, id| core.integrated_send(id, &message, &text, &images, &answering),
     )
     .await
 }

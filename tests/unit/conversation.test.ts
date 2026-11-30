@@ -432,7 +432,7 @@ describe("a conversation, from the core's events", () => {
       { header: null, question: "Which colour?", options: [{ label: "Red", description: null }], multiple: false },
     ]);
     conversation.sending(M2, "Green, and make it bold");
-    fake.send(id, M2, "Green, and make it bold", [], request);
+    fake.send(id, M2, "Green, and make it bold", [], [request]);
     expect(agentParts(conversation)[0]).toMatchObject({ kind: "question", outcome: "inChat", answers: null });
     expect(conversation.open).toEqual([]);
     expect(conversation.waiting.map((message) => [message.id, message.text])).toEqual([[M2, "Green, and make it bold"]]);

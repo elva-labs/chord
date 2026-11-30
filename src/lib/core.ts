@@ -2088,15 +2088,15 @@ export interface Core {
   integratedTrust(options: IntegratedTrustOptions): Promise<void>;
   /** Sends the user's message under `message`, a UUID the caller chose and
       has not used in the session; events name the message by it. With
-      `answering`, the message is the user's reply to that question while
-      the agent waits on it, in place of an answer, where the agent takes
-      one so; otherwise the question stays open. */
+      questions in `answering`, the message is the user's reply to those
+      the agent still waits on, in place of an answer, where the agent
+      takes one so; otherwise they stay open. */
   integratedSend(
     id: string,
     message: string,
     text: string,
     images?: IntegratedImage[],
-    answering?: string | null,
+    answering?: string[],
   ): Promise<void>;
   /** Stops the running turn. Queued messages stay queued. The turn's end
       arrives as an event afterwards. */
@@ -2802,7 +2802,7 @@ const tauriCore: Core = {
     invoke<IntegratedStarted>("integrated_start", { ...options }),
   integratedTrust: (options) => invoke<void>("integrated_trust", { ...options }),
   integratedSend: (id, message, text, images, answering) =>
-    invoke<void>("integrated_send", { id, message, text, images: images ?? [], answering: answering ?? null }),
+    invoke<void>("integrated_send", { id, message, text, images: images ?? [], answering: answering ?? [] }),
   integratedInterrupt: (id) => invoke<void>("integrated_interrupt", { id }),
   integratedSendNow: (id) => invoke<IntegratedSentNow>("integrated_send_now", { id }),
   integratedWithdraw: (id, message) => invoke<void>("integrated_withdraw", { id, message }),

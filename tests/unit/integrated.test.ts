@@ -45,7 +45,7 @@ describe("the seam's integrated sessions", () => {
     await seam.integratedTrust({ agent: "claude-code", project: "/repo", cwd: "/repo/wt" });
     await seam.integratedSend("int-1", M1, "look", [{ mediaType: "image/png", data: "AAAA" }]);
     await seam.integratedSend("int-1", M2, "again");
-    await seam.integratedSend("int-1", M3, "green instead", [], "q-1");
+    await seam.integratedSend("int-1", M3, "green instead", [], ["q-1", "q-2"]);
     await seam.integratedInterrupt("int-1");
     await seam.integratedSendNow("int-1");
     await seam.integratedWithdraw("int-1", M2);
@@ -94,11 +94,11 @@ describe("the seam's integrated sessions", () => {
           message: M1,
           text: "look",
           images: [{ mediaType: "image/png", data: "AAAA" }],
-          answering: null,
+          answering: [],
         },
       ],
-      ["integrated_send", { id: "int-1", message: M2, text: "again", images: [], answering: null }],
-      ["integrated_send", { id: "int-1", message: M3, text: "green instead", images: [], answering: "q-1" }],
+      ["integrated_send", { id: "int-1", message: M2, text: "again", images: [], answering: [] }],
+      ["integrated_send", { id: "int-1", message: M3, text: "green instead", images: [], answering: ["q-1", "q-2"] }],
       ["integrated_interrupt", { id: "int-1" }],
       ["integrated_send_now", { id: "int-1" }],
       ["integrated_withdraw", { id: "int-1", message: M2 }],

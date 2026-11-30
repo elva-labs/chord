@@ -127,7 +127,7 @@ async function install(options: FakeIntegratedOptions = {}) {
       message: string,
       text: string,
       images?: never[],
-      answering?: string | null,
+      answering?: string[],
     ) => fake.send(id, message, text, images, answering),
     integratedInterrupt: async (id: string) => fake.interrupt(id),
     integratedSendNow: async (id: string) => fake.sendNow(id),

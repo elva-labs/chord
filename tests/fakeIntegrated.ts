@@ -35,7 +35,7 @@ export type IntegratedCall =
       message: string;
       text: string;
       images: IntegratedImage[];
-      answering?: string;
+      answering?: string[];
     }
   | { method: "interrupt"; id: string }
   | { method: "sendNow"; id: string }
@@ -122,15 +122,16 @@ export interface FakeIntegrated {
 
   start(options: IntegratedStartOptions): IntegratedStarted;
   trust(options: IntegratedTrustOptions): void;
-  /** With `answering`, a question open in a session that is neither
-      holding nor shaped as Codex is settled by the message, in place of an
-      answer, right after it is sent, as the core does for Claude Code. */
+  /** With `answering`, each question named that is open in a session
+      that is neither holding nor shaped as Codex is settled by the message,
+      in place of an answer, right after it is sent, as the core does for
+      Claude Code. */
   send(
     id: string,
     message: string,
     text: string,
     images?: IntegratedImage[],
-    answering?: string | null,
+    answering?: string[],
   ): void;
   interrupt(id: string): void;
   /** Asks the agent to compact: once no turn runs, it compacts in a turn
@@ -627,14 +628,14 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
       fake.untrusted.delete(trustOptions.cwd ?? trustOptions.project);
     },
 
-    send(id, message, text, images = [], answering = null) {
+    send(id, message, text, images = [], answering = []) {
       const session = live(id);
       if (!text.trim() && images.length === 0) throw new Error("there is nothing to send");
       if (!UUID.test(message)) throw new Error(`"${message}" is not a UUID`);
       if (session.used.has(message)) throw new Error(`message ${message} was sent already`);
       session.used.add(message);
       fake.calls.push(
-        answering === null
+        answering.length === 0
           ? { method: "send", id, message, text, images }
           : { method: "send", id, message, text, images, answering },
       );
@@ -655,19 +656,17 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
       };
       session.told.set(message, told);
       fake.emit(id, told);
-      const replying =
-        answering !== null && !options.holding && !session.codex
-          ? session.asked.get(answering)
-          : undefined;
-      if (answering !== null && replying?.kind === "question")
-        fake.emit(id, {
-          type: "answered",
-          request: answering,
-          choice: "allow",
-          answers: null,
-          message: null,
-          inChat: message,
-        });
+      if (!options.holding && !session.codex)
+        for (const request of answering)
+          if (session.asked.get(request)?.kind === "question")
+            fake.emit(id, {
+              type: "answered",
+              request,
+              choice: "allow",
+              answers: null,
+              message: null,
+              inChat: message,
+            });
     },
 
     interrupt(id) {
