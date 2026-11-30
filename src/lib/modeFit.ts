@@ -1,53 +1,39 @@
-import type { HarnessId } from "$lib/core";
+import type { HarnessId, HarnessMode } from "$lib/core";
+import { harnessDescriptor } from "$lib/harness.svelte";
 
-/**
- * How far a permission mode lets a session go with no one asked, on one
- * scale for both agents, so that a mode of one can be held to a mode of
- * the other. Claude Code's Don't ask refuses what Default would ask about,
- * so neither does more unasked and they stand on one step. Codex's Read
- * only asks before it changes anything, as Default does; its Auto changes
- * files and runs commands without asking, but only inside its sandbox,
- * which takes it past Accept edits and short of Claude Code's Auto, which
- * has none. Its Auto review has Codex's reviewer answer what goes beyond
- * the sandbox, as Claude Code's Auto has a classifier answer what it would
- * ask, so the two stand on one step. Full access and bypassing permissions
- * ask nothing. A mode not named here stands nowhere.
+/*
+ * Each harness's permission modes are the core's description of it: what
+ * each is called, where it stands on one scale shared by every harness, so
+ * that a mode of one can be held to a mode of another, whether a session
+ * starts in it, and whether it is kept as the user's last choice. A harness
+ * the core did not describe has no modes here, and a mode it does not
+ * list stands nowhere.
  */
-const STANDING: Record<HarnessId, Record<string, number>> = {
-  "claude-code": { plan: 0, dontAsk: 1, default: 1, acceptEdits: 2, auto: 4, bypassPermissions: 5 },
-  codex: { "read-only": 1, auto: 3, "auto-review": 4, "full-access": 5 },
-};
 
-/** The modes the workbench starts a session of each agent in, widest
-    first; of two on one step, the one a session of the other agent is
-    given comes first. Bypassing permissions is not among them: Claude
-    Code takes it only from a flag of its own. */
-const STARTED_IN: Record<HarnessId, readonly string[]> = {
-  "claude-code": ["auto", "acceptEdits", "default", "dontAsk", "plan"],
-  codex: ["full-access", "auto-review", "auto", "read-only"],
-};
+function modesOf(agent: HarnessId): readonly HarnessMode[] {
+  return harnessDescriptor(agent)?.modes ?? [];
+}
 
-/** What each mode is called, as the agents' own lists of modes name it. */
-const NAMES: Record<HarnessId, Record<string, string>> = {
-  "claude-code": {
-    plan: "Plan",
-    dontAsk: "Don't ask",
-    default: "Default",
-    acceptEdits: "Accept edits",
-    auto: "Auto",
-    bypassPermissions: "Bypass permissions",
-  },
-  codex: { "read-only": "Read only", auto: "Auto", "auto-review": "Auto review", "full-access": "Full access" },
-};
+function entry(agent: HarnessId, mode: string): HarnessMode | null {
+  return modesOf(agent).find((each) => each.id === mode) ?? null;
+}
+
+/** The modes Chord starts a session of the agent in, widest
+    first; of two on one step, the one its menu lists first, which is the
+    one a session of another agent is given. */
+function startedIn(agent: HarnessId): HarnessMode[] {
+  return modesOf(agent)
+    .filter((each) => each.startable)
+    .sort((one, other) => other.standing - one.standing);
+}
 
 /** What a mode is called, else the agent's own name for it. */
 export function modeName(agent: HarnessId, mode: string): string {
-  return Object.hasOwn(NAMES[agent], mode) ? NAMES[agent][mode] : mode;
+  return entry(agent, mode)?.label ?? mode;
 }
 
 function standing(agent: HarnessId, mode: string): number | null {
-  const scale = Object.hasOwn(STANDING, agent) ? STANDING[agent] : null;
-  return scale !== null && Object.hasOwn(scale, mode) ? scale[mode] : null;
+  return entry(agent, mode)?.standing ?? null;
 }
 
 /**
@@ -56,14 +42,15 @@ function standing(agent: HarnessId, mode: string): number | null {
  * it is one the workbench starts a session in, else the widest one that
  * goes no further. Where none goes no further, as a Codex session started
  * from Claude Code's Plan, the narrowest. Null where `mode` is not on the
- * scale.
+ * scale, and where `agent` has no mode a session starts in.
  */
 export function fitMode(from: HarnessId, mode: string, agent: HarnessId): string | null {
   const most = standing(from, mode);
   if (most === null) return null;
-  const modes = STARTED_IN[agent];
-  if (from === agent && modes.includes(mode)) return mode;
-  return modes.find((each) => STANDING[agent][each] <= most) ?? modes[modes.length - 1];
+  const modes = startedIn(agent);
+  if (modes.length === 0) return null;
+  if (from === agent && modes.some((each) => each.id === mode)) return mode;
+  return (modes.find((each) => each.standing <= most) ?? modes[modes.length - 1]).id;
 }
 
 /** The nearest mode below `mode` that the workbench starts a session of
@@ -71,16 +58,36 @@ export function fitMode(from: HarnessId, mode: string, agent: HarnessId): string
 export function nextNarrower(agent: HarnessId, mode: string): string | null {
   const at = standing(agent, mode);
   if (at === null) return null;
-  return STARTED_IN[agent].find((each) => STANDING[agent][each] < at) ?? null;
+  return startedIn(agent).find((each) => each.standing < at)?.id ?? null;
 }
 
-/** Whether a new session begins in a mode the user last chose: one that
-    can edit and still asks somewhere. Plan cannot edit, and bypassing
-    permissions and Codex's full access ask nothing; a mode not on the
-    scale is not known well enough to begin in. */
+/** Whether a new session begins in a mode the user last chose: one its
+    harness keeps. A mode not on the scale is not known well enough to
+    begin in. */
 export function carriedOver(agent: HarnessId, mode: string): boolean {
-  const at = standing(agent, mode);
-  return at !== null && at > 0 && at < 5;
+  return entry(agent, mode)?.kept === true;
+}
+
+/** The mode a session of the agent begins in unless told otherwise, the
+    one that asks before anything changes. Null for a harness with no
+    modes. */
+export function firstMode(agent: HarnessId): string | null {
+  return modesOf(agent).find((each) => each.asksFirst)?.id ?? null;
+}
+
+/** How the settings file holds a kept mode: as itself, or as another mode
+    with a reviewer beside it. */
+export function storedMode(agent: HarnessId, mode: string): { mode: string; reviewer?: string } {
+  const stored = entry(agent, mode)?.storedAs ?? null;
+  return stored === null ? { mode } : { mode: stored.mode, reviewer: stored.reviewer };
+}
+
+/** The mode the settings file means by a mode and the reviewer beside it. */
+export function readStoredMode(agent: HarnessId, mode: string, reviewer: unknown): string {
+  const found = modesOf(agent).find(
+    (each) => each.storedAs !== null && each.storedAs.mode === mode && each.storedAs.reviewer === reviewer,
+  );
+  return found?.id ?? mode;
 }
 
 /** Whether `mode` lets a session of the agent go no further than `than`

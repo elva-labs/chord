@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { HarnessDescriptor, HarnessId } from "$lib/core";
+import type { HarnessDescriptor, HarnessId, HarnessMode } from "$lib/core";
 import {
   HARNESSES,
   applyDetect,
@@ -13,6 +13,8 @@ import {
 } from "$lib/harness.svelte";
 import { modelFromKey, offeredHarnesses } from "$lib/models";
 import { readWorkflow } from "$lib/workflows.svelte";
+import { carriedOver, fitMode, modeName, narrowerOf, nextNarrower } from "$lib/modeFit";
+import { adoptLastChosen, asksFirst, chosenFor, lastChosenSettings, resetLastChosen } from "$lib/lastChosen.svelte";
 
 // A harness the window has never heard of, as the core might describe it. The
 // window's own type knows two harnesses; the id is cast as a third would be.
@@ -24,7 +26,27 @@ const gemini = {
   dirVar: "GEMINI_CLI_HOME",
   defaultDir: ".gemini",
   caps: { resumable: true, titles: false, acp: true, integrated: false },
+  modes: [
+    mode("default", "Default", 1, { kept: true, asksFirst: true }),
+    mode("auto_edit", "Auto edit", 2, { kept: true }),
+    mode("plan", "Plan", 0),
+    mode("yolo", "YOLO", 5, { startable: false }),
+  ],
 } satisfies HarnessDescriptor;
+
+function mode(id: string, label: string, standing: number, more: Partial<HarnessMode> = {}): HarnessMode {
+  return {
+    id,
+    label,
+    description: null,
+    standing,
+    startable: true,
+    kept: false,
+    asksFirst: false,
+    storedAs: null,
+    ...more,
+  };
+}
 
 // Tests in a file run in order. The second adds to the module's list, which
 // the first reads as it was set up.
@@ -45,6 +67,13 @@ describe("the harnesses the core describes", () => {
 
   it("take a harness only the core knows into every list and label", () => {
     expect(modelFromKey("gemini:flash")).toBeNull();
+    // Its modes are not known: none is fitted, kept or named.
+    expect(fitMode("claude-code", "auto", gemini.id)).toBeNull();
+    expect(fitMode(gemini.id, "auto_edit", "claude-code")).toBeNull();
+    expect(nextNarrower(gemini.id, "auto_edit")).toBeNull();
+    expect(carriedOver(gemini.id, "default")).toBe(false);
+    expect(asksFirst(gemini.id, "default")).toBe(false);
+    expect(modeName(gemini.id, "auto_edit")).toBe("auto_edit");
     expect(() => readWorkflow({ name: "W", orchestrator: { agent: "gemini", model: "flash" }, steps: [] })).toThrow(
       "names a harness that is one of claude-code, codex.",
     );
@@ -63,5 +92,33 @@ describe("the harnesses the core describes", () => {
 
     applyDetect({ id: "claude-code", path: "/usr/local/bin/claude", caps: null, fromLoginShell: true }, true);
     expect(installed()).toEqual(["claude-code"]);
+  });
+
+  it("offer, fit and keep a harness's modes as the core describes them", () => {
+    expect(modeName(gemini.id, "auto_edit")).toBe("Auto edit");
+    expect(modeName(gemini.id, "yolo")).toBe("YOLO");
+    // Started from another harness: the widest that goes no further.
+    expect(fitMode("claude-code", "acceptEdits", gemini.id)).toBe("auto_edit");
+    expect(fitMode("claude-code", "auto", gemini.id)).toBe("auto_edit");
+    expect(fitMode("claude-code", "default", gemini.id)).toBe("default");
+    expect(fitMode("claude-code", "plan", gemini.id)).toBe("plan");
+    expect(fitMode(gemini.id, "auto_edit", "codex")).toBe("read-only");
+    expect(fitMode(gemini.id, "yolo", "claude-code")).toBe("auto");
+    // A mode no session starts in gives the nearest below it.
+    expect(fitMode(gemini.id, "yolo", gemini.id)).toBe("auto_edit");
+    expect(fitMode(gemini.id, "plan", gemini.id)).toBe("plan");
+    expect(nextNarrower(gemini.id, "auto_edit")).toBe("default");
+    expect(narrowerOf(gemini.id, "auto_edit", "plan")).toBe("plan");
+    expect(asksFirst(gemini.id, "default")).toBe(true);
+
+    expect(carriedOver(gemini.id, "auto_edit")).toBe(true);
+    expect(carriedOver(gemini.id, "plan")).toBe(false);
+    expect(carriedOver(gemini.id, "yolo")).toBe(false);
+    adoptLastChosen({ [gemini.id]: { mode: "auto_edit", model: "flash" } });
+    expect(chosenFor(gemini.id)).toEqual({ mode: "auto_edit", model: "flash" });
+    expect(lastChosenSettings().lastChosen?.[gemini.id]).toEqual({ mode: "auto_edit", model: "flash" });
+    adoptLastChosen({ [gemini.id]: { mode: "yolo", model: "flash" } });
+    expect(chosenFor(gemini.id)).toEqual({ model: "flash" });
+    resetLastChosen();
   });
 });

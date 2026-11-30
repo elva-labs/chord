@@ -20,7 +20,7 @@
 
 import type { HarnessId, Settings } from "$lib/core";
 import { persist } from "$lib/persist";
-import { carriedOver, noWider } from "$lib/modeFit";
+import { carriedOver, firstMode, noWider, readStoredMode, storedMode } from "$lib/modeFit";
 
 /** What is kept for one agent; each left out where nothing was chosen. */
 export interface Chosen {
@@ -31,25 +31,21 @@ export interface Chosen {
 
 type Setting = keyof Chosen;
 
-/** What is kept for one agent as the settings file holds it. Codex's Auto
-    review is kept as Auto with Codex's reviewer beside it, which a version
-    that does not know Auto review reads as Auto. */
+/** What is kept for one agent as the settings file holds it. A mode its
+    harness keeps as another, such as Codex's Auto review, is held as that
+    mode with a reviewer beside it, which a version that does not know the
+    mode reads as the other. */
 interface Stored extends Omit<Chosen, "mode"> {
   mode?: string;
   reviewer?: string;
 }
-
-/** Codex's own reviewer, as the settings file names it beside Auto. */
-const AUTO_REVIEWER = "auto_review";
 
 /** The choices as the settings file holds them. */
 function stored(byAgent: Record<string, Chosen>): Record<string, Stored> {
   return Object.fromEntries(
     Object.entries(byAgent).map(([agent, chosen]) => [
       agent,
-      agent === "codex" && chosen.mode === "auto-review"
-        ? { ...chosen, mode: "auto", reviewer: AUTO_REVIEWER }
-        : chosen,
+      chosen.mode === undefined ? chosen : { ...chosen, ...storedMode(agent as HarnessId, chosen.mode) },
     ]),
   );
 }
@@ -95,8 +91,8 @@ export function adoptLastChosen(value: unknown) {
         // wrote it to the file.
         if (readable(one) && (setting !== "mode" || carriedOver(agent as HarnessId, one))) kept[setting] = one;
       }
-      if (agent === "codex" && kept.mode === "auto" && (entry as Stored).reviewer === AUTO_REVIEWER)
-        kept.mode = "auto-review";
+      if (kept.mode !== undefined)
+        kept.mode = readStoredMode(agent as HarnessId, kept.mode, (entry as Stored).reviewer);
       if (Object.keys(kept).length > 0) byAgent[agent] = kept;
     }
   lastChosen.byAgent = byAgent;
@@ -134,24 +130,20 @@ export function choose(agent: HarnessId, setting: Setting, value: string) {
   store(agent, next);
 }
 
-/** What stands in for no mode kept, when a report is weighed against it:
-    the mode that asks before anything changes. */
-const ASKS: Record<HarnessId, string> = { "claude-code": "default", codex: "read-only" };
-
 /** Whether `mode` is the one an agent asks before anything changes in, the
     mode a session begins in unless told otherwise. */
 export function asksFirst(agent: HarnessId, mode: string): boolean {
-  return ASKS[agent] === mode;
+  return firstMode(agent) === mode;
 }
 
 /** A Claude Code terminal's hooks say it switched to `mode`. Any process of
     the user's can write what the hooks report, so such a switch is kept
-    only where it goes no further than what is kept now, Default standing
-    in for nothing kept: a report can narrow what new sessions begin in,
+    only where it goes no further than what is kept now, the mode that
+    asks first standing in for nothing kept: a report can narrow what new sessions begin in,
     never widen it. A wider mode is kept only from a chip. */
 export function narrowTo(agent: HarnessId, mode: string) {
-  const now = chosenFor(agent).mode ?? ASKS[agent];
-  if (noWider(agent, mode, now)) choose(agent, "mode", mode);
+  const now = chosenFor(agent).mode ?? firstMode(agent);
+  if (now !== null && noWider(agent, mode, now)) choose(agent, "mode", mode);
 }
 
 /** New sessions of the agent start on its own defaults again. */
