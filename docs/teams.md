@@ -26,8 +26,9 @@ A gate may name paths, as globs relative to the project such as `infra/**`,
 and then holds only when the plan or the change touches one of them. In a
 glob, `*` stands for any characters within one part of a path, `?` for one
 character, and a part that is `**` for any number of parts. A gate may ask
-for changes three times, and then waits for the user; the team does not
-set it either.
+for changes three times on the plan, and three times on the change in
+each folder, and then waits for the user there; the team does not set it
+either.
 
 Chord ships two teams:
 
@@ -93,8 +94,20 @@ well. The lead's checkout counts from the commit the run began at, and a
 member's own folder or worktree from the newest commit it shares with
 that one. A folder nothing changed in is left out, and so are the folders
 of members that only read, and a member's folder that no longer exists,
-which `gates` names. While nothing changed anywhere the change is the
-lead's folder.
+which `gates` names. So is a folder whose work is all merged into the
+default branch of the remote it follows, as a fetch, a pull or a clone
+last set it (see the followed remote below): with nothing uncommitted, its
+commit is on that branch, comes before it, or has that branch's files.
+That branch counts only where it comes after the commit the folder's
+change began at, and, where git keeps a log of the remote's branches, as
+it does unless `core.logAllRefUpdates` is off, only while the newest entry
+there is the fetch, pull or clone that set it. A branch moved by hand or
+by a push leaves every folder in. `gates` names a merged folder too, and
+an edit there brings it back. While no folder is left, the change is the
+lead's folder as it stands, merged or not, so a gate on the change never
+passes on no work. A branch squash-merged on the remote is not merged by
+this measure, and stays in while its commit and files differ from that
+branch's.
 
 An approval of the change records the commit the change counted from in
 the folder it was read in, and stands while the change, its lines placed in
@@ -185,12 +198,21 @@ A gate stands as one of:
 - **Not needed**: it names paths, and neither the plan nor the change
   touches any of them. A gate whose change cannot be read stays needed.
 
-A gate on the change stands in each folder something changed in, and is
+A gate on the change stands in each folder the change is in, and is
 approved only once it is approved or kept in each of them. Kept in one and
 approved in another, it stands kept.
 
 A gate that has asked for changes as many times as it may takes no more
-verdicts and waits for the user, whose waiver is the only way past it.
+verdicts and waits for the user, whose waiver is the only way past it. On
+the change it counts its asks in each folder on its own: a folder where it
+reached its limit waits for the user, and takes no verdict or keep, while
+it goes on in the others. A folder it no longer judges, because the folder
+is gone or nothing is changed there any more, adds its asks to every
+folder it still judges, unless its last verdict there was an approval or
+its work is merged, so moving the work to another folder does not start
+its rounds again. It waits for the user as a whole once every folder it
+holds in has reached its limit. The `gates` tool and the window
+say which folder waits.
 Gates are never taken away from a run, and none of the run's tools waives
 one: the user waives a gate in the window, with a reason, as
 [in the window](#in-the-window) describes.
@@ -203,6 +225,9 @@ the reviewer named or a change in no behaviour, such as a rename, a comment
 or formatting, needs no second look. The lead is told to keep for those
 and to ask the gate's agent again for a change in behaviour, for anything
 that touches what the agent flagged as a risk, and whenever it is unsure.
+It is told as well to ask for a review once the change is whole, with all
+of a verdict's findings fixed, rather than after each batch of fixes or
+each rebase.
 
 The lead keeps an approval only where:
 
@@ -218,8 +243,8 @@ The lead keeps an approval only where:
   that the lead asks the gate's agent again, so one review never stands in
   for a series of changes;
 - the user has not waived the gate, and it has not asked for changes as
-  many times as its rounds, so a gate waiting for the user stays the
-  user's;
+  many times as its rounds in the folder, so a gate waiting for the user
+  there stays the user's;
 - agents and teams are switched on, and the run is going on.
 
 A gate out of date in more than one folder is kept in one at a time, and
@@ -265,7 +290,10 @@ check and not in its colour. The lead's reason for a keep shows under the
 gate, naming the folder kept in where the gate is judged in more than one. A
 gate with a verdict opens its record: which agent approved or asked for
 changes on what, the findings, the follow-ups, the lead's keep and when it
-was made, and the rest behind Details, with Copy summary. A member whose
+was made, how many times it asked for changes, in the folder it asked most
+in where it is judged in several, and the rest behind Details, with Copy
+summary. A gate judged in several folders lists how it stands in each, and
+names a folder where it waits for the user. A member whose
 lead has no row in the window offers End run, which asks first and then ends
 the run by its lead, and says so when the run cannot be ended. The line is
 read again when the run moves, once for a burst of moves, after a waiver or
@@ -318,11 +346,29 @@ files. While any gate is open, **handing over** is held: the lead does not
 stop with the work done, and no session in the run pushes, or opens or
 merges a pull request, from whichever folder it works in.
 
-Only commits go out, so an approval of the change holds the hand-over as
-well while the files in that folder differ from its last commit: work
-approved and not yet committed, or committed with more left beside it.
-Commit the approved work, or remove what should not go out, and the
-hand-over is free. Uncommitted work does not hold the lead's stop.
+A push or a pull request is judged by what it sends, where its own words
+name that plainly and the command line runs nothing else: the branches a
+`git push` names after its remote, the folder of
+`git -C <absolute folder> push <remote> HEAD`, or the one `--head` of
+`gh pr create`. Only `cat`, `head` or `tail` may take its output through
+a pipe, writing no file. A branch is looked for in the repository of the
+folder `git -C` names, and with no `-C`, only while every folder of the
+run is in one repository. Such a push is held only by a gate on the plan,
+or by a gate of the change that is open in a folder on one of those
+branches. Any other hand-over is judged in every folder: a push that
+names no branch or names `HEAD` without a folder, one with an option the
+workbench does not know, one in a line that runs another command, such
+as `git merge b && git push origin main`, one sent by any other program
+or through `sh -c`, a branch no folder of the run is on, one in another
+repository, and every merge of a pull request.
+
+Only commits go out, so a push or a pull request is held as well while
+the files in a folder it may send from differ from that folder's last
+commit, approved or not: work not yet committed, or committed with more
+left beside it. A push judged by its branch looks only at the folders on
+it, and any other at every folder. Commit the work, or remove what should
+not go out, and the hand-over is free. Uncommitted work does not hold the
+lead's stop.
 
 | Hold | Claude Code in Chord | Codex in Chord | Either in a terminal |
 | --- | --- | --- | --- |
@@ -407,6 +453,13 @@ a subagent's tool calls to the same checks as the session's own.
 
 What the holds do not see:
 
+- what a command line does before its hand-over runs: the line is judged
+  on the folders as they stand before it runs, so a line that merges,
+  commits or moves a branch and then pushes it is judged on the work as
+  it was, and goes through once every gate has passed;
+- a push from a checkout outside the run's repository, run there after a
+  `cd` in an earlier command, that names a branch a folder of the run is
+  on;
 - a push or a pull request by any program other than git and gh that
   talks to the host, such as curl;
 - git run under another name, as a copy or a link named otherwise, and a
@@ -442,6 +495,10 @@ What the holds do not see:
   `git fetch origin feature:refs/remotes/origin/main`, or by the remote
   pointed elsewhere with `git remote set-url` or another one named with
   `git config remote.pushDefault`. Moved onto part of the work, it moves
-  the change's base there and leaves that part out of the change. A
-  remote whose address is a path is never followed, so a commit made in
-  the repository there does not do this.
+  the change's base there and leaves that part out of the change. Moved
+  onto all of a folder's committed work, it leaves that folder out of the
+  run, except by `git update-ref` alone: only with a message that reads
+  as a fetch's, or with the branch's log removed and git's log of the
+  remotes' branches switched off. A remote whose address is a path is
+  never followed, so a commit made in the repository there does not do
+  this.

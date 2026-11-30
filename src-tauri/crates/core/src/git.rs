@@ -1141,6 +1141,124 @@ fn followed_remote(repo: &Repository) -> Option<String> {
     followed.then_some(name)
 }
 
+/// The commit the default branch of the remote the repository follows
+/// was at when last fetched: the branch its `HEAD` names, or else its
+/// `main` or `master`. See [`followed_remote`].
+fn followed_tip(repo: &Repository) -> Option<git2::Oid> {
+    followed_ref(repo).map(|(_, _, tip)| tip)
+}
+
+/// The followed remote's name, the reference its default branch is read
+/// from, with any symbolic one resolved, and the commit there; see
+/// [`followed_tip`].
+fn followed_ref(repo: &Repository) -> Option<(String, git2::Reference<'_>, git2::Oid)> {
+    let remote = followed_remote(repo)?;
+    ["HEAD", "main", "master"].iter().find_map(|name| {
+        let reference = repo
+            .find_reference(&format!("refs/remotes/{remote}/{name}"))
+            .ok()?
+            .resolve()
+            .ok()?;
+        let tip = reference.peel_to_commit().ok()?.id();
+        Some((remote.clone(), reference, tip))
+    })
+}
+
+/// The commit [`followed_tip`] reads, where a fetch, a pull or a clone set
+/// it: the reference it is read from is one of the remote's own, and where
+/// git keeps a log of that reference, which it does unless
+/// `core.logAllRefUpdates` says not to, the newest entry there set it to
+/// what it holds and was written by one of those. A reference moved by
+/// hand, with `git update-ref` or by writing its file, or by a push, gives
+/// none.
+fn fetched_tip(repo: &Repository) -> Option<git2::Oid> {
+    let (remote, reference, tip) = followed_ref(repo)?;
+    let name = reference.name().ok()?;
+    if !name.starts_with(&format!("refs/remotes/{remote}/")) {
+        return None;
+    }
+    let log = repo.reflog(name).ok()?;
+    let Some(newest) = log.get(0) else {
+        return (!logs_remote_refs(repo)).then_some(tip);
+    };
+    let by = newest.message().ok().flatten().unwrap_or("");
+    let fetched = ["fetch", "pull", "clone"].iter().any(|word| {
+        by.strip_prefix(word)
+            .is_some_and(|rest| rest.starts_with([' ', ':']))
+    });
+    (fetched && reference.target() == Some(newest.id_new())).then_some(tip)
+}
+
+/// Whether git logs the updates of the remotes' branches in the
+/// repository: unless `core.logAllRefUpdates` is false, or is not set in
+/// a bare repository.
+fn logs_remote_refs(repo: &Repository) -> bool {
+    match repo.config().ok().and_then(|config| {
+        config
+            .get_string("core.logAllRefUpdates")
+            .ok()
+            .map(|value| value.to_ascii_lowercase())
+    }) {
+        Some(value) => !matches!(value.as_str(), "false" | "no" | "off" | "0"),
+        None => !repo.is_bare(),
+    }
+}
+
+/// Whether `commit` is `start` or comes after it, which anchors what the
+/// followed remote's default branch says to the work the run began at.
+fn from_start(repo: &Repository, commit: git2::Oid, start: git2::Oid) -> bool {
+    commit == start || repo.graph_descendant_of(commit, start).unwrap_or(false)
+}
+
+/// Whether all of the folder's work is in the default branch of the
+/// remote it follows, as a fetch, a pull or a clone last set it, where
+/// [`moved_base`] reads it and [`fetched_tip`] says it was not moved by
+/// hand. That branch is `start`, the commit the folder's work began at,
+/// or comes after it, and the folder's tree, as [`tree_hash`] gives it, is
+/// its commit's, with nothing uncommitted, and is that branch's, or that
+/// commit is the branch's or comes before it. False where there is no
+/// such branch, no start, or either cannot be read.
+pub fn merged(dir: &Path, tree: &str, start: Option<&str>) -> bool {
+    (|| -> Option<bool> {
+        let repo = open(dir).ok()?;
+        let start = git2::Oid::from_str(start?).ok()?;
+        let tip = fetched_tip(&repo)?;
+        if !from_start(&repo, tip, start) {
+            return Some(false);
+        }
+        let tip = repo.find_commit(tip).ok()?;
+        let head = repo.head().ok()?.peel_to_commit().ok()?;
+        if head.tree_id().to_string() != tree {
+            return Some(false);
+        }
+        Some(
+            tip.tree_id() == head.tree_id()
+                || head.id() == tip.id()
+                || repo.graph_descendant_of(tip.id(), head.id()).ok()?,
+        )
+    })()
+    .unwrap_or(false)
+}
+
+/// The git directory of the folder's repository that all of its
+/// worktrees share, where its branches are, as an absolute path; none for
+/// a folder that is not in a repository.
+pub fn common_dir(dir: &Path) -> Option<PathBuf> {
+    let repo = open(dir).ok()?;
+    let common = repo.commondir();
+    Some(dunce::canonicalize(common).unwrap_or_else(|_| common.to_path_buf()))
+}
+
+/// The branch the folder has checked out, by its name under
+/// `refs/heads/`; none for a commit checked out alone, a branch with no
+/// commit yet, or a folder that is not a repository.
+pub fn branch(dir: &Path) -> Option<String> {
+    let repo = open(dir).ok()?;
+    let head = repo.head().ok()?;
+    let name = head.name().ok()?.strip_prefix("refs/heads/")?;
+    head.is_branch().then(|| name.to_string())
+}
+
 /// The commit the change in the folder counts from, given the one it
 /// began at: the newest commit the folder's branch shares with the default
 /// branch of the remote it follows, as the folder last fetched it, when
@@ -1160,19 +1278,9 @@ pub fn moved_base(dir: &Path, start: Option<&str>) -> Option<String> {
         let repo = open(dir).ok()?;
         let start = git2::Oid::from_str(start_text).ok()?;
         let head = repo.head().ok()?.peel_to_commit().ok()?.id();
-        let remote = followed_remote(&repo)?;
-        let tip = ["HEAD", "main", "master"].iter().find_map(|name| {
-            repo.find_reference(&format!("refs/remotes/{remote}/{name}"))
-                .ok()?
-                .resolve()
-                .ok()?
-                .peel_to_commit()
-                .ok()
-                .map(|commit| commit.id())
-        })?;
+        let tip = followed_tip(&repo)?;
         let base = repo.merge_base(head, tip).ok()?;
-        (base == start || repo.graph_descendant_of(base, start).unwrap_or(false))
-            .then(|| base.to_string())
+        from_start(&repo, base, start).then(|| base.to_string())
     })();
     Some(moved.unwrap_or_else(|| start_text.to_string()))
 }
@@ -2712,6 +2820,114 @@ mod tests {
             "no default branch is known"
         );
         let _ = work;
+    }
+
+    /// Fetches the repository's own branches as `origin`'s, from its
+    /// address, as a fetch from the host writes them. The repository's
+    /// `HEAD` is not taken for the remote's, as it is the branch checked
+    /// out here.
+    fn fetched_from_itself(dir: &Path) {
+        let path = dir.to_string_lossy();
+        git(
+            dir,
+            &[
+                "-c",
+                &format!("url.{path}.insteadOf=https://example.invalid/p.git"),
+                "-c",
+                "remote.origin.followRemoteHEAD=never",
+                "fetch",
+                "-q",
+                "origin",
+            ],
+        );
+    }
+
+    #[test]
+    fn a_folder_is_merged_only_into_a_default_branch_a_fetch_set() {
+        let (dir, start) = followed("merged-fetched");
+        let work = more(&dir, "work.txt");
+        let tree = tree_hash(&dir).unwrap();
+        git(&dir, &["update-ref", "refs/remotes/origin/main", &work]);
+        assert!(
+            !merged(&dir, &tree, Some(&start)),
+            "a branch moved by hand says nothing of the remote"
+        );
+        git(
+            &dir,
+            &[
+                "update-ref",
+                "-m",
+                "update by push",
+                "refs/remotes/origin/main",
+                &work,
+            ],
+        );
+        assert!(!merged(&dir, &tree, Some(&start)), "nor does a push");
+
+        git(&dir, &["update-ref", "refs/remotes/origin/main", &start]);
+        git(&dir, &["branch", "-f", "main", "work"]);
+        fetched_from_itself(&dir);
+        assert_eq!(git(&dir, &["rev-parse", "origin/main"]), work);
+        assert!(merged(&dir, &tree, Some(&start)));
+        assert!(
+            !merged(&dir, &tree, None),
+            "with no start, nothing anchors the branch"
+        );
+
+        let later = commit_on(&dir, &work, &[("later.txt", "x\n")]);
+        git(&dir, &["checkout", "-q", "work"]);
+        std::fs::write(
+            dir.join(".git/refs/remotes/origin/main"),
+            format!("{later}\n"),
+        )
+        .unwrap();
+        assert!(
+            !merged(&dir, &tree, Some(&start)),
+            "the reference written over leaves the fetch's entry behind"
+        );
+        git(&dir, &["update-ref", "refs/remotes/origin/main", &work]);
+        assert!(
+            !merged(&dir, &tree, Some(&start)),
+            "moved by hand back onto the work"
+        );
+        git(&dir, &["branch", "-f", "main", &later]);
+        fetched_from_itself(&dir);
+        assert!(merged(&dir, &tree, Some(&start)));
+
+        git(&dir, &["checkout", "-q", "--orphan", "elsewhere"]);
+        git(&dir, &["commit", "-qm", "the work's files on no history"]);
+        git(&dir, &["branch", "-f", "main", "elsewhere"]);
+        git(&dir, &["checkout", "-q", "work"]);
+        fetched_from_itself(&dir);
+        assert!(
+            !merged(&dir, &tree, Some(&start)),
+            "a branch that does not come after the start has none of the work"
+        );
+    }
+
+    #[test]
+    fn a_folder_with_the_branchs_files_is_merged_only_with_them_committed() {
+        let (dir, start) = followed("merged-tree");
+        more(&dir, "work.txt");
+        let tree = tree_hash(&dir).unwrap();
+        let squashed = commit_on(&dir, &start, &[("work.txt", "x\n")]);
+        git(&dir, &["branch", "-f", "main", &squashed]);
+        git(&dir, &["checkout", "-q", "work"]);
+        fetched_from_itself(&dir);
+        assert!(
+            merged(&dir, &tree, Some(&start)),
+            "the work's commit has the files of the branch it was squashed into"
+        );
+
+        write(&dir, "unseen.txt", "x\n");
+        commit(&dir);
+        git(&dir, &["rm", "-q", "unseen.txt"]);
+        let tree = tree_hash(&dir).unwrap();
+        assert_ne!(head_tree(&dir).as_deref(), Some(tree.as_str()));
+        assert!(
+            !merged(&dir, &tree, Some(&start)),
+            "the commit that goes out holds more than the branch's files"
+        );
     }
 
     #[test]

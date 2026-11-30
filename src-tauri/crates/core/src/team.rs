@@ -751,7 +751,7 @@ const OWN_STEPS: &str = "Do the small steps that change no file yourself, withou
 
 /// When a lead asks a gate's agent again and when it keeps the approval
 /// it gave, told to a lead whose team has a gate on the change.
-const KEEP_OR_ASK: &str = "Gather a round's fixes: hand out all of a verdict's findings at once and ask the gate's agent for one look once they are all in, not a look for each. A change made after an approval puts it out of date. When the change since is a follow-up the reviewer named, or changes no behaviour, such as a rename, a comment or formatting, keep the approval with the keep tool and say why in one sentence. An approval is kept once; after that, ask again. Ask the gate's agent again for a change in behaviour, for anything that touches what it flagged as a risk, and whenever you are unsure. An approval of the plan is never kept, nor a gate that asked for changes, was never approved, or waits for the user.";
+const KEEP_OR_ASK: &str = "Ask the gate's agent to review once the change is whole, not after each batch of fixes or each rebase: hand out all of a verdict's findings at once and ask for one look when all are in. A change after an approval puts it out of date. When the change since is a follow-up the reviewer named, or changes no behaviour, such as a rename, a comment or formatting, keep the approval with the keep tool and say why in one sentence. An approval is kept once; then ask again. Ask again for a change in behaviour, for anything touching a risk the reviewer flagged, and whenever unsure. An approval of the plan is never kept, nor a gate that asked for changes, was never approved, or waits for the user.";
 
 /// What the lead of a team's run is told when it starts: which team it
 /// leads, how it hands out work and what it does itself, its members and
@@ -776,11 +776,11 @@ pub fn lead_instructions(team: &Team) -> String {
             lines.push("Before building, write the plan with the plan tool: what you will build and every path it touches.".into());
         }
         lines.extend(team.gates.iter().map(gate_line));
-        lines.push("For a gate, start a session of the gate's agent to read what it approves and give its verdict with the verdict tool. The gates tool says how each gate stands, what its last verdict found and the follow-ups it named. You may add a gate with gate_add.".into());
+        lines.push("For a gate, start a session of its agent to read what it approves and give its verdict with the verdict tool. The gates tool says how each gate stands, what its last verdict found and the follow-ups it named. You may add a gate with gate_add.".into());
         if team.gates.iter().any(|gate| gate.when == When::Change) {
             lines.push(KEEP_OR_ASK.into());
         }
-        lines.push(format!("A gate that asked for changes {ROUNDS} times waits for the user, who alone may let it pass. When every gate stands approved, or waits for the user, report to the user."));
+        lines.push(format!("A gate that asked for changes {ROUNDS} times on the plan, or in one folder, waits for the user there. When every gate stands approved, or waits for the user, report to the user."));
     }
     let numbered: Vec<String> = lines
         .iter()
@@ -842,7 +842,7 @@ mod tests {
         assert!(told.contains("\"Tester\", on the model its agent names."));
         assert!(told.contains("write the plan with the plan tool"));
         assert!(told.contains("\"Cloud architect\" approves the plan, before anything is built, when it touches `infra/**`."));
-        assert!(told.contains("start a session of the gate's agent to read"));
+        assert!(told.contains("start a session of its agent to read"));
         assert!(told.contains("Run at most 3 sessions"));
         assert!(told.contains("\n2. Do the small steps that change no file yourself"));
         assert!(told.contains("marking a pull request ready or draft"));
@@ -869,6 +869,17 @@ mod tests {
         let none = lead_instructions(&quick);
         assert!(none.contains("The team has no gates."));
         assert!(!none.contains(KEEP_OR_ASK));
+    }
+
+    #[test]
+    fn the_leads_instructions_for_the_shipped_teams_do_not_grow() {
+        // A lead reads these at every start, so words added to them are
+        // paid for with cuts elsewhere in them.
+        let told: Vec<usize> = shipped()
+            .iter()
+            .map(|team| lead_instructions(team).len())
+            .collect();
+        assert!(told[0] <= 2767 && told[1] <= 2222, "{told:?}");
     }
 
     #[test]

@@ -28,28 +28,43 @@
 //! recorded on a tree approves while the place has that tree. A
 //! member that only reads makes no place of its folder; reading there, it
 //! approves the change in the place whose tree, or failing that whose
-//! change, that folder has. A gate on the change is judged in each place
-//! something changed in, and a push is judged against them all, since
-//! worktrees share their branches.
+//! change, that folder has. A place is merged when something changed there
+//! and all of it is in the followed remote's default branch, as a fetch, a
+//! pull or a clone last set it, at or after the commit the change there
+//! began at: with nothing uncommitted, its commit is that branch's, comes
+//! before it, or has its tree. A gate on the change is
+//! judged in each place something changed in that is not merged, or in
+//! the lead's folder, as it stands, while there is none. A push or a pull
+//! request is judged in the places on the branches it names, in the
+//! repository it runs in, since worktrees share their branches, and
+//! against them all when its command does not name them, runs anything
+//! else that may move them first, names one no place is on, or runs in a
+//! repository that cannot be told.
 //!
 //! A gate is Waiting, Approved, Kept, Out of date, Waived or Not needed.
 //! While a gate on the plan is open, building is held: starting a session
 //! that changes files. While any gate is open, handing over is held: the
-//! lead's done, a pull request, a merge and a push. A push and a pull
-//! request send commits alone, so they are held too while a place where a
-//! gate on the change stands approved or kept holds work that is not
-//! committed. A gate that asked for changes as many times as its rounds
-//! waits for the user, whose waiver, with a reason, is the only way past
-//! it, and lasts for this run.
+//! lead's done, a pull request, a merge and a push, where a push or a
+//! pull request is held by a gate on the plan, and by a gate on the change
+//! only in the places it is judged in. A push and a pull request send
+//! commits alone, so they are held too while a place they may send from
+//! holds work that is not committed. A gate that asked for changes as
+//! many times as its rounds waits for the user, whose waiver, with a
+//! reason, is the only way past it, and lasts for this run. A gate on the
+//! change counts its rounds in each place on its own: one at its limit in
+//! a place waits for the user there and takes no verdict there, and goes
+//! on in the others. A place it judges no more, gone or with nothing
+//! changed, adds its rounds to every place it judges, unless its last
+//! verdict there was an approval or its work is merged.
 //!
 //! An approval may name follow-ups: small fixes the reviewer needs no
 //! second look at. The lead may keep a gate on the change whose last
 //! verdict in a place was an approval and is out of date there, with a
 //! reason: the gate is Kept, and passes, while that place's change is the
 //! one it was kept for, and a later change puts it out of date again. A
-//! gate on the plan, one that waits for the user and one never approved
-//! are never kept. Keeps are a table of their own, so a build that knows
-//! nothing of them reads a kept gate as out of date.
+//! gate on the plan, one never approved, and one in a place where it
+//! waits for the user are never kept. Keeps are a table of their own, so
+//! a build that knows nothing of them reads a kept gate as out of date.
 //!
 //! The record is kept in a small database in the core's home, written by
 //! the tool server and read by the window and the harnesses' holds.
@@ -349,10 +364,13 @@ impl Standing {
 pub struct GateState {
     pub gate: RunGate,
     pub standing: Standing,
-    /// How many times it asked for changes.
+    /// How many times it asked for changes: to the plan, or to the change
+    /// in the folder it asked most in of those it is judged in, which is
+    /// what its rounds count.
     pub asks: u32,
-    /// Whether it asked for changes as many times as its rounds, so it
-    /// waits for the user and takes no more verdicts.
+    /// Whether it holds only where it asked for changes as many times as
+    /// its rounds: on the plan, or in every folder it holds in, so it waits
+    /// for the user and nothing the lead does moves it on.
     pub at_limit: bool,
     /// The line that says why it stands as it does.
     pub reason: String,
@@ -371,6 +389,12 @@ pub struct FolderStanding {
     pub folder: PathBuf,
     pub standing: Standing,
     pub reason: String,
+    /// How many times the gate asked for changes to the change there.
+    pub asks: u32,
+    /// Whether it asked for changes there as many times as its rounds and
+    /// holds there, so it waits for the user there and takes no verdict
+    /// or keep there.
+    pub at_limit: bool,
     /// The tree the approval that went out of date there was given on,
     /// where its verdict recorded one; the gates tool names a diff from it.
     #[serde(skip)]
@@ -404,6 +428,10 @@ pub struct Place {
     /// read.
     #[serde(serialize_with = "outcome")]
     pub changed: Result<Vec<String>, String>,
+    /// Whether something changed there and all of it is in the default
+    /// branch of the remote the folder follows, as a fetch last set it,
+    /// after the commit the change there began at; see [`git::merged`].
+    pub merged: bool,
 }
 
 /// A reading that may have failed, as `{"ok": ...}` or `{"error": why}`.
@@ -431,7 +459,13 @@ impl Place {
     /// from `start`, so a remote's branch moved onto the work never empties
     /// it.
     fn read(folder: &Path, from: &str, start: Option<&str>) -> Place {
-        Place::of_tree(folder, from, start, git::tree_hash(folder))
+        let mut place = Place::of_tree(folder, from, start, git::tree_hash(folder));
+        place.merged = place.changed_any()
+            && place
+                .tree
+                .as_deref()
+                .is_ok_and(|tree| git::merged(folder, tree, start));
+        place
     }
 
     /// The place a folder with the tree `tree` is.
@@ -479,6 +513,7 @@ impl Place {
             tree,
             change,
             changed,
+            merged: false,
         }
     }
 
@@ -544,9 +579,9 @@ pub struct State {
 }
 
 impl State {
-    /// The places a gate on the change is judged in: those something
-    /// changed in, or the lead's folder while nothing changed anywhere.
-    fn judged(&self) -> Vec<&Place> {
+    /// The places a gate on the change is judged in; see
+    /// [`judged_places`].
+    pub(crate) fn judged(&self) -> Vec<&Place> {
         judged_places(&self.places)
     }
 
@@ -658,17 +693,15 @@ impl State {
     }
 
     /// Whether the lead's keep could move on a gate that holds: one on the
-    /// change, not waiting for the user, out of date in a folder on an
-    /// approval not kept once already.
+    /// change, out of date in a folder where it does not wait for the user,
+    /// on an approval not kept once already.
     fn keepable(&self) -> bool {
         self.gates.iter().any(|gate| {
             gate.gate.when == When::Change
                 && gate.standing.open()
-                && !gate.at_limit
-                && gate
-                    .folders
-                    .iter()
-                    .any(|place| place.standing == Standing::OutOfDate && place.keepable)
+                && gate.folders.iter().any(|place| {
+                    place.standing == Standing::OutOfDate && place.keepable && !place.at_limit
+                })
         })
     }
 
@@ -676,23 +709,121 @@ impl State {
     /// where a gate on the change stands approved or kept holds work that
     /// is not committed, and only commits go out.
     pub fn uncommitted_held(&self) -> Option<String> {
-        let approved = |place: &Place| {
+        self.uncommitted_in(&self.places.iter().collect::<Vec<_>>(), true)
+    }
+
+    /// Why a push or a pull request that may send from `places` is held as
+    /// only commits go out: the files in one of them differ from its
+    /// commit, which then goes out without them. With `approved`, only a
+    /// place where a gate on the change stands approved or kept counts.
+    fn uncommitted_in(&self, places: &[&Place], approved: bool) -> Option<String> {
+        let approved_in = |place: &Place| {
             self.gates
                 .iter()
                 .flat_map(|gate| &gate.folders)
                 .any(|folder| folder.standing.approved() && same(&folder.folder, &place.folder))
         };
-        let place = self.places.iter().find(|place| {
+        let place = places.iter().find(|place| {
             place
                 .tree
                 .as_ref()
                 .is_ok_and(|tree| place.head.as_ref() != Some(tree))
-                && approved(place)
+                && (!approved || approved_in(place))
         })?;
+        let what = if approved_in(place) {
+            "the approved change"
+        } else {
+            "the work"
+        };
         Some(format!(
-            "Sending is held: the approved change in {} is not all committed, and only commits go out. Commit it, or remove what should not go out.",
+            "Sending is held: {what} in {} is not all committed, and only commits go out. Commit it, or remove what should not go out.",
             place.folder.display()
         ))
+    }
+
+    /// The places what a push or a pull request sends is in: those on a
+    /// branch it sends, or whose checked-out commit it sends. A branch is
+    /// looked for in the repository of the folder the command names, or,
+    /// where it names none, only while every place is in one repository,
+    /// since the command runs in a folder of the run's. None when one of
+    /// them is in no place, the command does not say, or its repository
+    /// cannot be told.
+    fn sent_from(&self, sent: Option<&[Sent]>) -> Option<Vec<&Place>> {
+        let sent = sent?;
+        let repositories: Vec<Option<PathBuf>> = self
+            .places
+            .iter()
+            .map(|place| git::common_dir(&place.folder))
+            .collect();
+        let mut from: Vec<&Place> = Vec::new();
+        for one in sent {
+            let found: Vec<&Place> = match one {
+                Sent::Branch { name, dir } => {
+                    let repository = match dir {
+                        Some(dir) => git::common_dir(dir)?,
+                        None => {
+                            let first = repositories.first()?.clone()?;
+                            if repositories.iter().any(|one| one.as_ref() != Some(&first)) {
+                                return None;
+                            }
+                            first
+                        }
+                    };
+                    self.places
+                        .iter()
+                        .zip(&repositories)
+                        .filter(|(place, of)| {
+                            of.as_ref() == Some(&repository)
+                                && git::branch(&place.folder).as_deref() == Some(name.as_str())
+                        })
+                        .map(|(place, _)| place)
+                        .collect()
+                }
+                Sent::Head(dir) => self
+                    .places
+                    .iter()
+                    .filter(|place| same(&place.folder, dir))
+                    .collect(),
+            };
+            if found.is_empty() {
+                return None;
+            }
+            from.extend(found);
+        }
+        Some(from)
+    }
+
+    /// Why a push or a pull request that sends `sent` is held: a gate on
+    /// the plan that is open, a gate on the change open in a place it
+    /// sends from, or work there not committed, approved or not. Where
+    /// what it sends is not known, or is in no place, every place is
+    /// judged, as handing over is.
+    fn sending_held(&self, sent: Option<&[Sent]>) -> Option<String> {
+        let Some(from) = self.sent_from(sent) else {
+            return self
+                .handing_over_held()
+                .map(|held| format!("{held} Pushing and opening or merging a pull request wait until every gate passes or the user waives it."))
+                .or_else(|| self.uncommitted_in(&self.places.iter().collect::<Vec<_>>(), false));
+        };
+        let open = self.gates.iter().find_map(|gate| {
+            if !gate.standing.open() {
+                return None;
+            }
+            if gate.gate.when == When::Plan || gate.folders.is_empty() {
+                return Some(&gate.reason);
+            }
+            gate.folders
+                .iter()
+                .find(|folder| {
+                    folder.standing.open()
+                        && from.iter().any(|place| same(&place.folder, &folder.folder))
+                })
+                .map(|folder| &folder.reason)
+        });
+        match open {
+            Some(reason) => Some(format!("Handing over is held: {reason}. A push or a pull request waits until every gate passes in the folders on what it sends, or the user waives the gate.")),
+            None => self.uncommitted_in(&from, false),
+        }
     }
 
     /// Whether every open gate waits for the user, so nothing the lead
@@ -1721,7 +1852,8 @@ pub fn keep(
     }
     if held.at_limit {
         return Err(format!(
-            "{who}'s gate asked for changes as many times as its rounds and waits for the user, so the lead keeps none of it."
+            "{who}'s gate {}, so the lead keeps none of it.",
+            at_its_limit(held, None)
         ));
     }
     let list = |places: &[&FolderStanding]| {
@@ -1767,6 +1899,12 @@ pub fn keep(
             }
         }
     };
+    if place.at_limit {
+        return Err(format!(
+            "{who}'s gate {}, so the lead keeps none of it.",
+            at_its_limit(held, Some(&place.folder))
+        ));
+    }
     let at = now_state
         .places
         .iter()
@@ -1851,6 +1989,19 @@ pub fn keep(
         kept.id = runs.conn.last_insert_rowid();
         Ok(kept)
     })
+}
+
+/// What a gate that waits for the user did, on the plan or the change, or
+/// with a folder on the change there, named where the gate is judged in
+/// more than one.
+fn at_its_limit(gate: &GateState, folder: Option<&Path>) -> String {
+    match folder.filter(|_| gate.folders.len() > 1) {
+        Some(folder) => format!(
+            "asked for changes to the change in {} as many times as its rounds and waits for the user there",
+            folder.display()
+        ),
+        None => "asked for changes as many times as its rounds and waits for the user".into(),
+    }
 }
 
 /// Why an approval kept once is not kept again: one review stands in for
@@ -1992,9 +2143,13 @@ pub fn state(home: &Path, lead: &str) -> Result<Option<State>, String> {
 }
 
 /// The places a gate on the change is judged in: those something changed
-/// in, or the lead's folder while nothing changed anywhere.
+/// in that is not merged, or the lead's folder while there are none, as it
+/// stands, merged or not, so a gate on the change never passes on no work.
 fn judged_places(places: &[Place]) -> Vec<&Place> {
-    let changed: Vec<&Place> = places.iter().filter(|place| place.changed_any()).collect();
+    let changed: Vec<&Place> = places
+        .iter()
+        .filter(|place| place.changed_any() && !place.merged)
+        .collect();
     if changed.is_empty() {
         places.iter().take(1).collect()
     } else {
@@ -2002,10 +2157,71 @@ fn judged_places(places: &[Place]) -> Vec<&Place> {
     }
 }
 
+/// How many of a gate's verdicts asked for changes: all of them, or with
+/// a folder, those given on the change there. A verdict that names no
+/// folder counts in every folder.
+fn asks_in(verdicts: &[&Verdict], folder: Option<&Path>) -> u32 {
+    verdicts
+        .iter()
+        .filter(|given| !given.approved)
+        .filter(|given| {
+            folder.is_none_or(|folder| {
+                given
+                    .folder
+                    .as_deref()
+                    .is_none_or(|given| same(given, folder))
+            })
+        })
+        .count() as u32
+}
+
+/// How many times a gate asked for changes in folders it judges no more,
+/// which count in each folder it judges: one that is gone, or where
+/// nothing changed any longer, carries its rounds to wherever the work
+/// went, unless its last verdict was an approval or its work is merged.
+fn asks_left_in(verdicts: &[&Verdict], judged: &[&Place], places: &[Place]) -> u32 {
+    let mut left: Vec<&Path> = Vec::new();
+    for folder in verdicts.iter().filter_map(|given| given.folder.as_deref()) {
+        let judged_now = judged.iter().any(|place| same(&place.folder, folder));
+        if !judged_now && !left.iter().any(|known| same(known, folder)) {
+            left.push(folder);
+        }
+    }
+    let named = |given: &&&Verdict, folder: &Path| {
+        given
+            .folder
+            .as_deref()
+            .is_some_and(|given| same(given, folder))
+    };
+    left.into_iter()
+        .filter(|folder| {
+            let merged = places
+                .iter()
+                .any(|place| place.merged && same(&place.folder, folder));
+            let approved = verdicts
+                .iter()
+                .rev()
+                .find(|given| named(given, folder))
+                .is_some_and(|last| last.approved);
+            !merged && !approved
+        })
+        .map(|folder| {
+            verdicts
+                .iter()
+                .filter(|given| !given.approved && named(given, folder))
+                .count() as u32
+        })
+        .sum()
+}
+
 /// How a gate stands, by its verdicts, the lead's keeps of them and the
 /// user's waiver. A place where the last verdict was an approval that is
 /// out of date stands kept while a keep of that verdict names the change
-/// there as it is now.
+/// there as it is now. Its rounds count on the plan, or in each place on
+/// its own, with those of places it judges no more added, so a place at
+/// its limit waits for the user while the others go on; the gate gives
+/// the reason of a place it holds in that does not wait for the user
+/// before one that does.
 fn stand(
     gate: RunGate,
     verdicts: &[&Verdict],
@@ -2014,10 +2230,9 @@ fn stand(
     plan: Option<&Plan>,
     places: &[Place],
 ) -> GateState {
-    let asks = verdicts.iter().filter(|v| !v.approved).count() as u32;
     let verdict = verdicts.last().map(|v| (*v).clone());
     let who = gate.who.clone();
-    let state = |standing, at_limit, reason: String, folders| GateState {
+    let state = |standing, asks, at_limit, reason: String, folders| GateState {
         gate: gate.clone(),
         standing,
         asks,
@@ -2031,6 +2246,7 @@ fn stand(
     if let Some(waiver) = &waiver {
         return state(
             Standing::Waived,
+            asks_in(verdicts, None),
             false,
             format!("the user waived {who}'s gate: {}", waiver.reason),
             Vec::new(),
@@ -2045,9 +2261,11 @@ fn stand(
             .is_none_or(|globs| team::plan_touches(globs, planned) || team::touches(globs, changed))
     };
     if gate.when == When::Plan {
+        let asks = asks_in(verdicts, None);
         let Some(plan) = plan else {
             return state(
                 Standing::Waiting,
+                asks,
                 false,
                 "no plan is written yet".into(),
                 Vec::new(),
@@ -2063,6 +2281,7 @@ fn stand(
         if !unread && !touched(&changed) {
             return state(
                 Standing::NotNeeded,
+                asks,
                 false,
                 format!("the plan touches nothing {who} approves"),
                 Vec::new(),
@@ -2077,15 +2296,18 @@ fn stand(
             asks,
             gate.rounds,
         );
-        return state(standing, at_limit, reason, Vec::new());
+        return state(standing, asks, at_limit, reason, Vec::new());
     }
     let judged = judged_places(places);
     let several = judged.len() > 1;
+    let left = asks_left_in(verdicts, &judged, places);
     let (folders, kept): (Vec<FolderStanding>, Vec<Option<Keep>>) = judged
         .iter()
         .map(|place| {
             let mut approved_tree = None;
             let mut keepable = false;
+            let mut at_limit = false;
+            let asks = asks_in(verdicts, Some(&place.folder)) + left;
             let of = if several {
                 format!("the change in {}", place.folder.display())
             } else {
@@ -2104,7 +2326,7 @@ fn stand(
                         .rev()
                         .find(|v| v.folder.as_deref().is_some_and(|f| same(f, &place.folder)))
                         .copied();
-                    let (standing, _, reason) = judge(
+                    let (standing, limit, reason) = judge(
                         &who,
                         &of,
                         last,
@@ -2131,7 +2353,10 @@ fn stand(
                             format!("the lead kept {who}'s approval of {of}: {}", keep.reason),
                             Some((*keep).clone()),
                         ),
-                        None => (standing, reason, None),
+                        None => {
+                            at_limit = limit;
+                            (standing, reason, None)
+                        }
                     }
                 }
             };
@@ -2140,6 +2365,8 @@ fn stand(
                     folder: place.folder.clone(),
                     standing,
                     reason,
+                    asks,
+                    at_limit,
                     approved_tree,
                     keepable,
                 },
@@ -2148,12 +2375,12 @@ fn stand(
         })
         .unzip();
     let kept = kept.into_iter().flatten().next();
-    let open = folders.iter().find(|place| place.standing.open());
-    let at_limit = asks >= gate.rounds && open.is_some();
-    let (standing, reason) = match open {
-        Some(place) if at_limit && place.standing == Standing::Waiting => {
-            (place.standing, waits_for_the_user(&who, "the change", asks))
-        }
+    let asks = folders.iter().map(|place| place.asks).max().unwrap_or(0);
+    let mut open = folders.iter().filter(|place| place.standing.open());
+    let first_open = open.clone().next();
+    let moving = open.clone().find(|place| !place.at_limit);
+    let at_limit = first_open.is_some() && open.all(|place| place.at_limit);
+    let (standing, reason) = match moving.or(first_open) {
         Some(place) => (place.standing, place.reason.clone()),
         // A gate kept in one place and approved in another stands kept:
         // part of what it passes no reviewer saw.
@@ -2173,7 +2400,7 @@ fn stand(
     };
     GateState {
         kept,
-        ..state(standing, at_limit, reason, folders)
+        ..state(standing, asks, at_limit, reason, folders)
     }
 }
 
@@ -2193,9 +2420,17 @@ fn judge(
         Some(last) if last.approved && stands(last) => {
             (Standing::Approved, false, format!("{who} approved {of}"))
         }
+        Some(last) if last.approved && at_limit => (
+            Standing::OutOfDate,
+            true,
+            format!(
+                "{who}'s approval of {of} is out of date, and {}",
+                waits_for_the_user(who, of, asks)
+            ),
+        ),
         Some(last) if last.approved => (
             Standing::OutOfDate,
-            at_limit,
+            false,
             format!("{who}'s approval of {of} is out of date"),
         ),
         Some(_) if at_limit => (Standing::Waiting, true, waits_for_the_user(who, of, asks)),
@@ -2204,6 +2439,7 @@ fn judge(
             false,
             format!("{who} asked for changes to {of}"),
         ),
+        None if at_limit => (Standing::Waiting, true, waits_for_the_user(who, of, asks)),
         None => (
             Standing::Waiting,
             false,
@@ -2287,7 +2523,7 @@ pub fn verdict(
             on.words()
         ));
     }
-    let (seen, version, folder, base, tree) = match read {
+    let (seen, version, folder, base, tree, read_folder) = match read {
         Read::Plan { version } => {
             let plan = now_state
                 .plan
@@ -2306,7 +2542,14 @@ pub fn verdict(
                     )
                 });
             }
-            (plan.hash.clone(), Some(plan.version), None, None, None)
+            (
+                plan.hash.clone(),
+                Some(plan.version),
+                None,
+                None,
+                None,
+                None,
+            )
         }
         Read::Change { folder, change } => {
             let own = folder.filter(|folder| {
@@ -2342,12 +2585,21 @@ pub fn verdict(
                 Some(place.folder.to_string_lossy().into_owned()),
                 anchor,
                 place.tree.clone().ok(),
+                Some(place.folder.clone()),
             )
         }
     };
+    // A gate on the change waits for the user in the folder read alone.
+    let at_limit = |gate: &GateState| match &read_folder {
+        None => gate.at_limit,
+        Some(read) => gate
+            .folders
+            .iter()
+            .any(|place| place.at_limit && same(&place.folder, read)),
+    };
     let taking: Vec<&&GateState> = mine
         .iter()
-        .filter(|gate| gate.standing != Standing::Waived && !gate.at_limit)
+        .filter(|gate| gate.standing != Standing::Waived && !at_limit(gate))
         .collect();
     if taking.is_empty() {
         let gate = mine[0];
@@ -2358,8 +2610,9 @@ pub fn verdict(
             )
         } else {
             format!(
-                "{}'s gate asked for changes as many times as its rounds and waits for the user, so it takes no verdict.",
-                gate.gate.who
+                "{}'s gate {}, so it takes no verdict.",
+                gate.gate.who,
+                at_its_limit(gate, read_folder.as_deref())
             )
         });
     }
@@ -2504,21 +2757,18 @@ pub fn stop_hold(home: &Path, token: &str) -> Option<StopHold> {
 }
 
 /// Why a shell command a session in a run would run is refused: it hands
-/// the work over while a gate holds that, or while approved work is not
-/// committed. A run that cannot be read holds
-/// it too. None for a command that hands nothing over, a session in no
-/// run, a run with no gate open, or while agents are switched off.
+/// the work over while a gate holds what it sends, or while approved work
+/// it sends is not committed. A push or a pull request that names the
+/// branches it sends is judged in the places on them, and any other in
+/// every place; see [`sent`]. A run that cannot be read holds it too.
+/// None for a command that hands nothing over, a session in no run, a run
+/// with no gate open, or while agents are switched off.
 pub fn command_held(home: &Path, token: &str, command: &str) -> Option<String> {
     if !hands_over(command) || paused(home) {
         return None;
     }
     match state_of(home, token) {
-        Ok(state) => state.and_then(|state| {
-            state
-                .handing_over_held()
-                .map(|held| format!("{held} Pushing and opening or merging a pull request wait until every gate passes or the user waives it."))
-                .or_else(|| state.uncommitted_held())
-        }),
+        Ok(state) => state.and_then(|state| state.sending_held(sent(command).as_deref())),
         Err(e) => Some(format!(
             "Handing over is held: the team's run this session is in cannot be read: {e}"
         )),
@@ -2606,7 +2856,7 @@ pub const SESSION_PREFIX: usize = 8;
 
 #[path = "run_command.rs"]
 mod command;
-pub use command::hands_over;
+pub use command::{hands_over, sent, Sent};
 
 #[cfg(test)]
 #[path = "run_tests.rs"]

@@ -25,6 +25,310 @@ pub fn hands_over(command: &str) -> bool {
     hands_over_in(command, 0)
 }
 
+/// What a push or a pull request sends, as its command names it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Sent {
+    /// A branch, by its name under `refs/heads/`, in the repository of the
+    /// folder `git -C` names with an absolute path, or with none named, of
+    /// the folder the command runs in.
+    Branch {
+        name: String,
+        dir: Option<std::path::PathBuf>,
+    },
+    /// The commit checked out in a folder, by the folder's absolute path.
+    Head(std::path::PathBuf),
+}
+
+/// Commands that write nothing, which may take a pipe's output in a
+/// command that hands the work over and still have it read by its words.
+const WRITE_NOTHING: &[&str] = &["cat", "head", "tail"];
+
+/// What the hand-overs in a shell command send, where each says it in its
+/// own words, as [`hands_over`] reads the command: a git push given its
+/// remote and refspecs whose sources are branches, or `HEAD` in a folder
+/// named by `git -C` with an absolute path, and `gh pr create` or `gh pr
+/// new` given one `--head`. Every other command in it is one of
+/// `WRITE_NOTHING` given a pipe's output and writing to no file, since
+/// what is sent is read before the command runs, and a command beside the
+/// hand-over may move it first. None, for every folder to be judged, when
+/// the command hands nothing over, runs any other command, or has a
+/// here-document read for what it substitutes, or any hand-over in it says
+/// no more than that: a push with no refspec, whose branches the
+/// configuration decides, or with `--all`, `--mirror`, `--tags`,
+/// `--delete`, an option not known here, a refspec that is not a plain
+/// branch or `-C` with a path that is not absolute; a pull request merged
+/// or written with gh api, or opened with an option gh does not know or a
+/// word that is not an option's; a command run by a wrapper, after an
+/// assignment, under a name with a path, or read from a string, an eval or
+/// a here-document. A line that defines an alias runs `alias`, so it is
+/// none either.
+pub fn sent(command: &str) -> Option<Vec<Sent>> {
+    let mut lexer = Lexer {
+        chars: command.chars().collect(),
+        at: 0,
+        found: Vec::new(),
+        piped: Vec::new(),
+        wrote: Vec::new(),
+        bodies: Vec::new(),
+        depth: 0,
+        too_deep: false,
+    };
+    lexer.read(None, false);
+    while lexer.at < lexer.chars.len() {
+        lexer.double_quoted(&mut Words::default());
+    }
+    if lexer.too_deep || !lexer.bodies.is_empty() {
+        return None;
+    }
+    let mut sent = Vec::new();
+    for (at, words) in lexer.found.iter().enumerate() {
+        let words: Vec<&str> = words.iter().map(String::as_str).collect();
+        let piped = lexer.piped.contains(&at);
+        if runs_a_hand_over(&words, 0, piped) {
+            sent.extend(sent_by(&words)?);
+        } else if !(piped
+            && !lexer.wrote.contains(&at)
+            && words
+                .first()
+                .is_some_and(|name| WRITE_NOTHING.contains(name)))
+        {
+            return None;
+        }
+    }
+    (!sent.is_empty()).then_some(sent)
+}
+
+/// What one simple command that hands the work over sends, where its words
+/// say it; see [`sent`].
+fn sent_by(words: &[&str]) -> Option<Vec<Sent>> {
+    let (first, rest) = words.split_first()?;
+    match *first {
+        "git" => git_sends(rest),
+        "gh" => gh_sends(rest),
+        _ => None,
+    }
+}
+
+/// git's own options that change nothing about what a push sends.
+const GIT_PLAIN: &[&str] = &["--no-pager", "-P", "--paginate", "--no-optional-locks"];
+
+/// What git's words send, where they are a push named as [`sent`] says.
+fn git_sends(words: &[&str]) -> Option<Vec<Sent>> {
+    // The folder `-C` names, None where it is named from a path that is
+    // not absolute.
+    let mut dir: Option<Option<std::path::PathBuf>> = None;
+    let mut rest = words.iter();
+    loop {
+        match *rest.next()? {
+            "-C" => {
+                let path = std::path::Path::new(*rest.next()?);
+                dir = Some(if path.is_absolute() {
+                    Some(path.to_path_buf())
+                } else {
+                    dir.flatten().map(|dir| dir.join(path))
+                });
+            }
+            "push" => break,
+            word if GIT_PLAIN.contains(&word) => {}
+            _ => return None,
+        }
+    }
+    let dir = match dir {
+        Some(None) => return None,
+        Some(Some(dir)) => Some(dir),
+        None => None,
+    };
+    let mut named = Vec::new();
+    while let Some(&word) = rest.next() {
+        if word == "--" {
+            named.extend(rest.by_ref().copied());
+            break;
+        }
+        if let Some(long) = word.strip_prefix("--") {
+            let (name, value) = long
+                .split_once('=')
+                .map_or((long, None), |(n, v)| (n, Some(v)));
+            match name {
+                "push-option" if value.is_none() => {
+                    rest.next()?;
+                }
+                "push-option" | "force-with-lease" | "signed" => {}
+                "set-upstream"
+                | "force"
+                | "force-if-includes"
+                | "no-force-if-includes"
+                | "no-verify"
+                | "verify"
+                | "quiet"
+                | "verbose"
+                | "progress"
+                | "no-progress"
+                | "atomic"
+                | "no-atomic"
+                | "porcelain"
+                | "ipv4"
+                | "ipv6"
+                | "thin"
+                | "no-thin"
+                | "follow-tags"
+                | "no-follow-tags"
+                | "no-signed"
+                | "no-recurse-submodules"
+                    if value.is_none() => {}
+                _ => return None,
+            }
+        } else if let Some(flags) = word.strip_prefix('-').filter(|flags| !flags.is_empty()) {
+            for (at, flag) in flags.char_indices() {
+                match flag {
+                    'u' | 'f' | 'q' | 'v' | '4' | '6' => {}
+                    'o' => {
+                        if at + 1 == flags.len() {
+                            rest.next()?;
+                        }
+                        break;
+                    }
+                    _ => return None,
+                }
+            }
+        } else {
+            named.push(word);
+        }
+    }
+    let (_remote, refspecs) = named.split_first()?;
+    if refspecs.is_empty() {
+        return None;
+    }
+    refspecs
+        .iter()
+        .map(|refspec| {
+            let refspec = refspec.strip_prefix('+').unwrap_or(refspec);
+            let source = refspec
+                .split_once(':')
+                .map_or(refspec, |(source, _)| source);
+            if source == "HEAD" {
+                return dir.clone().map(Sent::Head);
+            }
+            plain_branch(source).map(|name| Sent::Branch {
+                name,
+                dir: dir.clone(),
+            })
+        })
+        .collect()
+}
+
+/// The options of `gh pr create`, gh's own among them, as long and short
+/// names, that take the next word as their value.
+const PR_CREATE_VALUED: &[(&str, char)] = &[
+    ("title", 't'),
+    ("body", 'b'),
+    ("body-file", 'F'),
+    ("base", 'B'),
+    ("head", 'H'),
+    ("assignee", 'a'),
+    ("label", 'l'),
+    ("milestone", 'm'),
+    ("project", 'p'),
+    ("reviewer", 'r'),
+    ("template", 'T'),
+    ("repo", 'R'),
+];
+
+/// The options of `gh pr create` that take no value, as long and short
+/// names; `-` where there is no short one.
+const PR_CREATE_PLAIN: &[(&str, char)] = &[
+    ("draft", 'd'),
+    ("dry-run", '-'),
+    ("editor", 'e'),
+    ("fill", 'f'),
+    ("fill-first", '-'),
+    ("fill-verbose", '-'),
+    ("no-maintainer-edit", '-'),
+    ("web", 'w'),
+];
+
+/// What gh's words send, where they open a pull request from one branch
+/// named with `--head`. The words are read as gh reads them: each option's
+/// value is the next word, or what follows its name, whatever it begins
+/// with. An option `gh pr create` does not know, or a word that is
+/// neither an option nor its value, says nothing.
+fn gh_sends(words: &[&str]) -> Option<Vec<Sent>> {
+    let found = subcommands(words, GH_VALUED);
+    match found.as_slice() {
+        [pr, create] if words[*pr] == "pr" && matches!(words[*create], "create" | "new") => {}
+        _ => return None,
+    }
+    let mut heads = Vec::new();
+    let mut rest = words
+        .iter()
+        .enumerate()
+        .filter(|(at, _)| !found.contains(at))
+        .map(|(_, word)| *word);
+    while let Some(word) = rest.next() {
+        if let Some(long) = word.strip_prefix("--") {
+            let (name, value) = long
+                .split_once('=')
+                .map_or((long, None), |(n, v)| (n, Some(v)));
+            if PR_CREATE_VALUED.iter().any(|(known, _)| *known == name) {
+                let value = match value {
+                    Some(value) => value,
+                    None => rest.next()?,
+                };
+                if name == "head" {
+                    heads.push(value);
+                }
+            } else if !PR_CREATE_PLAIN.iter().any(|(known, _)| *known == name) {
+                return None;
+            }
+        } else {
+            let flags = word.strip_prefix('-').filter(|flags| !flags.is_empty())?;
+            for (at, flag) in flags.char_indices() {
+                if PR_CREATE_VALUED.iter().any(|(_, short)| *short == flag) {
+                    let attached = &flags[at + flag.len_utf8()..];
+                    let value = match attached.strip_prefix('=') {
+                        Some(value) => value,
+                        None if attached.is_empty() => rest.next()?,
+                        None => attached,
+                    };
+                    if flag == 'H' {
+                        heads.push(value);
+                    }
+                    break;
+                }
+                if flag == '-' || !PR_CREATE_PLAIN.iter().any(|(_, short)| *short == flag) {
+                    return None;
+                }
+            }
+        }
+    }
+    match heads.as_slice() {
+        [head] => plain_branch(head).map(|name| vec![Sent::Branch { name, dir: None }]),
+        _ => None,
+    }
+}
+
+/// A branch's name under `refs/heads/`, as a refspec's source or a
+/// pull request's head names it, where it is plainly one: written short
+/// or in full, with nothing git or the shell would read as more than a
+/// name.
+fn plain_branch(name: &str) -> Option<String> {
+    let name = name.strip_prefix("refs/heads/").unwrap_or(name);
+    let plain = !name.is_empty()
+        && !name.starts_with(['-', '/', '.'])
+        && !name.starts_with("refs/")
+        && !name.ends_with(['/', '.'])
+        && name != "HEAD"
+        && name != "@"
+        && !name.contains("..")
+        && !name.contains("@{")
+        && !name.contains("//")
+        && !name.chars().any(|c| {
+            c.is_whitespace()
+                || c.is_control()
+                || matches!(c, '~' | '^' | ':' | '?' | '*' | '[' | '\\' | '$' | '`')
+        });
+    plain.then(|| name.to_string())
+}
+
 /// How deep commands are read inside one another before the command
 /// counts as a hand-over, unread.
 const DEEPEST: u32 = 16;
@@ -45,6 +349,7 @@ fn reads_a_hand_over(command: &str, depth: u32, whole: bool) -> bool {
         at: 0,
         found: Vec::new(),
         piped: Vec::new(),
+        wrote: Vec::new(),
         bodies: Vec::new(),
         depth: 0,
         too_deep: false,
@@ -81,6 +386,9 @@ struct Lexer {
     found: Vec<Vec<String>>,
     /// Which of the commands found read what a pipe gives them.
     piped: Vec<usize>,
+    /// Which of the commands found have their output, or any other
+    /// descriptor, written to a file.
+    wrote: Vec<usize>,
     bodies: Vec<(String, bool)>,
     depth: u32,
     too_deep: bool,
@@ -113,6 +421,8 @@ struct Words {
     bodies: Vec<(String, bool)>,
     /// The command being read is given a pipe's output.
     piped: bool,
+    /// The command being read writes a file through a redirection.
+    wrote: bool,
     /// The words are an array's, which run nothing.
     list: bool,
 }
@@ -141,7 +451,12 @@ impl Words {
         self.quoted = false;
     }
 
-    fn end_command(&mut self, found: &mut Vec<Vec<String>>, piped: &mut Vec<usize>) {
+    fn end_command(
+        &mut self,
+        found: &mut Vec<Vec<String>>,
+        piped: &mut Vec<usize>,
+        wrote: &mut Vec<usize>,
+    ) {
         self.end_word();
         self.target = false;
         let shell = self.words.iter().any(|word| {
@@ -160,9 +475,13 @@ impl Words {
         if self.list {
             self.words.clear();
         }
+        let writes = std::mem::take(&mut self.wrote);
         if !self.words.is_empty() {
             if std::mem::take(&mut self.piped) {
                 piped.push(found.len());
+            }
+            if writes {
+                wrote.push(found.len());
             }
             found.push(std::mem::take(&mut self.words));
         }
@@ -210,7 +529,7 @@ impl Lexer {
                 }
                 '\n' => {
                     self.at += 1;
-                    words.end_command(&mut self.found, &mut self.piped);
+                    words.end_command(&mut self.found, &mut self.piped, &mut self.wrote);
                     for (delimiter, strip, read) in std::mem::take(&mut words.waiting) {
                         let body = self.heredoc(&delimiter, strip);
                         self.bodies.extend(read.map(|whole| (body, whole)));
@@ -235,7 +554,7 @@ impl Lexer {
                     self.redirection(&mut words);
                 }
                 '(' if self.peek(1) == Some('(') && !words.in_word => {
-                    words.end_command(&mut self.found, &mut self.piped);
+                    words.end_command(&mut self.found, &mut self.piped, &mut self.wrote);
                     self.at += 2;
                     let mut inner = 0u32;
                     while let Some(c) = self.peek(0) {
@@ -262,7 +581,7 @@ impl Lexer {
                         ')' => parens = parens.saturating_sub(1),
                         _ => {}
                     }
-                    words.end_command(&mut self.found, &mut self.piped);
+                    words.end_command(&mut self.found, &mut self.piped, &mut self.wrote);
                     words.piped |= pipe;
                 }
                 '\\' => {
@@ -329,7 +648,7 @@ impl Lexer {
                 }
             }
         }
-        words.end_command(&mut self.found, &mut self.piped);
+        words.end_command(&mut self.found, &mut self.piped, &mut self.wrote);
         self.bodies.append(&mut words.bodies);
         self.depth -= 1;
     }
@@ -410,6 +729,7 @@ impl Lexer {
             }
         }
         words.piped |= input;
+        words.wrote |= !input;
         words.target = true;
     }
 

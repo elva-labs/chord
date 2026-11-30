@@ -240,11 +240,12 @@
   /** The session that gave the verdict, where it still has a row. */
   let giver = $derived(shown?.verdict ? byToken(shown.verdict.token) : null);
 
-  /** The record's foot: how often the gate asked for changes, and what puts its approval out of date. */
+  /** The record's foot: how often the gate asked for changes, in the folder it asked most in where it is judged in several, and what puts its approval out of date. */
   let foot = $derived.by(() => {
     if (shown === null) return "";
     if (shown.waiver !== null) return "For this run only";
-    const said = shown.asks > 0 ? [`Asked for changes ${times(shown.asks)}`] : [];
+    const asked = shown.folders.length > 1 ? `Asked for changes at most ${times(shown.asks)} in one folder` : `Asked for changes ${times(shown.asks)}`;
+    const said = shown.asks > 0 ? [asked] : [];
     if (shown.standing === "approved") said.push(`Out of date if ${shown.gate.when === "plan" ? "the plan" : "the work"} changes`);
     else if (shown.standing === "kept") said.push("Out of date if the work changes again");
     return said.join(" · ");
@@ -319,7 +320,7 @@
             {#if holds(gate) && gate.atLimit}<span class="gsub">{gate.reason}</span>{/if}
             {#if gate.folders.length > 1}
               {#each gate.folders as place (place.folder)}
-                <span class="gsub" title={place.folder}><span class="place">{base(place.folder)}</span>: {WORDS[place.standing].toLowerCase()}</span>
+                <span class="gsub" title={place.folder}><span class="place">{base(place.folder)}</span>: {place.atLimit ? "waits for you" : WORDS[place.standing].toLowerCase()}</span>
               {/each}
             {/if}
             {#if waiving === gate.gate.id}

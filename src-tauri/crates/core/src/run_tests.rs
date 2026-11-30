@@ -811,6 +811,12 @@ fn a_held_lead_goes_on_and_a_hand_over_is_refused_until_the_gates_pass() {
 
     waive(home.path(), "lead", 1, "Checked it myself.").unwrap();
     assert_eq!(stop_held(home.path(), "lead"), None);
+    let uncommitted = command_held(home.path(), "lead", "git push").unwrap();
+    assert!(
+        uncommitted.starts_with("Sending is held: the work in "),
+        "the commit that goes out is not what the user checked: {uncommitted}"
+    );
+    commit(&dir);
     assert_eq!(command_held(home.path(), "lead", "git push"), None);
 }
 
@@ -1131,6 +1137,350 @@ fn a_push_from_a_members_worktree_is_judged_on_the_change_there() {
         None
     );
     let _ = std::fs::remove_dir_all(&tree_dir);
+}
+
+#[test]
+fn what_a_push_or_a_pull_request_sends_is_read_from_its_own_words_or_not_at_all() {
+    let branch = |name: &str| Sent::Branch {
+        name: name.to_string(),
+        dir: None,
+    };
+    for (command, branches) in [
+        ("git push origin work", vec!["work"]),
+        ("git push -u origin feature/x:feature/x", vec!["feature/x"]),
+        ("git push origin +refs/heads/a:refs/heads/b", vec!["a"]),
+        ("git push --force-with-lease -q origin a b", vec!["a", "b"]),
+        ("git --no-pager push origin work 2>&1", vec!["work"]),
+        ("git push origin work 2>&1 | tail -n 5", vec!["work"]),
+        ("git push origin work | cat | head -3", vec!["work"]),
+        ("gh pr create --head work --fill", vec!["work"]),
+        ("gh -R owner/app pr create -H work", vec!["work"]),
+        ("gh pr create -dHwork", vec!["work"]),
+        ("gh pr create -H=work -w", vec!["work"]),
+        ("gh pr create --title 'Fix -Hx' --head work", vec!["work"]),
+        (
+            "gh pr create -t x --body-file f -B main -r a -l b --head=work --draft",
+            vec!["work"],
+        ),
+        (
+            "git push origin work && gh pr create --head=work",
+            vec!["work", "work"],
+        ),
+    ] {
+        let sent: Vec<Sent> = branches.into_iter().map(branch).collect();
+        assert_eq!(super::sent(command), Some(sent), "{command}");
+    }
+    let folder = std::env::temp_dir().join("wt");
+    assert_eq!(
+        super::sent(&format!("git -C '{}' push origin HEAD", folder.display())),
+        Some(vec![Sent::Head(folder.clone())])
+    );
+    assert_eq!(
+        super::sent(&format!("git -C '{}' push origin work", folder.display())),
+        Some(vec![Sent::Branch {
+            name: "work".into(),
+            dir: Some(folder),
+        }])
+    );
+    for command in [
+        "git status",
+        "git push",
+        "git push origin",
+        "git push origin HEAD",
+        "git -C ../wt push origin HEAD",
+        "git push --all origin",
+        "git push --mirror origin",
+        "git push origin --tags",
+        "git push --delete origin work",
+        "git push origin :work",
+        "git push origin work~1:work",
+        "git push origin $BRANCH",
+        "git push origin @",
+        "git -c push.default=matching push origin work",
+        "GIT_DIR=/x git push origin work",
+        "env git push origin work",
+        "/usr/bin/git push origin work",
+        "sh -c 'git push origin work'",
+        "eval git push origin work",
+        "git push origin work && gh pr merge 3",
+        "gh pr create --fill",
+        "gh pr create --head a --head b",
+        "gh api -X PUT repos/owner/app/pulls/3/merge",
+        "git subtree push --prefix d origin work",
+        "git send-pack origin work",
+        // Another command in the line may move what is sent first.
+        "git merge b && git push origin main",
+        "git commit -am x && git push origin one",
+        "git pull origin b && git push origin main",
+        "git checkout -B one evil; git push origin one",
+        "git -C /abs/a reset --hard evil && git -C /abs/a push origin HEAD",
+        "cd /other && git push origin work",
+        "git push origin work; echo done",
+        "git push origin work | tee log",
+        "git push origin work | tail > log",
+        "cat x | git push origin work",
+        "git push origin work <<EOF\n$(git merge b)\nEOF",
+        "alias git='git push origin evil #'\ngit push origin work",
+        "git -C ../copy push origin work",
+        // A value of another option is no `--head`.
+        "gh pr create --title --head=work --fill",
+        "gh pr create -t -Hwork -b x",
+        "gh pr create --body -Hwork",
+        "gh pr create -B -Hwork",
+        "gh pr create -H= work",
+        "gh pr create --head work extra",
+        "gh pr create --head work --unknown",
+        "gh pr create -xHwork",
+    ] {
+        assert_eq!(super::sent(command), None, "{command}");
+    }
+}
+
+#[test]
+fn a_push_or_a_pull_request_is_judged_in_the_folders_on_the_branch_it_sends() {
+    let (home, dir) = started("by-branch", QUICK_FIX, &[("rev", "Reviewer", true)]);
+    let mut trees = Vec::new();
+    for name in ["one", "two"] {
+        let tree_dir = worktree(&dir, name);
+        join(
+            home.path(),
+            "lead",
+            &format!("dev-{name}"),
+            "Developer",
+            &tree_dir,
+            None,
+            false,
+            "",
+        )
+        .unwrap();
+        write(&tree_dir, &format!("src/{name}.rs"), "fn work() {}\n");
+        commit(&tree_dir);
+        trees.push(tree_dir);
+    }
+    given_in(home.path(), Some(&trees[0])).unwrap();
+    assert_eq!(
+        command_held(home.path(), "lead", "git push origin one"),
+        None
+    );
+    assert_eq!(
+        command_held(home.path(), "dev-one", "gh pr create --head one --fill"),
+        None
+    );
+    let held_path = format!("git -C '{}' push origin HEAD", trees[0].display());
+    assert_eq!(command_held(home.path(), "lead", &held_path), None);
+    let held = command_held(home.path(), "lead", "git push origin two").unwrap();
+    assert_eq!(
+        held,
+        format!(
+            "Handing over is held: Reviewer has not approved the change in {} yet. A push or a pull request waits until every gate passes in the folders on what it sends, or the user waives the gate.",
+            trees[1].display()
+        )
+    );
+    for unknown in [
+        "git push",
+        "git push origin HEAD",
+        "git push origin elsewhere",
+        "gh pr merge 3",
+    ] {
+        assert!(
+            command_held(home.path(), "lead", unknown).is_some_and(
+                |held| held.ends_with("wait until every gate passes or the user waives it.")
+            ),
+            "{unknown}"
+        );
+    }
+    assert_eq!(
+        command_held(home.path(), "lead", "git push origin one two"),
+        Some(held)
+    );
+    assert_eq!(
+        command_held(home.path(), "lead", "git push origin main"),
+        None,
+        "nothing changed in the lead's folder"
+    );
+
+    write(&trees[0], "src/one.rs", "fn work() { more() }\n");
+    assert!(command_held(home.path(), "lead", "git push origin one").is_some());
+
+    gate_add(home.path(), "lead", REVIEWER, When::Plan, None).unwrap();
+    git(&trees[0], &["checkout", "-q", "--", "src/one.rs"]);
+    let plan_held = command_held(home.path(), "lead", "git push origin one").unwrap();
+    assert!(plan_held.contains("no plan is written yet"), "{plan_held}");
+    for tree_dir in trees {
+        let _ = std::fs::remove_dir_all(&tree_dir);
+    }
+}
+
+#[test]
+fn a_line_that_moves_a_branch_before_pushing_it_is_judged_in_every_folder() {
+    let (home, dir) = started("move-then-push", QUICK_FIX, &[("rev", "Reviewer", true)]);
+    let one = worktree(&dir, "one");
+    let two = worktree(&dir, "two");
+    for (token, tree_dir) in [("dev-one", &one), ("dev-two", &two)] {
+        join(
+            home.path(),
+            "lead",
+            token,
+            "Developer",
+            tree_dir,
+            None,
+            false,
+            "",
+        )
+        .unwrap();
+        write(tree_dir, &format!("src/{token}.rs"), "fn work() {}\n");
+        commit(tree_dir);
+    }
+    given_in(home.path(), Some(&one)).unwrap();
+    assert_eq!(
+        command_held(home.path(), "lead", "git push origin main"),
+        None,
+        "nothing changed in the lead's folder"
+    );
+    for line in [
+        "git merge two && git push origin main",
+        "git commit -am x && git push origin one",
+    ] {
+        let held = command_held(home.path(), "lead", line).unwrap();
+        assert!(
+            held.ends_with("wait until every gate passes or the user waives it."),
+            "{line}: {held}"
+        );
+    }
+    for tree_dir in [one, two] {
+        let _ = std::fs::remove_dir_all(&tree_dir);
+    }
+}
+
+#[test]
+fn a_branch_is_looked_for_only_in_the_repository_the_push_runs_in() {
+    let (home, dir) = started("by-repository", QUICK_FIX, &[("rev", "Reviewer", true)]);
+    let one = worktree(&dir, "one");
+    let two = worktree(&dir, "two");
+    for (token, tree_dir) in [("dev-one", &one), ("dev-two", &two)] {
+        join(
+            home.path(),
+            "lead",
+            token,
+            "Developer",
+            tree_dir,
+            None,
+            false,
+            "",
+        )
+        .unwrap();
+        write(tree_dir, &format!("src/{token}.rs"), "fn work() {}\n");
+        commit(tree_dir);
+    }
+    given_in(home.path(), Some(&one)).unwrap();
+    let every = |line: &str| {
+        command_held(home.path(), "lead", line).is_some_and(|held| {
+            held.ends_with("wait until every gate passes or the user waives it.")
+        })
+    };
+    assert_eq!(
+        command_held(
+            home.path(),
+            "lead",
+            &format!("git -C '{}' push origin one", dir.display())
+        ),
+        None,
+        "a worktree of the same repository has the same branches"
+    );
+
+    let copy = Scratch::new("run-by-repository-copy");
+    git(
+        &dir,
+        &[
+            "clone",
+            "-q",
+            &dir.to_string_lossy(),
+            &copy.to_string_lossy(),
+        ],
+    );
+    git(&copy, &["checkout", "-q", "-b", "one"]);
+    assert!(
+        every(&format!("git -C '{}' push origin one", copy.display())),
+        "the copy's branch is none of the run's folders'"
+    );
+
+    assert_eq!(
+        command_held(home.path(), "lead", "git push origin one"),
+        None
+    );
+    let other = repo("by-repository-other");
+    write(&other, "README.md", "other\n");
+    commit(&other);
+    join(
+        home.path(),
+        "lead",
+        "dev-other",
+        "Developer",
+        &other,
+        None,
+        false,
+        "",
+    )
+    .unwrap();
+    assert!(
+        every("git push origin one"),
+        "with the run in two repositories, the one the push runs in is not known"
+    );
+    for tree_dir in [one, two] {
+        let _ = std::fs::remove_dir_all(&tree_dir);
+    }
+}
+
+#[test]
+fn a_push_by_branch_is_held_while_the_files_there_differ_from_its_commit() {
+    let (home, dir) = started(
+        "uncommitted-by-branch",
+        QUICK_FIX,
+        &[("rev", "Reviewer", true)],
+    );
+    let one = worktree(&dir, "one");
+    let two = worktree(&dir, "two");
+    for (token, tree_dir) in [("dev-one", &one), ("dev-two", &two)] {
+        join(
+            home.path(),
+            "lead",
+            token,
+            "Developer",
+            tree_dir,
+            None,
+            false,
+            "",
+        )
+        .unwrap();
+        write(tree_dir, &format!("src/{token}.rs"), "fn work() {}\n");
+        commit(tree_dir);
+    }
+    given_in(home.path(), Some(&one)).unwrap();
+    git(&two, &["revert", "--no-commit", "HEAD"]);
+    let now = state(home.path(), "lead").unwrap().unwrap();
+    assert_eq!(
+        change_gate(home.path()).folders.len(),
+        1,
+        "nothing changed in two since its base: {:?}",
+        now.places
+    );
+    let held = command_held(home.path(), "dev-two", "git push origin two").unwrap();
+    assert_eq!(
+        held,
+        format!(
+            "Sending is held: the work in {} is not all committed, and only commits go out. Commit it, or remove what should not go out.",
+            two.display()
+        )
+    );
+    assert!(command_held(home.path(), "dev-two", "git push").is_some());
+    git(&two, &["commit", "-qm", "revert"]);
+    assert_eq!(
+        command_held(home.path(), "dev-two", "git push origin two"),
+        None
+    );
+    for tree_dir in [one, two] {
+        let _ = std::fs::remove_dir_all(&tree_dir);
+    }
 }
 
 #[test]
@@ -1631,6 +1981,7 @@ fn a_place_that_cannot_be_read_says_why_in_its_own_field() {
         tree: Err("no such folder".into()),
         change: Err("no such folder".into()),
         changed: Err("no such folder".into()),
+        merged: false,
     };
     let value = serde_json::to_value(&place).unwrap();
     assert_eq!(
@@ -1775,6 +2126,28 @@ fn rebased(dir: &Path, resolved: &[(&str, &str)]) {
     }
     git(dir, &["add", "-A"]);
     git(dir, &["rebase", "--continue"]);
+}
+
+/// The remote's default branch set to `branch` by a fetch from the
+/// remote's address, which the folder's own repository stands in for,
+/// its `HEAD`, the branch checked out here, not taken for the remote's.
+fn fetched(dir: &Path, branch: &str) {
+    git(dir, &["branch", "-f", "main", branch]);
+    git(
+        dir,
+        &[
+            "-c",
+            &format!(
+                "url.{}.insteadOf=https://example.invalid/p.git",
+                dir.display()
+            ),
+            "-c",
+            "remote.origin.followRemoteHEAD=never",
+            "fetch",
+            "-q",
+            "origin",
+        ],
+    );
 }
 
 fn change_standing(home: &Path) -> Standing {
@@ -2163,7 +2536,7 @@ fn work_that_reached_the_remotes_default_branch_stays_approved() {
     write(&dir, "list.txt", &LETTERS.replace("c\n", "C\n"));
     commit(&dir);
     approved_now(home.path());
-    git(&dir, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    fetched(&dir, "work");
     let now = state(home.path(), "lead").unwrap().unwrap();
     assert_eq!(
         now.places[0].base.as_deref(),
@@ -2171,7 +2544,91 @@ fn work_that_reached_the_remotes_default_branch_stays_approved() {
         "a base that leaves nothing changed is no base"
     );
     assert_eq!(now.paths, vec!["list.txt"]);
+    assert!(now.places[0].merged);
+    assert_eq!(
+        now.gates[0].folders.len(),
+        1,
+        "the lead's folder is judged while no other is"
+    );
     assert_eq!(now.gates[0].standing, Standing::Approved);
+}
+
+#[test]
+fn a_folder_whose_work_is_all_in_the_remotes_default_branch_is_no_longer_judged() {
+    let (home, dir) = on_a_branch("merged", &[("list.txt", LETTERS)]);
+    let fresh = state(home.path(), "lead").unwrap().unwrap();
+    assert!(
+        !fresh.places[0].merged,
+        "a folder with no work of its own is not merged work"
+    );
+    assert_eq!(fresh.gates[0].folders.len(), 1);
+    assert_eq!(
+        fresh.gates[0].standing,
+        Standing::Waiting,
+        "a gate on the change never passes on no work"
+    );
+    let tree_dir = worktree(&dir, "dev");
+    join(
+        home.path(),
+        "lead",
+        "dev",
+        "Developer",
+        &tree_dir,
+        None,
+        false,
+        "",
+    )
+    .unwrap();
+    write(&dir, "list.txt", &LETTERS.replace("c\n", "C\n"));
+    write(&tree_dir, "src/dev.rs", "fn dev() {}\n");
+    commit(&tree_dir);
+    assert_eq!(change_gate(home.path()).folders.len(), 2);
+
+    git(&dir, &["update-ref", "refs/remotes/origin/main", "dev"]);
+    let now = state(home.path(), "lead").unwrap().unwrap();
+    assert!(
+        !now.places[1].merged,
+        "the remote's branch moved by hand says nothing of the remote"
+    );
+    assert_eq!(now.gates[0].folders.len(), 2);
+    assert!(command_held(home.path(), "dev", "git push origin dev").is_some());
+    asked_in(home.path(), &tree_dir).unwrap();
+
+    git(&dir, &["update-ref", "refs/remotes/origin/main", "main"]);
+    fetched(&dir, "dev");
+    let now = state(home.path(), "lead").unwrap().unwrap();
+    assert!(now.places[1].merged);
+    let gate = &now.gates[0];
+    assert_eq!(gate.folders.len(), 1, "{:?}", gate.folders);
+    assert!(same(&gate.folders[0].folder, &dir));
+    assert_eq!(
+        gate.folders[0].asks, 0,
+        "merged work takes its asks with it"
+    );
+    assert_eq!(
+        command_held(home.path(), "dev", "git push origin dev"),
+        None,
+        "a merged folder's branch is not held by the others"
+    );
+
+    write(&tree_dir, "src/dev.rs", "fn dev() { more() }\n");
+    let gate = change_gate(home.path());
+    assert_eq!(
+        gate.folders.len(),
+        2,
+        "work beyond the branch is judged again"
+    );
+    git(&tree_dir, &["checkout", "-q", "--", "src/dev.rs"]);
+
+    write(&dir, "list.txt", LETTERS);
+    let gate = change_gate(home.path());
+    assert_eq!(
+        gate.folders.len(),
+        1,
+        "with no other work, the lead's folder is judged"
+    );
+    assert!(same(&gate.folders[0].folder, &dir));
+    let _ = std::fs::remove_dir_all(&tree_dir);
 }
 
 #[test]
@@ -2830,6 +3287,234 @@ fn only_the_lead_keeps_and_only_while_its_run_holds() {
         !folder(empty.path()).join(FILE).exists(),
         "no store is made"
     );
+}
+
+/// The reviewer's verdict asking for changes to the change in `folder` as
+/// it stands now.
+fn asked_in(home: &Path, folder: &Path) -> Result<Vec<GateState>, String> {
+    let change = read_now(home, Some(folder));
+    let read = Read::Change {
+        folder: Some(folder),
+        change: &change,
+    };
+    verdict(home, "rev", read, false, "Fix it.", "", None)
+}
+
+#[test]
+fn a_gate_counts_its_rounds_in_each_folder_and_waits_for_the_user_only_where_it_reached_them() {
+    let (home, dir) = started("rounds-two", QUICK_FIX, &[("rev", "Reviewer", true)]);
+    let tree_dir = worktree(&dir, "work");
+    join(
+        home.path(),
+        "lead",
+        "dev",
+        "Developer",
+        &tree_dir,
+        None,
+        false,
+        "",
+    )
+    .unwrap();
+    write(&dir, "src/main.rs", "fn main() { lead() }\n");
+    asked_in(home.path(), &dir).unwrap();
+    for round in 1..=ROUNDS {
+        write(&tree_dir, "src/main.rs", &format!("// round {round}\n"));
+        asked_in(home.path(), &tree_dir).unwrap();
+    }
+    let gate = change_gate(home.path());
+    assert_eq!(gate.asks, ROUNDS, "the most in one folder");
+    assert!(!gate.at_limit, "the lead's folder goes on");
+    let asks: Vec<(u32, bool)> = gate.folders.iter().map(|f| (f.asks, f.at_limit)).collect();
+    assert_eq!(asks, [(1, false), (ROUNDS, true)]);
+    assert_eq!(
+        gate.reason,
+        format!(
+            "Reviewer asked for changes to the change in {}",
+            dir.display()
+        ),
+        "the reason is where the lead can move the gate"
+    );
+    let now = state(home.path(), "lead").unwrap().unwrap();
+    assert!(!now.waits_for_the_user());
+    assert!(stop_held(home.path(), "lead").is_some());
+
+    let refused = given_in(home.path(), Some(&tree_dir)).unwrap_err();
+    assert_eq!(
+        refused,
+        format!(
+            "Reviewer's gate asked for changes to the change in {} as many times as its rounds and waits for the user there, so it takes no verdict.",
+            tree_dir.display()
+        )
+    );
+    given_in(home.path(), Some(&dir)).unwrap();
+    write(&dir, "src/main.rs", "fn main() { lead2() }\n");
+    kept_in(home.path(), &dir, "A rename.").unwrap();
+    let gate = change_gate(home.path());
+    assert!(gate.at_limit, "only the folder at its limit holds");
+    assert!(
+        gate.reason.contains("3 times; the gate waits for the user"),
+        "{}",
+        gate.reason
+    );
+    let now = state(home.path(), "lead").unwrap().unwrap();
+    assert!(now.waits_for_the_user());
+    assert_eq!(stop_held(home.path(), "lead"), None);
+    let _ = std::fs::remove_dir_all(&tree_dir);
+}
+
+/// Members of the lead's run that change files, each in a worktree of
+/// its own named as the member is, with a file of its own written there.
+fn developers(home: &Path, dir: &Path, names: &[&str]) -> Vec<PathBuf> {
+    names
+        .iter()
+        .map(|name| {
+            let tree_dir = worktree(dir, name);
+            join(home, "lead", name, "Developer", &tree_dir, None, false, "").unwrap();
+            write(&tree_dir, &format!("src/{name}.rs"), "fn work() {}\n");
+            tree_dir
+        })
+        .collect()
+}
+
+#[test]
+fn a_folder_removed_with_its_rounds_spent_carries_them_to_where_the_work_went() {
+    let (home, dir) = started("rounds-moved", QUICK_FIX, &[("rev", "Reviewer", true)]);
+    let first = developers(home.path(), &dir, &["b"]).remove(0);
+    for round in 1..=ROUNDS {
+        write(&first, "src/b.rs", &format!("// round {round}\n"));
+        asked_in(home.path(), &first).unwrap();
+    }
+    assert!(given_in(home.path(), Some(&first)).is_err());
+    git(
+        &dir,
+        &["worktree", "remove", "--force", &first.to_string_lossy()],
+    );
+    let second = developers(home.path(), &dir, &["b2"]).remove(0);
+    let gate = change_gate(home.path());
+    assert_eq!(gate.folders.len(), 1);
+    assert!(same(&gate.folders[0].folder, &second));
+    assert_eq!(
+        (gate.folders[0].asks, gate.folders[0].at_limit),
+        (ROUNDS, true),
+        "the rounds spent on the work stay spent"
+    );
+    let refused = given_in(home.path(), Some(&second)).unwrap_err();
+    assert!(
+        refused.contains("as many times as its rounds and waits for the user"),
+        "{refused}"
+    );
+    assert!(state(home.path(), "lead")
+        .unwrap()
+        .unwrap()
+        .waits_for_the_user());
+    let _ = std::fs::remove_dir_all(&second);
+}
+
+#[test]
+fn a_folder_reset_carries_its_asks_on_unless_its_last_verdict_approved() {
+    let (home, dir) = started("rounds-reset", QUICK_FIX, &[("rev", "Reviewer", true)]);
+    let trees = developers(home.path(), &dir, &["one", "two"]);
+    asked_in(home.path(), &trees[0]).unwrap();
+    given_in(home.path(), Some(&trees[0])).unwrap();
+    for round in 1..=2 {
+        write(&trees[1], "src/two.rs", &format!("// round {round}\n"));
+        asked_in(home.path(), &trees[1]).unwrap();
+    }
+    for (tree_dir, name) in trees.iter().zip(["one", "two"]) {
+        std::fs::remove_file(tree_dir.join(format!("src/{name}.rs"))).unwrap();
+    }
+    write(&dir, "src/main.rs", "fn main() { lead() }\n");
+    let gate = change_gate(home.path());
+    assert_eq!(gate.folders.len(), 1);
+    assert!(same(&gate.folders[0].folder, &dir));
+    assert_eq!(
+        gate.folders[0].asks, 2,
+        "two's asks go with the work, one's approval leaves none"
+    );
+    asked_in(home.path(), &dir).unwrap();
+    assert!(change_gate(home.path()).at_limit);
+    for tree_dir in trees {
+        let _ = std::fs::remove_dir_all(&tree_dir);
+    }
+}
+
+#[test]
+fn a_change_verdict_that_names_no_folder_counts_in_every_folder() {
+    let (home, dir) = started("rounds-no-folder", QUICK_FIX, &[("rev", "Reviewer", true)]);
+    let trees = developers(home.path(), &dir, &["one", "two"]);
+    let file = folder(home.path()).join(FILE);
+    let unnamed = || {
+        Connection::open(&file)
+            .unwrap()
+            .execute("UPDATE verdicts SET folder = NULL", [])
+            .unwrap();
+    };
+    asked_in(home.path(), &trees[0]).unwrap();
+    unnamed();
+    let asks = |home: &Path| -> Vec<(u32, bool)> {
+        change_gate(home)
+            .folders
+            .iter()
+            .map(|f| (f.asks, f.at_limit))
+            .collect()
+    };
+    assert_eq!(asks(home.path()), [(1, false), (1, false)]);
+    for round in 2..=ROUNDS {
+        write(&trees[1], "src/two.rs", &format!("// round {round}\n"));
+        asked_in(home.path(), &trees[1]).unwrap();
+    }
+    unnamed();
+    assert_eq!(asks(home.path()), [(ROUNDS, true), (ROUNDS, true)]);
+    let refused = given_in(home.path(), Some(&trees[0])).unwrap_err();
+    assert!(
+        refused.contains("waits for the user there, so it takes no verdict."),
+        "{refused}"
+    );
+    for tree_dir in trees {
+        let _ = std::fs::remove_dir_all(&tree_dir);
+    }
+}
+
+#[test]
+fn a_keep_is_refused_in_a_folder_at_its_limit_while_the_gate_goes_on_in_another() {
+    let (home, dir) = started("keep-at-limit", QUICK_FIX, &[("rev", "Reviewer", true)]);
+    let trees = developers(home.path(), &dir, &["a", "b", "c"]);
+    for round in 1..ROUNDS {
+        write(&trees[0], "src/a.rs", &format!("// round {round}\n"));
+        asked_in(home.path(), &trees[0]).unwrap();
+    }
+    given_in(home.path(), Some(&trees[0])).unwrap();
+    asked_in(home.path(), &trees[1]).unwrap();
+    git(
+        &dir,
+        &["worktree", "remove", "--force", &trees[1].to_string_lossy()],
+    );
+    write(&trees[0], "src/a.rs", "// renamed\n");
+    let gate = change_gate(home.path());
+    let standings: Vec<(Standing, u32, bool)> = gate
+        .folders
+        .iter()
+        .map(|f| (f.standing, f.asks, f.at_limit))
+        .collect();
+    assert_eq!(
+        standings,
+        [
+            (Standing::OutOfDate, ROUNDS, true),
+            (Standing::Waiting, 1, false)
+        ]
+    );
+    assert!(!gate.at_limit);
+    let refused = kept_in(home.path(), &trees[0], "A rename.").unwrap_err();
+    assert_eq!(
+        refused,
+        format!(
+            "Reviewer's gate asked for changes to the change in {} as many times as its rounds and waits for the user there, so the lead keeps none of it.",
+            trees[0].display()
+        )
+    );
+    for tree_dir in trees {
+        let _ = std::fs::remove_dir_all(&tree_dir);
+    }
 }
 
 #[test]

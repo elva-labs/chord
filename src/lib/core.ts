@@ -1793,6 +1793,9 @@ export interface RunPlace {
   change: Reading<string>;
   /** The paths changed there since the base. */
   changed: Reading<string[]>;
+  /** Whether something changed there and all of it is in the default
+      branch of the remote the folder follows, so no gate judges it. */
+  merged: boolean;
 }
 
 /** A gate as it stands now. */
@@ -1800,9 +1803,11 @@ export interface RunGateState {
   gate: RunGate;
   /** Waiting and out of date hold; the others do not. */
   standing: GateStanding;
-  /** How many times it asked for changes. */
+  /** How many times it asked for changes: to the plan, or to the change
+      in the folder it asked most in, which is what its rounds count. */
   asks: number;
-  /** Whether it asked as many times as its rounds, so it waits for the
+  /** Whether it holds only where it asked as many times as its rounds,
+      on the plan or in every folder it holds in, so it waits for the
       user, who waives it or sends the lead on. */
   atLimit: boolean;
   /** The line that says why it stands as it does. */
@@ -1811,8 +1816,10 @@ export interface RunGateState {
   waiver: RunWaiver | null;
   /** The lead's keep in the first place it stands kept in. */
   kept: RunKeep | null;
-  /** How a gate on the change stands in each place it is judged in. */
-  folders: { folder: string; standing: GateStanding; reason: string }[];
+  /** How a gate on the change stands in each place it is judged in, how
+      many times it asked for changes there, and whether it waits for the
+      user there. */
+  folders: { folder: string; standing: GateStanding; reason: string; asks: number; atLimit: boolean }[];
 }
 
 /** A team's run as the window reads it. */
