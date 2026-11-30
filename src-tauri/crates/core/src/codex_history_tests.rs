@@ -1280,7 +1280,7 @@ fn the_workbench_s_input_after_an_offered_command_reads_back_as_nothing() {
                     "completed",
                     1_200,
                     vec![
-                        user("u-2", Some(&offered), "From the workbench", 1_200_000),
+                        user("u-2", Some(&offered), "From Chord", 1_200_000),
                         agent("msg-2", "It failed, so", 1_200_300),
                         user("u-3", Some("m-3"), "Also this", 1_200_400),
                     ],
@@ -1334,7 +1334,7 @@ fn the_workbench_s_input_after_an_offered_command_reads_back_as_nothing() {
                 vec![summary(
                     "turn-2",
                     vec![
-                        user("u-2", Some(&offered), "From the workbench", 1_200_000),
+                        user("u-2", Some(&offered), "From Chord", 1_200_000),
                         user("u-3", Some("m-3"), "Also this", 1_200_400),
                     ],
                 )],

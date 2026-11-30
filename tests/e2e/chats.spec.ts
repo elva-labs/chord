@@ -144,7 +144,7 @@ test.describe("the chats line", () => {
 });
 
 test.describe("the chats folder", () => {
-  test("names the files in it the workbench did not write, and shows it on request", async ({ page }) => {
+  test("names the files in it Chord did not write, and shows it on request", async ({ page }) => {
     await installFakeCore(page, {
       open: [PROJECT],
       settings: NO_WORKFLOW,
@@ -162,7 +162,7 @@ test.describe("the chats folder", () => {
     await expect(notice).toHaveCount(0);
   });
 
-  test("says nothing when it holds only what the workbench wrote", async ({ page }) => {
+  test("says nothing when it holds only what Chord wrote", async ({ page }) => {
     await begin(page);
     await expect(page.getByTestId("chats-notice")).toHaveCount(0);
   });

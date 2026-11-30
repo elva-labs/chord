@@ -61,7 +61,7 @@ pub const SESSION_IDENTIFIED: &str = "session_identified";
 pub const HELD: &str = "held";
 
 /// Why a terminal resume of a held conversation is refused.
-const TERMINAL_HELD: &str = "This conversation went back to an earlier message, and a terminal would bring back what that left out. Send it a message in the workbench first, or agree to bring that back.";
+const TERMINAL_HELD: &str = "This conversation went back to an earlier message, and a terminal would bring back what that left out. Send it a message in Chord first, or agree to bring that back.";
 
 /// Why a message cannot be gone back to: it is not in the conversation.
 const UNSAID: &str = "That message is not in the conversation as the agent keeps it.";
@@ -88,7 +88,7 @@ const AGENTS_OFF: &str =
 
 /// Why a session that follows a workflow is not started: it would have no
 /// start tool to hand its work out with.
-pub const NO_TOOLS: &str = "This session follows a workflow, which hands out its work with the workbench's tools, and this machine has no tool server to give it them. Pick an agent to start one alone instead.";
+pub const NO_TOOLS: &str = "This session follows a workflow, which hands out its work with Chord's tools, and this machine has no tool server to give it them. Pick an agent to start one alone instead.";
 
 /// An agent that mints its own ids has written one down.
 #[derive(Debug, Clone, Serialize)]

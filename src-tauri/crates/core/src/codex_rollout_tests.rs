@@ -317,7 +317,7 @@ fn the_workbench_s_input_for_an_offered_command_is_not_something_the_user_said()
     let path = rollout(
         &home,
         &[
-            offered(0, &input, "From the workbench, not the user: go on"),
+            offered(0, &input, "From Chord, not the user: go on"),
             agent(1, "went on first"),
             user(2, "first ask"),
             agent(3, "first answer"),
@@ -329,7 +329,7 @@ fn the_workbench_s_input_for_an_offered_command_is_not_something_the_user_said()
                 "chord-offered: second ask",
             ),
             agent(5, "second answer"),
-            offered(6, &input, "From the workbench, not the user: go on"),
+            offered(6, &input, "From Chord, not the user: go on"),
             agent(7, "went on"),
         ],
     );

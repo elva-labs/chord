@@ -11,7 +11,7 @@ import { PROJECT, NO_WORKFLOW, WITH_WORKFLOW, installFakeCore, startNew, startWi
  */
 
 const STOP_WHEN_DONE =
-  "The workbench puts it away once it has rested at least five minutes with nothing open; a line you send it after that resumes it.";
+  "Chord puts it away once it has rested at least five minutes with nothing open; a line you send it after that resumes it.";
 
 /** The line a sessions listing ends with when it lists sessions that are over. */
 const WAY_BACK =
@@ -457,7 +457,7 @@ test.describe("the conductor", () => {
     await expect.poll(() => answerTo(page, "c-8")).not.toBeNull();
     const listed = (await answerTo(page, "c-8"))!.content ?? "";
     expect(listed).toContain('session-2  "Cache flake"  ');
-    expect(listed).toContain("not running since the workbench was restarted");
+    expect(listed).toContain("not running since Chord was restarted");
     expect(listed).toContain("a line you send it resumes it");
 
     await push(page, {

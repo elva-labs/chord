@@ -469,7 +469,7 @@ describe("the projects tool", () => {
       await handle(call("projects", {}, { cwd: folder }));
       expect(last().content).toBe(`${A}  one\n${B}  two`);
       await handle(call("start", { project: folder, prompt: "Fix it" }));
-      expect(last().error).toBe(`No project at ${folder} is open in the workbench.`);
+      expect(last().error).toBe(`No project at ${folder} is open in Chord.`);
       expect(conductor.asking).toBeNull();
       expect(forProject(folder)).toHaveLength(0);
     } finally {
@@ -480,7 +480,7 @@ describe("the projects tool", () => {
   it("says so when nothing is open", async () => {
     workspace.open.length = 0;
     await handle(call("projects"));
-    expect(last().content).toBe("No projects are open in the workbench.");
+    expect(last().content).toBe("No projects are open in Chord.");
   });
 });
 
@@ -696,15 +696,15 @@ describe("starting a session", () => {
     }
   });
 
-  it("does not call a session Workbench, which the workbench's own messages show under, and says so", async () => {
-    for (const name of ["Workbench", "workbench", " WORKBENCH\u200b"]) {
+  it("does not call a session Workbench, which Chord's own messages show under, and says so", async () => {
+    for (const name of ["Chord", "chord", " CHORD\u200b", "Workbench", "workbench", " WORKBENCH\u200b"]) {
       const row = await startAllowed(
         call("start", { project: A, prompt: "Fix the flaky test", name }, { session: "caller-1" }),
         "pty-1",
         "sid-new",
       );
       expect(row.title).toBeNull();
-      expect(last().content).toContain("a conversation shows the workbench's own messages under that name");
+      expect(last().content).toContain("a conversation shows Chord's own messages under that name");
       close(row.key);
     }
   });
@@ -900,7 +900,7 @@ describe("starting a session", () => {
     await handle(call("start", { project: "/elsewhere", prompt: "Fix it" }));
     expect(last().content).toBeNull();
     expect(last().error).toBe(
-      "No project at /elsewhere is open in the workbench.",
+      "No project at /elsewhere is open in Chord.",
     );
     expect(conductor.asking).toBeNull();
   });
@@ -1186,7 +1186,7 @@ describe("the account a started session runs under", () => {
         call("start", { project: A, prompt: "Fix it", account: "Work" }),
       );
       expect(last().error).toBe(
-        "There are no accounts in the workbench's settings, only Default for the harnesses' own login: leave the account out.",
+        "There are no accounts in Chord's settings, only Default for the harnesses' own login: leave the account out.",
       );
     });
 
@@ -1301,7 +1301,7 @@ describe("the account a started session runs under", () => {
       expect(conductor.started[tok(home.token)].map((entry) => entry.account)).toEqual(["Home"]);
     });
 
-    it("is never an agent outside the workbench calling from the same directory", async () => {
+    it("is never an agent outside Chord calling from the same directory", async () => {
       // An outside agent hands no account on: its sessions run under the
       // project's, and the question says so.
       accounts.overrides[A] = "Home";
@@ -1724,7 +1724,7 @@ describe("a start in the caller's own project", () => {
     expect(accountWords(back.named!)).toBe("Under the project's account, Default.");
   });
 
-  it("asks every time for an agent the workbench did not start, calling from inside the project", async () => {
+  it("asks every time for an agent Chord did not start, calling from inside the project", async () => {
     const ask = await asked({ project: A }, { session: null, cwd: A });
     expect(ask.outside).toBe(A);
   });
@@ -1816,7 +1816,7 @@ describe("a start in the caller's own project, held to what the caller may do", 
     expect(conductor.started[tok("caller-1")][0].unasked).toBe(true);
     await handle(call("send", { session: "sid-1", text: "/permissions" }, { session: "caller-1" }));
     expect(last().error).toBe(
-      "Session sid-1 was started in your own project without the user being asked, so the workbench gives it no command but /compact, and takes a line that begins with a slash, a path included, for one. Say what you want in words, with a word before any path.",
+      "Session sid-1 was started in your own project without the user being asked, so Chord gives it no command but /compact, and takes a line that begins with a slash, a path included, for one. Say what you want in words, with a word before any path.",
     );
     const compacting = handle(call("send", { session: "sid-1", text: "/compact" }, { session: "caller-1" }));
     await vi.advanceTimersByTimeAsync(ENTER_AFTER);
@@ -1962,7 +1962,7 @@ describe("a start in the caller's own project, held to what the caller may do", 
     for (const project of [`${A}/`, "/home/ada/link/one"]) {
       await handle(call("start", { project, prompt: "Fix it" }, { session: "caller-1" }));
       expect(conductor.asking).toBeNull();
-      expect(last().error).toBe(`No project at ${project} is open in the workbench.`);
+      expect(last().error).toBe(`No project at ${project} is open in Chord.`);
     }
     const tree = `${A}/.worktrees/side`;
     workspace.open.push(repo(tree));
@@ -2111,7 +2111,7 @@ describe("a session named by the start of its id", () => {
     own(A, "pty-other", TWO, "caller-2");
     for (const given of ["5f3c9a12", "5f3c9a12-0000-4000-8000-00000000000"]) {
       await handle(call("stop", { session: given }));
-      expect(last().error).toBe(`The workbench has no session ${given}.`);
+      expect(last().error).toBe(`Chord has no session ${given}.`);
     }
     expect(isLive(byKey(theirs.key)!)).toBe(true);
     // A whole id is still told apart as the user's own.
@@ -2119,7 +2119,7 @@ describe("a session named by the start of its id", () => {
     expect(last().error).toContain(`Session ${ONE} was not started by you.`);
     own(A, "pty-mine", "5f3c9a12-0000-4000-8000-000000000003");
     await handle(call("send", { session: "5f3c9a1", text: "go on" }));
-    expect(last().error).toBe("The workbench has no session 5f3c9a1.");
+    expect(last().error).toBe("Chord has no session 5f3c9a1.");
   });
 });
 
@@ -2302,9 +2302,9 @@ describe("sending and stopping", () => {
     expect(written).toEqual([["pty-1", "short"]]);
   });
 
-  it("refuses a session the workbench does not have", async () => {
+  it("refuses a session Chord does not have", async () => {
     await handle(call("send", { session: "nope", text: "hello" }));
-    expect(last().error).toBe("The workbench has no session nope.");
+    expect(last().error).toBe("Chord has no session nope.");
     expect(written).toHaveLength(0);
   });
 
@@ -2329,7 +2329,7 @@ describe("sending and stopping", () => {
 
   it("refuses to stop a session it does not have", async () => {
     await handle(call("stop", { session: "nope" }));
-    expect(last().error).toBe("The workbench has no session nope.");
+    expect(last().error).toBe("Chord has no session nope.");
   });
 });
 
@@ -2561,7 +2561,7 @@ describe("telling a starter as the user writes to it", () => {
     expect(last().content!.split("\n")).toEqual([
       REPORTS_HEAD,
       `Session ${BOUNDED} stopped working. It has left no line.`,
-      `Still at work when the user wrote: ${BOUNDED}. Answer the user as your turn's final message when there is something to tell them, and end the turn there; the workbench writes to you when one of them stops or asks.`,
+      `Still at work when the user wrote: ${BOUNDED}. Answer the user as your turn's final message when there is something to tell them, and end the turn there; Chord writes to you when one of them stops or asks.`,
     ]);
   });
 
@@ -2608,7 +2608,7 @@ describe("telling a starter as the user writes to it", () => {
     expect(last().content).toContain("Session sid-1 stopped working.");
   });
 
-  it("tells nothing to a call that names no session the workbench runs, wherever it comes from", async () => {
+  it("tells nothing to a call that names no session Chord runs, wherever it comes from", async () => {
     // A Codex session runs in B, whose id is not known yet: an agent
     // outside the workbench there, with the same tools, is not it.
     const calling = create(B, null, "codex", null, null, null, null, null);
@@ -2636,7 +2636,7 @@ describe("telling a starter as the user writes to it", () => {
     await settle();
     await prompt();
     expect(last().content).toBe(
-      `${REPORTS_HEAD}\nStill at work when the user wrote: sid-1. Answer the user as your turn's final message when there is something to tell them, and end the turn there; the workbench writes to you when one of them stops or asks.`,
+      `${REPORTS_HEAD}\nStill at work when the user wrote: sid-1. Answer the user as your turn's final message when there is something to tell them, and end the turn there; Chord writes to you when one of them stops or asks.`,
     );
     // The message cuts the wait short; the next one is not told again.
     cancelled(waiting.id);
@@ -2661,7 +2661,7 @@ describe("telling a starter as the user writes to it", () => {
       [
         REPORTS_HEAD,
         "Session sid-2 stopped working. It has left no line.",
-        "Still at work when the user wrote: sid-1. Answer the user as your turn's final message when there is something to tell them, and end the turn there; the workbench writes to you when one of them stops or asks.",
+        "Still at work when the user wrote: sid-1. Answer the user as your turn's final message when there is something to tell them, and end the turn there; Chord writes to you when one of them stops or asks.",
       ].join("\n"),
     );
     cancelled(waiting.id);
@@ -2687,7 +2687,7 @@ describe("telling a starter as the user writes to it", () => {
       [
         REPORTS_HEAD,
         "Session sid-2 stopped working. It has left no line.",
-        "Still at work when the user wrote: sid-1. Answer the user as your turn's final message when there is something to tell them, and end the turn there; the workbench writes to you when one of them stops or asks.",
+        "Still at work when the user wrote: sid-1. Answer the user as your turn's final message when there is something to tell them, and end the turn there; Chord writes to you when one of them stops or asks.",
       ].join("\n"),
     );
     // Said once: the cut is not news again.
@@ -2787,7 +2787,7 @@ describe("waking an idle starter", () => {
       and send it. */
   const wakeGoes = () => vi.advanceTimersByTimeAsync(WAKE_AFTER + 2000);
 
-  it("types into an idle starter what a wait would have said, as the workbench's, on one line", async () => {
+  it("types into an idle starter what a wait would have said, as Chord's, on one line", async () => {
     const starter = idleStarter();
     const kid = atWork("pty-1", "sid-1");
     stops(kid, "the cache is fixed");
@@ -3212,7 +3212,7 @@ describe("waking an idle starter", () => {
     expect(conductor.wakesInRow[starter.key]).toBeUndefined();
   });
 
-  it("bounds a last line whose quotes and bars only look like the workbench's", async () => {
+  it("bounds a last line whose quotes and bars only look like Chord's", async () => {
     idleStarter();
     const one = atWork("pty-1", "sid-1");
     const two = atWork("pty-2", "sid-2");
@@ -3420,7 +3420,7 @@ describe("waking an idle starter", () => {
     expect(enters("pty-a") + enters("pty-b")).toBeGreaterThan(2);
   });
 
-  it("wakes no one for an agent the workbench did not start, nor for a rest the window did not see begin", async () => {
+  it("wakes no one for an agent Chord did not start, nor for a rest the window did not see begin", async () => {
     const starter = idleStarter();
     // A session started by Claude Code or Codex run outside the workbench.
     const outside = atWork("pty-1", "sid-1", outsideCaller(A));
@@ -3846,7 +3846,7 @@ describe("waiting", () => {
 
   it("refuses a wait for nothing it has", async () => {
     await handle(call("wait", { session: "nope" }));
-    expect(last().error).toBe("The workbench has no session nope.");
+    expect(last().error).toBe("Chord has no session nope.");
     await handle(call("wait", {}, { session: "caller-1" }));
     expect(last().error).toContain("started no sessions");
   });
@@ -3883,7 +3883,7 @@ describe("reading", () => {
 
   it("refuses a session it does not have", async () => {
     await handle(call("read", { session: "nope" }));
-    expect(last().error).toBe("The workbench has no session nope.");
+    expect(last().error).toBe("Chord has no session nope.");
   });
 });
 
@@ -3970,7 +3970,7 @@ describe("what a caller started, between runs", () => {
     restarted();
     await handle(call("sessions", {}, { session: "caller-1" }));
     expect(last().content).toBe(
-      `sid-1  ${BOUNDED}  ${A}  claude-code  not running since the workbench was restarted  a line you send it resumes it, as start naming session sid-1 does`,
+      `sid-1  ${BOUNDED}  ${A}  claude-code  not running since Chord was restarted  a line you send it resumes it, as start naming session sid-1 does`,
     );
   });
 
@@ -3982,7 +3982,7 @@ describe("what a caller started, between runs", () => {
     expect(lines).toHaveLength(2);
     expect(lines[0]).toContain('sid-1  "Cache flake"  ');
     expect(lines[0]).toContain(`worktree ${A}/.worktrees/cache-flake`);
-    expect(lines[0]).toContain("not running since the workbench was restarted");
+    expect(lines[0]).toContain("not running since Chord was restarted");
     expect(lines[0]).toContain("a line you send it resumes it");
     // One nothing names is told by its id alone.
     expect(lines[1]).toContain(`sid-2  ${B}  `);
@@ -4024,7 +4024,7 @@ describe("what a caller started, between runs", () => {
     expect(lines[0]).toContain("sid-2");
     expect(lines[0]).toContain("waiting");
     expect(lines[1]).toContain("sid-1");
-    expect(lines[1]).toContain("not running since the workbench was restarted");
+    expect(lines[1]).toContain("not running since Chord was restarted");
   });
 
   it("reads a corrupt record as nothing started", () => {
@@ -4168,12 +4168,12 @@ describe("resuming a session", () => {
     // What the core refuses the terminal start with, as the row keeps it.
     failed(
       row.key,
-      "held: This conversation went back to an earlier message, and a terminal would bring back what that left out. Send it a message in the workbench first, or agree to bring that back.",
+      "held: This conversation went back to an earlier message, and a terminal would bring back what that left out. Send it a message in Chord first, or agree to bring that back.",
     );
     flushSync();
     await answering;
     expect(last().error).toContain("went back to an earlier message");
-    expect(last().error).toContain("Send it a message in the workbench first");
+    expect(last().error).toContain("Send it a message in Chord first");
   });
 
   it("takes the place of a row that ended", async () => {
@@ -4603,7 +4603,7 @@ describe("starting in a workflow's shape", () => {
     await handle(call("sessions", {}, { session: "orch" }));
     const gone = last().content!.split("\n");
     expect(gone[0]).toContain('step "Work"');
-    expect(gone[0]).toContain("not running since the workbench was restarted");
+    expect(gone[0]).toContain("not running since Chord was restarted");
     expect(gone[1]).toContain('step "Review" round 1, reviewing session w1');
     expect(roundsOf(tok("orch"), "Review", "w1")).toBe(1);
   });
@@ -4923,7 +4923,7 @@ describe("starting in a workflow's shape", () => {
     expect(answers.find((answer) => answer.id === request.id)).toMatchObject({
       error: null,
       content:
-        "The user is asked in the workbench about another round of the review and has not answered yet, so the line has not been sent. Do not ask for the same line again: call wait, which tells you how it went.",
+        "The user is asked in Chord about another round of the review and has not answered yet, so the line has not been sent. Do not ask for the same line again: call wait, which tells you how it went.",
     });
     expect(written.filter(([, data]) => data.includes("once more"))).toHaveLength(0);
     once();
@@ -5286,7 +5286,7 @@ describe("starting in a workflow's shape", () => {
     expect(back.model).toBe("sonnet");
   });
 
-  it("refuses a call naming a session the workbench does not run, with or without a workflow", async () => {
+  it("refuses a call naming a session Chord does not run, with or without a workflow", async () => {
     await handle(raw("start", { project: B, prompt: "Go" }, { session: "made-up" }));
     expect(conductor.asking).toBeNull();
     expect(last().error).toBe(UNKNOWN);
@@ -5350,7 +5350,7 @@ describe("starting in a workflow's shape", () => {
     expect(sessions.all.length).toBe(rows);
     // The one still running is not given a command either.
     await handle(call("send", { session: "p2", text: "/model opus" }, by));
-    expect(last().error).toContain("You follow a workflow, so the workbench gives the sessions you reach no command but /compact");
+    expect(last().error).toContain("You follow a workflow, so Chord gives the sessions you reach no command but /compact");
     expect(written).toEqual([]);
     const words = handle(call("send", { session: "p2", text: "Tell me how it goes" }, by));
     await settle();
@@ -6258,7 +6258,7 @@ describe("sessions told apart by their tokens", () => {
 // An agent run by hand in a project whose hooks are on has the same tools,
 // and its calls name no session. It is a caller of its own, by the folder
 // it calls from, asked about every start.
-describe("an agent the workbench did not start", () => {
+describe("an agent Chord did not start", () => {
   /** A call from an agent run by hand, naming no session. */
   const outside = (
     tool: ConductRequest["tool"],
@@ -6307,7 +6307,7 @@ describe("an agent the workbench did not start", () => {
     expect(ask).toHaveTextContent("An unnamed agent wants to start a session");
     expect(ask).not.toHaveTextContent("did not start");
     expect(card.getByTestId("conduct-outside")).toHaveTextContent(
-      `It runs in ${A} and does not say which session it is: Claude Code or Codex run outside the workbench, or a session that left its name out. Each new session it asks for is put to you.`,
+      `It runs in ${A} and does not say which session it is: Claude Code or Codex run outside Chord, or a session that left its name out. Each new session it asks for is put to you.`,
     );
     expect(ask).toHaveTextContent(`In ${B}.`);
     expect(ask).toHaveAccessibleName("An unnamed agent wants to start a session");
@@ -6752,13 +6752,13 @@ describe("a session the user closed or the app lost", () => {
     await handle(call("sessions", {}, as));
     const listed = last().content!.split("\n");
     expect(listed[0]).toContain("sid-1");
-    expect(listed[0]).toContain("not running since the workbench was restarted  a line you send it resumes it");
+    expect(listed[0]).toContain("not running since Chord was restarted  a line you send it resumes it");
     await handle(call("read", { session: "sid-1" }, as));
     expect(last().content).toBe(
-      "Session sid-1 is not running: it has not run since the workbench was restarted. A line you send it resumes it, as start naming session sid-1 does.",
+      "Session sid-1 is not running: it has not run since Chord was restarted. A line you send it resumes it, as start naming session sid-1 does.",
     );
     await handle(call("wait", { session: "sid-1" }, as));
-    expect(last().content).toContain("it has not run since the workbench was restarted");
+    expect(last().content).toContain("it has not run since Chord was restarted");
 
     const sending = handle(call("send", { session: "sid-1", text: "Go on with the test" }, as));
     await settle();
@@ -6920,7 +6920,7 @@ describe("a session the user closed or the app lost", () => {
     expect(last().content).not.toContain("closed by the user");
     restarted();
     await handle(call("sessions", {}, as));
-    expect(last().content).toContain("not running since the workbench was restarted");
+    expect(last().content).toContain("not running since Chord was restarted");
   });
 
   // Resumed in place, as a session whose workflow was lost is, the session
@@ -7072,10 +7072,10 @@ describe("a session the user closed or the app lost", () => {
     // One not run since the restart is listed in full, ahead of one that
     // is over.
     expect(lines[0]).toContain("sid-2");
-    expect(lines[0]).toContain("not running since the workbench was restarted");
+    expect(lines[0]).toContain("not running since Chord was restarted");
     expect(lines[1]).toBe('sid-1  "Cache flake"  ended');
     await handle(call("stop", { session: "sid-2" }, as));
-    expect(last().content).toContain("it has not run since the workbench was restarted");
+    expect(last().content).toContain("it has not run since Chord was restarted");
   });
 });
 
@@ -7098,7 +7098,7 @@ describe("a call that waits on the user", () => {
   const answerTo = (request: ConductRequest) => answers.find((answer) => answer.id === request.id);
 
   const WAITS =
-    "The user is asked about this start in the workbench and has not answered yet, so nothing has started. Do not ask for the same start again: call wait, which tells you how it went, with the new session's id if it started.";
+    "The user is asked about this start in Chord and has not answered yet, so nothing has started. Do not ask for the same start again: call wait, which tells you how it went, with the new session's id if it started.";
 
   /** Starts it held past the hold, answered that it waits on the user. */
   async function heldPast(request: ConductRequest) {
@@ -7438,7 +7438,7 @@ describe("a session whose work is over", () => {
     expect(last().content).toContain(`sid-1  put away once its work was over\n${WAY_BACK}`);
     await handle(call("read", { session: "sid-1" }));
     expect(last().content).toBe(
-      "Session sid-1 is not running: the workbench put it away once its work was over. A line you send it resumes it, as start naming session sid-1 does.",
+      "Session sid-1 is not running: Chord put it away once its work was over. A line you send it resumes it, as start naming session sid-1 does.",
     );
   });
 
@@ -7496,7 +7496,7 @@ describe("a session whose work is over", () => {
     expect(back.id).toBe("sid-1");
     expect(back.prompt).toBe(`Fix the docs too ${OUTCOME_ASK_TERMINAL}`);
     expect(last().content).toMatch(
-      /^Session sid-1 was not running: the workbench put it away once its work was over\. Your line resumed it\. Resumed session sid-1 /,
+      /^Session sid-1 was not running: Chord put it away once its work was over\. Your line resumed it\. Resumed session sid-1 /,
     );
     await handle(call("sessions"));
     expect(last().content).not.toContain("put away");

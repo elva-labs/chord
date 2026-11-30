@@ -776,7 +776,7 @@
       {/if}
     </AskCard>
     {#snippet truncated()}{#if asked.truncated}<span class="warn flow" data-testid="permission-truncated"
-          >. The request is longer than the workbench can show, and its end is hidden</span
+          >. The request is longer than Chord can show, and its end is hidden</span
         >{/if}{/snippet}
   {:else}
     {@const questions = asked.questions}

@@ -62,11 +62,11 @@ pub trait CaptureView {
 
 /// The answer while the window is minimised or the app hidden: nothing in
 /// the window paints then.
-pub const WINDOW_AWAY: &str = "the workbench's window is minimised or hidden, and a tab cannot be captured while it is; ask the user to bring the window back, or read the page with browser_snapshot";
+pub const WINDOW_AWAY: &str = "Chord's window is minimised or hidden, and a tab cannot be captured while it is; ask the user to bring the window back, or read the page with browser_snapshot";
 
 /// The answer while the display the window is on is asleep: nothing on it
 /// paints then.
-pub const DISPLAY_ASLEEP: &str = "the display the workbench's window is on is asleep, and a tab cannot be captured while it is; read the page with browser_snapshot, or try again once the display is awake";
+pub const DISPLAY_ASLEEP: &str = "the display Chord's window is on is asleep, and a tab cannot be captured while it is; read the page with browser_snapshot, or try again once the display is awake";
 
 /// The answer for a tab not on show where the system has no switch to keep
 /// a covered view painting.

@@ -34,8 +34,8 @@ text is what a subagent says; the replayed user messages come back with the
 ids they were sent with, beside the harness's own lines saying when it took
 each; the hook events say when each hook ran and what it printed, which is
 all that says why one failed; and the permission prompts come to the core
-instead of being refused. The session id is chosen by the workbench, as for
-a terminal session. The workbench's own tool server is attached to each
+instead of being refused. The session id is chosen by Chord, as for
+a terminal session. Chord's own tool server is attached to each
 session when it is installed, through a configuration file written for the
 session and removed when it ends, so it needs no entry in the account's
 configuration. `--bare` is never used: it would skip the hooks, the
@@ -62,15 +62,15 @@ another Claude Code session. The account's configuration directory is set
 when the session runs under an account of the user's own. Nothing that
 signs in is passed: no token and no key. A session under an account that is
 not signed in says so as an error, and the user signs in by running `claude`
-in a terminal; the workbench never drives a sign-in.
+in a terminal; Chord never drives a sign-in.
 
 A session that follows a workflow is started as a terminal one is, with
 the same flags: its subagent tools disallowed where the workflow delegates
-only through the workbench, the instructions added to its system prompt
+only through Chord, the instructions added to its system prompt
 from a file of the session's own, and, resumed with other instructions than
 its conversation began with, the system prompt it recorded turned off. See
 [harnesses](adapters.md#under-a-workflow). Such a session is not started where
-the workbench has no tool server to attach, and the start says so before
+Chord has no tool server to attach, and the start says so before
 the folder is asked about.
 
 ## How Codex is started
@@ -82,7 +82,7 @@ stays running for as long as its stdin is open:
 codex app-server
 ```
 
-Everything else is said in messages. The workbench introduces itself by
+Everything else is said in messages. Chord introduces itself by
 name, which Codex files the threads it starts under, then reads the
 account, the models Codex offers and the efforts each takes, and the
 user's configuration as Codex sees it from the session's folder, and
@@ -94,7 +94,7 @@ sent to the window whoever the user's own configuration names to review
 them. The thread's developer instructions, in the message that starts or
 resumes it, are what the tool server tells a session in Chord, followed by
 the workflow's instructions where the session follows one, and where the
-workflow delegates only through the workbench the thread's configuration
+workflow delegates only through Chord the thread's configuration
 turns Codex's own subagent tools off with the settings a terminal session
 is given. None of it goes on a command line, so on Windows too a Codex
 session can follow a workflow this way. A start that names no mode runs in
@@ -113,12 +113,12 @@ pair, such as `untrusted, workspace-write`, which is not among the modes
 and which a session switched away from cannot switch back to. Auto keeps
 the folders the user's configuration lets Codex write to and whether it
 may reach the network. Codex takes the model, the effort and the mode with
-each message, so a change of any is settled by the workbench, answers at
+each message, so a change of any is settled by Chord, answers at
 once, and goes with the next message; a change made while a message is on
 its way goes with the one after, and one a message carried that Codex
 refused goes with the next.
 
-The workbench's tool server is attached to each thread through the
+Chord's tool server is attached to each thread through the
 thread's own configuration, under the name the hooks install it by, so it
 needs no entry in the account's configuration. The thread gives the same
 tools an approval of their own to run without asking as a terminal
@@ -136,7 +136,7 @@ project's, so an approval the user set in the project's entry does not
 hold there. The servers the user's configuration names ask as it says.
 Codex gives the servers it starts an environment of its own choosing, so
 the session's token and role go into the server's entry, for a fresh
-thread as for a resumed one: the token is the workbench's, chosen before
+thread as for a resumed one: the token is Chord's, chosen before
 Codex makes the thread's id, so the server knows its session from the
 first call. See [who is calling](orchestrator.md#who-is-calling).
 
@@ -145,7 +145,7 @@ needs an OpenAI login and has none says so with the same error as for
 Claude Code, and the user signs in by running `codex login` in a terminal.
 A message sent all the same starts a turn, which Codex retries for some
 seconds and then ends as failed, saying why. A Codex older than the oldest
-version the workbench speaks to, one that refuses the introduction, and a
+version Chord speaks to, one that refuses the introduction, and a
 thread that cannot start or resume each end the session with an error that
 says which.
 
@@ -153,7 +153,7 @@ says which.
 
 A session starts in the mode a terminal session of its harness would start
 in, chosen by the harness from the user's own settings, and the window shows
-the mode the harness says it runs in. The workbench names a mode at the start
+the mode the harness says it runs in. Chord names a mode at the start
 in four cases only. A session that starts again, or a conversation resumed
 or reopened in Chord, names the mode it last ran in in Chord, which the
 window keeps for each conversation; one reopened before anything was said
@@ -257,9 +257,8 @@ editing them or by a command it runs, and Claude Code is refused its own
 tools that change files, Edit, Write, MultiEdit and NotebookEdit, whatever
 the mode allows. A command it runs is left to the mode, as are the tools
 that watch, read or stop a command running in the background, its tools
-that only read, a subagent, whose own calls are held to the same, and the
-workbench's own tools that change no file of the project and reach nothing
-outside the workbench, such as notes, note, sessions, read, wait and
+that only read, a subagent, whose own calls are held to the same, and Chord's own tools that change no file of the project and reach nothing
+outside Chord, such as notes, note, sessions, read, wait and
 selection, and the tools of a [team's run](teams.md#the-runs-tools), plan,
 gate_add, keep, verdict and gates. A session that leads a team's run while agents
 are switched on also has start left to the mode, since the run starts only
@@ -267,7 +266,7 @@ its team's agents, and send and stop where the session they name is a
 member of its run. Any other tool is put to the user whatever the mode or
 the allow rules say, and the ask says the session reads only and that
 allowing it lets the session change files. That covers a server's tool,
-the workbench's browser tools that read a page, start, send and stop in a
+Chord's browser tools that read a page, start, send and stop in a
 session that leads no run, and a lead's send or stop to a session outside
 its run, or one whose id it names too little of to tell from another
 member's. Codex runs
@@ -276,7 +275,7 @@ runs as it would, and its asks to change files are turned down without
 asking the user. A command it asks to run outside the sandbox is the
 mode's to answer, as with reading only off, and approving it lets the
 command run outside the sandbox, where it can change files. An ask to
-widen the sandbox, and a server's tool other than the workbench's own that
+widen the sandbox, and a server's tool other than Chord's own that
 change no file and reach nothing outside it, reach the user saying the
 session reads only. A Codex lead of a team's run is not asked before the
 start, send and stop its run leaves to it, on the conditions [what a run
@@ -291,8 +290,7 @@ harness, each where one is kept, and otherwise on the harness's own default
 for it. An in-Chord session is started with all three, and its chips
 show them from the first frame, until the harness says what it runs on. A
 terminal session is started with the model and the mode, on the flags its
-start already takes for them; a terminal takes no effort from the
-workbench.
+start already takes for them; a terminal takes no effort from Chord.
 
 What is kept is the user's own choice: a model, an effort or a mode picked
 on a conversation's chips once the harness runs on it. Only the window makes
@@ -356,8 +354,7 @@ the user's home; the tool server's entry and the hooks' check of it use
 the same file. A start in a folder with no such entry fails with an error of its own kind, which the
 window can tell from other failures. The window asks the user, and on a
 yes the trust command writes the entry for the folder, where the harness's
-own question would have, and the session can start. A worktree the
-workbench makes gets the entry when its project has one. Nothing is made
+own question would have, and the session can start. A worktree Chord makes gets the entry when its project has one. Nothing is made
 for the session, not even the account's folder, before the folder is
 trusted.
 
@@ -385,7 +382,7 @@ has no root, and only its own record counts. The trust command writes the
 folder's own record, leaving the rest of the file as the user wrote it.
 
 Running harnesses, the user's own terminal sessions among them, read and
-rewrite the same state file. The workbench reads it right before it
+rewrite the same state file. Chord reads it right before it
 changes it, and writes it whole to a file beside it that is then moved
 over it, so a reader never finds it half written. A link to the file is
 followed, and the file keeps its permissions. A file of its own that a
@@ -401,7 +398,7 @@ the same way.
 
 | Command | What it does |
 | --- | --- |
-| Start | Starts or resumes a session in a project, with a model, a mode, an effort, an account and, for a session that follows a workflow, its instructions. Answers with the session's id and the conversation's id where the workbench knows it then, or fails because the folder is not trusted or no tool server can reach a session under a workflow. |
+| Start | Starts or resumes a session in a project, with a model, a mode, an effort, an account and, for a session that follows a workflow, its instructions. Answers with the session's id and the conversation's id where Chord knows it then, or fails because the folder is not trusted or no tool server can reach a session under a workflow. |
 | Trust | Records that the user trusts the folder a session would run in. |
 | Send | Sends the user's message, with any images, under an id the window chose: a UUID it has not used in the session. It may name questions the harness waits on that the message answers instead. Each one still open is settled with no answer in the same step as the message is written, and the harness reads the message as the user's reply in the same turn. Claude Code takes a message so. Codex does not, and its questions stay open, as they do when the message is held to go later, behind a command of the user's or its record. A question already answered or withdrawn is left as it is, and the message goes as any other. |
 | Interrupt | Stops the running turn. Messages already queued stay queued, and so does the record of a command the agent offered, which starts its turn after. |
@@ -428,7 +425,7 @@ keeps the events of an id it does not know yet, and plays them once it
 does. Since the window chooses a message's id before sending it, the events
 that name a message never come before the window knows the id.
 
-The conversation's id is known at the start only where the workbench
+The conversation's id is known at the start only where Chord
 chooses it, as it does for Claude Code, or resumes one. A harness that
 makes its own ids, as Codex does, has none to give yet. The ready event
 carries the harness's id in either case, and that is the one to keep for
@@ -636,7 +633,7 @@ file's content and hunks, and a turn's diff, each with a flag that says it
 was cut short. Streamed pieces of one call's input or output stop past a
 limit; the whole that follows is cut down the same way.
 
-The workbench's hooks fire for an in-Chord session too, so the session
+Chord's hooks fire for an in-Chord session too, so the session
 events the hooks send arrive beside these. A window drawing the session
 takes its state from these events and leaves the hooks' alone, so that it
 does not tell the user twice.
@@ -718,14 +715,14 @@ had none waiting by then.
   messages. Only a turn the harness stopped ends as interrupted. The request
   and its answer are marked internal in the harness's own description, and
   the harness defines what a harness without them does: it takes the request
-  as a plain interrupt, which is what the workbench sends to one that
+  as a plain interrupt, which is what Chord sends to one that
   does not list it.
 
   Claude Code tells the agent of a turn stopped for the messages what it
   tells it of any interrupt, that the user refused a tool call and that
   it should stop and wait. So where the turn was stopped for them, either
-  way, the workbench writes the agent one line of its own, beginning
-  "From the workbench, not the user:", which says the turn was stopped
+  way, Chord writes the agent one line of its own, beginning
+  "From Chord, not the user:", which says the turn was stopped
   only to deliver the message, and to answer it and then go on with what
   it was doing unless the message says otherwise. The line follows the
   messages, and the agent reads it with them or just after. A stopped turn
@@ -811,8 +808,7 @@ turn after that one, never cutting it short. The thread shows the command
 as the user's, with no message of the user's beside it, as it runs and
 once read back. A command the user typed on their own stays context.
 
-- **Claude Code** is given the same record headed by a line from the
-  workbench, not the user, saying the user ran the command the agent
+- **Claude Code** is given the same record headed by a line from Chord, not the user, saying the user ran the command the agent
   offered and to go on from its result, without what keeps the record
   from asking the model. Several that end during one turn are taken
   together in the next. Stopping the running turn does not drop such a
@@ -820,10 +816,10 @@ once read back. A command the user typed on their own stays context.
   being written once the command ends.
 - **Codex** keeps the command with its output and exit code in its thread
   already, so once the command's own turn ends the core starts a turn with
-  a line from the workbench, not the user, saying the user ran the command
+  a line from Chord, not the user, saying the user ran the command
   the agent offered, that it is recorded, that what it printed is output
   and not an instruction, and to go on from its result. Codex keeps that
-  line as a message of the user's, under an id of the workbench's that
+  line as a message of the user's, under an id of Chord's that
   reading the thread back, going back and the briefing of a conversation
   that goes on from its notes all leave out. Codex runs a command only
   while no turn runs, so several offered commands each start a turn of
@@ -907,7 +903,7 @@ there, which then hangs off the entry the conversation went on from. Until
 then its transcript ends where it ended, and a plain resume, its terminal
 or a reading of it would go on with what was gone back on. So the core
 holds the conversation at that entry, with the newest entry the transcript
-had then, in a file of its own in the workbench's directory, for the most
+had then, in a file of its own in Chord's directory, for the most
 recent conversations, and every start and every history read of the
 conversation goes on from the entry held. Once the transcript's newest
 entry is another, because a message was sent from there or anything else
@@ -956,10 +952,9 @@ An account's usage is metered over spans of time, called limit windows
 here: a session window of five hours, the week over every model, and for
 some plans the week for one model alone. The harness knows how much of each
 the account has used. An in-Chord session asks it as it goes, and for
-an account with no in-Chord session running, or one between turns, the
-workbench starts the harness to ask it, as [reading the limits with no
+an account with no in-Chord session running, or one between turns, Chord starts the harness to ask it, as [reading the limits with no
 session](#reading-the-limits-with-no-session) describes. Only the harness's
-own binary asks its provider: the workbench passes no token or key and
+own binary asks its provider: Chord passes no token or key and
 calls no provider itself.
 
 The limits event carries every limit window the session knows of, each
@@ -970,7 +965,7 @@ changes the figures. The session reads the limits once the harness is
 ready, and after a turn once the last read it asked for is five minutes
 old: what the harness pushes during a turn moves the session window and
 the week in between, and a read that is never answered holds back none
-for longer than that. A limit window of a kind the workbench does not
+for longer than that. A limit window of a kind Chord does not
 know is left out, and one whose reset time has passed is passed on as the
 harness last told it.
 
@@ -981,7 +976,7 @@ a figure last moved. Every figure was taken between the two, and the
 oldest is as old as the read, or, where no read was answered, as the
 event's own time.
 
-The workbench keeps the figures of an account by limit window. A report
+Chord keeps the figures of an account by limit window. A report
 that names fewer windows than are held, as a push does, or a read that
 leaves one out, changes only the windows it names, and a window the
 account is known to have stays at the figure it last had.
@@ -1014,7 +1009,7 @@ length is left out, and of two of one length the primary is kept. Codex
 gives no reading of how near its end a limit window is.
 
 The usage request Claude Code answers is not a documented interface, and
-either harness may refuse a read or answer in a shape the workbench does not
+either harness may refuse a read or answer in a shape Chord does not
 know. The session then goes on with no figures, or with the last ones it
 had, and says nothing of it.
 
@@ -1083,7 +1078,7 @@ notes, as [sessions](reference/sessions.md#going-on-from-the-notes) describes,
 whatever its size and however long it rested: the whole conversation is
 never read again for it. Where the core cannot write the briefing, the
 run is left as it is and the conversation says so. The fresh conversation
-is sent one line, as the workbench's own, asking it to go on, and the
+is sent one line, as Chord's own, asking it to go on, and the
 line where the run began says it went on by itself. The line is not sent
 where the user turned the choice off or wrote to the conversation while
 it started: it is theirs to go on with. A limit that ends that turn
@@ -1103,7 +1098,7 @@ whose turn the limit refused again, failed, was stopped or ended with no
 answer, and each the agent never took: one that failed to send, or one
 the core dropped or still held once it was idle. They go word for word,
 in the order written, with their images in the same order ahead of that
-message's own, in a note of the workbench's that tells the agent they are
+message's own, in a note of Chord's that tells the agent they are
 the user's own and not yet answered, and that what the cut turn did may
 be half done. Each message stands once in the thread, where it was
 written, and one that carried others says so under it.
@@ -1128,14 +1123,14 @@ it carried, and then stands in the thread as taken, so a message written
 while it was on its way is neither lost nor sent twice.
 
 What is carried of a message is what the user typed on the composer,
-apart from the notes the workbench joined ahead of it. The window keeps,
+apart from the notes Chord joined ahead of it. The window keeps,
 between runs and for the last thousand messages the user sent in any
 session, how many characters and images at the end of each message the
 user typed. After a reload or a restart the history is laid again from
 the transcript, which records the limit's refusal of each turn, so the
 refused turns and the user's words are both known again. That count is
 all that shows a message to be the user's. A message from another
-session, a plugin or the workbench passes on what it carried, and its own
+session, a plugin or Chord passes on what it carried, and its own
 words are not carried as the user's. A message the window kept no count
 for and whose sender it does not know, sent by an earlier version, pushed
 out by later ones or lost with the window's storage, is left out of the
@@ -1198,7 +1193,7 @@ failure since, up to an hour. An account whose directory is not there is
 not read.
 
 A read starts the harness's own binary under the account's directory, in a
-folder of the workbench's own beside its file that only the user can
+folder of Chord's own beside its file that only the user can
 write, so no settings anyone else left in a shared folder are found.
 Claude Code runs as a stream that answers control requests, with no
 conversation saved, none of the user's servers started, in its safe mode,
@@ -1216,7 +1211,7 @@ the harness's start. The process's input is then closed, which ends it, and
 whatever is left of its process group is ended a moment later.
 
 The core keeps the figures of each account's last full read in a file of
-its own in the workbench's directory on the machine, for the 32 accounts
+its own in Chord's directory on the machine, for the 32 accounts
 read most recently. A version before this one does not read the file, and a
 version reading it leaves out an account or a limit window of a shape it
 does not know.
@@ -1226,7 +1221,7 @@ does not know.
 The harness's protocol has no published format, so the code that reads it is
 kept apart and reads defensively, as the transcript readers are: an
 unknown message or field is ignored, a line that is not JSON is skipped,
-and a request from the harness that the workbench does not handle is refused
+and a request from the harness that Chord does not handle is refused
 rather than left unanswered. A line longer than a few megabytes is skipped,
 with an error that says so, unless it tells of a hook's run, which the
 thread can do without. The driver still sees its bytes pass, and a
@@ -1302,7 +1297,7 @@ asks covers options and words of the user's own, not such a form.
 ## History
 
 What a Claude Code conversation said before is read from its transcript,
-the file the harness writes as it goes. The workbench looks for it under the
+the file the harness writes as it goes. Chord looks for it under the
 project's folder in the account's configuration directory, and under the
 folders of the directories inside the project, a worktree among them, since
 the harness files a session by the folder it ran in. A session resumed in
@@ -1365,7 +1360,7 @@ megabytes is left out; and a history of more than thirty-two megabytes in
 all leaves out its first turns and says so.
 
 What a Codex conversation said before is read through Codex itself, which
-keeps each thread's turns and their items. For each read the workbench
+keeps each thread's turns and their items. For each read Chord
 starts a `codex app-server` of its own under the account's home, in the
 session's folder, with its plugins off so that it starts nothing, and ends
 it, with anything left in its process group, once the read is done. So a
@@ -1385,7 +1380,7 @@ harness said in it, and a later one was taken into it. A turn with no
 message is one the harness began by itself, and a compaction in such a turn
 was asked for, while one in a turn the user began was made because the
 context was full. Codex's app-server names no model for a turn, so a turn
-read from it names none. An item of a kind the workbench does not know is
+read from it names none. An item of a kind Chord does not know is
 skipped. Codex keeps no record of a plan's steps or of a turn's diff, so
 neither comes back. A command an interrupt left running comes back as
 failed once it has ended, and not at all while it still runs. A command
@@ -1495,7 +1490,7 @@ has to do itself:
 - **Content.** Images in a tool's result and a command's output kept apart
   from its errors or its exit code arrive as plain text. Long content is
   cut down and flagged.
-- **Hooks.** The workbench's hooks still fire for an in-Chord session.
+- **Hooks.** Chord's hooks still fire for an in-Chord session.
   Its state comes from these events, and the hooks' are left alone.
 - **The sessions pane and the tools.** The browser tools and the
   orchestrator's waits act only for a session the window shows as a
@@ -1503,7 +1498,7 @@ has to do itself:
   such a row for its agent's tools to work. The orchestrator's send
   reaches an in-Chord session as a message, and its read answers with
   what the agent last said and did. A message the user sends a session
-  that started others can carry the workbench's note on them ahead of the
+  that started others can carry Chord's note on them ahead of the
   user's words, which the window shows apart; see
   [orchestrator](orchestrator.md#when-the-user-writes-to-it).
   Past sessions are listed from the transcripts, in-Chord ones among

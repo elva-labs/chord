@@ -627,7 +627,7 @@ pub const CODEX_NAMES_ITSELF: (u64, u64, u64) = (0, 47, 0);
 
 /// Why a session on an older Codex does not follow a workflow: its calls
 /// would name no session, so it could not direct one.
-pub const CODEX_TOO_OLD: &str = "This Codex is older than 0.47.0, which passes the workbench's tool server none of the session's variables, so its calls cannot say which session they come from and it cannot direct a workflow. Update Codex, or choose Claude Code for the workflow's orchestrator.";
+pub const CODEX_TOO_OLD: &str = "This Codex is older than 0.47.0, which passes Chord's tool server none of the session's variables, so its calls cannot say which session they come from and it cannot direct a workflow. Update Codex, or choose Claude Code for the workflow's orchestrator.";
 
 /// The version of the Codex at `binary`, from what `codex --version`
 /// prints: `codex-cli 0.169.0`. None when it cannot be run or prints no
@@ -796,7 +796,7 @@ pub fn safe_through_cmd(prompt: &str) -> bool {
 /// The first prompt that names the file the whole of it was written to.
 pub fn prompt_in_file(path: &Path) -> String {
     format!(
-        "Your first message is in the file {}, which the workbench wrote since it is too long to give here: read it whole and take it as this message.",
+        "Your first message is in the file {}, which Chord wrote since it is too long to give here: read it whole and take it as this message.",
         path.display()
     )
 }

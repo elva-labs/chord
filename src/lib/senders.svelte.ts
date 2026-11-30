@@ -108,7 +108,7 @@ export function sessionName(id: string): string | null {
 export function senderOf(message: { id: string }): Sender | null {
   const from = senders.byMessage[message.id] ?? null;
   if (from === null) return null;
-  if (from === WORKBENCH) return { id: null, key: null, name: "Workbench", workbench: true };
+  if (from === WORKBENCH) return { id: null, key: null, name: "Chord", workbench: true };
   const plugin = pluginOfMark(from);
   if (plugin !== null) return { id: null, key: null, name: `the ${plugin} plugin`, plugin: true };
   const row =

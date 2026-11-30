@@ -553,7 +553,7 @@ describe("browser_screenshot", () => {
   it("answers with the core's reason when the tab cannot be captured", async () => {
     browser.tabs = [tab(1, "https://a.example/")];
     screenshotError =
-      "the workbench's window is minimised or hidden, and a tab cannot be captured while it is; ask the user to bring the window back, or read the page with browser_snapshot";
+      "Chord's window is minimised or hidden, and a tab cannot be captured while it is; ask the user to bring the window back, or read the page with browser_snapshot";
     await handle(call("browser_screenshot", {}));
     expect(captured).toEqual([1]);
     expect(last().content).toBeNull();
@@ -664,7 +664,7 @@ describe("browser_close", () => {
 
   it("refuses a tab that is not open", async () => {
     await handle(call("browser_close", { tab: 9 }));
-    expect(last().error).toBe("The workbench has no tab 9.");
+    expect(last().error).toBe("Chord has no tab 9.");
   });
 
   it("closes a known tab", async () => {
@@ -694,7 +694,7 @@ describe("a call that has no owner", () => {
     browser.tabs = [tab(1, "https://a.example/")];
     for (const [name, args] of tools) {
       await handle(call(name, args, { cwd: "/home/ada/elsewhere" }));
-      expect(last().error, name).toBe("No project the workbench has open runs here.");
+      expect(last().error, name).toBe("No project Chord has open runs here.");
       expect(last().content, name).toBeNull();
     }
     expect(opened).toEqual([]);
@@ -723,7 +723,7 @@ describe("a call that has no owner", () => {
     browser.tabs = [tab(2, "https://b.example/", { owner: ownerB })];
     for (const [name, args] of tools) {
       await handle(call(name, args, { session: "ghost" }));
-      expect(last().error, name).toBe("That session is not open in the workbench.");
+      expect(last().error, name).toBe("That session is not open in Chord.");
     }
     expect(opened).toEqual([]);
     expect(closed).toEqual([]);
@@ -737,7 +737,7 @@ describe("a call that has no owner", () => {
     // tools carry.
     for (const [name, args] of tools) {
       await handle({ ...call(name, args), session: "s2" });
-      expect(last().error, name).toBe("That session is not open in the workbench.");
+      expect(last().error, name).toBe("That session is not open in Chord.");
     }
     expect(opened).toEqual([]);
     expect(closed).toEqual([]);
@@ -751,7 +751,7 @@ describe("a call from a session that has stopped", () => {
     browser.tabs = [tab(2, "https://a.example/", { owner: ownerA })];
     sessions.all.find((session) => session.key === a.key)!.status = "exited";
     await handle(call("browser_tabs", {}, { session: a.token }));
-    expect(last().error).toBe("That session is not open in the workbench.");
+    expect(last().error).toBe("That session is not open in Chord.");
   });
 });
 

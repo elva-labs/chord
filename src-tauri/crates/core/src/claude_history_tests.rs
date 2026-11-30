@@ -878,21 +878,18 @@ fn reads_a_command_written_in_two_entries_or_taken_while_a_turn_ran() {
 
 #[test]
 fn a_message_sent_now_reads_back_as_the_user_wrote_it() {
-    let line = crate::claude_stream::STOPPED_TO_DELIVER;
-    let body = entries(&[
-        user("u-1", &format!("Use tabs\n{line}")),
-        answer("a-1", "msg_1", "Going on."),
-        user("l-1", line),
-    ]);
-    let (_home, path) = transcript("sent-now", PROJECT, &body);
-    let said = said(&read(&path));
-    assert_eq!(said[0], "message Sent u-1: Use tabs");
-    assert!(
-        !said
-            .iter()
-            .any(|entry| entry.contains("From the workbench")),
-        "{said:#?}"
-    );
+    for name in ["Chord", "the workbench"] {
+        let line = crate::claude_stream::STOPPED_TO_DELIVER.replacen("Chord", name, 1);
+        let body = entries(&[
+            user("u-1", &format!("Use tabs\n{line}")),
+            answer("a-1", "msg_1", "Going on."),
+            user("l-1", &line),
+        ]);
+        let (_home, path) = transcript("sent-now", PROJECT, &body);
+        let said = said(&read(&path));
+        assert_eq!(said[0], "message Sent u-1: Use tabs");
+        assert!(!said.iter().any(|entry| entry.contains(&line)), "{said:#?}");
+    }
 }
 
 /// The entry a transcript holds where the usage limit refused a request,

@@ -305,7 +305,7 @@ test.describe("going back to an earlier message", () => {
     await field.fill("Carry on with the retries.");
     await field.press("Enter");
     const sent = (await calls(page)).findLast((call) => call.method === "send");
-    expect(sent?.text).toMatch(/^From the workbench, not the user: files were put back/);
+    expect(sent?.text).toMatch(/^From Chord, not the user: files were put back/);
     expect(sent?.text).toContain(
       [
         'As before the message that begins "The upload client gives up on the first 503. Find where it retries.":',

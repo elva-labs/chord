@@ -1,6 +1,6 @@
 # Plugins
 
-A plugin adds to the workbench from outside it: tools for the agent, a
+A plugin adds to Chord from outside it: tools for the agent, a
 section under the file tree with rows and actions, and a view in the
 changes pane. It comes from a git repository, runs on the machine the
 project is on with the user's own privileges, and produces data the app
@@ -69,7 +69,7 @@ newer commit once a day while it runs and on request from the settings,
 and marks the row; updating is a choice made per source, never made for
 you. Removing a source stops and removes its plugins.
 
-The workbench knows some sources already and offers them from the first
+Chord knows some sources already and offers them from the first
 launch, from a list that ships with it in a file at the repository root.
 The list carries each source's repository and ref, and the name and one
 line for each plugin the source holds, so the settings can name a plugin
@@ -77,7 +77,7 @@ before anything has been fetched. Every plugin is off and nothing is
 cloned until one is turned on. Turning one on asks what any other plugin
 is asked, where it comes from and that it runs with your privileges, and
 agreeing fetches the source with git, pins the commit, and starts the
-plugin. Once fetched, a source the workbench knows is checked, updated
+plugin. Once fetched, a source Chord knows is checked, updated
 and removed like any other; removing it takes the clone away and leaves
 the source offered again.
 

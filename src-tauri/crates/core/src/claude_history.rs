@@ -24,7 +24,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::claude_stream::{
-    file_changes, steps, text_of, tool_kind, usage_limit, PLAN_TOOL, STOPPED_TO_DELIVER, TODO_TOOL,
+    file_changes, is_delivery_notice, steps, text_of, tool_kind, usage_limit, PLAN_TOOL, TODO_TOOL,
 };
 use crate::integrated::{
     CommandState, CompactReason, Event, History, Image, LimitKind, MessageState, Outcome, Said,
@@ -1543,10 +1543,10 @@ fn prompt(content: &Value, origin: Option<&str>) -> Prompt {
     let mut text = texts.join("\n");
     // The workbench's line to the agent is not part of what the user wrote,
     // whether it shares an entry with a message or has its own.
-    if text.contains(STOPPED_TO_DELIVER) {
+    if text.lines().any(is_delivery_notice) {
         let said: Vec<&str> = text
             .split('\n')
-            .filter(|line| *line != STOPPED_TO_DELIVER)
+            .filter(|line| !is_delivery_notice(line))
             .collect();
         text = said.join("\n").trim_end().to_string();
     }

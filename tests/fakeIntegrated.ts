@@ -520,7 +520,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
   const NO_FILES = "Codex cannot put files back.";
   const UNSHOWN = "The files to put back changed since they were shown. Look at them again.";
   const TERMINAL_HELD =
-    "This conversation went back to an earlier message, and a terminal would bring back what that left out. Send it a message in the workbench first, or agree to bring that back.";
+    "This conversation went back to an earlier message, and a terminal would bring back what that left out. Send it a message in Chord first, or agree to bring that back.";
   const sessions = new Map<string, Session>();
   const handlers = new Set<(event: IntegratedEvent) => void>();
   /** What takes the messages steered while `holdSteers` holds. */

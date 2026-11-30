@@ -28,7 +28,7 @@ describe("what an orchestrator is told", () => {
 
   it("tells it to delegate through start, not to do the work, and when to leave the model out", () => {
     const [first] = instructionLines(defaultWorkflow());
-    expect(first).toContain("the workbench's start tool");
+    expect(first).toContain("Chord's start tool");
     // Shown to the user as well, in the settings and on the tag, so no
     // line carries a raw backtick.
     for (const workflow of [defaultWorkflow(), { ...defaultWorkflow(), startOnly: false }])
@@ -48,7 +48,7 @@ describe("what an orchestrator is told", () => {
   it("names in a start only what the workflow's steps have", () => {
     const [first, step, last] = instructionLines(directWorkflow());
     expect(first).toBe(
-      "You direct this work: do not edit files. Delegate every piece by starting a session with the workbench's start tool, never with your own subagents. In each start, name the step it is for. Do the small steps that change no file yourself, without starting a session: reading, git fetch and git status, checking CI, asking a running session a question, and what places the work in GitHub, such as marking a pull request ready or draft, editing its title, description, labels or reviewers, commenting on pull requests and issues, and opening or closing an issue. When your sandbox refuses one, ask the user rather than starting a session.",
+      "You direct this work: do not edit files. Delegate every piece by starting a session with Chord's start tool, never with your own subagents. In each start, name the step it is for. Do the small steps that change no file yourself, without starting a session: reading, git fetch and git status, checking CI, asking a running session a question, and what places the work in GitHub, such as marking a pull request ready or draft, editing its title, description, labels or reviewers, commenting on pull requests and issues, and opening or closing an issue. When your sandbox refuses one, ask the user rather than starting a session.",
     );
     expect(step).toContain('For the step "Work", split the task into pieces and start a session for each, on any agent and model.');
     expect(last).toBe('When every piece has come out of "Work", report to the user.');
@@ -84,7 +84,7 @@ describe("what an orchestrator is told", () => {
       '2. For the step "Work", split the task into pieces and start a session for each, on claude-code with the model sonnet. Run one "Work" session at a time.',
     );
     expect(lines[2]).toBe(
-      '3. For the step "Review", start a review of each piece once it has come out of "Work", on claude-code with the model opus. The piece passes when the reviewer approves and you agree. When the piece passes with small fixes the reviewer names as needing no second look, have the piece\'s own session make them and do not review it again, unless one changes what the piece does. If it does not pass, send it back with send to the piece\'s own session for "Work", with what the review found, which resumes that session if the workbench put it away, or start one for "Work" that names it with work if you stopped it. Then review it again for "Review", with a new review naming the same work or a line to the reviewer, once all it found is fixed rather than after each fix. Send a piece back at most 3 times; after that, stop and ask the user, and start another round only if they want one.',
+      '3. For the step "Review", start a review of each piece once it has come out of "Work", on claude-code with the model opus. The piece passes when the reviewer approves and you agree. When the piece passes with small fixes the reviewer names as needing no second look, have the piece\'s own session make them and do not review it again, unless one changes what the piece does. If it does not pass, send it back with send to the piece\'s own session for "Work", with what the review found, which resumes that session if Chord put it away, or start one for "Work" that names it with work if you stopped it. Then review it again for "Review", with a new review naming the same work or a line to the reviewer, once all it found is fixed rather than after each fix. Send a piece back at most 3 times; after that, stop and ask the user, and start another round only if they want one.',
     );
     expect(lines[3]).toBe('4. When every piece has passed "Review", report to the user.');
   });
@@ -137,7 +137,7 @@ describe("what an orchestrator is told", () => {
     expect(lines).toHaveLength(5);
     expect(lines[2]).toContain('For the step "Build", start a session for each piece once it has come out of "Plan"');
     expect(lines[3]).toContain(
-      'send it back with send to the piece\'s own session for "Plan", with what the review found, which resumes that session if the workbench put it away, or start one for "Plan" that names it with work if you stopped it, take it through "Build" again. Then review it again for "Check",',
+      'send it back with send to the piece\'s own session for "Plan", with what the review found, which resumes that session if Chord put it away, or start one for "Plan" that names it with work if you stopped it, take it through "Build" again. Then review it again for "Check",',
     );
     expect(lines[4]).toBe('When every piece has passed "Check", report to the user.');
   });
@@ -148,12 +148,12 @@ describe("what an orchestrator is told", () => {
     );
     expect(lines[3]).toContain('For the step "Build", start a session for each piece once it has passed "Plan review"');
     expect(lines[4]).toContain(
-      'which resumes that session if the workbench put it away, or start one for "Plan" that names it with work if you stopped it, take it through "Plan review" and "Build" again. Then review it again for "Check",',
+      'which resumes that session if Chord put it away, or start one for "Plan" that names it with work if you stopped it, take it through "Plan review" and "Build" again. Then review it again for "Check",',
     );
     const near = instructionLines(
       workflowOf(work("Plan"), review("Plan review", "Plan"), work("Build"), review("Check", "Build")),
     );
-    expect(near[4]).toContain('to the piece\'s own session for "Build", with what the review found, which resumes that session if the workbench put it away, or start one for "Build" that names it with work if you stopped it. Then review it again for "Check",');
+    expect(near[4]).toContain('to the piece\'s own session for "Build", with what the review found, which resumes that session if Chord put it away, or start one for "Build" that names it with work if you stopped it. Then review it again for "Check",');
     expect(near[4]).not.toContain("Plan review");
   });
 

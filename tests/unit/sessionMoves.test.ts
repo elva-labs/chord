@@ -466,7 +466,7 @@ describe("switching how an agent's sessions run", () => {
     expect(holdWords(byKey(unhooked.key)!)).toEqual({
       line: "Stays in a terminal: live updates are off",
       short: "stays",
-      full: "Live updates are off for this project, so the workbench cannot tell when this session is idle. Reopen it as a conversation from its menu when it is.",
+      full: "Live updates are off for this project, so Chord cannot tell when this session is idle. Reopen it as a conversation from its menu when it is.",
     });
     await rest(REST_FOR * 3);
     sessions.active = serving.key;

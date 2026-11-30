@@ -1,6 +1,6 @@
 # Harnesses
 
-The workbench drives two harnesses, both full-screen TUIs in a pty: Claude Code
+Chord drives two harnesses, both full-screen TUIs in a pty: Claude Code
 and Codex CLI. Either can also run as an
 [session in Chord](integrated.md), driven in messages with the
 conversation drawn by the window: Claude Code in print mode with JSON
@@ -15,7 +15,7 @@ rather than the program it runs in; the
 | Binary        | `claude`, on the login shell's PATH                                | `codex`, likewise                                        |
 | Start         | `claude --session-id <uuid>`                                       | `codex`                                                  |
 | Resume        | `claude --resume <id>`                                             | `codex resume <id>`                                      |
-| Session id    | Chosen by the workbench, known from the first byte                 | Minted by Codex; the core watches for it                 |
+| Session id    | Chosen by Chord, known from the first byte                 | Minted by Codex; the core watches for it                 |
 | Past sessions | Its transcripts under its configuration directory                  | Its SQLite index under its home                          |
 | Earlier messages | Read from the session's transcript                              | Read through its own app-server, from the thread's turns and items |
 | Account       | `CLAUDE_CONFIG_DIR`, its configuration directory                   | `CODEX_HOME`, its home                                   |
@@ -75,10 +75,10 @@ with the profile, which the palette counts and the status bar names.
 
 ## Naming the session to its tools
 
-Every session is given a token the workbench chose, in its environment as
+Every session is given a token Chord chose, in its environment as
 `CHORD_SESSION`, with `CHORD_ROLE` beside it for a session that
 follows a workflow, which directs the others, and `CHORD_WAKE` for a
-session in a terminal whose project has the hooks on, which the workbench
+session in a terminal whose project has the hooks on, which Chord
 can wake once its turn ends (see [when the user writes to
 it](orchestrator.md#when-the-user-writes-to-it)). The tool server and the hooks
 read them, and every call they make names the session by its token; see
@@ -91,7 +91,7 @@ those three variables to pass on, with the time a call of its tools may take:
 the longest a wait sits, half an hour, and a minute more, where Codex's own
 is a minute and would cut a wait short and leave its answer unread. An
 in-Chord Codex session's thread gives the server the same time. A Codex
-session started outside the workbench keeps whatever its configuration
+session started outside Chord keeps whatever its configuration
 says, a minute unless the user set `tool_timeout_sec`. Named for a workflow where no
 configuration names it, it is given the approvals the
 [hooks](hooks.md#the-agents-tools) write: the server's own tools that
@@ -123,7 +123,7 @@ the server says for commands of its own.
 Codex passes a server the variables its entry names from 0.47.0 on. An
 older Codex takes the entry without a word and passes the server none of
 them, so every call its sessions make names no session, and is taken for
-one from [an agent the workbench did not
+one from [an agent Chord did not
 start](orchestrator.md#who-is-calling). A session under a workflow could
 then direct nothing, so one on a Codex older than 0.47.0 is refused in a
 terminal, saying to update; the version is what `codex --version` prints,
@@ -136,19 +136,18 @@ Codex far newer than that, so it needs no such check.
 
 A session that follows a workflow is told the workflow's instructions on
 every start and every resume, in a terminal or in Chord alike. Claude
-Code adds them to its own system prompt, reading them from a file the
-workbench writes for the session, with the same flags either way; Codex
+Code adds them to its own system prompt, reading them from a file Chord writes for the session, with the same flags either way; Codex
 takes them as developer instructions, the nearest setting it has. In a
 terminal Codex has no setting that reads them from a file, so they go on
 its command line; in Chord, they go in the message that starts or
 resumes its thread. The file is made new for each session, readable by
 its owner alone, and removed when the session's process ends. Each
-workbench process keeps its sessions' files in a folder of its own, beside
+Chord process keeps its sessions' files in a folder of its own, beside
 a lock it holds for as long as it runs; the folder of a process that ended
 without removing its files, because it crashed, is removed the next time a
-workbench starts a session under a workflow. On a filesystem that cannot
+Chord process starts a session under a workflow. On a filesystem that cannot
 lock, sessions start all the same, and nothing is removed: the folder has
-no lock, so no workbench takes it for one left behind, and a workbench that
+no lock, so no Chord process takes it for one left behind, and a Chord process that
 cannot lock removes no folder at all.
 
 Claude Code records the system prompt a conversation is first given and
@@ -170,7 +169,7 @@ with, a changed workflow or none, says so over the session in one line,
 Resumed as it began, until it is put away; a new session starts as the
 workflow is now.
 
-Where the workflow delegates only through the workbench, each harness loses
+Where the workflow delegates only through Chord, each harness loses
 its own ways of handing work to agents the user cannot see. Claude Code is
 started without `Agent`, its subagents, `Workflow`, its multi-agent
 workflows, `SendMessage` and `ListAgents`, which reach other agents, and
@@ -185,7 +184,7 @@ another copy of itself, and Claude Code's skills, some of which run in a
 subagent of their own; the instructions tell the orchestrator to hand out
 every piece with `start`.
 
-Such a session has the workbench's tools whatever its project was told
+Such a session has Chord's tools whatever its project was told
 about live updates. In a terminal, where the harness's configuration for the
 directory does not already point at the tool server, the server is named
 when the session starts: to Claude Code in a configuration file of the
@@ -206,7 +205,7 @@ script path with a space in it, and the settings that name the tool server
 to Codex hold quotes. So a Codex installed as a script is not told the
 server on Windows: it starts the server from its own configuration, which
 passes the server none of the session's variables, and every call the
-session makes names no session. The workbench takes such a call for one
+session makes names no session. Chord takes such a call for one
 from [an agent it did not start](orchestrator.md#who-is-calling). Its tools
 ask or not as the project's entry for the server says, as they do wherever
 the project's configuration names it.
@@ -248,9 +247,9 @@ too, and are read the same way, as [sessions in Chord](integrated.md)
 describes, and so is what a past conversation said, which
 [history](integrated.md#history) describes for each harness. Codex
 generates its app-server's protocol from its own code for each version,
-and a version can drop what an earlier one had. Everything the workbench
+and a version can drop what an earlier one had. Everything Chord
 reads from that protocol and writes to it, each method, field, status and
 shape of an answer, is listed with the code, and a test checks each
 against the schema the Codex installed on a developer's machine
-generates, so what moved shows when Codex is upgraded. What the workbench
+generates, so what moved shows when Codex is upgraded. What Chord
 does not use may come and go.

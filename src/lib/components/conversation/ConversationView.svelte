@@ -387,7 +387,7 @@
         <h2 id="gate-{session.key}">{agent} is not signed in</h2>
         <p>
           Sign in by running <code>{signIn}</code> in a terminal and following its steps, then start the
-          session again. The workbench never signs in for you.
+          session again. Chord never signs in for you.
         </p>
         <div class="buttons">
           <button class="primary" tabindex="0" disabled={link.busy} onclick={() => resume(session.key)} data-testid="login-retry"

@@ -133,7 +133,7 @@ describe("chats", () => {
     expect(chats.error).toBe("/home/ada/.chord/chats is a link, not a folder");
   });
 
-  it("keep the files in the folder the workbench did not write, to name", async () => {
+  it("keep the files in the folder Chord did not write, to name", async () => {
     resetChats();
     fake.foreign = [".claude/settings.json", "CLAUDE.md"];
     expect(await load()).toBe(DIR);
