@@ -5,8 +5,9 @@
 //! files in a project, and points the harness at its tool server where the
 //! harness keeps its servers: Claude Code in the project's local settings
 //! and in each account's state, Codex in the project's hooks file and
-//! config. The core asks every harness the same things through
-//! [`Installer`], reached from its adapter, and never chooses a file or a
+//! config. The core adds the hooks, points the harness at the tool server,
+//! reads the status and asks whether a harness's turns are heard through
+//! [`Installer`], reached from its adapter, without choosing a file or a
 //! format by the harness's name. A harness whose adapter gives no installer
 //! has nothing installed for it: its turns in a terminal are not heard, and
 //! a session that needs the tool server has it named on its command line.
