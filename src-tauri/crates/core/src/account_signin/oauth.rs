@@ -17,7 +17,7 @@ use super::{Error, SignInOptions, CLIENT_ID, LINK_LIFETIME, SCOPES};
 use crate::account_crypto::wire::Id;
 use crate::account_store::Profile;
 
-/// How far this machine's clock may be behind the issuer's when an ID
+/// How far this machine's clock may be ahead of the issuer's when an ID
 /// token's expiry is checked.
 const CLOCK_LEEWAY: u64 = 5 * 60;
 
