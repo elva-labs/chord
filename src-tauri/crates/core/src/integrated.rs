@@ -6365,6 +6365,12 @@ pub(crate) mod tests {
     #[cfg(unix)]
     pub(crate) struct Minting;
 
+    /// Has a session started on [`Minting`] say it is ready, on the
+    /// conversation `session`.
+    pub(crate) fn ready(sessions: &Sessions, id: &str, session: &str) {
+        sessions.get(id).unwrap().take(&format!("ready {session}"));
+    }
+
     #[cfg(unix)]
     impl Protocol for Minting {
         fn name(&self) -> &'static str {

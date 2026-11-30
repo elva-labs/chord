@@ -6,7 +6,9 @@
 //! read partly through Codex itself. The core asks every harness the same
 //! questions through [`Records`], reached from its adapter, and never
 //! chooses a reader by the harness's name. A harness whose adapter gives no
-//! records has no past sessions, titles or history in Chord.
+//! records has no past sessions, titles or history in Chord, its
+//! conversations are taken up whole, none is held at a point, and none can
+//! go back.
 //!
 //! The readers themselves live in their own modules and read defensively:
 //! a record in a format they do not know is missing, never an error. The
@@ -16,14 +18,35 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use crate::adapter::Harness;
-use crate::integrated::History;
+use crate::going_on::GoingOn;
+use crate::integrated::{Back, History, Point, Points};
 use crate::rewind::Held;
 use crate::transcripts::Transcript;
+
+/// Why a message cannot be gone back to: it is not in the conversation.
+pub(crate) const UNSAID: &str = "That message is not in the conversation as the agent keeps it.";
+
+/// Why no message of a Claude Code conversation can be gone back to.
+const UNFOLLOWED: &str = "Claude Code's record of this conversation could not be followed.";
+
+/// Why a Claude Code conversation cannot go back to before a message.
+const COMPACTED: &str =
+    "The conversation was compacted after this message, so it cannot go back to before it.";
+
+/// Why a Codex conversation cannot go back to before a message alone.
+const TAKEN_INTO: &str = "Codex took this message into a turn that was running, which goes back with the message that began it.";
+
+/// Why a conversation of a harness that goes back no way cannot go back.
+pub(crate) fn cannot_go_back(agent: &str) -> String {
+    format!("{agent} cannot go back")
+}
 
 /// What a harness's records are read with, for one call: built once by the
 /// core from the account the call names, so the callers pass nothing that
 /// belongs to one harness.
 pub struct RecordsCtx<'a> {
+    /// The harness whose records they are.
+    pub harness: &'static Harness,
     /// The user's home.
     pub home: &'a Path,
     /// The harness's directory under the account the call names: the
@@ -44,13 +67,14 @@ impl<'a> RecordsCtx<'a> {
     /// The context for `harness` under the account whose directory for it
     /// is `config_dir`, or the harness's own.
     pub fn new(
-        harness: &Harness,
+        harness: &'static Harness,
         home: &'a Path,
         config_dir: Option<&str>,
         vars: &'a HashMap<String, String>,
         held: &'a Held,
     ) -> Self {
         Self {
+            harness,
             home,
             dir: crate::account::harness_dir(harness, home, config_dir, vars),
             given: config_dir
@@ -89,6 +113,116 @@ pub trait Records: Send + Sync {
         cwd: Option<&Path>,
         session: &str,
     ) -> Result<History, String>;
+
+    /// How a conversation is taken up again: whole, missing where its
+    /// records were read and hold nothing of it, or from its notes where it
+    /// is cold and large, or always with `take.always`. Each harness checks
+    /// what it can in its own order. Whole by default.
+    fn going_on(
+        &self,
+        _ctx: &RecordsCtx,
+        _project: &Path,
+        _cwd: Option<&Path>,
+        _session: &str,
+        _take: &TakeUp,
+    ) -> GoingOn {
+        crate::going_on::whole()
+    }
+
+    /// The entry a conversation is held at, where it went back to one and
+    /// has not gone on since. None by default.
+    fn held(
+        &self,
+        _ctx: &RecordsCtx,
+        _project: &Path,
+        _cwd: Option<&Path>,
+        _session: &str,
+    ) -> Option<String> {
+        None
+    }
+
+    /// The newest entry of a conversation's record, which a hold at an
+    /// earlier entry is kept against. None by default, and where it cannot
+    /// be read.
+    fn leaf(
+        &self,
+        _ctx: &RecordsCtx,
+        _project: &Path,
+        _cwd: Option<&Path>,
+        _session: &str,
+    ) -> Option<String> {
+        None
+    }
+
+    /// Where a conversation can go back to: each message of the user's in
+    /// it as the harness keeps it now, oldest first, and whether the
+    /// conversation and the files can each go back to before it. None by
+    /// default, which the window draws as a conversation that cannot go
+    /// back.
+    fn points(
+        &self,
+        _ctx: &RecordsCtx,
+        _project: &Path,
+        _cwd: Option<&Path>,
+        _session: &str,
+    ) -> Result<Points, String> {
+        Ok(Points::default())
+    }
+
+    /// How a conversation goes back to before `message`, the conversation
+    /// with `conversation` and the files with `files`, and the entry it is
+    /// held at already. Fails, with nothing changed, where it cannot go
+    /// back there, and by default.
+    #[allow(clippy::too_many_arguments)]
+    fn back(
+        &self,
+        ctx: &RecordsCtx,
+        _project: &Path,
+        _cwd: Option<&Path>,
+        _session: &str,
+        _message: &str,
+        _conversation: bool,
+        _files: bool,
+    ) -> Result<GoingBack, String> {
+        Err(cannot_go_back(ctx.harness.id))
+    }
+
+    /// The tokens and context of a conversation's last turn, for the usage
+    /// log of a session in a terminal. None by default.
+    fn last_turn(
+        &self,
+        _ctx: &RecordsCtx,
+        _project: &Path,
+        _cwd: Option<&Path>,
+        _session: &str,
+    ) -> Option<serde_json::Value> {
+        None
+    }
+}
+
+/// What a conversation is taken up with, for one call to
+/// [`Records::going_on`].
+pub struct TakeUp<'a> {
+    /// Whether notes are switched on. With them off a conversation is
+    /// still looked for, so one nothing is stored under is missing.
+    pub notes_on: bool,
+    /// The session's brief and list, given the time in seconds after which
+    /// a note was kept on a turn the conversation went back on.
+    pub notes: &'a dyn Fn(Option<i64>) -> Option<String>,
+    /// The time, in milliseconds.
+    pub now: u64,
+    /// Whether it goes on from its notes whatever its size and however long
+    /// it rested.
+    pub always: bool,
+}
+
+/// How a conversation goes back, as [`Records::back`] answers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GoingBack {
+    pub back: Back,
+    /// The entry the conversation is held at already, from going back
+    /// before, which it goes on from where it does not go back now.
+    pub held: Option<String>,
 }
 
 /// Claude Code's records: a transcript file per session under the
@@ -131,6 +265,140 @@ impl Records for ClaudeCodeRecords {
         let at = ctx.held.at(session, leaf.as_deref());
         Ok(crate::claude_history::read_until(&path, at.as_deref()))
     }
+
+    /// Whole where the transcript folders could not be read, missing where
+    /// they hold no transcript of it, whole with notes off, and otherwise
+    /// judged and briefed as it stands at the point it is held at.
+    fn going_on(
+        &self,
+        ctx: &RecordsCtx,
+        project: &Path,
+        cwd: Option<&Path>,
+        session: &str,
+        take: &TakeUp,
+    ) -> GoingOn {
+        let path = match crate::claude_history::locate(&ctx.dir, project, cwd, session) {
+            Ok(Some(path)) => path,
+            Ok(None) => return crate::going_on::missing(take.notes),
+            Err(_) => return crate::going_on::whole(),
+        };
+        if !take.notes_on {
+            return crate::going_on::whole();
+        }
+        let leaf = crate::claude_history::leaf(&path);
+        let held = ctx.held.at(session, leaf.as_deref());
+        if take.always {
+            crate::going_on::from_notes(&path, take.notes, take.now, held.as_deref())
+        } else {
+            crate::going_on::judge(&path, take.notes, take.now, held.as_deref())
+        }
+    }
+
+    /// Held until the transcript holds the cut, which Claude Code writes
+    /// with the next message sent from the point.
+    fn held(
+        &self,
+        ctx: &RecordsCtx,
+        project: &Path,
+        cwd: Option<&Path>,
+        session: &str,
+    ) -> Option<String> {
+        let path = crate::claude_history::find(&ctx.dir, project, cwd, session)?;
+        let leaf = crate::claude_history::leaf(&path);
+        ctx.held.at(session, leaf.as_deref())
+    }
+
+    fn leaf(
+        &self,
+        ctx: &RecordsCtx,
+        project: &Path,
+        cwd: Option<&Path>,
+        session: &str,
+    ) -> Option<String> {
+        crate::claude_history::find(&ctx.dir, project, cwd, session)
+            .and_then(|path| crate::claude_history::leaf(&path))
+    }
+
+    /// Read from the transcript, as far as the point the conversation is
+    /// held at. A message after a compaction cannot take the conversation
+    /// back to before it.
+    fn points(
+        &self,
+        ctx: &RecordsCtx,
+        project: &Path,
+        cwd: Option<&Path>,
+        session: &str,
+    ) -> Result<Points, String> {
+        let Some(path) = crate::claude_history::find(&ctx.dir, project, cwd, session) else {
+            return Ok(Points::default());
+        };
+        let leaf = crate::claude_history::leaf(&path);
+        let at = ctx.held.at(session, leaf.as_deref());
+        let Some(marks) = crate::claude_history::marks(&path, at.as_deref()) else {
+            return Ok(Points {
+                points: Vec::new(),
+                why: Some(UNFOLLOWED.into()),
+            });
+        };
+        Ok(Points {
+            points: marks
+                .into_iter()
+                .map(|mark| Point {
+                    message: mark.message,
+                    conversation: mark.resumable,
+                    files: mark.files,
+                    why: (!mark.resumable).then(|| COMPACTED.to_string()),
+                })
+                .collect(),
+            why: None,
+        })
+    }
+
+    /// By starting again from the entry before the message, or with the
+    /// files alone where the conversation stays.
+    #[allow(clippy::too_many_arguments)]
+    fn back(
+        &self,
+        ctx: &RecordsCtx,
+        project: &Path,
+        cwd: Option<&Path>,
+        session: &str,
+        message: &str,
+        conversation: bool,
+        files: bool,
+    ) -> Result<GoingBack, String> {
+        let path = crate::claude_history::find(&ctx.dir, project, cwd, session).ok_or(UNSAID)?;
+        let leaf = crate::claude_history::leaf(&path);
+        let held = ctx.held.at(session, leaf.as_deref());
+        let mark = crate::claude_history::marks(&path, held.as_deref())
+            .ok_or(UNFOLLOWED)?
+            .into_iter()
+            .find(|mark| mark.message == message)
+            .ok_or(UNSAID)?;
+        if files && !mark.files {
+            return Err("Claude Code kept no files from before this message.".into());
+        }
+        let back = if !conversation {
+            Back::Files
+        } else if !mark.resumable {
+            return Err(COMPACTED.into());
+        } else {
+            Back::Entry(mark.at)
+        };
+        Ok(GoingBack { back, held })
+    }
+
+    /// Read from the transcript.
+    fn last_turn(
+        &self,
+        ctx: &RecordsCtx,
+        project: &Path,
+        cwd: Option<&Path>,
+        session: &str,
+    ) -> Option<serde_json::Value> {
+        crate::claude_history::find(&ctx.dir, project, cwd, session)
+            .and_then(|path| crate::usage::last_turn(&path))
+    }
 }
 
 /// Codex's records: its index of threads under its home, and each
@@ -164,6 +432,89 @@ impl Records for CodexRecords {
     ) -> Result<History, String> {
         crate::codex_history::read_thread(ctx.vars, ctx.given.as_deref(), project, cwd, session)
     }
+
+    /// Missing where the index has no such thread, whole with notes off or
+    /// where it has no rollout, and otherwise judged from the rollout. A
+    /// Codex conversation is never held at a point.
+    fn going_on(
+        &self,
+        ctx: &RecordsCtx,
+        _project: &Path,
+        _cwd: Option<&Path>,
+        session: &str,
+        take: &TakeUp,
+    ) -> GoingOn {
+        if crate::codex::thread_missing(&ctx.dir, session) {
+            return crate::going_on::missing(take.notes);
+        }
+        if !take.notes_on {
+            return crate::going_on::whole();
+        }
+        let Some(rollout) = crate::codex::rollout_path(&ctx.dir, session) else {
+            return crate::going_on::whole();
+        };
+        crate::going_on::judge_rollout(&rollout, take.notes, take.now, take.always)
+    }
+
+    /// Read through a Codex of its own, as a history is, which takes a
+    /// second or two. A message taken into a turn that was running goes
+    /// back with the message that began it.
+    fn points(
+        &self,
+        ctx: &RecordsCtx,
+        project: &Path,
+        cwd: Option<&Path>,
+        session: &str,
+    ) -> Result<Points, String> {
+        let (marks, why) =
+            crate::codex_history::marks(ctx.vars, ctx.given.as_deref(), project, cwd, session)?;
+        Ok(Points {
+            points: marks
+                .into_iter()
+                .map(|mark| Point {
+                    message: mark.message,
+                    conversation: mark.first,
+                    files: false,
+                    why: (!mark.first).then(|| TAKEN_INTO.to_string()),
+                })
+                .collect(),
+            why: why.map(str::to_string),
+        })
+    }
+
+    /// In the running process, to before the turn the message began. Codex
+    /// puts no files back.
+    #[allow(clippy::too_many_arguments)]
+    fn back(
+        &self,
+        ctx: &RecordsCtx,
+        project: &Path,
+        cwd: Option<&Path>,
+        session: &str,
+        message: &str,
+        _conversation: bool,
+        files: bool,
+    ) -> Result<GoingBack, String> {
+        if files {
+            return Err(crate::codex_app_server::NO_FILES.into());
+        }
+        let (marks, why) =
+            crate::codex_history::marks(ctx.vars, ctx.given.as_deref(), project, cwd, session)?;
+        if let Some(why) = why {
+            return Err(why.into());
+        }
+        let mark = marks
+            .into_iter()
+            .find(|mark| mark.message == message)
+            .ok_or(UNSAID)?;
+        if !mark.first {
+            return Err(TAKEN_INTO.into());
+        }
+        Ok(GoingBack {
+            back: Back::Turn(mark.turn),
+            held: None,
+        })
+    }
 }
 
 #[cfg(test)]
@@ -174,7 +525,7 @@ mod tests {
 
     const HOME: &str = "/home/u";
 
-    fn vars(harness: &Harness, value: Option<&str>) -> HashMap<String, String> {
+    fn vars(harness: &'static Harness, value: Option<&str>) -> HashMap<String, String> {
         value
             .map(|value| (harness.dir_var.to_string(), value.to_string()))
             .into_iter()
@@ -182,7 +533,7 @@ mod tests {
     }
 
     fn context<'a>(
-        harness: &Harness,
+        harness: &'static Harness,
         config_dir: Option<&str>,
         vars: &'a HashMap<String, String>,
         held: &'a Held,

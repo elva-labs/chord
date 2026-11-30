@@ -255,6 +255,17 @@ pub struct GoingOn {
     pub missing: bool,
 }
 
+/// A conversation taken up whole, as it is kept.
+pub fn whole() -> GoingOn {
+    GoingOn {
+        context: None,
+        idle: None,
+        goes_on: false,
+        briefing: None,
+        missing: false,
+    }
+}
+
 /// What the window is told of a conversation nothing is stored under: it
 /// is missing, and its notes, where it has any, are a briefing to go on
 /// with.
