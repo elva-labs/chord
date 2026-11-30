@@ -24,7 +24,7 @@ import {
   workflowsKnown,
 } from "$lib/workflows.svelte";
 import { persist } from "$lib/persist";
-import { compactAt } from "$lib/compactAt.svelte";
+import { compactFigure } from "$lib/compactAt.svelte";
 import { identifiedZoom } from "$lib/zoom.svelte";
 import { HARNESSES, harnessLabel, harnessProfile, installed } from "$lib/harness.svelte";
 import { attention } from "$lib/attention.svelte";
@@ -2068,15 +2068,22 @@ export function toldFor(session: Session): Told {
           startOnly: startsOnly(session.workflow),
         }),
     ...(afresh ? { afresh: true } : {}),
-    ...(session.agent === "claude-code" ? spending(starterOf(session.key) !== null) : {}),
+    ...(session.agent === "claude-code" ? spending(session) : {}),
   };
 }
 
+/** Where a Claude Code session compacts by the settings now: the figure
+    for started sessions where another session started it, else the one
+    for the user's own, or null for Claude Code's own limit. */
+export function compactsAt(session: Session): number | null {
+  return compactFigure(starterOf(session.key) !== null ? "started" : "own");
+}
+
 /** Where a Claude Code session compacts and how long it keeps its cache:
-    the settings' figure for a started session or the user's own, and the
-    short cache for a started one. */
-function spending(started: boolean): Told {
-  const tokens = started ? compactAt.started : compactAt.own;
+    where the settings say, and the short cache for a started one. */
+function spending(session: Session): Told {
+  const started = starterOf(session.key) !== null;
+  const tokens = compactsAt(session);
   return {
     ...(tokens === null ? {} : { compactAt: tokens }),
     ...(started ? { cacheTtl: STARTED_CACHE } : {}),
@@ -2817,6 +2824,14 @@ export function onClosed(handler: ((session: Session) => void) | null) {
   closing = handler ?? (() => {});
 }
 
+/** Whether an integrated row's run is being started again: such a row is
+    not reopened the other way until its next run is up. */
+let startingAgain: (key: string) => boolean = () => false;
+
+export function onStartingAgain(handler: (key: string) => boolean) {
+  startingAgain = handler;
+}
+
 /** What stops an integrated session's agent and keeps its row, whose run
     then ends as any run does. */
 let haltIntegrated: (session: Session) => void = () => {};
@@ -2881,12 +2896,13 @@ export function runEnded(key: string): boolean {
  * The way a row can be reopened the other way: integrated for a terminal
  * session whose agent can run so, a terminal for an integrated one. Null
  * where it cannot be: its agent runs one way only, its conversation's id
- * is not known yet, a start or a reopen of it is on its way, or it waits on
- * the user's word about a workflow it lost.
+ * is not known yet, a start, a reopen or a start again of it is on its
+ * way, or it waits on the user's word about a workflow it lost.
  */
 export function otherWayFor(session: Session): SessionKind | null {
   if (session.id === null || !canIntegrate(session.agent)) return null;
   if (session.status === "starting" || session.workflowLost !== null || reopening.has(session.key)) return null;
+  if (startingAgain(session.key)) return null;
   return session.kind === "terminal" ? "integrated" : "terminal";
 }
 

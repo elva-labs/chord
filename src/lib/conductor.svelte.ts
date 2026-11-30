@@ -122,6 +122,7 @@ import {
   onOfferedRan,
   send as sendIntegrated,
   sendAsWorkbench,
+  takesMessage,
   userWaiting,
   userWriting,
 } from "$lib/integrated.svelte";
@@ -3825,7 +3826,7 @@ async function sendText(request: Placed): Promise<Answered> {
   // sent while it works waits for its turn. A terminal one takes a line.
   const integrated = session.kind === "integrated";
   const reachable = (row: Session) =>
-    row.status === "running" && (integrated ? handleOf(row.key) !== null : row.ptyId !== null);
+    integrated ? takesMessage(row.key) : row.status === "running" && row.ptyId !== null;
   const unreachable = () =>
     refused(
       integrated

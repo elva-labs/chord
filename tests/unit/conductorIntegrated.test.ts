@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { flushSync } from "svelte";
 import type { ConductRequest } from "$lib/core";
 import { allow, conductor, handle, offeredRanAnswer, refuse, resetConductor, START_WAIT, STOP_WHEN_DONE, stopStarted, unheard, USER_WROTE, WAKE_AFTER, WAKES_MAX, watchStops } from "$lib/conductor.svelte";
@@ -15,6 +15,7 @@ import { OUTCOME_ASK, REPORTS_HEAD, spoken, wakeShown } from "$lib/instructions"
 import { accounts, reset as resetAccounts } from "$lib/accounts.svelte";
 import { keepMode, resetModes } from "$lib/sessionModes";
 import { BOUNDED, FORGED } from "../forgedName";
+import { compactAt, resetCompactAt } from "$lib/compactAt.svelte";
 
 // The orchestrator's tools with a session that runs integrated: it is
 // started, sent to, read, waited on and stopped as a terminal one is, with
@@ -612,6 +613,10 @@ describe("the orchestrator's tools with an integrated session", () => {
       });
 
       it("is woken though another session started it, and not again until a turn it did not start once it has been woken WAKES_MAX times", async () => {
+        // Started on the figure a started session compacts at, so counting
+        // it as started changes nothing its run was given.
+        compactAt.own = 300_000;
+        onTestFinished(resetCompactAt);
         const { key, kid, handle: core } = await idle();
         const top = create(A, null, "claude-code", null);
         started(top.key, "pty-top", "top-1");

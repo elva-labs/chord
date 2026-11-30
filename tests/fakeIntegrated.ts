@@ -65,6 +65,9 @@ export type IntegratedCall =
     a fresh start says none and `ready` says the agent's. */
 export interface FakeIntegratedOptions {
   holding?: boolean;
+  /** The user's own Claude Code figure to compact at wins over any start
+      gives, as the core finds where it is set. */
+  compactsAsSet?: boolean;
   mints?: boolean;
   /** A mode the agent reports from its own configuration, whatever the
       start asked for, and which the list of modes does not hold. */
@@ -853,6 +856,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
         resumedAt: session.resumedAt,
         tasks: [...session.starts.values()],
         commands: [...session.ran.values()].map((ran) => ({ ...ran })),
+        ...compactionOf(session.started),
       };
     },
 
@@ -1468,7 +1472,13 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
       commands: codex ? [] : COMMANDS,
     };
     sessions.get(id)!.heldReady = ready;
-    return { id, sessionId };
+    return { id, sessionId, ...compactionOf(startOptions) };
+  }
+
+  /** Where a start was given to compact, as the core answers it. */
+  function compactionOf(startOptions: IntegratedStartOptions) {
+    const asSet = startOptions.agent !== "codex" && options.compactsAsSet === true;
+    return { compactAt: asSet ? null : (startOptions.compactAt ?? null), compactsAsSet: asSet };
   }
 
   /** Says a session just made is ready, unless the test holds it. */
