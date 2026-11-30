@@ -3439,6 +3439,85 @@ fn a_folder_reset_carries_its_asks_on_unless_its_last_verdict_approved() {
 }
 
 #[test]
+fn a_change_verdict_that_names_no_folder_counts_in_every_folder() {
+    let (home, dir) = started("rounds-no-folder", QUICK_FIX, &[("rev", "Reviewer", true)]);
+    let trees = developers(home.path(), &dir, &["one", "two"]);
+    let file = folder(home.path()).join(FILE);
+    let unnamed = || {
+        Connection::open(&file)
+            .unwrap()
+            .execute("UPDATE verdicts SET folder = NULL", [])
+            .unwrap();
+    };
+    asked_in(home.path(), &trees[0]).unwrap();
+    unnamed();
+    let asks = |home: &Path| -> Vec<(u32, bool)> {
+        change_gate(home)
+            .folders
+            .iter()
+            .map(|f| (f.asks, f.at_limit))
+            .collect()
+    };
+    assert_eq!(asks(home.path()), [(1, false), (1, false)]);
+    for round in 2..=ROUNDS {
+        write(&trees[1], "src/two.rs", &format!("// round {round}\n"));
+        asked_in(home.path(), &trees[1]).unwrap();
+    }
+    unnamed();
+    assert_eq!(asks(home.path()), [(ROUNDS, true), (ROUNDS, true)]);
+    let refused = given_in(home.path(), Some(&trees[0])).unwrap_err();
+    assert!(
+        refused.contains("so it takes no verdict there"),
+        "{refused}"
+    );
+    for tree_dir in trees {
+        let _ = std::fs::remove_dir_all(&tree_dir);
+    }
+}
+
+#[test]
+fn a_keep_is_refused_in_a_folder_at_its_limit_while_the_gate_goes_on_in_another() {
+    let (home, dir) = started("keep-at-limit", QUICK_FIX, &[("rev", "Reviewer", true)]);
+    let trees = developers(home.path(), &dir, &["a", "b", "c"]);
+    for round in 1..ROUNDS {
+        write(&trees[0], "src/a.rs", &format!("// round {round}\n"));
+        asked_in(home.path(), &trees[0]).unwrap();
+    }
+    given_in(home.path(), Some(&trees[0])).unwrap();
+    asked_in(home.path(), &trees[1]).unwrap();
+    git(
+        &dir,
+        &["worktree", "remove", "--force", &trees[1].to_string_lossy()],
+    );
+    write(&trees[0], "src/a.rs", "// renamed\n");
+    let gate = change_gate(home.path());
+    let standings: Vec<(Standing, u32, bool)> = gate
+        .folders
+        .iter()
+        .map(|f| (f.standing, f.asks, f.at_limit))
+        .collect();
+    assert_eq!(
+        standings,
+        [
+            (Standing::OutOfDate, ROUNDS, true),
+            (Standing::Waiting, 1, false)
+        ]
+    );
+    assert!(!gate.at_limit);
+    let refused = kept_in(home.path(), &trees[0], "A rename.").unwrap_err();
+    assert_eq!(
+        refused,
+        format!(
+            "Reviewer's gate asked for changes to the change in {} as many times as its rounds and waits for the user there, so the lead keeps none of it there.",
+            trees[0].display()
+        )
+    );
+    for tree_dir in trees {
+        let _ = std::fs::remove_dir_all(&tree_dir);
+    }
+}
+
+#[test]
 fn a_keep_in_two_folders_names_the_folder_and_the_gate_stands_kept_once_none_is_open() {
     let (home, dir) = started("keep-two", QUICK_FIX, &[("rev", "Reviewer", true)]);
     let tree_dir = worktree(&dir, "work");
