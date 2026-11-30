@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::adapter::{CLAUDE_CONFIG_VAR, CODEX_HOME_VAR};
+use crate::adapter::{CLAUDE_CODE_HARNESS, CLAUDE_CONFIG_VAR, CODEX_HARNESS, CODEX_HOME_VAR};
 
 /// The directories of one account, as the window gives them.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -89,7 +89,8 @@ fn launch_dir(home: &Path, env: &HashMap<String, String>, var: &str) -> Option<P
 pub fn claude_dir(home: &Path, dir: Option<&str>, env: &HashMap<String, String>) -> PathBuf {
     match dir.filter(|dir| !dir.trim().is_empty()) {
         Some(dir) => expand(home, dir),
-        None => launch_dir(home, env, CLAUDE_CONFIG_VAR).unwrap_or_else(|| home.join(".claude")),
+        None => launch_dir(home, env, CLAUDE_CONFIG_VAR)
+            .unwrap_or_else(|| home.join(CLAUDE_CODE_HARNESS.default_dir)),
     }
 }
 
@@ -114,7 +115,8 @@ const CLAUDE_STATE: &str = ".claude.json";
 pub fn codex_home(home: &Path, dir: Option<&str>, env: &HashMap<String, String>) -> PathBuf {
     match dir.filter(|dir| !dir.trim().is_empty()) {
         Some(dir) => expand(home, dir),
-        None => launch_dir(home, env, CODEX_HOME_VAR).unwrap_or_else(|| home.join(".codex")),
+        None => launch_dir(home, env, CODEX_HOME_VAR)
+            .unwrap_or_else(|| home.join(CODEX_HARNESS.default_dir)),
     }
 }
 
