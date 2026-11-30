@@ -349,23 +349,57 @@ pub(crate) const READING_TOOLS: &[&str] = &[
     "TodoWrite",
 ];
 
-/// The agents installed for each harness, in the order a list shows them:
-/// Claude Code's own under `claude_dir`, the project's, then Codex's roles
-/// under `codex_home`, each by name. `home` is the user's, for a path
-/// written with `~`. What cannot be read is left out.
+/// How a harness's own agents are read, for a harness that has agents of
+/// its own. Reached from its adapter, so the core asks each harness the
+/// same way.
+pub trait Agents: Send + Sync {
+    /// The agents installed for the harness, in the order a list shows
+    /// them: under `dir`, its directory under the account a call names, and
+    /// in `project`. `home` is the user's, for a path written with `~`.
+    /// What cannot be read is left out.
+    fn installed(&self, home: &Path, project: &Path, dir: &Path) -> Vec<InstalledAgent>;
+}
+
+/// Claude Code's agents: its own under its configuration directory, then
+/// the project's.
+pub struct ClaudeCodeAgents;
+
+pub static CLAUDE_CODE_AGENTS: ClaudeCodeAgents = ClaudeCodeAgents;
+
+impl Agents for ClaudeCodeAgents {
+    fn installed(&self, _home: &Path, project: &Path, dir: &Path) -> Vec<InstalledAgent> {
+        let mut agents = claude_agents(&dir.join("agents"), Source::Claude, None);
+        agents.extend(claude_agents(
+            &project.join(".claude").join("agents"),
+            Source::Project,
+            Some(project),
+        ));
+        agents
+    }
+}
+
+/// Codex's roles, under its home.
+pub struct CodexAgents;
+
+pub static CODEX_AGENTS: CodexAgents = CodexAgents;
+
+impl Agents for CodexAgents {
+    fn installed(&self, home: &Path, _project: &Path, dir: &Path) -> Vec<InstalledAgent> {
+        codex_agents(home, dir)
+    }
+}
+
+/// Both harnesses' agents as a list shows them: Claude Code's own under
+/// `claude_dir`, the project's, then Codex's roles under `codex_home`.
+#[cfg(test)]
 pub fn installed(
     home: &Path,
     project: &Path,
     claude_dir: &Path,
     codex_home: &Path,
 ) -> Vec<InstalledAgent> {
-    let mut agents = claude_agents(&claude_dir.join("agents"), Source::Claude, None);
-    agents.extend(claude_agents(
-        &project.join(".claude").join("agents"),
-        Source::Project,
-        Some(project),
-    ));
-    agents.extend(codex_agents(home, codex_home));
+    let mut agents = CLAUDE_CODE_AGENTS.installed(home, project, claude_dir);
+    agents.extend(CODEX_AGENTS.installed(home, project, codex_home));
     agents
 }
 

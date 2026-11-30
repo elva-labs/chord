@@ -63,19 +63,6 @@ pub const HELD: &str = "held";
 /// Why a terminal resume of a held conversation is refused.
 const TERMINAL_HELD: &str = "This conversation went back to an earlier message, and a terminal would bring back what that left out. Send it a message in Chord first, or agree to bring that back.";
 
-/// Why a message cannot be gone back to: it is not in the conversation.
-const UNSAID: &str = "That message is not in the conversation as the agent keeps it.";
-
-/// Why no message of a Claude Code conversation can be gone back to.
-const UNFOLLOWED: &str = "Claude Code's record of this conversation could not be followed.";
-
-/// Why a Claude Code conversation cannot go back to before a message.
-const COMPACTED: &str =
-    "The conversation was compacted after this message, so it cannot go back to before it.";
-
-/// Why a Codex conversation cannot go back to before a message alone.
-const TAKEN_INTO: &str = "Codex took this message into a turn that was running, which goes back with the message that began it.";
-
 /// Why a start is refused that names both a team for its run and the run
 /// it is started in: a session is the lead of one run or a member of one.
 const TEAM_AND_JOINING: &str =
@@ -1013,10 +1000,10 @@ impl Core {
         };
         // A conversation held at the point it went back to goes on from
         // there.
-        let at = match &run.session {
-            Some(session) if agent == crate::claude_stream::AGENT => self.held_at(&run, session),
-            _ => None,
-        };
+        let at = run
+            .session
+            .as_deref()
+            .and_then(|session| self.held_at(&run, session));
         self.start_run(run, at)
     }
 
@@ -1552,9 +1539,11 @@ impl Core {
         crate::codex_profiles::settings(&account::codex_home(home, config_dir, vars), profile)
     }
 
-    /// The agents installed for each harness: Claude Code's under the
-    /// account whose configuration directory is given, or its own, then the
-    /// project's, then Codex's roles under the account's home, or its own.
+    /// The agents installed for each harness, harness by harness in the
+    /// order they are offered, each as its adapter reads them: Claude
+    /// Code's under the account whose configuration directory is given, or
+    /// its own, then the project's, then Codex's roles under the account's
+    /// home, or its own.
     pub fn installed_agents(
         &self,
         project: &Path,
@@ -1565,12 +1554,21 @@ impl Core {
             return Vec::new();
         };
         let vars = &env::environment().vars;
-        crate::agents::installed(
-            home,
-            project,
-            &account::claude_dir(home, claude_dir, vars),
-            &account::codex_home(home, codex_home, vars),
-        )
+        adapter::adapters()
+            .filter_map(|adapter| {
+                let agents = adapter.agents()?;
+                // The call names an account's directory for Claude Code and
+                // for Codex alone; any other harness reads its own.
+                let given = match adapter.id() {
+                    crate::claude_stream::AGENT => claude_dir,
+                    crate::codex_app_server::AGENT => codex_home,
+                    _ => None,
+                };
+                let dir = account::harness_dir(adapter.harness(), home, given, vars);
+                Some(agents.installed(home, project, &dir))
+            })
+            .flatten()
+            .collect()
     }
 
     /// What a conversation said and did before, read from where its agent
@@ -1604,29 +1602,38 @@ impl Core {
         &'static dyn crate::records::Records,
         crate::records::RecordsCtx<'_>,
     )> {
+        self.records_in(agent, config_dir, || &env::environment().vars)
+    }
+
+    /// A harness's records as [`Core::records`] gives them, its account's
+    /// directory found in `vars` where none is named.
+    fn records_in<'a>(
+        &'a self,
+        agent: &str,
+        config_dir: Option<&str>,
+        vars: impl FnOnce() -> &'a HashMap<String, String>,
+    ) -> Option<(
+        &'static dyn crate::records::Records,
+        crate::records::RecordsCtx<'a>,
+    )> {
         let home = self.home.as_deref()?;
         let adapter = adapter_for(agent)?;
         let records = adapter.records()?;
-        let ctx = crate::records::RecordsCtx::new(
-            adapter.harness(),
-            home,
-            config_dir,
-            &env::environment().vars,
-            &self.held,
-        );
+        let vars = vars();
+        let ctx =
+            crate::records::RecordsCtx::new(adapter.harness(), home, config_dir, vars, &self.held);
         Some((records, ctx))
     }
 
     /// How a session's conversation is taken up again: whole, or for a
-    /// Claude Code or Codex conversation that is cold and large, as a
-    /// fresh one from the briefing this answers with. With `always` it
-    /// goes on from the briefing whatever its size and however long it
-    /// rested. Whole for any other agent, for a stored conversation while
-    /// notes are switched off, and for a Codex conversation whose index
-    /// cannot be read. Missing only where the folders it would be stored in
-    /// were read and hold nothing of it, with its notes alone as the
-    /// briefing while notes are on and none while they are off; whole
-    /// where they could not be read.
+    /// conversation that is cold and large, as a fresh one from the
+    /// briefing this answers with, as the harness's records judge it. With
+    /// `always` it goes on from the briefing whatever its size and however
+    /// long it rested. Whole for a harness whose records are not read here,
+    /// and for a stored conversation while notes are switched off. Missing
+    /// only where the records were read and hold nothing of it, with its
+    /// notes alone as the briefing while notes are on and none while they
+    /// are off; whole where they could not be read.
     #[allow(clippy::too_many_arguments)]
     pub fn taken_up(
         &self,
@@ -1638,15 +1645,8 @@ impl Core {
         token: &str,
         always: bool,
     ) -> Result<crate::going_on::GoingOn, String> {
-        let whole = crate::going_on::GoingOn {
-            context: None,
-            idle: None,
-            goes_on: false,
-            briefing: None,
-            missing: false,
-        };
         let Some(home) = self.home.as_ref() else {
-            return Ok(whole);
+            return Ok(crate::going_on::whole());
         };
         // With notes switched off a conversation is still looked for, so one
         // nothing is stored under is missing, with no briefing.
@@ -1656,42 +1656,16 @@ impl Core {
                 .then(|| crate::notes::briefing_since(home, token, since))
                 .flatten()
         };
-        let environment = env::environment();
-        let now = crate::notes::now() as u64 * 1000;
-        if agent == "codex" {
-            let codex_home = account::codex_home(home, config_dir, &environment.vars);
-            if crate::codex::thread_missing(&codex_home, session) {
-                return Ok(crate::going_on::missing(notes));
-            }
-            if !notes_on {
-                return Ok(whole);
-            }
-            let Some(rollout) = crate::codex::rollout_path(&codex_home, session) else {
-                return Ok(whole);
-            };
-            return Ok(crate::going_on::judge_rollout(&rollout, notes, now, always));
-        }
-        if agent != "claude-code" {
-            return Ok(whole);
-        }
-        let dir = account::claude_dir(home, config_dir, &environment.vars);
-        let path = match crate::claude_history::locate(&dir, project, cwd, session) {
-            Ok(Some(path)) => path,
-            Ok(None) => return Ok(crate::going_on::missing(notes)),
-            Err(_) => return Ok(whole),
+        let Some((records, ctx)) = self.records(agent, config_dir) else {
+            return Ok(crate::going_on::whole());
         };
-        if !notes_on {
-            return Ok(whole);
-        }
-        // A conversation held at a point it went back to is judged and
-        // briefed as it stands there.
-        let leaf = crate::claude_history::leaf(&path);
-        let held = self.held.at(session, leaf.as_deref());
-        Ok(if always {
-            crate::going_on::from_notes(&path, notes, now, held.as_deref())
-        } else {
-            crate::going_on::judge(&path, notes, now, held.as_deref())
-        })
+        let take = crate::records::TakeUp {
+            notes_on,
+            notes: &notes,
+            now: crate::notes::now() as u64 * 1000,
+            always,
+        };
+        Ok(records.going_on(&ctx, project, cwd, session, &take))
     }
 
     /// How an integrated session that runs was started.
@@ -1704,96 +1678,25 @@ impl Core {
             .ok_or_else(|| "no such session".to_string())
     }
 
-    /// The transcript of a Claude Code conversation a run is on.
-    fn transcript(&self, run: &Run, session: &str) -> Option<PathBuf> {
-        let home = self.home.as_deref()?;
-        let dir = account::claude_dir(home, run.config_dir.as_deref(), &env::environment().vars);
-        crate::claude_history::find(&dir, &run.project, run.cwd.as_deref(), session)
-    }
-
-    /// The entry a Claude Code conversation is held at, where it went back
-    /// and has not gone on since.
+    /// The entry a run's conversation is held at, where it went back and
+    /// has not gone on since.
     fn held_at(&self, run: &Run, session: &str) -> Option<String> {
-        let path = self.transcript(run, session)?;
-        let leaf = crate::claude_history::leaf(&path);
-        self.held.at(session, leaf.as_deref())
-    }
-
-    /// The messages of a Codex thread, read by a Codex of its own.
-    fn codex_marks(
-        &self,
-        run: &Run,
-        thread: &str,
-    ) -> Result<(Vec<crate::codex_history::Mark>, Option<&'static str>), String> {
-        let environment = env::environment();
-        let config_dir = run
-            .config_dir
-            .as_deref()
-            .filter(|dir| !dir.trim().is_empty())
-            .zip(self.home.as_deref())
-            .map(|(dir, home)| account::expand(home, dir));
-        crate::codex_history::marks(
-            &environment.vars,
-            config_dir.as_deref(),
-            &run.project,
-            run.cwd.as_deref(),
-            thread,
-        )
+        let (records, ctx) = self.records(&run.agent, run.config_dir.as_deref())?;
+        records.held(&ctx, &run.project, run.cwd.as_deref(), session)
     }
 
     /// Where an integrated session's conversation can go back to: each
     /// message of the user's in it as its agent keeps it now, oldest first,
     /// and whether the conversation and the files can each go back to
-    /// before it. Claude Code's are read from its transcript, as far as the
-    /// point the conversation is held at; Codex's through a Codex of its
-    /// own, which takes a second or two.
+    /// before it, as the harness's records say. None for a harness whose
+    /// records are not read here.
     pub fn integrated_rewind_points(&self, id: &str) -> Result<crate::integrated::Points, String> {
-        use crate::integrated::{Point, Points};
         let run = self.run(id)?;
         let session = crate::integrated::conversation(&self.integrated, id)?;
-        match run.agent.as_str() {
-            crate::claude_stream::AGENT => {
-                let Some(path) = self.transcript(&run, &session) else {
-                    return Ok(Points::default());
-                };
-                let leaf = crate::claude_history::leaf(&path);
-                let at = self.held.at(&session, leaf.as_deref());
-                let Some(marks) = crate::claude_history::marks(&path, at.as_deref()) else {
-                    return Ok(Points {
-                        points: Vec::new(),
-                        why: Some(UNFOLLOWED.into()),
-                    });
-                };
-                Ok(Points {
-                    points: marks
-                        .into_iter()
-                        .map(|mark| Point {
-                            message: mark.message,
-                            conversation: mark.resumable,
-                            files: mark.files,
-                            why: (!mark.resumable).then(|| COMPACTED.to_string()),
-                        })
-                        .collect(),
-                    why: None,
-                })
-            }
-            crate::codex_app_server::AGENT => {
-                let (marks, why) = self.codex_marks(&run, &session)?;
-                Ok(Points {
-                    points: marks
-                        .into_iter()
-                        .map(|mark| Point {
-                            message: mark.message,
-                            conversation: mark.first,
-                            files: false,
-                            why: (!mark.first).then(|| TAKEN_INTO.to_string()),
-                        })
-                        .collect(),
-                    why: why.map(str::to_string),
-                })
-            }
-            _ => Ok(Points::default()),
-        }
+        let Some((records, ctx)) = self.records(&run.agent, run.config_dir.as_deref()) else {
+            return Ok(crate::integrated::Points::default());
+        };
+        records.points(&ctx, &run.project, run.cwd.as_deref(), &session)
     }
 
     /// What putting the files back as they were before a message would
@@ -1832,49 +1735,20 @@ impl Core {
         }
         let run = self.run(id)?;
         let session = crate::integrated::conversation(&self.integrated, id)?;
+        let Some((records, ctx)) = self.records(&run.agent, run.config_dir.as_deref()) else {
+            return Err(crate::records::cannot_go_back(&run.agent));
+        };
         // The entry the conversation is held at already, from going back
         // before, which it goes on from where it does not go back now.
-        let mut held = None;
-        let back = match run.agent.as_str() {
-            crate::claude_stream::AGENT => {
-                let path = self.transcript(&run, &session).ok_or(UNSAID)?;
-                let leaf = crate::claude_history::leaf(&path);
-                held = self.held.at(&session, leaf.as_deref());
-                let mark = crate::claude_history::marks(&path, held.as_deref())
-                    .ok_or(UNFOLLOWED)?
-                    .into_iter()
-                    .find(|mark| mark.message == message)
-                    .ok_or(UNSAID)?;
-                if files.is_some() && !mark.files {
-                    return Err("Claude Code kept no files from before this message.".into());
-                }
-                if !conversation {
-                    Back::Files
-                } else if !mark.resumable {
-                    return Err(COMPACTED.into());
-                } else {
-                    Back::Entry(mark.at)
-                }
-            }
-            crate::codex_app_server::AGENT => {
-                if files.is_some() {
-                    return Err(crate::codex_app_server::NO_FILES.into());
-                }
-                let (marks, why) = self.codex_marks(&run, &session)?;
-                if let Some(why) = why {
-                    return Err(why.into());
-                }
-                let mark = marks
-                    .into_iter()
-                    .find(|mark| mark.message == message)
-                    .ok_or(UNSAID)?;
-                if !mark.first {
-                    return Err(TAKEN_INTO.into());
-                }
-                Back::Turn(mark.turn)
-            }
-            agent => return Err(format!("{agent} cannot go back")),
-        };
+        let crate::records::GoingBack { back, held } = records.back(
+            &ctx,
+            &run.project,
+            run.cwd.as_deref(),
+            &session,
+            message,
+            conversation,
+            files.is_some(),
+        )?;
         let restart = |again: &crate::integrated::Again| self.again(&run, again, held.as_deref());
         let went = crate::integrated::rewind(
             &self.integrated,
@@ -1960,9 +1834,11 @@ impl Core {
             return Ok(None);
         };
         let leaf = self
-            .transcript(run, session)
-            .and_then(|path| crate::claude_history::leaf(&path))
-            .ok_or(UNSAID)?;
+            .records(&run.agent, run.config_dir.as_deref())
+            .and_then(|(records, ctx)| {
+                records.leaf(&ctx, &run.project, run.cwd.as_deref(), session)
+            })
+            .ok_or(crate::records::UNSAID)?;
         self.held.hold(session, at, &leaf);
         Ok(Some(at.to_string()))
     }
@@ -2003,18 +1879,9 @@ impl Core {
         config_dir: Option<&str>,
         vars: &HashMap<String, String>,
     ) -> bool {
-        if agent != crate::claude_stream::AGENT {
-            return false;
-        }
-        let Some(home) = self.home.as_deref() else {
-            return false;
-        };
-        let dir = account::claude_dir(home, config_dir, vars);
-        let Some(path) = crate::claude_history::find(&dir, project, cwd, session) else {
-            return false;
-        };
-        let leaf = crate::claude_history::leaf(&path);
-        self.held.at(session, leaf.as_deref()).is_some()
+        self.records_in(agent, config_dir, || vars)
+            .and_then(|(records, ctx)| records.held(&ctx, project, cwd, session))
+            .is_some()
     }
 
     /// The usage limits of an agent's account on this machine, under the
@@ -2361,10 +2228,11 @@ impl Core {
             .ok_or_else(|| "this core keeps no usage log: it has no home".to_string())?;
         let mut entry = entry;
         if let Some(of) = transcript {
-            let environment = env::environment();
-            let dir = account::claude_dir(home, of.config_dir, &environment.vars);
-            let read = crate::claude_history::find(&dir, of.project, of.cwd, of.session)
-                .and_then(|path| crate::usage::last_turn(&path));
+            // The window names a conversation for the turns of Claude Code's
+            // terminal sessions alone, and the call does not say whose it is.
+            let read = self
+                .records(crate::claude_stream::AGENT, of.config_dir)
+                .and_then(|(records, ctx)| records.last_turn(&ctx, of.project, of.cwd, of.session));
             if let Some(serde_json::Value::Object(read)) = read {
                 entry.extend(read);
             }
@@ -4602,6 +4470,29 @@ mod tests {
         fn records(&self) -> Option<&'static dyn crate::records::Records> {
             Some(&FIXED)
         }
+        fn agents(&self) -> Option<&'static dyn crate::agents::Agents> {
+            Some(&FIXED)
+        }
+    }
+
+    impl crate::agents::Agents for Fixed {
+        fn installed(
+            &self,
+            _home: &Path,
+            _project: &Path,
+            dir: &Path,
+        ) -> Vec<crate::agents::InstalledAgent> {
+            vec![crate::agents::InstalledAgent {
+                source: crate::agents::Source::Project,
+                name: "Fixed agent".into(),
+                description: "Does it.".into(),
+                model: None,
+                effort: None,
+                reads_only: false,
+                text: "You do it.".into(),
+                path: dir.join("agent"),
+            }]
+        }
     }
 
     impl crate::records::Records for Fixed {
@@ -4649,6 +4540,62 @@ mod tests {
                 }],
                 cut: false,
             })
+        }
+        fn going_on(
+            &self,
+            ctx: &crate::records::RecordsCtx,
+            project: &Path,
+            _cwd: Option<&Path>,
+            session: &str,
+            take: &crate::records::TakeUp,
+        ) -> crate::going_on::GoingOn {
+            crate::going_on::GoingOn {
+                goes_on: take.always,
+                briefing: Some(format!(
+                    "{session} of {} in {}",
+                    project.display(),
+                    ctx.dir.display()
+                )),
+                ..crate::going_on::whole()
+            }
+        }
+        fn held(
+            &self,
+            _ctx: &crate::records::RecordsCtx,
+            _project: &Path,
+            _cwd: Option<&Path>,
+            session: &str,
+        ) -> Option<String> {
+            (session == "s-1").then(|| "e-1".to_string())
+        }
+        fn points(
+            &self,
+            _ctx: &crate::records::RecordsCtx,
+            _project: &Path,
+            _cwd: Option<&Path>,
+            session: &str,
+        ) -> Result<crate::integrated::Points, String> {
+            Ok(crate::integrated::Points {
+                points: vec![crate::integrated::Point {
+                    message: format!("{session}: m-1"),
+                    conversation: true,
+                    files: false,
+                    why: None,
+                }],
+                why: None,
+            })
+        }
+        fn back(
+            &self,
+            _ctx: &crate::records::RecordsCtx,
+            _project: &Path,
+            _cwd: Option<&Path>,
+            _session: &str,
+            message: &str,
+            _conversation: bool,
+            _files: bool,
+        ) -> Result<crate::records::GoingBack, String> {
+            Err(format!("{message} is not kept"))
         }
     }
 
@@ -4741,5 +4688,187 @@ mod tests {
                 .unwrap()
                 .is_none());
         }
+    }
+
+    #[test]
+    fn a_harness_s_records_say_how_its_conversations_go_on_and_whether_they_are_held() {
+        let home = Scratch::new("api-records-going-on");
+        adapter::added::add(&FIXED);
+        adapter::added::add(&UNRECORDED);
+        let core = core_at(&home);
+        let project = Path::new("/p/a");
+
+        let taken = core
+            .taken_up(
+                "fixed",
+                project,
+                None,
+                "s-1",
+                Some("~/elsewhere"),
+                "t",
+                true,
+            )
+            .unwrap();
+        assert!(taken.goes_on);
+        assert_eq!(
+            taken.briefing,
+            Some(format!(
+                "s-1 of /p/a in {}",
+                home.join("elsewhere").display()
+            ))
+        );
+        assert!(core.integrated_held("fixed", project, None, "s-1", None));
+        assert!(!core.integrated_held("fixed", project, None, "s-2", None));
+
+        for agent in ["unrecorded", "nobody"] {
+            for always in [false, true] {
+                assert_eq!(
+                    core.taken_up(agent, project, None, "s-1", None, "t", always)
+                        .unwrap(),
+                    crate::going_on::whole()
+                );
+            }
+            assert!(!core.integrated_held(agent, project, None, "s-1", None));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_harness_s_records_say_where_its_conversations_go_back_to() {
+        let home = Scratch::new("api-records-going-back");
+        adapter::added::add(&FIXED);
+        adapter::added::add(&UNRECORDED);
+        let core = core_at(&home);
+        let vars = HashMap::new();
+        let started = crate::integrated::start(
+            Arc::new(Recorder::default()),
+            Arc::clone(&core.integrated),
+            &crate::integrated::tests::Minting,
+            &crate::integrated::tests::bare(&vars),
+            Box::new(|_| {}),
+            Box::new(|_| {}),
+        )
+        .unwrap();
+        crate::integrated::tests::ready(&core.integrated, &started.id, "s-1");
+        let run = |agent: &str| Run {
+            agent: agent.into(),
+            project: PathBuf::from("/p/a"),
+            cwd: None,
+            session: Some("s-1".into()),
+            token: None,
+            model: None,
+            mode: None,
+            effort: None,
+            config_dir: None,
+            profile: None,
+            instructions: None,
+            start_only: false,
+            afresh: false,
+            compact_at: None,
+            cache_ttl: None,
+            reads_only: false,
+            starter: None,
+            made_worktree: false,
+            plugin_start: None,
+            team: None,
+            joining: None,
+            undo: None,
+            compaction: None,
+        };
+
+        core.runs
+            .lock()
+            .unwrap()
+            .insert(started.id.clone(), run("fixed"));
+        let points = core.integrated_rewind_points(&started.id).unwrap();
+        assert_eq!(points.points.len(), 1);
+        assert_eq!(points.points[0].message, "s-1: m-1");
+        assert_eq!(
+            core.integrated_rewind(&started.id, "m-2", true, None)
+                .unwrap_err(),
+            "m-2 is not kept"
+        );
+
+        for agent in ["unrecorded", "nobody"] {
+            core.runs
+                .lock()
+                .unwrap()
+                .insert(started.id.clone(), run(agent));
+            assert_eq!(
+                core.integrated_rewind_points(&started.id).unwrap(),
+                crate::integrated::Points::default()
+            );
+            assert_eq!(
+                core.integrated_rewind(&started.id, "m-1", true, None)
+                    .unwrap_err(),
+                format!("{agent} cannot go back")
+            );
+        }
+        crate::integrated::stop(&core.integrated, &started.id).unwrap();
+    }
+
+    #[test]
+    fn a_harness_s_installed_agents_follow_those_of_the_harnesses_before_it() {
+        let home = Scratch::new("api-installed-agents");
+        let agents = home.join(".claude").join("agents");
+        std::fs::create_dir_all(&agents).unwrap();
+        std::fs::write(
+            agents.join("builder.md"),
+            "---\nname: builder\ndescription: Builds.\n---\nYou build.\n",
+        )
+        .unwrap();
+        let core = core_at(&home);
+        let project = home.join("project");
+        let before = core.installed_agents(&project, None, None);
+        assert_eq!(before.len(), 1);
+
+        adapter::added::add(&UNRECORDED);
+        adapter::added::add(&FIXED);
+        let after = core.installed_agents(&project, None, None);
+        assert_eq!(after.len(), 2);
+        assert_eq!(after[0], before[0]);
+        assert_eq!(after[1].name, "Fixed agent");
+        assert_eq!(after[1].path, home.join(".fixed").join("agent"));
+
+        let named = core.installed_agents(&project, Some("~/c"), Some("~/x"));
+        assert_eq!(named[named.len() - 1].name, "Fixed agent");
+        assert_eq!(
+            named[named.len() - 1].path,
+            home.join(".fixed").join("agent")
+        );
+    }
+
+    #[test]
+    fn an_added_adapter_is_listed_after_the_others_and_never_in_place_of_one() {
+        struct Shadow;
+        static SHADOW_HARNESS: adapter::Harness = adapter::Harness {
+            id: "claude-code",
+            ..FIXED_HARNESS
+        };
+        static SHADOW: Shadow = Shadow;
+        impl adapter::AgentAdapter for Shadow {
+            fn harness(&self) -> &'static adapter::Harness {
+                &SHADOW_HARNESS
+            }
+            fn detect(&self, _vars: &HashMap<String, String>) -> Option<PathBuf> {
+                None
+            }
+            fn launch(&self, _ctx: &LaunchCtx, _session: &str) -> Result<Surface, String> {
+                Err("not started here".into())
+            }
+            fn resume(&self, _ctx: &LaunchCtx, _session: &str) -> Result<Surface, String> {
+                Err("not started here".into())
+            }
+        }
+        adapter::added::add(&SHADOW);
+        adapter::added::add(&FIXED);
+        assert_eq!(adapter::agent_ids(), ["claude-code", "codex", "fixed"]);
+        assert_eq!(
+            adapter::adapter_for("claude-code")
+                .unwrap()
+                .harness()
+                .product,
+            "Claude Code"
+        );
     }
 }

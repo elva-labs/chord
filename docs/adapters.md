@@ -37,19 +37,36 @@ list is that machine's too.
 ## Past sessions and history
 
 Each harness's adapter can give the core a reader of the harness's own
-records, which answers the same four questions for every harness: the past
+records, which answers the same questions for every harness: the past
 sessions of a project, of several projects at once from one read, what the
 harness calls a session now, and what a conversation said before, as the
-events a session of it would have sent. The core asks them through the
-adapter and never chooses a reader by the harness's name. Every call is
+events a session of it would have sent. It also says how a conversation is
+taken up again (whole, missing, or from its notes where it is cold and
+large; see [going on from notes](tokens.md#going-on-from-notes)), the point a conversation is held at after
+going back, the messages a conversation can go back to before and how it
+goes back, and the tokens of the last turn of a session in a terminal for
+its usage log. Each harness checks these in its own order: Claude Code
+finds the transcript first and judges the conversation as it stands at the
+point it is held at, Codex asks its index whether the thread exists before
+it reads the rollout. The core asks them through the adapter and never
+chooses a reader by the harness's name. Every call is
 given the harness's directory under the account it names, resolved from the
 harness's description as [accounts](#accounts) says, and the account's
 directory as the window gave it, which a harness that finds its own home
-reads its history with. A call also gets the captured environment and the
-points conversations are held at after going back. A
-harness whose adapter gives no reader, or an id no adapter has, lists no past
-sessions, has no titles from its records and no history, rather than an
-error.
+reads its history and its points to go back to with. A call also gets the
+captured environment and the points conversations are held at after going
+back. A harness whose adapter gives no reader, or an id no adapter has,
+lists no past sessions, has no titles from its records and no history, is
+taken up whole, is never held, and cannot go back, rather than an error.
+Only Claude Code holds a conversation at a point and gives its terminal
+turns to the usage log; a reader leaves out what its harness does not keep.
+
+The installed agents a session can be started as are read the same way, by
+a reader of the harness's own agents that its adapter gives, harness by
+harness in the order harnesses are offered: Claude Code's own and the
+project's, then Codex's roles. The call that asks for them names an
+account's directory for Claude Code and for Codex; any other harness reads
+its own.
 
 ## Accounts
 
