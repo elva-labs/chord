@@ -88,7 +88,9 @@ pub fn sent(command: &str) -> Option<Vec<Sent>> {
             sent.extend(sent_by(&words)?);
         } else if !(piped
             && !lexer.wrote.contains(&at)
-            && words.first().is_some_and(|name| WRITE_NOTHING.contains(name)))
+            && words
+                .first()
+                .is_some_and(|name| WRITE_NOTHING.contains(name)))
         {
             return None;
         }

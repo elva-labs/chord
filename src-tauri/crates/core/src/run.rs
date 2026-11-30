@@ -47,12 +47,13 @@
 //! lead's done, a pull request, a merge and a push, where a push or a
 //! pull request is held by a gate on the plan, and by a gate on the change
 //! only in the places it is judged in. A push and a pull request send
-//! commits alone, so they are held too while such a place where a gate on
-//! the change stands approved or kept holds work that is not committed. A gate that asked for changes as many times as its rounds
-//! waits for the user, whose waiver, with a reason, is the only way past
-//! it, and lasts for this run. A gate on the change counts its rounds in
-//! each place on its own: one at its limit in a place waits for the user
-//! there and takes no verdict there, and goes on in the others.
+//! commits alone, so they are held too while a place they may send from
+//! holds work that is not committed. A gate that asked for changes as
+//! many times as its rounds waits for the user, whose waiver, with a
+//! reason, is the only way past it, and lasts for this run. A gate on the
+//! change counts its rounds in each place on its own: one at its limit in
+//! a place waits for the user there and takes no verdict there, and goes
+//! on in the others.
 //!
 //! An approval may name follow-ups: small fixes the reviewer needs no
 //! second look at. The lead may keep a gate on the change whose last
@@ -706,12 +707,15 @@ impl State {
     /// where a gate on the change stands approved or kept holds work that
     /// is not committed, and only commits go out.
     pub fn uncommitted_held(&self) -> Option<String> {
-        self.uncommitted_in(&self.places.iter().collect::<Vec<_>>())
+        self.uncommitted_in(&self.places.iter().collect::<Vec<_>>(), true)
     }
 
-    /// [`State::uncommitted_held`] for some of the places alone.
-    fn uncommitted_in(&self, places: &[&Place]) -> Option<String> {
-        let approved = |place: &Place| {
+    /// Why a push or a pull request that may send from `places` is held as
+    /// only commits go out: the files in one of them differ from its
+    /// commit, which then goes out without them. With `approved`, only a
+    /// place where a gate on the change stands approved or kept counts.
+    fn uncommitted_in(&self, places: &[&Place], approved: bool) -> Option<String> {
+        let approved_in = |place: &Place| {
             self.gates
                 .iter()
                 .flat_map(|gate| &gate.folders)
@@ -722,10 +726,15 @@ impl State {
                 .tree
                 .as_ref()
                 .is_ok_and(|tree| place.head.as_ref() != Some(tree))
-                && approved(place)
+                && (!approved || approved_in(place))
         })?;
+        let what = if approved_in(place) {
+            "the approved change"
+        } else {
+            "the work"
+        };
         Some(format!(
-            "Sending is held: the approved change in {} is not all committed, and only commits go out. Commit it, or remove what should not go out.",
+            "Sending is held: {what} in {} is not all committed, and only commits go out. Commit it, or remove what should not go out.",
             place.folder.display()
         ))
     }
@@ -784,15 +793,15 @@ impl State {
 
     /// Why a push or a pull request that sends `sent` is held: a gate on
     /// the plan that is open, a gate on the change open in a place it
-    /// sends from, or approved work there not committed. Where what it
-    /// sends is not known, or is in no place, every place is judged, as
-    /// handing over is.
+    /// sends from, or work there not committed, approved or not. Where
+    /// what it sends is not known, or is in no place, every place is
+    /// judged, as handing over is.
     fn sending_held(&self, sent: Option<&[Sent]>) -> Option<String> {
         let Some(from) = self.sent_from(sent) else {
             return self
                 .handing_over_held()
                 .map(|held| format!("{held} Pushing and opening or merging a pull request wait until every gate passes or the user waives it."))
-                .or_else(|| self.uncommitted_held());
+                .or_else(|| self.uncommitted_in(&self.places.iter().collect::<Vec<_>>(), false));
         };
         let open = self.gates.iter().find_map(|gate| {
             if !gate.standing.open() {
@@ -811,7 +820,7 @@ impl State {
         });
         match open {
             Some(reason) => Some(format!("Handing over is held: {reason}. A push or a pull request waits until every gate passes in the folders on what it sends, or the user waives the gate.")),
-            None => self.uncommitted_in(&from),
+            None => self.uncommitted_in(&from, false),
         }
     }
 

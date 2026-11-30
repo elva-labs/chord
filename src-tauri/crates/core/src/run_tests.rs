@@ -1385,7 +1385,12 @@ fn a_branch_is_looked_for_only_in_the_repository_the_push_runs_in() {
     let copy = Scratch::new("run-by-repository-copy");
     git(
         &dir,
-        &["clone", "-q", &dir.to_string_lossy(), &copy.to_string_lossy()],
+        &[
+            "clone",
+            "-q",
+            &dir.to_string_lossy(),
+            &copy.to_string_lossy(),
+        ],
     );
     git(&copy, &["checkout", "-q", "-b", "one"]);
     assert!(
@@ -1393,7 +1398,10 @@ fn a_branch_is_looked_for_only_in_the_repository_the_push_runs_in() {
         "the copy's branch is none of the run's folders'"
     );
 
-    assert_eq!(command_held(home.path(), "lead", "git push origin one"), None);
+    assert_eq!(
+        command_held(home.path(), "lead", "git push origin one"),
+        None
+    );
     let other = repo("by-repository-other");
     write(&other, "README.md", "other\n");
     commit(&other);
@@ -1411,6 +1419,58 @@ fn a_branch_is_looked_for_only_in_the_repository_the_push_runs_in() {
     assert!(
         every("git push origin one"),
         "with the run in two repositories, the one the push runs in is not known"
+    );
+    for tree_dir in [one, two] {
+        let _ = std::fs::remove_dir_all(&tree_dir);
+    }
+}
+
+#[test]
+fn a_push_by_branch_is_held_while_the_files_there_differ_from_its_commit() {
+    let (home, dir) = started(
+        "uncommitted-by-branch",
+        QUICK_FIX,
+        &[("rev", "Reviewer", true)],
+    );
+    let one = worktree(&dir, "one");
+    let two = worktree(&dir, "two");
+    for (token, tree_dir) in [("dev-one", &one), ("dev-two", &two)] {
+        join(
+            home.path(),
+            "lead",
+            token,
+            "Developer",
+            tree_dir,
+            None,
+            false,
+            "",
+        )
+        .unwrap();
+        write(tree_dir, &format!("src/{token}.rs"), "fn work() {}\n");
+        commit(tree_dir);
+    }
+    given_in(home.path(), Some(&one)).unwrap();
+    git(&two, &["revert", "--no-commit", "HEAD"]);
+    let now = state(home.path(), "lead").unwrap().unwrap();
+    assert_eq!(
+        change_gate(home.path()).folders.len(),
+        1,
+        "nothing changed in two since its base: {:?}",
+        now.places
+    );
+    let held = command_held(home.path(), "dev-two", "git push origin two").unwrap();
+    assert_eq!(
+        held,
+        format!(
+            "Sending is held: the work in {} is not all committed, and only commits go out. Commit it, or remove what should not go out.",
+            two.display()
+        )
+    );
+    assert!(command_held(home.path(), "dev-two", "git push").is_some());
+    git(&two, &["commit", "-qm", "revert"]);
+    assert_eq!(
+        command_held(home.path(), "dev-two", "git push origin two"),
+        None
     );
     for tree_dir in [one, two] {
         let _ = std::fs::remove_dir_all(&tree_dir);

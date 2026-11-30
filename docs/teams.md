@@ -358,12 +358,13 @@ as `git merge b && git push origin main`, one sent by any other program
 or through `sh -c`, a branch no folder of the run is on, one in another
 repository, and every merge of a pull request.
 
-Only commits go out, so an approval of the change holds the hand-over as
-well while the files in that folder differ from its last commit: work
-approved and not yet committed, or committed with more left beside it.
-A push judged by its branch looks only at the folders on it. Commit the
-approved work, or remove what should not go out, and the hand-over is
-free. Uncommitted work does not hold the lead's stop.
+Only commits go out, so a push or a pull request is held as well while
+the files in a folder it may send from differ from that folder's last
+commit, approved or not: work not yet committed, or committed with more
+left beside it. A push judged by its branch looks only at the folders on
+it, and any other at every folder. Commit the work, or remove what should
+not go out, and the hand-over is free. Uncommitted work does not hold the
+lead's stop.
 
 | Hold | Claude Code in Chord | Codex in Chord | Either in a terminal |
 | --- | --- | --- | --- |
