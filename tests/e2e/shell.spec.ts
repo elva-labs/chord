@@ -849,7 +849,8 @@ test.describe("the file viewer", () => {
     await expect(note).toHaveCount(0);
   });
 
-  // A page runs in a frame with no origin; a diagram is drawn in the window.
+  // A page runs in a frame with no origin; a diagram is laid out in one and
+  // shown in the window.
   test("presents an HTML page in a frame of its own and a Mermaid diagram drawn", async ({
     page,
   }) => {

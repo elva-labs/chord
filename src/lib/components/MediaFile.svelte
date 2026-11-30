@@ -2,7 +2,7 @@
   import { untrack } from "svelte";
   import { load, type Loaded } from "$lib/media.svelte";
   import { core } from "$lib/core";
-  import { fences, namesWeb, renderDiagram } from "$lib/mermaid";
+  import { fences, renderDiagram } from "$lib/mermaid";
   import MediaPage from "$lib/components/MediaPage.svelte";
 
   /**
@@ -14,10 +14,10 @@
    * gone shows the copy kept of it, or says it is gone.
    *
    * A document's images from the web are held back until the user loads
-   * them, one at a time or all at once, and a diagram that names the web
-   * until they draw it. What they allowed lasts while this view shows the
-   * same file, by address and by diagram source, so the file drawn again
-   * after a change keeps what was allowed and holds back any new address.
+   * them, one at a time or all at once. What they allowed lasts while this
+   * view shows the same file, by address, so the file drawn again after a
+   * change keeps what was allowed and holds back any new address. A diagram is drawn where
+   * nothing can be fetched (see `renderDiagram`), so it is never held.
    */
 
   interface Props {
@@ -44,18 +44,13 @@
 
   let { path, alt, copy = null, root = null, reload = "", again = "", onshown }: Props = $props();
 
-  /** What the user allowed, for the file it was allowed for: the addresses
-      of images on the web, and the sources of diagrams that name it. */
-  let allowance = $state({ path: "", images: new Set<string>(), diagrams: new Set<string>() });
+  /** The addresses of images on the web the user allowed, for the file
+      they were allowed in. */
+  let allowance = $state({ path: "", images: new Set<string>() });
   let images = $derived(allowance.path === path ? allowance.images : new Set<string>());
-  let diagrams = $derived(allowance.path === path ? allowance.diagrams : new Set<string>());
 
   function allowImages(addresses: string[]) {
-    allowance = { path, images: new Set([...images, ...addresses]), diagrams };
-  }
-
-  function allowDiagram(source: string) {
-    allowance = { path, images, diagrams: new Set([...diagrams, source]) };
+    allowance = { path, images: new Set([...images, ...addresses]) };
   }
 
   let documentElement = $state<HTMLElement>();
@@ -63,7 +58,7 @@
   let loaded = $state<(Loaded & { from?: string }) | null>(null);
 
   /** The diagram drawn, when the file is one: the SVG, or why not. */
-  let drawn = $state<{ svg: string } | { error: string } | null>(null);
+  let drawn = $state.raw<{ svg: SVGSVGElement } | { error: string } | null>(null);
 
   /** Which read is the current one: a slow read of an earlier state must
       not land over a newer one, and stops reading a document's images. */
@@ -86,14 +81,9 @@
     });
   });
 
-  /** A diagram file that names the web, held back until the user draws it. */
-  let diagramHeld = $derived(
-    loaded !== null && "diagram" in loaded && namesWeb(loaded.diagram) && !diagrams.has(loaded.diagram),
-  );
-
   $effect(() => {
     const now = loaded;
-    if (now === null || !("diagram" in now) || diagramHeld) return;
+    if (now === null || !("diagram" in now)) return;
     let current = true;
     void renderDiagram(now.diagram).then((picture) => {
       if (current) drawn = picture;
@@ -126,8 +116,17 @@
     allowImages(addresses);
   }
 
-  /** A held image's Load loads its addresses. A link in a rendered
-      document opens outside, never in this window. */
+  /** A link in a rendered document or a diagram opens outside, never in
+      this window. */
+  function openLink(e: MouseEvent) {
+    const anchor = (e.target as Element | null)?.closest("a");
+    if (anchor === null || anchor === undefined) return;
+    e.preventDefault();
+    const href = anchor.getAttribute("href") ?? "";
+    if (/^https?:\/\//.test(href)) core().openUrl(href).catch(() => {});
+  }
+
+  /** A held image's Load loads its addresses. */
   function onDocumentClick(e: MouseEvent) {
     const target = e.target as HTMLElement | null;
     const button = target?.closest<HTMLElement>("button.held-load");
@@ -140,11 +139,13 @@
       loadHeld(addresses.filter((one): one is string => typeof one === "string"), at);
       return;
     }
-    const anchor = target?.closest("a");
-    if (anchor === null || anchor === undefined) return;
-    e.preventDefault();
-    const href = anchor.getAttribute("href") ?? "";
-    if (/^https?:\/\//.test(href)) core().openUrl(href).catch(() => {});
+    openLink(e);
+  }
+
+  /** A Svelte action: the drawn diagram, in its figure. */
+  function shown(node: HTMLElement, svg: SVGSVGElement) {
+    node.replaceChildren(svg);
+    return { update: (next: SVGSVGElement) => node.replaceChildren(next) };
   }
 </script>
 
@@ -172,7 +173,7 @@
     bind:this={documentElement}
     tabindex="-1"
     onclick={onDocumentClick}
-    use:fences={{ html: loaded.html, allowed: diagrams, allow: allowDiagram }}
+    use:fences={loaded.html}
     data-testid="media-document"
   >
     {@html loaded.html}
@@ -180,26 +181,14 @@
 {:else if "page" in loaded}
   <MediaPage html={loaded.page} title={alt} page={loaded.from ?? path} {again} />
 {:else if "diagram" in loaded}
-  {#if diagramHeld}
-    {@const source = loaded.diagram}
-    <pre class="source">{source}</pre>
-    <div class="held" role="group" aria-label="Diagram not drawn" data-testid="held-diagram">
-      <span class="held-head">Not drawn</span>
-      <span class="held-what">The diagram above names an address on the web, which drawing it could load</span>
-      <button
-        type="button"
-        class="held-load"
-        aria-label="Draw the diagram"
-        onclick={() => allowDiagram(source)}
-        data-testid="held-draw">Draw</button
-      >
-    </div>
-  {:else if drawn === null}
+  {#if drawn === null}
     <p class="empty">Drawing…</p>
   {:else if "error" in drawn}
     <p class="empty" data-testid="media-error">{drawn.error}</p>
   {:else}
-    <figure class="diagram" data-testid="media-diagram">{@html drawn.svg}</figure>
+    <!-- svelte-ignore a11y_click_events_have_key_events -->
+    <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+    <figure class="diagram" data-testid="media-diagram" onclick={openLink} use:shown={drawn.svg}></figure>
   {/if}
 {:else if loaded.mime === "application/pdf"}
   <embed src={loaded.url} type="application/pdf" title={alt} />
@@ -338,9 +327,8 @@
     outline: none;
   }
 
-  /* An image or a diagram held back: a quiet note in the image's place, in
+  /* An image held back: a quiet note in the image's place, in
      the look of what a presented page lists as not loaded. */
-  .held,
   .document :global(.held),
   .held-all {
     display: inline-grid;
@@ -413,21 +401,6 @@
   .document :global(.held-load:hover) {
     color: var(--accent);
     border-color: var(--accent);
-  }
-
-  .document :global(.held-diagram) {
-    display: grid;
-    margin: -0.5em 0 0.9em;
-  }
-
-  .source {
-    margin: 0 0 8px;
-    padding: 10px 12px;
-    font-family: var(--mono);
-    font-size: 12px;
-    background: var(--surface-2);
-    border: 1px solid var(--rule);
-    overflow-x: auto;
   }
 
   .diagram,

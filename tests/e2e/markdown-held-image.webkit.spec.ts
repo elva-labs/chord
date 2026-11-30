@@ -6,7 +6,10 @@ import { installFakeCore, PROJECT, type GitFixture } from "./fake";
  * only once the user loads it. Until then the image's place says where it
  * is from and shows its address; one click loads it, Load all loads every
  * one, and a document drawn again after a change keeps what was loaded and
- * holds back a new address.
+ * holds back a new address. A Mermaid diagram, in a document or a file of
+ * its own, fetches nothing when it is drawn, whatever it names. Every
+ * request that is not to the dev server is watched, in Chromium and in
+ * WebKit, the app's own webview on macOS.
  */
 
 const MOD = "ControlOrMeta";
@@ -48,6 +51,15 @@ async function watch(page: Page): Promise<string[]> {
   );
   return fetched;
 }
+
+/** Diagrams that name the web: by a directive's font, an image shape
+    without slashes, one written with a YAML escape, and a plain one. */
+const DIAGRAMS = [
+  '%%{init: {"fontFamily": "x; background-image: url(https:evil.example/c4)"}}%%\nflowchart LR\nA-->B',
+  'flowchart LR\nA@{ img: "https:evil.example/c6", label: "x" }',
+  'flowchart LR\nA@{ img: "\\x68ttps:evil.example/c7", label: "x" }',
+  'flowchart LR\nA@{ img: "https://evil.example/c8.png", label: "plain" }\nA-->B[Next]',
+];
 
 /** Waits for whatever the page has begun to reach the test. */
 async function settle(page: Page) {
@@ -152,15 +164,59 @@ test("loads nothing a held image's HTML could reach some other way", async ({ pa
       "",
       '<svg><image href="https://track.example/svg.png"/></svg> <iframe src="https://track.example/frame"></iframe>',
       "",
-      "```mermaid",
-      'flowchart TD\n  A@{ img: "https://track.example/node.png", label: "A" }',
-      "```",
     ].join("\n"),
   );
   const document = page.getByTestId("media-document");
   await expect(document.getByRole("heading", { name: "Routes" })).toBeVisible();
   await expect(document.getByTestId("held-image")).toHaveCount(1);
-  await expect(document.getByTestId("held-diagram")).toBeVisible();
+  await settle(page);
+  expect(fetched).toEqual([]);
+});
+
+test("draws a diagram in a document that names the web, and fetches nothing", async ({ page }) => {
+  const fetched = await watch(page);
+  await preview(
+    page,
+    ["# Diagrams", "", ...DIAGRAMS.flatMap((code) => ["```mermaid", code, "```", ""])].join("\n"),
+  );
+  const document = page.getByTestId("media-document");
+  await expect(document.getByRole("heading", { name: "Diagrams" })).toBeVisible();
+  const drawn = document.getByTestId("document-diagram");
+  await expect(drawn).toHaveCount(DIAGRAMS.length);
+  for (const figure of await drawn.all()) await expect(figure.locator("svg")).toBeVisible();
+  await expect(drawn.last()).toContainText("plain");
+  await expect(drawn.last()).toContainText("Next");
+  // Shown with its own style, and nothing in it that loads.
+  await expect(drawn.last().locator("svg > style")).toHaveCount(1);
+  await expect(document.locator("svg image, svg use, svg img")).toHaveCount(0);
+  await expect(page.getByTestId("diagram-frame")).toHaveAttribute("sandbox", "allow-scripts");
+  await settle(page);
+  expect(fetched).toEqual([]);
+});
+
+test("draws a diagram file that names the web, and fetches nothing", async ({ page }) => {
+  const fetched = await watch(page);
+  await installFakeCore(page, { open: [PROJECT], fixture: FIXTURE });
+  await page.goto("/");
+  await expect(page.locator(AGENT)).toBeVisible();
+  const files = DIAGRAMS.map((_, i) => `${PROJECT}/out/d${i}.mmd`);
+  await page.evaluate(
+    ([paths, codes]) => {
+      const w = window as unknown as {
+        __diagrams: Record<string, string>;
+        __presentRequest: (request: unknown) => void;
+      };
+      w.__diagrams = Object.fromEntries(paths.map((path, i) => [path, codes[i]]));
+      w.__presentRequest({ files: paths, caption: "Diagrams.", cwd: paths[0].split("/out/")[0] });
+    },
+    [files, DIAGRAMS] as const,
+  );
+  const drawn = page.getByTestId("media-diagram");
+  await expect(drawn).toHaveCount(DIAGRAMS.length);
+  for (const figure of await drawn.all()) await expect(figure.locator("svg")).toBeVisible();
+  await expect(page.getByTestId("media-error")).toHaveCount(0);
+  await expect(drawn.last()).toContainText("plain");
+  await expect(page.locator("[data-testid='media-diagram'] svg image")).toHaveCount(0);
   await settle(page);
   expect(fetched).toEqual([]);
 });
