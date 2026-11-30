@@ -526,7 +526,10 @@ struct Hooked {
 }
 
 impl Hooked {
-    fn new(inner: MemoryKeychain, hook: impl FnMut(&str, &MemoryKeychain) + Send + 'static) -> Self {
+    fn new(
+        inner: MemoryKeychain,
+        hook: impl FnMut(&str, &MemoryKeychain) + Send + 'static,
+    ) -> Self {
         Hooked {
             inner,
             hook: Mutex::new(Box::new(hook)),
@@ -822,7 +825,9 @@ fn stray_requests_do_not_end_the_wait() {
                     "GET /callback?{query} HTTP/1.1\r\nHost: rebound.example\r\n\r\n"
                 )),
                 raw(format!("GET /callback?{query} HTTP/1.1\r\n\r\n")),
-                raw(format!("GET /callback?{query} HTTP/1.1\r\n{host}{host}\r\n")),
+                raw(format!(
+                    "GET /callback?{query} HTTP/1.1\r\n{host}{host}\r\n"
+                )),
                 at(edited(&|name, value| (name != "code").then_some(value))),
                 at(format!(
                     "{query}&{}",
@@ -1209,7 +1214,9 @@ fn signing_out_wipes_the_keychain_when_the_record_cannot_be_read() {
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect();
-    machine.keychain.tamper(&head, Some(b"not a record".to_vec()));
+    machine
+        .keychain
+        .tamper(&head, Some(b"not a record".to_vec()));
     assert!(machine.store().load().is_err());
 
     assert_eq!(client.sign_out().unwrap(), SignedOut { revoked: false });

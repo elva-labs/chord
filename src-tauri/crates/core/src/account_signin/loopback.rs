@@ -455,7 +455,10 @@ mod tests {
         let mut idle = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
         idle.write_all(b"GET /callback?state=").unwrap();
 
-        assert!(closed_within(&mut idle, READ_LIMIT + Duration::from_secs(5)));
+        assert!(closed_within(
+            &mut idle,
+            READ_LIMIT + Duration::from_secs(5)
+        ));
         let held = started.elapsed();
         assert!(held >= READ_LIMIT, "dropped after {held:?}");
 
