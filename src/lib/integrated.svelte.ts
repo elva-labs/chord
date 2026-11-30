@@ -2473,7 +2473,7 @@ export async function goBack(key: string, id: string, way: BackWay, shown: strin
 
 /** The name the agent goes by, for what the window says of it. */
 function agentName(session: Session): string {
-  return session.agent === "codex" ? "Codex" : "Claude Code";
+  return harnessLabel(session.agent);
 }
 
 /** Plays what a run said while going back was asked, and lets the session
