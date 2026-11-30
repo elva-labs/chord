@@ -13,12 +13,17 @@
 // old casks, formulas and Linux package the new ones replace. The check
 // lists each line that still holds one, under the reason it stays, and
 // exits with an error if a line holds an old name for no reason it knows.
+//
+// The check also reads what people and agents are shown: the strings and
+// markup in src/ and src-tauri, and all of docs/ and the README. It fails on
+// "the workbench" and on the label Workbench there. Lines that read the old
+// wording of a message an earlier version wrote, and never write it, are
+// excepted by their exact text in LEGACY_WORDING.
 
 import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { resolve } from "node:path";
 import ts from "typescript";
 
 const root = join(fileURLToPath(import.meta.url), "..", "..");
@@ -73,8 +78,7 @@ const KEPT = [
 ];
 
 
-/** Reader-facing text keeps comments and protocol identifiers out of the
-    wording check. Quoted strings are kept whole before comments are removed.
+/** The text a reader is shown, with comments blanked and strings kept whole.
     @param {string} file
     @param {string} source */
 export function readerText(file, source) {
@@ -116,15 +120,24 @@ const LEGACY_WORDING = new Map([
   ])],
   ["src/lib/instructions.ts", new Set([
     'const legacyMarker = (marker: string) => marker.replace("Chord", "the workbench");',
+    '". Answer the user as your turn\'s final message and end the turn there; the workbench writes to you when one of them stops or asks.",',
     'const AGENT_HEAD = /^From (?:Chord|the workbench), not the user: from this message on, work as the agent "(.*)", as described below\\.$/;',
   ])],
   ["src-tauri/crates/core/src/going_on.rs", new Set([
     'line == marker || line == marker.replacen("Chord", "the workbench", 1)',
   ])],
+  ["docs/reference/sessions.md", new Set([
+    'A line of Chord\'s own that says "the workbench" where it now says Chord, as one written by an earlier version does, is read and folded the same way.',
+  ])],
   ["src-tauri/crates/core/src/claude_stream.rs", new Set([
     'line == STOPPED_TO_DELIVER || line == STOPPED_TO_DELIVER.replacen("Chord", "the workbench", 1)',
   ])],
 ]);
+
+/** "the workbench" in any case, or the capitalised label Workbench that is
+    not the end of "Agent Workbench" and not followed by an uppercase
+    letter, which keeps identifiers such as WorkbenchNoticeDelegate out. */
+const BARE_OLD_WORD = /\b[Tt][Hh][Ee]\s+[Ww][Oo][Rr][Kk][Bb][Ee][Nn][Cc][Hh]\b|(?<!Agent\s)\bWorkbench\b(?![A-Z])/g;
 
 /** Old wording in runtime text or docs, with the line it begins on.
     @param {string} file
@@ -133,7 +146,7 @@ export function oldWording(file, source) {
   if (!/^(src\/|src-tauri\/.*\.(?:rs|json|toml)$|docs\/.*\.md$|README(?:\.|$))/.test(file)) return [];
   const visible = readerText(file, source);
   const found = [];
-  for (const match of visible.matchAll(/\bthe\s+workbench\b/gi)) {
+  for (const match of visible.matchAll(BARE_OLD_WORD)) {
     const line = source.slice(0, match.index).split("\n").length;
     const text = source.split("\n")[line - 1].trim();
     if (LEGACY_WORDING.get(file)?.has(text)) continue;
