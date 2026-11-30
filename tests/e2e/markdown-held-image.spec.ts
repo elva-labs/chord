@@ -33,14 +33,18 @@ const REPORT = [
   `![shot](${SHOT})`,
 ].join("\n");
 
-/** Every request the page makes to the web hosts of the document. */
+/** Every request the page sends anywhere but the dev server, each
+    answered with a pixel. Read where it reaches the network: Chromium also
+    reports a request a frame's policy blocked before it was sent. */
 async function watch(page: Page): Promise<string[]> {
+  const origin = new URL(test.info().project.use.baseURL!).origin;
   const fetched: string[] = [];
-  page.on("request", (request) => {
-    if (/^https?:\/\/[^/]*\.example\//.test(request.url())) fetched.push(request.url());
-  });
-  await page.route(/^https?:\/\/[^/]*\.example\//, (route) =>
-    route.fulfill({ status: 200, contentType: "image/png", body: PIXEL }),
+  await page.route(
+    (url) => url.origin !== origin,
+    (route) => {
+      fetched.push(route.request().url());
+      return route.fulfill({ status: 200, contentType: "image/png", body: PIXEL });
+    },
   );
   return fetched;
 }
