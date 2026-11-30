@@ -77,7 +77,7 @@ function stepLine(workflow: Workflow, index: number): string {
   const between = target < 0 ? [] : workflow.steps.slice(target + 1, index).map((other) => other.name);
   const through = between.length === 0 ? "" : `, take it through ${listed(between)} again`;
   const times = step.limit === 1 ? "at most once" : `at most ${step.limit} times`;
-  const otherwise = `If it does not pass, send it back with send to the piece's own session for ${quoted(step.backTo)}, with what the review found, which resumes that session if the workbench put it away, or start one for ${quoted(step.backTo)} that names it with work if you stopped it${through}. Then review it again for ${quoted(step.name)}, with a new review naming the same work or a line to the reviewer, once all it found is fixed rather than after each fix. Send a piece back ${times}; after that, stop and ask the user, and start another round only if they want one.`;
+  const otherwise = `If it does not pass, send it back with send to the piece's own session for ${quoted(step.backTo)}, with what the review found, which resumes that session if Chord put it away, or start one for ${quoted(step.backTo)} that names it with work if you stopped it${through}. Then review it again for ${quoted(step.name)}, with a new review naming the same work or a line to the reviewer, once all it found is fixed rather than after each fix. Send a piece back ${times}; after that, stop and ask the user, and start another round only if they want one.`;
   return `${lead}, ${placeText(step)}. ${passes} ${small} ${otherwise}`;
 }
 
@@ -89,8 +89,8 @@ const OWN_STEPS =
 /** The instructions as sentences, one per line of the list. */
 export function instructionLines(workflow: Workflow): string[] {
   const delegate = startsOnly(workflow)
-    ? "Delegate every piece by starting a session with the workbench's start tool, never with your own subagents."
-    : "Delegate every piece by starting a session with the workbench's start tool, so the user can see it; your own subagents are for help along the way, not for a piece of the work.";
+    ? "Delegate every piece by starting a session with Chord's start tool, never with your own subagents."
+    : "Delegate every piece by starting a session with Chord's start tool, so the user can see it; your own subagents are for help along the way, not for a piece of the work.";
   // What a start names follows the steps there are: the models only where
   // a step names some, and the work a review checks only where there is a
   // review.

@@ -79,8 +79,8 @@ export function startRefusal(asked: PluginStartEvent): string | null {
   if (bytes(asked.prompt) > PROMPT_MOST) return "its prompt is too long";
   if (slashLed(line) || slashLed(asked.prompt)) return "its prompt begins with a slash";
   if (runsShell(line) || runsShell(asked.prompt)) return "its prompt begins with !";
-  if (holdsAgentNote(asked.prompt)) return "its prompt holds a line of the workbench's agent note";
-  if (holdsUnansweredNote(asked.prompt)) return "its prompt holds a line of the workbench's note on the user's unanswered messages";
+  if (holdsAgentNote(asked.prompt)) return "its prompt holds a line of Chord's agent note";
+  if (holdsUnansweredNote(asked.prompt)) return "its prompt holds a line of Chord's note on the user's unanswered messages";
   return null;
 }
 

@@ -758,9 +758,9 @@ const KEEP_OR_ASK: &str = "Ask the gate's agent to review once the change is who
 /// its gates, numbered.
 pub fn lead_instructions(team: &Team) -> String {
     let delegate = if team.start_only {
-        "You direct this work: do not edit files. Hand every piece of work on the code, a change to files, a conflict to resolve or anything else that edits a checkout, to a session you start with the workbench's start tool, never to your own subagents."
+        "You direct this work: do not edit files. Hand every piece of work on the code, a change to files, a conflict to resolve or anything else that edits a checkout, to a session you start with Chord's start tool, never to your own subagents."
     } else {
-        "Hand each piece of work on the code, a change to files, a conflict to resolve or anything else that edits a checkout, to a session you start with the workbench's start tool, so the user can see it; your own subagents are for help along the way."
+        "Hand each piece of work on the code, a change to files, a conflict to resolve or anything else that edits a checkout, to a session you start with Chord's start tool, so the user can see it; your own subagents are for help along the way."
     };
     let mut lines = vec![
         format!("{delegate} Name one of the team's agents in each start with agent, and its harness and model as listed below. A session that is not one of the team's agents is refused."),

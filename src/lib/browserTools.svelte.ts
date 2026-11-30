@@ -95,7 +95,7 @@ function run(request: BrowserRequest): Answered | Promise<Answered> {
     case "browser_close":
       return closeTool(request);
     default:
-      return refused(`The workbench has no ${String(request.tool)} tool.`);
+      return refused(`Chord has no ${String(request.tool)} tool.`);
   }
 }
 
@@ -152,7 +152,7 @@ async function openBrowserTool(request: BrowserRequest): Promise<Answered> {
   return arrived("Opened", await settled(tab.id), tab.id);
 }
 
-const noOwner = "No project the workbench has open runs here.";
+const noOwner = "No project Chord has open runs here.";
 const gone = "The session or project this call is from has closed.";
 
 /** Whose tabs a call acts on: the session it is from, else the project it
@@ -168,7 +168,7 @@ function ownerFor(
   // too, and a process left over from a stopped one is not.
   const named = runningByToken(request.session);
   if (request.session !== null && named === null)
-    return { refusal: "That session is not open in the workbench." };
+    return { refusal: "That session is not open in Chord." };
   if (named !== null) return { owner: { kind: "session", key: named.key } };
   return { owner: { kind: "project", path: project } };
 }
@@ -214,7 +214,7 @@ function resolveTab(
       : { tab: front };
   }
   const tab = browser.tabs.find((candidate) => candidate.id === id);
-  if (tab === undefined) return { refusal: `The workbench has no tab ${id}.` };
+  if (tab === undefined) return { refusal: `Chord has no tab ${id}.` };
   if (!sameOwner(tab.owner, ownerOf(request)))
     return { refusal: `Tab ${id} belongs to another session.` };
   return { tab };

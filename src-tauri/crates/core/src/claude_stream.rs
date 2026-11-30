@@ -92,7 +92,11 @@ const UNANSWERED: &str = "ask_user_question_unanswered_v1";
 const REPLIED_IN_CHAT: &str = "I replied in the chat instead. My next message is my answer.";
 /// What follows the messages a turn was stopped to deliver, since the agent
 /// may take the stop for the user refusing its work and asking it to wait.
-pub(crate) const STOPPED_TO_DELIVER: &str = "From the workbench, not the user: this turn was stopped only to deliver the messages above, so the notice that came with this stop, that the user refused a tool call or wants you to stop and wait, does not apply. The tool call it cut short did not finish. Answer the messages, then go on with what you were doing unless they say otherwise.";
+pub(crate) const STOPPED_TO_DELIVER: &str = "From Chord, not the user: this turn was stopped only to deliver the messages above, so the notice that came with this stop, that the user refused a tool call or wants you to stop and wait, does not apply. The tool call it cut short did not finish. Answer the messages, then go on with what you were doing unless they say otherwise.";
+
+pub(crate) fn is_delivery_notice(line: &str) -> bool {
+    line == STOPPED_TO_DELIVER || line == STOPPED_TO_DELIVER.replacen("Chord", "the workbench", 1)
+}
 
 /// The tool that ends plan mode by asking to go ahead with a plan.
 pub(crate) const PLAN_TOOL: &str = "ExitPlanMode";
@@ -228,7 +232,7 @@ impl Protocol for ClaudeStream {
             "session id",
             launch
                 .session
-                .ok_or("Claude Code takes its session id from the workbench")?,
+                .ok_or("Claude Code takes its session id from Chord")?,
         )?;
         if launch.resume {
             command.args(["--resume", session]);
@@ -725,7 +729,7 @@ pub(crate) const RAN_CAVEAT: &str = "<local-command-caveat>The command below was
 
 /// What heads a command the agent offered the user and the user ran, in
 /// the agent's record of it, which the agent answers in a turn.
-pub(crate) const OFFERED_CAVEAT: &str = "<local-command-caveat>From the workbench, not the user: the user ran the command below, the one you offered them to run, and it is recorded here with its output and, where it did not exit with 0, its exit code. Go on from its result with what you offered it for, whether it succeeded, failed or was stopped.</local-command-caveat>";
+pub(crate) const OFFERED_CAVEAT: &str = "<local-command-caveat>From Chord, not the user: the user ran the command below, the one you offered them to run, and it is recorded here with its output and, where it did not exit with 0, its exit code. Go on from its result with what you offered it for, whether it succeeded, failed or was stopped.</local-command-caveat>";
 
 /// The line and output in the agent's record of a command, escaped as the
 /// agent escapes output, so neither closes the tag it stands in.

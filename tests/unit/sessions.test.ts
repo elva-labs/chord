@@ -1047,7 +1047,7 @@ describe("an agent that mints its own id", () => {
     started(session.key, "pty-1", null);
     going.runs[session.key] = { from: "cx-old", context: 240_000, briefing: null, spoken: true };
     // The index names the fresh thread by its first message, the briefing.
-    identified("pty-1", "cx-new", "From the workbench, not the user: this conversation goes on");
+    identified("pty-1", "cx-new", "From Chord, not the user: this conversation goes on");
     expect(session.id).toBe("cx-new");
     expect(label(session)).toBe("Login fix");
     expect(sessions.names["cx-new"]).toBe("Login fix");
@@ -3146,9 +3146,9 @@ describe("a name the agent or a caller gave", () => {
     expect(byKey(row.key)!.note).toBe("done ⟨U+200B⟩⟨U+2066⟩now");
   });
 
-  it("is never You or Workbench, which the thread keeps for the user and the workbench", () => {
+  it("is never You or Workbench, which the thread keeps for the user and Chord", () => {
     const row = create("/p");
-    for (const title of ["You", "you", " YOU ", "\u200byou\u200b", "“You”", "Workbench", " workbench ", "\u200bWORKBENCH"]) {
+    for (const title of ["Chord", " chord ", "\u200bCHORD", "You", "you", " YOU ", "\u200byou\u200b", "“You”", "Workbench", " workbench ", "\u200bWORKBENCH"]) {
       row.title = title;
       expect(label(row)).toBe(`session ${row.ordinal}`);
     }
@@ -3163,7 +3163,7 @@ describe("a name the agent or a caller gave", () => {
     expect(nameTaken("Workbench")).toBe(true);
     expect(nameTaken("Workbench docs", row.key)).toBe(false);
   });
-  it("holds a prompt's first words to the same rules, so a row never reads as the workbench or another session", () => {
+  it("holds a prompt's first words to the same rules, so a row never reads as Chord or another session", () => {
     const first = create("/p");
     started(first.key, "pty-first", "sid-first");
     first.title = "Fix it";
@@ -3221,7 +3221,7 @@ describe("a name the agent or a caller gave", () => {
     ended({ id: "pty-two", code: 0, clean: true });
     expect(toldName(one, now)).toBe("New session");
   });
-  it("reads a started session's prompt without the workbench's sentence after it", () => {
+  it("reads a started session's prompt without Chord's sentence after it", () => {
     const kid = create("/p", null, undefined, null, `Bump the client ${OUTCOME_ASK_TERMINAL}`);
     expect(shownName(kid)).toBe("Bump the client");
     const bare = create("/p", null, undefined, null, OUTCOME_ASK);

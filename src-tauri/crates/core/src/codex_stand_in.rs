@@ -1996,10 +1996,7 @@ fn an_offered_command_that_fails_starts_one_turn_with_the_workbench_s_input() {
         format!("{}{C1}", crate::codex_app_server::OFFERED_INPUT)
     );
     let text = offered["input"][0]["text"].as_str().unwrap();
-    assert!(
-        text.starts_with("From the workbench, not the user:"),
-        "{text}"
-    );
+    assert!(text.starts_with("From Chord, not the user:"), "{text}");
     assert_eq!(starts[1]["params"]["clientUserMessageId"], message);
     h.stop();
 }

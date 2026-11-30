@@ -92,7 +92,7 @@ export function readsAsYou(name: string): boolean {
     same way: a conversation shows the workbench's messages under it, so no
     session is called that either. */
 export function readsAsWorkbench(name: string): boolean {
-  return bareName(name) === "workbench";
+  return ["chord", "workbench"].includes(bareName(name));
 }
 
 /** Whether a name is the user's or the workbench's, which no session takes. */
