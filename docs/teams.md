@@ -407,7 +407,10 @@ own, or gives one to Chord's server as a whole, that approval
 decides instead. Until Codex gives Chord its configuration, or
 where it gives none, these calls are asked as well. Any other call of them, and a Codex lead in a terminal, is asked as the
 [approval policy](hooks.md#the-agents-tools) says, and the window's own
-questions stand as for a Claude Code lead.
+questions stand as for a Claude Code lead. A Codex lead in a terminal in
+Auto review has Codex's reviewer answer `start`, `send` and `stop` in the
+user's place, since only a session in Chord sends its approvals to the
+user while it is in a run.
 
 A shell command hands the work over when git or gh is a command the shell
 runs and it pushes, with `git push`, `git send-pack` or `git subtree

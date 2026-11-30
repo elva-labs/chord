@@ -130,7 +130,12 @@ Codex's reviewer with the same policy and sandbox shows as auto review.
 Each decision shows in the conversation as a notice with the risk the
 reviewer saw and its reason: one it allowed as information, one it turned
 down or did not decide in time as a warning, and the command it turned
-down ends as failed. Nothing it decides reaches the user as a permission;
+down ends as failed. The tool calls it answers include those of Chord's
+own tools that ask as the policy says (see
+[hooks](hooks.md#the-agents-tools)), so in auto review a session may start
+sessions in its own project, which begin in auto review too, act in
+Chord's browser in sites the user is signed into, send to and stop its own
+sessions, and type a command into a terminal, without asking the user. Nothing it decides reaches the user as a permission;
 a question the agent asks the user still does. While the session reads
 only, or is in a team's run, its approvals go to the user instead, since
 reading only and the run's holds are kept by answering them, and the mode
