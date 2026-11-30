@@ -42,8 +42,10 @@ harness calls a session now, and what a conversation said before, as the
 events a session of it would have sent. The core asks them through the
 adapter and never chooses a reader by the harness's name. Every call is
 given the harness's directory under the account it names, resolved from the
-harness's description as [accounts](#accounts) says, with the captured
-environment and the points conversations are held at after going back. A
+harness's description as [accounts](#accounts) says, and the account's
+directory as the window gave it, which a harness that finds its own home
+reads its history with. A call also gets the captured environment and the
+points conversations are held at after going back. A
 harness whose adapter gives no reader, or an id no adapter has, lists no past
 sessions, has no titles from its records and no history, rather than an
 error.
