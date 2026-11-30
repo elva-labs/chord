@@ -739,7 +739,7 @@ export async function installFakeCore(
         agentsOn: true,
         lastChosen: {},
         ownCompactAt: null,
-        startedCompactAt: 150_000,
+        startedCompactAt: null,
       };
       const allowed: Record<string, string[]> = {
         appearance: ["system", "light", "dark"],

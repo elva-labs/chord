@@ -122,7 +122,7 @@ import Started from "$lib/components/conversation/Started.svelte";
 import { reset as resetWorkspace, workspace } from "$lib/workspace.svelte";
 import { resetFolder } from "$lib/orchestratorFolder.svelte";
 import { resetStartAsk, startAsk } from "$lib/startAsk.svelte";
-import { STARTED_CONTEXT, compactAt, resetCompactAt } from "$lib/compactAt.svelte";
+import { compactAt, resetCompactAt } from "$lib/compactAt.svelte";
 import { heardOffers, resetLastChosen } from "$lib/lastChosen.svelte";
 import { defaultWorkflow, describeWorkflow, reset as resetWorkflows, stepFacts } from "$lib/workflows.svelte";
 import { instructionLines } from "$lib/workflowInstructions";
@@ -1671,11 +1671,11 @@ describe("a start in the caller's own project", () => {
     expect(originOf(later)).toEqual({});
   });
 
-  it("caps the context and the cache of a session it starts, and leaves the caller's own to the agent", async () => {
+  it("caps the cache of a session it starts, and leaves the context of both and the caller's cache to the agent", async () => {
     const caller = live(A, "pty-caller", "caller-1");
     heard("caller-1");
     const row = await unasked({ project: A }, "sid-1");
-    expect(toldFor(row).compactAt).toBe(STARTED_CONTEXT);
+    expect(toldFor(row).compactAt).toBeUndefined();
     expect(toldFor(caller).compactAt).toBeUndefined();
     expect(toldFor(row).cacheTtl).toBe(STARTED_CACHE);
     expect(toldFor(caller).cacheTtl).toBeUndefined();

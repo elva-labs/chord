@@ -52,7 +52,7 @@ const DEFAULTS: Settings = {
   wordWrap: false,
   lastChosen: {},
   ownCompactAt: null,
-  startedCompactAt: 150_000,
+  startedCompactAt: null,
 };
 
 vi.mock("$lib/core", () => ({
@@ -712,12 +712,14 @@ describe("adopt", () => {
     expect(state.hookCalls).toEqual([]);
   });
 
-  it("takes a compaction figure that does not fit as the default, and null as the agent's own", () => {
+  it("takes a compaction figure that does not fit, or none, as the agent's own, and keeps one set", () => {
     adopt({ ...DEFAULTS, ownCompactAt: 99_999, startedCompactAt: 150_000.5 });
     expect(compactAt.own).toBeNull();
-    expect(compactAt.started).toBe(150_000);
+    expect(compactAt.started).toBeNull();
     adopt({ ...DEFAULTS, ownCompactAt: undefined, startedCompactAt: undefined });
-    expect(compactAt.started).toBe(150_000);
+    expect(compactAt.started).toBeNull();
+    adopt({ ...DEFAULTS, startedCompactAt: 200_000 });
+    expect(compactAt.started).toBe(200_000);
     adopt({ ...DEFAULTS, ownCompactAt: 1_000_000, startedCompactAt: null });
     expect(compactAt.own).toBe(1_000_000);
     expect(compactAt.started).toBeNull();
