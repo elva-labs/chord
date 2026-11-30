@@ -517,6 +517,16 @@ pub struct ModeInfo {
     pub description: Option<String>,
 }
 
+impl From<&crate::adapter::PermissionMode> for ModeInfo {
+    fn from(mode: &crate::adapter::PermissionMode) -> Self {
+        ModeInfo {
+            value: mode.id.to_string(),
+            name: mode.label.to_string(),
+            description: mode.description.map(str::to_string),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CommandInfo {

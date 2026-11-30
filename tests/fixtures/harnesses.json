@@ -1,0 +1,137 @@
+[
+  {
+    "id": "claude-code",
+    "product": "Claude Code",
+    "name": "Claude",
+    "binary": "claude",
+    "dirVar": "CLAUDE_CONFIG_DIR",
+    "defaultDir": ".claude",
+    "caps": {
+      "resumable": true,
+      "titles": true,
+      "acp": false,
+      "integrated": true
+    },
+    "modes": [
+      {
+        "id": "default",
+        "label": "Default",
+        "description": null,
+        "standing": 1,
+        "startable": true,
+        "kept": true,
+        "asksFirst": true,
+        "storedAs": null
+      },
+      {
+        "id": "acceptEdits",
+        "label": "Accept edits",
+        "description": null,
+        "standing": 2,
+        "startable": true,
+        "kept": true,
+        "asksFirst": false,
+        "storedAs": null
+      },
+      {
+        "id": "plan",
+        "label": "Plan",
+        "description": null,
+        "standing": 0,
+        "startable": true,
+        "kept": false,
+        "asksFirst": false,
+        "storedAs": null
+      },
+      {
+        "id": "auto",
+        "label": "Auto",
+        "description": null,
+        "standing": 4,
+        "startable": true,
+        "kept": true,
+        "asksFirst": false,
+        "storedAs": null
+      },
+      {
+        "id": "dontAsk",
+        "label": "Don't ask",
+        "description": null,
+        "standing": 1,
+        "startable": true,
+        "kept": true,
+        "asksFirst": false,
+        "storedAs": null
+      },
+      {
+        "id": "bypassPermissions",
+        "label": "Bypass permissions",
+        "description": null,
+        "standing": 5,
+        "startable": false,
+        "kept": false,
+        "asksFirst": false,
+        "storedAs": null
+      }
+    ]
+  },
+  {
+    "id": "codex",
+    "product": "Codex",
+    "name": "Codex",
+    "binary": "codex",
+    "dirVar": "CODEX_HOME",
+    "defaultDir": ".codex",
+    "caps": {
+      "resumable": true,
+      "titles": true,
+      "acp": false,
+      "integrated": true
+    },
+    "modes": [
+      {
+        "id": "read-only",
+        "label": "Read only",
+        "description": "Reads files, and asks before it changes anything or runs a command that would",
+        "standing": 1,
+        "startable": true,
+        "kept": true,
+        "asksFirst": true,
+        "storedAs": null
+      },
+      {
+        "id": "auto",
+        "label": "Auto",
+        "description": "Changes files and runs commands in the project, and asks you before going beyond it",
+        "standing": 3,
+        "startable": true,
+        "kept": true,
+        "asksFirst": false,
+        "storedAs": null
+      },
+      {
+        "id": "auto-review",
+        "label": "Auto review",
+        "description": "Changes files and runs commands in the project, and Codex's reviewer decides what goes beyond it",
+        "standing": 4,
+        "startable": true,
+        "kept": true,
+        "asksFirst": false,
+        "storedAs": {
+          "mode": "auto",
+          "reviewer": "auto_review"
+        }
+      },
+      {
+        "id": "full-access",
+        "label": "Full access",
+        "description": "Changes anything and runs anything without asking",
+        "standing": 5,
+        "startable": true,
+        "kept": false,
+        "asksFirst": false,
+        "storedAs": null
+      }
+    ]
+  }
+]

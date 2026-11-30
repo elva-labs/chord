@@ -47,6 +47,32 @@ export interface HarnessDescriptor {
   /** Its configuration directory under the home when that variable is not set. */
   defaultDir: string;
   caps: HarnessCaps;
+  /** Its permission modes, in the order its menus offer them. */
+  modes: HarnessMode[];
+}
+
+/** A permission mode of a harness, as the core describes it. */
+export interface HarnessMode {
+  /** What the harness names it by. */
+  id: string;
+  /** What the menus call it. */
+  label: string;
+  /** What it lets a session do, where the harness's menu says. */
+  description: string | null;
+  /** Where it stands on the scale every harness shares, so that a mode of
+      one can be held to a mode of another: 0 cannot edit, 1 asks before
+      anything changes, 5 asks nothing. */
+  standing: number;
+  /** Chord starts a session in it and a session switches to it. */
+  startable: boolean;
+  /** A new session begins in it when it was the user's last choice. */
+  kept: boolean;
+  /** The mode a session begins in unless told otherwise, the one that asks
+      before anything changes. */
+  asksFirst: boolean;
+  /** How the settings file holds it when kept, where that is as another
+      mode with a reviewer beside it. */
+  storedAs: { mode: string; reviewer: string } | null;
 }
 
 export interface DetectReport {

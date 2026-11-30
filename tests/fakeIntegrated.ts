@@ -1,5 +1,6 @@
 import type {
   HarnessDescriptor,
+  HarnessMode,
   IntegratedCommand,
   IntegratedEvent,
   IntegratedEventBody,
@@ -469,13 +470,76 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
   // The core's limits on what goes to the window.
   const OUTPUT_KEEP = 64 * 1024;
   const CONTENT_KEEP = 256 * 1024;
-  const MODES = [
-    { value: "default", name: "Default", description: null },
-    { value: "acceptEdits", name: "Accept edits", description: null },
-    { value: "plan", name: "Plan", description: null },
-    { value: "auto", name: "Auto", description: null },
-    { value: "dontAsk", name: "Don't ask", description: null },
+  const CAPS = { resumable: true, titles: true, acp: false, integrated: true };
+
+  /** A permission mode as the core describes it, kept under its own id. */
+  const described = (
+    id: string,
+    label: string,
+    standing: number,
+    more: Partial<HarnessMode> = {},
+  ): HarnessMode => ({
+    id,
+    label,
+    description: null,
+    standing,
+    startable: true,
+    kept: standing > 0 && standing < 5,
+    asksFirst: false,
+    storedAs: null,
+    ...more,
+  });
+
+  /** The harnesses as the core describes them: Claude Code and Codex, with
+      their modes in the order their menus offer them. */
+  const HARNESSES: HarnessDescriptor[] = [
+    {
+      id: "claude-code",
+      product: "Claude Code",
+      name: "Claude",
+      binary: "claude",
+      dirVar: "CLAUDE_CONFIG_DIR",
+      defaultDir: ".claude",
+      caps: CAPS,
+      modes: [
+        described("default", "Default", 1, { asksFirst: true }),
+        described("acceptEdits", "Accept edits", 2),
+        described("plan", "Plan", 0),
+        described("auto", "Auto", 4),
+        described("dontAsk", "Don't ask", 1),
+        described("bypassPermissions", "Bypass permissions", 5, { startable: false }),
+      ],
+    },
+    {
+      id: "codex",
+      product: "Codex",
+      name: "Codex",
+      binary: "codex",
+      dirVar: "CODEX_HOME",
+      defaultDir: ".codex",
+      caps: CAPS,
+      modes: [
+        described("read-only", "Read only", 1, {
+          asksFirst: true,
+          description: "Reads files, and asks before it changes anything or runs a command that would",
+        }),
+        described("auto", "Auto", 3, {
+          description: "Changes files and runs commands in the project, and asks you before going beyond it",
+        }),
+        described("auto-review", "Auto review", 4, {
+          description: "Changes files and runs commands in the project, and Codex's reviewer decides what goes beyond it",
+          storedAs: { mode: "auto", reviewer: "auto_review" },
+        }),
+        described("full-access", "Full access", 5, { description: "Changes anything and runs anything without asking" }),
+      ],
+    },
   ];
+  /** A harness's menu of modes, as its sessions offer it when ready. */
+  const menu = (harness: HarnessDescriptor) =>
+    harness.modes
+      .filter((mode) => mode.startable)
+      .map((mode) => ({ value: mode.id, name: mode.label, description: mode.description }));
+  const MODES = menu(HARNESSES[0]);
   const MODELS = [
     {
       value: "default",
@@ -505,16 +569,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
     command("code-review", "Review the current diff for bugs", "[level]", "user", true),
     command("run", "Launch the app to see a change working", null, "project", true),
   ];
-  const CODEX_MODES = [
-    { value: "read-only", name: "Read only", description: "Reads, and asks before it changes anything" },
-    { value: "auto", name: "Auto", description: "Works in the project, and asks you before going outside it" },
-    {
-      value: "auto-review",
-      name: "Auto review",
-      description: "Works in the project, and Codex's reviewer decides what goes outside it",
-    },
-    { value: "full-access", name: "Full access", description: "Works anywhere without asking" },
-  ];
+  const CODEX_MODES = menu(HARNESSES[1]);
   const CODEX_MODELS = [
     { value: "gpt-5-codex", name: "GPT-5-Codex", description: null, efforts: ["low", "medium", "high"] },
   ];
@@ -618,21 +673,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
   };
 
   const fake: FakeIntegrated = {
-    harnesses: () => {
-      const caps = { resumable: true, titles: true, acp: false, integrated: true };
-      return [
-        {
-          id: "claude-code",
-          product: "Claude Code",
-          name: "Claude",
-          binary: "claude",
-          dirVar: "CLAUDE_CONFIG_DIR",
-          defaultDir: ".claude",
-          caps,
-        },
-        { id: "codex", product: "Codex", name: "Codex", binary: "codex", dirVar: "CODEX_HOME", defaultDir: ".codex", caps },
-      ];
-    },
+    harnesses: () => structuredClone(HARNESSES),
     calls: [],
     events: [],
     untrusted: new Set(),

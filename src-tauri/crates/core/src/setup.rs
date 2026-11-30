@@ -661,13 +661,8 @@ mod tests {
         );
         let mut three = adapter::harnesses();
         three.push(adapter::Harness {
-            id: "gemini",
-            product: "Gemini CLI",
-            name: "Gemini",
-            binary: "gemini",
-            dir_var: "GEMINI_CLI_HOME",
-            default_dir: ".gemini",
             caps: adapter::CODEX_HARNESS.caps,
+            ..adapter::MADE_UP_HARNESS
         });
         assert_eq!(rows(&three)[2], ("gemini", "Gemini CLI", "gemini", true));
         assert_eq!(rows(&three)[3].0, "git");

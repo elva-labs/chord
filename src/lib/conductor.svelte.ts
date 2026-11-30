@@ -144,7 +144,7 @@ import { startsIn } from "$lib/orchestratorFolder.svelte";
 import { kindFor } from "$lib/sessionKind.svelte";
 import { startAsk } from "$lib/startAsk.svelte";
 import { switches } from "$lib/switches.svelte";
-import { fitMode, modeName, narrowerOf } from "$lib/modeFit";
+import { fitMode, fitsBetween, modeName, narrowerOf } from "$lib/modeFit";
 
 /** How many sessions one caller may have running at a time. */
 export const CAP = 8;
@@ -2936,6 +2936,8 @@ async function startFitted(
     return refused(
       `${harnessLabel(agent)} runs in a terminal here, which is never told an agent's description: start the agent on a harness that runs as a conversation, or leave the agent out.`,
     );
+  const cannotFit = unfitted(callingSession(request), agent);
+  if (cannotFit !== null) return refused(cannotFit);
   const unasked = !startAsk.every && beyond === null && ownStart(request, project, agent, account);
   if (unasked && mayChangeModel(oneLine(prompt))) return refused(UNASKED_PROMPT);
   const given = givenMode(callingSession(request), agent);
@@ -2954,6 +2956,9 @@ async function startFitted(
       byUser: true,
     };
   }
+
+  const unfittedNow = unfitted(callingSession(request), agent);
+  if (unfittedNow !== null) return refused(unfittedNow);
 
   let startIn: string | null = null;
   if (wants) {
@@ -3283,6 +3288,15 @@ function modeNow(session: Session): string | null {
 function givenMode(starter: Session | null, agent: HarnessId): string | null {
   const mode = starter === null ? null : (modeNow(starter) ?? starter.modeNamed);
   return starter === null || mode === null ? null : fitMode(starter.agent, mode, agent);
+}
+
+/** Why a session of `agent` that `starter` starts cannot be started: the
+    starter runs in a known mode, and the modes of its harness or of
+    `agent` are not known, so no mode caps the session. Null where it can. */
+function unfitted(starter: Session | null, agent: HarnessId): string | null {
+  const mode = starter === null ? null : (modeNow(starter) ?? starter.modeNamed);
+  if (starter === null || mode === null || fitsBetween(starter.agent, agent)) return null;
+  return `Chord cannot tell which ${harnessLabel(agent)} mode goes no further than your ${modeName(starter.agent, mode)} mode, so it started no session.`;
 }
 
 /** The session a placed call comes from, while it runs: the one its token

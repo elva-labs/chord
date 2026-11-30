@@ -130,7 +130,7 @@ import { BOUNDED, BOUNDED_TYPED, FORGED } from "../forgedName";
 import type { Workflow } from "$lib/core";
 import { pickResume, resume } from "$lib/resume.svelte";
 import { AGENT_READS_ONLY, agentNote, OUTCOME_ASK, UNANSWERED_END, UNANSWERED_HEAD } from "$lib/instructions";
-import { harnesses } from "$lib/harness.svelte";
+import { harnessDescriptor, harnesses } from "$lib/harness.svelte";
 import { resetSessionKinds, sessionKinds } from "$lib/sessionKind.svelte";
 import { agentOfRow, agentStartsAt, forgetAgentRow, ownStartsAt } from "$lib/sessionAgents.svelte";
 import { agents } from "$lib/agents.svelte";
@@ -1911,6 +1911,56 @@ describe("a start in the caller's own project, held to what the caller may do", 
     expect(await asks({ project: A })).toBe(true);
     const row = (await startAllowed(call("start", { project: A, prompt: "Fix it" }, { session: "caller-1" }), "pty-1", "sid-1"))!;
     expect(row.modeGiven).toBeNull();
+  });
+
+  /** Runs `body` while the window knows no Codex modes. */
+  async function noCodexModes(body: () => Promise<void>) {
+    const codex = harnessDescriptor("codex")!;
+    const modes = codex.modes;
+    codex.modes = [];
+    try {
+      await body();
+    } finally {
+      codex.modes = modes;
+    }
+  }
+
+  it("refuses a start from a caller in a known mode to an agent whose modes are not known, without asking", async () => {
+    live(A, "pty-caller", "caller-1");
+    exact("caller-1", "prompt", null, false, { mode: "plan" });
+    await noCodexModes(async () => {
+      await handle(call("start", { project: A, prompt: "Fix it", agent: "codex" }, { session: "caller-1" }));
+      expect(conductor.asking).toBeNull();
+      expect(last().error).toBe("Chord cannot tell which Codex mode goes no further than your Plan mode, so it started no session.");
+      expect(forProject(A).filter((row) => row.agent === "codex")).toHaveLength(0);
+    });
+    // With the modes known, the same start goes ahead as it always has.
+    const row = (await startAllowed(call("start", { project: A, prompt: "Fix it", agent: "codex" }, { session: "caller-1" }), "pty-1", "sid-1"))!;
+    expect(row.modeGiven).toBe("read-only");
+  });
+
+  it("refuses a start allowed while its caller's mode became known, where the agent's modes are not", async () => {
+    live(A, "pty-caller", "caller-1");
+    await noCodexModes(async () => {
+      const answering = handle(call("start", { project: A, prompt: "Fix it", agent: "codex" }, { session: "caller-1" }));
+      await settle();
+      expect(conductor.asking).not.toBeNull();
+      heard("caller-1", "auto");
+      allow();
+      await settle();
+      await answering;
+      expect(last().error).toBe("Chord cannot tell which Codex mode goes no further than your Auto mode, so it started no session.");
+      expect(forProject(A).filter((row) => row.agent === "codex")).toHaveLength(0);
+    });
+  });
+
+  it("starts a session from a caller whose mode is not known, asked as before, where the agent's modes are not known", async () => {
+    live(A, "pty-caller", "caller-1");
+    await noCodexModes(async () => {
+      const row = (await startAllowed(call("start", { project: A, prompt: "Fix it", agent: "codex" }, { session: "caller-1" }), "pty-1", "sid-1"))!;
+      expect(row.agent).toBe("codex");
+      expect(row.modeGiven).toBeNull();
+    });
   });
 
   it("does not compare a caller whose mode the window cannot know, and gives its session none", async () => {

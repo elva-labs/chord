@@ -31,8 +31,8 @@ use serde_json::{json, Map, Value};
 
 use crate::adapter::{
     codex_developer_instructions, prepare_process, process, CODEX_APPROVAL_SETTING, CODEX_APPROVE,
-    CODEX_HOME_VAR, CODEX_NO_SUBAGENTS, CODEX_TOOLS, CODEX_TOOL_APPROVAL, CONVERSATION_VIEW,
-    ORCHESTRATOR_ROLE, ROLE_VAR, SESSION_VAR, VIEW_VAR,
+    CODEX_HARNESS, CODEX_HOME_VAR, CODEX_NO_SUBAGENTS, CODEX_TOOLS, CODEX_TOOL_APPROVAL,
+    CONVERSATION_VIEW, ORCHESTRATOR_ROLE, ROLE_VAR, SESSION_VAR, VIEW_VAR,
 };
 use crate::env::find_on_path;
 use crate::hook;
@@ -109,13 +109,13 @@ fn user_input(text: &str, images: &[Image]) -> Result<Vec<Value>, String> {
     Ok(input)
 }
 
-/// A mode the session runs in: how much the agent may do without asking,
-/// as Codex's approval policy and sandbox together, and who answers what
-/// the policy asks: the user, or Codex's own reviewer.
+/// What a mode the session runs in is made of: Codex's approval policy and
+/// sandbox together, and who answers what the policy asks: the user, or
+/// Codex's own reviewer. The modes themselves, their names and order, are
+/// Codex's descriptor's; this table holds one entry for each, in the same
+/// order.
 struct Mode {
     value: &'static str,
-    name: &'static str,
-    description: &'static str,
     approval: &'static str,
     sandbox: &'static str,
     reviewer: &'static str,
@@ -131,35 +131,24 @@ const AUTO_REVIEW: &str = "auto_review";
 const MODES: &[Mode] = &[
     Mode {
         value: "read-only",
-        name: "Read only",
-        description:
-            "Reads files, and asks before it changes anything or runs a command that would",
         approval: "on-request",
         sandbox: "read-only",
         reviewer: USER,
     },
     Mode {
         value: "auto",
-        name: "Auto",
-        description:
-            "Changes files and runs commands in the project, and asks you before going beyond it",
         approval: "on-request",
         sandbox: "workspace-write",
         reviewer: USER,
     },
     Mode {
         value: "auto-review",
-        name: "Auto review",
-        description: "Changes files and runs commands in the project, and Codex's reviewer \
-             decides what goes beyond it",
         approval: "on-request",
         sandbox: "workspace-write",
         reviewer: AUTO_REVIEW,
     },
     Mode {
         value: "full-access",
-        name: "Full access",
-        description: "Changes anything and runs anything without asking",
         approval: "never",
         sandbox: "danger-full-access",
         reviewer: USER,
@@ -2065,13 +2054,9 @@ impl AppServer {
             effort: self.effort.clone(),
             version: self.version.clone(),
             models: self.models.iter().map(|(info, _)| info.clone()).collect(),
-            modes: MODES
-                .iter()
-                .map(|mode| ModeInfo {
-                    value: mode.value.to_string(),
-                    name: mode.name.to_string(),
-                    description: Some(mode.description.to_string()),
-                })
+            modes: CODEX_HARNESS
+                .startable_modes()
+                .map(ModeInfo::from)
                 .collect(),
             efforts: self.efforts_of(self.model.as_deref()),
             commands: vec![],

@@ -53,6 +53,69 @@ pub struct Harness {
     /// home.
     pub default_dir: &'static str,
     pub caps: Caps,
+    /// Its permission modes, in the order its menus offer them.
+    pub modes: &'static [PermissionMode],
+}
+
+impl Harness {
+    pub fn mode(&self, id: &str) -> Option<&'static PermissionMode> {
+        self.modes.iter().find(|mode| mode.id == id)
+    }
+
+    /// The modes a session starts in and switches to, in the order the
+    /// menus offer them.
+    pub fn startable_modes(&self) -> impl Iterator<Item = &'static PermissionMode> {
+        self.modes.iter().filter(|mode| mode.startable)
+    }
+
+    /// Whether a session starts in `mode` and switches to it.
+    pub fn starts_in(&self, mode: &str) -> bool {
+        self.mode(mode).is_some_and(|mode| mode.startable)
+    }
+
+    /// Whether the settings file may hold `mode` as the one last chosen:
+    /// a mode that is kept, and kept under its own id.
+    pub fn keeps(&self, mode: &str) -> bool {
+        self.mode(mode)
+            .is_some_and(|mode| mode.kept && mode.stored_as.is_none())
+    }
+}
+
+/// A permission mode of a harness: how far a session in it goes with no one
+/// asked, and what Chord does with it.
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PermissionMode {
+    /// What the harness names it by.
+    pub id: &'static str,
+    /// What the menus call it.
+    pub label: &'static str,
+    /// What it lets a session do, where the harness's menu says.
+    pub description: Option<&'static str>,
+    /// Where it stands on the scale every harness shares, so that a mode of
+    /// one can be held to a mode of another: 0 cannot edit, 1 asks before
+    /// anything changes, 5 asks nothing.
+    pub standing: u8,
+    /// Whether Chord starts a session in it and a session switches to it.
+    pub startable: bool,
+    /// Whether a new session begins in it when it was the user's last
+    /// choice: a mode that can edit and still asks somewhere.
+    pub kept: bool,
+    /// Whether it is the mode a session begins in unless told otherwise,
+    /// the one that asks before anything changes. One mode of a harness is.
+    pub asks_first: bool,
+    /// How the settings file holds it when kept, where that is as another
+    /// mode with a reviewer beside it, so a version that does not know this
+    /// one begins in that one.
+    pub stored_as: Option<StoredMode>,
+}
+
+/// A kept mode as the settings file holds it: another mode, and who answers
+/// approvals in it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct StoredMode {
+    pub mode: &'static str,
+    pub reviewer: &'static str,
 }
 
 /// How the workbench talks to a running agent. `Acp` joins in phase 5; the
@@ -865,6 +928,43 @@ fn with_prompt<'a>(ctx: &LaunchCtx<'a>, mut args: Vec<&'a str>) -> Vec<&'a str> 
 
 pub struct ClaudeCode;
 
+/// A mode with no description, kept under its own id where it is kept.
+const fn plain_mode(
+    id: &'static str,
+    label: &'static str,
+    standing: u8,
+    startable: bool,
+    kept: bool,
+) -> PermissionMode {
+    PermissionMode {
+        id,
+        label,
+        description: None,
+        standing,
+        startable,
+        kept,
+        asks_first: false,
+        stored_as: None,
+    }
+}
+
+/// Claude Code's modes. Don't ask refuses what Default would ask about, so
+/// neither does more unasked and they stand on one step. Auto has a
+/// classifier answer what it would ask, and has no sandbox. Bypassing
+/// permissions is taken only when the agent is started with a flag of its
+/// own, so no session starts in it or switches to it.
+const CLAUDE_CODE_MODES: &[PermissionMode] = &[
+    PermissionMode {
+        asks_first: true,
+        ..plain_mode("default", "Default", 1, true, true)
+    },
+    plain_mode("acceptEdits", "Accept edits", 2, true, true),
+    plain_mode("plan", "Plan", 0, true, false),
+    plain_mode("auto", "Auto", 4, true, true),
+    plain_mode("dontAsk", "Don't ask", 1, true, true),
+    plain_mode("bypassPermissions", "Bypass permissions", 5, false, false),
+];
+
 pub static CLAUDE_CODE_HARNESS: Harness = Harness {
     id: "claude-code",
     product: "Claude Code",
@@ -878,6 +978,7 @@ pub static CLAUDE_CODE_HARNESS: Harness = Harness {
         acp: false,
         integrated: true,
     },
+    modes: CLAUDE_CODE_MODES,
 };
 
 impl ClaudeCode {
@@ -974,6 +1075,68 @@ impl AgentAdapter for ClaudeCode {
 /// and resumes by `codex resume <id>`.
 pub struct Codex;
 
+/// Codex's modes, each an approval policy and a sandbox together and who
+/// answers what the policy asks, which its driver holds. Read only asks
+/// before it changes anything, as Claude Code's Default does. Auto changes
+/// files and runs commands without asking, but only inside its sandbox,
+/// which takes it past Accept edits and short of Claude Code's Auto. Auto
+/// review has Codex's reviewer answer what goes beyond the sandbox, as
+/// Claude Code's Auto has a classifier answer what it would ask, so the two
+/// stand on one step. It is kept as Auto with Codex's reviewer beside it,
+/// which a version that does not know Auto review reads as Auto.
+const CODEX_MODES: &[PermissionMode] = &[
+    PermissionMode {
+        id: "read-only",
+        label: "Read only",
+        description: Some(
+            "Reads files, and asks before it changes anything or runs a command that would",
+        ),
+        standing: 1,
+        startable: true,
+        kept: true,
+        asks_first: true,
+        stored_as: None,
+    },
+    PermissionMode {
+        id: "auto",
+        label: "Auto",
+        description: Some(
+            "Changes files and runs commands in the project, and asks you before going beyond it",
+        ),
+        standing: 3,
+        startable: true,
+        kept: true,
+        asks_first: false,
+        stored_as: None,
+    },
+    PermissionMode {
+        id: "auto-review",
+        label: "Auto review",
+        description: Some(
+            "Changes files and runs commands in the project, and Codex's reviewer decides what \
+             goes beyond it",
+        ),
+        standing: 4,
+        startable: true,
+        kept: true,
+        asks_first: false,
+        stored_as: Some(StoredMode {
+            mode: "auto",
+            reviewer: "auto_review",
+        }),
+    },
+    PermissionMode {
+        id: "full-access",
+        label: "Full access",
+        description: Some("Changes anything and runs anything without asking"),
+        standing: 5,
+        startable: true,
+        kept: false,
+        asks_first: false,
+        stored_as: None,
+    },
+];
+
 pub static CODEX_HARNESS: Harness = Harness {
     id: "codex",
     product: "Codex",
@@ -987,6 +1150,7 @@ pub static CODEX_HARNESS: Harness = Harness {
         acp: false,
         integrated: true,
     },
+    modes: CODEX_MODES,
 };
 
 impl Codex {
@@ -1080,6 +1244,34 @@ impl AgentAdapter for Codex {
         true
     }
 }
+
+/// A harness Chord does not drive, described as a third would be, for the
+/// tests that show its modes are offered, fitted and kept with no edit to
+/// the code that reads them.
+#[cfg(test)]
+pub(crate) static MADE_UP_HARNESS: Harness = Harness {
+    id: "gemini",
+    product: "Gemini CLI",
+    name: "Gemini",
+    binary: "gemini",
+    dir_var: "GEMINI_CLI_HOME",
+    default_dir: ".gemini",
+    caps: Caps {
+        resumable: true,
+        titles: false,
+        acp: true,
+        integrated: false,
+    },
+    modes: &[
+        PermissionMode {
+            asks_first: true,
+            ..plain_mode("default", "Default", 1, true, true)
+        },
+        plain_mode("auto_edit", "Auto edit", 2, true, true),
+        plain_mode("plan", "Plan", 0, true, false),
+        plain_mode("yolo", "YOLO", 5, false, false),
+    ],
+};
 
 static CLAUDE_CODE: ClaudeCode = ClaudeCode;
 static CODEX: Codex = Codex;
@@ -1192,36 +1384,52 @@ mod tests {
         dir
     }
 
+    /// The harnesses as the core describes them, which the window's fake
+    /// core is held to as well.
+    const DESCRIBED: &str = include_str!("../../../../tests/fixtures/harnesses.json");
+
     #[test]
     fn each_harness_is_described_by_its_adapter() {
         assert_eq!(agent_ids(), vec!["claude-code", "codex"]);
         let described = serde_json::to_value(harnesses()).unwrap();
-        assert_eq!(
-            described,
-            json!([
-                {
-                    "id": "claude-code",
-                    "product": "Claude Code",
-                    "name": "Claude",
-                    "binary": "claude",
-                    "dirVar": "CLAUDE_CONFIG_DIR",
-                    "defaultDir": ".claude",
-                    "caps": { "resumable": true, "titles": true, "acp": false, "integrated": true }
-                },
-                {
-                    "id": "codex",
-                    "product": "Codex",
-                    "name": "Codex",
-                    "binary": "codex",
-                    "dirVar": "CODEX_HOME",
-                    "defaultDir": ".codex",
-                    "caps": { "resumable": true, "titles": true, "acp": false, "integrated": true }
-                }
-            ])
-        );
+        let fixed: Value = serde_json::from_str(DESCRIBED).unwrap();
+        assert_eq!(described, fixed);
         for adapter in adapters() {
             assert_eq!(adapter.id(), adapter.harness().id);
             assert_eq!(adapter_for(adapter.id()).unwrap().id(), adapter.id());
+        }
+    }
+
+    #[test]
+    fn each_harness_s_modes_hold_together() {
+        let mut described = harnesses();
+        described.push(MADE_UP_HARNESS);
+        for harness in &described {
+            let ids: Vec<&str> = harness.modes.iter().map(|mode| mode.id).collect();
+            let mut unique = ids.clone();
+            unique.sort_unstable();
+            unique.dedup();
+            assert_eq!(unique.len(), ids.len(), "{}: {ids:?}", harness.id);
+            let first: Vec<&str> = harness
+                .modes
+                .iter()
+                .filter(|mode| mode.asks_first)
+                .map(|mode| mode.id)
+                .collect();
+            assert_eq!(first.len(), 1, "{}: {first:?}", harness.id);
+            assert!(harness.starts_in(first[0]) && harness.keeps(first[0]));
+            for mode in harness.modes {
+                assert!(mode.standing <= 5, "{}", mode.id);
+                // A kept mode can edit and still asks somewhere.
+                if mode.kept {
+                    assert!(mode.standing > 0 && mode.standing < 5, "{}", mode.id);
+                }
+                // A mode kept as another is kept as one that is kept.
+                if let Some(stored) = mode.stored_as {
+                    assert!(mode.kept && harness.keeps(stored.mode), "{}", mode.id);
+                    assert!(!harness.keeps(mode.id), "{}", mode.id);
+                }
+            }
         }
     }
 

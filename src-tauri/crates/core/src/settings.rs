@@ -39,6 +39,7 @@ use notify::{RecursiveMode, Watcher};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::adapter::Harness;
 use crate::events::{self, Sink};
 use crate::styles::{self, Styles, USER_STYLES_CHANGED};
 use crate::workflow::{self, Workflows};
@@ -315,20 +316,27 @@ const MOST_CHOSEN: usize = 16;
 const LONGEST_CHOSEN: usize = 100;
 
 /// Whether a new session of the agent begins in a mode the user last
-/// chose: one that can edit and still asks somewhere. Plan cannot edit,
-/// bypassing permissions and Codex's full access ask nothing, and a mode
-/// or an agent not named here is not known well enough to begin in.
-fn carried_over(agent: &str, mode: &str) -> bool {
-    match agent {
-        "claude-code" => matches!(mode, "default" | "dontAsk" | "acceptEdits" | "auto"),
-        "codex" => matches!(mode, "read-only" | "auto"),
-        _ => false,
-    }
+/// chose, as the file holds it: a mode its harness keeps, under its own
+/// id. A mode or an agent not described is not known well enough to begin
+/// in.
+fn carried_over(harnesses: &[Harness], agent: &str, mode: &str) -> bool {
+    harnesses
+        .iter()
+        .find(|harness| harness.id == agent)
+        .is_some_and(|harness| harness.keeps(mode))
 }
 
 /// The choices a value holds, or why it will not do: a table by harness of
 /// a model, an effort and a mode, each a short line of text.
 fn last_chosen(value: &Value) -> Result<BTreeMap<String, Chosen>, String> {
+    last_chosen_among(&crate::adapter::harnesses(), value)
+}
+
+/// The choices a value holds for the harnesses described.
+fn last_chosen_among(
+    harnesses: &[Harness],
+    value: &Value,
+) -> Result<BTreeMap<String, Chosen>, String> {
     const SHAPE: &str =
         "lastChosen is a table by harness of the model, the effort and the mode last chosen";
     let table = value.as_object().ok_or(SHAPE)?;
@@ -358,7 +366,7 @@ fn last_chosen(value: &Value) -> Result<BTreeMap<String, Chosen>, String> {
         let field = |name: &str| line(entry.get(name).unwrap_or(&none));
         let mode = field("mode")?;
         if let Some(mode) = &mode {
-            if !carried_over(agent, mode) {
+            if !carried_over(harnesses, agent, mode) {
                 return Err(format!(
                     "{mode:?} is not a mode a new {agent} session begins in"
                 ));
@@ -4802,5 +4810,42 @@ mod tests {
         assert!(commit_new(&staged, &path).unwrap());
         assert!(std::fs::read_to_string(&path).unwrap().contains("amber"));
         assert!(!staged.exists());
+    }
+
+    #[test]
+    fn a_harness_s_kept_modes_come_from_its_description() {
+        use crate::adapter::{harnesses, MADE_UP_HARNESS};
+        let mut described = harnesses();
+        described.push(MADE_UP_HARNESS);
+        let kept = |agent: &str, mode: &str| {
+            last_chosen_among(&described, &json!({ agent: { "mode": mode } })).is_ok()
+        };
+        for mode in ["default", "auto_edit"] {
+            assert!(kept("gemini", mode), "{mode}");
+        }
+        for mode in ["plan", "yolo", "acceptEdits"] {
+            assert!(!kept("gemini", mode), "{mode}");
+        }
+        // As the core describes them, the two it drives keep what they kept.
+        for (agent, mode) in [
+            ("claude-code", "default"),
+            ("claude-code", "dontAsk"),
+            ("claude-code", "acceptEdits"),
+            ("claude-code", "auto"),
+            ("codex", "read-only"),
+            ("codex", "auto"),
+        ] {
+            assert!(kept(agent, mode), "{agent} {mode}");
+        }
+        for (agent, mode) in [
+            ("claude-code", "plan"),
+            ("claude-code", "bypassPermissions"),
+            ("codex", "auto-review"),
+            ("codex", "full-access"),
+        ] {
+            assert!(!kept(agent, mode), "{agent} {mode}");
+        }
+        // A harness not described keeps nothing.
+        assert!(last_chosen(&json!({ "gemini": { "mode": "default" } })).is_err());
     }
 }

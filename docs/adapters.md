@@ -20,6 +20,31 @@ the names they go by. The window asks the core for them before it draws
 anything. The app and a remote machine's core run the same version, so the
 list is that machine's too.
 
+A description also lists the harness's permission modes, in the order its
+menus offer them. Each has its id, its name, a line on what it allows where
+the harness gives one, and where it stands on one scale every harness
+shares, from 0 for a mode that cannot edit, through 1 for one that asks
+before anything changes, to 5 for one that asks nothing. It says whether
+Chord starts a session in the mode and lets a session switch to it, whether
+a new session begins in it when it was the user's last choice, and which
+mode a session begins in when nothing else is said. A mode that is kept as
+another, as Codex's Auto review is kept as Auto with Codex's reviewer
+beside it, says so, and the settings file holds it that way. When one
+session starts another on a different harness, the new one begins in the
+widest mode that goes no further on the scale, as [the orchestrator
+doc](orchestrator.md) describes. A harness's own details of a mode, such
+as Codex's approval policy and sandbox, stay with the code that drives it,
+which has one entry for each mode described.
+
+| Claude Code       | Standing | Codex       | Standing |
+| ----------------- | -------- | ----------- | -------- |
+| Plan              | 0        |             |          |
+| Default, Don't ask | 1       | Read only   | 1        |
+| Accept edits      | 2        |             |          |
+|                   |          | Auto        | 3        |
+| Auto              | 4        | Auto review | 4        |
+| Bypass permissions | 5       | Full access | 5        |
+
 |               | Claude Code                                                        | Codex CLI                                                |
 | ------------- | ------------------------------------------------------------------ | -------------------------------------------------------- |
 | Binary        | `claude`, on the login shell's PATH                                | `codex`, likewise                                        |
