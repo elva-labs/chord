@@ -38,6 +38,7 @@ pub mod git;
 pub mod going_on;
 pub mod home;
 pub mod hook;
+pub mod installer;
 pub mod integrated;
 pub mod known;
 pub mod limits;

@@ -2399,13 +2399,14 @@ impl Core {
         if cwd == project {
             return;
         }
-        let dir = config_dir
+        // The session's account, in the form its harness's installer takes
+        // it; none for its own directory or a harness with no installer.
+        let account = config_dir
             .filter(|dir| !dir.trim().is_empty())
-            .map(str::to_string);
-        let accounts = [account::Dirs {
-            claude: dir.clone().filter(|_| agent == "claude-code"),
-            codex: dir.filter(|_| agent == "codex"),
-        }];
+            .zip(adapter_for(agent).and_then(|adapter| adapter.installer()))
+            .map(|(dir, installer)| installer.account(dir.to_string()))
+            .unwrap_or_default();
+        let accounts = [account];
         if let Err(error) = hook::share(home, project, cwd, &accounts, &env::environment().vars) {
             eprintln!("hooks for the worktree {}: {error}", cwd.display());
         }

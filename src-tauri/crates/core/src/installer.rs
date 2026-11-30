@@ -1,0 +1,212 @@
+//! What Chord installs into a harness's own configuration, through one
+//! trait.
+//!
+//! Chord hears a harness's sessions through hooks in the harness's own
+//! files in a project, and points the harness at its tool server where the
+//! harness keeps its servers: Claude Code in the project's local settings
+//! and in each account's state, Codex in the project's hooks file and
+//! config. The core asks every harness the same things through
+//! [`Installer`], reached from its adapter, and never chooses a file or a
+//! format by the harness's name. A harness whose adapter gives no installer
+//! has nothing installed for it: its turns in a terminal are not heard, and
+//! a session that needs the tool server has it named on its command line.
+//!
+//! The writing itself lives beside the other hook files' handling, which
+//! reads and writes defensively: a file that cannot be read is left alone,
+//! never replaced. The implementations here only hand it what it writes
+//! where.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use crate::account::Dirs;
+use crate::hook;
+
+/// What an install, a status or a share is made with, for one call.
+pub struct InstallCtx<'a> {
+    /// The user's home.
+    pub home: &'a Path,
+    /// The accounts the user keeps, each by its directories as the window
+    /// gives them. What a harness keeps per account goes into every one.
+    pub accounts: &'a [Dirs],
+    /// The captured environment, which the harnesses' programs run with.
+    pub env: &'a HashMap<String, String>,
+}
+
+/// A harness's part in the status of a project, as [`Installer::status`]
+/// answers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Part {
+    /// Whether what Chord installs for the harness is in place.
+    pub installed: bool,
+    /// Whether it is in place in a form the next install brings up to
+    /// date. Asked only where every harness's part is installed.
+    pub outdated: bool,
+}
+
+/// How Chord's hooks and its tool server are installed for a harness, and
+/// read back.
+pub trait Installer: Send + Sync {
+    /// The files the hooks write in a folder, as paths inside it. They are
+    /// kept out of the repository's diffs, and one the folder's checkout
+    /// tracks is neither read nor written.
+    fn files(&self) -> &'static [&'static str];
+
+    /// The file in a folder the harness keeps its hooks in.
+    fn settings(&self, folder: &Path) -> PathBuf;
+
+    /// The account whose directory for this harness is `dir`, in the form
+    /// the installs take accounts in. None of the directories, by default,
+    /// for a harness whose accounts the installs do not take.
+    fn account(&self, _dir: String) -> Dirs {
+        Dirs::default()
+    }
+
+    /// Adds the hooks to the harness's files in `folder`, but to those
+    /// named in `leave`, which are not read or written. What else is in
+    /// them stays, and a file that cannot be read is an error, left as it
+    /// is.
+    fn add_hooks(&self, ctx: &InstallCtx, folder: &Path, leave: &[&str]) -> Result<(), String>;
+
+    /// Whether the folder holds the harness's hooks, whatever else is or is
+    /// not in place, which is what a worktree is given its project's hooks
+    /// by.
+    fn has_hooks(&self, home: &Path, folder: &Path) -> bool;
+
+    /// The harness's part in the status of each project, in the order
+    /// given.
+    fn status(&self, ctx: &InstallCtx, projects: &[PathBuf]) -> Vec<Part>;
+
+    /// Whether a turn of the harness's in a terminal in `folder` is heard
+    /// to end: its hooks there write the stop to the session log.
+    fn hears_turns(&self, home: &Path, folder: &Path) -> bool;
+
+    /// Points the harness at the daemon as its tool server in what it keeps
+    /// per account, under every account: for each folder in `add`, and no
+    /// longer for each other folder whose key `drop` picks. Nothing for a
+    /// harness that keeps no servers per account, by default.
+    fn point_accounts(
+        &self,
+        _ctx: &InstallCtx,
+        _add: &[PathBuf],
+        _drop: &dyn Fn(&str) -> bool,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// Points the harness at the daemon as its tool server in the folder's
+    /// own configuration, unless `leave` names the file it is kept in.
+    /// Nothing for a harness that keeps no servers in a folder, by default.
+    fn point_folder(
+        &self,
+        _ctx: &InstallCtx,
+        _folder: &Path,
+        _leave: &[&str],
+    ) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+/// Claude Code's install: the hooks in the folder's local settings, the
+/// untracked one, and the server in each account's state, filed under the
+/// folder's resolved path.
+pub struct ClaudeCodeInstaller;
+
+pub static CLAUDE_CODE_INSTALLER: ClaudeCodeInstaller = ClaudeCodeInstaller;
+
+impl Installer for ClaudeCodeInstaller {
+    fn files(&self) -> &'static [&'static str] {
+        &[hook::CLAUDE_LOCAL]
+    }
+
+    fn settings(&self, folder: &Path) -> PathBuf {
+        hook::settings_path(folder)
+    }
+
+    fn account(&self, dir: String) -> Dirs {
+        Dirs {
+            claude: Some(dir),
+            codex: None,
+        }
+    }
+
+    /// With the failed-turn hook only where the Claude Code the environment
+    /// finds knows it.
+    fn add_hooks(&self, ctx: &InstallCtx, folder: &Path, leave: &[&str]) -> Result<(), String> {
+        hook::add_claude_hooks(ctx.home, ctx.env, folder, leave)
+    }
+
+    fn has_hooks(&self, home: &Path, folder: &Path) -> bool {
+        hook::claude_has_hooks(home, folder)
+    }
+
+    fn status(&self, ctx: &InstallCtx, projects: &[PathBuf]) -> Vec<Part> {
+        hook::claude_status(ctx, projects)
+    }
+
+    fn hears_turns(&self, home: &Path, folder: &Path) -> bool {
+        hook::hears_stop_in(home, &hook::settings_path(folder))
+    }
+
+    /// Each account's state is read and written once, however many
+    /// folders there are, and one that is not there is made only to add
+    /// to.
+    fn point_accounts(
+        &self,
+        ctx: &InstallCtx,
+        add: &[PathBuf],
+        drop: &dyn Fn(&str) -> bool,
+    ) -> Result<(), String> {
+        hook::claude_servers(ctx.home, ctx.accounts, ctx.env, add, drop)
+    }
+}
+
+/// Codex's install: the hooks in the folder's hooks file, and the server
+/// in the folder's own config beside it.
+pub struct CodexInstaller;
+
+pub static CODEX_INSTALLER: CodexInstaller = CodexInstaller;
+
+impl Installer for CodexInstaller {
+    fn files(&self) -> &'static [&'static str] {
+        &[hook::CODEX_HOOKS, hook::CODEX_CONFIG]
+    }
+
+    fn settings(&self, folder: &Path) -> PathBuf {
+        hook::codex_hooks_path(folder)
+    }
+
+    fn account(&self, dir: String) -> Dirs {
+        Dirs {
+            claude: None,
+            codex: Some(dir),
+        }
+    }
+
+    fn add_hooks(&self, ctx: &InstallCtx, folder: &Path, leave: &[&str]) -> Result<(), String> {
+        hook::add_codex_hooks(ctx.home, folder, leave)
+    }
+
+    /// Codex's hooks are written alongside Claude Code's and not asked
+    /// about, since a project without Codex has none.
+    fn has_hooks(&self, _home: &Path, _folder: &Path) -> bool {
+        true
+    }
+
+    fn status(&self, ctx: &InstallCtx, projects: &[PathBuf]) -> Vec<Part> {
+        hook::codex_status(ctx, projects)
+    }
+
+    fn hears_turns(&self, home: &Path, folder: &Path) -> bool {
+        hook::hears_stop_in(home, &hook::codex_hooks_path(folder))
+    }
+
+    /// Made where there is none, and an entry for the daemon is given the
+    /// approvals the hooks write and keeps the rest of what it says.
+    fn point_folder(&self, ctx: &InstallCtx, folder: &Path, leave: &[&str]) -> Result<(), String> {
+        if leave.contains(&hook::CODEX_CONFIG) {
+            return Ok(());
+        }
+        hook::point_codex(ctx.home, folder)
+    }
+}

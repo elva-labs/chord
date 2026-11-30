@@ -38,6 +38,7 @@ use crate::adapter::{
     CODEX_APPROVAL_SETTING, CODEX_APPROVE, CODEX_SERVER_KEY, CODEX_TOOLS, CODEX_TOOL_APPROVAL,
     SERVER_NAME,
 };
+use crate::installer::{InstallCtx, Installer, Part};
 use crate::mcp::RUN_UNASKED;
 
 /// Held across each read, change and write of an account's agent state, so
@@ -71,7 +72,8 @@ pub struct HookStatus {
     /// They work as they are, so a project that should have no hooks is
     /// still uninstalled.
     pub outdated: bool,
-    /// Where the settings file is, whether or not it exists yet.
+    /// Where the first harness's hooks file is, whether or not it exists
+    /// yet.
     pub settings: String,
     pub events: String,
 }
@@ -193,11 +195,20 @@ pub(crate) fn codex_config_path(project: &Path) -> PathBuf {
     project.join(".codex").join("config.toml")
 }
 
-/// The files the hooks write in a folder, as paths inside it.
+/// The files the hooks write in a folder for Claude Code and for Codex, as
+/// paths inside it.
 pub(crate) const CLAUDE_LOCAL: &str = ".claude/settings.local.json";
 pub(crate) const CODEX_HOOKS: &str = ".codex/hooks.json";
 pub(crate) const CODEX_CONFIG: &str = ".codex/config.toml";
-const FILES: [&str; 3] = [CLAUDE_LOCAL, CODEX_HOOKS, CODEX_CONFIG];
+
+/// The files the hooks write in a folder, as paths inside it: each
+/// harness's, as its installer names them, in the order the harnesses are
+/// offered.
+fn files() -> Vec<&'static str> {
+    installers()
+        .flat_map(|installer| installer.files().iter().copied())
+        .collect()
+}
 
 /// Where a session that needs the workbench's tools finds the tool server.
 #[derive(Debug, PartialEq, Eq)]
@@ -260,6 +271,16 @@ pub fn tool_server(
     } else {
         ToolServer::Named(daemon)
     }
+}
+
+/// Every harness's installer, in the order the harnesses are offered.
+fn installers() -> impl Iterator<Item = &'static dyn Installer> {
+    crate::adapter::adapters().filter_map(|adapter| adapter.installer())
+}
+
+/// The installer of the harness `agent` names, where it has one.
+fn installer_for(agent: &str) -> Option<&'static dyn Installer> {
+    crate::adapter::adapter_for(agent).and_then(|adapter| adapter.installer())
 }
 
 pub(crate) fn settings_path(project: &Path) -> PathBuf {
@@ -548,8 +569,9 @@ fn session_entry(home: &Path) -> Value {
     json!({ "hooks": [{ "type": "command", "command": activity_command(home) }] })
 }
 
-/// Installed is all of ours in Claude Code's settings. The Codex file is
-/// written alongside and not asked about: a project without Codex has none.
+/// Installed is every harness's installer saying its part is in place, and
+/// out of date is one of them saying its part is in a form the next install
+/// brings up to date.
 pub fn status(
     home: &Path,
     project: &Path,
@@ -561,9 +583,9 @@ pub fn status(
         .expect("one answer for one project")
 }
 
-/// The status of each project, in the order given. Each account's Claude
-/// Code state, which can be large, is read and parsed once for all of
-/// them, and only when a project with the hooks in place needs it.
+/// The status of each project, in the order given, each harness's part
+/// asked of its installer for all of them at once. The settings file the
+/// status names is the first harness's hooks file.
 pub fn status_many(
     home: &Path,
     projects: &[PathBuf],
@@ -573,16 +595,52 @@ pub fn status_many(
     for project in projects {
         crate::migrate::project(home, project);
     }
+    let ctx = InstallCtx {
+        home,
+        accounts,
+        env,
+    };
+    let parts: Vec<Vec<Part>> = installers()
+        .map(|installer| installer.status(&ctx, projects))
+        .collect();
+    let first = installers().next();
+    let events = events_path(home).to_string_lossy().to_string();
+    projects
+        .iter()
+        .enumerate()
+        .map(|(n, project)| {
+            let installed = parts.iter().all(|part| part[n].installed);
+            HookStatus {
+                installed,
+                outdated: installed && parts.iter().any(|part| part[n].outdated),
+                settings: first
+                    .map(|installer| installer.settings(project))
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .to_string(),
+                events: events.clone(),
+            }
+        })
+        .collect()
+}
+
+/// Claude Code's part of the status of each project: installed where its
+/// local settings hold every hook and, with a daemon here, the prompt hook
+/// that asks through it and the server in every account's state; out of
+/// date where they hold a tool hook on the shell tool while no enabled
+/// plugin listens for commands, or none while one does. Each account's
+/// state, which can be large, is read and parsed once for all of them, and
+/// only when a project with the hooks in place needs it.
+pub(crate) fn claude_status(ctx: &InstallCtx, projects: &[PathBuf]) -> Vec<Part> {
+    let home = ctx.home;
     let daemon_here = daemon_path(home).is_file();
     let hears = hears_commands(home);
-    let failures = claude_knows_failed_turns(home, env);
-    let events = events_path(home).to_string_lossy().to_string();
+    let failures = claude_knows_failed_turns(home, ctx.env);
     let mut servers: Option<Vec<Map<String, Value>>> = None;
     projects
         .iter()
         .map(|project| {
-            let settings = settings_path(project);
-            let read = read_settings(&settings);
+            let read = read_settings(&settings_path(project));
             let hooks = has_hooks_in(&read, home, failures);
             // With a daemon here the server and the prompt hook that asks
             // through it are part of what is installed: a project that got
@@ -591,18 +649,30 @@ pub fn status_many(
             let installed = hooks
                 && (!daemon_here
                     || has_command(&read, PROMPT_EVENT, &reports_command(home)) && {
-                        let states =
-                            servers.get_or_insert_with(|| read_servers(home, accounts, env));
+                        let states = servers
+                            .get_or_insert_with(|| read_servers(home, ctx.accounts, ctx.env));
                         has_server(states, home, project)
                     });
-            HookStatus {
+            Part {
                 installed,
-                outdated: installed
-                    && (daemon_here && !codex_current(home, project)
-                        || has_command(&read, "PostToolUse", &activity_command(home)) != hears),
-                settings: settings.to_string_lossy().to_string(),
-                events: events.clone(),
+                outdated: has_command(&read, "PostToolUse", &activity_command(home)) != hears,
             }
+        })
+        .collect()
+}
+
+/// Codex's part of the status of each project. Its files are written
+/// alongside Claude Code's and not asked about, since a project without
+/// Codex has none, so its part is always installed. It is out of date
+/// where, with a daemon here, the project's Codex entry for the server says
+/// nothing of its tools' approval.
+pub(crate) fn codex_status(ctx: &InstallCtx, projects: &[PathBuf]) -> Vec<Part> {
+    let daemon_here = daemon_path(ctx.home).is_file();
+    projects
+        .iter()
+        .map(|project| Part {
+            installed: true,
+            outdated: daemon_here && !codex_current(ctx.home, project),
         })
         .collect()
 }
@@ -974,15 +1044,19 @@ pub fn install(
     accounts: &[Dirs],
     env: &HashMap<String, String>,
 ) -> Result<HookStatus, String> {
-    let failures = claude_knows_failed_turns(home, env);
+    let ctx = InstallCtx {
+        home,
+        accounts,
+        env,
+    };
     crate::migrate::project(home, project);
-    add_hooks(home, project, &[], failures)?;
+    add_hooks(&ctx, project, &[])?;
     let listed = sharing(project);
     let mut trees = Vec::new();
     for tree in &listed {
         crate::migrate::project(home, tree);
         let leave = tracked(tree);
-        if add_hooks(home, tree, &leave, failures).is_ok() {
+        if add_hooks(&ctx, tree, &leave).is_ok() {
             trees.push((tree.clone(), leave));
         }
     }
@@ -994,35 +1068,49 @@ pub fn install(
     if daemon_path(home).is_file() {
         let mut folders = vec![project.to_path_buf()];
         folders.extend(trees.iter().map(|(tree, _)| tree.clone()));
-        claude_servers(home, accounts, env, &folders, gone)?;
-        point_codex(home, project)?;
+        for installer in installers() {
+            installer.point_accounts(&ctx, &folders, &gone)?;
+        }
+        for installer in installers() {
+            installer.point_folder(&ctx, project, &[])?;
+        }
         for (tree, leave) in &trees {
-            if !leave.contains(&CODEX_CONFIG) {
-                let _ = point_codex(home, tree);
+            for installer in installers() {
+                let _ = installer.point_folder(&ctx, tree, leave);
             }
         }
     } else {
-        claude_servers(home, accounts, env, &[], gone)?;
+        for installer in installers() {
+            installer.point_accounts(&ctx, &[], &gone)?;
+        }
     }
     exclude_from_git(project);
     Ok(status(home, project, accounts, env))
 }
 
-/// Whether the project has the hooks in its own settings, whatever else is
-/// or is not in place, the failed-turn hook among them.
+/// Whether the project has the hooks in its own files, as every harness's
+/// installer says, whatever else is or is not in place.
 fn has_hooks(home: &Path, project: &Path) -> bool {
-    has_hooks_in(&read_settings(&settings_path(project)), home, false)
+    installers().all(|installer| installer.has_hooks(home, project))
 }
 
-/// Whether the workbench hears a turn of this agent's end in a terminal in
-/// this folder: the agent's own hooks there write the stop to the session
-/// log, which is how the window learns a turn ended.
+/// Whether Claude Code's local settings in the folder hold the hooks,
+/// whatever else is or is not in place, the failed-turn hook among them.
+pub(crate) fn claude_has_hooks(home: &Path, folder: &Path) -> bool {
+    has_hooks_in(&read_settings(&settings_path(folder)), home, false)
+}
+
+/// Whether Chord hears a turn of this agent's end in a terminal in this
+/// folder: the agent's own hooks there write the stop to the session log,
+/// which is how the window learns a turn ended. A harness with no
+/// installer has no hooks, and its turns are not heard.
 pub fn hears_turns(home: &Path, folder: &Path, agent: &str) -> bool {
-    let settings = match agent {
-        "codex" => codex_hooks_path(folder),
-        _ => settings_path(folder),
-    };
-    has_command(&read_settings(&settings), "Stop", &activity_command(home))
+    installer_for(agent).is_some_and(|installer| installer.hears_turns(home, folder))
+}
+
+/// Whether the hooks file `settings` writes the stop to the session log.
+pub(crate) fn hears_stop_in(home: &Path, settings: &Path) -> bool {
+    has_command(&read_settings(settings), "Stop", &activity_command(home))
 }
 
 /// Whether Claude Code's settings hold the tool hook and every session
@@ -1057,12 +1145,19 @@ pub fn share(
     }
     crate::migrate::project(home, worktree);
     let leave = tracked(worktree);
-    add_hooks(home, worktree, &leave, claude_knows_failed_turns(home, env))?;
+    let ctx = InstallCtx {
+        home,
+        accounts,
+        env,
+    };
+    add_hooks(&ctx, worktree, &leave)?;
     touch_events(home)?;
     if daemon_path(home).is_file() {
-        claude_servers(home, accounts, env, &[worktree.to_path_buf()], |_| false)?;
-        if !leave.contains(&CODEX_CONFIG) {
-            point_codex(home, worktree)?;
+        for installer in installers() {
+            installer.point_accounts(&ctx, &[worktree.to_path_buf()], &|_| false)?;
+        }
+        for installer in installers() {
+            installer.point_folder(&ctx, worktree, &leave)?;
         }
     }
     exclude_from_git(project);
@@ -1159,7 +1254,7 @@ fn state_key(folder: &Path) -> String {
 /// Those are the checkout's own, and writing into one would show as a
 /// change to it.
 fn tracked(folder: &Path) -> Vec<&'static str> {
-    tracked_of(folder, &FILES)
+    tracked_of(folder, &files())
 }
 
 /// Which of `files`, as paths inside a folder, the checkout the folder is
@@ -1183,11 +1278,28 @@ pub(crate) fn tracked_of<'a>(folder: &Path, files: &[&'a str]) -> Vec<&'a str> {
         .collect()
 }
 
-/// Adds the hooks to the agents' settings files in a folder, all but those
-/// named in `leave`, which are not read or written. The prompt hook that
-/// asks through the daemon goes in only where there is a daemon, and the
-/// failed-turn hook only where `failures` says Claude Code knows it.
-fn add_hooks(home: &Path, folder: &Path, leave: &[&str], failures: bool) -> Result<(), String> {
+/// Adds the hooks to every harness's files in a folder, all but those named
+/// in `leave`, which are not read or written, each harness's as its
+/// installer writes them, in the order the harnesses are offered. The first
+/// that fails stops the rest.
+fn add_hooks(ctx: &InstallCtx, folder: &Path, leave: &[&str]) -> Result<(), String> {
+    for installer in installers() {
+        installer.add_hooks(ctx, folder, leave)?;
+    }
+    Ok(())
+}
+
+/// Adds the hooks to Claude Code's local settings in a folder, unless
+/// `leave` names them. The prompt hook that asks through the daemon goes
+/// in only where there is a daemon, and the failed-turn hook only where
+/// the Claude Code the environment finds knows it.
+pub(crate) fn add_claude_hooks(
+    home: &Path,
+    env: &HashMap<String, String>,
+    folder: &Path,
+    leave: &[&str],
+) -> Result<(), String> {
+    let failures = claude_knows_failed_turns(home, env);
     let asks = daemon_path(home).is_file();
     if !leave.contains(&CLAUDE_LOCAL) {
         let path = settings_path(folder);
@@ -1225,7 +1337,14 @@ fn add_hooks(home: &Path, folder: &Path, leave: &[&str], failures: bool) -> Resu
             write_settings(&path, &settings)?;
         }
     }
+    Ok(())
+}
 
+/// Adds the hooks to Codex's hooks file in a folder, unless `leave` names
+/// it. The prompt hook that asks through the daemon goes in only where
+/// there is a daemon.
+pub(crate) fn add_codex_hooks(home: &Path, folder: &Path, leave: &[&str]) -> Result<(), String> {
+    let asks = daemon_path(home).is_file();
     if !leave.contains(&CODEX_HOOKS) {
         let codex = codex_hooks_path(folder);
         let mut hooks = read_for_writing(&codex)?;
@@ -1287,7 +1406,7 @@ fn has_server(states: &[Map<String, Value>], home: &Path, project: &Path) -> boo
 /// folder whose key `drop` picks. Each state file is read and written once,
 /// however many folders there are, and one that is not there is made only
 /// to add to.
-fn claude_servers(
+pub(crate) fn claude_servers(
     home: &Path,
     accounts: &[Dirs],
     env: &HashMap<String, String>,
@@ -1552,7 +1671,7 @@ fn codex_current(home: &Path, folder: &Path) -> bool {
 
 /// Points Codex at the daemon as an MCP server in the folder's own config,
 /// beside its hooks file, as [`pointed`] says.
-fn point_codex(home: &Path, folder: &Path) -> Result<(), String> {
+pub(crate) fn point_codex(home: &Path, folder: &Path) -> Result<(), String> {
     let daemon = daemon_path(home).to_string_lossy().to_string();
     let codex = codex_config_path(folder);
     let file = std::fs::read_to_string(&codex).unwrap_or_default();
@@ -1624,7 +1743,7 @@ fn exclude_from_git(project: &Path) {
     let exclude = repo.commondir().join("info").join("exclude");
     let mut text = std::fs::read_to_string(&exclude).unwrap_or_default();
     let before = text.len();
-    for file in FILES {
+    for file in files() {
         let line = format!(
             "/{}",
             inside.join(file).to_string_lossy().replace('\\', "/")
