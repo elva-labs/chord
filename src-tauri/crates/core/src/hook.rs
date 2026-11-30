@@ -3796,4 +3796,92 @@ mod tests {
             .all(|project| status(&home, project, &accounts, &HashMap::new()).installed));
         assert!(trusted(&folders), "a trust write was lost beside removals");
     }
+
+    /// A file the install wrote, with the paths of the scratch home and
+    /// project, as given and resolved, written as HOME and PROJECT.
+    #[cfg(unix)]
+    fn written(home: &Path, project: &Path, file: &Path) -> String {
+        let mut text = std::fs::read_to_string(file).unwrap();
+        for (path, name) in [(project, "PROJECT"), (home, "HOME")] {
+            let resolved = dunce::canonicalize(path).unwrap();
+            text = text.replace(&*resolved.to_string_lossy(), name);
+            text = text.replace(&*path.to_string_lossy(), name);
+        }
+        text
+    }
+
+    /// Every file an install writes for a project: its own three, then the
+    /// Claude Code state under the home.
+    #[cfg(unix)]
+    fn written_by_install(home: &Path, project: &Path) -> [String; 4] {
+        [
+            written(home, project, &settings_path(project)),
+            written(home, project, &codex_hooks_path(project)),
+            written(home, project, &codex_config_path(project)),
+            written(home, project, &claude_json_path(home)),
+        ]
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_files_written_into_a_fresh_project_are_as_pinned() {
+        let (home, project) = fixture("pinned-fresh");
+        with_daemon(&home);
+        let env = claude_saying(&home.join("bin-new"), "2.1.325");
+        install(&home, &project, &[], &env).unwrap();
+        let files = written_by_install(&home, &project);
+        assert_eq!(files, PINNED_FRESH);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_files_written_beside_the_user_s_own_are_as_pinned() {
+        let (home, project) = fixture("pinned-theirs");
+        with_daemon(&home);
+        std::fs::create_dir_all(project.join(".claude")).unwrap();
+        std::fs::create_dir_all(project.join(".codex")).unwrap();
+        std::fs::write(
+            settings_path(&project),
+            r#"{"permissions":{"allow":["Bash(ls)"]},"hooks":{"Stop":[{"hooks":[{"type":"command","command":"say done"}]}],"PostToolUse":[{"matcher":"Read","hooks":[{"type":"command","command":"echo read"}]}]},"model":"opus"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            codex_hooks_path(&project),
+            r#"{"description":"mine","hooks":{"Stop":[{"hooks":[{"type":"command","command":"say done"}]}]}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            codex_config_path(&project),
+            "# mine\nmodel = \"o3\"\n\n[mcp_servers.other]\ncommand = \"other\" # theirs\n",
+        )
+        .unwrap();
+        std::fs::write(
+            claude_json_path(&home),
+            r#"{"numStartups":3,"projects":{"/elsewhere":{"allowedTools":[]}},"userID":"x"}"#,
+        )
+        .unwrap();
+        install(&home, &project, &[], &HashMap::new()).unwrap();
+        let files = written_by_install(&home, &project);
+        assert_eq!(files, PINNED_THEIRS);
+    }
+
+    /// What an install writes into a fresh project, under a home with a
+    /// daemon and a Claude Code that knows the failed-turn event.
+    #[cfg(unix)]
+    const PINNED_FRESH: [&str; 4] = [
+        include_str!("../fixtures/hook-install/fresh/settings.local.json"),
+        include_str!("../fixtures/hook-install/fresh/hooks.json"),
+        include_str!("../fixtures/hook-install/fresh/config.toml"),
+        include_str!("../fixtures/hook-install/fresh/claude.json"),
+    ];
+
+    /// What an install writes beside the user's own hooks, settings,
+    /// servers and Claude Code state.
+    #[cfg(unix)]
+    const PINNED_THEIRS: [&str; 4] = [
+        include_str!("../fixtures/hook-install/theirs/settings.local.json"),
+        include_str!("../fixtures/hook-install/theirs/hooks.json"),
+        include_str!("../fixtures/hook-install/theirs/config.toml"),
+        include_str!("../fixtures/hook-install/theirs/claude.json"),
+    ];
 }

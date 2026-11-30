@@ -1,0 +1,51 @@
+{
+  "description": "mine",
+  "hooks": {
+    "PermissionRequest": [
+      {
+        "hooks": [
+          {
+            "command": "mkdir -p 'HOME/.chord' && cat >> 'HOME/.chord/sessions.jsonl'",
+            "type": "command"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "command": "say done",
+            "type": "command"
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "command": "mkdir -p 'HOME/.chord' && cat >> 'HOME/.chord/sessions.jsonl'",
+            "type": "command"
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "command": "mkdir -p 'HOME/.chord' && cat >> 'HOME/.chord/sessions.jsonl'",
+            "type": "command"
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "command": "'HOME/.chord/bin/chord-remote' reports 2>/dev/null || true",
+            "type": "command"
+          }
+        ]
+      }
+    ]
+  }
+}

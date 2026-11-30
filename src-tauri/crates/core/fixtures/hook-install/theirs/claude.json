@@ -1,0 +1,20 @@
+{
+  "numStartups": 3,
+  "projects": {
+    "/elsewhere": {
+      "allowedTools": []
+    },
+    "PROJECT": {
+      "mcpServers": {
+        "chord": {
+          "args": [
+            "mcp"
+          ],
+          "command": "HOME/.chord/bin/chord-remote",
+          "type": "stdio"
+        }
+      }
+    }
+  },
+  "userID": "x"
+}

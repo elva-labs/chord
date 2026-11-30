@@ -1,0 +1,76 @@
+{
+  "hooks": {
+    "Notification": [
+      {
+        "hooks": [
+          {
+            "command": "mkdir -p 'HOME/.chord' && cat >> 'HOME/.chord/sessions.jsonl'",
+            "type": "command"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "command": "echo read",
+            "type": "command"
+          }
+        ],
+        "matcher": "Read"
+      },
+      {
+        "hooks": [
+          {
+            "command": "mkdir -p 'HOME/.chord' && cat > 'HOME/.chord/last-tool-use.json'",
+            "type": "command"
+          }
+        ],
+        "matcher": "Edit|Write|MultiEdit|NotebookEdit"
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "command": "say done",
+            "type": "command"
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "command": "mkdir -p 'HOME/.chord' && cat >> 'HOME/.chord/sessions.jsonl'",
+            "type": "command"
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "command": "mkdir -p 'HOME/.chord' && cat >> 'HOME/.chord/sessions.jsonl'",
+            "type": "command"
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "command": "'HOME/.chord/bin/chord-remote' reports 2>/dev/null || true",
+            "type": "command"
+          }
+        ]
+      }
+    ]
+  },
+  "model": "opus",
+  "permissions": {
+    "allow": [
+      "Bash(ls)"
+    ]
+  }
+}

@@ -1,0 +1,63 @@
+{
+  "hooks": {
+    "Notification": [
+      {
+        "hooks": [
+          {
+            "command": "mkdir -p 'HOME/.chord' && cat >> 'HOME/.chord/sessions.jsonl'",
+            "type": "command"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "command": "mkdir -p 'HOME/.chord' && cat > 'HOME/.chord/last-tool-use.json'",
+            "type": "command"
+          }
+        ],
+        "matcher": "Edit|Write|MultiEdit|NotebookEdit"
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "command": "mkdir -p 'HOME/.chord' && cat >> 'HOME/.chord/sessions.jsonl'",
+            "type": "command"
+          }
+        ]
+      }
+    ],
+    "StopFailure": [
+      {
+        "hooks": [
+          {
+            "command": "mkdir -p 'HOME/.chord' && cat >> 'HOME/.chord/sessions.jsonl'",
+            "type": "command"
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "command": "mkdir -p 'HOME/.chord' && cat >> 'HOME/.chord/sessions.jsonl'",
+            "type": "command"
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "command": "'HOME/.chord/bin/chord-remote' reports 2>/dev/null || true",
+            "type": "command"
+          }
+        ]
+      }
+    ]
+  }
+}
