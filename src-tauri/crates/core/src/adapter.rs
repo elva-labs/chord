@@ -255,6 +255,12 @@ pub trait AgentAdapter: Send + Sync {
         None
     }
 
+    /// How the harness's own agents are read, for a harness that has
+    /// agents of its own.
+    fn agents(&self) -> Option<&'static dyn crate::agents::Agents> {
+        None
+    }
+
     /// Whether the agent takes a fresh session's id from the workbench,
     /// which then chooses it. When it does not, the agent mints one and the
     /// workbench has to find it afterwards.
@@ -957,6 +963,10 @@ impl AgentAdapter for ClaudeCode {
     fn records(&self) -> Option<&'static dyn crate::records::Records> {
         Some(&crate::records::CLAUDE_CODE_RECORDS)
     }
+
+    fn agents(&self) -> Option<&'static dyn crate::agents::Agents> {
+        Some(&crate::agents::CLAUDE_CODE_AGENTS)
+    }
 }
 
 /// Codex CLI: a full-screen TUI like Claude Code, run the same way, or an
@@ -1058,6 +1068,10 @@ impl AgentAdapter for Codex {
         Some(&crate::records::CODEX_RECORDS)
     }
 
+    fn agents(&self) -> Option<&'static dyn crate::agents::Agents> {
+        Some(&crate::agents::CODEX_AGENTS)
+    }
+
     fn takes_id(&self) -> bool {
         false
     }
@@ -1075,7 +1089,10 @@ static ADAPTERS: [&dyn AgentAdapter; 2] = [&CLAUDE_CODE, &CODEX];
 
 /// Every harness's adapter, in the order they are offered.
 pub fn adapters() -> impl Iterator<Item = &'static dyn AgentAdapter> {
-    ADAPTERS.iter().copied()
+    let found = ADAPTERS.iter().copied();
+    #[cfg(test)]
+    let found = found.chain(added::all());
+    found
 }
 
 /// Every harness the workbench drives, described, in the order they are
@@ -1100,14 +1117,13 @@ pub fn integrated_agents() -> Vec<&'static str> {
 }
 
 pub fn adapter_for(id: &str) -> Option<&'static dyn AgentAdapter> {
-    let found = adapters().find(|adapter| adapter.id() == id);
-    #[cfg(test)]
-    let found = found.or_else(|| added::find(id));
-    found
+    adapters().find(|adapter| adapter.id() == id)
 }
 
 /// Adapters a test adds for its own thread, so that a harness Chord does
-/// not drive is found by its id as one it drives would be.
+/// not drive is found by its id, and listed after the others, as one it
+/// drives would be. One with the id of a harness Chord drives is never
+/// seen.
 #[cfg(test)]
 pub(crate) mod added {
     use super::AgentAdapter;
@@ -1117,18 +1133,22 @@ pub(crate) mod added {
         static ADDED: RefCell<Vec<&'static dyn AgentAdapter>> = const { RefCell::new(Vec::new()) };
     }
 
-    /// Lets [`super::adapter_for`] find `adapter` on this thread.
+    /// Lets [`super::adapters`] list `adapter` on this thread, and
+    /// [`super::adapter_for`] find it.
     pub(crate) fn add(adapter: &'static dyn AgentAdapter) {
         ADDED.with(|added| added.borrow_mut().push(adapter));
     }
 
-    pub(super) fn find(id: &str) -> Option<&'static dyn AgentAdapter> {
+    /// The adapters added on this thread, in the order added, but for one
+    /// whose id a harness Chord drives has.
+    pub(super) fn all() -> Vec<&'static dyn AgentAdapter> {
         ADDED.with(|added| {
             added
                 .borrow()
                 .iter()
                 .copied()
-                .find(|adapter| adapter.id() == id)
+                .filter(|adapter| !super::ADAPTERS.iter().any(|own| own.id() == adapter.id()))
+                .collect()
         })
     }
 }

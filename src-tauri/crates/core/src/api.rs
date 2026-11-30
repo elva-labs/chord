@@ -1552,9 +1552,11 @@ impl Core {
         crate::codex_profiles::settings(&account::codex_home(home, config_dir, vars), profile)
     }
 
-    /// The agents installed for each harness: Claude Code's under the
-    /// account whose configuration directory is given, or its own, then the
-    /// project's, then Codex's roles under the account's home, or its own.
+    /// The agents installed for each harness, harness by harness in the
+    /// order they are offered, each as its adapter reads them: Claude
+    /// Code's under the account whose configuration directory is given, or
+    /// its own, then the project's, then Codex's roles under the account's
+    /// home, or its own.
     pub fn installed_agents(
         &self,
         project: &Path,
@@ -1565,12 +1567,21 @@ impl Core {
             return Vec::new();
         };
         let vars = &env::environment().vars;
-        crate::agents::installed(
-            home,
-            project,
-            &account::claude_dir(home, claude_dir, vars),
-            &account::codex_home(home, codex_home, vars),
-        )
+        adapter::adapters()
+            .filter_map(|adapter| {
+                let agents = adapter.agents()?;
+                // The call names an account's directory for Claude Code and
+                // for Codex alone; any other harness reads its own.
+                let given = match adapter.id() {
+                    crate::claude_stream::AGENT => claude_dir,
+                    crate::codex_app_server::AGENT => codex_home,
+                    _ => None,
+                };
+                let dir = account::harness_dir(adapter.harness(), home, given, vars);
+                Some(agents.installed(home, project, &dir))
+            })
+            .flatten()
+            .collect()
     }
 
     /// What a conversation said and did before, read from where its agent
@@ -4602,6 +4613,29 @@ mod tests {
         fn records(&self) -> Option<&'static dyn crate::records::Records> {
             Some(&FIXED)
         }
+        fn agents(&self) -> Option<&'static dyn crate::agents::Agents> {
+            Some(&FIXED)
+        }
+    }
+
+    impl crate::agents::Agents for Fixed {
+        fn installed(
+            &self,
+            _home: &Path,
+            _project: &Path,
+            dir: &Path,
+        ) -> Vec<crate::agents::InstalledAgent> {
+            vec![crate::agents::InstalledAgent {
+                source: crate::agents::Source::Project,
+                name: "Fixed agent".into(),
+                description: "Does it.".into(),
+                model: None,
+                effort: None,
+                reads_only: false,
+                text: "You do it.".into(),
+                path: dir.join("agent"),
+            }]
+        }
     }
 
     impl crate::records::Records for Fixed {
@@ -4741,5 +4775,63 @@ mod tests {
                 .unwrap()
                 .is_none());
         }
+    }
+
+    #[test]
+    fn a_harness_s_installed_agents_follow_those_of_the_harnesses_before_it() {
+        let home = Scratch::new("api-installed-agents");
+        let agents = home.join(".claude").join("agents");
+        std::fs::create_dir_all(&agents).unwrap();
+        std::fs::write(
+            agents.join("builder.md"),
+            "---\nname: builder\ndescription: Builds.\n---\nYou build.\n",
+        )
+        .unwrap();
+        let core = core_at(&home);
+        let project = home.join("project");
+        let before = core.installed_agents(&project, None, None);
+        assert_eq!(before.len(), 1);
+
+        adapter::added::add(&UNRECORDED);
+        adapter::added::add(&FIXED);
+        let after = core.installed_agents(&project, None, None);
+        assert_eq!(after.len(), 2);
+        assert_eq!(after[0], before[0]);
+        assert_eq!(after[1].name, "Fixed agent");
+        assert_eq!(after[1].path, home.join(".fixed").join("agent"));
+    }
+
+    #[test]
+    fn an_added_adapter_is_listed_after_the_others_and_never_in_place_of_one() {
+        struct Shadow;
+        static SHADOW_HARNESS: adapter::Harness = adapter::Harness {
+            id: "claude-code",
+            ..FIXED_HARNESS
+        };
+        static SHADOW: Shadow = Shadow;
+        impl adapter::AgentAdapter for Shadow {
+            fn harness(&self) -> &'static adapter::Harness {
+                &SHADOW_HARNESS
+            }
+            fn detect(&self, _vars: &HashMap<String, String>) -> Option<PathBuf> {
+                None
+            }
+            fn launch(&self, _ctx: &LaunchCtx, _session: &str) -> Result<Surface, String> {
+                Err("not started here".into())
+            }
+            fn resume(&self, _ctx: &LaunchCtx, _session: &str) -> Result<Surface, String> {
+                Err("not started here".into())
+            }
+        }
+        adapter::added::add(&SHADOW);
+        adapter::added::add(&FIXED);
+        assert_eq!(adapter::agent_ids(), ["claude-code", "codex", "fixed"]);
+        assert_eq!(
+            adapter::adapter_for("claude-code")
+                .unwrap()
+                .harness()
+                .product,
+            "Claude Code"
+        );
     }
 }
