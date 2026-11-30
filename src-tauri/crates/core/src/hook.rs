@@ -3532,6 +3532,27 @@ mod tests {
     }
 
     #[test]
+    fn an_uninstall_leaves_a_worktree_s_tracked_codex_config_as_it_is() {
+        let (home, project) = fixture("uninstall-tracked");
+        with_daemon(&home);
+        let theirs = "model = \"o3\"\n";
+        committed(&project, &[(CODEX_CONFIG, theirs)]);
+        install(&home, &project, &[], &HashMap::new()).unwrap();
+        let tree = PathBuf::from(crate::git::worktree_add(&project, "fix").unwrap());
+        assert!(share(&home, &project, &tree, &[], &HashMap::new()).unwrap());
+
+        uninstall(&home, &project, &[], &HashMap::new()).unwrap();
+
+        assert!(!has_hooks(&home, &tree));
+        assert!(!codex_hooks_path(&tree).exists());
+        assert_eq!(
+            std::fs::read_to_string(tree.join(CODEX_CONFIG)).unwrap(),
+            theirs
+        );
+        assert_eq!(porcelain(&tree), "", "the worktree shows no change");
+    }
+
+    #[test]
     fn a_worktree_of_a_project_without_hooks_gets_nothing() {
         let (home, project) = fixture("share-off");
         with_daemon(&home);
