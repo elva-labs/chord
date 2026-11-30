@@ -4445,6 +4445,7 @@ mod tests {
         binary: "fixed",
         dir_var: "FIXED_HOME",
         default_dir: ".fixed",
+        modes: &[],
         caps: adapter::Caps {
             resumable: true,
             titles: true,
