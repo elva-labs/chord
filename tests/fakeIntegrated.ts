@@ -29,7 +29,14 @@ import type {
 export type IntegratedCall =
   | { method: "start"; options: IntegratedStartOptions; id: string }
   | { method: "trust"; options: IntegratedTrustOptions }
-  | { method: "send"; id: string; message: string; text: string; images: IntegratedImage[] }
+  | {
+      method: "send";
+      id: string;
+      message: string;
+      text: string;
+      images: IntegratedImage[];
+      answering?: string[];
+    }
   | { method: "interrupt"; id: string }
   | { method: "sendNow"; id: string }
   | { method: "withdraw"; id: string; message: string }
@@ -118,7 +125,17 @@ export interface FakeIntegrated {
 
   start(options: IntegratedStartOptions): IntegratedStarted;
   trust(options: IntegratedTrustOptions): void;
-  send(id: string, message: string, text: string, images?: IntegratedImage[]): void;
+  /** With `answering`, each question named that is open in a session
+      that is neither holding nor shaped as Codex is settled by the message,
+      in place of an answer, right after it is sent, as the core does for
+      Claude Code. */
+  send(
+    id: string,
+    message: string,
+    text: string,
+    images?: IntegratedImage[],
+    answering?: string[],
+  ): void;
   interrupt(id: string): void;
   /** Asks the agent to compact: once no turn runs, it compacts in a turn
       that names no message. Codex takes no instructions for it. */
@@ -292,12 +309,14 @@ export interface FakeIntegrated {
       readsOnly?: boolean;
     },
   ): string;
-  /** Asks questions; returns the request's id. A question takes the
-      user's own words and is not secret unless it says otherwise. */
+  /** Asks questions, from within the subagent call `parent` where one is
+      given; returns the request's id. A question takes the user's own
+      words and is not secret unless it says otherwise. */
   question(
     id: string,
     questions: (Omit<IntegratedQuestion, "secret" | "other"> &
       Partial<Pick<IntegratedQuestion, "secret" | "other">>)[],
+    parent?: string | null,
   ): string;
   /** A tool call started; returns its id. */
   startTool(
@@ -614,13 +633,17 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
       fake.untrusted.delete(trustOptions.cwd ?? trustOptions.project);
     },
 
-    send(id, message, text, images = []) {
+    send(id, message, text, images = [], answering = []) {
       const session = live(id);
       if (!text.trim() && images.length === 0) throw new Error("there is nothing to send");
       if (!UUID.test(message)) throw new Error(`"${message}" is not a UUID`);
       if (session.used.has(message)) throw new Error(`message ${message} was sent already`);
       session.used.add(message);
-      fake.calls.push({ method: "send", id, message, text, images });
+      fake.calls.push(
+        answering.length === 0
+          ? { method: "send", id, message, text, images }
+          : { method: "send", id, message, text, images, answering },
+      );
       const queued = session.turn || session.pending.length > 0;
       session.pending.push(message);
       if (options.holding) {
@@ -638,6 +661,17 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
       };
       session.told.set(message, told);
       fake.emit(id, told);
+      if (!options.holding && !session.codex)
+        for (const request of answering)
+          if (session.asked.get(request)?.kind === "question")
+            fake.emit(id, {
+              type: "answered",
+              request,
+              choice: "allow",
+              answers: null,
+              message: null,
+              inChat: message,
+            });
     },
 
     interrupt(id) {
@@ -1258,10 +1292,10 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
       return request;
     },
 
-    question(id, asking) {
+    question(id, asking, parent = null) {
       const request = `request-${++requests}`;
       const questions = asking.map((question) => ({ secret: false, other: true, ...question }));
-      fake.emit(id, { type: "questionAsked", request, call: null, parent: null, questions });
+      fake.emit(id, { type: "questionAsked", request, call: null, parent, questions });
       return request;
     },
 

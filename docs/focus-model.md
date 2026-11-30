@@ -499,7 +499,11 @@ digit picks one, and the first is the choice that allows the call once and
 remembers nothing. The dock never takes the keyboard by itself, so nothing
 typed for something else answers it, and its digits answer only while it has
 the keyboard: the composer says Up reaches it, and a lone digit sent from the
-composer while it waits goes as a message only on a second Enter. A question's options move the same
+composer while it waits goes as a message only on a second Enter. With a
+question of the agent's own docked, that message is the user's reply to
+it: the question is settled without an answer and the agent reads the
+digit as the message it is, and the line under the composer says the
+question will close. A question's options move the same
 way; where one pick answers the question, picking it answers. A denial that
 asks for words takes them in a field where <kbd>Enter</kbd> denies and
 <kbd>Esc</kbd> goes back to the choices. Once an answer is on its way the

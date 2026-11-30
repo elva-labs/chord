@@ -3,11 +3,14 @@ import { flushSync } from "svelte";
 import { fireEvent, render, screen } from "@testing-library/svelte";
 import { conductor, resetConductor } from "$lib/conductor.svelte";
 import { dockedFor, askDockedIn } from "$lib/docked.svelte";
-import { handleOf, launch, listenIntegrated, resetIntegrated } from "$lib/integrated.svelte";
+import { handleOf, launch, linkFor, listenIntegrated, resetIntegrated, send } from "$lib/integrated.svelte";
+import { presented, resetMedia } from "$lib/media.svelte";
+import { closeViewer, files } from "$lib/files.svelte";
 import { byKey, create, reset as resetSessions, sessions, started, type Session } from "$lib/sessions.svelte";
 import { applyDetect, resetHarnesses } from "$lib/harness.svelte";
 import { reset as resetWorkspace, workspace } from "$lib/workspace.svelte";
 import { resetSenders } from "$lib/senders.svelte";
+import { pluginMark } from "$lib/pluginStarts.svelte";
 import { fakeIntegrated, type FakeIntegrated } from "../fakeIntegrated";
 import Dock from "$lib/components/conversation/Dock.svelte";
 
@@ -61,6 +64,8 @@ beforeEach(async () => {
   resetHarnesses();
   localStorage.clear();
   resetSenders();
+  resetMedia();
+  closeViewer();
   applyDetect(
     { id: "claude-code", path: "/usr/local/bin/claude", caps: { resumable: true, titles: true, acp: false, integrated: true }, fromLoginShell: true },
     true,
@@ -69,7 +74,8 @@ beforeEach(async () => {
   fake = fakeIntegrated();
   (window as unknown as { __CHORD_CORE__: unknown }).__CHORD_CORE__ = {
     integratedStart: async (options: Parameters<FakeIntegrated["start"]>[0]) => fake.start(options),
-    integratedSend: async (id: string, message: string, text: string) => fake.send(id, message, text),
+    integratedSend: async (id: string, message: string, text: string, images?: never[], answering?: string[]) =>
+      fake.send(id, message, text, images, answering),
     integratedAnswer: async (id: string, request: string, choice: never, message?: string) =>
       fake.answer(id, request, choice, message),
     integratedReply: async (id: string, request: string, given: string[][] | null) => fake.reply(id, request, given),
@@ -541,5 +547,173 @@ describe("the dock of a session that started others", () => {
     expect(fake.calls.filter((call) => call.method === "reply")).toEqual([
       { method: "reply", id: handleOf(cache.key), request: asked, answers: [["dev"]] },
     ]);
+  });
+});
+
+describe("a question the session's agent waits on", () => {
+  const replies = () => fake.calls.filter((call) => call.method === "reply");
+  const sends = () => fake.calls.filter((call) => call.method === "send");
+
+  /** A session on screen whose agent asks two questions in a turn: one to
+      pick in, one to answer in words. */
+  async function asking() {
+    const session = await integrated("Pick a colour");
+    sessions.active = session.key;
+    render(Dock, { sessionKey: session.key, agent: "Claude", active: true });
+    const handle = handleOf(session.key)!;
+    fake.startTurn(handle);
+    const request = fake.question(handle, [
+      {
+        header: "Colour",
+        question: "Which colour?",
+        options: [
+          { label: "Red", description: "" },
+          { label: "Blue", description: "" },
+        ],
+        multiple: false,
+      },
+      { header: null, question: "Anything else?", options: [], multiple: false },
+    ]);
+    flushSync();
+    return { session, handle, request };
+  }
+
+  it("opens a file presented while a question docks without taking the question away", async () => {
+    const { session, handle, request } = await asking();
+    presented({ files: [`${A}/layout.png`], caption: "The layout.", cwd: A, session: session.token });
+    expect(files.media?.files).toEqual([`${A}/layout.png`]);
+    flushSync();
+    await fireEvent.click(screen.getAllByTestId("question-option")[0]);
+    await fireEvent.input(screen.getAllByTestId("question-words")[1], { target: { value: "no" } });
+    await fireEvent.click(screen.getByTestId("question-send"));
+    await settle();
+    expect(replies()).toEqual([{ method: "reply", id: handle, request, answers: [["Red"], ["no"]] }]);
+  });
+
+  it("keeps what was picked and typed while the dock is drawn again, and sends it", async () => {
+    const { handle, request } = await asking();
+    await fireEvent.click(screen.getAllByTestId("question-option")[1]);
+    await fireEvent.input(screen.getAllByTestId("question-words")[1], { target: { value: "make it bold" } });
+    // A permission asked meanwhile waits behind the question, and the dock
+    // is drawn again.
+    fake.ask(handle, "Bash", { command: "ls" });
+    flushSync();
+    expect(screen.getAllByTestId("question-option")[1]).toHaveAttribute("aria-checked", "true");
+    expect(screen.getAllByTestId("question-words")[1]).toHaveValue("make it bold");
+    await fireEvent.click(screen.getByTestId("question-send"));
+    await settle();
+    expect(replies()).toEqual([{ method: "reply", id: handle, request, answers: [["Blue"], ["make it bold"]] }]);
+  });
+
+  it("gives a question back as it was left once a request that took the dock first goes", async () => {
+    const starter = await integrated("Fix the slow startup");
+    const cache = await startedBy(starter, "Fix the cache", "Work");
+    sessions.active = starter.key;
+    render(Dock, { sessionKey: starter.key, agent: "Claude", active: true });
+    fake.question(handleOf(cache.key)!, [
+      { header: "Stage", question: "Which stage?", options: [{ label: "dev", description: "" }], multiple: false },
+    ]);
+    flushSync();
+    await fireEvent.input(screen.getByTestId("question-words"), { target: { value: "staging, once it is up" } });
+    // The session's own request comes first, while the user is not at the
+    // dock.
+    const own = handleOf(starter.key)!;
+    fake.startTurn(own);
+    const asked = fake.ask(own, "Bash", { command: "ls" });
+    flushSync();
+    expect(screen.queryByTestId("question-dock")).toBeNull();
+    fake.answer(own, asked, "allow");
+    await settle();
+    flushSync();
+    expect(screen.getByTestId("question-words")).toHaveValue("staging, once it is up");
+  });
+
+  it("takes a message the user sends meanwhile as the reply, sent once, and lets the question go", async () => {
+    const { session, handle, request } = await asking();
+    const id = send(session.key, "Green, and make it bold");
+    await settle();
+    flushSync();
+    expect(sends()).toEqual([
+      { method: "send", id: handle, message: id, text: "Green, and make it bold", images: [], answering: [request] },
+    ]);
+    expect(replies()).toEqual([]);
+    expect(linkFor(session.key).conversation.open).toEqual([]);
+    expect(screen.queryByTestId("question-dock")).toBeNull();
+  });
+
+  it("takes a message the user sends as the reply to every question open at once", async () => {
+    const { session, handle, request } = await asking();
+    const second = fake.question(handle, [
+      { header: "Size", question: "Which size?", options: [{ label: "S", description: "" }], multiple: false },
+    ]);
+    const id = send(session.key, "Green, size M");
+    await settle();
+    expect(sends()).toEqual([
+      { method: "send", id: handle, message: id, text: "Green, size M", images: [], answering: [request, second] },
+    ]);
+    expect(linkFor(session.key).conversation.open).toEqual([]);
+  });
+
+  it("takes a message with images as the reply, the images going with it", async () => {
+    const { session, handle, request } = await asking();
+    const image = { mediaType: "image/png", data: "AAAA" };
+    const id = send(session.key, "This one", [image]);
+    await settle();
+    expect(sends()).toEqual([
+      { method: "send", id: handle, message: id, text: "This one", images: [image], answering: [request] },
+    ]);
+    expect(linkFor(session.key).conversation.open).toEqual([]);
+  });
+
+  it("leaves the question open when the user sends a slash command", async () => {
+    const { session, handle, request } = await asking();
+    const id = send(session.key, "/compact");
+    await settle();
+    expect(sends()).toEqual([{ method: "send", id: handle, message: id, text: "/compact", images: [] }]);
+    expect(linkFor(session.key).conversation.open.map((open) => open.request)).toEqual([request]);
+  });
+
+  it("leaves the question open when a session that started it sends a message", async () => {
+    const { session, request } = await asking();
+    const director = await integrated("Lead the work");
+    send(session.key, "Check the cache first", [], director.key);
+    await settle();
+    expect(sends().at(-1)).not.toHaveProperty("answering");
+    expect(linkFor(session.key).conversation.open.map((open) => open.request)).toEqual([request]);
+  });
+
+  it("leaves the question open when a plugin sends a message", async () => {
+    const { session, request } = await asking();
+    send(session.key, "The build is green", [], pluginMark("local", "builds"));
+    await settle();
+    expect(sends().at(-1)).not.toHaveProperty("answering");
+    expect(linkFor(session.key).conversation.open.map((open) => open.request)).toEqual([request]);
+  });
+
+  it("leaves a subagent's question open when the user sends a message, which waits behind it", async () => {
+    const { session, handle, request } = await asking();
+    const call = fake.startTool(handle, "Agent", { description: "Look around" });
+    const asked = fake.question(
+      handle,
+      [{ header: "Stage", question: "Which stage?", options: [{ label: "dev", description: "" }], multiple: false }],
+      call,
+    );
+    const id = send(session.key, "Green, and make it bold");
+    await settle();
+    expect(sends()).toEqual([
+      { method: "send", id: handle, message: id, text: "Green, and make it bold", images: [], answering: [request] },
+    ]);
+    expect(linkFor(session.key).conversation.open.map((open) => open.request)).toEqual([asked]);
+  });
+
+  it("leaves a permission open when the user sends a message, which waits behind it", async () => {
+    const session = await integrated("Clean up");
+    const handle = handleOf(session.key)!;
+    fake.startTurn(handle);
+    const asked = fake.ask(handle, "Bash", { command: "rm -rf build" });
+    const id = send(session.key, "keep the cache");
+    await settle();
+    expect(sends()).toEqual([{ method: "send", id: handle, message: id, text: "keep the cache", images: [] }]);
+    expect(linkFor(session.key).conversation.open.map((open) => open.request)).toEqual([asked]);
   });
 });

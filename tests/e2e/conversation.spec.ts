@@ -667,6 +667,52 @@ test.describe("what the agent waits on the user for", () => {
     expect((await calls(page)).find((call) => call.method === "reply")).toMatchObject({ answers: null });
     await expect(page.getByTestId("asked")).toContainText("You chose not to answer.");
   });
+
+  test("keeps the words typed for a question in sight while a permission docks behind it", async ({ page }) => {
+    await openIntegrated(page);
+    await agent(
+      page,
+      `f.send("${H}", crypto.randomUUID(), "style it"); f.startTurn("${H}");
+       f.question("${H}", [{ header: "Colour", question: "Which colour?", options: [{ label: "Red", description: null }, { label: "Blue", description: null }], multiple: false }]);`,
+    );
+    const dock = page.getByTestId("question-dock");
+    const words = dock.getByTestId("question-words");
+    await words.fill("Green, and make it bold");
+    await agent(page, `f.ask("${H}", "Bash", { command: "ls" });`);
+    await expect(dock).toContainText("1 more waiting");
+    await expect(words).toBeVisible();
+    await expect(words).toHaveValue("Green, and make it bold");
+    const field = (await words.boundingBox())!;
+    const docked = (await dock.boundingBox())!;
+    expect(field.height).toBeGreaterThan(0);
+    expect(field.y).toBeGreaterThanOrEqual(docked.y);
+    expect(field.y + field.height).toBeLessThanOrEqual(docked.y + docked.height);
+  });
+
+  test("takes a message sent from the composer as the reply to a question, and closes it", async ({ page }) => {
+    await openIntegrated(page);
+    await page.getByTestId("composer-input").fill("style it");
+    await page.keyboard.press("Enter");
+    await agent(
+      page,
+      `f.startTurn("${H}");
+       f.question("${H}", [{ header: "Colour", question: "Which colour?", options: [{ label: "Red", description: null }, { label: "Blue", description: null }], multiple: false }]);`,
+    );
+    await expect(page.getByTestId("question-dock")).toBeVisible();
+    const input = page.getByTestId("composer-input");
+    await input.fill("Green, and make it bold");
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("question-dock")).toHaveCount(0);
+    const replied = page.getByTestId("asked").getByText("You replied in a message instead.");
+    await expect(replied).toBeVisible();
+    expect((await replied.boundingBox())!.height).toBeGreaterThan(0);
+    await expect(input).toBeFocused();
+    await expect(input).toHaveValue("");
+    const sends = (await calls(page)).filter((call) => call.method === "send");
+    expect(sends).toHaveLength(2);
+    expect(sends[1]).toMatchObject({ text: "Green, and make it bold", answering: [expect.any(String)] });
+    expect((await calls(page)).some((call) => call.method === "reply")).toBe(false);
+  });
 });
 
 test.describe("a permission that could be misread", () => {
@@ -1584,6 +1630,26 @@ test.describe("the composer while something is pending", () => {
     await page.keyboard.press("Enter");
     await expect(page.getByTestId("composer-digit")).toHaveCount(0);
     expect((await calls(page)).filter((call) => call.method === "send")).toHaveLength(2);
+  });
+
+  test("says a lone digit sent with a question docked would close the question", async ({ page }) => {
+    await openIntegrated(page);
+    await page.getByTestId("composer-input").fill("go");
+    await page.keyboard.press("Enter");
+    await agent(
+      page,
+      `f.startTurn("${H}");
+       f.question("${H}", [{ header: "Stage", question: "Which stage?", options: [{ label: "dev", description: null }, { label: "prod", description: null }], multiple: false }]);`,
+    );
+    await page.keyboard.type("1");
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("composer-digit")).toBeVisible();
+    await expect(page.getByTestId("composer-digit")).toContainText("as a message, not as an answer, and close the question");
+    await expect(page.getByTestId("question-dock")).toBeVisible();
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("composer-digit")).toHaveCount(0);
+    await expect(page.getByTestId("question-dock")).toHaveCount(0);
+    await expect(page.getByTestId("asked")).toContainText("You replied in a message instead.");
   });
 
   test("holds a send until the images going with it are read", async ({ page }) => {

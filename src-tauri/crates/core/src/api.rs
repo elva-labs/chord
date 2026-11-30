@@ -1352,15 +1352,22 @@ impl Core {
     }
 
     /// Sends the user's message, with any images, under the id the window
-    /// chose for it, which the turn that answers it names.
+    /// chose for it, which the turn that answers it names. With questions
+    /// in `answering`, the message is the user's reply to those of them
+    /// still open, in place of an answer.
     pub fn integrated_send(
         &self,
         id: &str,
         message: &str,
         text: &str,
         images: &[crate::integrated::Image],
+        answering: &[String],
     ) -> Result<(), String> {
-        crate::integrated::send(&self.integrated, id, message, text, images)
+        if answering.is_empty() {
+            crate::integrated::send(&self.integrated, id, message, text, images)
+        } else {
+            crate::integrated::reply_in_chat(&self.integrated, id, answering, message, text, images)
+        }
     }
 
     /// Stops the turn that is running. Queued messages stay queued.

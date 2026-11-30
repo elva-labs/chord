@@ -848,6 +848,179 @@ fn a_question_is_answered_with_a_reply_of_its_own() {
 }
 
 #[test]
+fn a_message_sent_while_a_question_is_open_is_its_reply() {
+    let scenario = [
+        READY,
+        r#"expect "type":"user""#,
+        TAKE,
+        r#"say {"type":"system","subtype":"init","model":"claude-haiku","permissionMode":"default","session_id":"s","capabilities":["ask_user_question_unanswered_v1"]}"#,
+        r#"say {"type":"control_request","request_id":"q1","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","tool_use_id":"t1","input":{"questions":[{"question":"Which colour?","header":"Colour","options":[{"label":"Red"},{"label":"Blue"}],"multiSelect":false}]}}}"#,
+        r#"expect "type":"user""#,
+        TAKE,
+        r#"expect "request_id":"q1""#,
+        DONE,
+        "drain",
+    ]
+    .join("\n");
+    let h = start("question-in-chat", &scenario);
+    h.until_type("ready");
+    h.send("ask me");
+    h.until_type("questionAsked");
+    let message = uuid::Uuid::new_v4().to_string();
+    reply_in_chat(
+        &h.sessions,
+        &h.id,
+        &["q1".to_string()],
+        &message,
+        "Green, and make it bold",
+        &[],
+    )
+    .unwrap();
+    let events = h.until_type("turnEnded");
+    let answered: Vec<&Value> = events.iter().filter(|e| e["type"] == "answered").collect();
+    assert_eq!(answered.len(), 1);
+    assert_eq!(answered[0]["request"], "q1");
+    assert_eq!(answered[0]["choice"], "allow");
+    assert_eq!(answered[0]["answers"], Value::Null);
+    assert_eq!(answered[0]["inChat"], message.as_str());
+    let stdin = h.stdin();
+    let said: Vec<usize> = stdin
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| {
+            line["message"]["content"]
+                .to_string()
+                .contains("make it bold")
+        })
+        .map(|(at, _)| at)
+        .collect();
+    assert_eq!(said.len(), 1, "the message goes once");
+    let settled = stdin
+        .iter()
+        .position(|line| line["response"]["request_id"] == "q1")
+        .unwrap();
+    assert!(
+        said[0] < settled,
+        "the message goes before the question is settled"
+    );
+    let updated = &stdin[settled]["response"]["response"]["updatedInput"];
+    assert_eq!(updated["answers"], json!({}));
+    assert_eq!(
+        updated["annotations"]["Which colour?"]["unanswered"],
+        "replied_in_chat"
+    );
+    assert!(
+        reply(&h.sessions, &h.id, "q1", None).is_err(),
+        "the question is settled"
+    );
+    h.stop();
+}
+
+#[test]
+fn a_message_sent_while_two_questions_are_open_settles_both() {
+    let scenario = [
+        READY,
+        r#"expect "type":"user""#,
+        TAKE,
+        INIT,
+        r#"say {"type":"control_request","request_id":"q1","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","tool_use_id":"t1","input":{"questions":[{"question":"Which colour?","header":"Colour","options":[{"label":"Red"},{"label":"Blue"}],"multiSelect":false}]}}}"#,
+        r#"say {"type":"control_request","request_id":"q2","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","tool_use_id":"t2","input":{"questions":[{"question":"Which size?","header":"Size","options":[{"label":"S"},{"label":"M"}],"multiSelect":false}]}}}"#,
+        r#"expect "type":"user""#,
+        TAKE,
+        r#"expect "request_id":"q1""#,
+        r#"expect "request_id":"q2""#,
+        DONE,
+        "drain",
+    ]
+    .join("\n");
+    let h = start("questions-in-chat", &scenario);
+    h.until_type("ready");
+    h.send("ask me");
+    h.until(|event| event["type"] == "questionAsked" && event["request"] == "q2");
+    let message = uuid::Uuid::new_v4().to_string();
+    reply_in_chat(
+        &h.sessions,
+        &h.id,
+        &["q1".to_string(), "q2".to_string()],
+        &message,
+        "Green, size M",
+        &[],
+    )
+    .unwrap();
+    let events = h.until_type("turnEnded");
+    let answered: Vec<&Value> = events.iter().filter(|e| e["type"] == "answered").collect();
+    assert_eq!(
+        answered
+            .iter()
+            .map(|e| (
+                e["request"].as_str().unwrap(),
+                e["inChat"].as_str().unwrap()
+            ))
+            .collect::<Vec<_>>(),
+        vec![("q1", message.as_str()), ("q2", message.as_str())]
+    );
+    let stdin = h.stdin();
+    let said: Vec<usize> = stdin
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| line["message"]["content"].to_string().contains("size M"))
+        .map(|(at, _)| at)
+        .collect();
+    assert_eq!(said.len(), 1, "the message goes once");
+    let settled = |request: &str| {
+        stdin
+            .iter()
+            .position(|line| line["response"]["request_id"] == request)
+            .unwrap()
+    };
+    assert!(said[0] < settled("q1") && settled("q1") < settled("q2"));
+    h.stop();
+}
+
+#[test]
+fn a_message_sent_once_a_question_is_settled_goes_as_any_other() {
+    let scenario = [
+        READY,
+        r#"expect "type":"user""#,
+        TAKE,
+        INIT,
+        r#"say {"type":"control_request","request_id":"q1","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","tool_use_id":"t1","input":{"questions":[{"question":"Which colour?","header":"Colour","options":[{"label":"Red"},{"label":"Blue"}],"multiSelect":false}]}}}"#,
+        r#"expect "request_id":"q1""#,
+        r#"expect "type":"user""#,
+        TAKE,
+        DONE,
+        "drain",
+    ]
+    .join("\n");
+    let h = start("question-settled", &scenario);
+    h.until_type("ready");
+    h.send("ask me");
+    h.until_type("questionAsked");
+    reply(&h.sessions, &h.id, "q1", Some(&[vec!["Red".into()]])).unwrap();
+    let message = uuid::Uuid::new_v4().to_string();
+    reply_in_chat(
+        &h.sessions,
+        &h.id,
+        &["q1".to_string()],
+        &message,
+        "and bold",
+        &[],
+    )
+    .unwrap();
+    let events = h.until_type("turnEnded");
+    let answered: Vec<&Value> = events.iter().filter(|e| e["type"] == "answered").collect();
+    assert_eq!(answered.len(), 1);
+    assert!(answered[0].get("inChat").is_none());
+    let settled = h
+        .stdin()
+        .into_iter()
+        .filter(|line| line["response"]["request_id"] == "q1")
+        .count();
+    assert_eq!(settled, 1);
+    h.stop();
+}
+
+#[test]
 fn an_interrupt_withdraws_what_was_asked_and_ends_the_turn() {
     let scenario = [
         READY,

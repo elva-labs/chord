@@ -200,7 +200,8 @@ export interface QuestionPart extends Timed {
   questions: IntegratedQuestion[];
   /** Per question, the answer; null in place of a secret one. */
   answers: (string[] | null)[] | null;
-  outcome: "open" | "answered" | "declined" | "withdrawn";
+  /** `inChat`: the user's message settled it in place of an answer. */
+  outcome: "open" | "answered" | "declined" | "inChat" | "withdrawn";
 }
 
 export type Part = TextPart | ToolCall | PlanPart | QuestionPart;
@@ -1057,7 +1058,8 @@ export class Conversation {
         }
         const question = this.#question(event.request);
         if (question !== null) {
-          question.outcome = event.choice === "deny" ? "declined" : "answered";
+          question.outcome =
+            event.inChat !== undefined ? "inChat" : event.choice === "deny" ? "declined" : "answered";
           question.answers = event.answers;
           question.until = now;
         }

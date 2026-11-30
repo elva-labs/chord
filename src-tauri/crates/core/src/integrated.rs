@@ -358,12 +358,15 @@ pub enum Event {
     /// or another: with `choice` for a permission, and for a question with
     /// `allow` and the `answers`, or `deny` with none when it was declined.
     /// The answer to a secret question is left out, as null in its place.
-    /// `message` is what went to the agent with a denial.
+    /// `message` is what went to the agent with a denial. `in_chat` names
+    /// the user's message that settled a question in place of an answer.
     Answered {
         request: String,
         choice: Choice,
         answers: Option<Vec<Option<Vec<String>>>>,
         message: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        in_chat: Option<String>,
     },
     /// The agent no longer waits for an answer to a permission request or
     /// a question: the turn was interrupted, or the session ended.
@@ -1204,6 +1207,13 @@ pub trait Driver: Send {
     /// The line that answers a question, each answer the labels picked or
     /// the user's own words; None declines to answer.
     fn reply(&mut self, request: &str, answers: Option<&[Vec<String>]>) -> Result<String, String>;
+
+    /// The line that settles a question with the user's message written
+    /// just before it, in place of an answer: the agent stops waiting on
+    /// the question and takes the message into the same turn.
+    fn reply_in_chat(&mut self, _request: &str) -> Result<String, String> {
+        Err("the agent takes no message in place of an answer".into())
+    }
 
     /// How a control request goes.
     fn control(&mut self, control: &Control) -> Result<Sending, String>;
@@ -3766,6 +3776,35 @@ pub fn send(
     text: &str,
     images: &[Image],
 ) -> Result<(), String> {
+    deliver(sessions, id, message, text, images, &[])
+}
+
+/// Sends the user's message as [`send`] does, as their reply to the
+/// questions `requests` the agent waits on: each is settled in place of an
+/// answer, in the same step as the message is written, and the agent takes
+/// the message into the same turn. Every window is told each question was
+/// answered in the chat. A question no longer asked, an agent that takes
+/// no message in place of an answer, or a message held to go later leaves
+/// the questions open, and the message goes as any other.
+pub fn reply_in_chat(
+    sessions: &Sessions,
+    id: &str,
+    requests: &[String],
+    message: &str,
+    text: &str,
+    images: &[Image],
+) -> Result<(), String> {
+    deliver(sessions, id, message, text, images, requests)
+}
+
+fn deliver(
+    sessions: &Sessions,
+    id: &str,
+    message: &str,
+    text: &str,
+    images: &[Image],
+    replying: &[String],
+) -> Result<(), String> {
     let live = sessions.get(id)?;
     if text.trim().is_empty() && images.is_empty() {
         return Err("there is nothing to send".into());
@@ -3786,6 +3825,7 @@ pub fn send(
             || (holding
                 && (machine.ready.is_some() || machine.tracker.turn || machine.handed.is_some()));
         let queued = machine.tracker.send(message)? || hold;
+        let mut answered = Vec::new();
         let went = if hold {
             machine.hold(message, text, images, false);
             None
@@ -3799,7 +3839,29 @@ pub fn send(
                     if holding {
                         machine.hand(message.to_string());
                     }
-                    Some(went)
+                    let mut last = went;
+                    for request in replying {
+                        if machine.tracker.questions(request).is_none() {
+                            continue;
+                        }
+                        let Some(went) = machine
+                            .driver
+                            .reply_in_chat(request)
+                            .ok()
+                            .and_then(|line| live.enqueue(line).ok())
+                        else {
+                            continue;
+                        };
+                        last = went;
+                        answered.push(Event::Answered {
+                            request: request.clone(),
+                            choice: Choice::Allow,
+                            answers: None,
+                            message: None,
+                            in_chat: Some(message.to_string()),
+                        });
+                    }
+                    Some(last)
                 }
                 Err(error) => {
                     machine.tracker.refused(message);
@@ -3823,6 +3885,9 @@ pub fn send(
             .told
             .insert(message.to_string(), told.clone());
         let mut out = vec![told];
+        for answered in answered {
+            machine.tracker.observe(answered, &mut out);
+        }
         machine.tracker.push_state(&mut out);
         live.emit(&out);
         went
@@ -3903,6 +3968,7 @@ pub fn answer(
         choice,
         answers: None,
         message: said.map(str::to_string),
+        in_chat: None,
     };
     settle(
         &live,
@@ -3960,6 +4026,7 @@ pub fn reply(
                     .collect()
             }),
             message: None,
+            in_chat: None,
         })
     };
     settle(&live, answered, |driver| driver.reply(request, answers))
@@ -5112,7 +5179,8 @@ pub(crate) mod tests {
     /// is asked for with `ask <key>`. Where it runs a command of the
     /// user's, `out <id> <text>` is what the command printed and `ran <id>`
     /// that it exited with 0; where the core runs it, `recorded` says the
-    /// record of the last one ran was taken.
+    /// record of the last one ran was taken. Where it takes a message in
+    /// place of an answer, `chat <id>` settles the question so.
     struct Fake {
         model: String,
         /// Whether it takes a message while a turn runs.
@@ -5123,6 +5191,8 @@ pub(crate) mod tests {
         recording: Option<String>,
         /// Whether its line about a stop to deliver is still to be written.
         due: bool,
+        /// Whether it takes a message in place of an answer to a question.
+        chats: bool,
     }
 
     fn fake() -> Box<Fake> {
@@ -5132,6 +5202,7 @@ pub(crate) mod tests {
             runs: false,
             recording: None,
             due: false,
+            chats: false,
         })
     }
 
@@ -5345,6 +5416,14 @@ pub(crate) mod tests {
 
         fn reply(&mut self, request: &str, _: Option<&[Vec<String>]>) -> Result<String, String> {
             Ok(format!("reply {request}"))
+        }
+
+        fn reply_in_chat(&mut self, request: &str) -> Result<String, String> {
+            if self.chats {
+                Ok(format!("chat {request}"))
+            } else {
+                Err("takes none".into())
+            }
         }
 
         fn control(&mut self, control: &Control) -> Result<Sending, String> {
@@ -6194,6 +6273,92 @@ pub(crate) mod tests {
             !serde_json::to_string(&events).unwrap().contains("hunter2"),
             "the secret is in no event"
         );
+    }
+
+    #[test]
+    fn a_message_to_an_agent_that_takes_none_in_place_of_an_answer_leaves_the_question_open() {
+        let bench = Bench::new(fake());
+        bench.live.take("question q1");
+        reply_in_chat(
+            &bench.sessions,
+            "int-bench",
+            &["q1".to_string()],
+            M1,
+            "use the default",
+            &[],
+        )
+        .unwrap();
+        assert_eq!(
+            bench.next().as_deref(),
+            Some(format!("send {M1} use the default on haiku").as_str())
+        );
+        assert_eq!(bench.next(), None, "nothing settles the question");
+        assert!(bench
+            .events()
+            .iter()
+            .all(|event| event["type"] != "answered"));
+        reply(&bench.sessions, "int-bench", "q1", None).unwrap();
+        assert_eq!(bench.next().as_deref(), Some("reply q1"));
+    }
+
+    #[test]
+    fn a_message_held_behind_a_running_turn_leaves_the_question_open() {
+        let mut driver = fake();
+        driver.chats = true;
+        let bench = Bench::new(driver);
+        bench.send(M1, "ask me");
+        assert!(bench.next().is_some());
+        bench.live.take(&format!("start {M1}"));
+        bench.live.take("question q1");
+        reply_in_chat(
+            &bench.sessions,
+            "int-bench",
+            &["q1".to_string()],
+            M2,
+            "use the default",
+            &[],
+        )
+        .unwrap();
+        assert_eq!(bench.next(), None, "held while the turn runs");
+        assert!(bench
+            .events()
+            .iter()
+            .all(|event| event["type"] != "answered"));
+        reply(&bench.sessions, "int-bench", "q1", None).unwrap();
+        assert_eq!(bench.next().as_deref(), Some("reply q1"));
+    }
+
+    #[test]
+    fn a_message_an_agent_takes_mid_turn_settles_the_question_after_it() {
+        let mut driver = fake();
+        driver.chats = true;
+        driver.busy = true;
+        let bench = Bench::new(driver);
+        bench.send(M1, "ask me");
+        assert!(bench.next().is_some());
+        bench.live.take(&format!("start {M1}"));
+        bench.live.take("question q1");
+        reply_in_chat(
+            &bench.sessions,
+            "int-bench",
+            &["q1".to_string()],
+            M2,
+            "use the default",
+            &[],
+        )
+        .unwrap();
+        assert_eq!(
+            bench.next().as_deref(),
+            Some(format!("send {M2} use the default on haiku").as_str())
+        );
+        assert_eq!(bench.next().as_deref(), Some("chat q1"));
+        let answered: Vec<_> = bench
+            .events()
+            .into_iter()
+            .filter(|event| event["type"] == "answered")
+            .collect();
+        assert_eq!(answered.len(), 1);
+        assert_eq!(answered[0]["inChat"], M2);
     }
 
     /// An agent that makes its own conversation ids, run as `cat`.

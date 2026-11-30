@@ -4,7 +4,20 @@
   import type { Attached } from "$lib/integrated.svelte";
   import type { Conversation } from "$lib/conversation.svelte";
   import { register, unregister } from "$lib/drops.svelte";
-  import { agentEffort, compact, configure, follow, goOnIfCold, interrupt, lead, linkFor, run, send, workAs } from "$lib/integrated.svelte";
+  import {
+    agentEffort,
+    compact,
+    configure,
+    follow,
+    goOnIfCold,
+    interrupt,
+    lead,
+    linkFor,
+    questionsAMessageAnswers,
+    run,
+    send,
+    workAs,
+  } from "$lib/integrated.svelte";
   import { agentByKey, agents, allAgents, loadInstalled } from "$lib/agents.svelte";
   import { loadProjectTeams, teams, teamsFor, teamSummary } from "$lib/teams.svelte";
   import { switches } from "$lib/switches.svelte";
@@ -709,6 +722,8 @@
   /** A lone digit was about to go as a message while the agent waits on an
       answer: said, and sent only on a second Enter. */
   let digit = $state<string | null>(null);
+  /** A message sent now would settle a question the agent waits on. */
+  let closesQuestion = $derived(harness === "claude-code" && questionsAMessageAnswers(link).length > 0);
 
   $effect(() => {
     if (reading === 0 && held && !link.restarting && link.goingBack === null) {
@@ -1612,7 +1627,8 @@
     <p class="hint" data-testid="composer-back"><Plain text={link.backSaid} /></p>
   {:else if digit !== null}
     <p class="hint" data-testid="composer-digit">
-      “{digit}” would go to {agent} as a message, not as an answer. Press ↑ to answer, or Enter again to send it.
+      “{digit}” would go to {agent} as a message, not as an answer{closesQuestion ? ", and close the question" : ""}.
+      Press ↑ to answer, or Enter again to send it.
     </p>
   {:else if held}
     <p class="hint" data-testid="composer-held">

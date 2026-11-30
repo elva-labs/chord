@@ -125,8 +125,13 @@ async function install(options: FakeIntegratedOptions = {}) {
   (window as unknown as { __CHORD_CORE__: unknown }).__CHORD_CORE__ = {
     integratedStart: async (start: Parameters<FakeIntegrated["start"]>[0]) => fake.start(start),
     integratedTrust: async (trusted: Parameters<FakeIntegrated["trust"]>[0]) => fake.trust(trusted),
-    integratedSend: async (id: string, message: string, text: string, images?: never[]) =>
-      fake.send(id, message, text, images),
+    integratedSend: async (
+      id: string,
+      message: string,
+      text: string,
+      images?: never[],
+      answering?: string[],
+    ) => fake.send(id, message, text, images, answering),
     integratedInterrupt: async (id: string) => fake.interrupt(id),
     integratedSendNow: async (id: string) => fake.sendNow(id),
     integratedWithdraw: async (id: string, message: string) => fake.withdraw(id, message),

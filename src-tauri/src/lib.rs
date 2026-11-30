@@ -305,16 +305,25 @@ async fn integrated_send(
     message: String,
     text: String,
     images: Option<Vec<chord_core::integrated::Image>>,
+    answering: Option<Vec<String>>,
 ) -> Result<Value, String> {
     let images = images.unwrap_or_default();
-    let (named, sent, typed) = (message.clone(), images.clone(), text.clone());
+    let answering = answering.unwrap_or_default();
+    let (named, sent, typed, replying) = (
+        message.clone(),
+        images.clone(),
+        text.clone(),
+        answering.clone(),
+    );
     routed(
         Arc::clone(&core),
         Arc::clone(&remotes),
         route(&id),
         "integrated_send",
-        move |rest| json!({ "id": rest, "message": named, "text": typed, "images": sent }),
-        move |core, id| core.integrated_send(id, &message, &text, &images),
+        move |rest| {
+            json!({ "id": rest, "message": named, "text": typed, "images": sent, "answering": replying })
+        },
+        move |core, id| core.integrated_send(id, &message, &text, &images, &answering),
     )
     .await
 }

@@ -1022,7 +1022,19 @@ once at most. More stays open where it was until it is pressed again. A
 line under the choices says what the one in focus or under the pointer
 does. A question docks the same way with its options, answered by
 picking one where one is all it takes, with room for the user's own words
-where it takes them; a secret answer is typed hidden. A
+where it takes them; a secret answer is typed hidden. What the user
+picked and typed for a question stays as they left it for as long as the
+question waits, however often the dock is drawn again or shows another
+request first. A message the user sends from the composer while the agent
+waits on a question of its own is their reply to it: the question leaves
+the dock, the step that asked it says the user replied in a message
+instead, and the agent reads the message in the same turn. One message
+settles every question of the agent's own that is open. A question a
+subagent asked stays, as a permission request or a plan waiting for
+approval does, and the message waits behind it until it is answered. A
+slash command, or a message another session or a plugin sends, answers
+no question. Codex takes no message in place of an answer, so with Codex
+the question stays and the message waits for the turn to end. A
 permission the agent withdraws before it is answered says so on the step
 that asked for it, or where no step is known in a note that says what it
 was for, as a question that settles itself does. When the dock goes by
