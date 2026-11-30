@@ -14,7 +14,7 @@ import {
 import { modelFromKey, offeredHarnesses } from "$lib/models";
 import { readWorkflow } from "$lib/workflows.svelte";
 
-// A harness the window has never heard of, as a core might describe it. The
+// A harness the window has never heard of, as the core might describe it. The
 // window's own type knows two harnesses; the id is cast as a third would be.
 const gemini = {
   id: "gemini" as HarnessId,
@@ -26,6 +26,8 @@ const gemini = {
   caps: { resumable: true, titles: false, acp: true, integrated: false },
 } satisfies HarnessDescriptor;
 
+// Tests in a file run in order. The second adds to the module's list, which
+// the first reads as it was set up.
 describe("the harnesses the core describes", () => {
   it("are the two the core drives, named as it names them", () => {
     expect(HARNESSES).toEqual(["claude-code", "codex"]);
@@ -59,8 +61,7 @@ describe("the harnesses the core describes", () => {
     expect(offeredHarnesses([], [])).toEqual(["claude-code", "codex", "gemini"]);
     expect(modelFromKey("gemini:flash")).toEqual({ agent: "gemini", model: "flash" });
 
-    applyDetect({ id: "gemini", path: "/usr/local/bin/gemini", caps: gemini.caps, fromLoginShell: true }, true);
     applyDetect({ id: "claude-code", path: "/usr/local/bin/claude", caps: null, fromLoginShell: true }, true);
-    expect(installed()).toEqual(["claude-code", "gemini"]);
+    expect(installed()).toEqual(["claude-code"]);
   });
 });

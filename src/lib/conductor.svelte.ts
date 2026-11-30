@@ -50,7 +50,7 @@ import {
   namesOwn,
   OWN_LABEL,
 } from "$lib/accounts.svelte";
-import { harnessLabel, installed, isHarness } from "$lib/harness.svelte";
+import { harnessLabel, installed, isHarness, isStoredHarness } from "$lib/harness.svelte";
 import { offeredHarnesses } from "$lib/models";
 import { untrack } from "svelte";
 import { SvelteMap, SvelteSet } from "svelte/reactivity";
@@ -908,7 +908,7 @@ function isStarted(entry: unknown): entry is Started {
     typeof id === "string" &&
     typeof project === "string" &&
     (worktree === null || typeof worktree === "string") &&
-    isHarness(agent) &&
+    isStoredHarness(agent) &&
     (name === null || typeof name === "string") &&
     (account === undefined || account === null || typeof account === "string")
   );

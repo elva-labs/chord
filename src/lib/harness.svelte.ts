@@ -7,12 +7,15 @@ import { core, type HarnessId, type DetectReport, type HarnessDescriptor } from 
  * session. What individual sessions are doing lives in `sessions.svelte.ts`.
  */
 
-/** Every harness the cores describe, in the order they are offered. Filled
-    before the window draws anything, and by each remote core as its first
-    project opens. */
+/** Every harness the core describes, in the order they are offered. Filled
+    before the window draws anything. The app and a remote daemon run the same
+    version, so this list is the remote core's too. */
 export const HARNESSES: HarnessId[] = $state([]);
 
 const described = $state<Record<string, HarnessDescriptor>>({});
+
+/** Why the core could not describe its harnesses, or null. */
+export const harnessLoad = $state({ error: null as string | null });
 
 /** Takes the harnesses a core describes: ones already known keep their
     place and their description, new ones join at the end. */
@@ -24,33 +27,34 @@ export function describeHarnesses(list: HarnessDescriptor[]) {
   }
 }
 
-/** Learns the harnesses this machine's core describes. A core that cannot
-    say leaves the list empty, which reads as no harness to run. */
+/** Learns the harnesses this machine's core describes. Asks twice; a core
+    that still cannot say is logged and recorded in `harnessLoad`, which the
+    window shows. */
 export async function loadHarnesses(): Promise<void> {
-  try {
-    describeHarnesses(await core().harnesses());
-  } catch {
-    // No core to describe them.
-  }
-}
-
-const hostsAsked = new Set<string>();
-
-/** Learns the harnesses the core on the machine `host` describes, once per
-    machine, asking it by `path`, a path there. */
-export async function learnHarnessesOn(host: string, path: string): Promise<void> {
-  if (hostsAsked.has(host)) return;
-  hostsAsked.add(host);
-  try {
-    describeHarnesses(await core().harnesses(path));
-  } catch {
-    // A core that does not describe its harnesses runs the ones this one does.
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      describeHarnesses(await core().harnesses());
+      harnessLoad.error = null;
+      return;
+    } catch (error) {
+      if (attempt === 2) {
+        console.error("could not learn which harnesses the core describes", error);
+        harnessLoad.error = `Could not learn which agents there are to run: ${String(error)}`;
+      }
+    }
   }
 }
 
 /** Whether `id` names a harness a core described. */
 export function isHarness(id: unknown): id is HarnessId {
   return typeof id === "string" && described[id] !== undefined;
+}
+
+/** Whether a harness id read from stored state may be kept: it names a
+    harness the core described, or no harness is known at all, when every
+    record is kept as it is rather than judged against an empty list. */
+export function isStoredHarness(id: unknown): id is HarnessId {
+  return typeof id === "string" && (HARNESSES.length === 0 || described[id] !== undefined);
 }
 
 export function harnessDescriptor(id: HarnessId): HarnessDescriptor | undefined {
@@ -203,6 +207,7 @@ export function installed(): HarnessId[] {
 
 /** Why no harness can be started, or null when one can. */
 export function unavailableReason(): string | null {
+  if (HARNESSES.length === 0) return harnessLoad.error ?? "No agents are described by the workbench core.";
   switch (harnesses.availability) {
     case "unknown":
       return "Looking for Claude Code and Codex…";
@@ -218,6 +223,13 @@ export function unavailableReason(): string | null {
     case "ready":
       return null;
   }
+}
+
+/** Test seam: no harness is described, as before the core answers. */
+export function forgetHarnesses() {
+  HARNESSES.splice(0);
+  for (const id of Object.keys(described)) delete described[id];
+  harnessLoad.error = null;
 }
 
 /** Test seam. */

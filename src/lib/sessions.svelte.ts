@@ -26,7 +26,7 @@ import {
 import { persist } from "$lib/persist";
 import { compactFigure } from "$lib/compactAt.svelte";
 import { identifiedZoom } from "$lib/zoom.svelte";
-import { HARNESSES, harnessLabel, harnessProfile, installed, isHarness } from "$lib/harness.svelte";
+import { HARNESSES, harnessLabel, harnessProfile, installed, isStoredHarness } from "$lib/harness.svelte";
 import { attention } from "$lib/attention.svelte";
 import { isChat } from "$lib/chats.svelte";
 import { hostOf } from "$lib/remote.svelte";
@@ -828,7 +828,7 @@ export function loadRemembered() {
       if (typeof stored === "object" && stored !== null) {
         const preferred: Record<string, HarnessId> = {};
         for (const [project, harness] of Object.entries(stored)) {
-          if (isHarness(harness)) preferred[project] = harness;
+          if (isStoredHarness(harness)) preferred[project] = harness;
         }
         sessions.preferred = preferred;
       }

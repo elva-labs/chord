@@ -3,8 +3,7 @@ import { untrack } from "svelte";
 import { core, type HarnessId, type ProjectInfo, type Workflow } from "$lib/core";
 import { closeOwner } from "$lib/browser.svelte";
 import { lastSegment } from "$lib/paths";
-import { learnHarnessesOn } from "$lib/harness.svelte";
-import { hostOf } from "$lib/remote.svelte";
+import { harnessLoad } from "$lib/harness.svelte";
 import { accountToStart } from "$lib/accounts.svelte";
 import { focusPane } from "$lib/layout.svelte";
 import {
@@ -144,7 +143,6 @@ export async function openPath(path: string): Promise<boolean> {
 
   try {
     const info = await core().projectInfo(path);
-    learnHarnesses(info.path);
     if (isOrchestratorFolder(info.path)) return showFolder(info.path);
     if (isChatsFolder(info.path)) return showChats(info.path);
     if (!isOpen(info.path)) workspace.open.push(info);
@@ -154,13 +152,6 @@ export async function openPath(path: string): Promise<boolean> {
     workspace.error = String(error);
     return false;
   }
-}
-
-/** Learns the harnesses of the core on a remote project's machine, so a
-    harness only that core describes can be named and started there. */
-function learnHarnesses(path: string) {
-  const host = hostOf(path);
-  if (host !== null) void learnHarnessesOn(host, path);
 }
 
 /** The orchestrator folder is never one of the open projects, where an
@@ -523,6 +514,7 @@ export function restoredInFront() {
  */
 export async function restore(): Promise<Map<string, Promise<void>>> {
   const arriving = new Map<string, Promise<void>>();
+  if (harnessLoad.error !== null) workspace.error = harnessLoad.error;
   let raw: string | null = null;
   try {
     raw = localStorage.getItem(KEY);
@@ -569,7 +561,6 @@ export async function restore(): Promise<Map<string, Promise<void>>> {
   }));
 
   const insert = (info: ProjectInfo) => {
-    learnHarnesses(info.path);
     if (isOpen(info.path) || isOrchestratorFolder(info.path) || isChatsFolder(info.path)) return;
     const open = workspace.open.map((project) => project.path);
     workspace.open.splice(placeAmong(open, info.path, paths), 0, info);
