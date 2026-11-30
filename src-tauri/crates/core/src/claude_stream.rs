@@ -84,9 +84,12 @@ const ASK_TOOL: &str = "AskUserQuestion";
 const SEND_NOW: &str = "interrupt_send_now_v1";
 /// What the agent lists among its capabilities when a question may be
 /// settled with an annotation saying why it went unanswered, one of them
-/// that the user sent a chat message instead. The model reads only that
-/// the questions went unanswered; the annotation is for the agent's host.
+/// that the user sent a chat message instead. The model does not read the
+/// annotation; it is for the agent's host.
 const UNANSWERED: &str = "ask_user_question_unanswered_v1";
+/// What the model reads as the user's response to a question they settled
+/// with a message in the chat, which the agent takes in the same turn.
+const REPLIED_IN_CHAT: &str = "I replied in the chat instead. My next message is my answer.";
 /// What follows the messages a turn was stopped to deliver, since the agent
 /// may take the stop for the user refusing its work and asking it to wait.
 pub(crate) const STOPPED_TO_DELIVER: &str = "From the workbench, not the user: this turn was stopped only to deliver the messages above, so the notice that came with this stop, that the user refused a tool call or wants you to stop and wait, does not apply. The tool call it cut short did not finish. Answer the messages, then go on with what you were doing unless they say otherwise.";
@@ -2922,10 +2925,12 @@ impl Driver for Stream {
         .to_string())
     }
 
-    /// Settles the question with no answers, which the model reads as the
-    /// user not answering it, so that it takes the message written just
-    /// before as the user's reply in the same turn. An agent that says it
-    /// takes the reason is told the user replied in the chat.
+    /// Settles the question with no answers and a response in the user's
+    /// voice saying their next message is the answer, which the model reads
+    /// in place of the user not answering. The message written just before
+    /// reaches the model after the question's result, in the same turn. An
+    /// agent that says it takes the reason is also told, in an annotation
+    /// the model does not read, that the user replied in the chat.
     fn reply_in_chat(&mut self, request: &str) -> Result<String, String> {
         let input = self
             .questions
@@ -2933,6 +2938,7 @@ impl Driver for Stream {
             .ok_or("the agent is not waiting on that question")?;
         let mut updated = input.clone();
         updated["answers"] = json!({});
+        updated["response"] = json!(REPLIED_IN_CHAT);
         if self.says_unanswered {
             let annotations: serde_json::Map<String, Value> = questions(input)
                 .into_iter()
@@ -4593,6 +4599,7 @@ mod tests {
         let response = &line["response"]["response"];
         assert_eq!(response["behavior"], "allow");
         assert_eq!(response["updatedInput"]["answers"], json!({}));
+        assert_eq!(response["updatedInput"]["response"], REPLIED_IN_CHAT);
         assert_eq!(response["updatedInput"]["questions"][1]["header"], "Size");
         assert!(
             response["updatedInput"].get("annotations").is_none(),
