@@ -125,10 +125,10 @@ a line of its own, `tools.notify.approval_mode = "approve"`:
 - `selection`, which says what the user has open in the viewer and which
   lines are highlighted;
 - `show`, `diff` and `present`, which change only what the viewer shows. A
-  drawn Markdown or HTML file may load images or a page from any address
-  on the web, under the viewer's own rules for what a drawn file may load.
-  The three are marked read-only in the tool list, so Claude Code runs
-  them alongside an open question and in plan mode;
+  drawn Markdown document may load images from any address on the web,
+  under the viewer's own rules for what a drawn file may load. The three
+  are marked read-only in the tool list, so Claude Code runs them
+  alongside an open question and in plan mode;
 - `sessions`, `read` and `wait`, which list, read and wait on the
   sessions the caller started and no others;
 - `projects`, which lists the open projects' paths and names;

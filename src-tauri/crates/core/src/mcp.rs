@@ -292,10 +292,10 @@ pub const RUN_UNASKED: &[&str] = &[
     "wait",
     // Lists the open projects' paths and names.
     "projects",
-    // Change only what the viewer shows. A drawn file may load images or a
-    // page from any address, under the viewer's own rules for what a drawn
-    // file may load. Each is marked read-only in the tool list, so Claude
-    // Code runs it alongside an open question and in plan mode.
+    // Change only what the viewer shows. A drawn Markdown document may
+    // load images from any address, under the viewer's own rules for what
+    // a drawn file may load. Each is marked read-only in the tool list, so
+    // Claude Code runs it alongside an open question and in plan mode.
     "show",
     "diff",
     "present",
