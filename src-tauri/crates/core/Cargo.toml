@@ -51,10 +51,16 @@ zeroize = { version = "1.9.2", features = ["derive"] }
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
-# The operating system's keychain, which holds the account's keys. A build
-# against musl, which is the daemon's, takes none of these.
+# The operating system's keychain, which holds the account's keys, and the
+# client that signs in to the account. A build against musl, which is the
+# daemon's, takes none of these.
 [target.'cfg(all(any(target_os = "macos", target_os = "windows", target_os = "linux"), not(target_env = "musl")))'.dependencies]
 keyring-core = "1.1.0"
+# The account issuer's client: blocking HTTPS over rustls with ring, checked
+# against the operating system's trust store and with no bundled roots.
+# `_ring` is the half of ureq's `rustls` feature that picks ring without
+# `webpki-roots`.
+ureq = { version = "3.5.2", default-features = false, features = ["rustls-no-provider", "_ring", "platform-verifier"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 apple-native-keyring-store = { version = "1.0.3", features = ["keychain"] }

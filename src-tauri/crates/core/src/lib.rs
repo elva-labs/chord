@@ -7,6 +7,11 @@
 
 pub mod account;
 pub mod account_crypto;
+#[cfg(all(
+    any(target_os = "macos", target_os = "windows", target_os = "linux"),
+    not(target_env = "musl")
+))]
+pub mod account_signin;
 pub mod account_store;
 pub mod activity;
 pub mod adapter;
