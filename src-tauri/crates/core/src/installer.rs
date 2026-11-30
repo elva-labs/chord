@@ -120,6 +120,29 @@ pub trait Installer: Send + Sync {
         config_dir: Option<&str>,
         command: &str,
     ) -> bool;
+
+    /// Takes the hooks out of the harness's files in `folder`, but out of
+    /// those named in `leave`, which are not read or written. What else is
+    /// in them stays, and a file that cannot be read is an error, left as
+    /// it is. Nothing, by default.
+    fn remove_hooks(&self, _home: &Path, _folder: &Path, _leave: &[&str]) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// Takes the daemon out of the folder's own configuration as a tool
+    /// server, unless `leave` names the file it is kept in. What else is in
+    /// it stays. Nothing, by default.
+    fn unpoint_folder(&self, _folder: &Path, _leave: &[&str]) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// Gives the folder `to` the trust the harness's own trust question
+    /// recorded for the folder `from`, under every account, where that
+    /// says yes. Both are resolved paths. A file that cannot be read is
+    /// left alone. Nothing, by default.
+    fn trust_like(&self, _ctx: &InstallCtx, _from: &str, _to: &str) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 /// Claude Code's install: the hooks in the folder's local settings, the
@@ -187,6 +210,18 @@ impl Installer for ClaudeCodeInstaller {
     ) -> bool {
         hook::claude_points_at(home, env, dir, config_dir, command)
     }
+
+    /// The failed-turn hook among them, wherever the Claude Code here is
+    /// of a version that knows it or not.
+    fn remove_hooks(&self, home: &Path, folder: &Path, leave: &[&str]) -> Result<(), String> {
+        hook::remove_claude_hooks(home, folder, leave)
+    }
+
+    /// In each account's state, where the answer is filed under the
+    /// folder's resolved path.
+    fn trust_like(&self, ctx: &InstallCtx, from: &str, to: &str) -> Result<(), String> {
+        hook::claude_trust_like(ctx, from, to)
+    }
 }
 
 /// Codex's install: the hooks in the folder's hooks file, and the server
@@ -248,5 +283,26 @@ impl Installer for CodexInstaller {
         command: &str,
     ) -> bool {
         hook::codex_points_at(dir, command)
+    }
+
+    /// A hooks file that held nothing but the hooks goes with them.
+    fn remove_hooks(&self, home: &Path, folder: &Path, leave: &[&str]) -> Result<(), String> {
+        hook::remove_codex_hooks(home, folder, leave)
+    }
+
+    /// A config that held nothing but the server goes with it. A
+    /// `[mcp_servers]` header the user wrote stays, with whatever is said
+    /// above it, though no server is left under it.
+    fn unpoint_folder(&self, folder: &Path, leave: &[&str]) -> Result<(), String> {
+        if leave.contains(&hook::CODEX_CONFIG) {
+            return Ok(());
+        }
+        hook::unpoint_codex(folder)
+    }
+
+    /// In each account's config, where the answer is filed under the
+    /// folder's resolved path. A config that is not there is not made.
+    fn trust_like(&self, ctx: &InstallCtx, from: &str, to: &str) -> Result<(), String> {
+        hook::codex_trust_like(ctx, from, to)
     }
 }

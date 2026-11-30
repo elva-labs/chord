@@ -696,13 +696,13 @@ pub(crate) fn codex_status(ctx: &InstallCtx, projects: &[PathBuf]) -> Vec<Part> 
         .collect()
 }
 
-/// Gives a worktree the trust its project has. Both agents ask, the first
-/// time they run in a directory, whether its files are to be trusted, and
-/// a worktree is the project's own files under another path: what the user
-/// said of the project holds for it. Claude Code keeps the answer in its
-/// state file, Codex in its own config; each account has its own of both,
-/// and each is copied only where the project's says yes. A file that
-/// cannot be read is left alone.
+/// Gives a worktree the trust its project has. A harness asks, the first
+/// time it runs in a directory, whether its files are to be trusted, and a
+/// worktree is the project's own files under another path: what the user
+/// said of the project holds for it. Each harness's installer copies the
+/// answer in its own records, under every account, in the order the
+/// harnesses are offered, and only where the project's says yes. The
+/// first that fails stops the rest.
 pub fn trust_like(
     home: &Path,
     project: &Path,
@@ -717,11 +717,31 @@ pub fn trust_like(
             .to_string()
     };
     let (from, to) = (canonical(project), canonical(worktree));
-    for claude in account::claude_jsons(home, accounts, env) {
-        trust_claude(&claude, &from, &to)?;
+    let ctx = InstallCtx {
+        home,
+        accounts,
+        env,
+    };
+    for installer in installers() {
+        installer.trust_like(&ctx, &from, &to)?;
     }
-    for codex in account::codex_homes(home, accounts, env) {
-        trust_codex(&codex.join("config.toml"), &from, &to)?;
+    Ok(())
+}
+
+/// Gives the folder `to` Claude Code's trust where `from` has it, in each
+/// account's state.
+pub(crate) fn claude_trust_like(ctx: &InstallCtx, from: &str, to: &str) -> Result<(), String> {
+    for claude in account::claude_jsons(ctx.home, ctx.accounts, ctx.env) {
+        trust_claude(&claude, from, to)?;
+    }
+    Ok(())
+}
+
+/// Gives the folder `to` Codex's trust where `from` has it, in each
+/// account's config.
+pub(crate) fn codex_trust_like(ctx: &InstallCtx, from: &str, to: &str) -> Result<(), String> {
+    for codex in account::codex_homes(ctx.home, ctx.accounts, ctx.env) {
+        trust_codex(&codex.join("config.toml"), from, to)?;
     }
     Ok(())
 }
@@ -1183,9 +1203,11 @@ pub fn share(
     Ok(true)
 }
 
-/// Takes out of the agents' own state what [`share`] put there for a
-/// worktree that is gone: the server Claude Code was pointed at for it. Its
-/// own files went with it.
+/// Takes out of the harnesses' own state what [`share`] put there for a
+/// worktree that is gone: the server each harness's installer pointed it
+/// at for the worktree per account, in the order the harnesses are
+/// offered. Its own files went with it. The first that fails stops the
+/// rest.
 pub fn forget(
     home: &Path,
     worktree: &Path,
@@ -1193,7 +1215,15 @@ pub fn forget(
     env: &HashMap<String, String>,
 ) -> Result<(), String> {
     let key = state_key(worktree);
-    claude_servers(home, accounts, env, &[], |other| other == key)
+    let ctx = InstallCtx {
+        home,
+        accounts,
+        env,
+    };
+    for installer in installers() {
+        installer.point_accounts(&ctx, &[], &|other| other == key)?;
+    }
+    Ok(())
 }
 
 /// The worktrees the workbench made for the project that it shares its
@@ -1711,7 +1741,7 @@ pub(crate) fn point_codex(home: &Path, folder: &Path) -> Result<(), String> {
 /// held nothing but it goes too. A `[mcp_servers]` header the user wrote
 /// stays, with whatever is said above it, though no server is left under
 /// it.
-fn unpoint_codex(folder: &Path) -> Result<(), String> {
+pub(crate) fn unpoint_codex(folder: &Path) -> Result<(), String> {
     let codex = codex_config_path(folder);
     if !codex.exists() {
         return Ok(());
@@ -1784,12 +1814,13 @@ fn exclude_from_git(project: &Path) {
     }
 }
 
-/// Removes only our entries. Anything else in the files stays, and a Codex
-/// file that held nothing but ours goes with them. The worktrees the
-/// project shares its hooks with lose theirs too; one whose files cannot
-/// be read keeps what is in them. Each account's state is read and written
-/// once, and loses the server of the project and of every folder in its
-/// worktrees' folder, listed by git or not.
+/// Removes only our entries, each harness's as its installer takes them
+/// out. Anything else in the files stays. The worktrees the project shares
+/// its hooks with lose theirs too; one whose files cannot be read keeps
+/// what is in them, its server among it. What each harness keeps per
+/// account loses the server of the project and of every folder in its
+/// worktrees' folder, listed by git or not. Then each harness's server
+/// goes from the project's own configuration, and from each worktree's.
 pub fn uninstall(
     home: &Path,
     project: &Path,
@@ -1806,21 +1837,44 @@ pub fn uninstall(
     }
     let own = state_key(project);
     let bases = worktree_bases(project);
-    claude_servers(home, accounts, env, &[], |key| {
-        key == own || under(&bases, key)
-    })?;
-    unpoint_codex(project)?;
+    let ctx = InstallCtx {
+        home,
+        accounts,
+        env,
+    };
+    let drop = |key: &str| key == own || under(&bases, key);
+    for installer in installers() {
+        installer.point_accounts(&ctx, &[], &drop)?;
+    }
+    for installer in installers() {
+        installer.unpoint_folder(project, &[])?;
+    }
     for (tree, leave) in &trees {
-        if !leave.contains(&CODEX_CONFIG) {
-            let _ = unpoint_codex(tree);
+        for installer in installers() {
+            let _ = installer.unpoint_folder(tree, leave);
         }
     }
     Ok(status(home, project, accounts, env))
 }
 
-/// Removes our entries from the agents' settings files in a folder, all
-/// but those named in `leave`, which are not read or written.
+/// Takes the hooks out of every harness's files in a folder, all but those
+/// named in `leave`, which are not read or written, each harness's as its
+/// installer takes them out, in the order the harnesses are offered. The
+/// first that fails stops the rest.
 fn remove_hooks(home: &Path, folder: &Path, leave: &[&str]) -> Result<(), String> {
+    for installer in installers() {
+        installer.remove_hooks(home, folder, leave)?;
+    }
+    Ok(())
+}
+
+/// Takes our entries out of Claude Code's local settings in a folder,
+/// unless `leave` names them.
+pub(crate) fn remove_claude_hooks(
+    home: &Path,
+    folder: &Path,
+    leave: &[&str],
+) -> Result<(), String> {
     let path = settings_path(folder);
     if path.exists() && !leave.contains(&CLAUDE_LOCAL) {
         let mut settings = read_for_writing(&path)?;
@@ -1832,7 +1886,12 @@ fn remove_hooks(home: &Path, folder: &Path, leave: &[&str]) -> Result<(), String
         }
         write_settings(&path, &settings)?;
     }
+    Ok(())
+}
 
+/// Takes our entries out of Codex's hooks file in a folder, unless `leave`
+/// names it, and a file that held nothing but ours goes with them.
+pub(crate) fn remove_codex_hooks(home: &Path, folder: &Path, leave: &[&str]) -> Result<(), String> {
     let codex = codex_hooks_path(folder);
     if codex.exists() && !leave.contains(&CODEX_HOOKS) {
         let mut hooks = read_for_writing(&codex)?;
