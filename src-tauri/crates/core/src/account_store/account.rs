@@ -100,7 +100,9 @@ impl Account {
         self.key.as_ref()
     }
 
-    /// The id the issuer gave this machine at its last sign-in.
+    /// The device id this machine's device keys were registered under. A
+    /// sign-in brings a new device id in its tokens and leaves this one, so
+    /// that the device it names can be removed.
     pub fn device(&self) -> Option<&Id> {
         self.device.as_ref()
     }

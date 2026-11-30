@@ -1,0 +1,363 @@
+//! The listener the browser comes back to at the end of a sign-in, on
+//! 127.0.0.1 and a port the operating system picks.
+//!
+//! It holds a few connections at most, reads no more than a request's head
+//! of [`HEAD_LIMIT`] bytes from each, and drops one that has not sent its
+//! head within [`READ_LIMIT`], so that another process on the machine can
+//! neither hold it up nor feed it without limit. A request other than
+//! `GET /callback` is answered 404 and a callback other than the one
+//! awaited 400, and neither ends the wait.
+//!
+//! The callback awaited sends the browser on to the issuer's `/signed-in`
+//! page, or to `/cancelled` when it carries an error. After the wait the
+//! listener stays up for [`LINGER`] and sends any callback to
+//! `/not-waiting`.
+
+use std::io::{ErrorKind, Read, Write};
+use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use url::Url;
+use zeroize::Zeroizing;
+
+use super::oauth::error_code;
+use super::{Cancel, Error};
+
+/// The most of a request's head that is read.
+const HEAD_LIMIT: usize = 8 * 1024;
+/// How long a connection has to send its request's head.
+const READ_LIMIT: Duration = Duration::from_secs(5);
+/// How long an answer may take to write.
+const WRITE_LIMIT: Duration = Duration::from_secs(2);
+/// How many connections are held at once. A new one past this drops the
+/// oldest.
+const CONNECTIONS: usize = 16;
+/// How often the listener looks for connections and what they sent.
+const POLL: Duration = Duration::from_millis(20);
+/// How long the listener stays up after the wait ends.
+pub(super) const LINGER: Duration = Duration::from_secs(60);
+
+/// The issuer's pages the browser is sent to.
+#[derive(Clone)]
+pub(super) struct Pages {
+    signed_in: String,
+    cancelled: String,
+    not_waiting: String,
+}
+
+impl Pages {
+    pub fn new(issuer: &Url) -> Self {
+        let page = |path: &str| {
+            let mut url = issuer.clone();
+            url.set_path(path);
+            url.into()
+        };
+        Pages {
+            signed_in: page("/signed-in"),
+            cancelled: page("/cancelled"),
+            not_waiting: page("/not-waiting"),
+        }
+    }
+}
+
+/// The callback a sign-in waits for.
+pub(super) struct Expected<'a> {
+    pub state: &'a str,
+    pub issuer: &'a str,
+    /// Whether the callback must carry `iss`.
+    pub issuer_required: bool,
+}
+
+/// What the awaited callback brought.
+pub(super) enum Answer {
+    Code(Zeroizing<String>),
+    /// `access_denied`: the user declined.
+    Denied,
+    /// Another OAuth error code.
+    Error(String),
+}
+
+/// A request as the listener reads it.
+enum Request {
+    /// `GET /callback`, with its query's parameters.
+    Callback(Vec<(String, Zeroizing<String>)>),
+    /// Any other well-formed request.
+    Other,
+    Malformed,
+}
+
+enum Reply<'a> {
+    Redirect(&'a str),
+    NotFound,
+    BadRequest,
+}
+
+pub(super) struct Loopback {
+    listener: TcpListener,
+    port: u16,
+    connections: Vec<Connection>,
+}
+
+impl Loopback {
+    pub fn bind() -> std::io::Result<Self> {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        listener.set_nonblocking(true)?;
+        let port = listener.local_addr()?.port();
+        // The issuer ignores a loopback redirect's port only when it is not
+        // the scheme's default.
+        if port == 80 {
+            return Err(std::io::Error::other("the system picked port 80"));
+        }
+        Ok(Loopback {
+            listener,
+            port,
+            connections: Vec::new(),
+        })
+    }
+
+    pub fn redirect_uri(&self) -> String {
+        format!("http://127.0.0.1:{}/callback", self.port)
+    }
+
+    /// Waits for the callback `expected` describes and answers the browser.
+    pub fn wait(
+        &mut self,
+        expected: &Expected,
+        pages: &Pages,
+        deadline: Instant,
+        cancel: &Cancel,
+    ) -> Result<Answer, Error> {
+        loop {
+            if let Some(answer) = self.step(|request| awaited(request, expected, pages)) {
+                return Ok(answer);
+            }
+            if cancel.is_cancelled() {
+                return Err(Error::Cancelled);
+            }
+            if Instant::now() >= deadline {
+                return Err(Error::Expired);
+            }
+            thread::sleep(POLL);
+        }
+    }
+
+    /// Keeps the listener up for [`LINGER`] on a thread of its own, sending
+    /// every callback to `/not-waiting`.
+    pub fn linger(mut self, pages: Pages) {
+        let _ = thread::Builder::new()
+            .name("sign-in listener".into())
+            .spawn(move || {
+                let until = Instant::now() + LINGER;
+                while Instant::now() < until {
+                    self.step::<()>(|request| {
+                        let reply = match request {
+                            Request::Callback(_) => Reply::Redirect(&pages.not_waiting),
+                            Request::Other => Reply::NotFound,
+                            Request::Malformed => Reply::BadRequest,
+                        };
+                        (reply, None)
+                    });
+                    thread::sleep(POLL);
+                }
+            });
+    }
+
+    /// Takes the connections waiting, reads what has come in on each, and
+    /// answers every request whose head is complete as `handle` says,
+    /// stopping at the first that `handle` gives an outcome for.
+    fn step<'p, T>(
+        &mut self,
+        mut handle: impl FnMut(&Request) -> (Reply<'p>, Option<T>),
+    ) -> Option<T> {
+        self.accept();
+        let mut index = 0;
+        while index < self.connections.len() {
+            match self.connections[index].read() {
+                Progress::Reading => index += 1,
+                Progress::Gone => {
+                    self.connections.remove(index);
+                }
+                Progress::TooLong => {
+                    let connection = self.connections.remove(index);
+                    write(connection.stream, &Reply::BadRequest);
+                }
+                Progress::Head => {
+                    let connection = self.connections.remove(index);
+                    let (reply, outcome) = handle(&parse(&connection.head));
+                    write(connection.stream, &reply);
+                    if outcome.is_some() {
+                        return outcome;
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn accept(&mut self) {
+        // An error other than there being nothing to take, such as running
+        // out of file handles, is tried again at the next step.
+        while let Ok((stream, _)) = self.listener.accept() {
+            if stream.set_nonblocking(true).is_err() {
+                continue;
+            }
+            if self.connections.len() == CONNECTIONS {
+                self.connections.remove(0);
+            }
+            self.connections.push(Connection {
+                stream,
+                head: Zeroizing::new(Vec::with_capacity(HEAD_LIMIT + CHUNK)),
+                since: Instant::now(),
+            });
+        }
+    }
+}
+
+/// How the callback awaited is answered, and what it brought.
+fn awaited<'p>(
+    request: &Request,
+    expected: &Expected,
+    pages: &'p Pages,
+) -> (Reply<'p>, Option<Answer>) {
+    let Request::Callback(parameters) = request else {
+        let reply = match request {
+            Request::Malformed => Reply::BadRequest,
+            _ => Reply::NotFound,
+        };
+        return (reply, None);
+    };
+    match answer(parameters, expected) {
+        Some(answer) => {
+            let page = match answer {
+                Answer::Code(_) => &pages.signed_in,
+                Answer::Denied | Answer::Error(_) => &pages.cancelled,
+            };
+            (Reply::Redirect(page), Some(answer))
+        }
+        None => (Reply::BadRequest, None),
+    }
+}
+
+/// What a callback brought, when it is the one awaited: it carries the
+/// state sent, names the issuer when it must or does, and has a code or an
+/// error. A parameter given twice makes it not the one.
+fn answer(parameters: &[(String, Zeroizing<String>)], expected: &Expected) -> Option<Answer> {
+    let one = |name: &str| {
+        let mut values = parameters.iter().filter(|(key, _)| key == name);
+        match (values.next(), values.next()) {
+            (Some((_, value)), None) => Ok(Some(value.as_str())),
+            (None, _) => Ok(None),
+            (Some(_), Some(_)) => Err(()),
+        }
+    };
+    if one("state").ok()?? != expected.state {
+        return None;
+    }
+    match one("iss").ok()? {
+        Some(issuer) if issuer != expected.issuer => return None,
+        None if expected.issuer_required => return None,
+        _ => {}
+    }
+    match (one("error").ok()?, one("code").ok()?) {
+        (Some("access_denied"), _) => Some(Answer::Denied),
+        (Some(error), _) => Some(Answer::Error(error_code(error))),
+        (None, Some(code)) if !code.is_empty() => {
+            Some(Answer::Code(Zeroizing::new(code.to_string())))
+        }
+        (None, _) => None,
+    }
+}
+
+fn parse(head: &[u8]) -> Request {
+    let Ok(text) = std::str::from_utf8(head) else {
+        return Request::Malformed;
+    };
+    let line = text.split("\r\n").next().unwrap_or_default();
+    let mut parts = line.split(' ');
+    let (Some(method), Some(target), Some(version), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return Request::Malformed;
+    };
+    if !version.starts_with("HTTP/1.") || !target.starts_with('/') {
+        return Request::Malformed;
+    }
+    let (path, query) = target.split_once('?').unwrap_or((target, ""));
+    if method != "GET" || path != "/callback" {
+        return Request::Other;
+    }
+    let parameters = url::form_urlencoded::parse(query.as_bytes())
+        .map(|(name, value)| (name.into_owned(), Zeroizing::new(value.into_owned())))
+        .collect();
+    Request::Callback(parameters)
+}
+
+fn write(mut stream: TcpStream, reply: &Reply) {
+    let (status, location) = match reply {
+        Reply::Redirect(to) => ("302 Found", format!("Location: {to}\r\n")),
+        Reply::NotFound => ("404 Not Found", String::new()),
+        Reply::BadRequest => ("400 Bad Request", String::new()),
+    };
+    let text = format!(
+        "HTTP/1.1 {status}\r\n{location}Content-Length: 0\r\nCache-Control: no-store\r\n\
+         Referrer-Policy: no-referrer\r\nConnection: close\r\n\r\n"
+    );
+    // An answer that cannot be written is dropped with its connection.
+    let _ = stream.set_nonblocking(false);
+    let _ = stream.set_write_timeout(Some(WRITE_LIMIT));
+    let _ = stream.write_all(text.as_bytes());
+    let _ = stream.shutdown(Shutdown::Write);
+}
+
+/// How much is read from a connection at a time.
+const CHUNK: usize = 1024;
+
+struct Connection {
+    stream: TcpStream,
+    /// What has come in, up to the end of the head once it has.
+    head: Zeroizing<Vec<u8>>,
+    since: Instant,
+}
+
+enum Progress {
+    Reading,
+    Head,
+    TooLong,
+    /// Closed, failed, or out of time.
+    Gone,
+}
+
+impl Connection {
+    fn read(&mut self) -> Progress {
+        let mut chunk = Zeroizing::new([0u8; CHUNK]);
+        loop {
+            match self.stream.read(&mut *chunk) {
+                Ok(0) => return Progress::Gone,
+                Ok(read) => {
+                    self.head.extend_from_slice(&chunk[..read]);
+                    let end = self.head.windows(4).position(|w| w == b"\r\n\r\n");
+                    if end.unwrap_or(self.head.len()) > HEAD_LIMIT {
+                        return Progress::TooLong;
+                    }
+                    if let Some(end) = end {
+                        self.head.truncate(end);
+                        return Progress::Head;
+                    }
+                    if self.head.len() > HEAD_LIMIT {
+                        return Progress::TooLong;
+                    }
+                }
+                Err(error) if error.kind() == ErrorKind::Interrupted => {}
+                Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                    return if self.since.elapsed() > READ_LIMIT {
+                        Progress::Gone
+                    } else {
+                        Progress::Reading
+                    };
+                }
+                Err(_) => return Progress::Gone,
+            }
+        }
+    }
+}
