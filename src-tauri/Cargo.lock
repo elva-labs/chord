@@ -591,7 +591,7 @@ dependencies = [
 
 [[package]]
 name = "chord"
-version = "1.0.0-beta.13"
+version = "1.0.0-beta.14"
 dependencies = [
  "block2",
  "chord-core",
@@ -625,7 +625,7 @@ dependencies = [
 
 [[package]]
 name = "chord-core"
-version = "1.0.0-beta.13"
+version = "1.0.0-beta.14"
 dependencies = [
  "apple-native-keyring-store",
  "base64 0.23.1",
