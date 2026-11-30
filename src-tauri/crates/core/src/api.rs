@@ -4910,4 +4910,242 @@ mod tests {
             "Claude Code"
         );
     }
+
+    /// Each terminal start and resume of both harnesses, with no extra and
+    /// with every one, as its command line, its environment and the files
+    /// of its own it is given: for a session whose tool server is named on
+    /// its command line, and for one whose configuration already names it.
+    #[cfg(unix)]
+    #[test]
+    fn a_terminal_start_and_resume_are_as_pinned() {
+        assert_eq!(
+            terminal_launches(),
+            include_str!("../fixtures/launch/terminal.txt")
+        );
+    }
+
+    /// The pinned terminal starts and resumes, written out.
+    #[cfg(unix)]
+    fn terminal_launches() -> String {
+        let home = Scratch::new("api-launch-pin");
+        let bin = home.join("bin");
+        let named = home.join("named");
+        let configured = home.join("configured");
+        let account = home.join("work");
+        for dir in [&bin, &named, &configured, &account] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        crate::executable::write(bin.join("claude"), b"#!/bin/sh\n").unwrap();
+        crate::executable::write(bin.join("codex"), b"#!/bin/sh\necho codex-cli 0.200.0\n")
+            .unwrap();
+        std::fs::write(
+            account.join("fast.config.toml"),
+            "model = \"gpt-6.1-terra\"\nmodel_reasoning_effort = \"high\"\n",
+        )
+        .unwrap();
+        let daemon = hook::daemon_path(&home);
+        std::fs::create_dir_all(daemon.parent().unwrap()).unwrap();
+        std::fs::write(&daemon, "").unwrap();
+        let command = daemon.to_string_lossy().to_string();
+        let key = dunce::canonicalize(&configured)
+            .unwrap()
+            .to_string_lossy()
+            .to_string();
+        std::fs::write(
+            account.join(".claude.json"),
+            serde_json::json!({ "projects": { key: { "mcpServers": { "chord": {
+                "type": "stdio", "command": command, "args": ["mcp"],
+            } } } } })
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::create_dir_all(configured.join(".codex")).unwrap();
+        std::fs::write(
+            configured.join(".codex").join("config.toml"),
+            format!(
+                "[mcp_servers.chord]\ncommand = {}\nargs = [\"mcp\"]\n",
+                serde_json::Value::from(command.as_str())
+            ),
+        )
+        .unwrap();
+        let vars = HashMap::from([
+            ("PATH".to_string(), bin.to_string_lossy().to_string()),
+            ("CLAUDECODE".to_string(), "1".to_string()),
+            ("CHORD_SESSION".to_string(), "the-parent".to_string()),
+            ("KEEP_ME".to_string(), "yes".to_string()),
+        ]);
+        let core = core_at(&home);
+        let told = "1. Direct the work.\n2. Report.";
+        let mut out = String::new();
+        for agent in ["claude-code", "codex"] {
+            let (model, mode, resumed) = match agent {
+                "claude-code" => (
+                    "opus",
+                    "acceptEdits",
+                    "5f0c2b1e-7a4d-4c1b-9e3f-2a6b8c0d1e2f",
+                ),
+                _ => ("gpt-6.1", "auto", "thread-1"),
+            };
+            for (case, folder) in [
+                ("none", &named),
+                ("every extra, server named", &named),
+                ("every extra, server configured", &configured),
+            ] {
+                let every = case != "none";
+                for session in [None, Some(resumed)] {
+                    let prepared = core.prepare(
+                        agent,
+                        folder,
+                        None,
+                        session.map(str::to_string),
+                        every.then_some("the-token"),
+                        every.then_some("Begin here."),
+                        every.then_some(model),
+                        every.then_some(mode),
+                        every.then_some("~/work"),
+                        every.then_some("fast"),
+                        every.then_some(told),
+                        every,
+                        every,
+                        every.then_some(300_000),
+                        every.then_some("1h"),
+                        false,
+                        &vars,
+                    );
+                    let start = if session.is_some() { "resume" } else { "start" };
+                    out.push_str(&format!("== {agent}, {start}, {case}\n"));
+                    let prepared = match prepared {
+                        Ok(prepared) => prepared,
+                        Err(error) => {
+                            out.push_str(&format!("error {error}\n"));
+                            continue;
+                        }
+                    };
+                    let mut lines = Vec::new();
+                    for arg in prepared.command.get_argv() {
+                        lines.push(format!("arg {}", arg.to_string_lossy()));
+                    }
+                    let mut env: Vec<String> = prepared
+                        .command
+                        .iter_full_env_as_str()
+                        .map(|(key, value)| format!("env {key}={value}"))
+                        .collect();
+                    env.sort();
+                    lines.extend(env);
+                    for (n, path) in prepared.files.paths.iter().enumerate() {
+                        lines.push(format!("file {n}"));
+                        lines.push(std::fs::read_to_string(path).unwrap());
+                    }
+                    let mut text = lines.join("\n");
+                    let unasked = crate::mcp::RUN_UNASKED
+                        .iter()
+                        .map(|tool| {
+                            format!(
+                                "arg -c\narg mcp_servers.chord.tools.{tool}.approval_mode=\"approve\"\n"
+                            )
+                        })
+                        .collect::<String>();
+                    text = text.replace(&unasked, "arg <each tool run unasked approved>\n");
+                    let developer = adapter::codex_developer_instructions(
+                        every,
+                        None,
+                        false,
+                        every.then_some(told),
+                    );
+                    text = text.replace(
+                        &serde_json::Value::from(developer).to_string(),
+                        "<developer instructions>",
+                    );
+                    for (n, path) in prepared.files.paths.iter().enumerate() {
+                        text = text.replace(&*path.to_string_lossy(), &format!("<file {n}>"));
+                    }
+                    if let (None, Some(id)) = (session, &prepared.session_id) {
+                        text = text.replace(id.as_str(), "<session>");
+                    }
+                    let resolved = dunce::canonicalize(&home).unwrap();
+                    text = text.replace(&*resolved.to_string_lossy(), "HOME");
+                    text = text.replace(&*home.to_string_lossy(), "HOME");
+                    out.push_str(&text);
+                    out.push('\n');
+                }
+            }
+        }
+        out
+    }
+
+    /// The directory each agent's limits are held under: the account's,
+    /// else the one the environment names, else the agent's own under the
+    /// home; none for an agent whose limits are not read.
+    #[test]
+    fn the_limits_of_an_account_are_held_under_its_directory_as_pinned() {
+        let home = Scratch::new("api-limits-dir");
+        let core = core_at(&home);
+        let none = HashMap::new();
+        let (claude, codex) = (home.join("elsewhere-claude"), home.join("elsewhere-codex"));
+        let named = HashMap::from([
+            (
+                "CLAUDE_CONFIG_DIR".to_string(),
+                claude.to_string_lossy().to_string(),
+            ),
+            (
+                "CODEX_HOME".to_string(),
+                codex.to_string_lossy().to_string(),
+            ),
+        ]);
+        let dir = |agent, config_dir, vars| core.limits_dir(agent, config_dir, vars);
+        assert_eq!(dir("claude-code", None, &none), Some(home.join(".claude")));
+        assert_eq!(dir("codex", None, &none), Some(home.join(".codex")));
+        assert_eq!(dir("claude-code", None, &named), Some(claude.clone()));
+        assert_eq!(dir("codex", None, &named), Some(codex.clone()));
+        assert_eq!(
+            dir("claude-code", Some("~/work"), &named),
+            Some(home.join("work"))
+        );
+        assert_eq!(
+            dir("codex", Some("~/work"), &named),
+            Some(home.join("work"))
+        );
+        assert_eq!(dir("codex", Some("  "), &none), Some(home.join(".codex")));
+        assert_eq!(dir("nobody", Some("~/work"), &named), None);
+        assert_eq!(core.account_limits("nobody", None, true, true, None), None);
+    }
+
+    /// What a start gives Claude Code in its environment and where it is
+    /// told to compact, and what another harness is told of compaction: the
+    /// figure as asked, never the user's own.
+    #[test]
+    fn what_a_start_spends_and_compacts_at_for_each_harness_is_as_pinned() {
+        let home = Scratch::new("api-spending-pin");
+        let project = home.join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let vars = HashMap::new();
+        let core = core_at(&home);
+        let spent = |agent, compact_at, cache_ttl| {
+            core.spending(
+                agent,
+                &project,
+                None,
+                Some("opus"),
+                cache_ttl,
+                compact_at,
+                &vars,
+            )
+        };
+        let on = vec![
+            ("ENABLE_TOOL_SEARCH".to_string(), "true".to_string()),
+            ("CLAUDE_CODE_PROMPT_CACHE_TTL".to_string(), "1h".to_string()),
+        ];
+        assert_eq!(
+            spent("claude-code", Some(300_000), Some("1h")),
+            (on, Some(300_000), false)
+        );
+        for agent in ["codex", "nobody"] {
+            assert_eq!(
+                spent(agent, Some(300_000), Some("1h")),
+                (vec![], Some(300_000), false),
+                "{agent}"
+            );
+            assert_eq!(spent(agent, None, None), (vec![], None, false), "{agent}");
+        }
+    }
 }

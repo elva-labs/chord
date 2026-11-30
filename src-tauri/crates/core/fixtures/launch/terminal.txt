@@ -1,0 +1,318 @@
+== claude-code, start, none
+arg HOME/bin/claude
+arg --session-id
+arg <session>
+env COLORTERM=truecolor
+env ENABLE_TOOL_SEARCH=true
+env KEEP_ME=yes
+env PATH=HOME/bin
+env TERM=xterm-256color
+== claude-code, resume, none
+arg HOME/bin/claude
+arg --resume
+arg 5f0c2b1e-7a4d-4c1b-9e3f-2a6b8c0d1e2f
+env COLORTERM=truecolor
+env ENABLE_TOOL_SEARCH=true
+env KEEP_ME=yes
+env PATH=HOME/bin
+env TERM=xterm-256color
+== claude-code, start, every extra, server named
+arg HOME/bin/claude
+arg --session-id
+arg <session>
+arg --mcp-config
+arg <file 1>
+arg --disallowedTools
+arg Agent
+arg Workflow
+arg SendMessage
+arg ListAgents
+arg RemoteTrigger
+arg --append-system-prompt-file
+arg <file 0>
+arg --autocompact
+arg 300000
+arg --permission-mode
+arg acceptEdits
+arg --model
+arg opus
+arg --
+arg Begin here.
+env CHORD_ROLE=orchestrator
+env CHORD_SESSION=the-token
+env CLAUDE_CODE_PROMPT_CACHE_TTL=1h
+env CLAUDE_CONFIG_DIR=HOME/work
+env COLORTERM=truecolor
+env ENABLE_TOOL_SEARCH=true
+env KEEP_ME=yes
+env PATH=HOME/bin
+env TERM=xterm-256color
+file 0
+1. Direct the work.
+2. Report.
+file 1
+{"mcpServers":{"chord":{"args":["mcp"],"command":"HOME/.chord/bin/chord-remote","type":"stdio"}}}
+== claude-code, resume, every extra, server named
+arg HOME/bin/claude
+arg --resume
+arg 5f0c2b1e-7a4d-4c1b-9e3f-2a6b8c0d1e2f
+arg --mcp-config
+arg <file 1>
+arg --disallowedTools
+arg Agent
+arg Workflow
+arg SendMessage
+arg ListAgents
+arg RemoteTrigger
+arg --append-system-prompt-file
+arg <file 0>
+arg --system-prompt-snapshot
+arg off
+arg --autocompact
+arg 300000
+arg --permission-mode
+arg acceptEdits
+arg --model
+arg opus
+arg --
+arg Begin here.
+env CHORD_ROLE=orchestrator
+env CHORD_SESSION=the-token
+env CLAUDE_CODE_PROMPT_CACHE_TTL=1h
+env CLAUDE_CONFIG_DIR=HOME/work
+env COLORTERM=truecolor
+env ENABLE_TOOL_SEARCH=true
+env KEEP_ME=yes
+env PATH=HOME/bin
+env TERM=xterm-256color
+file 0
+1. Direct the work.
+2. Report.
+file 1
+{"mcpServers":{"chord":{"args":["mcp"],"command":"HOME/.chord/bin/chord-remote","type":"stdio"}}}
+== claude-code, start, every extra, server configured
+arg HOME/bin/claude
+arg --session-id
+arg <session>
+arg --disallowedTools
+arg Agent
+arg Workflow
+arg SendMessage
+arg ListAgents
+arg RemoteTrigger
+arg --append-system-prompt-file
+arg <file 0>
+arg --autocompact
+arg 300000
+arg --permission-mode
+arg acceptEdits
+arg --model
+arg opus
+arg --
+arg Begin here.
+env CHORD_ROLE=orchestrator
+env CHORD_SESSION=the-token
+env CLAUDE_CODE_PROMPT_CACHE_TTL=1h
+env CLAUDE_CONFIG_DIR=HOME/work
+env COLORTERM=truecolor
+env ENABLE_TOOL_SEARCH=true
+env KEEP_ME=yes
+env PATH=HOME/bin
+env TERM=xterm-256color
+file 0
+1. Direct the work.
+2. Report.
+== claude-code, resume, every extra, server configured
+arg HOME/bin/claude
+arg --resume
+arg 5f0c2b1e-7a4d-4c1b-9e3f-2a6b8c0d1e2f
+arg --disallowedTools
+arg Agent
+arg Workflow
+arg SendMessage
+arg ListAgents
+arg RemoteTrigger
+arg --append-system-prompt-file
+arg <file 0>
+arg --system-prompt-snapshot
+arg off
+arg --autocompact
+arg 300000
+arg --permission-mode
+arg acceptEdits
+arg --model
+arg opus
+arg --
+arg Begin here.
+env CHORD_ROLE=orchestrator
+env CHORD_SESSION=the-token
+env CLAUDE_CODE_PROMPT_CACHE_TTL=1h
+env CLAUDE_CONFIG_DIR=HOME/work
+env COLORTERM=truecolor
+env ENABLE_TOOL_SEARCH=true
+env KEEP_ME=yes
+env PATH=HOME/bin
+env TERM=xterm-256color
+file 0
+1. Direct the work.
+2. Report.
+== codex, start, none
+arg HOME/bin/codex
+env COLORTERM=truecolor
+env KEEP_ME=yes
+env PATH=HOME/bin
+env TERM=xterm-256color
+== codex, resume, none
+arg HOME/bin/codex
+arg resume
+arg thread-1
+env COLORTERM=truecolor
+env KEEP_ME=yes
+env PATH=HOME/bin
+env TERM=xterm-256color
+== codex, start, every extra, server named
+arg HOME/bin/codex
+arg -c
+arg model=gpt-6.1-terra
+arg -c
+arg model_reasoning_effort=high
+arg -c
+arg mcp_servers.chord.command="HOME/.chord/bin/chord-remote"
+arg -c
+arg mcp_servers.chord.args=["mcp"]
+arg -c
+arg mcp_servers.chord.env_vars=["CHORD_SESSION", "CHORD_ROLE", "CHORD_WAKE"]
+arg -c
+arg mcp_servers.chord.tool_timeout_sec=1860
+arg <each tool run unasked approved>
+arg -c
+arg features.multi_agent=false
+arg -c
+arg features.multi_agent_v2.disable_native_tools=true
+arg -c
+arg developer_instructions=<developer instructions>
+arg --ask-for-approval
+arg on-request
+arg --sandbox
+arg workspace-write
+arg --model
+arg gpt-6.1
+arg --
+arg Begin here.
+env CHORD_ROLE=orchestrator
+env CHORD_SESSION=the-token
+env CODEX_HOME=HOME/work
+env COLORTERM=truecolor
+env KEEP_ME=yes
+env PATH=HOME/bin
+env TERM=xterm-256color
+== codex, resume, every extra, server named
+arg HOME/bin/codex
+arg resume
+arg thread-1
+arg -c
+arg model=gpt-6.1-terra
+arg -c
+arg model_reasoning_effort=high
+arg -c
+arg mcp_servers.chord.command="HOME/.chord/bin/chord-remote"
+arg -c
+arg mcp_servers.chord.args=["mcp"]
+arg -c
+arg mcp_servers.chord.env_vars=["CHORD_SESSION", "CHORD_ROLE", "CHORD_WAKE"]
+arg -c
+arg mcp_servers.chord.tool_timeout_sec=1860
+arg <each tool run unasked approved>
+arg -c
+arg features.multi_agent=false
+arg -c
+arg features.multi_agent_v2.disable_native_tools=true
+arg -c
+arg developer_instructions=<developer instructions>
+arg --ask-for-approval
+arg on-request
+arg --sandbox
+arg workspace-write
+arg --model
+arg gpt-6.1
+arg --
+arg Begin here.
+env CHORD_ROLE=orchestrator
+env CHORD_SESSION=the-token
+env CODEX_HOME=HOME/work
+env COLORTERM=truecolor
+env KEEP_ME=yes
+env PATH=HOME/bin
+env TERM=xterm-256color
+== codex, start, every extra, server configured
+arg HOME/bin/codex
+arg -c
+arg model=gpt-6.1-terra
+arg -c
+arg model_reasoning_effort=high
+arg -c
+arg mcp_servers.chord.command="HOME/.chord/bin/chord-remote"
+arg -c
+arg mcp_servers.chord.args=["mcp"]
+arg -c
+arg mcp_servers.chord.env_vars=["CHORD_SESSION", "CHORD_ROLE", "CHORD_WAKE"]
+arg -c
+arg mcp_servers.chord.tool_timeout_sec=1860
+arg -c
+arg features.multi_agent=false
+arg -c
+arg features.multi_agent_v2.disable_native_tools=true
+arg -c
+arg developer_instructions=<developer instructions>
+arg --ask-for-approval
+arg on-request
+arg --sandbox
+arg workspace-write
+arg --model
+arg gpt-6.1
+arg --
+arg Begin here.
+env CHORD_ROLE=orchestrator
+env CHORD_SESSION=the-token
+env CODEX_HOME=HOME/work
+env COLORTERM=truecolor
+env KEEP_ME=yes
+env PATH=HOME/bin
+env TERM=xterm-256color
+== codex, resume, every extra, server configured
+arg HOME/bin/codex
+arg resume
+arg thread-1
+arg -c
+arg model=gpt-6.1-terra
+arg -c
+arg model_reasoning_effort=high
+arg -c
+arg mcp_servers.chord.command="HOME/.chord/bin/chord-remote"
+arg -c
+arg mcp_servers.chord.args=["mcp"]
+arg -c
+arg mcp_servers.chord.env_vars=["CHORD_SESSION", "CHORD_ROLE", "CHORD_WAKE"]
+arg -c
+arg mcp_servers.chord.tool_timeout_sec=1860
+arg -c
+arg features.multi_agent=false
+arg -c
+arg features.multi_agent_v2.disable_native_tools=true
+arg -c
+arg developer_instructions=<developer instructions>
+arg --ask-for-approval
+arg on-request
+arg --sandbox
+arg workspace-write
+arg --model
+arg gpt-6.1
+arg --
+arg Begin here.
+env CHORD_ROLE=orchestrator
+env CHORD_SESSION=the-token
+env CODEX_HOME=HOME/work
+env COLORTERM=truecolor
+env KEEP_ME=yes
+env PATH=HOME/bin
+env TERM=xterm-256color

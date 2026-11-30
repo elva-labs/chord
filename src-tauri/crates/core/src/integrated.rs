@@ -7157,4 +7157,135 @@ pub(crate) mod tests {
         let failed = events.iter().rfind(|e| e["type"] == "command").unwrap();
         assert_eq!(failed["error"], "not a command this agent runs");
     }
+
+    /// Each integrated start and resume of both harnesses, with no extra
+    /// and with every one, as the command its protocol makes: its program,
+    /// its arguments, its environment and the files of its own it is given.
+    #[cfg(unix)]
+    #[test]
+    fn an_integrated_start_and_resume_are_as_pinned() {
+        assert_eq!(
+            integrated_commands(),
+            include_str!("../fixtures/launch/integrated.txt")
+        );
+    }
+
+    /// The pinned integrated commands, written out.
+    #[cfg(unix)]
+    fn integrated_commands() -> String {
+        let home = crate::scratch::Scratch::new("integrated-launch-pin");
+        let bin = home.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        for agent in ["claude", "codex"] {
+            crate::executable::write(bin.join(agent), b"#!/bin/sh\n").unwrap();
+        }
+        let vars = HashMap::from([
+            ("PATH".to_string(), bin.to_string_lossy().to_string()),
+            ("CLAUDECODE".to_string(), "1".to_string()),
+            ("CHORD_SESSION".to_string(), "the-parent".to_string()),
+            ("KEEP_ME".to_string(), "yes".to_string()),
+        ]);
+        let project = home.join("project");
+        let account = home.join("work");
+        let server = home.join("chord-remote");
+        let spending = [
+            ("ENABLE_TOOL_SEARCH".to_string(), "true".to_string()),
+            ("CLAUDE_CODE_PROMPT_CACHE_TTL".to_string(), "1h".to_string()),
+        ];
+        let profile = [
+            "model=gpt-6.1-terra".to_string(),
+            "model_reasoning_effort=high".to_string(),
+        ];
+        let protocols: [(&str, &dyn Protocol, &str, &str); 2] = [
+            (
+                "claude-code",
+                &crate::claude_stream::CLAUDE_STREAM,
+                "acceptEdits",
+                "5f0c2b1e-7a4d-4c1b-9e3f-2a6b8c0d1e2f",
+            ),
+            (
+                "codex",
+                &crate::codex_app_server::CODEX_APP_SERVER,
+                "auto",
+                "thread-1",
+            ),
+        ];
+        let mut out = String::new();
+        for (agent, protocol, mode, session) in protocols {
+            for every in [false, true] {
+                for resume in [false, true] {
+                    let launch = Launch {
+                        project: &project,
+                        env: &vars,
+                        session: (resume || agent == "claude-code").then_some(session),
+                        token: every.then_some("the-token"),
+                        resume,
+                        model: every.then_some("opus"),
+                        mode: every.then_some(mode),
+                        effort: every.then_some("high"),
+                        config_dir: every.then_some(account.as_path()),
+                        tool_server: every.then_some(server.as_path()),
+                        orchestrator: every,
+                        instructions: every.then_some("1. Direct the work.\n2. Report."),
+                        start_only: every,
+                        afresh: every,
+                        compact_at: every.then_some(300_000),
+                        spending: if every { &spending } else { &[] },
+                        resume_at: every.then_some("6a1d3c2f-8b5e-4d2c-8f40-3b7c9d1e2f30"),
+                        reads_only: every,
+                        profile: if every { &profile } else { &[] },
+                        home: every.then_some(home.path()),
+                    };
+                    let start = if resume { "resume" } else { "start" };
+                    let case = if every { "every extra" } else { "none" };
+                    out.push_str(&format!("== {agent}, {start}, {case}\n"));
+                    let prepared = match protocol.command(&launch) {
+                        Ok(prepared) => prepared,
+                        Err(error) => {
+                            out.push_str(&format!("error {error}\n"));
+                            continue;
+                        }
+                    };
+                    let mut lines = vec![format!(
+                        "program {}",
+                        prepared.command.get_program().to_string_lossy()
+                    )];
+                    for arg in prepared.command.get_args() {
+                        lines.push(format!("arg {}", arg.to_string_lossy()));
+                    }
+                    let mut env: Vec<String> = prepared
+                        .command
+                        .get_envs()
+                        .map(|(key, value)| {
+                            format!(
+                                "env {}={}",
+                                key.to_string_lossy(),
+                                value.map(|v| v.to_string_lossy()).unwrap_or_default()
+                            )
+                        })
+                        .collect();
+                    env.sort();
+                    lines.extend(env);
+                    if let Some(dir) = prepared.command.get_current_dir() {
+                        lines.push(format!("cwd {}", dir.display()));
+                    }
+                    for (n, path) in prepared.files.iter().enumerate() {
+                        lines.push(format!("file {n}"));
+                        lines.push(std::fs::read_to_string(path).unwrap());
+                    }
+                    let mut text = lines.join("\n");
+                    for (n, path) in prepared.files.iter().enumerate() {
+                        text = text.replace(&*path.to_string_lossy(), &format!("<file {n}>"));
+                        let _ = std::fs::remove_file(path);
+                    }
+                    let resolved = dunce::canonicalize(home.path()).unwrap();
+                    text = text.replace(&*resolved.to_string_lossy(), "HOME");
+                    text = text.replace(&*home.to_string_lossy(), "HOME");
+                    out.push_str(&text);
+                    out.push('\n');
+                }
+            }
+        }
+        out
+    }
 }
