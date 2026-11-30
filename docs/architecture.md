@@ -56,8 +56,9 @@ past sessions are, what it calls a session, sit behind one seam. The core
 describes each harness as data, and the lists and names that tell harnesses
 apart, in the core and in the window, are built from that description. Each
 harness's adapter also gives the reader of its own records, its past
-sessions, their titles and earlier messages, which the core asks without
-naming the harness.
+sessions, their titles and earlier messages, how a conversation goes on and
+goes back, and the reader of its installed agents, which the core asks
+without naming the harness.
 [Harnesses](adapters.md) lists them. A harness with a structured protocol
 can instead run as a process the core speaks to in messages; see
 [sessions in Chord](integrated.md).
