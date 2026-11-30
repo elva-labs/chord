@@ -58,8 +58,9 @@ apart, in the core and in the window, are built from that description. Each
 harness's adapter also gives the reader of its own records, its past
 sessions, their titles and earlier messages, how a conversation goes on and
 goes back, the reader of its installed agents, and the installer of the
-hooks and the tool server in its own configuration, which the core asks
-without naming the harness.
+hooks and the tool server in its own configuration, which also takes them
+out again, copies a project's trust to its worktrees and says what its
+hooks' events mean. The core asks all of these without naming the harness.
 [Harnesses](adapters.md) lists them. A harness with a structured protocol
 can instead run as a process the core speaks to in messages; see
 [sessions in Chord](integrated.md).
