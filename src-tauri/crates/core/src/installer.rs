@@ -20,7 +20,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use crate::account::Dirs;
+use crate::account::{self, Dirs};
 use crate::hook;
 
 /// What an install, a status or a share is made with, for one call.
@@ -152,6 +152,54 @@ pub trait Installer: Send + Sync {
     fn holds_more_than_ours(&self, _home: &Path, folder: &Path, file: &str) -> bool {
         std::fs::symlink_metadata(folder.join(file)).is_ok()
     }
+
+    /// The harness's files in a project that the move to Chord's names
+    /// edits, as paths inside it, each with how. None, by default.
+    fn renamed_in_project(&self) -> &'static [(&'static str, Edit)] {
+        &[]
+    }
+
+    /// Each account's file of the harness's that keeps its servers and its
+    /// records of the folders it ran in, each once, with how the move to
+    /// Chord's names edits it. The folders it has records of are the
+    /// projects the move looks in. None, by default.
+    fn account_states(&self, _ctx: &InstallCtx) -> Vec<(PathBuf, Edit)> {
+        Vec::new()
+    }
+
+    /// Each account's other files of the harness's that can name Chord's
+    /// server, each once, with how the move to Chord's names edits it.
+    /// None, by default.
+    fn account_settings(&self, _ctx: &InstallCtx) -> Vec<(PathBuf, Edit)> {
+        Vec::new()
+    }
+
+    /// Where the harness keeps records of each folder it ran in under a
+    /// name made from the folder's path, each such directory once, with
+    /// the names it gives `from` and `to`, which a folder that moves from
+    /// one to the other takes with it. None, by default.
+    fn records(
+        &self,
+        _ctx: &InstallCtx,
+        _from: &Path,
+        _to: &Path,
+    ) -> Vec<(PathBuf, String, String)> {
+        Vec::new()
+    }
+}
+
+/// How the move to Chord's names edits a file of a harness's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Edit {
+    /// JSON settings, hooks or state: the server's entries, the names in
+    /// lists of servers, the permission rules and the hooks' commands.
+    Json,
+    /// A TOML config: the server's table with its tools' approvals, and
+    /// the records of folders.
+    Toml,
+    /// A file the project shares with its team: only the strings that are
+    /// the server's name or a rule for it, as text in place.
+    Text,
 }
 
 /// Claude Code's install: the hooks in the folder's local settings, the
@@ -237,7 +285,52 @@ impl Installer for ClaudeCodeInstaller {
     fn holds_more_than_ours(&self, home: &Path, folder: &Path, file: &str) -> bool {
         hook::json_holds_more(home, &folder.join(file), &["permissions"])
     }
+
+    /// The local settings, and the two files a project shares with its
+    /// team, which Chord writes nothing else into.
+    fn renamed_in_project(&self) -> &'static [(&'static str, Edit)] {
+        &[
+            (hook::CLAUDE_LOCAL, Edit::Json),
+            (CLAUDE_SHARED, Edit::Text),
+            (MCP_SHARED, Edit::Text),
+        ]
+    }
+
+    fn account_states(&self, ctx: &InstallCtx) -> Vec<(PathBuf, Edit)> {
+        account::claude_jsons(ctx.home, ctx.accounts, ctx.env)
+            .into_iter()
+            .map(|state| (state, Edit::Json))
+            .collect()
+    }
+
+    /// Each account's shared and local settings.
+    fn account_settings(&self, ctx: &InstallCtx) -> Vec<(PathBuf, Edit)> {
+        account::claude_dirs(ctx.home, ctx.accounts, ctx.env)
+            .iter()
+            .flat_map(|dir| {
+                ["settings.json", "settings.local.json"].map(|file| (dir.join(file), Edit::Json))
+            })
+            .collect()
+    }
+
+    /// Its transcripts, a folder for each folder it ran in under each
+    /// account's `projects`.
+    fn records(&self, ctx: &InstallCtx, from: &Path, to: &Path) -> Vec<(PathBuf, String, String)> {
+        let (from, to) = (
+            crate::transcripts::mangle(from),
+            crate::transcripts::mangle(to),
+        );
+        account::claude_dirs(ctx.home, ctx.accounts, ctx.env)
+            .into_iter()
+            .map(|dir| (dir.join("projects"), from.clone(), to.clone()))
+            .collect()
+    }
 }
+
+/// The files a project shares with its team that Claude Code reads, as
+/// paths inside it.
+const CLAUDE_SHARED: &str = ".claude/settings.json";
+const MCP_SHARED: &str = ".mcp.json";
 
 /// Codex's install: the hooks in the folder's hooks file, and the server
 /// in the folder's own config beside it.
@@ -328,5 +421,21 @@ impl Installer for CodexInstaller {
         } else {
             hook::json_holds_more(home, &path, &[])
         }
+    }
+
+    fn renamed_in_project(&self) -> &'static [(&'static str, Edit)] {
+        &[
+            (hook::CODEX_HOOKS, Edit::Json),
+            (hook::CODEX_CONFIG, Edit::Toml),
+        ]
+    }
+
+    /// Each account's config, which keeps the servers and the folders'
+    /// trust.
+    fn account_states(&self, ctx: &InstallCtx) -> Vec<(PathBuf, Edit)> {
+        account::codex_homes(ctx.home, ctx.accounts, ctx.env)
+            .into_iter()
+            .map(|codex| (codex.join("config.toml"), Edit::Toml))
+            .collect()
     }
 }

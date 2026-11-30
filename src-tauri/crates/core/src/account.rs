@@ -144,6 +144,19 @@ pub fn claude_jsons(home: &Path, accounts: &[Dirs], env: &HashMap<String, String
     paths
 }
 
+/// Claude Code's configuration directory for the agent's own account and
+/// for each account given, each once.
+pub fn claude_dirs(home: &Path, accounts: &[Dirs], env: &HashMap<String, String>) -> Vec<PathBuf> {
+    let mut dirs = vec![claude_dir(home, None, env)];
+    for account in accounts {
+        let dir = claude_dir(home, account.claude.as_deref(), env);
+        if !dirs.contains(&dir) {
+            dirs.push(dir);
+        }
+    }
+    dirs
+}
+
 /// Codex's home for the agent's own account and for each account given,
 /// each once.
 pub fn codex_homes(home: &Path, accounts: &[Dirs], env: &HashMap<String, String>) -> Vec<PathBuf> {

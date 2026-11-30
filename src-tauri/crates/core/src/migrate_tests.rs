@@ -387,3 +387,140 @@ fn project_files_now(home: &Path, folder: &Path) {
     project_files(home, folder, &mut changes);
     write_note(&crate::home::dir(home).join(NOTE), home, &changes).unwrap();
 }
+
+/// A harness Chord does not drive, whose installer keeps a settings file
+/// in a project, a state file under the home and a folder of records named
+/// after each folder it ran in.
+struct Moved;
+static MOVED_HARNESS: crate::adapter::Harness = crate::adapter::Harness {
+    id: "moved",
+    product: "Moved",
+    name: "Moved",
+    binary: "moved",
+    dir_var: "MOVED_HOME",
+    default_dir: ".moved",
+    modes: &[],
+    caps: crate::adapter::Caps {
+        resumable: false,
+        titles: false,
+        acp: false,
+        integrated: false,
+    },
+};
+static MOVED: Moved = Moved;
+const MOVED_SETTINGS: &str = ".moved/settings.json";
+
+/// The name `Moved` files a folder's records under.
+fn moved_name(folder: &Path) -> String {
+    folder.to_string_lossy().replace(['/', '\\'], "_")
+}
+
+impl crate::adapter::AgentAdapter for Moved {
+    fn harness(&self) -> &'static crate::adapter::Harness {
+        &MOVED_HARNESS
+    }
+    fn detect(&self, _vars: &HashMap<String, String>) -> Option<PathBuf> {
+        None
+    }
+    fn launch(
+        &self,
+        _ctx: &crate::adapter::LaunchCtx,
+        _session: &str,
+    ) -> Result<crate::adapter::Surface, String> {
+        Err("not started here".into())
+    }
+    fn resume(
+        &self,
+        _ctx: &crate::adapter::LaunchCtx,
+        _session: &str,
+    ) -> Result<crate::adapter::Surface, String> {
+        Err("not started here".into())
+    }
+    fn installer(&self) -> Option<&'static dyn crate::installer::Installer> {
+        Some(&MOVED)
+    }
+}
+
+impl crate::installer::Installer for Moved {
+    fn files(&self) -> &'static [&'static str] {
+        &[MOVED_SETTINGS]
+    }
+    fn settings(&self, folder: &Path) -> PathBuf {
+        folder.join(MOVED_SETTINGS)
+    }
+    fn add_hooks(&self, _ctx: &InstallCtx, _folder: &Path, _leave: &[&str]) -> Result<(), String> {
+        Ok(())
+    }
+    fn has_hooks(&self, _home: &Path, _folder: &Path) -> bool {
+        true
+    }
+    fn status(&self, _ctx: &InstallCtx, _projects: &[PathBuf]) -> Vec<crate::installer::Part> {
+        Vec::new()
+    }
+    fn hears_turns(&self, _home: &Path, _folder: &Path) -> bool {
+        false
+    }
+    fn points_at(
+        &self,
+        _home: &Path,
+        _env: &HashMap<String, String>,
+        _dir: &Path,
+        _config_dir: Option<&str>,
+        _command: &str,
+    ) -> bool {
+        false
+    }
+    fn renamed_in_project(&self) -> &'static [(&'static str, Edit)] {
+        &[(MOVED_SETTINGS, Edit::Json)]
+    }
+    fn account_states(&self, ctx: &InstallCtx) -> Vec<(PathBuf, Edit)> {
+        vec![(ctx.home.join(".moved/state.json"), Edit::Json)]
+    }
+    fn account_settings(&self, ctx: &InstallCtx) -> Vec<(PathBuf, Edit)> {
+        vec![(ctx.home.join(".moved/rules.json"), Edit::Json)]
+    }
+    fn records(&self, ctx: &InstallCtx, from: &Path, to: &Path) -> Vec<(PathBuf, String, String)> {
+        vec![(
+            ctx.home.join(".moved/records"),
+            moved_name(from),
+            moved_name(to),
+        )]
+    }
+}
+
+/// A third harness's files are found and edited as its installer says,
+/// with nothing in the migration naming it: its state and the project it
+/// has a record of, its account's rules, and its records of the
+/// orchestrator folder.
+#[test]
+fn a_harness_s_files_move_to_chords_names_as_its_installer_says() {
+    let (_scratch, home) = old_home("migrate-third-harness");
+    crate::adapter::added::add(&MOVED);
+    let project = home.join("dev").join("demo");
+    let settings = project.join(MOVED_SETTINGS);
+    write(
+        &settings,
+        r#"{"permissions":{"allow":["mcp__agent-workbench__show"]}}"#,
+    );
+    let state = home.join(".moved/state.json");
+    write(
+        &state,
+        &format!(
+            r#"{{"projects":{{"{}":{{"allowedTools":["mcp__agent-workbench__start"]}}}}}}"#,
+            project.display()
+        ),
+    );
+    let rules = home.join(".moved/rules.json");
+    write(&rules, r#"{"deny":["mcp__agent-workbench__stop"]}"#);
+    let records = home.join(".moved/records");
+    let kept = records.join(moved_name(&home.join(OLD_DIR).join("orchestrator")));
+    write(&kept.join("a"), "kept");
+
+    run(&home, Some(&home.join("daemon")), &HashMap::new()).unwrap();
+    assert!(read(&state).contains("mcp__chord__start"));
+    assert!(read(&settings).contains("mcp__chord__show"));
+    assert!(read(&rules).contains("mcp__chord__stop"));
+    let moved = records.join(moved_name(&home.join(".chord").join("orchestrator")));
+    assert_eq!(read(&moved.join("a")), "kept");
+    assert!(!kept.exists());
+}
