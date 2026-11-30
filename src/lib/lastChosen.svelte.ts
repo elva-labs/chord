@@ -139,8 +139,9 @@ export function asksFirst(agent: HarnessId, mode: string): boolean {
 /** A Claude Code terminal's hooks say it switched to `mode`. Any process of
     the user's can write what the hooks report, so such a switch is kept
     only where it goes no further than what is kept now, the mode that
-    asks first standing in for nothing kept: a report can narrow what new sessions begin in,
-    never widen it. A wider mode is kept only from a chip. */
+    asks first standing in for nothing kept: a report can narrow what new
+    sessions begin in, never widen it. A wider mode is kept only from a
+    chip. */
 export function narrowTo(agent: HarnessId, mode: string) {
   const now = chosenFor(agent).mode ?? firstMode(agent);
   if (now !== null && noWider(agent, mode, now)) choose(agent, "mode", mode);
