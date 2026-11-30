@@ -88,7 +88,7 @@ export function readsAsYou(name: string): boolean {
   return bareName(name) === "you";
 }
 
-/** Whether a name would read as the workbench's own, "Workbench", in the
+/** Whether a name would read as the app's own, "Chord" or "Workbench", in the
     same way: a conversation shows the workbench's messages under it, so no
     session is called that either. */
 export function readsAsWorkbench(name: string): boolean {

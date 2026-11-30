@@ -151,7 +151,7 @@ export function unavailableReason(): string | null {
     case "unknown":
       return "Looking for Claude Code and Codex…";
     case "detached":
-      return "Not connected to Chord core.";
+      return "Not connected to Chord's core.";
     case "missing":
       return (
         harnesses.error ??
