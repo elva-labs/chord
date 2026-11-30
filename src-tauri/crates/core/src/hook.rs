@@ -529,7 +529,7 @@ fn remove_entries(settings: &mut Map<String, Value>, event: &str, home: &Path) {
 }
 
 /// Whether one of the files the hooks write in a folder, named as in
-/// [`FILES`], holds anything they do not write there: an entry of the
+/// [`files`], holds anything they do not write there: an entry of the
 /// user's or another tool's, a setting, another server. The permissions in
 /// Claude Code's local settings are not counted, since Claude Code keeps
 /// there what the user allowed in answer to its own prompts. A file that
