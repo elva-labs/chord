@@ -65,6 +65,7 @@ describe("the harnesses the core describes", () => {
     expect(isHarness("claude-code")).toBe(true);
     expect(isHarness("gemini")).toBe(false);
     expect(isHarness(7)).toBe(false);
+    for (const id of ["constructor", "toString", "__proto__"]) expect(isHarness(id)).toBe(false);
   });
 
   it("are what the fake core answers with, as the core's own test has them", () => {

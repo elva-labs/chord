@@ -47,18 +47,18 @@ export async function loadHarnesses(): Promise<void> {
 
 /** Whether `id` names a harness a core described. */
 export function isHarness(id: unknown): id is HarnessId {
-  return typeof id === "string" && described[id] !== undefined;
+  return typeof id === "string" && Object.hasOwn(described, id);
 }
 
 /** Whether a harness id read from stored state may be kept: it names a
     harness the core described, or no harness is known at all, when every
     record is kept as it is rather than judged against an empty list. */
 export function isStoredHarness(id: unknown): id is HarnessId {
-  return typeof id === "string" && (HARNESSES.length === 0 || described[id] !== undefined);
+  return typeof id === "string" && (HARNESSES.length === 0 || Object.hasOwn(described, id));
 }
 
 export function harnessDescriptor(id: HarnessId): HarnessDescriptor | undefined {
-  return described[id];
+  return Object.hasOwn(described, id) ? described[id] : undefined;
 }
 
 /** What the window says of a harness, in one place: what it is called as a
