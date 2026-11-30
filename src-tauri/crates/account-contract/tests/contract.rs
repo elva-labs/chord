@@ -15,6 +15,11 @@
 //!   cargo test --manifest-path src-tauri/crates/account-contract/Cargo.toml -- --ignored
 //! ```
 //!
+//! The tests write to the endpoint `AWS_ENDPOINT_URL_DYNAMODB` names: each
+//! one creates a table of its own, `chord-contract-*`, and deletes it when
+//! it ends, on a best effort. Point it only at a DynamoDB Local that holds
+//! nothing that matters.
+//!
 //! The API's stand-in for S3 hands out `memory:` addresses that are never
 //! fetched, which the client refuses as not https, so the objects are put
 //! into the stand-in directly, as the API's own tests do.
@@ -53,8 +58,23 @@ struct Server {
     app: App,
     bucket: Memory,
     runtime: tokio::runtime::Runtime,
+    table: String,
     account: Id,
     signer: SigningKey,
+}
+
+impl Drop for Server {
+    /// Deletes the table this server made. A table that cannot be deleted
+    /// is left, since nothing waits on it.
+    fn drop(&mut self) {
+        let _ = self.runtime.block_on(
+            self.app
+                .db
+                .delete_table()
+                .table_name(&self.table)
+                .send(),
+        );
+    }
 }
 
 impl Server {
@@ -84,7 +104,7 @@ impl Server {
             .iter()
             .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
             .collect();
-        env.insert("CHORD_ACCOUNT_TABLE".into(), table);
+        env.insert("CHORD_ACCOUNT_TABLE".into(), table.clone());
         env.insert("CHORD_ORIGIN_SECRET".into(), SECRET.into());
         env.entry("CHORD_MIN_VERSION".into())
             .or_insert_with(|| "1.0.0".into());
@@ -99,6 +119,7 @@ impl Server {
             },
             bucket,
             runtime,
+            table,
             account,
             signer: SigningKey::from_bytes(&[7; 32]),
         })
