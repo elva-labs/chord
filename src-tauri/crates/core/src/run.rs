@@ -1901,7 +1901,7 @@ pub fn keep(
     };
     if place.at_limit {
         return Err(format!(
-            "{who}'s gate {}, so the lead keeps none of it there.",
+            "{who}'s gate {}, so the lead keeps none of it.",
             at_its_limit(held, Some(&place.folder))
         ));
     }
@@ -2609,13 +2609,8 @@ pub fn verdict(
                 gate.gate.who
             )
         } else {
-            let there = if read_folder.is_some() && gate.folders.len() > 1 {
-                " there"
-            } else {
-                ""
-            };
             format!(
-                "{}'s gate {}, so it takes no verdict{there}.",
+                "{}'s gate {}, so it takes no verdict.",
                 gate.gate.who,
                 at_its_limit(gate, read_folder.as_deref())
             )

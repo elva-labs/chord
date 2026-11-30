@@ -3342,7 +3342,7 @@ fn a_gate_counts_its_rounds_in_each_folder_and_waits_for_the_user_only_where_it_
     assert_eq!(
         refused,
         format!(
-            "Reviewer's gate asked for changes to the change in {} as many times as its rounds and waits for the user there, so it takes no verdict there.",
+            "Reviewer's gate asked for changes to the change in {} as many times as its rounds and waits for the user there, so it takes no verdict.",
             tree_dir.display()
         )
     );
@@ -3467,7 +3467,7 @@ fn a_change_verdict_that_names_no_folder_counts_in_every_folder() {
     assert_eq!(asks(home.path()), [(ROUNDS, true), (ROUNDS, true)]);
     let refused = given_in(home.path(), Some(&trees[0])).unwrap_err();
     assert!(
-        refused.contains("so it takes no verdict there"),
+        refused.contains("waits for the user there, so it takes no verdict."),
         "{refused}"
     );
     for tree_dir in trees {
@@ -3508,7 +3508,7 @@ fn a_keep_is_refused_in_a_folder_at_its_limit_while_the_gate_goes_on_in_another(
     assert_eq!(
         refused,
         format!(
-            "Reviewer's gate asked for changes to the change in {} as many times as its rounds and waits for the user there, so the lead keeps none of it there.",
+            "Reviewer's gate asked for changes to the change in {} as many times as its rounds and waits for the user there, so the lead keeps none of it.",
             trees[0].display()
         )
     );
