@@ -207,7 +207,7 @@ export function installed(): HarnessId[] {
 
 /** Why no harness can be started, or null when one can. */
 export function unavailableReason(): string | null {
-  if (HARNESSES.length === 0) return harnessLoad.error ?? "No agents are described by the workbench core.";
+  if (HARNESSES.length === 0) return harnessLoad.error ?? "No agents are described by Chord's core.";
   switch (harnesses.availability) {
     case "unknown":
       return "Looking for Claude Code and Codex…";
