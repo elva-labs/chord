@@ -1,7 +1,7 @@
 # Settings
 
 Settings open from the native menu, or with <kbd>Cmd</kbd><kbd>,</kbd>
-(<kbd>Ctrl</kbd> on Windows and Linux), over Chord. A choice applies
+(<kbd>Ctrl</kbd> on Windows and Linux), over the window. A choice applies
 at once.
 
 The settings are in eight tabs down the left. Appearance carries the
@@ -30,7 +30,7 @@ switch. A row that has been changed from what it started as shows Reset,
 and a row that has not shows nothing. The close button at the top right,
 or <kbd>Esc</kbd>, closes the dialog.
 
-![The settings over Chord: the tabs down the left, and the Appearance tab with its appearance, theme, font and colour choices.](../settings.png)
+![The settings over the window: the tabs down the left, and the Appearance tab with its appearance, theme, font and colour choices.](../settings.png)
 
 ## Appearance
 

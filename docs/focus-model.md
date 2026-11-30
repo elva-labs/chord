@@ -131,7 +131,7 @@ it. How the settings record one is in
 
 ## The palettes
 
-Two lists share one field over Chord. What is typed narrows the
+Two lists share one field over the window. What is typed narrows the
 list to the entries holding every word of it, in any order, as
 [the tree's filter](reference/layout.md#the-field-above-the-tree) does.
 <kbd>Up</kbd> and <kbd>Down</kbd> move the cursor and <kbd>Enter</kbd>

@@ -142,7 +142,7 @@ a line of its own, `tools.notify.approval_mode = "approve"`:
 It says nothing for the server as a whole, so every other tool asks as
 the user's approval policy says, with Codex's question the only one before
 it acts, but for the calls of a [team's lead](teams.md#what-a-run-holds)
-in Chord that Chord answers itself:
+in Chord that it answers itself:
 
 - `terminal`, which types a command into a terminal for the user to run
   and moves the keyboard there;

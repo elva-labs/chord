@@ -1615,8 +1615,7 @@ tool says the same. Every line of a record, in the briefing and in the
 notes tool's answers, starts with a quote mark, so no record can hold a
 line that passes for Chord's, the user's, or the briefing's end:
 the window and a later briefing take the briefing to end at its first
-line that is exactly its end line. Headers and the briefing's end line
-under the app's earlier name are recognised too. For a conversation held at a point, the quoted
+line that is exactly its end line. For a conversation held at a point, the quoted
 messages are those up to that point, and a note kept or an item opened
 after it is marked as kept on a turn the conversation went back on. An
 item opened before that point and closed after it is given again among
@@ -1663,7 +1662,9 @@ weighed at all: its next message reads the whole conversation. In the
 conversation view the earlier messages are still drawn above, read
 from each conversation the row went on through, the line where the run
 began says it went on from its notes, and the briefing is folded under
-the first message. The old conversation is no longer listed among the
+the first message.
+A line of Chord's own that says "the workbench" where it now says Chord, as one written by an earlier version does, is read and folded the same way.
+The old conversation is no longer listed among the
 earlier sessions from the moment the row goes on: the row goes on with
 it. An id that held nothing is not the row's to go on with, and stays
 listed wherever it turns up.

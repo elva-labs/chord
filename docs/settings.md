@@ -2,7 +2,7 @@
 
 <kbd>Cmd</kbd><kbd>,</kbd> opens the settings (<kbd>Ctrl</kbd><kbd>,</kbd> on Windows and Linux). A choice applies at once, and every window on the machine follows it. Each setting is its name, its control and at most one short line, and one you have changed shows Reset beside it. The [settings reference](reference/settings.md) describes each one in full.
 
-![The settings over Chord, open on the appearance settings.](settings.png)
+![The settings over the window, open on the appearance settings.](settings.png)
 
 ## Appearance
 
