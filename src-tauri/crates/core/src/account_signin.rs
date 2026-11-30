@@ -26,6 +26,11 @@
 //! client, the JSON reader and the operating system's sockets make copies
 //! of their own, which they do not clear.
 //!
+//! A release build always signs in to [`DEFAULT_ISSUER`]. A debug build,
+//! whose keychain items are kept apart from the installed app's, signs in
+//! to the issuer [`ISSUER_VARIABLE`] names when it is set, so that tokens
+//! from another issuer never land in the records a release build reads.
+//!
 //! A build against musl, which is the daemon's, has no sign-in.
 
 pub mod http;
@@ -52,7 +57,8 @@ use oauth::{Refusal, TokenAnswer};
 /// issuer's identifier as the issuer writes it, so it ends with a slash.
 pub const DEFAULT_ISSUER: &str = "https://chord.elva.land/";
 
-/// The environment variable that names another issuer.
+/// The environment variable that names another issuer in a debug build. A
+/// release build ignores it.
 pub const ISSUER_VARIABLE: &str = "CHORD_ACCOUNT_ISSUER";
 
 /// The client id Chord is registered under.
@@ -69,11 +75,13 @@ pub const FRESH_FOR: Duration = Duration::from_secs(60);
 /// request's `request_uri`, which the issuer may make shorter.
 pub const LINK_LIFETIME: Duration = Duration::from_secs(10 * 60);
 
-/// The issuer configured for this process: [`ISSUER_VARIABLE`] when it is
-/// set, otherwise [`DEFAULT_ISSUER`].
+/// The issuer configured for this process: in a debug build
+/// [`ISSUER_VARIABLE`] when it is set, otherwise, and always in a release
+/// build, [`DEFAULT_ISSUER`].
 pub fn configured_issuer() -> String {
-    std::env::var(ISSUER_VARIABLE)
-        .ok()
+    cfg!(debug_assertions)
+        .then(|| std::env::var(ISSUER_VARIABLE).ok())
+        .flatten()
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| DEFAULT_ISSUER.to_string())
 }
