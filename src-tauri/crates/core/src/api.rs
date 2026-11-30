@@ -4349,6 +4349,43 @@ mod tests {
         assert!(!other.join(".claude").exists());
     }
 
+    // The account a session runs under reaches its harness's installer in
+    // the form that installer takes it: Claude Code's server goes into
+    // that account's state, and a session of Codex's under a directory of
+    // the same name writes nothing there.
+    #[test]
+    fn a_session_in_a_worktree_brings_the_hooks_under_its_own_account() {
+        let (_base, home, project) = hooked_repository("worktree-hooks-account", &[]);
+        let core = Core::at_home(Arc::new(Recorder::default()), Some(home.clone()));
+        core.hook_install(&project, &[]).unwrap();
+        let work = home.join("work").join(".claude.json");
+        let has_server = |tree: &Path| {
+            let key = dunce::canonicalize(tree)
+                .unwrap()
+                .to_string_lossy()
+                .to_string();
+            hook::read_settings(&work)
+                .get("projects")
+                .and_then(|projects| projects.get(&key))
+                .and_then(|project| project.get("mcpServers"))
+                .and_then(|servers| servers.get(crate::adapter::SERVER_NAME))
+                .is_some()
+        };
+        for (agent, name, served) in [
+            ("claude-code", "claude", true),
+            ("codex", "codex", false),
+            ("nobody", "nobody", false),
+        ] {
+            let tree = PathBuf::from(git::worktree_add(&project, name).unwrap());
+            core.hooks_for(agent, &project, Some(&tree), Some("~/work"));
+            assert!(
+                hook::status(&home, &tree, &[], &HashMap::new()).installed,
+                "{agent}"
+            );
+            assert_eq!(has_server(&tree), served, "{agent}");
+        }
+    }
+
     #[test]
     fn a_pty_is_never_zero_sized() {
         // FitAddon reports 0 before the pane has been laid out, and a pty of

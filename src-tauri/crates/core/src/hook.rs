@@ -4017,4 +4017,286 @@ mod tests {
         include_str!("../fixtures/hook-install/theirs/config.toml"),
         include_str!("../fixtures/hook-install/theirs/claude.json"),
     ];
+
+    /// A harness Chord does not drive, whose installer keeps its hooks and
+    /// its server in files of its own in the folder, and notes in a file
+    /// under the home each call to point it at the daemon per account.
+    struct Staged;
+    static STAGED_HARNESS: crate::adapter::Harness = crate::adapter::Harness {
+        id: "staged",
+        product: "Staged",
+        name: "Staged",
+        binary: "staged",
+        dir_var: "STAGED_HOME",
+        default_dir: ".staged",
+        caps: crate::adapter::Caps {
+            resumable: false,
+            titles: false,
+            acp: false,
+            integrated: false,
+        },
+    };
+    static STAGED: Staged = Staged;
+    const STAGED_HOOKS: &str = ".staged/hooks";
+    const STAGED_SERVER: &str = ".staged/server";
+
+    impl crate::adapter::AgentAdapter for Staged {
+        fn harness(&self) -> &'static crate::adapter::Harness {
+            &STAGED_HARNESS
+        }
+        fn detect(&self, _vars: &HashMap<String, String>) -> Option<PathBuf> {
+            None
+        }
+        fn launch(
+            &self,
+            _ctx: &crate::adapter::LaunchCtx,
+            _session: &str,
+        ) -> Result<crate::adapter::Surface, String> {
+            Err("not started here".into())
+        }
+        fn resume(
+            &self,
+            _ctx: &crate::adapter::LaunchCtx,
+            _session: &str,
+        ) -> Result<crate::adapter::Surface, String> {
+            Err("not started here".into())
+        }
+        fn installer(&self) -> Option<&'static dyn Installer> {
+            Some(&STAGED)
+        }
+    }
+
+    fn staged_write(folder: &Path, file: &str, text: &str) -> Result<(), String> {
+        let path = folder.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).map_err(|e| e.to_string())?;
+        std::fs::write(path, text).map_err(|e| e.to_string())
+    }
+
+    /// Where `Staged` notes the calls to point it at the daemon per
+    /// account.
+    fn staged_calls(home: &Path) -> PathBuf {
+        home.join("staged-calls")
+    }
+
+    impl Installer for Staged {
+        fn files(&self) -> &'static [&'static str] {
+            &[STAGED_HOOKS, STAGED_SERVER]
+        }
+        fn settings(&self, folder: &Path) -> PathBuf {
+            folder.join(STAGED_HOOKS)
+        }
+        fn add_hooks(&self, ctx: &InstallCtx, folder: &Path, leave: &[&str]) -> Result<(), String> {
+            if leave.contains(&STAGED_HOOKS) {
+                return Ok(());
+            }
+            staged_write(folder, STAGED_HOOKS, &activity_command(ctx.home))
+        }
+        fn has_hooks(&self, _home: &Path, folder: &Path) -> bool {
+            folder.join(STAGED_HOOKS).is_file()
+        }
+        fn status(&self, ctx: &InstallCtx, projects: &[PathBuf]) -> Vec<Part> {
+            let daemon = daemon_path(ctx.home).to_string_lossy().to_string();
+            projects
+                .iter()
+                .map(|project| Part {
+                    installed: self.has_hooks(ctx.home, project)
+                        && self.points_at(ctx.home, ctx.env, project, None, &daemon),
+                    outdated: false,
+                })
+                .collect()
+        }
+        fn hears_turns(&self, home: &Path, folder: &Path) -> bool {
+            std::fs::read_to_string(folder.join(STAGED_HOOKS))
+                .is_ok_and(|text| text == activity_command(home))
+        }
+        fn point_accounts(
+            &self,
+            ctx: &InstallCtx,
+            add: &[PathBuf],
+            _drop: &dyn Fn(&str) -> bool,
+        ) -> Result<(), String> {
+            let mut calls = std::fs::read_to_string(staged_calls(ctx.home)).unwrap_or_default();
+            calls.push_str(&format!("{add:?} {:?}\n", ctx.accounts));
+            std::fs::write(staged_calls(ctx.home), calls).map_err(|e| e.to_string())
+        }
+        fn point_folder(
+            &self,
+            ctx: &InstallCtx,
+            folder: &Path,
+            leave: &[&str],
+        ) -> Result<(), String> {
+            if leave.contains(&STAGED_SERVER) {
+                return Ok(());
+            }
+            staged_write(
+                folder,
+                STAGED_SERVER,
+                &daemon_path(ctx.home).to_string_lossy(),
+            )
+        }
+        fn points_at(
+            &self,
+            _home: &Path,
+            _env: &HashMap<String, String>,
+            dir: &Path,
+            _config_dir: Option<&str>,
+            command: &str,
+        ) -> bool {
+            std::fs::read_to_string(dir.join(STAGED_SERVER)).is_ok_and(|text| text == command)
+        }
+    }
+
+    /// A harness Chord does not drive, with no installer.
+    struct Bare;
+    static BARE_HARNESS: crate::adapter::Harness = crate::adapter::Harness {
+        id: "bare",
+        product: "Bare",
+        name: "Bare",
+        binary: "bare",
+        dir_var: "BARE_HOME",
+        default_dir: ".bare",
+        caps: crate::adapter::Caps {
+            resumable: false,
+            titles: false,
+            acp: false,
+            integrated: false,
+        },
+    };
+    static BARE: Bare = Bare;
+
+    impl crate::adapter::AgentAdapter for Bare {
+        fn harness(&self) -> &'static crate::adapter::Harness {
+            &BARE_HARNESS
+        }
+        fn detect(&self, _vars: &HashMap<String, String>) -> Option<PathBuf> {
+            None
+        }
+        fn launch(
+            &self,
+            _ctx: &crate::adapter::LaunchCtx,
+            _session: &str,
+        ) -> Result<crate::adapter::Surface, String> {
+            Err("not started here".into())
+        }
+        fn resume(
+            &self,
+            _ctx: &crate::adapter::LaunchCtx,
+            _session: &str,
+        ) -> Result<crate::adapter::Surface, String> {
+            Err("not started here".into())
+        }
+    }
+
+    #[test]
+    fn a_harness_s_hooks_status_server_and_turns_are_served_by_its_installer() {
+        let (home, project) = fixture("installer-staged");
+        crate::adapter::added::add(&STAGED);
+        git2::Repository::init(&project).unwrap();
+        let none = HashMap::new();
+        let accounts = [Dirs {
+            claude: Some("~/.claude-work".into()),
+            codex: None,
+        }];
+
+        // Nothing of its own is in place before the install.
+        assert!(!hears_turns(&home, &project, "staged"));
+        assert_eq!(
+            tool_server(&home, &project, "staged", None, &none),
+            ToolServer::Missing
+        );
+        with_daemon(&home);
+        assert_eq!(
+            tool_server(&home, &project, "staged", None, &none),
+            ToolServer::Named(daemon_path(&home))
+        );
+
+        let status = install(&home, &project, &accounts, &none).unwrap();
+        assert!(status.installed);
+        assert_eq!(
+            status.settings,
+            settings_path(&project).to_string_lossy(),
+            "the status names the first harness's file"
+        );
+        assert!(hears_turns(&home, &project, "staged"));
+        assert_eq!(
+            tool_server(&home, &project, "staged", None, &none),
+            ToolServer::Configured
+        );
+        assert_eq!(
+            std::fs::read_to_string(staged_calls(&home)).unwrap(),
+            format!("{:?} {accounts:?}\n", [project.to_path_buf()])
+        );
+        // Its files are kept out of the repository with the others.
+        let exclude = std::fs::read_to_string(project.join(".git/info/exclude")).unwrap();
+        let lines: Vec<&str> = exclude
+            .lines()
+            .filter(|line| line.starts_with('/'))
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                "/.claude/settings.local.json",
+                "/.codex/hooks.json",
+                "/.codex/config.toml",
+                "/.staged/hooks",
+                "/.staged/server"
+            ]
+        );
+
+        // Its part counts in the status, alone of the others.
+        std::fs::remove_file(project.join(STAGED_SERVER)).unwrap();
+        assert!(!status_many(&home, &[project.to_path_buf()], &accounts, &none)[0].installed);
+        assert!(hears_turns(&home, &project, "staged"));
+        install(&home, &project, &accounts, &none).unwrap();
+        assert!(status_many(&home, &[project.to_path_buf()], &accounts, &none)[0].installed);
+    }
+
+    #[test]
+    fn a_harness_s_hooks_reach_a_worktree_through_its_installer() {
+        let (home, project) = fixture("installer-staged-share");
+        crate::adapter::added::add(&STAGED);
+        with_daemon(&home);
+        committed(&project, &[(STAGED_SERVER, "theirs")]);
+        install(&home, &project, &[], &HashMap::new()).unwrap();
+
+        let tree = PathBuf::from(crate::git::worktree_add(&project, "fix").unwrap());
+        assert!(share(&home, &project, &tree, &[], &HashMap::new()).unwrap());
+        assert!(hears_turns(&home, &tree, "staged"));
+        // The checkout tracks its server file, so that is left as it was.
+        assert_eq!(
+            std::fs::read_to_string(tree.join(STAGED_SERVER)).unwrap(),
+            "theirs"
+        );
+        assert!(std::fs::read_to_string(staged_calls(&home))
+            .unwrap()
+            .ends_with(&format!("{:?} []\n", std::slice::from_ref(&tree))));
+        assert_eq!(porcelain(&tree), "", "the worktree shows no change");
+    }
+
+    #[test]
+    fn a_harness_with_no_installer_is_named_the_server_and_its_turns_are_not_heard() {
+        let (home, project) = fixture("installer-bare");
+        crate::adapter::added::add(&BARE);
+        let none = HashMap::new();
+        for agent in ["bare", "nobody"] {
+            assert_eq!(
+                tool_server(&home, &project, agent, None, &none),
+                ToolServer::Missing,
+                "{agent}"
+            );
+        }
+        with_daemon(&home);
+        install(&home, &project, &[], &none).unwrap();
+        assert!(status(&home, &project, &[], &none).installed);
+        for agent in ["bare", "nobody"] {
+            // Claude Code's hooks and server are in the folder, and they are
+            // not this harness's.
+            assert!(!hears_turns(&home, &project, agent), "{agent}");
+            assert_eq!(
+                tool_server(&home, &project, agent, None, &none),
+                ToolServer::Named(daemon_path(&home)),
+                "{agent}"
+            );
+        }
+    }
 }
