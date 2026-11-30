@@ -254,7 +254,9 @@ impl Client {
     /// The browser is sent to the issuer's `/signed-in` page as soon as it
     /// brings a code, before the code is redeemed. On success the machine
     /// is in the account the issuer named, with its tokens and profile
-    /// saved, and what was kept for any other account stays as it was.
+    /// saved, and what was kept for any other account stays as it was. A
+    /// refresh token the account held before is revoked, as far as the
+    /// issuer can be reached, and the sign-in succeeds either way.
     pub fn sign_in(
         &self,
         options: &SignInOptions,
@@ -301,11 +303,18 @@ impl Client {
         let tokens = Tokens::new(answer.access.clone(), expires, refresh);
 
         self.store.enter(&claims.account)?;
-        self.store.update(&claims.account, |account| {
+        let (replaced, _) = self.store.update_waiting(&claims.account, |account| {
+            let replaced = account.tokens().map(|held| copy(held.refresh()));
             account.set_tokens(tokens);
             account.set_profile(claims.profile.clone());
-            Ok(())
+            Ok::<_, Error>(Change::Save(replaced))
         })?;
+        // The refresh token this sign-in replaced is held nowhere now. It is
+        // taken back with the store unlocked, within one call's timeout, and
+        // one the issuer does not take back lapses there.
+        if let Some(replaced) = replaced {
+            let _ = oauth::revoke(&*self.http, &endpoints, &replaced);
+        }
         Ok(SignedIn {
             account: claims.account,
             device,

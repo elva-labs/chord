@@ -1260,3 +1260,51 @@ fn a_refreshed_token_for_another_account_or_device_is_not_kept() {
         assert_eq!(machine.fake.seen(|seen| seen.refreshes), 1, "{claim}");
     }
 }
+
+#[test]
+fn signing_in_again_revokes_the_replaced_token_and_keeps_the_key_and_device() {
+    let machine = Machine::new();
+    let client = machine.client();
+    machine.signed_in(&client);
+    machine
+        .store()
+        .update(&account(), |kept| {
+            kept.set_key(AccountKey::from_bytes(&mut [3; 16]));
+            kept.set_device(
+                device(),
+                DeviceKeys::from_secret_bytes(&[0x11; 32], [0x22; 32]),
+            );
+            Ok(())
+        })
+        .unwrap();
+    let (_, first, _) = tokens_of(&machine.kept().unwrap());
+
+    machine.signed_in(&client);
+
+    let kept = machine.kept().unwrap();
+    let (_, second, _) = tokens_of(&kept);
+    assert_ne!(second, first);
+    assert_eq!(machine.fake.seen(|seen| seen.revoked.clone()), [first]);
+    assert!(machine
+        .fake
+        .seen(|seen| seen.live_refresh.contains(&second)));
+    assert!(kept.key().is_some());
+    assert_eq!(kept.device(), Some(&device()));
+    assert!(kept.device_keys().is_some());
+}
+
+#[test]
+fn a_replaced_token_the_issuer_does_not_take_back_does_not_fail_the_sign_in() {
+    let machine = Machine::new();
+    machine.signed_in(&machine.client());
+    let client = machine.client_over(Intercept::new(|request| {
+        request
+            .url
+            .ends_with("/connect/revoke")
+            .then(|| Err(Failure("connection refused".into())))
+    }));
+
+    assert_eq!(machine.signed_in(&client).account, account());
+    assert!(machine.fake.seen(|seen| seen.revoked.is_empty()));
+    assert!(machine.kept().unwrap().tokens().is_some());
+}
