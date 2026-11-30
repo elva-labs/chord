@@ -52,6 +52,8 @@ struct Behaviour {
     id_claims: Map<String, Value>,
     refresh: RefreshAnswer,
     refresh_delay: Duration,
+    /// The token answer's `expires_in`.
+    expires_in: u64,
 }
 
 impl Default for Behaviour {
@@ -63,6 +65,7 @@ impl Default for Behaviour {
             id_claims: Map::new(),
             refresh: RefreshAnswer::Rotate,
             refresh_delay: Duration::ZERO,
+            expires_in: 900,
         }
     }
 }
@@ -384,11 +387,12 @@ fn token(
         .as_object_mut()
         .unwrap()
         .extend(state.behaviour.id_claims.clone());
+    let expires_in = state.behaviour.expires_in;
     drop(state);
     let body = json!({
         "access_token": access,
         "token_type": "Bearer",
-        "expires_in": 900,
+        "expires_in": expires_in,
         "id_token": jwt(&id_claims),
         "refresh_token": refresh,
         "scope": SCOPES,
@@ -1211,4 +1215,19 @@ fn an_error_callback_without_iss_does_not_end_the_wait() {
     assert_eq!(refused.status, 400);
     assert_eq!(landed.location, Some(machine.page("cancelled")));
     assert_eq!(result.unwrap_err(), Error::Cancelled);
+}
+
+#[test]
+fn an_expiry_past_the_clock_s_end_is_kept_as_the_end() {
+    let machine = Machine::new();
+    machine.fake.set(|b| b.expires_in = u64::MAX);
+    let client = machine.client();
+
+    machine.signed_in(&client);
+    assert_eq!(tokens_of(&machine.kept().unwrap()).2, u64::MAX);
+
+    machine.age_tokens();
+    client.access_token().unwrap();
+    assert_eq!(tokens_of(&machine.kept().unwrap()).2, u64::MAX);
+    assert_eq!(machine.fake.seen(|seen| seen.refreshes), 1);
 }

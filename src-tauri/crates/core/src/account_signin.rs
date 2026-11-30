@@ -297,7 +297,8 @@ impl Client {
             .refresh
             .clone()
             .ok_or(Error::Invalid("no refresh token"))?;
-        let tokens = Tokens::new(answer.access.clone(), issued + answer.expires_in, refresh);
+        let expires = issued.saturating_add(answer.expires_in);
+        let tokens = Tokens::new(answer.access.clone(), expires, refresh);
 
         self.store.enter(&claims.account)?;
         self.store.update(&claims.account, |account| {
@@ -349,7 +350,8 @@ impl Client {
                     ..
                 }) => {
                     let kept = rotated.unwrap_or(refresh);
-                    account.set_tokens(Tokens::new(access.clone(), now + expires_in, kept));
+                    let expires = now.saturating_add(expires_in);
+                    account.set_tokens(Tokens::new(access.clone(), expires, kept));
                     Ok(Change::Save(Refreshed::Token(access)))
                 }
                 Err(Refusal::Grant) => {
