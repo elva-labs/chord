@@ -62,6 +62,10 @@ pub const ANSWER_LIMIT: u64 = 1024 * 1024;
 pub const PAGE_LIMIT: u64 = 6 * 1024 * 1024;
 /// The largest request body the API takes.
 pub const REQUEST_LIMIT: usize = 1024 * 1024;
+/// The largest object a presigned transfer moves: a segment's largest size.
+/// An asset is smaller. A larger transfer is refused before anything is
+/// sent, so what is read and how long it may take stay bounded.
+pub const TRANSFER_LIMIT: u64 = 16 * 1024 * 1024;
 /// How many times a call that is safe to repeat is made at most.
 pub const ATTEMPTS: u32 = 3;
 /// The pause before the second attempt, doubled before each one after.

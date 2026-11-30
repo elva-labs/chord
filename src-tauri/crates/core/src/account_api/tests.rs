@@ -1283,6 +1283,33 @@ fn a_download_reads_the_size_listed_and_no_more() {
     assert_eq!(s.api.download(expired, 4).unwrap_err(), Error::Expired);
 }
 
+#[test]
+fn a_transfer_over_the_largest_object_is_not_sent() {
+    let s = setup();
+    assert!(matches!(
+        s.api.download(download(), TRANSFER_LIMIT + 1).unwrap_err(),
+        Error::Invalid(_)
+    ));
+    let large = vec![0u8; TRANSFER_LIMIT as usize + 1];
+    let long = Upload {
+        headers: BTreeMap::new(),
+        ..upload()
+    };
+    assert!(matches!(
+        s.api.upload(long, &large).unwrap_err(),
+        Error::NotSent(_)
+    ));
+    assert!(s.fake.sent().is_empty());
+
+    let s = setup();
+    s.fake.bytes(200, &vec![0u8; TRANSFER_LIMIT as usize]);
+    assert_eq!(
+        s.api.download(download(), TRANSFER_LIMIT).unwrap().len() as u64,
+        TRANSFER_LIMIT
+    );
+    assert_eq!(s.fake.only().limit, TRANSFER_LIMIT);
+}
+
 // The real transport.
 
 /// What a one-request server on the loopback read, and answers with

@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use url::{Host, Url};
 use zeroize::Zeroizing;
 
-use super::{Api, Error, CALL_TIMEOUT};
+use super::{Api, Error, CALL_TIMEOUT, TRANSFER_LIMIT};
 use crate::account_crypto::wire::{Download, Upload};
 use crate::account_signin::http::{Method, Request};
 
@@ -29,6 +29,9 @@ impl Api {
     /// address. The length must be the one the upload was begun with.
     pub fn upload(&self, upload: Upload, bytes: &[u8]) -> Result<(), Error> {
         check_address(&upload.url)?;
+        if bytes.len() as u64 > TRANSFER_LIMIT {
+            return Err(Error::NotSent("bytes over the largest object"));
+        }
         if upload.expires <= now() {
             return Err(Error::Expired);
         }
@@ -70,6 +73,9 @@ impl Api {
     /// are an envelope, checked and opened by the caller.
     pub fn download(&self, download: Download, size: u64) -> Result<Vec<u8>, Error> {
         check_address(&download.url)?;
+        if size > TRANSFER_LIMIT {
+            return Err(Error::Invalid("a download listed over the largest object"));
+        }
         if download.expires <= now() {
             return Err(Error::Expired);
         }
