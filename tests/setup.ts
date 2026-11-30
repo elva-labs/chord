@@ -1,5 +1,6 @@
 import "@testing-library/jest-dom/vitest";
 import { afterEach, beforeEach, vi } from "vitest";
+import { resetModels } from "$lib/sessionModels";
 
 // jsdom has no matchMedia, and the theme module asks it what the system prefers.
 if (!window.matchMedia) {
@@ -73,6 +74,7 @@ if (!window.ResizeObserver) {
 
 beforeEach(() => {
   localStorage.clear();
+  resetModels();
   delete document.documentElement.dataset.theme;
 });
 

@@ -277,7 +277,11 @@ heard names it. The row's tooltip, the rows of the sessions it started,
 a terminal session's header, the settings and the start tool's reply name a model the
 same way; what an agent is told, and the model the start tool is given,
 stay ids. A Claude Code session's model is the one it was started on,
-when the app knows it. A Codex session's is the one Codex says it runs on
+when the app knows it. A conversation taken up again, resumed whole or
+gone on from its notes, runs on the model it last ran on and, in Chord,
+at the effort it last ran at, unless what takes it up names another; one
+that ran on its agent's own model, or follows a workflow, starts on what
+those name. A Codex session's is the one Codex says it runs on
 once it is up: the one chosen for it, or where none was, the one Codex's
 own configuration names, so a session on Codex's default names that model
 too while the composer still calls it the default. A row brought back
@@ -1584,7 +1588,7 @@ user's that the limit left unanswered go with it as the user's own, as
 [sessions in Chord](../integrated.md#going-on-after-a-limit) describes.
 
 Going on, the row starts a fresh conversation of the harness's, with the
-same row, name and token, so the notes and everything the workbench
+same row, name and token, on the same model and effort, so the notes and everything the workbench
 keeps of the session follow it. The core writes a briefing, a few
 thousand tokens whatever the size of what came before: the open items, the
 brief and the list of notes, the user's first message, the last three of the user's

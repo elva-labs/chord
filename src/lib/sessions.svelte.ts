@@ -36,6 +36,7 @@ import { isReady } from "$lib/harness.svelte";
 import { claim, resetExits } from "$lib/exits";
 import { canIntegrate, kindFor, type SessionKind } from "$lib/sessionKind.svelte";
 import { isInstalled } from "$lib/hook.svelte";
+import { keepRun, ranOn } from "$lib/sessionModels";
 import { holdMode, modeOf, terminalEnded } from "$lib/sessionModes";
 import { chosenFor, modelToStart, narrowTo } from "$lib/lastChosen.svelte";
 import { carriedOver } from "$lib/modeFit";
@@ -1933,6 +1934,9 @@ export function create(
           ? workflowOf(project)
           : null;
   let runs: HarnessId = agent ?? defaultAgent(project);
+  // A conversation taken up again runs on the model it last ran on, unless
+  // what takes it up names another.
+  if (model === null && resumedFrom !== null) model = ranOn(resumedFrom, runs)?.model ?? null;
   if (following !== null) {
     if (resumedFrom === null) runs = following.orchestrator.agent;
     if (model === null && runs === following.orchestrator.agent)
@@ -1995,6 +1999,13 @@ function takeUp(session: Session, id: string) {
   if (workflow === null) return;
   if (session.model === null && session.agent === workflow.orchestrator.agent)
     session.model = orchestratorModel(workflow);
+}
+
+/** Keeps what the row's conversation `id` runs on, for it taken up again.
+    One that follows a workflow keeps no model: its workflow names it again
+    when it is taken up. */
+export function keepRanOn(session: Session, id: string, effort: string | null) {
+  keepRun(id, session.agent, session.workflow === null ? session.model : null, effort);
 }
 
 /** What a start tells the agent of the workflow its session follows. */
@@ -2664,6 +2675,8 @@ export function started(
     // A run in the mode kept for the conversation holds that record until
     // it ends.
     holdMode(sessionId);
+    // A terminal names no effort, and runs at its settings'.
+    keepRanOn(session, sessionId, null);
     keepToken(session);
     identifiedZoom(key, sessionId);
     adopt(session.project, sessionId);

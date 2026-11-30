@@ -10,6 +10,7 @@ import { adoptAccounts, reset as resetAccounts } from "$lib/accounts.svelte";
 import { register, resetScreens } from "$lib/screens";
 import { bodyFor } from "$lib/notify.svelte";
 import { going, lineageOf, resetGoingOn } from "$lib/goingOn.svelte";
+import { keepRun, ranOn } from "$lib/sessionModels";
 import {
   activeSession,
   adoptPastSessions,
@@ -1101,6 +1102,33 @@ describe("an agent that mints its own id", () => {
   });
 });
 
+describe("a conversation taken up again on a row of its own", () => {
+  it("runs on the model it last ran on, unless what takes it up names another", async () => {
+    const first = create(A, null, "claude-code", null, "Fix it", "claude-opus-5-5");
+    await launch(first.key, 80, 24, () => {});
+    const id = byKey(first.key)!.id!;
+    close(first.key);
+    const again = create(A, id);
+    await launch(again.key, 80, 24, () => {});
+    expect(spawned.at(-1)).toMatchObject({ session: id, model: "claude-opus-5-5" });
+    close(again.key);
+    const named = create(A, id, undefined, null, null, "claude-haiku-5-5");
+    await launch(named.key, 80, 24, () => {});
+    expect(spawned.at(-1)).toMatchObject({ session: id, model: "claude-haiku-5-5" });
+  });
+
+  it("runs on its agent's own model where it ran on that, or on another agent", async () => {
+    keepRun("sid-x", "codex", "gpt-5-codex", null);
+    const other = create(A, "sid-x");
+    await launch(other.key, 80, 24, () => {});
+    expect(spawned.at(-1)?.model).toBeUndefined();
+    close(other.key);
+    const own = create(A, "sid-y");
+    await launch(own.key, 80, 24, () => {});
+    expect(spawned.at(-1)?.model).toBeUndefined();
+  });
+});
+
 describe("a terminal row whose conversation holds nothing", () => {
   const NOTHING = { context: null, idle: null, goesOn: false, briefing: null, missing: true };
 
@@ -1119,11 +1147,15 @@ describe("a terminal row whose conversation holds nothing", () => {
     going.lineage["dead-1"] = "dead-0";
     takenUp["dead-1"] = { ...NOTHING, briefing: "NOTES ALONE" };
     takenUp["dead-0"] = NOTHING;
+    keepRun("dead-1", "claude-code", "claude-opus-5-5", null);
     const session = create(A, "dead-1");
     await launch(session.key, 80, 24, () => {});
     expect(spawned.at(-1)?.session).toBeUndefined();
     expect(spawned.at(-1)?.prompt).toMatch(/^NOTES ALONE\n\n/);
     expect(lineageOf("dead-1")).toEqual(["dead-1"]);
+    // On the model the conversation ran on, which the fresh run keeps.
+    expect(spawned.at(-1)?.model).toBe("claude-opus-5-5");
+    expect(ranOn(byKey(session.key)!.id!, "claude-code")?.model).toBe("claude-opus-5-5");
   });
 
   it("resumes a fresh run stopped before its briefing went, briefed in its first prompt", async () => {

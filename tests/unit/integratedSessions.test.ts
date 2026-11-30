@@ -680,6 +680,31 @@ describe("a row at rest whose conversation went cold and large", () => {
     expect(startMode(starting, linkFor(row.key))).toBe("plan");
   });
 
+  it("runs a conversation taken up again on a row of its own on the model and effort it last ran at", async () => {
+    const first = create(PROJECT, null, "claude-code", null, null, "sonnet", null, undefined, "integrated");
+    await launch(first.key);
+    await configure(first.key, { effort: "high" });
+    const id = byKey(first.key)!.id!;
+    fake.end(handleOf(first.key)!, true);
+    close(first.key);
+    // Taken up cold and large, it goes on fresh from its notes.
+    let cold = true;
+    const { kept } = storedOnly(() => (cold ? COLD : WARM));
+    kept.add(id);
+    const { key, handle } = await started({ resumedFrom: id });
+    const starts = () => fake.calls.filter((call) => call.method === "start");
+    expect(starts().at(-1)).toMatchObject({ options: { session: undefined, model: "sonnet", effort: "high" } });
+    expect(wentOn(key)).toMatchObject({ from: id });
+    // The fresh run keeps them, for its own conversation taken up whole.
+    const fresh = byKey(key)!.id!;
+    fake.end(handle, true);
+    close(key);
+    cold = false;
+    kept.add(fresh);
+    await started({ resumedFrom: fresh });
+    expect(starts().at(-1)).toMatchObject({ options: { session: fresh, model: "sonnet", effort: "high" } });
+  });
+
   it("starts a row brought back after a restart fresh where its only id holds nothing", async () => {
     const { judged } = storedOnly(() => WARM);
     const row = reopened(PROJECT, "never-stored", "claude-code", null, null, null, "integrated");
