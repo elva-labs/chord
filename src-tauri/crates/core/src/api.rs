@@ -3457,6 +3457,67 @@ mod tests {
         );
     }
 
+    /// The snapshot a window takes a session up with says where its run
+    /// was started to compact, as the core recorded the start, and nothing
+    /// for a run the core holds no record of.
+    #[cfg(unix)]
+    #[test]
+    fn a_snapshot_says_where_the_run_was_started_to_compact() {
+        let home = Scratch::new("api-snapshot-compaction");
+        let core = core_at(&home);
+        let vars = HashMap::new();
+        let started = crate::integrated::start(
+            Arc::new(Recorder::default()),
+            Arc::clone(&core.integrated),
+            &crate::integrated::tests::Minting,
+            &crate::integrated::tests::bare(&vars),
+            Box::new(|_| {}),
+            Box::new(|_| {}),
+        )
+        .unwrap();
+        assert_eq!(
+            core.integrated_snapshot(&started.id).unwrap().compaction,
+            None
+        );
+        let compaction = crate::integrated::Compaction {
+            compact_at: Some(300_000),
+            compacts_as_set: false,
+        };
+        let run = Run {
+            agent: "claude-code".into(),
+            project: home.to_path_buf(),
+            cwd: None,
+            session: None,
+            token: None,
+            model: None,
+            mode: None,
+            effort: None,
+            config_dir: None,
+            profile: None,
+            instructions: None,
+            start_only: false,
+            afresh: false,
+            compact_at: Some(300_000),
+            cache_ttl: None,
+            reads_only: false,
+            starter: None,
+            made_worktree: false,
+            plugin_start: None,
+            team: None,
+            joining: None,
+            undo: None,
+            compaction: Some(compaction),
+        };
+        core.runs.lock().unwrap().insert(started.id.clone(), run);
+        let snapshot = core.integrated_snapshot(&started.id).unwrap();
+        assert_eq!(snapshot.compaction, Some(compaction));
+        assert_eq!(
+            serde_json::to_value(&snapshot).unwrap()["compactAt"],
+            serde_json::json!(300000)
+        );
+        crate::integrated::stop(&core.integrated, &started.id).unwrap();
+    }
+
     /// A Claude Code session, fresh or resumed, searches tools, and keeps
     /// its cache for the lifetime its start names, unless the user's
     /// settings for it say how; a Codex one is given neither.

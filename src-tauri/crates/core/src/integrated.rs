@@ -4592,7 +4592,7 @@ mod stand_in;
 mod codex_stand_in;
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     const M1: &str = "11111111-1111-4111-8111-111111111111";
@@ -6198,7 +6198,7 @@ mod tests {
 
     /// An agent that makes its own conversation ids, run as `cat`.
     #[cfg(unix)]
-    struct Minting;
+    pub(crate) struct Minting;
 
     #[cfg(unix)]
     impl Protocol for Minting {
@@ -6240,7 +6240,7 @@ mod tests {
 
     /// A launch in the root folder with nothing else set.
     #[cfg(unix)]
-    fn bare(vars: &HashMap<String, String>) -> Launch<'_> {
+    pub(crate) fn bare(vars: &HashMap<String, String>) -> Launch<'_> {
         Launch {
             project: Path::new("/"),
             env: vars,
