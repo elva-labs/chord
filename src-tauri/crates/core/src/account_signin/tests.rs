@@ -1181,3 +1181,33 @@ fn an_issuer_configured_without_its_slash_is_the_same_issuer() {
     assert_eq!(client.issuer(), machine.fake.issuer);
     assert_eq!(machine.signed_in(&client).account, account());
 }
+
+#[test]
+fn an_error_callback_without_iss_does_not_end_the_wait() {
+    let machine = Machine::new();
+    machine
+        .fake
+        .set(|b| b.authorize_error = Some("access_denied"));
+    let client = machine.client();
+
+    let mut browser = None;
+    let result = client.sign_in(&SignInOptions::default(), &Cancel::new(), |link| {
+        let link = link.to_string();
+        browser = Some(thread::spawn(move || {
+            let back = Url::parse(&callback_for(&link)).unwrap();
+            let mut without = back.clone();
+            let pairs: Vec<(String, String)> = back
+                .query_pairs()
+                .filter(|(name, _)| name != "iss")
+                .map(|(name, value)| (name.into_owned(), value.into_owned()))
+                .collect();
+            without.query_pairs_mut().clear().extend_pairs(pairs);
+            (get(without.as_str()), get(back.as_str()))
+        }));
+    });
+
+    let (refused, landed) = browser.unwrap().join().unwrap();
+    assert_eq!(refused.status, 400);
+    assert_eq!(landed.location, Some(machine.page("cancelled")));
+    assert_eq!(result.unwrap_err(), Error::Cancelled);
+}
