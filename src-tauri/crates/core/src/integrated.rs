@@ -5161,7 +5161,8 @@ mod tests {
     /// is asked for with `ask <key>`. Where it runs a command of the
     /// user's, `out <id> <text>` is what the command printed and `ran <id>`
     /// that it exited with 0; where the core runs it, `recorded` says the
-    /// record of the last one ran was taken.
+    /// record of the last one ran was taken. Where it takes a message in
+    /// place of an answer, `chat <id>` settles the question so.
     struct Fake {
         model: String,
         /// Whether it takes a message while a turn runs.
@@ -5172,6 +5173,8 @@ mod tests {
         recording: Option<String>,
         /// Whether its line about a stop to deliver is still to be written.
         due: bool,
+        /// Whether it takes a message in place of an answer to a question.
+        chats: bool,
     }
 
     fn fake() -> Box<Fake> {
@@ -5181,6 +5184,7 @@ mod tests {
             runs: false,
             recording: None,
             due: false,
+            chats: false,
         })
     }
 
@@ -5394,6 +5398,14 @@ mod tests {
 
         fn reply(&mut self, request: &str, _: Option<&[Vec<String>]>) -> Result<String, String> {
             Ok(format!("reply {request}"))
+        }
+
+        fn reply_in_chat(&mut self, request: &str) -> Result<String, String> {
+            if self.chats {
+                Ok(format!("chat {request}"))
+            } else {
+                Err("takes none".into())
+            }
         }
 
         fn control(&mut self, control: &Control) -> Result<Sending, String> {
@@ -6269,6 +6281,66 @@ mod tests {
             .all(|event| event["type"] != "answered"));
         reply(&bench.sessions, "int-bench", "q1", None).unwrap();
         assert_eq!(bench.next().as_deref(), Some("reply q1"));
+    }
+
+    #[test]
+    fn a_message_held_behind_a_running_turn_leaves_the_question_open() {
+        let mut driver = fake();
+        driver.chats = true;
+        let bench = Bench::new(driver);
+        bench.send(M1, "ask me");
+        assert!(bench.next().is_some());
+        bench.live.take(&format!("start {M1}"));
+        bench.live.take("question q1");
+        reply_in_chat(
+            &bench.sessions,
+            "int-bench",
+            &["q1".to_string()],
+            M2,
+            "use the default",
+            &[],
+        )
+        .unwrap();
+        assert_eq!(bench.next(), None, "held while the turn runs");
+        assert!(bench
+            .events()
+            .iter()
+            .all(|event| event["type"] != "answered"));
+        reply(&bench.sessions, "int-bench", "q1", None).unwrap();
+        assert_eq!(bench.next().as_deref(), Some("reply q1"));
+    }
+
+    #[test]
+    fn a_message_an_agent_takes_mid_turn_settles_the_question_after_it() {
+        let mut driver = fake();
+        driver.chats = true;
+        driver.busy = true;
+        let bench = Bench::new(driver);
+        bench.send(M1, "ask me");
+        assert!(bench.next().is_some());
+        bench.live.take(&format!("start {M1}"));
+        bench.live.take("question q1");
+        reply_in_chat(
+            &bench.sessions,
+            "int-bench",
+            &["q1".to_string()],
+            M2,
+            "use the default",
+            &[],
+        )
+        .unwrap();
+        assert_eq!(
+            bench.next().as_deref(),
+            Some(format!("send {M2} use the default on haiku").as_str())
+        );
+        assert_eq!(bench.next().as_deref(), Some("chat q1"));
+        let answered: Vec<_> = bench
+            .events()
+            .into_iter()
+            .filter(|event| event["type"] == "answered")
+            .collect();
+        assert_eq!(answered.len(), 1);
+        assert_eq!(answered[0]["inChat"], M2);
     }
 
     /// An agent that makes its own conversation ids, run as `cat`.

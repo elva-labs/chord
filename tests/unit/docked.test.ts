@@ -10,6 +10,7 @@ import { byKey, create, reset as resetSessions, sessions, started, type Session 
 import { applyDetect, resetHarnesses } from "$lib/harness.svelte";
 import { reset as resetWorkspace, workspace } from "$lib/workspace.svelte";
 import { resetSenders } from "$lib/senders.svelte";
+import { pluginMark } from "$lib/pluginStarts.svelte";
 import { fakeIntegrated, type FakeIntegrated } from "../fakeIntegrated";
 import Dock from "$lib/components/conversation/Dock.svelte";
 
@@ -651,6 +652,42 @@ describe("a question the session's agent waits on", () => {
       { method: "send", id: handle, message: id, text: "Green, size M", images: [], answering: [request, second] },
     ]);
     expect(linkFor(session.key).conversation.open).toEqual([]);
+  });
+
+  it("takes a message with images as the reply, the images going with it", async () => {
+    const { session, handle, request } = await asking();
+    const image = { mediaType: "image/png", data: "AAAA" };
+    const id = send(session.key, "This one", [image]);
+    await settle();
+    expect(sends()).toEqual([
+      { method: "send", id: handle, message: id, text: "This one", images: [image], answering: [request] },
+    ]);
+    expect(linkFor(session.key).conversation.open).toEqual([]);
+  });
+
+  it("leaves the question open when the user sends a slash command", async () => {
+    const { session, handle, request } = await asking();
+    const id = send(session.key, "/compact");
+    await settle();
+    expect(sends()).toEqual([{ method: "send", id: handle, message: id, text: "/compact", images: [] }]);
+    expect(linkFor(session.key).conversation.open.map((open) => open.request)).toEqual([request]);
+  });
+
+  it("leaves the question open when a session that started it sends a message", async () => {
+    const { session, request } = await asking();
+    const director = await integrated("Lead the work");
+    send(session.key, "Check the cache first", [], director.key);
+    await settle();
+    expect(sends().at(-1)).not.toHaveProperty("answering");
+    expect(linkFor(session.key).conversation.open.map((open) => open.request)).toEqual([request]);
+  });
+
+  it("leaves the question open when a plugin sends a message", async () => {
+    const { session, request } = await asking();
+    send(session.key, "The build is green", [], pluginMark("local", "builds"));
+    await settle();
+    expect(sends().at(-1)).not.toHaveProperty("answering");
+    expect(linkFor(session.key).conversation.open.map((open) => open.request)).toEqual([request]);
   });
 
   it("leaves a subagent's question open when the user sends a message, which waits behind it", async () => {
