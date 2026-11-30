@@ -417,6 +417,71 @@ mod tests {
         drop(waiting);
     }
 
+    /// A listener waiting on a thread of its own until `cancel` is set,
+    /// and its port.
+    fn waiting(cancel: &Cancel) -> (u16, thread::JoinHandle<()>) {
+        let mut loopback = Loopback::bind().unwrap();
+        let port = loopback.port;
+        let cancel = cancel.clone();
+        let waiting = thread::spawn(move || {
+            let issuer = Url::parse("https://chord.elva.land/").unwrap();
+            let expected = Expected {
+                state: "state",
+                issuer: issuer.as_str(),
+                issuer_required: true,
+            };
+            let deadline = Instant::now() + Duration::from_secs(60);
+            let ended = loopback.wait(&expected, &Pages::new(&issuer), deadline, &cancel);
+            assert!(matches!(ended, Err(Error::Cancelled)));
+        });
+        (port, waiting)
+    }
+
+    /// Whether the listener has closed `stream`, waiting up to `within`.
+    fn closed_within(stream: &mut TcpStream, within: Duration) -> bool {
+        stream.set_read_timeout(Some(within)).unwrap();
+        match stream.read(&mut [0u8; 16]) {
+            Ok(0) => true,
+            Ok(_) => false,
+            Err(error) => !matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut),
+        }
+    }
+
+    #[test]
+    fn a_connection_that_sends_no_head_is_dropped_after_the_read_limit() {
+        let cancel = Cancel::new();
+        let (port, waiting) = waiting(&cancel);
+        let started = Instant::now();
+        let mut idle = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+        idle.write_all(b"GET /callback?state=").unwrap();
+
+        assert!(closed_within(&mut idle, READ_LIMIT + Duration::from_secs(5)));
+        let held = started.elapsed();
+        assert!(held >= READ_LIMIT, "dropped after {held:?}");
+
+        cancel.cancel();
+        waiting.join().unwrap();
+    }
+
+    #[test]
+    fn the_oldest_connection_gives_way_to_one_past_the_limit() {
+        let cancel = Cancel::new();
+        let (port, waiting) = waiting(&cancel);
+        let address = (Ipv4Addr::LOCALHOST, port);
+        let mut oldest = TcpStream::connect(address).unwrap();
+        thread::sleep(Duration::from_millis(200));
+        let mut newer: Vec<_> = (0..CONNECTIONS)
+            .map(|_| TcpStream::connect(address).unwrap())
+            .collect();
+
+        assert!(closed_within(&mut oldest, Duration::from_secs(2)));
+        let newest = newer.last_mut().unwrap();
+        assert!(!closed_within(newest, Duration::from_millis(200)));
+
+        cancel.cancel();
+        waiting.join().unwrap();
+    }
+
     #[test]
     fn a_flood_of_connections_does_not_hold_off_the_cancel() {
         let mut loopback = Loopback::bind().unwrap();

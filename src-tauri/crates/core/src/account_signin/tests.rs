@@ -20,7 +20,7 @@ use crate::account_crypto::keyring::{EpochKey, EpochKeys};
 use crate::account_crypto::rotation::ChainEnd;
 use crate::account_crypto::wire::Key;
 use crate::account_store::keychain::MemoryKeychain;
-use crate::account_store::Account;
+use crate::account_store::{Account, Keychain, KeychainError};
 use crate::scratch::Scratch;
 
 fn account() -> Id {
@@ -508,6 +508,42 @@ impl Http for Intercept {
     }
 }
 
+/// A keychain that hands every read's name to `hook` first, with the
+/// items in hand.
+struct Hooked {
+    inner: MemoryKeychain,
+    #[allow(clippy::type_complexity)]
+    hook: Mutex<Box<dyn FnMut(&str, &MemoryKeychain) + Send>>,
+}
+
+impl Hooked {
+    fn new(inner: MemoryKeychain, hook: impl FnMut(&str, &MemoryKeychain) + Send + 'static) -> Self {
+        Hooked {
+            inner,
+            hook: Mutex::new(Box::new(hook)),
+        }
+    }
+}
+
+impl Keychain for Hooked {
+    fn get(&self, name: &str) -> Result<Option<Zeroizing<Vec<u8>>>, KeychainError> {
+        (self.hook.lock().unwrap())(name, &self.inner);
+        self.inner.get(name)
+    }
+
+    fn set(&self, name: &str, value: &[u8]) -> Result<(), KeychainError> {
+        self.inner.set(name, value)
+    }
+
+    fn delete(&self, name: &str) -> Result<(), KeychainError> {
+        self.inner.delete(name)
+    }
+
+    fn item_limit(&self) -> usize {
+        self.inner.item_limit()
+    }
+}
+
 struct Machine {
     fake: Fake,
     keychain: MemoryKeychain,
@@ -567,6 +603,40 @@ impl Machine {
                 Ok(())
             })
             .unwrap();
+    }
+
+    /// A client whose store finds the record changed as `change` says
+    /// when it takes the lock to refresh, as when another process changed
+    /// it after this one read it.
+    fn client_racing(&self, change: impl FnOnce(&mut Account)) -> Client {
+        let staged = self.keychain.copy();
+        let staging = Scratch::new("account-signin-staged");
+        AccountStore::new(staged.clone(), staging.path())
+            .update(&account(), |kept| {
+                change(kept);
+                Ok(())
+            })
+            .unwrap();
+        let items = staged.items();
+        // A refresh reads the list of accounts once without the lock and
+        // then again with it.
+        let mut index_reads = 0;
+        let keychain = Hooked::new(self.keychain.clone(), move |name, inner| {
+            if name == "index" {
+                index_reads += 1;
+                if index_reads == 2 {
+                    for (name, value) in &items {
+                        inner.tamper(name, Some(value.clone()));
+                    }
+                }
+            }
+        });
+        Client::new(
+            &self.fake.issuer,
+            Ureq::new(),
+            AccountStore::new(keychain, self.home.path()),
+        )
+        .unwrap()
     }
 
     fn kept(&self) -> Option<Account> {
@@ -992,28 +1062,14 @@ fn a_refresh_that_finds_the_token_already_replaced_uses_it() {
     let machine = Machine::new();
     machine.signed_in(&machine.client());
     machine.age_tokens();
-
-    // Another process refreshes between this client reading the aged token
-    // and taking the lock, which is when it fetches the discovery document.
-    let other = machine.store();
-    let mut replaced = false;
-    let client = machine.client_over(Intercept::new(move |request| {
-        if !replaced && request.url.ends_with("/.well-known/openid-configuration") {
-            replaced = true;
-            other
-                .update(&account(), |kept| {
-                    let fresh = Tokens::new(
-                        copy("replaced-access"),
-                        now() + 900,
-                        copy("replaced-refresh"),
-                    );
-                    kept.set_tokens(fresh);
-                    Ok(())
-                })
-                .unwrap();
-        }
-        None
-    }));
+    let client = machine.client_racing(|kept| {
+        let fresh = Tokens::new(
+            copy("replaced-access"),
+            now() + 900,
+            copy("replaced-refresh"),
+        );
+        kept.set_tokens(fresh);
+    });
 
     assert_eq!(*client.access_token().unwrap(), "replaced-access");
     assert_eq!(machine.fake.seen(|seen| seen.refreshes), 0);
