@@ -29,9 +29,10 @@
 //! member that only reads makes no place of its folder; reading there, it
 //! approves the change in the place whose tree, or failing that whose
 //! change, that folder has. A place is merged when something changed there
-//! and all of it is in the followed remote's default branch as last
-//! fetched: its commit is that branch's or comes before it, with nothing
-//! uncommitted, or its tree is that branch's. A gate on the change is
+//! and all of it is in the followed remote's default branch, as a fetch, a
+//! pull or a clone last set it, at or after the commit the change there
+//! began at: with nothing uncommitted, its commit is that branch's, comes
+//! before it, or has its tree. A gate on the change is
 //! judged in each place something changed in that is not merged, or in
 //! the lead's folder, as it stands, while there is none. A push or a pull
 //! request is judged in the places on the branches it names, and against
@@ -423,8 +424,8 @@ pub struct Place {
     #[serde(serialize_with = "outcome")]
     pub changed: Result<Vec<String>, String>,
     /// Whether something changed there and all of it is in the default
-    /// branch of the remote the folder follows, as last fetched; see
-    /// [`git::merged`].
+    /// branch of the remote the folder follows, as a fetch last set it,
+    /// after the commit the change there began at; see [`git::merged`].
     pub merged: bool,
 }
 
@@ -458,7 +459,7 @@ impl Place {
             && place
                 .tree
                 .as_deref()
-                .is_ok_and(|tree| git::merged(folder, tree));
+                .is_ok_and(|tree| git::merged(folder, tree, start));
         place
     }
 

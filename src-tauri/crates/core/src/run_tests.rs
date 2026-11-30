@@ -1908,6 +1908,28 @@ fn rebased(dir: &Path, resolved: &[(&str, &str)]) {
     git(dir, &["rebase", "--continue"]);
 }
 
+/// The remote's default branch set to `branch` by a fetch from the
+/// remote's address, which the folder's own repository stands in for,
+/// its `HEAD`, the branch checked out here, not taken for the remote's.
+fn fetched(dir: &Path, branch: &str) {
+    git(dir, &["branch", "-f", "main", branch]);
+    git(
+        dir,
+        &[
+            "-c",
+            &format!(
+                "url.{}.insteadOf=https://example.invalid/p.git",
+                dir.display()
+            ),
+            "-c",
+            "remote.origin.followRemoteHEAD=never",
+            "fetch",
+            "-q",
+            "origin",
+        ],
+    );
+}
+
 fn change_standing(home: &Path) -> Standing {
     standing(home, REVIEWER, When::Change).standing
 }
@@ -2294,7 +2316,7 @@ fn work_that_reached_the_remotes_default_branch_stays_approved() {
     write(&dir, "list.txt", &LETTERS.replace("c\n", "C\n"));
     commit(&dir);
     approved_now(home.path());
-    git(&dir, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    fetched(&dir, "work");
     let now = state(home.path(), "lead").unwrap().unwrap();
     assert_eq!(
         now.places[0].base.as_deref(),
@@ -2343,6 +2365,16 @@ fn a_folder_whose_work_is_all_in_the_remotes_default_branch_is_no_longer_judged(
     assert_eq!(change_gate(home.path()).folders.len(), 2);
 
     git(&dir, &["update-ref", "refs/remotes/origin/main", "dev"]);
+    let now = state(home.path(), "lead").unwrap().unwrap();
+    assert!(
+        !now.places[1].merged,
+        "the remote's branch moved by hand says nothing of the remote"
+    );
+    assert_eq!(now.gates[0].folders.len(), 2);
+    assert!(command_held(home.path(), "dev", "git push origin dev").is_some());
+
+    git(&dir, &["update-ref", "refs/remotes/origin/main", "main"]);
+    fetched(&dir, "dev");
     let now = state(home.path(), "lead").unwrap().unwrap();
     assert!(now.places[1].merged);
     let gate = &now.gates[0];

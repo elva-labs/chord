@@ -95,13 +95,19 @@ member's own folder or worktree from the newest commit it shares with
 that one. A folder nothing changed in is left out, and so are the folders
 of members that only read, and a member's folder that no longer exists,
 which `gates` names. So is a folder whose work is all merged into the
-default branch of the remote it follows, as it was last fetched (see the
-followed remote below): its commit is on that branch or comes before it,
-with nothing uncommitted, or its files are that branch's. `gates` names it
-too, and an edit there brings it back. While no folder is left, the change
-is the lead's folder as it stands, merged or not, so a gate on the change
-never passes on no work. A branch squash-merged on the remote is not
-merged by this measure, and stays in until its folder is removed.
+default branch of the remote it follows, as a fetch, a pull or a clone
+last set it (see the followed remote below): with nothing uncommitted, its
+commit is on that branch, comes before it, or has that branch's files.
+That branch counts only where it comes after the commit the folder's
+change began at, and, where git keeps a log of the remote's branches, as
+it does unless `core.logAllRefUpdates` is off, only while the newest entry
+there is the fetch, pull or clone that set it. A branch moved by hand or
+by a push leaves every folder in. `gates` names a merged folder too, and
+an edit there brings it back. While no folder is left, the change is the
+lead's folder as it stands, merged or not, so a gate on the change never
+passes on no work. A branch squash-merged on the remote is not merged by
+this measure, and stays in while its commit and files differ from that
+branch's.
 
 An approval of the change records the commit the change counted from in
 the folder it was read in, and stands while the change, its lines placed in
@@ -471,7 +477,10 @@ What the holds do not see:
   `git fetch origin feature:refs/remotes/origin/main`, or by the remote
   pointed elsewhere with `git remote set-url` or another one named with
   `git config remote.pushDefault`. Moved onto part of the work, it moves
-  the change's base there and leaves that part out of the change; moved
+  the change's base there and leaves that part out of the change. Moved
   onto all of a folder's committed work, it leaves that folder out of the
-  run. A remote whose address is a path is never followed, so a commit
-  made in the repository there does not do this.
+  run, except by `git update-ref` alone: only with a message that reads
+  as a fetch's, or with the branch's log removed and git's log of the
+  remotes' branches switched off. A remote whose address is a path is
+  never followed, so a commit made in the repository there does not do
+  this.
