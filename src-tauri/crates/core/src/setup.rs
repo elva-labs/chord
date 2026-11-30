@@ -30,7 +30,7 @@ const LAST_OUTPUT: Duration = Duration::from_millis(250);
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Check {
-    /// `claude-code`, `codex` or `git`.
+    /// A harness's id, or `git`.
     pub id: String,
     /// What the user knows it as.
     pub name: String,
@@ -85,26 +85,24 @@ struct Wanted {
     agent: bool,
 }
 
-const WANTED: [Wanted; 3] = [
-    Wanted {
-        id: "claude-code",
-        name: "Claude Code",
-        binary: "claude",
-        agent: true,
-    },
-    Wanted {
-        id: "codex",
-        name: "Codex",
-        binary: "codex",
-        agent: true,
-    },
-    Wanted {
-        id: "git",
-        name: "git",
-        binary: "git",
-        agent: false,
-    },
-];
+/// Each harness described, in the order they are offered, then git.
+fn wanted(harnesses: &[adapter::Harness]) -> Vec<Wanted> {
+    harnesses
+        .iter()
+        .map(|harness| Wanted {
+            id: harness.id,
+            name: harness.product,
+            binary: harness.binary,
+            agent: true,
+        })
+        .chain([Wanted {
+            id: "git",
+            name: "git",
+            binary: "git",
+            agent: false,
+        }])
+        .collect()
+}
 
 /// Runs every check against the login shell's environment, read afresh
 /// when `fresh` is set so a program installed since the last read is found.
@@ -129,7 +127,7 @@ pub fn agent_on_path() -> bool {
 }
 
 fn agent_on_path_in(vars: &HashMap<String, String>) -> bool {
-    WANTED
+    wanted(&adapter::harnesses())
         .iter()
         .filter(|wanted| wanted.agent)
         .any(|wanted| find(wanted.binary, vars).is_some())
@@ -144,14 +142,15 @@ fn check_with(
     from_login_shell: bool,
     keychain: &(dyn Fn() -> bool + Sync),
 ) -> Setup {
+    let wanted = wanted(&adapter::harnesses());
     let checks = std::thread::scope(|scope| {
-        let running: Vec<_> = WANTED
+        let running: Vec<_> = wanted
             .iter()
             .map(|wanted| scope.spawn(move || one(wanted, home, vars, keychain)))
             .collect();
         running
             .into_iter()
-            .zip(WANTED.iter())
+            .zip(wanted.iter())
             .map(|(thread, wanted)| {
                 thread.join().unwrap_or_else(|_| Check {
                     id: wanted.id.to_string(),
@@ -645,8 +644,38 @@ mod tests {
     }
 
     #[test]
+    fn a_row_is_wanted_for_each_harness_described_then_git() {
+        let rows = |harnesses: &[adapter::Harness]| {
+            wanted(harnesses)
+                .iter()
+                .map(|wanted| (wanted.id, wanted.name, wanted.binary, wanted.agent))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            rows(&adapter::harnesses()),
+            [
+                ("claude-code", "Claude Code", "claude", true),
+                ("codex", "Codex", "codex", true),
+                ("git", "git", "git", false),
+            ]
+        );
+        let mut three = adapter::harnesses();
+        three.push(adapter::Harness {
+            id: "gemini",
+            product: "Gemini CLI",
+            name: "Gemini",
+            binary: "gemini",
+            dir_var: "GEMINI_CLI_HOME",
+            default_dir: ".gemini",
+            caps: adapter::CODEX_HARNESS.caps,
+        });
+        assert_eq!(rows(&three)[2], ("gemini", "Gemini CLI", "gemini", true));
+        assert_eq!(rows(&three)[3].0, "git");
+    }
+
+    #[test]
     fn every_check_says_where_to_install_it() {
-        for wanted in &WANTED {
+        for wanted in &wanted(&adapter::harnesses()) {
             assert!(install(wanted.id).link.starts_with("https://"));
         }
         assert!(install("claude-code").command.is_some());

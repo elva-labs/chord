@@ -20,8 +20,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use toml_edit::{DocumentMut, TableLike};
 
-use crate::workflow::AGENTS as HARNESSES;
-
 /// How many agents of the user's own the settings may hold besides the
 /// shipped ones changed, how long a title may be, how long a description,
 /// and how long a model's name or an effort.
@@ -204,13 +202,7 @@ fn check(agent: &Agent) -> Result<(), String> {
         ));
     }
     if let Some(model) = &agent.model {
-        if !HARNESSES.contains(&model.harness.as_str()) {
-            return Err(format!(
-                "{title} names the harness {:?}, which is one of {}",
-                model.harness,
-                HARNESSES.join(", ")
-            ));
-        }
+        crate::workflow::check_harness(&crate::adapter::agent_ids(), title, &model.harness)?;
         if !is_word(&model.model) {
             return Err(format!(
                 "{title} names a model that is one word, {LONGEST_WORD} characters at most, not {:?}",

@@ -16,8 +16,17 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// The agents a model can belong to.
-pub const AGENTS: &[&str] = &["claude-code", "codex"];
+/// Refuses a model of `owner`'s that names a harness other than one of
+/// `harnesses`, saying which there are.
+pub fn check_harness(harnesses: &[&str], owner: &str, harness: &str) -> Result<(), String> {
+    if harnesses.contains(&harness) {
+        return Ok(());
+    }
+    Err(format!(
+        "{owner} names the harness {harness:?}, which is one of {}",
+        harnesses.join(", ")
+    ))
+}
 
 /// The name that means whatever model Codex runs by default. A Codex step
 /// names it, or a model by the id Codex lists it under at run time.
@@ -154,7 +163,7 @@ pub const DIRECT_NAME: &str = "Direct";
 
 fn claude(model: &str) -> Model {
     Model {
-        agent: "claude-code".into(),
+        agent: crate::adapter::CLAUDE_CODE_HARNESS.id.into(),
         model: model.into(),
     }
 }
@@ -217,13 +226,7 @@ fn check_name(what: &str, name: &str) -> Result<(), String> {
 }
 
 fn check_model(owner: &str, model: &Model) -> Result<(), String> {
-    if !AGENTS.contains(&model.agent.as_str()) {
-        return Err(format!(
-            "{owner} names the harness {:?}, which is one of {}",
-            model.agent,
-            AGENTS.join(", ")
-        ));
-    }
+    check_harness(&crate::adapter::agent_ids(), owner, &model.agent)?;
     let name = model.model.trim();
     if name.is_empty()
         || name.chars().count() > LONGEST_NAME
@@ -541,6 +544,32 @@ pub fn read(value: &Value) -> Result<Workflows, String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_model_names_one_of_the_harnesses_described() {
+        let claude = Model {
+            agent: "claude-code".into(),
+            model: "sonnet".into(),
+        };
+        let gemini = Model {
+            agent: "gemini".into(),
+            model: "flash".into(),
+        };
+        assert!(check_model("a step", &claude).is_ok());
+        assert_eq!(
+            check_model("a step", &gemini),
+            Err(r#"a step names the harness "gemini", which is one of claude-code, codex"#.into())
+        );
+        let three = ["claude-code", "codex", "gemini"];
+        assert!(check_harness(&three, "a step", "gemini").is_ok());
+        assert_eq!(
+            check_harness(&three, "a step", "aider"),
+            Err(
+                r#"a step names the harness "aider", which is one of claude-code, codex, gemini"#
+                    .into()
+            )
+        );
+    }
 
     #[test]
     fn the_default_is_a_workflow_that_passes_its_own_rules() {
