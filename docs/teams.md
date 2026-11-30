@@ -355,8 +355,8 @@ folder `git -C` names, and with no `-C`, only while every folder of the
 run is in one repository. Such a push is held only by a gate on the plan,
 or by a gate of the change that is open in a folder on one of those
 branches. Any other hand-over is judged in every folder: a push that
-names no branch or names `HEAD` without a folder, one with an option the
-workbench does not know, one in a line that runs another command, such
+names no branch or names `HEAD` without a folder, one with an option
+Chord does not know, one in a line that runs another command, such
 as `git merge b && git push origin main`, one sent by any other program
 or through `sh -c`, a branch no folder of the run is on, one in another
 repository, and every merge of a pull request.
