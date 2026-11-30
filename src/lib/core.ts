@@ -1962,7 +1962,7 @@ export interface Settings {
   ownCompactAt?: number | null;
   /** The context, in tokens, at which a Claude Code session another
       session started compacts, or null for the agent's default. A file
-      from before has none, which reads as 150,000. */
+      from before has none, which reads as null. */
   startedCompactAt?: number | null;
 }
 

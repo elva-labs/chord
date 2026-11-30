@@ -23,6 +23,7 @@ import { reservedName, shown } from "$lib/unseen";
 import { failureOf } from "$lib/turnFailure";
 import { leftOut, leftOutOf, senderOf, sentAt, sentBy, starterOf, typedAs, typedOf, WORKBENCH } from "$lib/senders.svelte";
 import { pluginMarkFor } from "$lib/pluginStarts.svelte";
+import { ranOn } from "$lib/sessionModels";
 import { keepMode, modeOf } from "$lib/sessionModes";
 import { modeName as nameOfMode, nextNarrower } from "$lib/modeFit";
 import { heardOffers } from "$lib/lastChosen.svelte";
@@ -71,6 +72,7 @@ import {
   carriedFor,
   failed,
   followsAgain,
+  keepRanOn,
   keepToken,
   renewToken,
   loadHistory,
@@ -476,6 +478,7 @@ function deliver(key: string, link: Link, body: IntegratedEventBody) {
   switch (body.type) {
     case "ready":
       identify(session, body.sessionId);
+      keepRanOn(session, body.sessionId, session.carried?.effort ?? null);
       // This run started on the workflow the row follows now.
       rememberWorkflow(session);
       keepRunMode(session, link);
@@ -503,6 +506,7 @@ function deliver(key: string, link: Link, body: IntegratedEventBody) {
         if (body.model !== session.runsOn) session.model = body.model;
         session.runsOn = body.model;
       }
+      if (session.id !== null) keepRanOn(session, session.id, body.effort);
       keepRunMode(session, link);
       break;
     case "titled":
@@ -761,9 +765,12 @@ async function begin(key: string, link: Link, starting: Session, told: Told) {
   settleAutoResume(key);
   const mode = startMode(starting, link);
   starting.modeNamed = mode ?? null;
-  // A session started as an agent starts at the agent's effort, which is
-  // lowered as a carried one is where its model does not take it.
-  const startsAt = switches.agents ? agentStartsAt(key) : null;
+  // A session started as an agent starts at the agent's effort, and one
+  // taken up again at the effort it last ran at, each lowered as a carried
+  // one is where its model does not take it.
+  const startsAt =
+    (switches.agents ? agentStartsAt(key) : null) ??
+    (starting.resumedFrom === null ? null : (ranOn(starting.resumedFrom, starting.agent)?.effort ?? null));
   const kept = carriedFor(starting);
   const carried =
     startsAt === null ? kept : { model: kept?.model ?? null, effort: startsAt, mode: kept?.mode ?? null };

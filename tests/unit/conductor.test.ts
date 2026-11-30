@@ -122,7 +122,7 @@ import Started from "$lib/components/conversation/Started.svelte";
 import { reset as resetWorkspace, workspace } from "$lib/workspace.svelte";
 import { resetFolder } from "$lib/orchestratorFolder.svelte";
 import { resetStartAsk, startAsk } from "$lib/startAsk.svelte";
-import { STARTED_CONTEXT, compactAt, resetCompactAt } from "$lib/compactAt.svelte";
+import { compactAt, resetCompactAt } from "$lib/compactAt.svelte";
 import { heardOffers, resetLastChosen } from "$lib/lastChosen.svelte";
 import { defaultWorkflow, describeWorkflow, reset as resetWorkflows, stepFacts } from "$lib/workflows.svelte";
 import { instructionLines } from "$lib/workflowInstructions";
@@ -1671,11 +1671,11 @@ describe("a start in the caller's own project", () => {
     expect(originOf(later)).toEqual({});
   });
 
-  it("caps the context and the cache of a session it starts, and leaves the caller's own to the agent", async () => {
+  it("caps the cache of a session it starts, and leaves the context of both and the caller's cache to the agent", async () => {
     const caller = live(A, "pty-caller", "caller-1");
     heard("caller-1");
     const row = await unasked({ project: A }, "sid-1");
-    expect(toldFor(row).compactAt).toBe(STARTED_CONTEXT);
+    expect(toldFor(row).compactAt).toBeUndefined();
     expect(toldFor(caller).compactAt).toBeUndefined();
     expect(toldFor(row).cacheTtl).toBe(STARTED_CACHE);
     expect(toldFor(caller).cacheTtl).toBeUndefined();
@@ -7405,8 +7405,8 @@ describe("a call that waits on the user", () => {
 
 describe("a session whose work is over", () => {
   /** A session the caller started that worked and came to rest. */
-  async function rested(ptyId = "pty-1", id = "sid-1") {
-    const row = await startAllowed(call("start", { project: A, prompt: "Fix it" }), ptyId, id);
+  async function rested(ptyId = "pty-1", id = "sid-1", more: Record<string, unknown> = {}) {
+    const row = await startAllowed(call("start", { project: A, prompt: "Fix it", ...more }), ptyId, id);
     // The user is looking at another session.
     sessions.active = null;
     row.working = true;
@@ -7417,8 +7417,8 @@ describe("a session whose work is over", () => {
   }
 
   /** One that came to rest, and whose starter was told so by a wait. */
-  async function told(ptyId = "pty-1", id = "sid-1") {
-    const row = await rested(ptyId, id);
+  async function told(ptyId = "pty-1", id = "sid-1", more: Record<string, unknown> = {}) {
+    const row = await rested(ptyId, id, more);
     await handle(call("wait", { session: id }));
     expect(last().content).toBe(done(`Session ${id} stopped working. It has left no line.`));
     return row;
@@ -7498,6 +7498,18 @@ describe("a session whose work is over", () => {
     );
     await handle(call("sessions"));
     expect(last().content).not.toContain("put away");
+  });
+
+  it("is brought back on the model it was started on, by a line or a start naming it", async () => {
+    const row = await told("pty-1", "sid-1", { agent: "claude-code", model: "opus" });
+    expect(row.model).toBe("opus");
+    await vi.advanceTimersByTimeAsync(PUT_AWAY_AFTER);
+    expect(byKey(row.key)).toBeNull();
+    const back = await resumed(call("send", { session: "sid-1", text: "Fix the docs too" }), "pty-1b");
+    expect(back.model).toBe("opus");
+    close(back.key);
+    const again = await resumed(call("start", { project: A, session: "sid-1", prompt: "And the tests" }), "pty-1c");
+    expect(again.model).toBe("opus");
   });
 
   it("leaves a wait over all of them to the ones still at work", async () => {

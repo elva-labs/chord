@@ -489,8 +489,8 @@ pub struct Settings {
     pub own_compact_at: Option<u64>,
     /// How many tokens of context a Claude Code session another session
     /// starts holds before it compacts, or None for the harness's own
-    /// choice. A file from before has none, which reads as 150,000.
-    #[serde(default = "started_compact_at")]
+    /// choice. A file from before has none, which reads as None.
+    #[serde(default)]
     pub started_compact_at: Option<u64>,
     /// The model, the effort and the permission mode the user last chose
     /// for each harness's sessions, by the harness's id, which a new session
@@ -511,10 +511,6 @@ pub const FEWEST_COMPACT_AT: u64 = 100_000;
 /// The most tokens a session may compact at: the largest context a model
 /// holds.
 pub const MOST_COMPACT_AT: u64 = 1_000_000;
-
-fn started_compact_at() -> Option<u64> {
-    Some(150_000)
-}
 
 /// A number of tokens to compact at from a value: a whole number from
 /// [`FEWEST_COMPACT_AT`] to [`MOST_COMPACT_AT`], or null for the harness's
@@ -567,7 +563,7 @@ impl Default for Settings {
             auto_resume: false,
             word_wrap: false,
             own_compact_at: None,
-            started_compact_at: started_compact_at(),
+            started_compact_at: None,
             last_chosen: BTreeMap::new(),
             unread_entries: Vec::new(),
         }
@@ -3502,14 +3498,20 @@ mod tests {
     }
 
     #[test]
-    fn started_sessions_compact_at_150_000_and_the_users_own_where_the_agent_says() {
+    fn sessions_compact_where_the_agent_says_until_the_user_sets_a_figure() {
         let defaults = Settings::default();
         assert_eq!(defaults.own_compact_at, None);
-        assert_eq!(defaults.started_compact_at, Some(150_000));
+        assert_eq!(defaults.started_compact_at, None);
         // A file from before has neither.
         let before = parse(r#"{ "chime": true }"#).unwrap();
         assert_eq!(before.own_compact_at, None);
-        assert_eq!(before.started_compact_at, Some(150_000));
+        assert_eq!(before.started_compact_at, None);
+        // A figure the user sets is kept.
+        let set = apply(&defaults, &json!({ "startedCompactAt": 200_000 })).unwrap();
+        assert_eq!(
+            parse(&render(&set)).unwrap().started_compact_at,
+            Some(200_000)
+        );
         // Null is the agent's own choice, and is written as null so it
         // stays one.
         let cleared = apply(
@@ -3538,10 +3540,9 @@ mod tests {
             let refused = apply(&defaults, &json!({ "startedCompactAt": odd })).unwrap_err();
             assert!(refused.contains("100000 to 1000000"), "{refused}");
         }
-        // A figure in the file that does not fit is the default, kept as
-        // written.
+        // A figure in the file that does not fit is none, kept as written.
         let odd = parse(r#"{ "startedCompactAt": 50000 }"#).unwrap();
-        assert_eq!(odd.started_compact_at, Some(150_000));
+        assert_eq!(odd.started_compact_at, None);
         assert_eq!(odd.unread_entries[0].field, "startedCompactAt");
         assert!(render(&odd).contains(r#""startedCompactAt": 50000"#));
     }

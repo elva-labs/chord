@@ -700,7 +700,7 @@ test("asks before every start only once turned on, and keeps it", async ({ page 
   await expect.poll(file).toMatchObject({ askEveryStart: false });
 });
 
-test("compacts started sessions at 150,000 and the user's own at the agent's default, and keeps a change", async ({
+test("compacts started sessions and the user's own at the agent's default, and keeps a change", async ({
   page,
 }) => {
   const file = () =>
@@ -714,7 +714,8 @@ test("compacts started sessions at 150,000 and the user's own at the agent's def
   const started = page.getByTestId("compact-at-started");
   await expect(own).toHaveValue("");
   await expect(own).toHaveAttribute("placeholder", "Default");
-  await expect(started).toHaveValue("150,000");
+  await expect(started).toHaveValue("");
+  await expect(started).toHaveAttribute("placeholder", "Default");
 
   // Below the fewest Claude Code takes is refused, nothing is kept, and the
   // field goes back to the figure kept under the row's own refusal.
