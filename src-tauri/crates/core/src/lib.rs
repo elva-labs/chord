@@ -7,6 +7,7 @@
 
 pub mod account;
 pub mod account_crypto;
+pub mod account_store;
 pub mod activity;
 pub mod adapter;
 pub mod agents;

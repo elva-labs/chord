@@ -1,0 +1,366 @@
+//! The bytes of the account store's items. Each starts with a four-byte
+//! mark saying what it is, a version, and the length of what follows, which
+//! is a run of fields: a tag, a 4-byte length and the bytes. Integers are
+//! big-endian.
+//!
+//! A new field takes a new tag under the same version: a build that does not
+//! know it keeps it as it is. The version goes up only for a change an
+//! earlier build must not read.
+
+use sha2::{Digest, Sha256};
+use zeroize::{Zeroize, Zeroizing};
+
+use super::account::{Account, Tokens};
+use crate::account_crypto::device::DeviceKeys;
+use crate::account_crypto::key::AccountKey;
+use crate::account_crypto::keyring::{EpochKey, EpochKeys};
+use crate::account_crypto::rotation::{ChainEnd, RemovedDevices};
+use crate::account_crypto::wire::{Id, Key};
+
+pub(super) const VERSION: u8 = 1;
+/// The mark, the version and the length.
+const HEADER: usize = 9;
+
+const INDEX: &[u8; 4] = b"CHIX";
+const ACCOUNT: &[u8; 4] = b"CHAC";
+const PARTS: &[u8; 4] = b"CHPT";
+
+mod index_tag {
+    pub const CURRENT: u8 = 1;
+    pub const ACCOUNTS: u8 = 2;
+}
+
+mod tag {
+    pub const ID: u8 = 1;
+    pub const KEY: u8 = 2;
+    pub const DEVICE: u8 = 3;
+    pub const DEVICE_KEYS: u8 = 4;
+    pub const TRUSTED: u8 = 5;
+    pub const HIGHEST_SEEN: u8 = 6;
+    pub const REMOVED: u8 = 7;
+    pub const EPOCH_KEYS: u8 = 8;
+    pub const TOKENS: u8 = 9;
+}
+
+mod parts_tag {
+    pub const SLOT: u8 = 1;
+    pub const COUNT: u8 = 2;
+    pub const DIGEST: u8 = 3;
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Unreadable {
+    Corrupt,
+    Newer(u8),
+}
+
+type Fields = Vec<(u8, Zeroizing<Vec<u8>>)>;
+
+fn secret(bytes: &[u8]) -> Zeroizing<Vec<u8>> {
+    Zeroizing::new(bytes.to_vec())
+}
+
+/// Allocates once, so that no copy of a secret is left behind by a buffer
+/// that grew.
+fn encode(mark: &[u8; 4], fields: &Fields) -> Zeroizing<Vec<u8>> {
+    let body: usize = fields.iter().map(|(_, value)| 5 + value.len()).sum();
+    let length = |len: usize| u32::try_from(len).expect("a record fits in a u32 length");
+    let mut out = Zeroizing::new(Vec::with_capacity(HEADER + body));
+    out.extend_from_slice(mark);
+    out.push(VERSION);
+    out.extend_from_slice(&length(body).to_be_bytes());
+    for (tag, value) in fields {
+        out.push(*tag);
+        out.extend_from_slice(&length(value.len()).to_be_bytes());
+        out.extend_from_slice(value);
+    }
+    out
+}
+
+fn take<'a>(bytes: &mut &'a [u8], len: usize) -> Result<&'a [u8], Unreadable> {
+    let (head, rest) = bytes.split_at_checked(len).ok_or(Unreadable::Corrupt)?;
+    *bytes = rest;
+    Ok(head)
+}
+
+fn array<const N: usize>(bytes: &[u8]) -> Result<[u8; N], Unreadable> {
+    bytes.try_into().map_err(|_| Unreadable::Corrupt)
+}
+
+fn take_u32(bytes: &mut &[u8]) -> Result<u32, Unreadable> {
+    Ok(u32::from_be_bytes(array(take(bytes, 4)?)?))
+}
+
+fn take_lp<'a>(bytes: &mut &'a [u8]) -> Result<&'a [u8], Unreadable> {
+    let len = take_u32(bytes)? as usize;
+    take(bytes, len)
+}
+
+/// The fields of an item with this mark, no tag twice.
+fn decode<'a>(mark: &[u8; 4], mut bytes: &'a [u8]) -> Result<Vec<(u8, &'a [u8])>, Unreadable> {
+    if take(&mut bytes, 4)? != mark {
+        return Err(Unreadable::Corrupt);
+    }
+    let version = take(&mut bytes, 1)?[0];
+    if version > VERSION {
+        return Err(Unreadable::Newer(version));
+    }
+    if version != VERSION || take_u32(&mut bytes)? as usize != bytes.len() {
+        return Err(Unreadable::Corrupt);
+    }
+    let mut fields: Vec<(u8, &[u8])> = Vec::new();
+    while !bytes.is_empty() {
+        let tag = take(&mut bytes, 1)?[0];
+        let value = take_lp(&mut bytes)?;
+        if fields.iter().any(|(seen, _)| *seen == tag) {
+            return Err(Unreadable::Corrupt);
+        }
+        fields.push((tag, value));
+    }
+    Ok(fields)
+}
+
+fn id(bytes: &[u8]) -> Result<Id, Unreadable> {
+    Ok(Id::from(array::<16>(bytes)?))
+}
+
+/// Which accounts have items, and which one the machine is in.
+#[derive(Default)]
+pub(super) struct Index {
+    pub current: Option<Id>,
+    pub accounts: Vec<Id>,
+}
+
+impl Index {
+    pub fn encode(&self) -> Zeroizing<Vec<u8>> {
+        let mut fields = Fields::new();
+        if let Some(current) = &self.current {
+            fields.push((index_tag::CURRENT, secret(current.as_bytes())));
+        }
+        let accounts: Vec<u8> = self
+            .accounts
+            .iter()
+            .flat_map(|id| id.as_bytes().to_vec())
+            .collect();
+        fields.push((index_tag::ACCOUNTS, Zeroizing::new(accounts)));
+        encode(INDEX, &fields)
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self, Unreadable> {
+        let mut index = Index::default();
+        let mut listed = false;
+        for (tag, value) in decode(INDEX, bytes)? {
+            match tag {
+                index_tag::CURRENT => index.current = Some(id(value)?),
+                index_tag::ACCOUNTS => {
+                    let (ids, rest) = value.as_chunks::<16>();
+                    if !rest.is_empty() {
+                        return Err(Unreadable::Corrupt);
+                    }
+                    index.accounts = ids.iter().map(|id| Id::from(*id)).collect();
+                    listed = true;
+                }
+                _ => {}
+            }
+        }
+        let stray = index
+            .current
+            .is_some_and(|current| !index.accounts.contains(&current));
+        if !listed || stray {
+            return Err(Unreadable::Corrupt);
+        }
+        Ok(index)
+    }
+}
+
+pub(super) fn encode_account(account: &Account) -> Zeroizing<Vec<u8>> {
+    let mut fields = Fields::new();
+    fields.push((tag::ID, secret(account.id.as_bytes())));
+    if let Some(key) = &account.key {
+        fields.push((tag::KEY, secret(key.as_bytes())));
+    }
+    if let Some(device) = &account.device {
+        fields.push((tag::DEVICE, secret(device.as_bytes())));
+    }
+    if let Some(keys) = &account.device_keys {
+        let (dsk, dxk) = keys.secret_bytes();
+        let mut value = Zeroizing::new(Vec::with_capacity(64));
+        value.extend_from_slice(&*dsk);
+        value.extend_from_slice(&*dxk);
+        fields.push((tag::DEVICE_KEYS, value));
+    }
+    if let Some(end) = &account.trusted {
+        let mut value = Zeroizing::new(Vec::with_capacity(36));
+        value.extend_from_slice(&end.epoch.to_be_bytes());
+        value.extend_from_slice(end.aspk.as_bytes());
+        fields.push((tag::TRUSTED, value));
+    }
+    fields.push((
+        tag::HIGHEST_SEEN,
+        secret(&account.highest_seen.to_be_bytes()),
+    ));
+    fields.push((tag::REMOVED, Zeroizing::new(account.removed.to_bytes())));
+    if let Some(keys) = &account.epoch_keys {
+        let mut value = Zeroizing::new(Vec::with_capacity(36 * keys.iter().count()));
+        for key in keys.iter() {
+            value.extend_from_slice(&key.epoch().to_be_bytes());
+            value.extend_from_slice(key.as_bytes());
+        }
+        fields.push((tag::EPOCH_KEYS, value));
+    }
+    if let Some(tokens) = &account.tokens {
+        let (access, refresh) = (tokens.access().as_bytes(), tokens.refresh().as_bytes());
+        let mut value = Zeroizing::new(Vec::with_capacity(16 + access.len() + refresh.len()));
+        value.extend_from_slice(&tokens.access_expires().to_be_bytes());
+        for token in [access, refresh] {
+            let len = u32::try_from(token.len()).expect("a token fits in a u32 length");
+            value.extend_from_slice(&len.to_be_bytes());
+            value.extend_from_slice(token);
+        }
+        fields.push((tag::TOKENS, value));
+    }
+    for (tag, value) in &account.unknown {
+        fields.push((*tag, secret(value)));
+    }
+    encode(ACCOUNT, &fields)
+}
+
+pub(super) fn decode_account(expected: &Id, bytes: &[u8]) -> Result<Account, Unreadable> {
+    let mut account = Account::empty(*expected);
+    let (mut named, mut seen) = (false, false);
+    for (tag, value) in decode(ACCOUNT, bytes)? {
+        match tag {
+            tag::ID => {
+                if id(value)? != *expected {
+                    return Err(Unreadable::Corrupt);
+                }
+                named = true;
+            }
+            tag::KEY => {
+                let mut key = array::<16>(value)?;
+                account.key = Some(AccountKey::from_bytes(&mut key));
+            }
+            tag::DEVICE => account.device = Some(id(value)?),
+            tag::DEVICE_KEYS => {
+                let mut rest = value;
+                let dsk = Zeroizing::new(array::<32>(take(&mut rest, 32)?)?);
+                let mut dxk = array::<32>(rest)?;
+                account.device_keys = Some(DeviceKeys::from_secret_bytes(&dsk, dxk));
+                dxk.zeroize();
+            }
+            tag::TRUSTED => {
+                let mut rest = value;
+                let epoch = take_u32(&mut rest)?;
+                let aspk = Key::from(array::<32>(rest)?);
+                account.trusted = Some(ChainEnd { epoch, aspk });
+            }
+            tag::HIGHEST_SEEN => {
+                account.highest_seen = u32::from_be_bytes(array(value)?);
+                seen = true;
+            }
+            tag::REMOVED => {
+                account.removed =
+                    RemovedDevices::from_bytes(value).map_err(|_| Unreadable::Corrupt)?;
+            }
+            tag::EPOCH_KEYS => {
+                let (chunks, rest) = value.as_chunks::<36>();
+                if !rest.is_empty() {
+                    return Err(Unreadable::Corrupt);
+                }
+                let mut keys = Vec::with_capacity(chunks.len());
+                for chunk in chunks {
+                    let mut rest = &chunk[..];
+                    let epoch = take_u32(&mut rest)?;
+                    let mut key = array::<32>(rest)?;
+                    keys.push(EpochKey::from_bytes(epoch, &mut key));
+                }
+                account.epoch_keys =
+                    Some(EpochKeys::from_keys(keys).map_err(|_| Unreadable::Corrupt)?);
+            }
+            tag::TOKENS => {
+                let mut rest = value;
+                let expires = u64::from_be_bytes(array(take(&mut rest, 8)?)?);
+                let access = text(take_lp(&mut rest)?)?;
+                let refresh = text(take_lp(&mut rest)?)?;
+                if !rest.is_empty() {
+                    return Err(Unreadable::Corrupt);
+                }
+                account.tokens = Some(Tokens::new(access, expires, refresh));
+            }
+            other => account.unknown.push((other, secret(value))),
+        }
+    }
+    let newest = [
+        account.trusted.map(|end| end.epoch),
+        account.epoch_keys.as_ref().map(|k| k.latest().epoch()),
+    ];
+    let above = newest
+        .into_iter()
+        .flatten()
+        .any(|e| e > account.highest_seen);
+    // Where both are kept, they and the highest epoch seen are one epoch.
+    let apart = match newest {
+        [Some(trusted), Some(keys)] => trusted != keys || keys != account.highest_seen,
+        _ => false,
+    };
+    if !named || !seen || above || apart {
+        return Err(Unreadable::Corrupt);
+    }
+    Ok(account)
+}
+
+fn text(bytes: &[u8]) -> Result<Zeroizing<String>, Unreadable> {
+    let text = std::str::from_utf8(bytes).map_err(|_| Unreadable::Corrupt)?;
+    Ok(Zeroizing::new(text.to_string()))
+}
+
+/// Where a record too long for one item is: `count` items in one of two
+/// slots, which together have this digest.
+pub(super) struct Parts {
+    pub slot: u8,
+    pub count: u32,
+    pub digest: [u8; 32],
+}
+
+impl Parts {
+    /// Whether an account's head item points to parts, rather than holding
+    /// the record itself.
+    pub fn is_pointer(head: &[u8]) -> bool {
+        head.starts_with(PARTS)
+    }
+
+    pub fn digest_of(record: &[u8]) -> [u8; 32] {
+        Sha256::digest(record).into()
+    }
+
+    pub fn encode(&self) -> Zeroizing<Vec<u8>> {
+        encode(
+            PARTS,
+            &vec![
+                (parts_tag::SLOT, secret(&[self.slot])),
+                (parts_tag::COUNT, secret(&self.count.to_be_bytes())),
+                (parts_tag::DIGEST, secret(&self.digest)),
+            ],
+        )
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self, Unreadable> {
+        let (mut slot, mut count, mut digest) = (None, None, None);
+        for (tag, value) in decode(PARTS, bytes)? {
+            match tag {
+                parts_tag::SLOT => slot = Some(array::<1>(value)?[0]),
+                parts_tag::COUNT => count = Some(u32::from_be_bytes(array(value)?)),
+                parts_tag::DIGEST => digest = Some(array(value)?),
+                _ => {}
+            }
+        }
+        match (slot, count, digest) {
+            (Some(slot @ 0..=1), Some(count), Some(digest)) => Ok(Parts {
+                slot,
+                count,
+                digest,
+            }),
+            _ => Err(Unreadable::Corrupt),
+        }
+    }
+}

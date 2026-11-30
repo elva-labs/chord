@@ -579,8 +579,8 @@ fn keyring_refuses_tampering() {
 #[test]
 fn epoch_keys_from_keys_checks_epochs() {
     let keys = EpochKeys::from_keys(vec![
-        EpochKey::from_bytes(2, [2; 32]),
-        EpochKey::from_bytes(1, [1; 32]),
+        EpochKey::from_bytes(2, &mut [2; 32]),
+        EpochKey::from_bytes(1, &mut [1; 32]),
     ])
     .unwrap();
     assert_eq!(keys.latest().epoch(), 2);
@@ -590,9 +590,9 @@ fn epoch_keys_from_keys_checks_epochs() {
     );
     assert_eq!(
         EpochKeys::from_keys(vec![
-            EpochKey::from_bytes(2, [2; 32]),
-            EpochKey::from_bytes(2, [3; 32]),
-            EpochKey::from_bytes(3, [3; 32]),
+            EpochKey::from_bytes(2, &mut [2; 32]),
+            EpochKey::from_bytes(2, &mut [3; 32]),
+            EpochKey::from_bytes(3, &mut [3; 32]),
         ])
         .unwrap_err(),
         Error::Malformed("keyring repeats an epoch")
@@ -1912,8 +1912,8 @@ fn pinned_vectors_open() {
     };
     let acct = account();
     let keys = EpochKeys::from_keys(vec![
-        EpochKey::from_bytes(1, arr(&hex::encode(get(&["keyring", "epoch_1"])))),
-        EpochKey::from_bytes(2, arr(&hex::encode(get(&["keyring", "epoch_2"])))),
+        EpochKey::from_bytes(1, &mut arr(&hex::encode(get(&["keyring", "epoch_1"])))),
+        EpochKey::from_bytes(2, &mut arr(&hex::encode(get(&["keyring", "epoch_2"])))),
     ])
     .unwrap();
     let record = get(&["envelope", "record", "envelope"]);

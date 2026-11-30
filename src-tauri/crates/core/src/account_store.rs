@@ -1,0 +1,439 @@
+//! What a machine signed in to a Chord account keeps, and gets back after a
+//! restart.
+//!
+//! All of it is in the operating system's keychain, secret or not, and in
+//! one record per account, so that the trusted signing key, the highest
+//! epoch seen, the removed devices and the keys change together or not at
+//! all. The keychain keeps the record from other users of the machine and
+//! from someone who reads its disk while it is off. It does not keep it from
+//! every process the user runs, which may be allowed to read or rewrite it,
+//! nor from being put back to an older copy by a restore.
+//!
+//! The platform's keychain crates copy an item's bytes on the way in and
+//! out, and those for macOS and the Secret Service do not clear their
+//! copies.
+//!
+//! Each call holds an exclusive lock on `account.lock` in the app's folder,
+//! so that calls from every store and every process run one at a time.
+//!
+//! The items, under one service name:
+//!
+//! - `index`: the ids of the accounts with items here, and the one the
+//!   machine is in;
+//! - `<account id>`: that account's record, or, where the record is longer
+//!   than one item holds, a pointer to its parts;
+//! - `<account id>/<slot>/<n>`: the parts, in one of two slots. A save fills
+//!   the slot the pointer does not name and then replaces the pointer, so a
+//!   save that stops partway leaves the record as it was.
+
+pub mod keychain;
+
+mod account;
+mod record;
+
+use std::fmt;
+use std::fs::File;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use zeroize::Zeroizing;
+
+pub use account::{Account, Tokens};
+pub use keychain::{Keychain, KeychainError};
+
+use crate::account_crypto::wire::Id;
+use crate::home;
+use record::{Index, Parts, Unreadable};
+
+const INDEX_ITEM: &str = "index";
+const LOCK_FILE: &str = "account.lock";
+const SLOTS: [u8; 2] = [0, 1];
+
+/// Which item an error is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Item {
+    Index,
+    Account(Id),
+}
+
+impl fmt::Display for Item {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Item::Index => f.write_str("the list of accounts"),
+            Item::Account(_) => f.write_str("the account's record"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Error {
+    /// The keychain could not be used, so nothing is known of what it holds.
+    Keychain(KeychainError),
+    /// An item that should be there is not.
+    Missing(Item),
+    /// An item whose bytes are not a record this store wrote.
+    Corrupt(Item),
+    /// An item a later version of Chord wrote in a form this one cannot
+    /// read.
+    Newer(Item, u8),
+    /// Nothing is kept for this account.
+    UnknownAccount,
+    /// An epoch below the highest this machine has seen.
+    Rollback { epoch: u32, seen: u32 },
+    /// A chain that ends at one epoch, with keys whose newest is another.
+    Mismatch { trusted: u32, keys: u32 },
+    /// A signing key other than the one trusted at the same epoch.
+    OtherKey { epoch: u32 },
+    /// The lock that keeps calls apart could not be taken.
+    Lock(String),
+    /// A wipe found the list of accounts damaged and removed it. The records
+    /// it named cannot be found without it.
+    RecordsMayRemain,
+    /// A wipe found a list of accounts a later version wrote, and changed
+    /// nothing.
+    WipeNeedsNewer(u8),
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Error::Keychain(error) => error.fmt(f),
+            Error::Missing(item) => write!(f, "{item} is missing from the keychain"),
+            Error::Corrupt(item) => write!(f, "{item} in the keychain is damaged"),
+            Error::Newer(item, version) => write!(
+                f,
+                "{item} was saved by a newer version of Chord (format {version})"
+            ),
+            Error::UnknownAccount => f.write_str("nothing is kept for this account"),
+            Error::Rollback { epoch, seen } => {
+                write!(f, "epoch {epoch} is below epoch {seen} already seen")
+            }
+            Error::Mismatch { trusted, keys } => write!(
+                f,
+                "the trusted key is for epoch {trusted} and the newest epoch key for epoch {keys}"
+            ),
+            Error::OtherKey { epoch } => write!(
+                f,
+                "a different signing key is already trusted at epoch {epoch}"
+            ),
+            Error::Lock(why) => write!(f, "the account could not be locked for use: {why}"),
+            Error::RecordsMayRemain => f.write_str(
+                "the list of accounts in the keychain was damaged and has been removed, \
+                 so account records may remain in the keychain",
+            ),
+            Error::WipeNeedsNewer(version) => write!(
+                f,
+                "nothing was signed out: a newer version of Chord saved the list of \
+                 accounts (format {version}), and signing out needs that version"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+impl From<KeychainError> for Error {
+    fn from(error: KeychainError) -> Self {
+        Error::Keychain(error)
+    }
+}
+
+fn unreadable(item: Item) -> impl Fn(Unreadable) -> Error {
+    move |why| match why {
+        Unreadable::Corrupt => Error::Corrupt(item),
+        Unreadable::Newer(version) => Error::Newer(item, version),
+    }
+}
+
+fn head_name(id: &Id) -> String {
+    id.as_bytes().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn part_name(id: &Id, slot: u8, part: u32) -> String {
+    format!("{}/{slot}/{part}", head_name(id))
+}
+
+/// The way to the keychain items. Clones are the same store, so one can be
+/// moved to the thread a blocking call is made on.
+#[derive(Clone)]
+pub struct AccountStore {
+    shared: Arc<Shared>,
+}
+
+struct Shared {
+    keychain: Mutex<Box<dyn Keychain>>,
+    home: PathBuf,
+}
+
+/// The keychain, for the length of one call.
+struct Held<'a> {
+    /// Unlocked when dropped, which is before the mutex is released.
+    _file: File,
+    keychain: MutexGuard<'a, Box<dyn Keychain>>,
+}
+
+impl AccountStore {
+    /// A store over `keychain`, whose calls lock a file in the app's folder
+    /// under `home`.
+    pub fn new(keychain: impl Keychain + 'static, home: &Path) -> Self {
+        AccountStore {
+            shared: Arc::new(Shared {
+                keychain: Mutex::new(Box::new(keychain)),
+                home: home.to_path_buf(),
+            }),
+        }
+    }
+
+    /// The store in this machine's keychain, one for the whole process. A
+    /// call that fails is tried afresh by the next.
+    #[cfg(all(
+        any(target_os = "macos", target_os = "windows", target_os = "linux"),
+        not(target_env = "musl")
+    ))]
+    pub fn system() -> Result<Self, Error> {
+        static SYSTEM: Mutex<Option<AccountStore>> = Mutex::new(None);
+        let mut system = SYSTEM.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(store) = &*system {
+            return Ok(store.clone());
+        }
+        let home = crate::api::home_directory()
+            .ok_or_else(|| Error::Lock("there is no home directory".into()))?;
+        let store = Self::new(keychain::SystemKeychain::new()?, &home);
+        *system = Some(store.clone());
+        Ok(store)
+    }
+
+    fn lock(&self) -> Result<Held<'_>, Error> {
+        // The mutex guards no state of its own, so a panic under it leaves
+        // nothing half done that the items do not already allow for.
+        let keychain = self
+            .shared
+            .keychain
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let file = lock_file(&home::dir(&self.shared.home))
+            .map_err(|error| Error::Lock(error.to_string()))?;
+        Ok(Held {
+            _file: file,
+            keychain,
+        })
+    }
+
+    /// The account the machine is in, or `None` when it is in none.
+    pub fn load(&self) -> Result<Option<Account>, Error> {
+        let held = self.lock()?;
+        let keychain = &**held.keychain;
+        match read_index(keychain)?.current {
+            Some(id) => read_account(keychain, &id).map(Some),
+            None => Ok(None),
+        }
+    }
+
+    /// What is kept for an account, whether or not the machine is in it.
+    pub fn account(&self, id: &Id) -> Result<Option<Account>, Error> {
+        let held = self.lock()?;
+        let keychain = &**held.keychain;
+        if !read_index(keychain)?.accounts.contains(id) {
+            return Ok(None);
+        }
+        read_account(keychain, id).map(Some)
+    }
+
+    /// Puts the machine in an account, with whatever is already kept for it.
+    /// What is kept for other accounts stays. Items for an account the list
+    /// does not name are left over, and are deleted.
+    pub fn enter(&self, id: &Id) -> Result<Account, Error> {
+        let held = self.lock()?;
+        let keychain = &**held.keychain;
+        let mut index = read_index(keychain)?;
+        let account = if index.accounts.contains(id) {
+            read_account(keychain, id)?
+        } else {
+            delete_account(keychain, id)?;
+            let account = Account::empty(*id);
+            // The record is there before the list names it.
+            write_account(keychain, &account)?;
+            index.accounts.push(*id);
+            account
+        };
+        index.current = Some(*id);
+        keychain.set(INDEX_ITEM, &index.encode())?;
+        Ok(account)
+    }
+
+    /// Changes what is kept for an account and saves it, all of the change
+    /// or none of it. Nothing is saved when `change` fails.
+    ///
+    /// `change` runs with the store locked, against every process. It must
+    /// not call a store, which would never return, nor wait on the network.
+    pub fn update(
+        &self,
+        id: &Id,
+        change: impl FnOnce(&mut Account) -> Result<(), Error>,
+    ) -> Result<Account, Error> {
+        let held = self.lock()?;
+        let keychain = &**held.keychain;
+        if !read_index(keychain)?.accounts.contains(id) {
+            return Err(Error::UnknownAccount);
+        }
+        let mut account = read_account(keychain, id)?;
+        let seen = account.highest_seen();
+        change(&mut account)?;
+        if account.id() != id {
+            return Err(Error::UnknownAccount);
+        }
+        if account.highest_seen() < seen {
+            return Err(Error::Rollback {
+                epoch: account.highest_seen(),
+                seen,
+            });
+        }
+        write_account(keychain, &account)?;
+        Ok(account)
+    }
+
+    /// Deletes everything kept for every account, for signing the machine
+    /// out and for deleting the account. A wipe that fails partway leaves
+    /// the machine in no account, and running it again finishes it.
+    ///
+    /// A damaged list of accounts is deleted and reported as
+    /// [`Error::RecordsMayRemain`]. A list a newer version wrote is left as
+    /// it is.
+    pub fn wipe(&self) -> Result<(), Error> {
+        let held = self.lock()?;
+        let keychain = &**held.keychain;
+        let mut index = match read_index(keychain) {
+            Ok(index) => index,
+            Err(Error::Corrupt(_)) => {
+                keychain.delete(INDEX_ITEM)?;
+                return Err(Error::RecordsMayRemain);
+            }
+            Err(Error::Newer(_, version)) => return Err(Error::WipeNeedsNewer(version)),
+            Err(error) => return Err(error),
+        };
+        if index.current.take().is_some() {
+            keychain.set(INDEX_ITEM, &index.encode())?;
+        }
+        for id in &index.accounts {
+            delete_account(keychain, id)?;
+        }
+        keychain.delete(INDEX_ITEM)?;
+        Ok(())
+    }
+}
+
+impl fmt::Debug for AccountStore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("AccountStore(..)")
+    }
+}
+
+/// Opens and locks the lock file in `dir`, waiting for whoever holds it.
+fn lock_file(dir: &Path) -> std::io::Result<File> {
+    std::fs::create_dir_all(dir)?;
+    let file = File::options()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(dir.join(LOCK_FILE))?;
+    file.lock()?;
+    Ok(file)
+}
+
+fn read_index(keychain: &dyn Keychain) -> Result<Index, Error> {
+    match keychain.get(INDEX_ITEM)? {
+        Some(bytes) => Index::decode(&bytes).map_err(unreadable(Item::Index)),
+        None => Ok(Index::default()),
+    }
+}
+
+fn read_account(keychain: &dyn Keychain, id: &Id) -> Result<Account, Error> {
+    let item = Item::Account(*id);
+    let head = keychain.get(&head_name(id))?.ok_or(Error::Missing(item))?;
+    let bytes = if Parts::is_pointer(&head) {
+        let parts = Parts::decode(&head).map_err(unreadable(item))?;
+        let mut pieces = Vec::new();
+        for part in 0..parts.count {
+            let name = part_name(id, parts.slot, part);
+            pieces.push(keychain.get(&name)?.ok_or(Error::Missing(item))?);
+        }
+        let length = pieces.iter().map(|piece| piece.len()).sum();
+        let mut whole = Zeroizing::new(Vec::with_capacity(length));
+        for piece in &pieces {
+            whole.extend_from_slice(piece);
+        }
+        if Parts::digest_of(&whole) != parts.digest {
+            return Err(Error::Corrupt(item));
+        }
+        whole
+    } else {
+        head
+    };
+    record::decode_account(id, &bytes).map_err(unreadable(item))
+}
+
+fn write_account(keychain: &dyn Keychain, account: &Account) -> Result<(), Error> {
+    let id = account.id();
+    let head = head_name(id);
+    let record = record::encode_account(account);
+    let limit = keychain.item_limit();
+    let live = keychain
+        .get(&head)?
+        .filter(|old| Parts::is_pointer(old))
+        .and_then(|old| Parts::decode(&old).ok())
+        .map(|parts| parts.slot);
+
+    let filled = if record.len() <= limit {
+        keychain.set(&head, &record)?;
+        None
+    } else {
+        let slot = if live == Some(0) { 1 } else { 0 };
+        clear_slot(keychain, id, slot)?;
+        let mut count = 0;
+        for piece in record.chunks(limit) {
+            keychain.set(&part_name(id, slot, count), piece)?;
+            count += 1;
+        }
+        let parts = Parts {
+            slot,
+            count,
+            digest: Parts::digest_of(&record),
+        };
+        keychain.set(&head, &parts.encode())?;
+        Some(slot)
+    };
+
+    // The record is saved. Parts it no longer names hold old secrets, and a
+    // failure to delete them now is made good by the next save or a wipe.
+    for slot in SLOTS {
+        if filled != Some(slot) {
+            let _ = clear_slot(keychain, id, slot);
+        }
+    }
+    Ok(())
+}
+
+fn delete_account(keychain: &dyn Keychain, id: &Id) -> Result<(), KeychainError> {
+    keychain.delete(&head_name(id))?;
+    for slot in SLOTS {
+        clear_slot(keychain, id, slot)?;
+    }
+    Ok(())
+}
+
+/// Deletes a slot's parts, last first, so that those left by a run that
+/// stops partway are still numbered from 0 without a gap and are found.
+fn clear_slot(keychain: &dyn Keychain, id: &Id, slot: u8) -> Result<(), KeychainError> {
+    let mut count = 0;
+    while keychain.get(&part_name(id, slot, count))?.is_some() {
+        count += 1;
+    }
+    for part in (0..count).rev() {
+        keychain.delete(&part_name(id, slot, part))?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[path = "account_store/tests.rs"]
+mod tests;
