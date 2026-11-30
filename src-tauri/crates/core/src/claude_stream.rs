@@ -19,8 +19,8 @@ use std::time::Instant;
 use serde_json::{json, Value};
 
 use crate::adapter::{
-    prepare_process, process, CLAUDE_CONFIG_VAR, CLAUDE_SUBAGENT_TOOLS, CONVERSATION_VIEW,
-    ORCHESTRATOR_ROLE, ROLE_VAR, SESSION_VAR, VIEW_VAR,
+    prepare_process, process, CLAUDE_CODE_HARNESS, CLAUDE_CONFIG_VAR, CLAUDE_SUBAGENT_TOOLS,
+    CONVERSATION_VIEW, ORCHESTRATOR_ROLE, ROLE_VAR, SESSION_VAR, VIEW_VAR,
 };
 use crate::env::find_on_path;
 use crate::hook;
@@ -47,30 +47,19 @@ pub(crate) const AGENT: &str = "claude-code";
 /// The media types the agent takes an image in.
 const IMAGE_TYPES: &[&str] = &["image/png", "image/jpeg", "image/gif", "image/webp"];
 
-/// The permission modes a session can switch to, by the names the agent
-/// takes. Bypassing permissions is left out: the agent takes it only when
-/// started with a flag of its own.
-const MODES: &[(&str, &str)] = &[
-    ("default", "Default"),
-    ("acceptEdits", "Accept edits"),
-    ("plan", "Plan"),
-    ("auto", "Auto"),
-    ("dontAsk", "Don't ask"),
-];
-
-/// Whether a mode is one a session can switch to, by the name the agent
-/// takes.
+/// Whether a mode is one a session starts in and switches to, by the name
+/// the agent takes.
 pub(crate) fn offers_mode(mode: &str) -> bool {
-    MODES.iter().any(|(value, _)| *value == mode)
+    CLAUDE_CODE_HARNESS.starts_in(mode)
 }
 
 /// What a mode is called: by the name the modes offered give it, else as
 /// the agent spells it.
 fn mode_name(mode: &str) -> &str {
-    MODES
-        .iter()
-        .find(|(value, _)| *value == mode)
-        .map_or(mode, |(_, name)| name)
+    CLAUDE_CODE_HARNESS
+        .mode(mode)
+        .filter(|mode| mode.startable)
+        .map_or(mode, |mode| mode.label)
 }
 
 /// The tool that asks the user questions, answered with a reply rather
@@ -1440,13 +1429,9 @@ impl Stream {
             effort: self.effort.clone(),
             version: text(&body["claude_code_version"]),
             models: self.models.clone(),
-            modes: MODES
-                .iter()
-                .map(|(value, name)| ModeInfo {
-                    value: value.to_string(),
-                    name: name.to_string(),
-                    description: None,
-                })
+            modes: CLAUDE_CODE_HARNESS
+                .startable_modes()
+                .map(ModeInfo::from)
                 .collect(),
             efforts: self.efforts(),
             commands: {
@@ -6301,6 +6286,23 @@ mod tests {
         );
         assert!(modes.iter().any(|mode| mode.value == "plan"));
         assert!(!modes.iter().any(|mode| mode.value == "bypassPermissions"));
+        // The menu is the descriptor's modes a session starts in, in its
+        // order and by its names.
+        let offered: Vec<(&str, &str)> = modes
+            .iter()
+            .map(|mode| (mode.value.as_str(), mode.name.as_str()))
+            .collect();
+        assert_eq!(
+            offered,
+            [
+                ("default", "Default"),
+                ("acceptEdits", "Accept edits"),
+                ("plan", "Plan"),
+                ("auto", "Auto"),
+                ("dontAsk", "Don't ask"),
+            ]
+        );
+        assert!(modes.iter().all(|mode| mode.description.is_none()));
         assert_eq!(commands[0].hint, None);
         assert_eq!(out.len(), 1, "signed in: {out:?}");
     }

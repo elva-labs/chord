@@ -5495,13 +5495,8 @@ mod tests {
     fn the_harnesses_a_start_and_a_workflow_name_are_the_ones_described() {
         let mut harnesses = crate::adapter::harnesses();
         harnesses.push(crate::adapter::Harness {
-            id: "gemini",
-            product: "Gemini CLI",
-            name: "Gemini",
-            binary: "gemini",
-            dir_var: "GEMINI_CLI_HOME",
-            default_dir: ".gemini",
             caps: crate::adapter::CODEX_HARNESS.caps,
+            ..crate::adapter::MADE_UP_HARNESS
         });
         let schema = harness_schema(&harnesses);
         assert_eq!(schema["enum"], json!(["claude-code", "codex", "gemini"]));
