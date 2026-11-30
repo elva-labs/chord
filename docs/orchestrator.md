@@ -257,8 +257,8 @@ it through Claude Code's own setting for when it compacts. The user's own
 sessions compact where Claude Code says unless the user set a figure of
 their own. A started session keeps Claude Code's prompt cache for five
 minutes, whose writes cost less than an hour's, unless the user set a
-lifetime of their own. That covers its own
-conversation: its subagents keep Claude Code's default, which reads
+lifetime of their own. That covers its own conversation: its subagents
+keep Claude Code's default, which reads
 `CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL`. On an API key, Bedrock or Vertex
 the default is already five minutes, so nothing changes there. The user's
 own sessions keep the harness's default, and there is no setting for it.
