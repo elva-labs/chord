@@ -125,8 +125,9 @@ a line of its own, `tools.notify.approval_mode = "approve"`:
 - `selection`, which says what the user has open in the viewer and which
   lines are highlighted;
 - `show`, `diff` and `present`, which change only what the viewer shows. A
-  drawn Markdown document may load images from any address on the web,
-  under the viewer's own rules for what a drawn file may load. The three
+  drawn Markdown document loads an image from the web only when the user
+  clicks to load it, under the viewer's own rules for what a drawn file may
+  load, so opening one sends nothing anywhere. The three
   are marked read-only in the tool list, so Claude Code runs them
   alongside an open question and in plan mode;
 - `sessions`, `read` and `wait`, which list, read and wait on the
@@ -239,7 +240,20 @@ colour scheme. An image's size is a whole number of pixels or a
 percentage, and no image is drawn wider than the document. An image
 there loads only from where one written in Markdown may: an address on
 the web, an image written into the document itself, or a file of the
-document's own project, named by its path from the document. Such a file
+document's own project, named by its path from the document. An image
+from the web is not fetched until the user asks for it, since a document
+can carry data out in an image's address: in its place the document says
+an image from that host was not loaded, shows the address in full, and
+offers Load, and a line above the document offers Load all when it holds
+back more than one. A picture is held back and loaded as one. What was
+loaded stays loaded, by address, while the document is open in that
+view, also when it changes on disk and is drawn again, while any new
+address waits; it is forgotten when the document closes or the app
+restarts. A Mermaid diagram in a document, or a diagram file, that names
+an address on the web anywhere is shown as its source, with Draw to draw
+it, since drawing it could fetch from there. An address with no scheme
+that starts with two slashes, an absolute path, and any scheme but
+`http`, `https` and `data:` images show as their text. Such a file
 is drawn only when it is still inside the project once its links are
 followed, is an image no larger than any file the viewer shows, and is
 not hidden, though a document inside a hidden folder may draw the images
