@@ -17,8 +17,10 @@ vi.mock("@tauri-apps/api/event", () => ({
   listen: (...args: unknown[]) => listen(...args),
 }));
 
-/** The real seam, talking to Tauri, which is mocked. */
+/** The real seam, talking to Tauri, which is mocked. The seam is loaded
+    afresh, since the shared setup loads it before this file's mocks apply. */
 async function tauri() {
+  vi.resetModules();
   (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {};
   const { core } = await import("$lib/core");
   return core();
