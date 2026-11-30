@@ -811,6 +811,12 @@ fn a_held_lead_goes_on_and_a_hand_over_is_refused_until_the_gates_pass() {
 
     waive(home.path(), "lead", 1, "Checked it myself.").unwrap();
     assert_eq!(stop_held(home.path(), "lead"), None);
+    let uncommitted = command_held(home.path(), "lead", "git push").unwrap();
+    assert!(
+        uncommitted.starts_with("Sending is held: the work in "),
+        "the commit that goes out is not what the user checked: {uncommitted}"
+    );
+    commit(&dir);
     assert_eq!(command_held(home.path(), "lead", "git push"), None);
 }
 
