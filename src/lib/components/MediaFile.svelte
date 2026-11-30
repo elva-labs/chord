@@ -16,7 +16,8 @@
    * A document's images from the web are held back until the user loads
    * them, one at a time or all at once. What they allowed lasts while this
    * view shows the same file, by address, so the file drawn again after a
-   * change keeps what was allowed and holds back any new address. A diagram is drawn where
+   * change keeps what was allowed and holds back any new address; it is
+   * forgotten once the view shows another file. A diagram is drawn where
    * nothing can be fetched (see `renderDiagram`), so it is never held.
    */
 
@@ -48,6 +49,15 @@
       they were allowed in. */
   let allowance = $state({ path: "", images: new Set<string>() });
   let images = $derived(allowance.path === path ? allowance.images : new Set<string>());
+
+  // Another file forgets what was allowed in the last one, so coming back
+  // to it holds its images again.
+  $effect(() => {
+    const now = path;
+    untrack(() => {
+      if (allowance.path !== now) allowance = { path: now, images: new Set() };
+    });
+  });
 
   function allowImages(addresses: string[]) {
     allowance = { path, images: new Set([...images, ...addresses]) };
