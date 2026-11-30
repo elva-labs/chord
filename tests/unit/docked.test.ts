@@ -653,6 +653,22 @@ describe("a question the session's agent waits on", () => {
     expect(linkFor(session.key).conversation.open).toEqual([]);
   });
 
+  it("leaves a subagent's question open when the user sends a message, which waits behind it", async () => {
+    const { session, handle, request } = await asking();
+    const call = fake.startTool(handle, "Agent", { description: "Look around" });
+    const asked = fake.question(
+      handle,
+      [{ header: "Stage", question: "Which stage?", options: [{ label: "dev", description: "" }], multiple: false }],
+      call,
+    );
+    const id = send(session.key, "Green, and make it bold");
+    await settle();
+    expect(sends()).toEqual([
+      { method: "send", id: handle, message: id, text: "Green, and make it bold", images: [], answering: [request] },
+    ]);
+    expect(linkFor(session.key).conversation.open.map((open) => open.request)).toEqual([asked]);
+  });
+
   it("leaves a permission open when the user sends a message, which waits behind it", async () => {
     const session = await integrated("Clean up");
     const handle = handleOf(session.key)!;

@@ -306,12 +306,14 @@ export interface FakeIntegrated {
       readsOnly?: boolean;
     },
   ): string;
-  /** Asks questions; returns the request's id. A question takes the
-      user's own words and is not secret unless it says otherwise. */
+  /** Asks questions, from within the subagent call `parent` where one is
+      given; returns the request's id. A question takes the user's own
+      words and is not secret unless it says otherwise. */
   question(
     id: string,
     questions: (Omit<IntegratedQuestion, "secret" | "other"> &
       Partial<Pick<IntegratedQuestion, "secret" | "other">>)[],
+    parent?: string | null,
   ): string;
   /** A tool call started; returns its id. */
   startTool(
@@ -1286,10 +1288,10 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
       return request;
     },
 
-    question(id, asking) {
+    question(id, asking, parent = null) {
       const request = `request-${++requests}`;
       const questions = asking.map((question) => ({ secret: false, other: true, ...question }));
-      fake.emit(id, { type: "questionAsked", request, call: null, parent: null, questions });
+      fake.emit(id, { type: "questionAsked", request, call: null, parent, questions });
       return request;
     },
 

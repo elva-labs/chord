@@ -1543,12 +1543,16 @@ export function send(
   // The user's own message while the agent waits on questions of its own
   // is their reply to every one of them, where the agent takes one so:
   // each is settled with no answer and the agent reads the message in
-  // that turn. A permission request stays open, and the message waits
-  // behind it.
+  // that turn. The message goes to the main thread, so a subagent's
+  // question stays open, as a permission request does, and the message
+  // waits behind it.
   const answering =
     from === null && !command
       ? link.conversation.open
-          .filter((request) => request.asked.type === "questionAsked" && !request.answering)
+          .filter(
+            (request) =>
+              request.asked.type === "questionAsked" && request.asked.parent === null && !request.answering,
+          )
           .map((request) => request.request)
       : [];
   core()
