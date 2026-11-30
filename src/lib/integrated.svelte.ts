@@ -1540,21 +1540,7 @@ export function send(
       line === null ? null : line.length > NAME_LENGTH ? `${line.slice(0, NAME_LENGTH - 1)}…` : line;
     if (title !== null && !nameTaken(title, key) && !reservedName(title)) namedForNow(key, title);
   }
-  // The user's own message while the agent waits on questions of its own
-  // is their reply to every one of them, where the agent takes one so:
-  // each is settled with no answer and the agent reads the message in
-  // that turn. The message goes to the main thread, so a subagent's
-  // question stays open, as a permission request does, and the message
-  // waits behind it.
-  const answering =
-    from === null && !command
-      ? link.conversation.open
-          .filter(
-            (request) =>
-              request.asked.type === "questionAsked" && request.asked.parent === null && !request.answering,
-          )
-          .map((request) => request.request)
-      : [];
+  const answering = from === null && !command ? questionsAMessageAnswers(link) : [];
   core()
     .integratedSend(link.handle, id, text, sent, answering)
     .catch((error) => {
@@ -2396,6 +2382,18 @@ export function answer(key: string, request: string, choice: PermissionChoice, w
   core()
     .integratedAnswer(link.handle, request, choice, words?.trim() ? words.trim() : undefined)
     .catch((error) => link.conversation.answering(request, false, message(error)));
+}
+
+/** The questions the user's own message would answer, by request: those
+    the agent waits on in its own thread with no answer on its way. Where
+    the agent takes one so, each is settled with no answer and the agent
+    reads the message in that turn. The message goes to the main thread, so
+    a subagent's question stays open, as a permission request does, and the
+    message waits behind it. */
+export function questionsAMessageAnswers(link: Link): string[] {
+  return link.conversation.open
+    .filter((request) => request.asked.type === "questionAsked" && request.asked.parent === null && !request.answering)
+    .map((request) => request.request);
 }
 
 /** What the user has picked and written so far of the question `request`
