@@ -330,6 +330,13 @@ pub trait AgentAdapter: Send + Sync {
         None
     }
 
+    /// How the usage limits of the harness's accounts are read, for a
+    /// harness whose limits Chord reads. They are held under the harness's
+    /// directory for the account.
+    fn limits(&self) -> Option<&'static dyn crate::limits::Reader> {
+        None
+    }
+
     /// Whether the agent takes a fresh session's id from the workbench,
     /// which then chooses it. When it does not, the agent mints one and the
     /// workbench has to find it afterwards.
@@ -1078,6 +1085,10 @@ impl AgentAdapter for ClaudeCode {
     fn installer(&self) -> Option<&'static dyn crate::installer::Installer> {
         Some(&crate::installer::CLAUDE_CODE_INSTALLER)
     }
+
+    fn limits(&self) -> Option<&'static dyn crate::limits::Reader> {
+        Some(&crate::limits::CLAUDE_CODE_LIMITS)
+    }
 }
 
 /// Codex CLI: a full-screen TUI like Claude Code, run the same way, or an
@@ -1248,6 +1259,10 @@ impl AgentAdapter for Codex {
 
     fn installer(&self) -> Option<&'static dyn crate::installer::Installer> {
         Some(&crate::installer::CODEX_INSTALLER)
+    }
+
+    fn limits(&self) -> Option<&'static dyn crate::limits::Reader> {
+        Some(&crate::limits::CODEX_LIMITS)
     }
 
     fn takes_id(&self) -> bool {

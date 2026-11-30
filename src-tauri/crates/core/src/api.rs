@@ -1930,7 +1930,7 @@ impl Core {
 
     /// The directory an agent keeps the account in whose configuration
     /// directory is given, or its own, which its limits are held under.
-    /// None for an agent with no limits read here.
+    /// None for an agent whose adapter reads no limits.
     fn limits_dir(
         &self,
         agent: &str,
@@ -1938,11 +1938,13 @@ impl Core {
         vars: &HashMap<String, String>,
     ) -> Option<PathBuf> {
         let home = self.home.as_deref()?;
-        match agent {
-            "claude-code" => Some(account::claude_dir(home, config_dir, vars)),
-            "codex" => Some(account::codex_home(home, config_dir, vars)),
-            _ => None,
-        }
+        let adapter = adapter_for(agent).filter(|adapter| adapter.limits().is_some())?;
+        Some(account::harness_dir(
+            adapter.harness(),
+            home,
+            config_dir,
+            vars,
+        ))
     }
 
     /// Whether an integrated session is running.
@@ -5146,6 +5148,132 @@ mod tests {
                 "{agent}"
             );
             assert_eq!(spent(agent, None, None), (vec![], None, false), "{agent}");
+        }
+    }
+
+    /// A harness Chord does not drive whose adapter reads its limits, each
+    /// read answering with the account's directory as its plan.
+    struct Metered;
+    static METERED_HARNESS: adapter::Harness = adapter::Harness {
+        id: "metered",
+        product: "Metered",
+        name: "Metered",
+        binary: "metered",
+        dir_var: "METERED_HOME",
+        default_dir: ".metered",
+        ..FIXED_HARNESS
+    };
+    static METERED: Metered = Metered;
+
+    impl adapter::AgentAdapter for Metered {
+        fn harness(&self) -> &'static adapter::Harness {
+            &METERED_HARNESS
+        }
+        fn detect(&self, _vars: &HashMap<String, String>) -> Option<PathBuf> {
+            None
+        }
+        fn launch(&self, _ctx: &LaunchCtx, _session: &str) -> Result<Surface, String> {
+            Err("not started here".into())
+        }
+        fn resume(&self, _ctx: &LaunchCtx, _session: &str) -> Result<Surface, String> {
+            Err("not started here".into())
+        }
+        fn limits(&self) -> Option<&'static dyn crate::limits::Reader> {
+            Some(&METERED)
+        }
+    }
+
+    impl crate::limits::Reader for Metered {
+        fn read(
+            &self,
+            _env: &HashMap<String, String>,
+            config_dir: Option<&Path>,
+            _folder: &Path,
+            _deadline: std::time::Instant,
+        ) -> Result<crate::integrated::Event, String> {
+            Ok(crate::integrated::Event::Limits {
+                agent: "metered".into(),
+                plan: Some(
+                    config_dir.map_or("own".into(), |dir| dir.to_string_lossy().to_string()),
+                ),
+                windows: vec![],
+                read_at: Some(1),
+                taken_at: 1,
+            })
+        }
+    }
+
+    /// The plan a limits event says, where it is one.
+    fn plan_of(event: Option<crate::integrated::Event>) -> Option<String> {
+        match event {
+            Some(crate::integrated::Event::Limits { plan, .. }) => plan,
+            _ => None,
+        }
+    }
+
+    /// A harness's limits are read through its adapter and held under its
+    /// directory for the account, with no edit to the code that asks for
+    /// them; one whose adapter reads none answers as an unknown id does.
+    #[test]
+    fn a_harness_s_limits_are_read_and_held_as_its_adapter_says() {
+        adapter::added::add(&METERED);
+        adapter::added::add(&FIXED);
+        let home = Scratch::new("api-limits-added");
+        let core = core_at(&home);
+        let vars = HashMap::new();
+        assert_eq!(
+            core.limits_dir("metered", None, &vars),
+            Some(home.join(".metered"))
+        );
+        let account = home.join("metered-work");
+        assert_eq!(
+            core.limits_dir("metered", Some("~/metered-work"), &vars),
+            Some(account.clone())
+        );
+        // An account whose directory is not there is never read.
+        assert_eq!(
+            core.account_limits("metered", Some("~/metered-gone"), true, true, None),
+            None
+        );
+        std::fs::create_dir_all(&account).unwrap();
+        let read = core.account_limits("metered", Some("~/metered-work"), true, true, None);
+        assert_eq!(plan_of(read), Some(account.to_string_lossy().to_string()));
+        // Held for the account once read.
+        let held = core.account_limits("metered", Some("~/metered-work"), false, false, None);
+        assert_eq!(plan_of(held), Some(account.to_string_lossy().to_string()));
+        let folder = Scratch::new("api-limits-added-folder");
+        assert_eq!(
+            plan_of(
+                crate::limits::read(
+                    "metered",
+                    &vars,
+                    None,
+                    &folder,
+                    std::time::Duration::from_secs(1)
+                )
+                .ok()
+            ),
+            Some("own".to_string())
+        );
+        // One whose adapter reads none, and an id no adapter has.
+        for agent in ["fixed", "nobody"] {
+            assert_eq!(core.limits_dir(agent, None, &vars), None, "{agent}");
+            assert_eq!(
+                core.account_limits(agent, None, true, true, None),
+                None,
+                "{agent}"
+            );
+            assert_eq!(
+                crate::limits::read(
+                    agent,
+                    &vars,
+                    None,
+                    &folder,
+                    std::time::Duration::from_secs(1)
+                )
+                .unwrap_err(),
+                format!("no limits are read for {agent}")
+            );
         }
     }
 }
