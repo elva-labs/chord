@@ -2832,6 +2832,79 @@ fn only_the_lead_keeps_and_only_while_its_run_holds() {
     );
 }
 
+/// The reviewer's verdict asking for changes to the change in `folder` as
+/// it stands now.
+fn asked_in(home: &Path, folder: &Path) -> Result<Vec<GateState>, String> {
+    let change = read_now(home, Some(folder));
+    let read = Read::Change {
+        folder: Some(folder),
+        change: &change,
+    };
+    verdict(home, "rev", read, false, "Fix it.", "", None)
+}
+
+#[test]
+fn a_gate_counts_its_rounds_in_each_folder_and_waits_for_the_user_only_where_it_reached_them() {
+    let (home, dir) = started("rounds-two", QUICK_FIX, &[("rev", "Reviewer", true)]);
+    let tree_dir = worktree(&dir, "work");
+    join(
+        home.path(),
+        "lead",
+        "dev",
+        "Developer",
+        &tree_dir,
+        None,
+        false,
+        "",
+    )
+    .unwrap();
+    write(&dir, "src/main.rs", "fn main() { lead() }\n");
+    asked_in(home.path(), &dir).unwrap();
+    for round in 1..=ROUNDS {
+        write(&tree_dir, "src/main.rs", &format!("// round {round}\n"));
+        asked_in(home.path(), &tree_dir).unwrap();
+    }
+    let gate = change_gate(home.path());
+    assert_eq!(gate.asks, ROUNDS, "the most in one folder");
+    assert!(!gate.at_limit, "the lead's folder goes on");
+    let asks: Vec<(u32, bool)> = gate.folders.iter().map(|f| (f.asks, f.at_limit)).collect();
+    assert_eq!(asks, [(1, false), (ROUNDS, true)]);
+    assert_eq!(
+        gate.reason,
+        format!(
+            "Reviewer asked for changes to the change in {}",
+            dir.display()
+        ),
+        "the reason is where the lead can move the gate"
+    );
+    let now = state(home.path(), "lead").unwrap().unwrap();
+    assert!(!now.waits_for_the_user());
+    assert!(stop_held(home.path(), "lead").is_some());
+
+    let refused = given_in(home.path(), Some(&tree_dir)).unwrap_err();
+    assert_eq!(
+        refused,
+        format!(
+            "Reviewer's gate asked for changes to the change in {} as many times as its rounds and waits for the user there, so it takes no verdict there.",
+            tree_dir.display()
+        )
+    );
+    given_in(home.path(), Some(&dir)).unwrap();
+    write(&dir, "src/main.rs", "fn main() { lead2() }\n");
+    kept_in(home.path(), &dir, "A rename.").unwrap();
+    let gate = change_gate(home.path());
+    assert!(gate.at_limit, "only the folder at its limit holds");
+    assert!(
+        gate.reason.contains("3 times; the gate waits for the user"),
+        "{}",
+        gate.reason
+    );
+    let now = state(home.path(), "lead").unwrap().unwrap();
+    assert!(now.waits_for_the_user());
+    assert_eq!(stop_held(home.path(), "lead"), None);
+    let _ = std::fs::remove_dir_all(&tree_dir);
+}
+
 #[test]
 fn a_keep_in_two_folders_names_the_folder_and_the_gate_stands_kept_once_none_is_open() {
     let (home, dir) = started("keep-two", QUICK_FIX, &[("rev", "Reviewer", true)]);

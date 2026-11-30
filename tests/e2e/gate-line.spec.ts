@@ -347,6 +347,34 @@ test("names the folder a keep is in when the gate is judged in more than one", a
   await expect(row).toContainText("api: out of date");
 });
 
+test("names the folder a gate waits for the user in and counts its asks there", async ({ page }) => {
+  const own = await open(page);
+  await page.evaluate((own) => {
+    const w = window as unknown as {
+      __runs: Record<string, { gates: Record<string, unknown>[] }>;
+      __runChanged: (changed: { lead: string }) => void;
+    };
+    Object.assign(w.__runs[own].gates[1], {
+      standing: "waiting",
+      asks: 3,
+      atLimit: false,
+      reason: "Reviewer has not approved the change in /projects/demo yet",
+      verdict: { id: "v2", gate: 2, token: "reviewer-token", agent: "Reviewer", agentVersion: null, on: "beefcafe", plan: null, folder: "/projects/api", brief: "", approved: false, findings: "Fix it.", followUps: "", tree: null, at: 1_790_000_000 },
+      folders: [
+        { folder: "/projects/demo", standing: "waiting", reason: "Reviewer has not approved the change in /projects/demo yet", asks: 0, atLimit: false },
+        { folder: "/projects/api", standing: "waiting", reason: "Reviewer asked for changes to the change in /projects/api 3 times; the gate waits for the user, who may waive it", asks: 3, atLimit: true },
+      ],
+    });
+    w.__runChanged({ lead: own });
+  }, own);
+  await page.getByTestId("gate-line-toggle").click();
+  const row = page.getByTestId("gate-row").nth(1);
+  await expect(row).toContainText("demo: waiting");
+  await expect(row).toContainText("api: waits for you");
+  await row.getByTestId("gate-open").click();
+  await expect(page.getByTestId("gate-record-foot")).toHaveText("Asked for changes at most 3 times in one folder");
+});
+
 test("says Copied once a gate's summary is copied", async ({ page }) => {
   await open(page);
   await page.getByTestId("gate-line-toggle").click();

@@ -780,7 +780,7 @@ pub fn lead_instructions(team: &Team) -> String {
         if team.gates.iter().any(|gate| gate.when == When::Change) {
             lines.push(KEEP_OR_ASK.into());
         }
-        lines.push(format!("A gate that asked for changes {ROUNDS} times waits for the user, who alone may let it pass. When every gate stands approved, or waits for the user, report to the user."));
+        lines.push(format!("A gate that asked for changes {ROUNDS} times on the plan, or in one folder, waits for the user there, who alone may let it pass. When every gate stands approved, or waits for the user, report to the user."));
     }
     let numbered: Vec<String> = lines
         .iter()

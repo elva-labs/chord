@@ -26,8 +26,9 @@ A gate may name paths, as globs relative to the project such as `infra/**`,
 and then holds only when the plan or the change touches one of them. In a
 glob, `*` stands for any characters within one part of a path, `?` for one
 character, and a part that is `**` for any number of parts. A gate may ask
-for changes three times, and then waits for the user; the team does not
-set it either.
+for changes three times on the plan, and three times on the change in
+each folder, and then waits for the user there; the team does not set it
+either.
 
 Chord ships two teams:
 
@@ -190,7 +191,12 @@ approved only once it is approved or kept in each of them. Kept in one and
 approved in another, it stands kept.
 
 A gate that has asked for changes as many times as it may takes no more
-verdicts and waits for the user, whose waiver is the only way past it.
+verdicts and waits for the user, whose waiver is the only way past it. On
+the change it counts its asks in each folder on its own: a folder where it
+reached its limit waits for the user, and takes no verdict or keep, while
+it goes on in the others. It waits for the user as a whole once every
+folder it holds in has reached its limit. The `gates` tool and the window
+say which folder waits.
 Gates are never taken away from a run, and none of the run's tools waives
 one: the user waives a gate in the window, with a reason, as
 [in the window](#in-the-window) describes.
@@ -218,8 +224,8 @@ The lead keeps an approval only where:
   that the lead asks the gate's agent again, so one review never stands in
   for a series of changes;
 - the user has not waived the gate, and it has not asked for changes as
-  many times as its rounds, so a gate waiting for the user stays the
-  user's;
+  many times as its rounds in the folder, so a gate waiting for the user
+  there stays the user's;
 - agents and teams are switched on, and the run is going on.
 
 A gate out of date in more than one folder is kept in one at a time, and
@@ -265,7 +271,10 @@ check and not in its colour. The lead's reason for a keep shows under the
 gate, naming the folder kept in where the gate is judged in more than one. A
 gate with a verdict opens its record: which agent approved or asked for
 changes on what, the findings, the follow-ups, the lead's keep and when it
-was made, and the rest behind Details, with Copy summary. A member whose
+was made, how many times it asked for changes, in the folder it asked most
+in where it is judged in several, and the rest behind Details, with Copy
+summary. A gate judged in several folders lists how it stands in each, and
+names a folder where it waits for the user. A member whose
 lead has no row in the window offers End run, which asks first and then ends
 the run by its lead, and says so when the run cannot be ended. The line is
 read again when the run moves, once for a burst of moves, after a waiver or
