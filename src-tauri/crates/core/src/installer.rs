@@ -74,8 +74,9 @@ pub trait Installer: Send + Sync {
     /// by.
     fn has_hooks(&self, home: &Path, folder: &Path) -> bool;
 
-    /// The harness's part in the status of each project, in the order
-    /// given.
+    /// The harness's part in the status of each project: one entry for
+    /// each project, in the order given. A shorter answer reads as not
+    /// installed for the projects it leaves out.
     fn status(&self, ctx: &InstallCtx, projects: &[PathBuf]) -> Vec<Part>;
 
     /// Whether a turn of the harness's in a terminal in `folder` is heard

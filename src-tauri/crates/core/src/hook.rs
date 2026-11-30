@@ -623,10 +623,15 @@ pub fn status_many(
         .iter()
         .enumerate()
         .map(|(n, project)| {
-            let installed = parts.iter().all(|part| part[n].installed);
+            let installed = parts
+                .iter()
+                .all(|part| part.get(n).is_some_and(|one| one.installed));
             HookStatus {
                 installed,
-                outdated: installed && parts.iter().any(|part| part[n].outdated),
+                outdated: installed
+                    && parts
+                        .iter()
+                        .any(|part| part.get(n).is_some_and(|one| one.outdated)),
                 settings: first
                     .map(|installer| installer.settings(project))
                     .unwrap_or_default()
@@ -4185,6 +4190,98 @@ mod tests {
         ) -> Result<crate::adapter::Surface, String> {
             Err("not started here".into())
         }
+    }
+
+    /// A harness whose installer answers a status for no project at all.
+    struct Short;
+    static SHORT_HARNESS: crate::adapter::Harness = crate::adapter::Harness {
+        id: "short",
+        product: "Short",
+        name: "Short",
+        binary: "short",
+        dir_var: "SHORT_HOME",
+        default_dir: ".short",
+        caps: crate::adapter::Caps {
+            resumable: false,
+            titles: false,
+            acp: false,
+            integrated: false,
+        },
+    };
+    static SHORT: Short = Short;
+
+    impl crate::adapter::AgentAdapter for Short {
+        fn harness(&self) -> &'static crate::adapter::Harness {
+            &SHORT_HARNESS
+        }
+        fn detect(&self, _vars: &HashMap<String, String>) -> Option<PathBuf> {
+            None
+        }
+        fn launch(
+            &self,
+            _ctx: &crate::adapter::LaunchCtx,
+            _session: &str,
+        ) -> Result<crate::adapter::Surface, String> {
+            Err("not started here".into())
+        }
+        fn resume(
+            &self,
+            _ctx: &crate::adapter::LaunchCtx,
+            _session: &str,
+        ) -> Result<crate::adapter::Surface, String> {
+            Err("not started here".into())
+        }
+        fn installer(&self) -> Option<&'static dyn Installer> {
+            Some(&SHORT)
+        }
+    }
+
+    impl Installer for Short {
+        fn files(&self) -> &'static [&'static str] {
+            &[]
+        }
+        fn settings(&self, folder: &Path) -> PathBuf {
+            folder.join(".short/hooks")
+        }
+        fn add_hooks(
+            &self,
+            _ctx: &InstallCtx,
+            _folder: &Path,
+            _leave: &[&str],
+        ) -> Result<(), String> {
+            Ok(())
+        }
+        fn has_hooks(&self, _home: &Path, _folder: &Path) -> bool {
+            true
+        }
+        fn status(&self, _ctx: &InstallCtx, _projects: &[PathBuf]) -> Vec<Part> {
+            Vec::new()
+        }
+        fn hears_turns(&self, _home: &Path, _folder: &Path) -> bool {
+            false
+        }
+        fn points_at(
+            &self,
+            _home: &Path,
+            _env: &HashMap<String, String>,
+            _dir: &Path,
+            _config_dir: Option<&str>,
+            _command: &str,
+        ) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    fn an_installer_that_answers_too_few_projects_reads_as_not_installed() {
+        let (home, project) = fixture("installer-short");
+        crate::adapter::added::add(&SHORT);
+        let other = project.join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        let answers = status_many(&home, &[project.to_path_buf(), other], &[], &HashMap::new());
+        assert_eq!(answers.len(), 2);
+        assert!(answers.iter().all(|answer| !answer.installed));
+        assert!(answers.iter().all(|answer| !answer.outdated));
     }
 
     #[test]
