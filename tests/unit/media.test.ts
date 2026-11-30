@@ -12,6 +12,7 @@ import {
   media,
   openItem,
   ownerFor,
+  heldIn,
   presented,
   render,
   renderSaid,
@@ -422,6 +423,7 @@ describe("presenting", () => {
   it("lets a link point only at the web, and an image only at the web or data", () => {
     const html = render(
       '[run](javascript:alert(1)) [site](https://example.com "Ex") [mail](mailto:a@b.c)\n\n![x](javascript:alert(2)) ![y](https://example.com/y.png)',
+      new Set(["https://example.com/y.png"]),
     );
     expect(html).not.toContain("javascript:");
     expect(html).toMatch(/<p>run <a /);
@@ -715,6 +717,10 @@ describe("a command the agent writes for the user to run", () => {
   });
 });
 
+/** Every address on the web allowed, for the tests of what else a document
+    draws. */
+const EVERY = { has: () => true } as unknown as ReadonlySet<string>;
+
 describe("what Markdown may draw", () => {
   /** What Markdown draws, and the HTML written in it. */
   const DRAWN = new Set(
@@ -768,13 +774,15 @@ describe("what Markdown may draw", () => {
   it("draws only the elements it allows, with no handlers and no scripted links", () => {
     for (const markdown of PAYLOADS)
       for (const [html, sourced, linked] of [
-        [render(markdown), /^(?:https?:|data:image\/)/, /^(?:https?:|mailto:|#)/],
+        [render(markdown), /^data:image\//, /^(?:https?:|mailto:|#)/],
+        [render(markdown, EVERY), /^(?:https?:|data:image\/)/, /^(?:https?:|mailto:|#)/],
         [renderSaid(markdown), /^data:image\//, /^https?:\/\//],
       ] as const) {
         const box = document.createElement("div");
         box.innerHTML = html;
         for (const element of box.querySelectorAll("*")) {
-          expect(DRAWN.has(element.tagName) || element.matches("span.goes, span.line, div.code"), `${element.tagName} from ${markdown}`).toBe(true);
+          const placeholder = element.closest("span.held") !== null;
+          expect(DRAWN.has(element.tagName) || placeholder || element.matches("span.goes, span.line, div.code"), `${element.tagName} from ${markdown}`).toBe(true);
           expect(element.hasAttribute("style"), `style from ${markdown}`).toBe(false);
           const sources = [
             element.getAttribute("src"),
@@ -820,15 +828,18 @@ describe("what Markdown may draw", () => {
 });
 
 describe("the HTML a document may draw", () => {
+  /** A document drawn with every image from the web allowed: what is
+      held back until the user allows it is tested on its own. */
   const drawn = (markdown: string) => {
     const box = document.createElement("div");
-    box.innerHTML = render(markdown);
+    box.innerHTML = render(markdown, EVERY);
     return box;
   };
   /** A document of the project at /one loaded as the viewer loads it,
-      its images read from the project. */
+      its images read from the project and every image from the web
+      allowed. */
   const loaded = async (path: string) => {
-    const read = await load(path, "/one");
+    const read = await load(path, "/one", undefined, null, EVERY);
     const box = document.createElement("div");
     box.innerHTML = "html" in read ? read.html : "";
     return box;
@@ -1117,6 +1128,168 @@ describe("the HTML a document may draw", () => {
     expect(image?.getAttribute("alt")).toBe('say "hi" <b>');
     expect(box.querySelector("a")?.textContent).toBe("u");
     expect(box.querySelector("b")).toBeNull();
+  });
+});
+
+describe("an image from the web in a document", () => {
+  const drawn = (markdown: string, allowed?: ReadonlySet<string>) => {
+    const box = document.createElement("div");
+    box.innerHTML = render(markdown, allowed);
+    return box;
+  };
+
+  /** Every address an element of `box` would load from or link to, by
+      attribute, other than a link's `href`, which loads nothing until it
+      is followed and then opens outside, or its title, and a
+      placeholder's own list. */
+  const loads = (box: HTMLElement) =>
+    [...box.querySelectorAll("*")].flatMap((element) =>
+      [...element.attributes]
+        .filter((attribute) => !(element.tagName === "A" && ["href", "title"].includes(attribute.name)) && attribute.name !== "data-held")
+        .map((attribute) => attribute.value)
+        .filter((value) => /https?:|\/\/|url\(/i.test(value)),
+    );
+
+  const held = (box: HTMLElement) =>
+    [...box.querySelectorAll<HTMLElement>("[data-held]")].map((one) => JSON.parse(one.dataset.held!) as string[]);
+
+  it.each([
+    ["https", "![a](https://track.example/p.png?d=secret)", "https://track.example/p.png?d=secret"],
+    ["http", "![a](http://track.example/p.png)", "http://track.example/p.png"],
+    ["any case", "![a](HTTPS://track.example/p.png)", "HTTPS://track.example/p.png"],
+    ["no slashes", "![a](https:track.example/p.png)", "https:track.example/p.png"],
+    ["angle brackets", "![a](<https://track.example/a b.png>)", "https://track.example/a b.png"],
+    ["a reference", "![a][r]\n\n[r]: https://track.example/r.png", "https://track.example/r.png"],
+    ["a title", '![a](https://track.example/t.png "T")', "https://track.example/t.png"],
+    ["HTML", '<img src="https://track.example/h.png" alt="a">', "https://track.example/h.png"],
+    ["HTML unquoted", "<img src=https://track.example/u.png>", "https://track.example/u.png"],
+    ["HTML in capitals", '<IMG SRC="https://track.example/c.png">', "https://track.example/c.png"],
+    ["HTML spelled in references", '<img src="&#104;ttps&#58;//track.example/e.png">', "https://track.example/e.png"],
+    ["HTML with spaces", '<img src="  https://track.example/s.png  ">', "https://track.example/s.png"],
+    ["HTML in a link", '[![a](https://track.example/l.png)](https://example.com)', "https://track.example/l.png"],
+  ])("holds back an image by %s, fetching nothing", (_, markdown, address) => {
+    const box = drawn(markdown);
+    expect(box.querySelector("img, source"), markdown).toBeNull();
+    expect(loads(box), markdown).toEqual([]);
+    expect(held(box), markdown).toEqual([[address]]);
+    expect(heldIn(markdown)).toEqual([address]);
+  });
+
+  it.each([
+    ["protocol-relative", "![a](//track.example/p.png)"],
+    ["protocol-relative HTML", '<img src="//track.example/p.png">'],
+    ["backslashes", "![a](\\\\track.example\\p.png)"],
+    ["an absolute path", "![a](/etc/a.png)"],
+    ["a file address", "![a](file:///etc/a.png)"],
+    ["FTP", "![a](ftp://track.example/a.png)"],
+    ["a scheme split by a tab", '<img src="ht&#9;tps://track.example/a.png">'],
+  ])("shows an image by %s as its text, holding nothing", (_, markdown) => {
+    const box = drawn(markdown);
+    expect(box.querySelector("img, source"), markdown).toBeNull();
+    expect(loads(box), markdown).toEqual([]);
+    expect(held(box), markdown).toEqual([]);
+  });
+
+  it("draws an image written into the document as before", () => {
+    const box = drawn('![dot](data:image/png;base64,AAAA) <img src="data:image/gif;base64,R0lGOD" alt="g">');
+    expect([...box.querySelectorAll("img")].map((image) => image.getAttribute("src"))).toEqual([
+      "data:image/png;base64,AAAA",
+      "data:image/gif;base64,R0lGOD",
+    ]);
+    expect(held(box)).toEqual([]);
+  });
+
+  it.each([
+    ["a srcset on an image", '<img src="data:image/png;base64,AA==" srcset="https://track.example/2x.png 2x">'],
+    ["a video's poster", '<video poster="https://track.example/p.png" src="https://track.example/v.mp4"></video>'],
+    ["a sound", '<audio src="https://track.example/a.mp3" autoplay></audio>'],
+    ["a frame", '<iframe src="https://track.example/"></iframe>'],
+    ["an object", '<object data="https://track.example/o.svg"></object>'],
+    ["an embed", '<embed src="https://track.example/e.svg">'],
+    ["a preload", '<link rel="preload" as="image" href="https://track.example/p.png">'],
+    ["a prefetch", '<link rel="prefetch" href="https://track.example/p.png">'],
+    ["a stylesheet", '<link rel="stylesheet" href="https://track.example/s.css">'],
+    ["a style element", "<style>@import url(https://track.example/s.css); p { background: url(https://track.example/b.png) }</style>"],
+    ["an inline style", '<p style="background-image: url(https://track.example/b.png)">x</p>'],
+    ["a background attribute", '<table background="https://track.example/b.png"><tr><td>x</td></tr></table>'],
+    ["an image input", '<input type="image" src="https://track.example/i.png">'],
+    ["SVG's image", '<svg><image href="https://track.example/i.png"/></svg>'],
+    ["SVG's use", '<svg><use xlink:href="https://track.example/s.svg#a"/></svg>'],
+    ["SVG's feImage", '<svg><filter><feImage href="https://track.example/f.png"/></filter></svg>'],
+    ["a meta refresh", '<meta http-equiv="refresh" content="0;url=https://track.example/">'],
+    ["a base", '<base href="https://track.example/">'],
+    ["a placeholder of its own", '<span class="held" data-held=\'["https://track.example/x.png"]\'><button class="held-load">Load</button></span>'],
+  ])("loads nothing from %s in its HTML", (_, html) => {
+    for (const allowed of [undefined, EVERY]) {
+      const box = drawn(`a ${html} b`, allowed);
+      expect(loads(box).filter((value) => !value.startsWith("data:")), html).toEqual([]);
+      expect(box.querySelector("video, audio, iframe, object, embed, link, style, svg, input, button, meta, base, [style], [background], [data-held]"), html).toBeNull();
+    }
+  });
+
+  it("holds a picture back as one: its sources and its image under one placeholder", () => {
+    const markdown = [
+      "<picture>",
+      '<source media="(prefers-color-scheme: dark)" srcset="https://track.example/dark.png 1x, https://track.example/dark2.png 2x">',
+      '<img src="https://track.example/light.png" alt="logo">',
+      "</picture>",
+    ].join("\n");
+    const box = drawn(markdown);
+    expect(box.querySelector("img, source")).toBeNull();
+    expect(loads(box)).toEqual([]);
+    expect(held(box)).toEqual([["https://track.example/dark.png", "https://track.example/dark2.png", "https://track.example/light.png"]]);
+    const all = new Set(held(box)[0]);
+    const allowed = drawn(markdown, all);
+    expect(allowed.querySelector("picture > source")?.getAttribute("srcset")).toBe(
+      "https://track.example/dark.png 1x, https://track.example/dark2.png 2x",
+    );
+    expect(allowed.querySelector("picture > img")?.getAttribute("src")).toBe("https://track.example/light.png");
+    expect(held(allowed)).toEqual([]);
+  });
+
+  it("draws a picture's image written into it, and holds back its sources from the web after it", () => {
+    const box = drawn(
+      '<picture><source media="(prefers-color-scheme: dark)" srcset="https://track.example/dark.png"><img src="data:image/png;base64,AA==" alt="logo"></picture>',
+    );
+    expect(box.querySelector("source")).toBeNull();
+    expect(box.querySelector("picture > img")?.getAttribute("src")).toBe("data:image/png;base64,AA==");
+    expect(held(box)).toEqual([["https://track.example/dark.png"]]);
+  });
+
+  it("draws an image whose address was allowed, and still holds back any other", () => {
+    const markdown = "![a](https://one.example/a.png) ![b](https://two.example/b.png) ![a again](https://one.example/a.png)";
+    expect(heldIn(markdown)).toEqual(["https://one.example/a.png", "https://two.example/b.png"]);
+    const box = drawn(markdown, new Set(["https://one.example/a.png"]));
+    expect([...box.querySelectorAll("img")].map((image) => image.getAttribute("alt"))).toEqual(["a", "a again"]);
+    expect(held(box)).toEqual([["https://two.example/b.png"]]);
+    expect(heldIn(markdown, new Set(["https://one.example/a.png"]))).toEqual(["https://two.example/b.png"]);
+  });
+
+  it("says what was held back, from which host, the address in full, and offers a button to load it", () => {
+    const address = "https://track.example/p.png?d=c2VjcmV0\u202e";
+    const box = drawn(`![the chart](${address.replace("\u202e", "%E2%80%AE")}) <img src="${address}" alt="">`);
+    const [named, bare] = [...box.querySelectorAll<HTMLElement>("[data-held]")];
+    expect(named.getAttribute("role")).toBe("group");
+    expect(named.querySelector(".held-what")?.textContent).toBe("The image \u201cthe chart\u201d from track.example");
+    expect(named.querySelector("code.held-address")?.textContent).toBe("https://track.example/p.png?d=c2VjcmV0%E2%80%AE");
+    const button = named.querySelector("button");
+    expect(button?.type).toBe("button");
+    expect(button?.getAttribute("aria-label")).toBe("Load the image from track.example");
+    expect(button?.textContent).toBe("Load");
+    expect(bare.querySelector(".held-what")?.textContent).toBe("An image from track.example");
+    // A character that changes how text reads without being seen is shown.
+    expect(bare.querySelector("code.held-address")?.textContent).toBe("https://track.example/p.png?d=c2VjcmV0\u27e8U+202E\u27e9");
+  });
+
+  it("holds back what a loaded document names on the web, and draws what was allowed", async () => {
+    project.documents.set("/one/web.md", "![a](https://track.example/a.png) ![b](https://track.example/b.png) ![c](docs/icon.png)");
+    const first = await load("/one/web.md", "/one");
+    expect("html" in first && first.held).toEqual(["https://track.example/a.png", "https://track.example/b.png"]);
+    expect("html" in first && first.html).not.toContain('src="https');
+    expect("html" in first && first.html).toContain('src="data:image/png');
+    const again = await load("/one/web.md", "/one", undefined, null, new Set(["https://track.example/b.png"]));
+    expect("html" in again && again.held).toEqual(["https://track.example/a.png"]);
+    expect("html" in again && again.html).toContain('<img src="https://track.example/b.png" alt="b">');
   });
 });
 
