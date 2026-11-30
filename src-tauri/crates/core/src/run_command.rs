@@ -279,7 +279,8 @@ fn gh_sends(words: &[&str]) -> Option<Vec<Sent>> {
             } else if !PR_CREATE_PLAIN.iter().any(|(known, _)| *known == name) {
                 return None;
             }
-        } else if let Some(flags) = word.strip_prefix('-').filter(|flags| !flags.is_empty()) {
+        } else {
+            let flags = word.strip_prefix('-').filter(|flags| !flags.is_empty())?;
             for (at, flag) in flags.char_indices() {
                 if PR_CREATE_VALUED.iter().any(|(_, short)| *short == flag) {
                     let attached = &flags[at + flag.len_utf8()..];
@@ -297,8 +298,6 @@ fn gh_sends(words: &[&str]) -> Option<Vec<Sent>> {
                     return None;
                 }
             }
-        } else {
-            return None;
         }
     }
     match heads.as_slice() {
