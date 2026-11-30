@@ -4051,6 +4051,7 @@ mod tests {
         binary: "staged",
         dir_var: "STAGED_HOME",
         default_dir: ".staged",
+        modes: &[],
         caps: crate::adapter::Caps {
             resumable: false,
             titles: false,
@@ -4177,6 +4178,7 @@ mod tests {
         binary: "bare",
         dir_var: "BARE_HOME",
         default_dir: ".bare",
+        modes: &[],
         caps: crate::adapter::Caps {
             resumable: false,
             titles: false,
@@ -4218,6 +4220,7 @@ mod tests {
         binary: "short",
         dir_var: "SHORT_HOME",
         default_dir: ".short",
+        modes: &[],
         caps: crate::adapter::Caps {
             resumable: false,
             titles: false,
