@@ -1575,11 +1575,9 @@ impl Core {
 
     /// What a conversation said and did before, read from where its agent
     /// keeps it under the account whose configuration directory is given,
-    /// or the agent's own: Claude Code's transcript of the session in the
-    /// project, or in the folder under it the session ran in, and Codex's
-    /// thread, through Codex itself. None for an agent whose history is not
-    /// read here; an error where the agent could not read it, or where
-    /// Claude Code has no transcript of the session under the directory.
+    /// or the agent's own, through the harness's records. None for an
+    /// agent whose history is not read here; an error where the agent could
+    /// not read it.
     pub fn integrated_history(
         &self,
         agent: &str,
@@ -1588,43 +1586,35 @@ impl Core {
         session: &str,
         config_dir: Option<&str>,
     ) -> Result<Option<crate::integrated::History>, String> {
-        let Some(home) = self.home.as_ref() else {
+        let Some((records, ctx)) = self.records(agent, config_dir) else {
             return Ok(None);
         };
-        let environment = env::environment();
-        match agent {
-            "claude-code" => {
-                let dir = account::claude_dir(home, config_dir, &environment.vars);
-                let Some(path) = crate::claude_history::find(&dir, project, cwd, session) else {
-                    return Err(format!(
-                        "Claude Code has no transcript of it in {}",
-                        account::shown(home, &dir)
-                    ));
-                };
-                // A conversation held at the point it went back to reads as
-                // far as that point.
-                let leaf = crate::claude_history::leaf(&path);
-                let at = self.held.at(session, leaf.as_deref());
-                Ok(Some(crate::claude_history::read_until(
-                    &path,
-                    at.as_deref(),
-                )))
-            }
-            "codex" => {
-                let config_dir = config_dir
-                    .filter(|dir| !dir.trim().is_empty())
-                    .map(|dir| account::expand(home, dir));
-                crate::codex_history::read_thread(
-                    &environment.vars,
-                    config_dir.as_deref(),
-                    project,
-                    cwd,
-                    session,
-                )
-                .map(Some)
-            }
-            _ => Ok(None),
-        }
+        records.history(&ctx, project, cwd, session).map(Some)
+    }
+
+    /// A harness's records and what they are read with under the account
+    /// whose configuration directory is given, or the harness's own. None
+    /// without a home, for an id no adapter has, and for a harness whose
+    /// records are not read here.
+    fn records(
+        &self,
+        agent: &str,
+        config_dir: Option<&str>,
+    ) -> Option<(
+        &'static dyn crate::records::Records,
+        crate::records::RecordsCtx<'_>,
+    )> {
+        let home = self.home.as_deref()?;
+        let adapter = adapter_for(agent)?;
+        let records = adapter.records()?;
+        let ctx = crate::records::RecordsCtx::new(
+            adapter.harness(),
+            home,
+            config_dir,
+            &env::environment().vars,
+            &self.held,
+        );
+        Some((records, ctx))
     }
 
     /// How a session's conversation is taken up again: whole, or for a
@@ -2191,19 +2181,9 @@ impl Core {
         agent: &str,
         config_dir: Option<&str>,
     ) -> Vec<transcripts::Transcript> {
-        let Some(home) = &self.home else {
-            return Vec::new();
-        };
-        match agent {
-            "claude-code" => transcripts::list(
-                &account::claude_dir(home, config_dir, &env::environment().vars),
-                project,
-            ),
-            "codex" => codex::list(
-                &account::codex_home(home, config_dir, &env::environment().vars),
-                project,
-            ),
-            _ => Vec::new(),
+        match self.records(agent, config_dir) {
+            Some((records, ctx)) => records.list(&ctx, project),
+            None => Vec::new(),
         }
     }
 
@@ -2215,19 +2195,9 @@ impl Core {
         agent: &str,
         config_dir: Option<&str>,
     ) -> Vec<Vec<transcripts::Transcript>> {
-        let Some(home) = &self.home else {
-            return vec![Vec::new(); projects.len()];
-        };
-        match agent {
-            "claude-code" => transcripts::list_many(
-                &account::claude_dir(home, config_dir, &env::environment().vars),
-                projects,
-            ),
-            "codex" => codex::list_many(
-                &account::codex_home(home, config_dir, &env::environment().vars),
-                projects,
-            ),
-            _ => vec![Vec::new(); projects.len()],
+        match self.records(agent, config_dir) {
+            Some((records, ctx)) => records.list_many(&ctx, projects),
+            None => vec![Vec::new(); projects.len()],
         }
     }
 
@@ -2235,18 +2205,8 @@ impl Core {
     /// index of their own rather than in the terminal title, and for Claude
     /// Code the name the user gave the session, which its transcript keeps.
     pub fn session_title(&self, agent: &str, id: &str, config_dir: Option<&str>) -> Option<String> {
-        let home = self.home.as_ref()?;
-        match agent {
-            "claude-code" => transcripts::given_name(
-                &account::claude_dir(home, config_dir, &env::environment().vars),
-                id,
-            ),
-            "codex" => codex::title_of(
-                &account::codex_home(home, config_dir, &env::environment().vars),
-                id,
-            ),
-            _ => None,
-        }
+        let (records, ctx) = self.records(agent, config_dir)?;
+        records.title(&ctx, id)
     }
 
     pub fn git_status(&self, root: &Path) -> Result<Vec<git::ChangedFile>, String> {
@@ -4604,5 +4564,182 @@ mod tests {
         assert_eq!(payload["id"], id);
         assert_eq!(payload["code"], 3);
         assert_eq!(payload["clean"], false);
+    }
+
+    /// A harness Chord does not drive, whose records are a fixed list, a
+    /// fixed title and a fixed history, and which sees the directory of the
+    /// account the call names.
+    struct Fixed;
+    static FIXED_HARNESS: adapter::Harness = adapter::Harness {
+        id: "fixed",
+        product: "Fixed",
+        name: "Fixed",
+        binary: "fixed",
+        dir_var: "FIXED_HOME",
+        default_dir: ".fixed",
+        caps: adapter::Caps {
+            resumable: true,
+            titles: true,
+            acp: false,
+            integrated: false,
+        },
+    };
+    static FIXED: Fixed = Fixed;
+
+    impl adapter::AgentAdapter for Fixed {
+        fn harness(&self) -> &'static adapter::Harness {
+            &FIXED_HARNESS
+        }
+        fn detect(&self, _vars: &HashMap<String, String>) -> Option<PathBuf> {
+            None
+        }
+        fn launch(&self, _ctx: &LaunchCtx, _session: &str) -> Result<Surface, String> {
+            Err("not started here".into())
+        }
+        fn resume(&self, _ctx: &LaunchCtx, _session: &str) -> Result<Surface, String> {
+            Err("not started here".into())
+        }
+        fn records(&self) -> Option<&'static dyn crate::records::Records> {
+            Some(&FIXED)
+        }
+    }
+
+    impl crate::records::Records for Fixed {
+        fn list_many(
+            &self,
+            ctx: &crate::records::RecordsCtx,
+            projects: &[PathBuf],
+        ) -> Vec<Vec<transcripts::Transcript>> {
+            projects
+                .iter()
+                .map(|project| {
+                    vec![transcripts::Transcript {
+                        id: "s-1".into(),
+                        modified: 1,
+                        active: None,
+                        size: 2,
+                        title: Some(format!("{} in {}", project.display(), ctx.dir.display())),
+                        cwd: None,
+                    }]
+                })
+                .collect()
+        }
+        fn title(&self, _ctx: &crate::records::RecordsCtx, session: &str) -> Option<String> {
+            (session == "s-1").then(|| "First".to_string())
+        }
+        fn history(
+            &self,
+            _ctx: &crate::records::RecordsCtx,
+            _project: &Path,
+            _cwd: Option<&Path>,
+            session: &str,
+        ) -> Result<crate::integrated::History, String> {
+            if session != "s-1" {
+                return Err("no such session".into());
+            }
+            Ok(crate::integrated::History {
+                items: vec![crate::integrated::Said {
+                    at: 7,
+                    model: None,
+                    event: crate::integrated::Event::message(
+                        "m-1",
+                        crate::integrated::MessageState::Sent,
+                        None,
+                    ),
+                }],
+                cut: false,
+            })
+        }
+    }
+
+    /// The same harness with no records of its own.
+    struct Unrecorded;
+    static UNRECORDED_HARNESS: adapter::Harness = adapter::Harness {
+        id: "unrecorded",
+        ..FIXED_HARNESS
+    };
+    static UNRECORDED: Unrecorded = Unrecorded;
+
+    impl adapter::AgentAdapter for Unrecorded {
+        fn harness(&self) -> &'static adapter::Harness {
+            &UNRECORDED_HARNESS
+        }
+        fn detect(&self, _vars: &HashMap<String, String>) -> Option<PathBuf> {
+            None
+        }
+        fn launch(&self, _ctx: &LaunchCtx, _session: &str) -> Result<Surface, String> {
+            Err("not started here".into())
+        }
+        fn resume(&self, _ctx: &LaunchCtx, _session: &str) -> Result<Surface, String> {
+            Err("not started here".into())
+        }
+    }
+
+    #[test]
+    fn a_harness_s_records_are_served_through_its_adapter() {
+        let home = Scratch::new("api-records-fixed");
+        adapter::added::add(&FIXED);
+        let core = core_at(&home);
+        let projects = [PathBuf::from("/p/a"), PathBuf::from("/p/b")];
+        let own = home.join(".fixed");
+
+        let listed = core.sessions_list(&projects[0], "fixed", None);
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].id, "s-1");
+        assert_eq!(
+            listed[0].title.as_deref(),
+            Some(format!("/p/a in {}", own.display()).as_str())
+        );
+
+        let many = core.sessions_list_many(&projects, "fixed", Some("~/elsewhere"));
+        let titles: Vec<_> = many
+            .iter()
+            .map(|list| list[0].title.clone().unwrap())
+            .collect();
+        let elsewhere = home.join("elsewhere");
+        assert_eq!(
+            titles,
+            [
+                format!("/p/a in {}", elsewhere.display()),
+                format!("/p/b in {}", elsewhere.display()),
+            ]
+        );
+
+        assert_eq!(
+            core.session_title("fixed", "s-1", None).as_deref(),
+            Some("First")
+        );
+        assert_eq!(core.session_title("fixed", "s-2", None), None);
+
+        let history = core
+            .integrated_history("fixed", &projects[0], None, "s-1", None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(history.items.len(), 1);
+        assert_eq!(history.items[0].at, 7);
+        assert_eq!(
+            core.integrated_history("fixed", &projects[0], None, "s-2", None)
+                .unwrap_err(),
+            "no such session"
+        );
+    }
+
+    #[test]
+    fn a_harness_without_records_or_an_adapter_has_no_past_sessions() {
+        let home = Scratch::new("api-records-none");
+        adapter::added::add(&UNRECORDED);
+        let core = core_at(&home);
+        let projects = [PathBuf::from("/p/a"), PathBuf::from("/p/b")];
+        for agent in ["unrecorded", "nobody"] {
+            assert!(core.sessions_list(&projects[0], agent, None).is_empty());
+            let many = core.sessions_list_many(&projects, agent, None);
+            assert_eq!(many.len(), 2);
+            assert!(many.iter().all(Vec::is_empty));
+            assert_eq!(core.session_title(agent, "s-1", None), None);
+            assert!(core
+                .integrated_history(agent, &projects[0], None, "s-1", None)
+                .unwrap()
+                .is_none());
+        }
     }
 }

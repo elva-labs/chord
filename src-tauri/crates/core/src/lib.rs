@@ -52,6 +52,7 @@ pub mod processes;
 pub mod project;
 pub mod protocol;
 pub mod pty;
+pub mod records;
 pub mod rewind;
 pub mod run;
 #[cfg(any(test, feature = "test-support"))]
