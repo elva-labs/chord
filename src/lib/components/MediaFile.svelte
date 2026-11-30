@@ -2,7 +2,7 @@
   import { untrack } from "svelte";
   import { load, type Loaded } from "$lib/media.svelte";
   import { core } from "$lib/core";
-  import { fences, renderDiagram } from "$lib/mermaid";
+  import { fences, namesWeb, renderDiagram } from "$lib/mermaid";
   import MediaPage from "$lib/components/MediaPage.svelte";
 
   /**
@@ -12,6 +12,12 @@
    * and what is shown is replaced only when the file differs, so an edit
    * shows as it is now and an unchanged image stays still. A file that is
    * gone shows the copy kept of it, or says it is gone.
+   *
+   * A document's images from the web are held back until the user loads
+   * them, one at a time or all at once, and a diagram that names the web
+   * until they draw it. What they allowed lasts while this view shows the
+   * same file, by address and by diagram source, so the file drawn again
+   * after a change keeps what was allowed and holds back any new address.
    */
 
   interface Props {
@@ -38,6 +44,22 @@
 
   let { path, alt, copy = null, root = null, reload = "", again = "", onshown }: Props = $props();
 
+  /** What the user allowed, for the file it was allowed for: the addresses
+      of images on the web, and the sources of diagrams that name it. */
+  let allowance = $state({ path: "", images: new Set<string>(), diagrams: new Set<string>() });
+  let images = $derived(allowance.path === path ? allowance.images : new Set<string>());
+  let diagrams = $derived(allowance.path === path ? allowance.diagrams : new Set<string>());
+
+  function allowImages(addresses: string[]) {
+    allowance = { path, images: new Set([...images, ...addresses]), diagrams };
+  }
+
+  function allowDiagram(source: string) {
+    allowance = { path, images, diagrams: new Set([...diagrams, source]) };
+  }
+
+  let documentElement = $state<HTMLElement>();
+
   let loaded = $state<(Loaded & { from?: string }) | null>(null);
 
   /** The diagram drawn, when the file is one: the SVG, or why not. */
@@ -51,27 +73,74 @@
     const file = path;
     const project = root;
     const kept = copy;
+    const allowed = images;
     reload;
     const current = ++read;
-    void load(file, project, () => current !== read, kept).then((result) => {
+    void load(file, project, () => current !== read, kept, allowed).then((result) => {
       if (current !== read) return;
       const before = untrack(() => loaded);
       if (before !== null && JSON.stringify(before) === JSON.stringify(result)) return;
       loaded = result;
       drawn = null;
       onshown?.(result.from !== undefined);
-      if ("diagram" in result) {
-        void renderDiagram(result.diagram).then((picture) => {
-          if (current !== read) return;
-          drawn = picture;
-        });
-      }
     });
   });
 
-  /** A link in a rendered document opens outside, never in this window. */
+  /** A diagram file that names the web, held back until the user draws it. */
+  let diagramHeld = $derived(
+    loaded !== null && "diagram" in loaded && namesWeb(loaded.diagram) && !diagrams.has(loaded.diagram),
+  );
+
+  $effect(() => {
+    const now = loaded;
+    if (now === null || !("diagram" in now) || diagramHeld) return;
+    let current = true;
+    void renderDiagram(now.diagram).then((picture) => {
+      if (current) drawn = picture;
+    });
+    return () => {
+      current = false;
+    };
+  });
+
+  /** Where the keyboard goes once the document is drawn again after a
+      Load pressed from it: the placeholder at that place among those left,
+      or the document when none is. */
+  let refocus: number | null = null;
+
+  $effect(() => {
+    void loaded;
+    const at = refocus;
+    if (at === null || documentElement === undefined) return;
+    refocus = null;
+    const left = documentElement.querySelectorAll<HTMLElement>("button.held-load");
+    (left[Math.min(at, left.length - 1)] ?? documentElement).focus();
+  });
+
+  /** Loads held images: the placeholder's button at `at` among the
+      document's was pressed, or Load all when `at` is null. The keyboard
+      stays where it was: on the placeholder that took the pressed one's
+      place, or on the document. */
+  function loadHeld(addresses: string[], at: number | null) {
+    if (at !== null && documentElement?.contains(document.activeElement)) refocus = at;
+    allowImages(addresses);
+  }
+
+  /** A held image's Load loads its addresses. A link in a rendered
+      document opens outside, never in this window. */
   function onDocumentClick(e: MouseEvent) {
-    const anchor = (e.target as HTMLElement | null)?.closest("a");
+    const target = e.target as HTMLElement | null;
+    const button = target?.closest<HTMLElement>("button.held-load");
+    const box = button?.closest<HTMLElement>("[data-held]");
+    if (button && box && documentElement?.contains(box)) {
+      e.preventDefault();
+      const addresses = JSON.parse(box.dataset.held ?? "[]") as unknown;
+      if (!Array.isArray(addresses)) return;
+      const at = [...documentElement.querySelectorAll("button.held-load")].indexOf(button);
+      loadHeld(addresses.filter((one): one is string => typeof one === "string"), at);
+      return;
+    }
+    const anchor = target?.closest("a");
     if (anchor === null || anchor === undefined) return;
     e.preventDefault();
     const href = anchor.getAttribute("href") ?? "";
@@ -86,15 +155,46 @@
 {:else if "error" in loaded}
   <p class="empty" data-testid="media-error">{loaded.error}</p>
 {:else if "html" in loaded}
+  {#if loaded.held.length > 1}
+    {@const all = loaded.held}
+    <p class="held-all" data-testid="held-all">
+      <span class="held-head">Not loaded</span>
+      <span>{all.length} images from the web</span>
+      <button type="button" class="held-load" onclick={() => loadHeld(all, null)} data-testid="held-load-all"
+        >Load all</button
+      >
+    </p>
+  {/if}
   <!-- svelte-ignore a11y_click_events_have_key_events -->
   <!-- svelte-ignore a11y_no_static_element_interactions -->
-  <div class="document" onclick={onDocumentClick} use:fences={loaded.html} data-testid="media-document">
+  <div
+    class="document"
+    bind:this={documentElement}
+    tabindex="-1"
+    onclick={onDocumentClick}
+    use:fences={{ html: loaded.html, allowed: diagrams, allow: allowDiagram }}
+    data-testid="media-document"
+  >
     {@html loaded.html}
   </div>
 {:else if "page" in loaded}
   <MediaPage html={loaded.page} title={alt} page={loaded.from ?? path} {again} />
 {:else if "diagram" in loaded}
-  {#if drawn === null}
+  {#if diagramHeld}
+    {@const source = loaded.diagram}
+    <pre class="source">{source}</pre>
+    <div class="held" role="group" aria-label="Diagram not drawn" data-testid="held-diagram">
+      <span class="held-head">Not drawn</span>
+      <span class="held-what">The diagram above names an address on the web, which drawing it could load</span>
+      <button
+        type="button"
+        class="held-load"
+        aria-label="Draw the diagram"
+        onclick={() => allowDiagram(source)}
+        data-testid="held-draw">Draw</button
+      >
+    </div>
+  {:else if drawn === null}
     <p class="empty">Drawing…</p>
   {:else if "error" in drawn}
     <p class="empty" data-testid="media-error">{drawn.error}</p>
@@ -232,6 +332,102 @@
 
   .document :global(img[width]) {
     height: auto;
+  }
+
+  .document:focus {
+    outline: none;
+  }
+
+  /* An image or a diagram held back: a quiet note in the image's place, in
+     the look of what a presented page lists as not loaded. */
+  .held,
+  .document :global(.held),
+  .held-all {
+    display: inline-grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: baseline;
+    gap: 2px 8px;
+    max-width: 100%;
+    box-sizing: border-box;
+    margin: 0;
+    padding: 6px 10px;
+    border: 1px dashed var(--rule-strong);
+    border-radius: var(--radius);
+    font-size: 12.5px;
+    line-height: 1.5;
+    color: var(--ink-2);
+    vertical-align: middle;
+    text-align: left;
+  }
+
+  .held-all {
+    display: grid;
+    border-style: solid;
+    border-color: var(--rule);
+    margin-bottom: 8px;
+  }
+
+  .held-head,
+  .document :global(.held-head) {
+    font-family: var(--chrome);
+    font-size: 10.5px;
+    letter-spacing: var(--label-track-tight);
+    text-transform: var(--label-case);
+    font-weight: 500;
+    color: var(--ink-3);
+  }
+
+  .document :global(.held-what strong) {
+    font-weight: 600;
+    color: var(--ink);
+  }
+
+  /* Each address on a line of its own under the rest, in full. */
+  .document :global(code.held-address) {
+    grid-column: 1 / -1;
+    padding: 0;
+    background: none;
+    font-size: 11.5px;
+    color: var(--ink);
+    overflow-wrap: anywhere;
+  }
+
+  .held-load,
+  .document :global(.held-load) {
+    grid-row: 1;
+    grid-column: 3;
+    font-family: var(--chrome);
+    font-size: var(--btn-size);
+    font-weight: var(--btn-weight);
+    letter-spacing: var(--label-track-tight);
+    text-transform: var(--label-case);
+    padding: 2px 8px;
+    border: 1px solid var(--rule);
+    border-radius: var(--radius);
+    background: none;
+    color: var(--ink-3);
+    cursor: pointer;
+  }
+
+  .held-load:hover,
+  .document :global(.held-load:hover) {
+    color: var(--accent);
+    border-color: var(--accent);
+  }
+
+  .document :global(.held-diagram) {
+    display: grid;
+    margin: -0.5em 0 0.9em;
+  }
+
+  .source {
+    margin: 0 0 8px;
+    padding: 10px 12px;
+    font-family: var(--mono);
+    font-size: 12px;
+    background: var(--surface-2);
+    border: 1px solid var(--rule);
+    overflow-x: auto;
   }
 
   .diagram,
