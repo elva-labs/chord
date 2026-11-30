@@ -521,14 +521,16 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
       modes: [
         described("read-only", "Read only", 1, {
           asksFirst: true,
-          description: "Reads, and asks before it changes anything",
+          description: "Reads files, and asks before it changes anything or runs a command that would",
         }),
-        described("auto", "Auto", 3, { description: "Works in the project, and asks you before going outside it" }),
+        described("auto", "Auto", 3, {
+          description: "Changes files and runs commands in the project, and asks you before going beyond it",
+        }),
         described("auto-review", "Auto review", 4, {
-          description: "Works in the project, and Codex's reviewer decides what goes outside it",
+          description: "Changes files and runs commands in the project, and Codex's reviewer decides what goes beyond it",
           storedAs: { mode: "auto", reviewer: "auto_review" },
         }),
-        described("full-access", "Full access", 5, { description: "Works anywhere without asking" }),
+        described("full-access", "Full access", 5, { description: "Changes anything and runs anything without asking" }),
       ],
     },
   ];

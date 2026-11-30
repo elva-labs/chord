@@ -15,6 +15,8 @@ import { modelFromKey, offeredHarnesses } from "$lib/models";
 import { readWorkflow } from "$lib/workflows.svelte";
 import { carriedOver, fitMode, modeName, narrowerOf, nextNarrower } from "$lib/modeFit";
 import { adoptLastChosen, asksFirst, chosenFor, lastChosenSettings, resetLastChosen } from "$lib/lastChosen.svelte";
+import { fakeIntegrated } from "../fakeIntegrated";
+import described from "../fixtures/harnesses.json";
 
 // A harness the window has never heard of, as the core might describe it. The
 // window's own type knows two harnesses; the id is cast as a third would be.
@@ -63,6 +65,10 @@ describe("the harnesses the core describes", () => {
     expect(isHarness("claude-code")).toBe(true);
     expect(isHarness("gemini")).toBe(false);
     expect(isHarness(7)).toBe(false);
+  });
+
+  it("are what the fake core answers with, as the core's own test has them", () => {
+    expect(fakeIntegrated().harnesses()).toEqual(described);
   });
 
   it("take a harness only the core knows into every list and label", () => {
