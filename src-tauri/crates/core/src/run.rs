@@ -63,8 +63,8 @@
 //! reason: the gate is Kept, and passes, while that place's change is the
 //! one it was kept for, and a later change puts it out of date again. A
 //! gate on the plan, one never approved, and one in a place where it
-//! waits for the user are never kept. Keeps are a table of their own, so a build that knows
-//! nothing of them reads a kept gate as out of date.
+//! waits for the user are never kept. Keeps are a table of their own, so
+//! a build that knows nothing of them reads a kept gate as out of date.
 //!
 //! The record is kept in a small database in the core's home, written by
 //! the tool server and read by the window and the harnesses' holds.
