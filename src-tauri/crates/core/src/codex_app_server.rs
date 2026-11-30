@@ -2734,19 +2734,31 @@ impl AppServer {
         }
     }
 
-    /// A review by Codex's reviewer begins. One of a command that pushes or
-    /// opens or merges a pull request while the session's run holds the
-    /// hand-over stops the turn, since the reviewer could allow what the
-    /// run holds; that happens only in the turn the session joined a run
-    /// in, as every turn after sends the user as the reviewer.
+    /// A review by Codex's reviewer begins. Chord sends the user as the
+    /// reviewer while the session reads only or is in a team's run, but a
+    /// turn keeps the reviewer it began with, so the reviewer still answers
+    /// in a turn during which agents were switched on or reading only was,
+    /// and in any turn of a thread that reports its own reviewer though
+    /// Chord sent the user. Such a review stops the turn before the
+    /// reviewer decides: any while the session reads only, since Chord
+    /// turns down what goes beyond reading; one of a command that pushes or
+    /// opens or merges a pull request while the session's run holds what it
+    /// sends; and one of network access while the run holds handing over,
+    /// since a push may go out by it with no command to judge. It is
+    /// checked in every turn, not only those.
     fn review_started(&mut self, params: &Value, out: &mut Reading) {
-        let Some(command) = reviewed_command(&params["review"], &params["action"]) else {
-            return;
+        let action = &params["action"];
+        let held = if self.reads_only {
+            Some("This session reads only.".to_string())
+        } else {
+            self.run
+                .as_ref()
+                .and_then(|(home, token)| match action["type"].as_str() {
+                    Some("networkAccess") => crate::run::hand_over_held(home, token),
+                    _ => reviewed_command(&params["review"], action)
+                        .and_then(|command| crate::run::command_held(home, token, &command)),
+                })
         };
-        let held = self
-            .run
-            .as_ref()
-            .and_then(|(home, token)| crate::run::command_held(home, token, &command));
         let Some(held) = held else {
             return;
         };
@@ -2758,10 +2770,11 @@ impl AppServer {
             );
             out.writes.push(line);
         }
+        let what = reviewed(action);
         self.notice(
             NoticeLevel::Warning,
             Some(format!(
-                "{held} Codex's reviewer was about to decide on it, so the turn is stopped."
+                "{held} Codex's reviewer was about to decide on {what}, so the turn is stopped."
             )),
             out,
         );

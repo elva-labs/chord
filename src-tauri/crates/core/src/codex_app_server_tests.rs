@@ -5468,6 +5468,63 @@ fn a_push_the_reviewer_takes_up_in_a_held_run_stops_the_turn() {
     );
     let quiet = read(&mut driver, review("git status"));
     assert!(quiet.writes.is_empty() && quiet.events.is_empty());
+
+    // Network access may carry a push no command names, so it stops the
+    // turn while the run holds handing over, and not outside a run.
+    let network = notification(
+        "item/autoApprovalReview/started",
+        json!({"threadId": THREAD, "turnId": "turn-1", "reviewId": "r2", "startedAtMs": 1,
+               "targetItemId": "net-1",
+               "review": {"status": "inProgress", "riskLevel": null, "rationale": null},
+               "action": {"type": "networkAccess", "host": "github.com", "port": 443,
+                          "protocol": "https", "target": "github.com:443"}}),
+    );
+    let reading = read(&mut driver, network.clone());
+    let writes = written(&reading.writes);
+    assert_eq!(writes.len(), 1, "{writes:?}");
+    assert_eq!(writes[0]["method"], "turn/interrupt");
+    assert!(
+        matches!(&reading.events[..], [Event::Notice { level: NoticeLevel::Warning, message }]
+        if message.starts_with("Handing over is held: ")
+            && message.ends_with("decide on network access to github.com, so the turn is stopped.")),
+        "{:?}",
+        reading.events
+    );
+    let mut outside = ready();
+    turn(&mut outside, M1);
+    let quiet = read(&mut outside, network);
+    assert!(quiet.writes.is_empty() && quiet.events.is_empty());
+}
+
+#[test]
+fn any_review_while_the_session_reads_only_stops_the_turn() {
+    let mut driver = ready();
+    turn(&mut driver, M1);
+    // Reading only switched on during a turn reaches Codex with the next.
+    driver.control(&Control::SetReadsOnly(true)).unwrap();
+    let patch = notification(
+        "item/autoApprovalReview/started",
+        json!({"threadId": THREAD, "turnId": "turn-1", "reviewId": "r1", "startedAtMs": 1,
+               "targetItemId": "patch-1",
+               "review": {"status": "inProgress", "riskLevel": null, "rationale": null},
+               "action": {"type": "applyPatch", "cwd": "/work/demo", "files": ["/etc/hosts"]}}),
+    );
+    let reading = read(&mut driver, patch.clone());
+    let writes = written(&reading.writes);
+    assert_eq!(writes.len(), 1, "{writes:?}");
+    assert_eq!(writes[0]["method"], "turn/interrupt");
+    assert_eq!(
+        reading.events,
+        [Event::Notice {
+            level: NoticeLevel::Warning,
+            message: "This session reads only. Codex's reviewer was about to decide on a change \
+                      of /etc/hosts, so the turn is stopped."
+                .into(),
+        }]
+    );
+    driver.control(&Control::SetReadsOnly(false)).unwrap();
+    let quiet = read(&mut driver, patch);
+    assert!(quiet.writes.is_empty() && quiet.events.is_empty());
 }
 
 #[test]

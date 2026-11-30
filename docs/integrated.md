@@ -494,9 +494,14 @@ In a team's run, a Codex request to run a command that pushes or opens or
 merges a pull request is turned down without asking while a gate holds the
 hand-over, and the conversation says which gate holds it. Such a request
 reaches Chord in auto review too, since a session in a run sends its
-approvals to the user. In the one turn a session joins a run in, which
-began with Codex's reviewer, a review of such a command stops the turn
-before the reviewer decides, and the conversation says why. A command Codex
+approvals to the user. A turn keeps the reviewer it began with, so
+Codex's reviewer still answers in a turn during which agents were switched
+on or reading only was, and in a thread that reports its own reviewer
+though Chord sent the user. In every turn, a review that begins stops the
+turn before the reviewer decides, and the conversation says why, when it
+is of such a command while the run holds what it sends, of network access
+while the run holds handing over, since a push may go out by it with no
+command to judge, or of anything while the session reads only. A command Codex
 runs without asking, whatever the reason, is not seen (see
 [teams](teams.md#what-a-run-holds)).
 

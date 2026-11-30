@@ -2771,11 +2771,28 @@ pub fn stop_hold(home: &Path, token: &str) -> Option<StopHold> {
 /// None for a command that hands nothing over, a session in no run, a run
 /// with no gate open, or while agents are switched off.
 pub fn command_held(home: &Path, token: &str, command: &str) -> Option<String> {
-    if !hands_over(command) || paused(home) {
+    if !hands_over(command) {
+        return None;
+    }
+    sending_held(home, token, sent(command).as_deref())
+}
+
+/// Why handing over is held for a session in a run, judged in every place
+/// as a push whose branches are not known: for a request that may hand the
+/// work over though no command says what it sends, such as access to the
+/// network. A run that cannot be read holds it too. None for a session in
+/// no run, a run with nothing held, or while agents are switched off.
+pub fn hand_over_held(home: &Path, token: &str) -> Option<String> {
+    sending_held(home, token, None)
+}
+
+/// Why a push that sends `sent` is held for a session in a run.
+fn sending_held(home: &Path, token: &str, sent: Option<&[Sent]>) -> Option<String> {
+    if paused(home) {
         return None;
     }
     match state_of(home, token) {
-        Ok(state) => state.and_then(|state| state.sending_held(sent(command).as_deref())),
+        Ok(state) => state.and_then(|state| state.sending_held(sent)),
         Err(e) => Some(format!(
             "Handing over is held: the team's run this session is in cannot be read: {e}"
         )),
