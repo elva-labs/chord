@@ -24,6 +24,7 @@ pub mod account_keys;
 pub mod account_signin;
 pub mod account_store;
 pub mod acp;
+pub mod acp_profiles;
 pub mod acp_rpc;
 pub mod activity;
 pub mod adapter;
