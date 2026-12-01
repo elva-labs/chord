@@ -140,8 +140,13 @@ pub fn remove(client: &Client, device: &Id) -> Result<(), Error> {
 /// id counts as removed. No pairing is needed.
 ///
 /// The record keeps its preceding id until both requests succeed, so an
-/// interrupted run knows which id to remove. A later call can also restore
-/// device keys dropped with a refused refresh. Names are never kept here.
+/// interrupted run knows which id to remove. A pending registration for
+/// another id than the token's, which may have succeeded with its answer
+/// lost, is remembered as removed when it is replaced, its session dropped
+/// or its keys retired, and deleted together with the preceding id, or on
+/// the next call when this id is registered already. A later call can also
+/// restore device keys dropped with a refused refresh. Names are never kept
+/// here.
 /// `answer` must be the result of `ask` for this sign-in, `Held` or `Made`.
 pub fn register_again(
     client: &Client,
@@ -177,6 +182,7 @@ pub fn register_again(
                 .as_ref()
                 .is_none_or(|p| p.device != this)
             {
+                record.supersede_pending();
                 let keys = match record.device_keys() {
                     Some(keys) => {
                         let (dsk, dxk) = keys.secret_bytes();
@@ -208,7 +214,25 @@ pub fn register_again(
             };
             Ok::<_, Error>(Some(registration))
         })?;
+        // Deletes the preceding id and every replaced registration, a
+        // missing one counting as deleted.
+        let remove = |old: Option<Id>| -> Result<(), Error> {
+            let superseded = session.with_record(|record, _| record.superseded.clone());
+            for gone in old.iter().chain(&superseded).filter(|gone| **gone != this) {
+                match api.remove_device(gone) {
+                    Ok(()) | Err(account_api::Error::NotFound) => {}
+                    Err(e) => return Err(e.into()),
+                }
+            }
+            Ok(())
+        };
         let Some(registration) = registration else {
+            // Registered already, perhaps by the build before, which keeps
+            // the replaced registrations without deleting them.
+            if session.with_record(|record, _| !record.superseded.is_empty()) {
+                remove(None)?;
+                session.with_record(|record, _| record.superseded.clear());
+            }
             return Ok(());
         };
         let registered = api.register_device(&registration)?;
@@ -227,18 +251,14 @@ pub fn register_again(
             }
             Ok::<_, Error>(old)
         })?;
-        if let Some(old) = old {
-            match api.remove_device(&old) {
-                Ok(()) | Err(account_api::Error::NotFound) => {}
-                Err(e) => return Err(e.into()),
-            }
-        }
+        remove(old)?;
         session.with_record(|record, _| {
             let pending = record
                 .pending_device
                 .take()
                 .expect("registration keys saved");
             record.set_device(this, pending.keys);
+            record.superseded.clear();
         });
         Ok(())
     })

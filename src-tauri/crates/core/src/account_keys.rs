@@ -50,12 +50,16 @@
 //!   key or through a pairing.
 //! - [`Keys::Held`] and [`Keys::Made`]: [`crate::account_devices::register_again`]
 //!   registers the new token id and removes the previous one.
-//! - [`Keys::Gone`]: a machine that holds a key and finds the account without
-//!   keys says the account was reset on another machine, and asks before it
-//!   goes on. Going on as the first machine there starts from a record that
-//!   has seen a higher epoch than the first, which both the store and
-//!   [`keyring::open`] refuse to go below, so that record's epochs are
-//!   cleared before the keys are made again.
+//! - [`Keys::Gone`], or keys whose ASPK does not follow from the trusted one
+//!   (which joining answers with `account_join::Error::Reset`): the account
+//!   was reset on another machine, or the server is lying, and the user is
+//!   asked before anything goes on. Once they confirm, [`set_up_again`]
+//!   makes new keys as the first machine and [`join_instead`] joins the
+//!   keys that are there; both first [`forget`] the record's account key,
+//!   chain end, epoch keys and highest epoch seen, which the store and
+//!   [`keyring::open`] would otherwise refuse to go below.
+//! - A lost key: [`reset`] resets the account from a machine that holds no
+//!   key, and goes on as the first machine.
 //! - [`Keys::Made`]: the first machine uploads what it syncs.
 //! - Showing the account key: the window's account key view asks the
 //!   operating system for the user's password or Touch ID before each
@@ -138,6 +142,9 @@ pub enum Error {
     /// that its key does not open, or pending keys that are not a first
     /// epoch's.
     Crypto(crypto::Error),
+    /// Resetting the account from a machine that holds its key, which
+    /// would throw away what the key still opens.
+    KeyHeld,
 }
 
 impl fmt::Display for Error {
@@ -146,6 +153,7 @@ impl fmt::Display for Error {
             Error::Api(error) => error.fmt(f),
             Error::Store(error) => error.fmt(f),
             Error::Crypto(error) => write!(f, "the account's keys do not open: {error}"),
+            Error::KeyHeld => f.write_str("this machine holds the account key"),
         }
     }
 }
@@ -245,6 +253,86 @@ pub fn set_up(
         Err(api::Error::KeysExist) => ask(api, store, account),
         Err(error) => Err(error.into()),
     }
+}
+
+/// Sets aside the record's account key, trusted chain end, epoch keys and
+/// highest epoch seen, once the user has confirmed that the account was
+/// reset, so that new keys can be made or taken; see
+/// [`store::RetiredKeys`], which keeps them until this machine signs out.
+/// `confirmed` is the chain end the user was asked about, the record's
+/// [`Account::trusted`] then; a record that has since come to trust another
+/// is left as it is, and answers [`store::Error::OtherKey`].
+///
+/// It drops the device keys, which the retired key certified, so that the
+/// machine registers again with new ones. What it keeps in place: the
+/// device id, so that the next registration removes the old id; the tokens
+/// and the profile, so the machine stays signed in; the removed devices,
+/// which a rotation must still leave out; the pairing notes, so the count
+/// of failed pairings is not cleared; keys made here and not yet sent; and
+/// fields a later version wrote.
+pub fn retire(store: &AccountStore, account: &Id, confirmed: &ChainEnd) -> Result<(), Error> {
+    store.retire_keys(account, confirmed)?;
+    Ok(())
+}
+
+/// The user chose to set the reset account up again from this machine:
+/// [`retire`], then [`set_up`]. An account that holds keys again by then
+/// answers [`Keys::NotHeld`], and [`reset`] is what clears them.
+pub fn set_up_again(
+    api: &Api,
+    store: &AccountStore,
+    account: &Id,
+    device: &ThisDevice<'_>,
+    confirmed: &ChainEnd,
+) -> Result<Keys, Error> {
+    retire(store, account, confirmed)?;
+    set_up(api, store, account, device)
+}
+
+/// The user chose to join the keys the reset account holds now: [`retire`],
+/// then [`ask`], which answers [`Keys::NotHeld`] with the keys to join by
+/// typing the key or through a pairing, or [`Keys::None`] when there are
+/// none to join.
+pub fn join_instead(
+    api: &Api,
+    store: &AccountStore,
+    account: &Id,
+    confirmed: &ChainEnd,
+) -> Result<Keys, Error> {
+    retire(store, account, confirmed)?;
+    ask(api, store, account)
+}
+
+/// "I have lost my key": resets the account, which deletes its keys, every
+/// device but this one, and every record, transcript and asset, and keeps
+/// the account, then goes on as the first machine through [`set_up`] with
+/// `api`, which must be `client`'s. Only a machine that holds no account
+/// key, made here or taken, may.
+///
+/// The check and `POST /v1/account/reset` run under the store's lock, so a
+/// key typed or paired in meanwhile, here or in another process, is either
+/// seen and refused with [`Error::KeyHeld`], or taken after the reset and
+/// judged against the keys there are then. The request is not retried, so
+/// at worst the lock is held 180 seconds: discovery, the first refresh and
+/// up to four calls for the one request, each bounded by 30 seconds. The
+/// API allows two resets an hour.
+pub fn reset(
+    api: &Api,
+    client: &crate::account_signin::Client,
+    device: &ThisDevice<'_>,
+) -> Result<Keys, Error> {
+    let account = client.with_account_api(|api, session, _| {
+        let (account, held) = session.with_record(|record, _| {
+            let held = record.key().is_some() || record.pending_keys().is_some();
+            (*record.id(), held)
+        });
+        if held {
+            return Err(Error::KeyHeld);
+        }
+        api.reset_account()?;
+        Ok(account)
+    })?;
+    set_up(api, client.store(), &account, device)
 }
 
 /// Saves keys made here as pending, unless the record holds some already,

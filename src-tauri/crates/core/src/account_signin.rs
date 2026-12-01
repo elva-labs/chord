@@ -262,6 +262,11 @@ impl Client {
         &self.issuer
     }
 
+    /// The store the sign-in keeps its tokens in.
+    pub(crate) fn store(&self) -> &AccountStore {
+        &self.store
+    }
+
     /// The issuer's endpoints, from its discovery document. A fetch that
     /// fails is made again by the next call.
     fn endpoints(&self) -> Result<Arc<Endpoints>, Error> {

@@ -350,3 +350,135 @@ fn listing_releases_the_store_lock_before_waiting_on_the_network() {
     assert!(list(&w.client).unwrap().devices[0].current);
     assert!(w.record().key_unshown());
 }
+
+#[test]
+fn a_replaced_registration_whose_answer_was_lost_is_removed_too() {
+    let w = World::new();
+    w.store
+        .update(&id(1), |r| {
+            r.drop_session();
+            r.set_tokens(tokens(3));
+            Ok(())
+        })
+        .unwrap();
+    w.fake
+        .serve(|_| Err(crate::account_signin::http::Failure("answer lost".into())));
+    assert!(register_again(
+        &w.client,
+        &crate::account_keys::Keys::Held,
+        "label",
+        Platform::Linux
+    )
+    .is_err());
+    assert_eq!(w.record().pending_device.take().unwrap().device, id(3));
+    w.store
+        .update(&id(1), |r| {
+            r.set_tokens(tokens(4));
+            Ok(())
+        })
+        .unwrap();
+    w.fake.fail();
+    assert!(register_again(
+        &w.client,
+        &crate::account_keys::Keys::Held,
+        "label",
+        Platform::Linux
+    )
+    .is_err());
+    let r = w.record();
+    assert!(r.removed().contains(&id(3)));
+    assert_eq!(r.superseded, vec![id(3)]);
+    assert_eq!(r.pending_device.as_ref().unwrap().device, id(4));
+    w.fake.serve(|sent| {
+        if sent.method == Method::Post {
+            let request: RegisterDevice =
+                serde_json::from_slice(sent.body.as_ref().unwrap()).unwrap();
+            let device = Device {
+                id: id(4),
+                certificate: request.certificate,
+                platform: request.platform,
+                chord_version: request.chord_version,
+                label: request.label,
+                registered: 1,
+                last_seen: 2,
+                current: true,
+            };
+            Ok((201, serde_json::to_vec(&device).unwrap()))
+        } else {
+            Ok((204, Vec::new()))
+        }
+    });
+    register_again(
+        &w.client,
+        &crate::account_keys::Keys::Held,
+        "label",
+        Platform::Linux,
+    )
+    .unwrap();
+    let deleted: Vec<String> = w
+        .fake
+        .sent()
+        .iter()
+        .filter(|sent| sent.method == Method::Delete)
+        .map(|sent| sent.path().to_string())
+        .collect();
+    assert!(deleted.contains(&format!("/v1/devices/{}", id(2))));
+    assert!(deleted.contains(&format!("/v1/devices/{}", id(3))));
+    let r = w.record();
+    assert_eq!(r.device(), Some(&id(4)));
+    assert!(r.superseded.is_empty());
+    assert!(r.removed().contains(&id(2)) && r.removed().contains(&id(3)));
+}
+
+#[test]
+fn a_dropped_session_keeps_its_pending_registration_to_remove() {
+    let w = World::new();
+    w.store
+        .update(&id(1), |r| {
+            r.set_tokens(tokens(3));
+            Ok(())
+        })
+        .unwrap();
+    w.fake.fail();
+    assert!(register_again(
+        &w.client,
+        &crate::account_keys::Keys::Held,
+        "label",
+        Platform::Linux
+    )
+    .is_err());
+    w.store
+        .update(&id(1), |r| {
+            r.drop_session();
+            Ok(())
+        })
+        .unwrap();
+    let r = w.record();
+    assert!(r.pending_device.is_none());
+    assert!(r.removed().contains(&id(3)));
+    assert_eq!(r.superseded, vec![id(3)]);
+}
+
+#[test]
+fn replaced_registrations_left_by_a_registered_machine_are_deleted() {
+    let w = World::new();
+    w.store
+        .update(&id(1), |r| {
+            r.superseded.push(id(3));
+            Ok(())
+        })
+        .unwrap();
+    w.fake.empty(204);
+    register_again(
+        &w.client,
+        &crate::account_keys::Keys::Held,
+        "label",
+        Platform::Linux,
+    )
+    .unwrap();
+    assert_eq!(w.fake.last().method, Method::Delete);
+    assert_eq!(w.fake.last().path(), format!("/v1/devices/{}", id(3)));
+    let r = w.record();
+    assert!(r.superseded.is_empty());
+    assert_eq!(r.device(), Some(&id(2)));
+}
