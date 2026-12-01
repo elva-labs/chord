@@ -19,3 +19,8 @@ of the Antigravity spike, one a line. An answer names the method it answers in
 other folders, and to `session/set_model`, which the driver never sends. The
 `_meta.antigravity.tier` values are replaced with placeholders of the same
 shape.
+
+`agy-extras.json` pins what `agy` takes and sends outside the schema: the
+`_meta` it takes the instructions under, the `_meta` it answers with, and the
+members it adds that the driver reads. None of these is in the published
+schema, so nothing but these tests holds `agy` to them.

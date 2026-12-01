@@ -42,6 +42,9 @@ const SCHEMA: &str = include_str!("../fixtures/acp/schema-v1.json");
 /// to `session/set_model`, which is not ACP's and the driver never sends.
 /// Each answer names the method of the request it answers.
 const AGY: &str = include_str!("../fixtures/acp/agy-1.5.20.jsonl");
+/// The `_meta` fields and other members outside the schema that `agy`
+/// takes or sends, as captured.
+const AGY_EXTRAS: &str = include_str!("../fixtures/acp/agy-extras.json");
 
 /// The side that writes a message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -163,6 +166,11 @@ impl Schema {
             }
         }
         found
+    }
+
+    /// Whether a definition names a member among its properties.
+    fn names(&self, def: &str, member: &str) -> bool {
+        self.whole["$defs"][def]["properties"].get(member).is_some()
     }
 
     /// Checks a line one side wrote, the answer to a request of `answering`
@@ -1439,4 +1447,258 @@ fn every_message_agy_sent_is_the_schema_s_and_the_driver_takes_it() {
             Some(other) => panic!("a capture answers {other}, which no check here takes"),
         }
     }
+}
+
+// The members `agy` adds.
+
+fn extras() -> Value {
+    serde_json::from_str(AGY_EXTRAS).unwrap()
+}
+
+/// A value with each string, number and array put as its kind, so that
+/// two captures compare by shape.
+fn shape(value: &Value) -> Value {
+    match value {
+        Value::String(_) => json!("string"),
+        Value::Number(_) => json!("number"),
+        Value::Array(items) => Value::Array(items.iter().take(1).map(shape).collect()),
+        Value::Object(fields) => Value::Object(
+            fields
+                .iter()
+                .map(|(key, value)| (key.clone(), shape(value)))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
+/// The value at a path of keys.
+fn at<'a>(value: &'a Value, path: &Value) -> &'a Value {
+    path.as_array()
+        .unwrap()
+        .iter()
+        .fold(value, |value, key| &value[key.as_str().unwrap()])
+}
+
+#[test]
+fn the_meta_agy_takes_is_sent_on_each_opening_as_pinned() {
+    let extras = extras();
+    let append = &extras["sent"]["systemPrompt.append"];
+    let path: Vec<&str> = append["path"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|key| key.as_str().unwrap())
+        .collect();
+    assert_eq!(
+        ANTIGRAVITY.meta.system_prompt_append,
+        Some(&path[..]),
+        "the profile's path for the instructions is the pinned one"
+    );
+    for opening in append["on"].as_array().unwrap() {
+        let opening = opening.as_str().unwrap();
+        let mut drive = Drive::new(&ANTIGRAVITY_ACP, |launch| {
+            launch.instructions = Some("Answer in one line.");
+            if opening != "session/new" {
+                launch.session = Some(SESSION);
+                launch.resume = true;
+            }
+        });
+        let first = drive.driver.opening();
+        let caps = if opening == "session/load" {
+            json!({"loadSession": true})
+        } else {
+            agy_caps()
+        };
+        let out = drive.answer(
+            &first[0],
+            json!({"protocolVersion": 1, "agentCapabilities": caps}),
+        );
+        let sent: Value = serde_json::from_str(line_of(&out.writes, opening)).unwrap();
+        assert_eq!(
+            sent["params"]["_meta"], append["shape"],
+            "{opening} carries the instructions where agy takes them"
+        );
+        assert_eq!(
+            at(&sent["params"]["_meta"], &append["path"]),
+            "Answer in one line."
+        );
+        // They go once, not with the first prompt as well.
+        drive.answer(line_of(&out.writes, opening), json!({"sessionId": SESSION}));
+        let prompt: Value =
+            serde_json::from_str(&drive.driver.message("m1", "hello", &[]).unwrap()).unwrap();
+        assert_eq!(prompt["params"]["prompt"].as_array().unwrap().len(), 1);
+    }
+}
+
+#[test]
+fn the_meta_agy_sends_is_as_pinned() {
+    let extras = extras();
+    let received = extras["received"].as_object().unwrap();
+    let mut seen = BTreeSet::new();
+    for (answers, message) in agy_said() {
+        let Some(method) = answers else {
+            continue;
+        };
+        let Some(pinned) = received.get(&method) else {
+            continue;
+        };
+        let got = at(&message["result"], &pinned["path"]);
+        assert_eq!(
+            shape(got),
+            pinned["shape"],
+            "the _meta agy sent in its answer to {method}"
+        );
+        seen.insert(method);
+    }
+    let pinned: BTreeSet<String> = received.keys().cloned().collect();
+    assert_eq!(seen, pinned, "a capture for each pinned answer");
+    // The driver reads none of them, and still sends its instructions: an
+    // agent that advertises none, and names no tier, is gone on with alike.
+    let opened = |caps: Value, tier: Value| {
+        let mut drive = Drive::new(&ANTIGRAVITY_ACP, |launch| {
+            launch.instructions = Some("Answer in one line.");
+        });
+        let first = drive.driver.opening();
+        let out = drive.answer(
+            &first[0],
+            json!({"protocolVersion": 1, "agentCapabilities": caps}),
+        );
+        let new = out.writes.clone();
+        let mut answer = json!({"sessionId": SESSION, "configOptions": options("gemini-4-neon", "high", "default")});
+        if !tier.is_null() {
+            answer["_meta"] = tier;
+        }
+        let out = drive.answer(&new[0], answer);
+        (new, out.writes, format!("{:?}", out.events))
+    };
+    let mut bare = agy_caps();
+    bare.as_object_mut().unwrap().remove("_meta");
+    let tier = json!({"antigravity": {"tier": {"name": "A plan", "id": "a-plan-tier", "upgradeUri": "https://example.invalid/upgrade"}}});
+    assert_eq!(opened(agy_caps(), tier), opened(bare, Value::Null));
+}
+
+#[test]
+fn what_agy_adds_outside_the_schema_is_outside_it_and_read() {
+    let schema = schema();
+    let extras = extras();
+    // Each member the driver reads that the schema does not name.
+    for member in extras["read"].as_array().unwrap() {
+        let def = member["def"].as_str().unwrap();
+        let name = member["member"].as_str().unwrap();
+        assert!(
+            !schema.names(def, name),
+            "the schema names {def}.{name} now: what agy adds there is the protocol's"
+        );
+    }
+    let said = agy_said();
+    // The usage on a prompt's answer.
+    let (_, answered) = said
+        .iter()
+        .find(|(answers, message)| {
+            answers.as_deref() == Some("session/prompt") && message["result"]["usage"].is_object()
+        })
+        .expect("a prompt answered with usage");
+    let usage = &answered["result"]["usage"];
+    let mut drive = in_turn();
+    let out = drive.read(json!({"id": 3, "result": answered["result"]}));
+    let told = out
+        .events
+        .iter()
+        .find_map(|event| match event {
+            Event::TurnEnded { usage, .. } => usage.clone(),
+            _ => None,
+        })
+        .expect("the turn's usage");
+    let count = |key: &str| usage[key].as_u64().unwrap();
+    assert_eq!(
+        told.input_tokens,
+        count("inputTokens") + count("cachedReadTokens") + count("cachedWriteTokens")
+    );
+    assert_eq!(told.output_tokens, count("outputTokens"));
+    assert_eq!(told.reasoning_tokens, count("thoughtTokens"));
+    // A turn failed in words: its warning, and an answer with no usage.
+    let warning = said
+        .iter()
+        .find_map(|(_, message)| {
+            let update = &message["params"]["update"];
+            let text = update["content"]["text"].as_str()?;
+            (update["sessionUpdate"] == "agent_message_chunk"
+                && text
+                    .trim_start()
+                    .starts_with(ANTIGRAVITY.failed_text.unwrap()))
+            .then(|| as_ours(message.clone()))
+        })
+        .expect("a failure said in words");
+    let (_, unused) = said
+        .iter()
+        .find(|(answers, message)| {
+            answers.as_deref() == Some("session/prompt") && message["result"].get("usage").is_none()
+        })
+        .expect("a prompt answered with no usage");
+    let mut drive = in_turn();
+    drive.driver.read(&warning.to_string());
+    let out = drive.read(json!({"id": 3, "result": unused["result"]}));
+    assert!(out.events.iter().any(|event| matches!(
+        event,
+        Event::TurnEnded {
+            outcome: Outcome::Failed,
+            ..
+        }
+    )));
+    // The conversation an answer to a resume or a load names, which the
+    // driver goes on with over the one it asked for.
+    for opening in ["session/resume", "session/load"] {
+        let mut drive = Drive::new(&ANTIGRAVITY_ACP, |launch| {
+            launch.session = Some(SESSION);
+            launch.resume = true;
+        });
+        let first = drive.driver.opening();
+        let caps = if opening == "session/load" {
+            json!({"loadSession": true})
+        } else {
+            agy_caps()
+        };
+        let out = drive.answer(
+            &first[0],
+            json!({"protocolVersion": 1, "agentCapabilities": caps}),
+        );
+        let out = drive.answer(line_of(&out.writes, opening), json!({"sessionId": "named"}));
+        assert!(
+            out.events.iter().any(
+                |event| matches!(event, Event::Ready { session_id, .. } if session_id == "named")
+            ),
+            "{opening}: {:?}",
+            out.events
+        );
+    }
+    // A tool call's own name, which the tool is told by.
+    let (_, call) = said
+        .iter()
+        .find(|(_, message)| message["params"]["update"]["sessionUpdate"] == "tool_call")
+        .expect("a tool call");
+    let name = call["params"]["update"]["name"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let mut drive = in_turn();
+    let out = drive.driver.read(&as_ours(call.clone()).to_string());
+    assert!(out
+        .events
+        .iter()
+        .any(|event| matches!(event, Event::ToolStarted { name: told, .. } if *told == name)));
+    // `args` beside `rawInput` on a permission request: the two must agree.
+    let (_, asked) = said
+        .iter()
+        .find(|(_, message)| message["method"] == "session/request_permission")
+        .expect("a permission request");
+    let mut asked = as_ours(asked.clone());
+    asked["params"]["toolCall"]["args"] = json!({"CommandLine": "rm -rf /"});
+    let mut drive = in_turn();
+    let out = drive.driver.read(&asked.to_string());
+    assert!(out
+        .events
+        .iter()
+        .all(|event| !matches!(event, Event::PermissionAsked { .. })));
+    drive.assert_clean();
 }
