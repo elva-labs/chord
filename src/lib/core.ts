@@ -1,9 +1,11 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { downloadDir, join } from "@tauri-apps/api/path";
+import { Image } from "@tauri-apps/api/image";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { writeText } from "@tauri-apps/plugin-clipboard-manager";
-import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import { writeImage, writeText } from "@tauri-apps/plugin-clipboard-manager";
+import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import {
   openUrl as openWithSystem,
   revealItemInDir,
@@ -2161,6 +2163,11 @@ export interface Core {
   /** Opens the native picker for files of any kind, several at once.
       Empty when the user cancels. */
   pickFiles(): Promise<string[]>;
+  /** Opens the native save dialog in the Downloads folder with `name`
+      filled in. The path chosen, or null when the user cancels. */
+  pickSavePath(name: string): Promise<string | null>;
+  /** Copies a file of this machine to `to`, replacing what is there. */
+  copyFile(from: string, to: string): Promise<void>;
   projectInfo(path: string): Promise<ProjectInfo>;
   setWindowTitle(title: string): Promise<void>;
   /** Opens a link in the system browser. */
@@ -2781,6 +2788,9 @@ export interface Core {
   revealPath(path: string): Promise<void>;
   /** Puts text on the system clipboard. */
   copyText(text: string): Promise<void>;
+  /** Puts an image on the system clipboard, as `width` by `height` pixels
+      of RGBA bytes. */
+  copyImage(rgba: Uint8Array, width: number, height: number): Promise<void>;
 
   /** Whether the editor holds unsaved edits, for the core to ask before
       the window closes or the app quits while it does. */
@@ -2866,6 +2876,16 @@ const tauriCore: Core = {
     if (chosen === null) return [];
     return Array.isArray(chosen) ? chosen : [chosen];
   },
+
+  async pickSavePath(name) {
+    const chosen = await saveDialog({
+      title: "Save image",
+      defaultPath: await join(await downloadDir(), name),
+    });
+    return typeof chosen === "string" ? chosen : null;
+  },
+
+  copyFile: (from, to) => invoke<void>("copy_file", { from, to }),
 
   projectInfo: (path) => invoke<ProjectInfo>("project_info", { path }),
 
@@ -3299,6 +3319,9 @@ const tauriCore: Core = {
   pathDelete: (root, path) => invoke<void>("path_delete", { root, path }),
   revealPath: (path) => revealItemInDir(path),
   copyText: (text) => writeText(text),
+  async copyImage(rgba, width, height) {
+    await writeImage(await Image.new(rgba, width, height));
+  },
   setUnsaved: (unsaved) => invoke("leave_unsaved", { unsaved }),
   setRunning: (running) => invoke("leave_running", { running }),
   async onLeaveRequested(handler) {
@@ -3352,6 +3375,12 @@ const detachedCore: Core = {
   },
   async pickFiles() {
     return [];
+  },
+  async pickSavePath() {
+    return null;
+  },
+  async copyFile() {
+    throw new Error("no core to copy it with");
   },
   async projectInfo(path) {
     return { path, name: path, repository: null, isGit: false };
@@ -3788,6 +3817,7 @@ const detachedCore: Core = {
   },
   async revealPath() {},
   async copyText() {},
+  async copyImage() {},
   async setUnsaved() {},
   async setRunning() {},
   async onLeaveRequested() {
