@@ -36,6 +36,9 @@ struct Account {
     rival_first: Option<AccountKeys>,
     /// Runs when a request to put keys arrives.
     on_put: Option<Box<dyn FnMut() + Send>>,
+    /// The device id the answer to a request names, in place of the one
+    /// registered.
+    answer_device: Option<Id>,
 }
 
 fn json(status: u16, body: &impl serde::Serialize) -> Scripted {
@@ -82,7 +85,9 @@ impl Account {
                 json(
                     201,
                     &Device {
-                        id: registration.certificate.device_id,
+                        id: self
+                            .answer_device
+                            .unwrap_or(registration.certificate.device_id),
                         certificate: registration.certificate,
                         platform: registration.platform,
                         chord_version: registration.chord_version,
@@ -503,4 +508,89 @@ fn errors_say_nothing_of_the_keys() {
         .collect::<Vec<_>>()
         .join(", ");
     assert!(!shown.contains(&listed));
+}
+
+#[test]
+fn keys_made_under_one_device_id_and_settled_under_another_name_the_first() {
+    let mut world = World::new();
+    world.server().lose_next_answer = true;
+    assert!(world.set_up().is_err());
+
+    // The machine signs in again, and its tokens carry another device id.
+    world.restart();
+    let again = set_up(&world.api, &world.store, &ACCOUNT, &this_device(8)).unwrap();
+    assert_eq!(again, Keys::Made);
+    assert_eq!(world.record().device(), Some(&this_device(7).id));
+    assert_eq!(world.server().registered.len(), 1);
+    assert_eq!(
+        world.server().registered[0].certificate.device_id,
+        this_device(7).id
+    );
+}
+
+#[test]
+fn the_answer_names_the_device_kept() {
+    let world = World::new();
+    // Another run, under another device id, saves the pending keys again
+    // while this run's request is on its way.
+    let store = world.store.clone();
+    world.server().on_put = Some(Box::new(move || {
+        prepare(&store, &ACCOUNT, &this_device(9)).unwrap().unwrap();
+    }));
+    assert_eq!(world.set_up().unwrap(), Keys::Made);
+    assert_eq!(world.record().device(), Some(&this_device(7).id));
+}
+
+#[test]
+fn an_answer_for_another_device_is_refused() {
+    let world = World::new();
+    world.server().answer_device = Some(this_device(9).id);
+    let error = world.set_up().unwrap_err();
+    assert!(
+        matches!(error, Error::Api(api::Error::Invalid(_))),
+        "{error:?}"
+    );
+    // The keys stay pending, and the next run settles them.
+    assert!(world.record().pending_keys().is_some());
+    world.server().answer_device = None;
+    assert_eq!(world.set_up().unwrap(), Keys::Made);
+}
+
+#[test]
+fn two_set_ups_at_once_send_one_set_of_keys() {
+    for _ in 0..8 {
+        let world = World::new();
+        let answers = std::thread::scope(|scope| {
+            let runs: Vec<_> = (0..2)
+                .map(|_| {
+                    let store = AccountStore::new(world.keychain.clone(), &world.home.0);
+                    let api = fake::api(&world.fake, &Tokens::default());
+                    scope.spawn(move || set_up(&api, &store, &ACCOUNT, &this_device(7)).unwrap())
+                })
+                .collect();
+            runs.into_iter()
+                .map(|run| run.join().unwrap())
+                .collect::<Vec<_>>()
+        });
+        for answer in &answers {
+            assert!(matches!(answer, Keys::Made | Keys::Held), "{answers:?}");
+        }
+        assert!(answers.contains(&Keys::Made), "{answers:?}");
+        let server = world.server();
+        assert_eq!(server.registered.len(), 1);
+        let record = world.record();
+        let key = record.key().unwrap();
+        assert_eq!(
+            key.derive(&ACCOUNT).aspk(),
+            server.keys.as_ref().unwrap().aspk
+        );
+        assert!(record.pending_keys().is_none());
+        assert!(record.key_unshown());
+    }
+}
+
+#[test]
+fn a_device_s_debug_leaves_out_its_name() {
+    let shown = format!("{:?}", this_device(7));
+    assert!(!shown.contains(NAME), "{shown}");
 }

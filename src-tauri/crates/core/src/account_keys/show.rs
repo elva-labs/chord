@@ -3,13 +3,16 @@
 //! The record is marked when the keys made here are taken as the account's,
 //! in the same save. While the mark is set, [`key_to_show`] hands out the
 //! key in its written form, as often as it is asked, so that a window closed
-//! or a crash before the user saw it does not lose the showing. When the
-//! user says they have kept it, [`key_kept`] clears the mark, and from then
-//! on nothing here hands the key out. A record without the mark, such as
-//! one from before it existed, reads as shown.
+//! or a crash before the user saw it does not lose the showing. The mark
+//! has no time limit. When the user says they have kept the key,
+//! [`key_kept`] clears the mark, and from then on nothing here hands the key
+//! out. A record without the mark, such as one from before it existed,
+//! reads as shown.
 //!
-//! Showing the key again later, behind the operating system's password or
-//! Touch ID, is not here.
+//! Nothing here asks who is at the machine. The caller, the window's account
+//! key view, asks the operating system for the user's password or Touch ID
+//! before every call to [`key_to_show`], the first showing included, and
+//! hides the key again after a minute.
 
 use zeroize::Zeroizing;
 
@@ -25,6 +28,10 @@ pub(super) fn mark_unshown(record: &mut Account) {
 /// The account key as the user writes it down, `CHORD-` and seven groups,
 /// while it waits to be shown; `None` once the user has kept it, or when
 /// this machine holds no key for the account.
+///
+/// The caller asks the operating system for the user's password or Touch
+/// ID before every call, the first included, and hides the key it shows
+/// again after a minute.
 pub fn key_to_show(store: &AccountStore, account: &Id) -> Result<Option<Zeroizing<String>>, Error> {
     let record = store
         .account(account)?

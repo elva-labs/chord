@@ -48,15 +48,24 @@
 //!
 //! - [`Keys::NotHeld`]: joining as the next machine, by typing the account
 //!   key or through a pairing.
-//! - [`Keys::Held`]: a machine that holds the key and has signed in under a
-//!   new device id registers that id and removes the one before.
+//! - [`Keys::Held`] and [`Keys::Made`]: a machine whose record names
+//!   another device than the `did` of its tokens, because it signed in
+//!   again, registers the new id and removes the one before.
 //! - [`Keys::Gone`]: a machine that holds a key and finds the account without
 //!   keys says the account was reset on another machine, and asks before it
-//!   goes on.
+//!   goes on. Going on as the first machine there starts from a record that
+//!   has seen a higher epoch than the first, which both the store and
+//!   [`keyring::open`] refuse to go below, so that record's epochs are
+//!   cleared before the keys are made again.
 //! - [`Keys::Made`]: the first machine uploads what it syncs.
+//! - Showing the account key: the window's account key view asks the
+//!   operating system for the user's password or Touch ID before each
+//!   showing, the first included, and hides the key again after a minute;
+//!   see [`show`].
 //!
 //! Removing the device on signing out and making a new account key are
-//! not here either.
+//! not here either. Signing out refuses, unless told to go ahead, while the
+//! account key may exist nowhere but this machine's record.
 //!
 //! A build against musl, which is the daemon's, has none of this.
 
@@ -82,9 +91,14 @@ pub enum Keys {
     /// and sent. [`set_up`] makes them.
     None,
     /// The account holds keys this machine made. The account key waits to
-    /// be shown.
+    /// be shown. The record names the device they were registered under,
+    /// which is not the `did` of the tokens when the machine signed in again
+    /// after sending them; the device is then registered again as for
+    /// [`Keys::Held`].
     Made,
-    /// The account has keys, and this machine holds their account key.
+    /// The account has keys, and this machine holds their account key. When
+    /// the record names another device than the `did` of the tokens, the
+    /// new device id is still to be registered.
     Held,
     /// The account has keys whose account key this machine does not hold:
     /// the next machine's path. These are the keys as the account answered.
@@ -95,7 +109,7 @@ pub enum Keys {
 }
 
 /// This machine as it registers with the account.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct ThisDevice<'a> {
     /// The device id of the tokens the calls carry, the access token's
     /// `did`.
@@ -103,6 +117,16 @@ pub struct ThisDevice<'a> {
     /// The machine's name, sealed as its label.
     pub name: &'a str,
     pub platform: Platform,
+}
+
+/// Its `Debug` leaves out the name, which is personal.
+impl fmt::Debug for ThisDevice<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ThisDevice")
+            .field("id", &self.id)
+            .field("platform", &self.platform)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Why the keys could not be asked for or set up. None of it holds a key.
@@ -195,13 +219,16 @@ pub fn set_up(
         return ask(api, store, account);
     };
     match api.create_account_keys(&request) {
-        Ok(_) => {
+        Ok(registered) => {
+            if registered.id != request.device.certificate.device_id {
+                return Err(api::Error::Invalid("a device other than the one registered").into());
+            }
             let made = AccountKeys {
                 aspk: request.aspk,
                 keyring: request.keyring,
                 rotations: Vec::new(),
             };
-            settle(store, account, made)
+            settle_as(store, account, made, Some(registered.id))
         }
         Err(api::Error::KeysExist) => ask(api, store, account),
         Err(error) => Err(error.into()),
@@ -270,6 +297,17 @@ fn request(
 /// taken as the account's when they derive its ASPK, and dropped when they
 /// do not.
 fn settle(store: &AccountStore, account: &Id, keys: AccountKeys) -> Result<Keys, Error> {
+    settle_as(store, account, keys, None)
+}
+
+/// [`settle`], with the device the account answered that it registered,
+/// when it did, in place of the one the pending keys were last sent under.
+fn settle_as(
+    store: &AccountStore,
+    account: &Id,
+    keys: AccountKeys,
+    registered: Option<Id>,
+) -> Result<Keys, Error> {
     let (answer, _) = store.update_waiting(account, |record| {
         let Some(pending) = record.pending_keys() else {
             return Ok(Change::Leave(held_or_not(record, account, &keys)));
@@ -284,8 +322,12 @@ fn settle(store: &AccountStore, account: &Id, keys: AccountKeys) -> Result<Keys,
         let pending = record
             .take_pending_keys()
             .expect("the pending keys were there");
+        debug_assert!(
+            record.key().is_none(),
+            "keys are pending only without a key"
+        );
         record.set_key(pending.key);
-        record.set_device(pending.device, pending.device_keys);
+        record.set_device(registered.unwrap_or(pending.device), pending.device_keys);
         record.set_chain(
             ChainEnd {
                 epoch: keys.keyring.latest,
