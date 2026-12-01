@@ -143,7 +143,7 @@ import { startsIn } from "$lib/orchestratorFolder.svelte";
 import { kindFor } from "$lib/sessionKind.svelte";
 import { startAsk } from "$lib/startAsk.svelte";
 import { switches } from "$lib/switches.svelte";
-import { fitMode, fitsBetween, modeName, narrowerOf } from "$lib/modeFit";
+import { firstMode, fitMode, fitsBetween, modeName, narrowerOf, narrowestMode } from "$lib/modeFit";
 
 /** How many sessions one caller may have running at a time. */
 export const CAP = 8;
@@ -359,9 +359,13 @@ function putAway(key: string) {
   keepName(session);
   // A line brings it back in the mode it ran in. An integrated run's is
   // kept as its agent says it; a terminal closed under its agent may not
-  // have written its own down.
-  const mode = session.kind === "integrated" || session.status !== "running" ? null : (modeNow(session) ?? session.modeNamed);
-  if (id !== null && mode !== null) keepMode(id, mode, true);
+  // have written its own down. A terminal whose mode is not known keeps
+  // the mode it was given, which its starter allowed, so it comes back no
+  // wider than it began; given none, it keeps none.
+  const kept = session.kind !== "integrated" && session.status === "running";
+  const unknown = kept && modeUnknown(session);
+  const mode = !kept ? null : unknown ? session.modeGiven : (modeNow(session) ?? session.modeNamed);
+  if (id !== null && (mode !== null || unknown)) keepMode(id, mode, mode !== null);
   close(key);
   if (id === null) return;
   disown(project, id);
@@ -3016,7 +3020,11 @@ async function startFitted(
     role === null ? "" : ` It works as the agent ${quoted(role.title)}${role.readsOnly ? ", reading only" : ""}.`;
   // It begins in its starter's mode, the narrower of the one asked about
   // and the one now where the starter's changed meanwhile.
-  session.modeGiven = narrowerOf(agent, given, givenMode(callingSession(request), agent));
+  // A harness whose start mode does not stand is always given one: left
+  // without, it begins in the user's own setting, which Chord cannot see.
+  session.modeGiven =
+    narrowerOf(agent, given, givenMode(callingSession(request), agent)) ??
+    (startModeStands(agent) ? null : firstMode(agent));
   const begins = session.modeGiven === null ? "" : ` It begins in ${modeName(agent, session.modeGiven)} mode.`;
   conductor.startedBy[session.key] = caller;
   if (fit !== null) {
@@ -3273,6 +3281,21 @@ function uncompared(session: Session): boolean {
   return session.kind !== "integrated" && session.agent === "codex";
 }
 
+/** Whether the mode a terminal of `agent` was started in stands for its
+    mode where nothing has said it since: one whose hooks report its mode,
+    until they do, and a Codex terminal, which is held to it as uncompared
+    says. Any other terminal's mode can be changed in it without the window
+    hearing, so it is not known. */
+function startModeStands(agent: HarnessId): boolean {
+  return capsOf(agent).reportsMode || agent === "codex";
+}
+
+/** Whether the window does not know the mode a session runs in: a
+    terminal of a harness whose start mode does not stand. */
+function modeUnknown(session: Session): boolean {
+  return session.kind !== "integrated" && !startModeStands(session.agent);
+}
+
 /** The mode a session runs in now, where the window knows it: an
     integrated session's as its agent says, and a terminal's as its hooks
     last said, since a mode chosen in it is seen only through them. A
@@ -3285,9 +3308,11 @@ function modeNow(session: Session): string | null {
 
 /** The mode a session of `agent` that `starter` starts begins in: the
     starter's own as far as that agent has it, else the mode the starter
-    was started in, as a cap on a start the user allowed. Null where
-    neither is known, or on the scale. */
+    was started in, as a cap on a start the user allowed. A starter whose
+    mode is not known caps it at the narrowest mode `agent` starts in.
+    Null where neither is known, or on the scale. */
 function givenMode(starter: Session | null, agent: HarnessId): string | null {
+  if (starter !== null && modeUnknown(starter)) return narrowestMode(agent);
   const mode = starter === null ? null : (modeNow(starter) ?? starter.modeNamed);
   return starter === null || mode === null ? null : fitMode(starter.agent, mode, agent);
 }
@@ -3296,6 +3321,10 @@ function givenMode(starter: Session | null, agent: HarnessId): string | null {
     starter runs in a known mode, and the modes of its harness or of
     `agent` are not known, so no mode caps the session. Null where it can. */
 function unfitted(starter: Session | null, agent: HarnessId): string | null {
+  if (starter !== null && modeUnknown(starter))
+    return narrowestMode(agent) !== null
+      ? null
+      : `Chord does not know which mode your ${harnessLabel(starter.agent)} session runs in, and knows no ${harnessLabel(agent)} mode to hold the session to, so it started no session.`;
   const mode = starter === null ? null : (modeNow(starter) ?? starter.modeNamed);
   if (starter === null || mode === null || fitsBetween(starter.agent, agent)) return null;
   return `Chord cannot tell which ${harnessLabel(agent)} mode goes no further than your ${modeName(starter.agent, mode)} mode, so it started no session.`;

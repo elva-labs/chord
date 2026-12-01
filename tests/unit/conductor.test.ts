@@ -1917,6 +1917,51 @@ describe("a start in the caller's own project, held to what the caller may do", 
     }
   });
 
+  it("caps a start from a terminal whose harness does not say its mode at the narrowest mode, never the one it was started in", async () => {
+    // A made-up harness with Claude Code's modes, heard as it is, whose
+    // hooks never say a mode, and one with no modes at all.
+    const modes = harnessDescriptor("claude-code")!.modes;
+    describeHarnesses([{ ...madeUp("hushed", { heard: true }), modes }, madeUp("modeless", { heard: true })]);
+    const caller = create(A, null, "hushed" as HarnessId, null);
+    started(caller.key, "pty-hushed", "caller-hushed");
+    // Started in Accept edits, and perhaps narrowed in its terminal since.
+    caller.modeNamed = "acceptEdits";
+    const row = await startAllowed(
+      call("start", { project: A, prompt: "Fix it", harness: "claude-code" }, { session: "caller-hushed" }),
+      "pty-1",
+      "sid-1",
+    );
+    expect(row.modeGiven).toBe("plan");
+    expect(last().content).toContain("It begins in Plan mode.");
+    const codex = await startAllowed(
+      call("start", { project: A, prompt: "Fix it", harness: "codex" }, { session: "caller-hushed" }),
+      "pty-2",
+      "sid-2",
+    );
+    expect(codex.modeGiven).toBe("read-only");
+    // Nothing fits where the harness started has no mode to hold it to.
+    await handle(call("start", { project: A, prompt: "Fix it", harness: "modeless" }, { session: "caller-hushed" }));
+    expect(conductor.asking).toBeNull();
+    expect(last().error).toBe(
+      "Chord does not know which mode your hushed CLI session runs in, and knows no modeless CLI mode to hold the session to, so it started no session.",
+    );
+  });
+
+  it("always names a mode for a session on a harness that does not say its mode, the one that asks first where the caller's is not known", async () => {
+    const modes = harnessDescriptor("claude-code")!.modes;
+    describeHarnesses([{ ...madeUp("untold", { heard: true }), modes }]);
+    live(A, "pty-caller", "caller-1");
+    const row = await startAllowed(
+      call("start", { project: A, prompt: "Fix it", harness: "untold" }, { session: "caller-1" }),
+      "pty-1",
+      "sid-1",
+    );
+    expect(row.modeGiven).toBe("default");
+    // Claude Code's hooks say its mode, so a session of it is given none.
+    const claude = await startAllowed(call("start", { project: A, prompt: "Fix it" }, { session: "caller-1" }), "pty-2", "sid-2");
+    expect(claude.modeGiven).toBeNull();
+  });
+
   it("gives the narrower of the caller's mode when the start was asked about and when its session is made", async () => {
     live(A, "pty-caller", "caller-1");
     heard("caller-1", "auto");
@@ -7754,6 +7799,29 @@ describe("a session whose work is over", () => {
     expect(back.resumedFrom).toBe("sid-1");
     expect(back.account).toBe("Work");
     expect(back.modeGiven).toBeNull();
+  });
+
+  it("keeps the mode it was given for a session put away whose harness does not say its mode", async () => {
+    const modes = harnessDescriptor("claude-code")!.modes;
+    describeHarnesses([{ ...madeUp("unsaid", { heard: true }), modes }]);
+    const starter = create(A, null, "claude-code", null);
+    started(starter.key, "pty-caller", "caller-1");
+    heard("caller-1", "plan");
+    const row = await startAllowed(
+      call("start", { project: A, prompt: "Fix it", harness: "unsaid" }, { session: "caller-1" }),
+      "pty-1",
+      "sid-unsaid",
+    );
+    expect(row.modeGiven).toBe("plan");
+    sessions.active = null;
+    exact("sid-unsaid", "prompt");
+    exact("sid-unsaid", "stop");
+    row.working = false;
+    flushSync();
+    await handle(call("wait", { session: "sid-unsaid" }, { session: "caller-1" }));
+    await vi.advanceTimersByTimeAsync(PUT_AWAY_AFTER);
+    expect(byKey(row.key)).toBeNull();
+    expect(modeOf("sid-unsaid")).toBe("plan");
   });
 });
 
