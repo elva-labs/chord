@@ -1898,13 +1898,24 @@ describe("a start in the caller's own project, held to what the caller may do", 
     expect(await asks({ project: A, harness: "telling" }, "caller-telling")).toBe(false);
   });
 
-  it("runs a start that names no harness on a heard one, though the project last started one that is not", async () => {
-    const unheard = describeMadeUp("unheard");
+  it("refuses a start on Antigravity CLI, whose turns the caller could not wait on, saying why", async () => {
+    live(A, "pty-caller", "caller-1");
+    await handle(call("start", { project: A, prompt: "Fix it", harness: "antigravity" }, { session: "caller-1" }));
+    expect(conductor.asking).toBeNull();
+    // The harnesses to choose instead are those heard, made-up ones that
+    // earlier tests described among them.
+    expect(last().error).toMatch(
+      /^Chord cannot hear when a turn of Antigravity CLI ends and gives it none of its tools, so no session can start it or wait on it, and a workflow cannot name it\. Choose Claude Code(,| or) Codex/,
+    );
+    expect(forProject(A)).toHaveLength(1);
+  });
+
+  it("runs a start that names no harness on a heard one, though the project last started Antigravity CLI", async () => {
     const before = harnesses.installed;
-    harnesses.installed = ["claude-code", "codex", unheard];
+    harnesses.installed = ["claude-code", "codex", "antigravity" as HarnessId];
     try {
       live(A, "pty-caller", "caller-1");
-      sessions.preferred[A] = unheard;
+      sessions.preferred[A] = "antigravity" as HarnessId;
       const row = await startAllowed(call("start", { project: A, prompt: "Fix it" }, { session: "caller-1" }), "pty-1", "sid-1");
       expect(last().error).toBeNull();
       expect(row.agent).toBe("claude-code");

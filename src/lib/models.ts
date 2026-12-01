@@ -35,16 +35,17 @@ const MODELS: Record<HarnessId, ModelOption[]> = {
   codex: [{ agent: "codex", model: HARNESS_DEFAULT, label: "Codex" }],
 };
 
-/** The names an agent always takes, most capable first. */
+/** The names an agent always takes, most capable first: none for a
+    harness the window lists no models of. */
 export function modelsOf(agent: HarnessId): ModelOption[] {
-  return MODELS[agent];
+  return MODELS[agent] ?? [];
 }
 
 /** What a picker offers for an agent: the names it always takes, then the
     models it listed for any account heard, each once, in its list's order
     and by its list's names. Claude Code's are the names alone. */
 export function offeredModels(agent: HarnessId): ModelOption[] {
-  const always = MODELS[agent];
+  const always = modelsOf(agent);
   const listed = catalogsOf(agent)
     .filter((listed) => !always.some((option) => option.model === listed.value))
     .map((listed) => ({ agent, model: listed.value, label: catalogName(agent, listed.value) ?? listed.value }));

@@ -5499,13 +5499,16 @@ mod tests {
             ..crate::adapter::MADE_UP_HARNESS
         });
         let schema = harness_schema(&harnesses);
-        assert_eq!(schema["enum"], json!(["claude-code", "codex", "gemini"]));
-        assert!(schema["description"]
-            .as_str()
-            .unwrap()
-            .starts_with("Which harness to run the session in, Claude Code, Codex or Gemini CLI."));
+        assert_eq!(
+            schema["enum"],
+            json!(["claude-code", "codex", "antigravity", "gemini"])
+        );
+        assert!(schema["description"].as_str().unwrap().starts_with(
+            "Which harness to run the session in, Claude Code, Codex, Antigravity CLI or Gemini CLI."
+        ));
 
-        // Only the heard harnesses are named by a start or a workflow.
+        // Antigravity CLI is described, but its turns are not heard, so
+        // neither a start nor a workflow names it.
         assert_eq!(
             start_tool()["inputSchema"]["properties"]["harness"],
             harness_schema(&crate::adapter::heard_harnesses())

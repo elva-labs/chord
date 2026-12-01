@@ -671,7 +671,8 @@ fn given<'a>(dirs: &'a Dirs, harness: &str) -> Option<&'a str> {
 }
 
 /// The accounts the migration reads from a settings file beta 14 wrote,
-/// each with the directory it names for each harness, in the file's order.
+/// each with the directory it names for each harness that takes one, in the
+/// file's order.
 #[test]
 fn the_accounts_a_migration_reads_are_as_pinned() {
     let scratch = Scratch::new("migrate-accounts-pin");
@@ -683,6 +684,7 @@ fn the_accounts_a_migration_reads_are_as_pinned() {
         .map(|dirs| {
             crate::adapter::harnesses()
                 .iter()
+                .filter(|harness| harness.takes_account_dir())
                 .map(|harness| format!("{}={:?}", harness.id, given(dirs, harness.id)))
                 .collect::<Vec<_>>()
                 .join(" ")

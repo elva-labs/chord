@@ -26,6 +26,7 @@ pub mod account_store;
 pub mod activity;
 pub mod adapter;
 pub mod agents;
+pub mod antigravity;
 pub mod api;
 pub mod browser;
 pub mod chats;

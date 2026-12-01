@@ -153,7 +153,9 @@ pub struct Harness {
     pub name: &'static str,
     /// The program looked up on the PATH.
     pub binary: &'static str,
-    /// The variable it reads its configuration directory from.
+    /// The variable it reads its configuration directory from. Empty for a
+    /// harness that no variable moves, which an account names no directory
+    /// for.
     pub dir_var: &'static str,
     /// Its configuration directory when that variable is not set, under the
     /// home.
@@ -166,6 +168,12 @@ pub struct Harness {
 }
 
 impl Harness {
+    /// Whether an account can name a directory of its own for it: whether a
+    /// variable moves its directory.
+    pub fn takes_account_dir(&self) -> bool {
+        !self.dir_var.is_empty()
+    }
+
     pub fn mode(&self, id: &str) -> Option<&'static PermissionMode> {
         self.modes.iter().find(|mode| mode.id == id)
     }
@@ -259,7 +267,8 @@ pub struct LaunchCtx<'a> {
     /// Where the agent keeps its configuration and its login, when the
     /// session runs under an account of the user's own: Claude Code reads
     /// it as `CLAUDE_CONFIG_DIR`, Codex as `CODEX_HOME`. The agent's own
-    /// directory otherwise.
+    /// directory otherwise, and always for a harness with no directory
+    /// variable.
     pub config_dir: Option<&'a Path>,
     /// Whether this session is the one that directs the others, which is
     /// a session that follows a workflow. The tools it starts tell it what
@@ -704,7 +713,11 @@ pub fn prepare(command: &mut CommandBuilder, project: &Path, vars: &HashMap<Stri
 /// A command for a program found on PATH, with its arguments. A `.cmd` or
 /// `.bat` on Windows cannot be started by the OS; it goes through the command
 /// interpreter, which is what a shell would do with it.
-fn program(binary: PathBuf, args: &[&str], vars: &HashMap<String, String>) -> CommandBuilder {
+pub(crate) fn program(
+    binary: PathBuf,
+    args: &[&str],
+    vars: &HashMap<String, String>,
+) -> CommandBuilder {
     let mut command = if cfg!(windows) && is_shell_script(&binary) {
         let comspec = vars
             .get("COMSPEC")
@@ -1184,7 +1197,7 @@ fn with_prompt<'a>(ctx: &LaunchCtx<'a>, mut args: Vec<&'a str>) -> Vec<&'a str> 
 pub struct ClaudeCode;
 
 /// A mode with no description, kept under its own id where it is kept.
-const fn plain_mode(
+pub(crate) const fn plain_mode(
     id: &'static str,
     label: &'static str,
     standing: u8,
@@ -1285,7 +1298,7 @@ pub const CODEX_HOME_VAR: &str = "CODEX_HOME";
 /// Puts the session's token in the agent's environment, and its role when
 /// it has one. The agent passes both on to the tool server it starts, which
 /// is where they are read.
-fn name_session(command: &mut CommandBuilder, ctx: &LaunchCtx) {
+pub(crate) fn name_session(command: &mut CommandBuilder, ctx: &LaunchCtx) {
     if let Some(token) = ctx.token {
         command.env(SESSION_VAR, token);
     }
@@ -1636,9 +1649,10 @@ pub(crate) static MADE_UP_HARNESS: Harness = Harness {
 
 static CLAUDE_CODE: ClaudeCode = ClaudeCode;
 static CODEX: Codex = Codex;
+static ANTIGRAVITY: crate::antigravity::Antigravity = crate::antigravity::Antigravity;
 
 /// Every harness the workbench drives, in the order they are offered.
-static ADAPTERS: [&dyn AgentAdapter; 2] = [&CLAUDE_CODE, &CODEX];
+static ADAPTERS: [&dyn AgentAdapter; 3] = [&CLAUDE_CODE, &CODEX, &ANTIGRAVITY];
 
 /// Every harness's adapter, in the order they are offered.
 pub fn adapters() -> impl Iterator<Item = &'static dyn AgentAdapter> {
@@ -1786,7 +1800,7 @@ mod tests {
 
     #[test]
     fn each_harness_is_described_by_its_adapter() {
-        assert_eq!(agent_ids(), vec!["claude-code", "codex"]);
+        assert_eq!(agent_ids(), vec!["claude-code", "codex", "antigravity"]);
         let described = serde_json::to_value(harnesses()).unwrap();
         let fixed: Value = serde_json::from_str(DESCRIBED).unwrap();
         assert_eq!(described, fixed);
@@ -1848,8 +1862,9 @@ mod tests {
     fn resolves_by_id() {
         assert!(adapter_for("claude-code").is_some());
         assert!(adapter_for("codex").is_some());
+        assert!(adapter_for("antigravity").is_some());
         assert!(adapter_for("some-other-agent").is_none());
-        for id in ["claude-code", "codex"] {
+        for id in ["claude-code", "codex", "antigravity"] {
             assert_eq!(adapter_for(id).unwrap().id(), id);
         }
     }

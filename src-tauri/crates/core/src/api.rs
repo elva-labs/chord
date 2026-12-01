@@ -819,7 +819,11 @@ impl Core {
             None if adapter.takes_id() => Some(new_session_id()),
             None => None,
         };
-        let config_dir = config_dir.filter(|dir| !dir.trim().is_empty());
+        // An account names no directory for a harness that no variable
+        // moves, so none is made or given for it.
+        let config_dir = config_dir
+            .filter(|dir| !dir.trim().is_empty())
+            .filter(|_| adapter.harness().takes_account_dir());
         let model = model.filter(|model| !model.trim().is_empty());
         let mut extras = adapter.extras(&adapter::ExtrasCtx {
             home: self.home.as_deref(),
@@ -4892,7 +4896,10 @@ mod tests {
         }
         adapter::added::add(&SHADOW);
         adapter::added::add(&FIXED);
-        assert_eq!(adapter::agent_ids(), ["claude-code", "codex", "fixed"]);
+        assert_eq!(
+            adapter::agent_ids(),
+            ["claude-code", "codex", "antigravity", "fixed"]
+        );
         assert_eq!(
             adapter::adapter_for("claude-code")
                 .unwrap()
@@ -5511,6 +5518,7 @@ mod tests {
         crate::executable::write(bin.join("claude"), b"#!/bin/sh\n").unwrap();
         crate::executable::write(bin.join("codex"), b"#!/bin/sh\necho codex-cli 0.200.0\n")
             .unwrap();
+        crate::executable::write(bin.join("agy"), b"#!/bin/sh\n").unwrap();
         let vars = HashMap::from([("PATH".to_string(), bin.to_string_lossy().to_string())]);
         let core = core_at(&home);
         let mut out = String::new();

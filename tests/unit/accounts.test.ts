@@ -6,6 +6,7 @@ import {
   accounts,
   accountsSettings,
   addAccount,
+  accountHarnesses,
   adoptAccounts,
   dirFor,
   dirsOf,
@@ -301,6 +302,18 @@ describe("a harness the window learns of from the core", () => {
     expect(dirFor("Work", "codex")).toBeUndefined();
     expect(dirFor("Work", "unknown" as HarnessId)).toBe("~/.unknown");
     expect(accountsSettings().list.Work).toEqual({ directories: { "claude-code": "~/.claude-work", unknown: "~/.unknown" } });
+  });
+
+  it("names no directory for a harness no variable moves, though the account holds one", () => {
+    adoptAccounts({
+      list: { Work: { directories: { "claude-code": "~/.claude-work", antigravity: "~/.agy-work" } as AccountDirs } },
+      everywhere: null,
+      overrides: {},
+    });
+    expect(dirFor("Work", "antigravity" as HarnessId)).toBeUndefined();
+    expect(dirFor("Work", "claude-code")).toBe("~/.claude-work");
+    expect(accountHarnesses()).toEqual(["claude-code", "codex"]);
+    expect(suggest("Lab")).toEqual({ "claude-code": "~/.claude-lab", codex: "~/.codex-lab" });
   });
 
   it("keeps an entry under any key through a read and a save, __proto__ among them", () => {

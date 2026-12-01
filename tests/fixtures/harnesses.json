@@ -169,5 +169,79 @@
         "storedAs": null
       }
     ]
+  },
+  {
+    "id": "antigravity",
+    "product": "Antigravity CLI",
+    "name": "Antigravity",
+    "binary": "agy",
+    "dirVar": "",
+    "defaultDir": ".gemini",
+    "signIn": "agy",
+    "caps": {
+      "resumable": false,
+      "titles": false,
+      "acp": false,
+      "integrated": false,
+      "mintsOwnId": true,
+      "turnSource": "hooks",
+      "heard": false,
+      "reportsMode": false,
+      "filesBack": false,
+      "restartsOnGoingBack": false,
+      "goesOnAfterLimit": false,
+      "hasProfiles": false,
+      "listsModels": false,
+      "defaultModelOnly": false,
+      "knowsSubagents": false,
+      "titleFromTerminal": false,
+      "commands": false,
+      "turnModels": false,
+      "sendNow": "interrupts",
+      "turnUsage": false,
+      "forgetsInstructions": false
+    },
+    "modes": [
+      {
+        "id": "default",
+        "label": "Default",
+        "description": null,
+        "standing": 1,
+        "startable": true,
+        "kept": true,
+        "asksFirst": true,
+        "storedAs": null
+      },
+      {
+        "id": "accept-edits",
+        "label": "Accept edits",
+        "description": null,
+        "standing": 2,
+        "startable": true,
+        "kept": true,
+        "asksFirst": false,
+        "storedAs": null
+      },
+      {
+        "id": "auto",
+        "label": "Auto",
+        "description": null,
+        "standing": 4,
+        "startable": true,
+        "kept": true,
+        "asksFirst": false,
+        "storedAs": null
+      },
+      {
+        "id": "plan",
+        "label": "Plan",
+        "description": null,
+        "standing": 0,
+        "startable": true,
+        "kept": false,
+        "asksFirst": false,
+        "storedAs": null
+      }
+    ]
   }
 ]

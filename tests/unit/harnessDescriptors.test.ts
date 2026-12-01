@@ -57,8 +57,8 @@ function mode(id: string, label: string, standing: number, more: Partial<Harness
 // Tests in a file run in order. The second adds to the module's list, which
 // the first reads as it was set up.
 describe("the harnesses the core describes", () => {
-  it("are the two the core drives, named as it names them", () => {
-    expect(HARNESSES).toEqual(["claude-code", "codex"]);
+  it("are the three the core drives, named as it names them", () => {
+    expect(HARNESSES).toEqual(["claude-code", "codex", "antigravity"]);
     expect(harnessLabel("claude-code")).toBe("Claude Code");
     expect(harnessName("claude-code")).toBe("Claude");
     expect(harnessLabel("codex")).toBe("Codex");
@@ -66,6 +66,10 @@ describe("the harnesses the core describes", () => {
     expect(harnessTag("codex")).toBe("codex");
     expect(harnessProfile("claude-code").configVar).toBe("CLAUDE_CONFIG_DIR");
     expect(harnessProfile("codex").configVar).toBe("CODEX_HOME");
+    expect(harnessLabel("antigravity" as HarnessId)).toBe("Antigravity CLI");
+    expect(harnessTag("antigravity" as HarnessId)).toBe("antigravity");
+    // Nothing but the home moves its folder.
+    expect(harnessProfile("antigravity" as HarnessId).configVar).toBe("");
     expect(isHarness("claude-code")).toBe(true);
     expect(isHarness("gemini")).toBe(false);
     expect(isHarness(7)).toBe(false);
@@ -93,12 +97,12 @@ describe("the harnesses the core describes", () => {
     // Described again, as a second core would, it is not listed twice.
     describeHarnesses([gemini]);
 
-    expect(HARNESSES).toEqual(["claude-code", "codex", "gemini"]);
+    expect(HARNESSES).toEqual(["claude-code", "codex", "antigravity", "gemini"]);
     expect(isHarness("gemini")).toBe(true);
     expect(harnessLabel(gemini.id)).toBe("Gemini CLI");
     expect(harnessName(gemini.id)).toBe("Gemini");
     expect(harnessTag(gemini.id)).toBe("gemini");
-    expect(offeredHarnesses([], [])).toEqual(["claude-code", "codex", "gemini"]);
+    expect(offeredHarnesses([], [])).toEqual(["claude-code", "codex", "antigravity", "gemini"]);
     expect(modelFromKey("gemini:flash")).toEqual({ agent: "gemini", model: "flash" });
 
     applyDetect({ id: "claude-code", path: "/usr/local/bin/claude", caps: null, fromLoginShell: true }, true);

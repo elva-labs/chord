@@ -1,7 +1,7 @@
-//! What this machine has of what the app needs: an agent to run, Claude
-//! Code or Codex, and git for worktrees and diffs. Each is looked up on the
-//! login shell's PATH, asked for its version, and for an agent, looked at
-//! for the credentials a sign-in leaves behind. Nothing here starts a
+//! What this machine has of what the app needs: an agent to run, one of
+//! the harnesses described, and git for worktrees and diffs. Each is looked
+//! up on the login shell's PATH, asked for its version, and for an agent,
+//! looked at for the credentials a sign-in leaves behind. Nothing here starts a
 //! conversation, spends usage or reaches the network.
 //!
 //! The welcome's own state is a file of its own beside the settings,
@@ -116,7 +116,7 @@ pub fn check(home: &Path, fresh: bool) -> Setup {
         home,
         &environment.vars,
         environment.from_login_shell,
-        &keychain_holds_claude,
+        &keychain_holds,
     )
 }
 
@@ -134,13 +134,13 @@ fn agent_on_path_in(vars: &HashMap<String, String>) -> bool {
 }
 
 /// Runs every check against `vars`. `keychain` says whether the system's
-/// keychain holds Claude Code's credentials. The checks run side by side,
-/// since each waits on a program of its own.
+/// keychain holds an item of the service it is given. The checks run side
+/// by side, since each waits on a program of its own.
 fn check_with(
     home: &Path,
     vars: &HashMap<String, String>,
     from_login_shell: bool,
-    keychain: &(dyn Fn() -> bool + Sync),
+    keychain: &(dyn Fn(&str) -> bool + Sync),
 ) -> Setup {
     let wanted = wanted(&adapter::harnesses());
     let checks = std::thread::scope(|scope| {
@@ -175,7 +175,7 @@ fn one(
     wanted: &Wanted,
     home: &Path,
     vars: &HashMap<String, String>,
-    keychain: &(dyn Fn() -> bool + Sync),
+    keychain: &(dyn Fn(&str) -> bool + Sync),
 ) -> Check {
     let path = find(wanted.binary, vars);
     let version = path
@@ -184,6 +184,7 @@ fn one(
     let signed_in = match (&path, wanted.id) {
         (Some(_), "claude-code") => Some(claude_signed_in(home, vars, keychain)),
         (Some(_), "codex") => codex_signed_in(home, vars),
+        (Some(_), "antigravity") => antigravity_signed_in(home, vars, keychain),
         _ => None,
     };
     Check {
@@ -312,7 +313,7 @@ const CLAUDE_SIGNED_IN_VARS: [&str; 5] = [
 fn claude_signed_in(
     home: &Path,
     vars: &HashMap<String, String>,
-    keychain: &(dyn Fn() -> bool + Sync),
+    keychain: &(dyn Fn(&str) -> bool + Sync),
 ) -> bool {
     if CLAUDE_SIGNED_IN_VARS.iter().any(|name| {
         vars.get(*name)
@@ -326,7 +327,7 @@ fn claude_signed_in(
     {
         return true;
     }
-    records_account(&account::claude_json(home, None, vars)) || keychain()
+    records_account(&account::claude_json(home, None, vars)) || keychain(CLAUDE_KEYCHAIN)
 }
 
 /// Whether Claude Code's state file records an account. The file is read as
@@ -343,20 +344,23 @@ fn records_account(path: &Path) -> bool {
         .is_some_and(|state| state.oauth_account.is_some())
 }
 
-/// Whether the keychain holds Claude Code's credentials. Only the item's
+/// The keychain service Claude Code keeps its credentials under.
+const CLAUDE_KEYCHAIN: &str = "Claude Code-credentials";
+
+/// Whether the keychain holds an item of `service`. Only the item's
 /// presence is asked for, never its secret, so the system does not ask the
 /// user for leave.
 #[cfg(target_os = "macos")]
-fn keychain_holds_claude() -> bool {
+fn keychain_holds(service: &str) -> bool {
     let mut command = Command::new("/usr/bin/security");
     command
-        .args(["find-generic-password", "-s", "Claude Code-credentials"])
+        .args(["find-generic-password", "-s", service])
         .stdout(Stdio::null());
     run_until(&mut command, DEADLINE).is_some_and(|(status, _)| status.success())
 }
 
 #[cfg(not(target_os = "macos"))]
-fn keychain_holds_claude() -> bool {
+fn keychain_holds(_service: &str) -> bool {
     false
 }
 
@@ -383,6 +387,55 @@ fn codex_signed_in(home: &Path, vars: &HashMap<String, String>) -> Option<bool> 
     }
 }
 
+/// The keychain service Antigravity CLI keeps its Google login under, one
+/// login the Antigravity app and IDE share.
+const ANTIGRAVITY_KEYCHAIN: &str = "gemini";
+
+/// The variable that signs Antigravity CLI in with the machine's Google
+/// Cloud credentials, when set to `true`.
+const ANTIGRAVITY_ADC_VAR: &str = "AGY_ADC_AUTH";
+
+/// The variable holding a Gemini API key, which signs Antigravity CLI in
+/// only where its settings name the Gemini API as the model provider.
+const ANTIGRAVITY_KEY_VAR: &str = "GEMINI_API_KEY";
+
+/// Antigravity CLI's own settings, under its folder.
+const ANTIGRAVITY_SETTINGS: &str = "antigravity-cli/settings.json";
+
+/// Whether Antigravity CLI has credentials: the machine's Google Cloud
+/// credentials turned on, a Gemini API key where its settings name the
+/// Gemini API as `modelProvider`, or on macOS the item its Google login
+/// keeps in the keychain. Elsewhere the login is not looked for, so with
+/// neither variable it cannot be told and is None.
+fn antigravity_signed_in(
+    home: &Path,
+    vars: &HashMap<String, String>,
+    keychain: &(dyn Fn(&str) -> bool + Sync),
+) -> Option<bool> {
+    if vars
+        .get(ANTIGRAVITY_ADC_VAR)
+        .is_some_and(|value| value == "true")
+    {
+        return Some(true);
+    }
+    let keyed = vars
+        .get(ANTIGRAVITY_KEY_VAR)
+        .is_some_and(|key| !key.trim().is_empty());
+    if keyed {
+        let settings =
+            account::harness_dir(&crate::antigravity::ANTIGRAVITY_HARNESS, home, None, vars)
+                .join(ANTIGRAVITY_SETTINGS);
+        let provider_is_gemini = std::fs::read_to_string(settings)
+            .ok()
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+            .is_some_and(|settings| settings["modelProvider"] == "gemini");
+        if provider_is_gemini {
+            return Some(true);
+        }
+    }
+    cfg!(target_os = "macos").then(|| keychain(ANTIGRAVITY_KEYCHAIN))
+}
+
 /// The system's version, `27.2` on macOS, as About copies it for an issue.
 pub fn system_version() -> Option<String> {
     sysinfo::System::os_version().ok()
@@ -401,6 +454,10 @@ fn install(id: &str) -> Install {
         "codex" => (
             Some("npm install -g @openai/codex"),
             "https://developers.openai.com/codex/cli",
+        ),
+        "antigravity" => (
+            cfg!(target_os = "macos").then_some("brew install --cask antigravity-cli"),
+            "https://antigravity.google/docs/install?tab=cli",
         ),
         _ => (
             if cfg!(target_os = "macos") {
@@ -463,7 +520,7 @@ mod tests {
     use crate::scratch::Scratch;
 
     #[cfg(unix)]
-    fn no_keychain() -> bool {
+    fn no_keychain(_service: &str) -> bool {
         false
     }
 
@@ -514,7 +571,7 @@ mod tests {
         program(&bin, "codex", "echo 'codex-cli 0.63.0'");
         let setup = check_with(&home, &vars(&bin), true, &no_keychain);
         let ids: Vec<&str> = setup.checks.iter().map(|c| c.id.as_str()).collect();
-        assert_eq!(ids, ["claude-code", "codex", "git"]);
+        assert_eq!(ids, ["claude-code", "codex", "antigravity", "git"]);
         let claude = by_id(&setup, "claude-code");
         assert_eq!(
             claude.path.as_deref(),
@@ -522,6 +579,11 @@ mod tests {
         );
         assert_eq!(claude.version.as_deref(), Some("2.1.3"));
         assert_eq!(by_id(&setup, "codex").version.as_deref(), Some("0.63.0"));
+        let antigravity = by_id(&setup, "antigravity");
+        assert_eq!(
+            (antigravity.path.as_deref(), antigravity.signed_in),
+            (None, None)
+        );
         let git = by_id(&setup, "git");
         assert_eq!((git.path.as_deref(), git.version.as_deref()), (None, None));
         assert_eq!(git.signed_in, None);
@@ -590,13 +652,20 @@ mod tests {
         let home = Scratch::new("setup-claude-ways");
         let bin = Scratch::new("setup-claude-ways-bin");
         program(&bin, "claude", "echo 2.1.3");
-        let signed = |vars: &HashMap<String, String>, keychain: &(dyn Fn() -> bool + Sync)| {
+        let signed = |vars: &HashMap<String, String>, keychain: &(dyn Fn(&str) -> bool + Sync)| {
             by_id(&check_with(&home, vars, true, keychain), "claude-code").signed_in
         };
         let mut with_key = vars(&bin);
         with_key.insert("ANTHROPIC_API_KEY".to_string(), "sk-test".to_string());
         assert_eq!(signed(&with_key, &no_keychain), Some(true));
-        assert_eq!(signed(&vars(&bin), &|| true), Some(true));
+        assert_eq!(
+            signed(&vars(&bin), &|service| service == CLAUDE_KEYCHAIN),
+            Some(true)
+        );
+        assert_eq!(
+            signed(&vars(&bin), &|service| service == ANTIGRAVITY_KEYCHAIN),
+            Some(false)
+        );
 
         std::fs::write(home.join(".claude.json"), r#"{"oauthAccount":null}"#).unwrap();
         assert_eq!(signed(&vars(&bin), &no_keychain), Some(false));
@@ -656,16 +725,17 @@ mod tests {
             [
                 ("claude-code", "Claude Code", "claude", true),
                 ("codex", "Codex", "codex", true),
+                ("antigravity", "Antigravity CLI", "agy", true),
                 ("git", "git", "git", false),
             ]
         );
-        let mut three = adapter::harnesses();
-        three.push(adapter::Harness {
+        let mut four = adapter::harnesses();
+        four.push(adapter::Harness {
             caps: adapter::CODEX_HARNESS.caps,
             ..adapter::MADE_UP_HARNESS
         });
-        assert_eq!(rows(&three)[2], ("gemini", "Gemini CLI", "gemini", true));
-        assert_eq!(rows(&three)[3].0, "git");
+        assert_eq!(rows(&four)[3], ("gemini", "Gemini CLI", "gemini", true));
+        assert_eq!(rows(&four)[4].0, "git");
     }
 
     #[test]
@@ -675,6 +745,63 @@ mod tests {
         }
         assert!(install("claude-code").command.is_some());
         assert!(install("codex").command.is_some());
+        assert_eq!(
+            install("antigravity").command.as_deref(),
+            cfg!(target_os = "macos").then_some("brew install --cask antigravity-cli")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn antigravity_is_found_with_its_version_and_signed_in_by_its_variables_or_keychain() {
+        let home = Scratch::new("setup-antigravity");
+        let bin = Scratch::new("setup-antigravity-bin");
+        program(&bin, "agy", "echo 1.5.20");
+        let signed = |vars: &HashMap<String, String>, keychain: &(dyn Fn(&str) -> bool + Sync)| {
+            let setup = check_with(&home, vars, true, keychain);
+            let antigravity = by_id(&setup, "antigravity");
+            assert_eq!(antigravity.version.as_deref(), Some("1.5.20"));
+            assert!(setup.agent_found());
+            antigravity.signed_in
+        };
+        let macos = |known: bool| cfg!(target_os = "macos").then_some(known);
+
+        // Nothing: the keychain decides on macOS, under its own service, and
+        // elsewhere it cannot be told.
+        assert_eq!(signed(&vars(&bin), &no_keychain), macos(false));
+        assert_eq!(
+            signed(&vars(&bin), &|service| service == ANTIGRAVITY_KEYCHAIN),
+            macos(true)
+        );
+        assert_eq!(
+            signed(&vars(&bin), &|service| service == CLAUDE_KEYCHAIN),
+            macos(false)
+        );
+
+        // The machine's Google Cloud credentials, only when turned on.
+        for (value, signs) in [
+            ("true", Some(true)),
+            ("false", macos(false)),
+            ("1", macos(false)),
+        ] {
+            let mut with = vars(&bin);
+            with.insert(ANTIGRAVITY_ADC_VAR.to_string(), value.to_string());
+            assert_eq!(signed(&with, &no_keychain), signs, "{value}");
+        }
+
+        // A Gemini API key, only where the settings name the Gemini API.
+        let mut keyed = vars(&bin);
+        keyed.insert(ANTIGRAVITY_KEY_VAR.to_string(), "key".to_string());
+        assert_eq!(signed(&keyed, &no_keychain), macos(false));
+        let settings = home.join(".gemini").join(ANTIGRAVITY_SETTINGS);
+        std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+        std::fs::write(&settings, r#"{ "modelProvider": "" }"#).unwrap();
+        assert_eq!(signed(&keyed, &no_keychain), macos(false));
+        std::fs::write(&settings, r#"{ "modelProvider": "gemini" }"#).unwrap();
+        assert_eq!(signed(&keyed, &no_keychain), Some(true));
+        let mut blank = vars(&bin);
+        blank.insert(ANTIGRAVITY_KEY_VAR.to_string(), " ".to_string());
+        assert_eq!(signed(&blank, &no_keychain), macos(false));
     }
 
     #[test]

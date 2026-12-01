@@ -87,7 +87,8 @@ export interface HarnessDescriptor {
   name: string;
   /** The program looked up on the PATH. */
   binary: string;
-  /** The variable it reads its configuration directory from. */
+  /** The variable it reads its configuration directory from: empty for a
+      harness no variable moves, which an account names no directory for. */
   dirVar: string;
   /** Its configuration directory under the home when that variable is not set. */
   defaultDir: string;

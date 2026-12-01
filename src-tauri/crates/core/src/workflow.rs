@@ -572,6 +572,19 @@ mod tests {
             check_model("a step", &gemini),
             Err(r#"a step names the harness "gemini", which is one of claude-code, codex"#.into())
         );
+        // Antigravity CLI is driven, but its turns are not heard, so a
+        // workflow names it nowhere, and is told why.
+        let antigravity = Model {
+            agent: "antigravity".into(),
+            model: "gemini-4-neon".into(),
+        };
+        assert_eq!(
+            check_model("the orchestrator of Build", &antigravity),
+            Err(format!(
+                "the orchestrator of Build names Antigravity CLI. {}",
+                crate::adapter::unheard(&crate::antigravity::ANTIGRAVITY_HARNESS)
+            ))
+        );
         let three = ["claude-code", "codex", "gemini"];
         assert!(check_harness(&three, "a step", "gemini").is_ok());
         assert_eq!(

@@ -3953,6 +3953,9 @@ describe("a harness the window knows by its description alone", () => {
     const modelless = describeMadeUp("modelless");
     expect(await run(modelless, "default")).toBeUndefined();
     expect(await run(modelless, "flash")).toBe("flash");
+    // Antigravity CLI lists none of its models to the window.
+    expect(await run("antigravity" as HarnessId, "default")).toBeUndefined();
+    expect(await run("antigravity" as HarnessId, "gemini-4-neon")).toBe("gemini-4-neon");
     expect(await run("codex", "default")).toBeUndefined();
     // Claude Code takes default as its recommended model.
     expect(await run("claude-code", "default")).toBe("default");

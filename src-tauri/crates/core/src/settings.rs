@@ -465,11 +465,13 @@ pub(crate) fn account_dirs(value: &Value) -> Dirs {
         .unwrap_or_default()
 }
 
-/// The words for what an account holds, from the harnesses described: a
-/// directory for the first, and one for each other.
+/// The words for what an account holds, from the harnesses described that
+/// an account names a directory for: a directory for the first, and one for
+/// each other.
 fn account_shape(name: &str) -> String {
     let products: Vec<&str> = crate::adapter::harnesses()
         .iter()
+        .filter(|harness| harness.takes_account_dir())
         .map(|harness| harness.product)
         .collect();
     let mut words = String::new();
@@ -4942,7 +4944,8 @@ mod tests {
         for mode in ["plan", "yolo", "acceptEdits"] {
             assert!(!kept("gemini", mode), "{mode}");
         }
-        // As the core describes them, the two it drives keep what they kept.
+        // As the core describes them, the harnesses it drives keep what they
+        // keep.
         for (agent, mode) in [
             ("claude-code", "default"),
             ("claude-code", "dontAsk"),
@@ -4950,6 +4953,9 @@ mod tests {
             ("claude-code", "auto"),
             ("codex", "read-only"),
             ("codex", "auto"),
+            ("antigravity", "default"),
+            ("antigravity", "accept-edits"),
+            ("antigravity", "auto"),
         ] {
             assert!(kept(agent, mode), "{agent} {mode}");
         }
@@ -4958,6 +4964,7 @@ mod tests {
             ("claude-code", "bypassPermissions"),
             ("codex", "auto-review"),
             ("codex", "full-access"),
+            ("antigravity", "plan"),
         ] {
             assert!(!kept(agent, mode), "{agent} {mode}");
         }
@@ -4971,12 +4978,15 @@ mod tests {
     }
 
     /// Each account of the settings by name, with the directory it names
-    /// for each harness the core describes, or none.
+    /// for each harness the core describes that takes one, or none.
     fn accounts_read(settings: &Settings) -> String {
         let mut out = String::new();
         for (name, account) in &settings.accounts.list {
             out.push_str(name);
-            for harness in crate::adapter::harnesses() {
+            for harness in crate::adapter::harnesses()
+                .into_iter()
+                .filter(|harness| harness.takes_account_dir())
+            {
                 out.push_str(&format!(" {}={:?}", harness.id, given(account, harness.id)));
             }
             out.push('\n');

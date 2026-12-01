@@ -362,9 +362,10 @@ const EFFORTS_ON: Record<HarnessId, string[]> = {
 };
 
 /** The efforts an agent on a harness can name, the session's harness
-    when it names no model. */
+    when it names no model: none on a harness the window knows no efforts
+    of. */
 export function agentEfforts(harness: HarnessId | null): string[] {
-  return EFFORTS_ON[harness ?? "claude-code"];
+  return EFFORTS_ON[harness ?? "claude-code"] ?? [];
 }
 
 /** What reading only does to an agent's session, where a lock says it. */

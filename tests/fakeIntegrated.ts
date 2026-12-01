@@ -521,6 +521,31 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
     turnUsage: false,
     forgetsInstructions: false,
   };
+  /** Antigravity CLI, which runs only in a terminal and mints its own
+      conversation's id, which nothing tells Chord. */
+  const ANTIGRAVITY_CAPS: HarnessCaps = {
+    resumable: false,
+    titles: false,
+    acp: false,
+    integrated: false,
+    mintsOwnId: true,
+    turnSource: "hooks",
+    heard: false,
+    reportsMode: false,
+    filesBack: false,
+    restartsOnGoingBack: false,
+    goesOnAfterLimit: false,
+    hasProfiles: false,
+    listsModels: false,
+    defaultModelOnly: false,
+    knowsSubagents: false,
+    titleFromTerminal: false,
+    commands: false,
+    turnModels: false,
+    sendNow: "interrupts",
+    turnUsage: false,
+    forgetsInstructions: false,
+  };
 
   /** A permission mode as the core describes it, kept under its own id. */
   const described = (
@@ -540,8 +565,9 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
     ...more,
   });
 
-  /** The harnesses as the core describes them: Claude Code and Codex, with
-      their modes in the order their menus offer them. */
+  /** The harnesses as the core describes them: Claude Code, Codex and
+      Antigravity CLI, with their modes in the order their menus offer them.
+      The window's own type knows two; the third's id is cast. */
   const HARNESSES: HarnessDescriptor[] = [
     {
       id: "claude-code",
@@ -583,6 +609,22 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
           storedAs: { mode: "auto", reviewer: "auto_review" },
         }),
         described("full-access", "Full access", 5, { description: "Changes anything and runs anything without asking" }),
+      ],
+    },
+    {
+      id: "antigravity" as HarnessId,
+      product: "Antigravity CLI",
+      name: "Antigravity",
+      binary: "agy",
+      dirVar: "",
+      defaultDir: ".gemini",
+      signIn: "agy",
+      caps: ANTIGRAVITY_CAPS,
+      modes: [
+        described("default", "Default", 1, { asksFirst: true }),
+        described("accept-edits", "Accept edits", 2),
+        described("auto", "Auto", 4),
+        described("plan", "Plan", 0),
       ],
     },
   ];

@@ -104,7 +104,7 @@ describe("loading the descriptors", () => {
       ++calls === 1 ? Promise.reject(new Error("not ready")) : Promise.resolve(fakeIntegrated().harnesses());
     await loadHarnesses();
     expect(answers.asked).toBe(2);
-    expect(HARNESSES).toEqual(["claude-code", "codex"]);
+    expect(HARNESSES).toEqual(["claude-code", "codex", "antigravity"]);
     expect(isHarness("codex")).toBe(true);
     expect(harnessLoad.error).toBeNull();
   });
