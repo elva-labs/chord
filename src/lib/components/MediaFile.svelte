@@ -4,6 +4,7 @@
   import { core } from "$lib/core";
   import { fences, renderDiagram, type Diagram } from "$lib/mermaid";
   import MediaPage from "$lib/components/MediaPage.svelte";
+  import { openImageMenu } from "$lib/imageMenu.svelte";
 
   /**
    * One file rendered for the viewer, read where it is: an image at width,
@@ -129,6 +130,13 @@
     allowImages(addresses);
   }
 
+  /** A right-click on an image file opens the app's own menu in place of
+      the webview's, which cannot save or copy what it shows. */
+  function imageMenu(e: MouseEvent, url: string, file: string) {
+    e.preventDefault();
+    openImageMenu(file, url, e.clientX, e.clientY);
+  }
+
   /** A link in a rendered document opens outside, never in this
       window. */
   function openLink(e: MouseEvent) {
@@ -203,7 +211,8 @@
 {:else if loaded.mime === "application/pdf"}
   <embed src={loaded.url} type="application/pdf" title={alt} />
 {:else}
-  <img src={loaded.url} {alt} />
+  {@const shown = loaded}
+  <img src={shown.url} {alt} oncontextmenu={(e) => imageMenu(e, shown.url, shown.from ?? path)} data-testid="media-image" />
 {/if}
 
 <style>

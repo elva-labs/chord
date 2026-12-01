@@ -10,6 +10,7 @@
     "opener:default",
     "dialog:default",
     "clipboard-manager:allow-write-text",
+    "clipboard-manager:allow-write-image",
     "core:window:allow-set-title",
     "core:window:allow-start-dragging",
     "core:window:allow-internal-toggle-maximize",

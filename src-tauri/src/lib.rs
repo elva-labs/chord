@@ -1371,6 +1371,23 @@ async fn read_media(
     .await
 }
 
+/// A file copied to a path of this machine the user chose. A file on
+/// another machine is not copied here.
+#[tauri::command]
+async fn copy_file(core: State<'_, Arc<Core>>, from: String, to: String) -> Result<Value, String> {
+    match route(&from) {
+        Route::Local(rest) => {
+            let core = Arc::clone(&core);
+            blocking(move || {
+                core.copy_file(Path::new(&rest), Path::new(&to))
+                    .and_then(value)
+            })
+            .await
+        }
+        Route::Remote { .. } => Err("a file on another machine cannot be saved here".into()),
+    }
+}
+
 /// The one machine the files are on, and their paths there; an error when
 /// they are on more than one.
 fn one_machine(files: &[String]) -> Result<(Route, Vec<String>), String> {
@@ -2837,6 +2854,7 @@ pub fn run() {
             agent_harnesses,
             agent_detect,
             read_media,
+            copy_file,
             keep_media,
             forget_media,
             media_gone,
