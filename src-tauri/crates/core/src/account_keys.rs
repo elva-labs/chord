@@ -48,9 +48,8 @@
 //!
 //! - [`Keys::NotHeld`]: joining as the next machine, by typing the account
 //!   key or through a pairing.
-//! - [`Keys::Held`] and [`Keys::Made`]: a machine whose record names
-//!   another device than the `did` of its tokens, because it signed in
-//!   again, registers the new id and removes the one before.
+//! - [`Keys::Held`] and [`Keys::Made`]: [`crate::account_devices::register_again`]
+//!   registers the new token id and removes the previous one.
 //! - [`Keys::Gone`]: a machine that holds a key and finds the account without
 //!   keys says the account was reset on another machine, and asks before it
 //!   goes on. Going on as the first machine there starts from a record that
@@ -63,9 +62,10 @@
 //!   showing, the first included, and hides the key again after a minute;
 //!   see [`show`].
 //!
-//! Removing the device on signing out and making a new account key are
-//! not here either. Signing out refuses, unless told to go ahead, while the
-//! account key may exist nowhere but this machine's record.
+//! Device registration after a new sign-in and device removal live in
+//! [`crate::account_devices`]. Making a new account key is a later step.
+//! Signing out refuses, unless told to go ahead, while the account key may
+//! exist nowhere but this machine's record.
 //!
 //! A build against musl, which is the daemon's, has none of this.
 

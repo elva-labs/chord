@@ -1,0 +1,248 @@
+//! Account machine operations. Listings use a record snapshot; mutations
+//! hold the keychain lock across each bounded call and its interpretation. Nothing here starts pairing,
+//! syncing, or account key rotation; those remain caller-owned steps.
+//!
+//! Removal intent is saved even if the request fails or its answer is lost.
+//! Rotation must exclude every id in that set, whatever the server lists.
+//! Removing this machine is sign-out, which also deletes its account key.
+
+use std::fmt;
+
+use zeroize::Zeroizing;
+
+use crate::account_api::{self, CHORD_VERSION};
+use crate::account_crypto::{
+    self,
+    device::{certify, DeviceKeys},
+    envelope::{open_label, seal_label},
+    rotation::RemovedDevices,
+    wire::{Bytes, Id, Platform, RegisterDevice},
+};
+use crate::account_signin::Client;
+use crate::account_store;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Error {
+    Api(account_api::Error),
+    Store(account_store::Error),
+    Crypto(account_crypto::Error),
+    /// This operation needs the account key and opened epoch keys.
+    KeysNotHeld,
+    /// Removing the current token's device is signing out.
+    ThisMachine,
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Api(e) => e.fmt(f),
+            Self::Store(e) => e.fmt(f),
+            Self::Crypto(e) => e.fmt(f),
+            Self::KeysNotHeld => f.write_str("this machine does not hold the account's keys"),
+            Self::ThisMachine => f.write_str("sign out to remove this machine"),
+        }
+    }
+}
+impl std::error::Error for Error {}
+impl From<account_api::Error> for Error {
+    fn from(e: account_api::Error) -> Self {
+        Self::Api(e)
+    }
+}
+impl From<account_store::Error> for Error {
+    fn from(e: account_store::Error) -> Self {
+        Self::Store(e)
+    }
+}
+impl From<account_crypto::Error> for Error {
+    fn from(e: account_crypto::Error) -> Self {
+        Self::Crypto(e)
+    }
+}
+
+/// One machine as listed. A label that does not open is an error on that
+/// machine alone; the rest of the list stays usable. Debug omits the label.
+pub struct Machine {
+    pub id: Id,
+    pub label: Result<Zeroizing<String>, account_crypto::Error>,
+    pub platform: Platform,
+    pub chord_version: String,
+    pub registered: u64,
+    pub last_seen: u64,
+    /// Compared with the token's `did`, rather than the server's claim.
+    pub current: bool,
+}
+impl fmt::Debug for Machine {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Machine")
+            .field("id", &self.id)
+            .field("platform", &self.platform)
+            .field("current", &self.current)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Debug)]
+pub struct Machines {
+    pub devices: Vec<Machine>,
+    pub version: u64,
+}
+
+/// Lists labels under the keys this machine holds. These are display
+/// names; certificates must be verified before trusting any device key.
+pub fn list(client: &Client) -> Result<Machines, Error> {
+    let (record, api, this) = client.account_snapshot()?;
+    let keys = record.epoch_keys().ok_or(Error::KeysNotHeld)?;
+    let list = api.devices()?;
+    Ok(Machines {
+        version: list.version,
+        devices: list
+            .devices
+            .into_iter()
+            .map(|d| Machine {
+                label: open_label(keys, record.id(), &d.id, &d.label.0).map(Zeroizing::new),
+                current: d.id == this,
+                id: d.id,
+                platform: d.platform,
+                chord_version: d.chord_version,
+                registered: d.registered,
+                last_seen: d.last_seen,
+            })
+            .collect(),
+    })
+}
+
+/// Removes another machine and remembers the intent, even on an uncertain
+/// network outcome. A missing target is already removed. The caller may
+/// offer a new account key for a lost machine; no rotation starts here.
+pub fn remove(client: &Client, device: &Id) -> Result<(), Error> {
+    client.with_account_api(|api, session, this| {
+        session.with_record(|record, save| {
+            if *device == this || record.device() == Some(device) {
+                return Err(Error::ThisMachine);
+            }
+            let mut removed = RemovedDevices::default();
+            removed.insert(*device);
+            record.remember_removed(&removed);
+            save(record)?;
+            Ok(())
+        })?;
+        match api.remove_device(device) {
+            Ok(()) | Err(account_api::Error::NotFound) => Ok(()),
+            Err(e) => Err(e.into()),
+        }
+    })
+}
+
+/// Registers the current token's id with the held account key, then
+/// removes the preceding id. Calling again after an uncertain answer is
+/// safe: registration replaces this id's certificate, and a missing old
+/// id counts as removed. No pairing is needed.
+///
+/// The record keeps its preceding id until both requests succeed, so an
+/// interrupted run knows which id to remove. A later call can also restore
+/// device keys dropped with a refused refresh. Names are never kept here.
+/// `answer` must be the result of `ask` for this sign-in, `Held` or `Made`.
+pub fn register_again(
+    client: &Client,
+    answer: &crate::account_keys::Keys,
+    name: &str,
+    platform: Platform,
+) -> Result<(), Error> {
+    if !matches!(
+        answer,
+        crate::account_keys::Keys::Held | crate::account_keys::Keys::Made
+    ) {
+        return Err(Error::KeysNotHeld);
+    }
+    client.with_account_api(|api, session, this| {
+        let registration = session.with_record(|record, save| {
+            if record.device() == Some(&this)
+                && record.device_keys().is_some()
+                && record.pending_device.is_none()
+            {
+                return Ok(None);
+            }
+            let key = record.key().ok_or(Error::KeysNotHeld)?;
+            if record.epoch_keys().is_none() {
+                return Err(Error::KeysNotHeld);
+            }
+            let trusted = record.trusted().ok_or(Error::KeysNotHeld)?;
+            let secrets = key.derive(record.id());
+            if secrets.aspk() != trusted.aspk {
+                return Err(Error::KeysNotHeld);
+            }
+            if record
+                .pending_device
+                .as_ref()
+                .is_none_or(|p| p.device != this)
+            {
+                let keys = match record.device_keys() {
+                    Some(keys) => {
+                        let (dsk, dxk) = keys.secret_bytes();
+                        DeviceKeys::from_secret_bytes(&dsk, *dxk)
+                    }
+                    None => DeviceKeys::generate(),
+                };
+                record.pending_device = Some(account_store::PendingDevice { device: this, keys });
+                save(record)?;
+            }
+            let keys = &record
+                .pending_device
+                .as_ref()
+                .expect("registration keys saved")
+                .keys;
+            let epochs = record.epoch_keys().ok_or(Error::KeysNotHeld)?;
+            let registration = RegisterDevice {
+                certificate: certify(
+                    &secrets.ask,
+                    record.id(),
+                    &this,
+                    &keys.dsk_public(),
+                    &keys.dxk_public(),
+                    crate::account_signin::now(),
+                ),
+                platform,
+                chord_version: CHORD_VERSION.to_string(),
+                label: Bytes::from(seal_label(epochs, record.id(), &this, name)),
+            };
+            Ok::<_, Error>(Some(registration))
+        })?;
+        let Some(registration) = registration else {
+            return Ok(());
+        };
+        let registered = api.register_device(&registration)?;
+        if registered.id != this || registered.certificate != registration.certificate {
+            return Err(
+                account_api::Error::Invalid("a device other than the one registered").into(),
+            );
+        }
+        let old = session.with_record(|record, save| {
+            let old = record.device().copied().filter(|old| *old != this);
+            if let Some(old) = old {
+                let mut removed = RemovedDevices::default();
+                removed.insert(old);
+                record.remember_removed(&removed);
+                save(record)?;
+            }
+            Ok::<_, Error>(old)
+        })?;
+        if let Some(old) = old {
+            match api.remove_device(&old) {
+                Ok(()) | Err(account_api::Error::NotFound) => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+        session.with_record(|record, _| {
+            let pending = record
+                .pending_device
+                .take()
+                .expect("registration keys saved");
+            record.set_device(this, pending.keys);
+        });
+        Ok(())
+    })
+}
+
+#[cfg(test)]
+mod tests;

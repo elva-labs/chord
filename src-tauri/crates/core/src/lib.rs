@@ -16,6 +16,11 @@ pub mod account_crypto;
     any(target_os = "macos", target_os = "windows", target_os = "linux"),
     not(target_env = "musl")
 ))]
+pub mod account_devices;
+#[cfg(all(
+    any(target_os = "macos", target_os = "windows", target_os = "linux"),
+    not(target_env = "musl")
+))]
 pub mod account_keys;
 #[cfg(all(
     any(target_os = "macos", target_os = "windows", target_os = "linux"),

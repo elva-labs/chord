@@ -1,0 +1,352 @@
+use super::*;
+use crate::account_api::{
+    self,
+    fake::{
+        machine::{id, tokens, World},
+        BASE,
+    },
+};
+use crate::account_crypto::{
+    device::verify_certificate,
+    wire::{Device, DeviceList, Platform, RegisterDevice},
+};
+use crate::account_signin::{http::Method, Client};
+use crate::account_store::AccountStore;
+use serde_json::json;
+use std::sync::{Arc, Mutex};
+#[test]
+fn listing_opens_labels_and_preserves_metadata_with_one_bad_label() {
+    let w = World::new();
+    let mut bad = w.device(3, "broken");
+    bad.label.0[30] ^= 1;
+    w.fake.answer(
+        200,
+        &DeviceList {
+            devices: vec![w.device(2, "personal-machine-name"), bad],
+            version: 91,
+        },
+    );
+    let result = list(&w.client).unwrap();
+    assert_eq!(result.version, 91);
+    let d = &result.devices[0];
+    assert_eq!(d.label.as_ref().unwrap().as_str(), "personal-machine-name");
+    assert_eq!(
+        (d.platform, d.registered, d.last_seen, d.current),
+        (Platform::Windows, 23, 47, true)
+    );
+    assert_eq!(d.chord_version, "2.3.4");
+    assert!(result.devices[1].label.is_err());
+    assert!(!format!("{result:?}").contains("personal-machine-name"));
+}
+#[test]
+fn removal_remembers_intent_and_refuses_both_local_ids() {
+    let w = World::new();
+    assert_eq!(remove(&w.client, &id(2)), Err(Error::ThisMachine));
+    assert!(w.fake.sent().is_empty());
+    w.fake.empty(204);
+    remove(&w.client, &id(3)).unwrap();
+    assert!(w.record().removed().contains(&id(3)));
+    assert_eq!(w.fake.last().path(), format!("/v1/devices/{}", id(3)));
+    w.fake.fail();
+    assert!(remove(&w.client, &id(4)).is_err());
+    assert!(w.record().removed().contains(&id(4)));
+    w.fake.answer(404, &json!({"error":"not_found"}));
+    remove(&w.client, &id(4)).unwrap();
+    w.store
+        .update(&id(1), |r| {
+            r.set_tokens(tokens(5));
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(remove(&w.client, &id(2)), Err(Error::ThisMachine));
+    assert_eq!(remove(&w.client, &id(5)), Err(Error::ThisMachine));
+}
+#[test]
+fn listing_keeps_session_drop_on_error() {
+    let w = World::new();
+    w.fake.answer(401, &json!({"error":"device_revoked"}));
+    assert_eq!(
+        list(&w.client).unwrap_err(),
+        Error::Api(account_api::Error::DeviceRemoved)
+    );
+    w.assert_session_dropped();
+}
+#[test]
+fn two_runs_register_the_token_id_and_retire_the_previous_id() {
+    for _ in 0..4 {
+        let w = World::new();
+        w.store
+            .update(&id(1), |r| {
+                r.set_tokens(tokens(3));
+                r.drop_session();
+                r.set_tokens(tokens(3));
+                Ok(())
+            })
+            .unwrap();
+        let registered = Arc::new(Mutex::new(Vec::<RegisterDevice>::new()));
+        let registrations = registered.clone();
+        let aspk = w.record().trusted().unwrap().aspk;
+        let (posted, first_post) = std::sync::mpsc::channel();
+        let (started, second_started) = std::sync::mpsc::channel();
+        w.fake.serve(move |sent| {
+            if sent.method == Method::Post {
+                posted.send(()).unwrap();
+                second_started.recv().unwrap();
+                let request: RegisterDevice =
+                    serde_json::from_slice(sent.body.as_ref().unwrap()).unwrap();
+                verify_certificate(
+                    &aspk,
+                    &id(1),
+                    &request.certificate.device_id,
+                    &request.certificate,
+                )
+                .unwrap();
+                registrations.lock().unwrap().push(request.clone());
+                let device = Device {
+                    id: request.certificate.device_id,
+                    certificate: request.certificate,
+                    platform: request.platform,
+                    chord_version: request.chord_version,
+                    label: request.label,
+                    registered: 1,
+                    last_seen: 2,
+                    current: true,
+                };
+                Ok((201, serde_json::to_vec(&device).unwrap()))
+            } else {
+                Ok((204, Vec::new()))
+            }
+        });
+        std::thread::scope(|scope| {
+            let first_client = Client::new(
+                BASE,
+                w.fake.clone(),
+                AccountStore::new(w.chain.clone(), w.home.path()),
+            )
+            .unwrap();
+            let first = scope.spawn(move || {
+                register_again(
+                    &first_client,
+                    &crate::account_keys::Keys::Held,
+                    "private-name",
+                    Platform::Macos,
+                )
+                .unwrap()
+            });
+            first_post.recv().unwrap();
+            let second_client = Client::new(
+                BASE,
+                w.fake.clone(),
+                AccountStore::new(w.chain.clone(), w.home.path()),
+            )
+            .unwrap();
+            let second = scope.spawn(move || {
+                started.send(()).unwrap();
+                register_again(
+                    &second_client,
+                    &crate::account_keys::Keys::Held,
+                    "private-name",
+                    Platform::Macos,
+                )
+                .unwrap();
+            });
+            first.join().unwrap();
+            second.join().unwrap();
+        });
+        assert_eq!(registered.lock().unwrap().len(), 1);
+        let r = w.record();
+        assert_eq!(r.device(), Some(&id(3)));
+        assert!(r.removed().contains(&id(2)));
+        assert_eq!(
+            registered.lock().unwrap().last().unwrap().certificate.dsk,
+            r.device_keys().unwrap().dsk_public()
+        );
+        assert_eq!(
+            w.fake
+                .sent()
+                .iter()
+                .filter(|s| s.method == Method::Delete)
+                .count(),
+            1
+        );
+    }
+}
+
+#[test]
+fn lost_registration_answers_reuse_durable_device_keys() {
+    let w = World::new();
+    w.store
+        .update(&id(1), |r| {
+            r.drop_session();
+            r.set_tokens(tokens(3));
+            Ok(())
+        })
+        .unwrap();
+    let requests = Arc::new(Mutex::new(Vec::<RegisterDevice>::new()));
+    let seen = requests.clone();
+    w.fake.serve(move |sent| {
+        let request: RegisterDevice = serde_json::from_slice(sent.body.as_ref().unwrap()).unwrap();
+        seen.lock().unwrap().push(request);
+        Err(crate::account_signin::http::Failure("answer lost".into()))
+    });
+    assert!(register_again(
+        &w.client,
+        &crate::account_keys::Keys::Held,
+        "label",
+        Platform::Linux
+    )
+    .is_err());
+    let pending = w.record().pending_device.take().unwrap();
+    assert_eq!(pending.device, id(3));
+    let first = requests.lock().unwrap()[0].clone();
+    assert_eq!(pending.keys.dsk_public(), first.certificate.dsk);
+    assert_eq!(pending.keys.dxk_public(), first.certificate.dxk);
+    assert_eq!(w.record().device(), Some(&id(2)));
+    w.fake.serve(|sent| {
+        if sent.method == Method::Post {
+            let request: RegisterDevice =
+                serde_json::from_slice(sent.body.as_ref().unwrap()).unwrap();
+            let device = Device {
+                id: id(3),
+                certificate: request.certificate,
+                platform: request.platform,
+                chord_version: request.chord_version,
+                label: request.label,
+                registered: 1,
+                last_seen: 2,
+                current: true,
+            };
+            Ok((201, serde_json::to_vec(&device).unwrap()))
+        } else {
+            Ok((
+                404,
+                serde_json::to_vec(&json!({"error":"not_found"})).unwrap(),
+            ))
+        }
+    });
+    register_again(
+        &w.client,
+        &crate::account_keys::Keys::Held,
+        "label",
+        Platform::Linux,
+    )
+    .unwrap();
+    let r = w.record();
+    assert!(r.pending_device.is_none());
+    assert_eq!(r.device_keys().unwrap().dxk_public(), first.certificate.dxk);
+    assert_eq!(r.device(), Some(&id(3)));
+    assert!(r.removed().contains(&id(2)));
+}
+
+#[test]
+fn a_failed_old_device_removal_keeps_its_id_for_retry() {
+    let w = World::new();
+    w.store
+        .update(&id(1), |r| {
+            r.set_tokens(tokens(3));
+            Ok(())
+        })
+        .unwrap();
+    w.fake.serve(|sent| {
+        if sent.method == Method::Post {
+            let request: RegisterDevice =
+                serde_json::from_slice(sent.body.as_ref().unwrap()).unwrap();
+            Ok((
+                201,
+                serde_json::to_vec(&Device {
+                    id: id(3),
+                    certificate: request.certificate,
+                    platform: request.platform,
+                    chord_version: request.chord_version,
+                    label: request.label,
+                    registered: 1,
+                    last_seen: 2,
+                    current: true,
+                })
+                .unwrap(),
+            ))
+        } else {
+            Err(crate::account_signin::http::Failure("answer lost".into()))
+        }
+    });
+    assert!(register_again(
+        &w.client,
+        &crate::account_keys::Keys::Held,
+        "label",
+        Platform::Linux
+    )
+    .is_err());
+    let r = w.record();
+    assert_eq!(r.device(), Some(&id(2)));
+    assert!(r.removed().contains(&id(2)) && r.pending_device.is_some());
+}
+
+#[test]
+fn replacement_registration_no_keys_keeps_the_fresh_sign_in() {
+    let w = World::new();
+    w.store
+        .update(&id(1), |r| {
+            r.set_tokens(tokens(3));
+            Ok(())
+        })
+        .unwrap();
+    w.fake.answer(404, &json!({"error":"no_keys"}));
+    assert_eq!(
+        register_again(
+            &w.client,
+            &crate::account_keys::Keys::Held,
+            "label",
+            Platform::Linux
+        ),
+        Err(Error::Api(account_api::Error::NoKeys))
+    );
+    assert!(w.record().tokens().is_some() && w.record().device_keys().is_some());
+    assert!(w.record().key().is_some());
+    assert!(w.record().pending_device.is_some());
+}
+
+#[test]
+fn already_registered_device_sends_nothing_and_unheld_answers_are_refused() {
+    let w = World::new();
+    register_again(
+        &w.client,
+        &crate::account_keys::Keys::Held,
+        "machine",
+        Platform::Linux,
+    )
+    .unwrap();
+    assert!(w.fake.sent().is_empty());
+    for answer in [
+        crate::account_keys::Keys::Gone,
+        crate::account_keys::Keys::None,
+    ] {
+        assert_eq!(
+            register_again(&w.client, &answer, "machine", Platform::Linux),
+            Err(Error::KeysNotHeld)
+        );
+    }
+    assert!(w.fake.sent().is_empty());
+}
+
+#[test]
+fn listing_releases_the_store_lock_before_waiting_on_the_network() {
+    let w = World::new();
+    let store = AccountStore::new(w.chain.clone(), w.home.path());
+    let answer = DeviceList {
+        devices: vec![w.device(2, "machine")],
+        version: 1,
+    };
+    w.fake.serve(move |_| {
+        // A separate store using the same lock can write while the listing
+        // is on the wire. A listing that holds the lock would deadlock.
+        store
+            .update(&id(1), |record| {
+                record.set_key_unshown(true);
+                Ok(())
+            })
+            .unwrap();
+        Ok((200, serde_json::to_vec(&answer).unwrap()))
+    });
+    assert!(list(&w.client).unwrap().devices[0].current);
+    assert!(w.record().key_unshown());
+}

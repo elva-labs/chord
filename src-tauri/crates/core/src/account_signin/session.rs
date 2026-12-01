@@ -93,6 +93,44 @@ impl TokenSource for Session<'_> {
     }
 }
 
+/// Tokens for an unlocked listing, constrained to its snapshot's account
+/// and device. A new sign-in must not send another account's listing to
+/// keys retained from the snapshot.
+pub(super) struct Snapshot {
+    client: Client,
+    account: Id,
+    device: Id,
+}
+
+impl Snapshot {
+    pub fn new(client: Client, account: Id, device: Id) -> Self {
+        Self {
+            client,
+            account,
+            device,
+        }
+    }
+
+    fn checked(&self, token: Zeroizing<String>) -> Result<Zeroizing<String>, Error> {
+        if oauth::device_of(&token, &self.account).ok() != Some(self.device) {
+            return Err(Error::SessionChanged);
+        }
+        Ok(token)
+    }
+}
+
+impl TokenSource for Snapshot {
+    fn access_token(&self) -> Result<Zeroizing<String>, Error> {
+        self.checked(self.client.access_token()?)
+    }
+    fn renew_access_token(&self, stale: &str) -> Result<Zeroizing<String>, Error> {
+        self.checked(self.client.renew_access_token(stale)?)
+    }
+    fn refused_session(&self, token: &str) -> Result<bool, Error> {
+        self.client.refused_session(token)
+    }
+}
+
 #[cfg(test)]
 mod removed_tests;
 #[cfg(test)]

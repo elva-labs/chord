@@ -494,6 +494,24 @@ impl Client {
         answer
     }
 
+    /// Reads keys and tokens together for a listing whose network requests
+    /// run after the store lock is released.
+    pub(crate) fn account_snapshot(
+        &self,
+    ) -> Result<(account_store::Account, crate::account_api::Api, Id), crate::account_api::Error>
+    {
+        let record = self
+            .store
+            .load()
+            .map_err(Error::from)?
+            .ok_or(Error::NotSignedIn)?;
+        let token = record.tokens().ok_or(Error::NotSignedIn)?;
+        let device = oauth::device_of(token.access(), record.id())?;
+        let source = session::Snapshot::new(self.clone(), *record.id(), device);
+        let api = crate::account_api::Api::new(&self.issuer, self.http.clone(), source)?;
+        Ok((record, api, device))
+    }
+
     /// Drops tokens and device keys only if `token` still belongs to the
     /// current session. Keys, trust, epochs and local data stay.
     pub(crate) fn refused_session(&self, token: &str) -> Result<bool, Error> {
