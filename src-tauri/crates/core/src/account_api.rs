@@ -561,5 +561,7 @@ fn check_record_id(id: &str) -> Result<(), Error> {
 }
 
 #[cfg(test)]
+pub(crate) mod fake;
+#[cfg(test)]
 #[path = "account_api/tests.rs"]
 mod tests;
