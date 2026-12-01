@@ -1,4 +1,6 @@
-//! Antigravity CLI, run full-screen in a terminal as `agy`.
+//! Antigravity CLI, run full-screen in a terminal as `agy`, or as a
+//! conversation in Chord as `agy acp`, which [`crate::acp_profiles`]
+//! describes.
 //!
 //! It mints a fresh conversation's id itself, and resumes one with
 //! `--conversation <id>`. The model goes with `--model`, the mode with
@@ -19,7 +21,7 @@ use std::path::{Path, PathBuf};
 
 use crate::adapter::{
     name_session, plain_mode, prepare, program, AgentAdapter, AntigravityExtras, Caps, Extras,
-    ExtrasCtx, Harness, LaunchCtx, PermissionMode, Surface, TerminalCtx, Watch, WatchCtx,
+    ExtrasCtx, Harness, LaunchCtx, PermissionMode, SendNow, Surface, TerminalCtx, Watch, WatchCtx,
 };
 use crate::antigravity_install::{ANTIGRAVITY_INSTALLER, START_VAR};
 use crate::env::find_on_path;
@@ -31,8 +33,26 @@ pub const ANTIGRAVITY_DIR: &str = ".gemini";
 
 /// Why a session that follows a workflow does not start on Antigravity CLI
 /// where its configuration does not name Chord's tool server: `agy` takes
-/// a server only from its configuration, never from its command line.
+/// a server only from its configuration, never from its command line. On
+/// Windows Chord writes none, so it never does there.
+#[cfg(not(windows))]
 pub const ANTIGRAVITY_NO_TOOLS: &str = "Antigravity CLI reaches Chord's tools only through its own configuration, which does not name them yet, so this session cannot follow a workflow. Set Antigravity CLI up in the settings' Agents tab, or choose another agent for the workflow.";
+#[cfg(windows)]
+pub const ANTIGRAVITY_NO_TOOLS: &str = "Chord's tools are not yet available to Antigravity CLI on Windows, so this session cannot follow a workflow. Choose another agent for the workflow.";
+
+/// What a conversation of Antigravity CLI started without Chord's tools is
+/// told: its configuration does not name Chord's tool server, which it
+/// reaches only through there.
+#[cfg(not(windows))]
+pub const ANTIGRAVITY_TOOLLESS: &str = "This session runs without Chord's tools: Antigravity CLI reaches them only through its own configuration, which does not name them here. Set Antigravity CLI up in the settings' Agents tab to give its sessions Chord's tools.";
+#[cfg(windows)]
+pub const ANTIGRAVITY_TOOLLESS: &str = "This session runs without Chord's tools, which are not yet available to Antigravity CLI on Windows.";
+
+/// Why a conversation of Antigravity CLI is not started in a team's run:
+/// the run's holds are kept by its hooks, which leave a conversation be,
+/// so a push it runs in Auto, which it does not ask about, would go past
+/// the run's gate.
+pub const ANTIGRAVITY_NO_RUNS: &str = "Antigravity CLI cannot take part in a team as a conversation: a push it runs in Auto would go past the team's gate, which it keeps only in a terminal. Start it in a terminal for the team, or choose another agent.";
 
 /// Antigravity CLI's modes, in the order its Shift+Tab goes through them.
 ///
@@ -80,10 +100,11 @@ pub(crate) const ANTIGRAVITY_MODES: &[PermissionMode] = &[
 /// an account names no directory for it: a session runs on the user's own
 /// login whatever account the project is on.
 ///
-/// Of the capabilities, `mints_own_id`, `resumable`, `titles`,
-/// `turn_models` and `heard` are true, `heard` only off Windows, where
-/// Chord installs no hooks for it, as [`crate::antigravity_install`] says.
-/// Every other is false, or the side [`Caps::NONE`] takes:
+/// Of the capabilities, `mints_own_id`, `resumable`, `integrated`, `acp`,
+/// `titles`, `turn_models` and `heard` are true, `heard` only off Windows,
+/// where Chord installs no hooks for it, as [`crate::antigravity_install`]
+/// says, and `send_now` steers. Every other is false, or the side
+/// [`Caps::NONE`] takes:
 ///
 /// - It mints a fresh conversation's id. Chord's `SessionStart` hook tells
 ///   it with the first prompt, and the terminal's watch hands it to the
@@ -96,14 +117,21 @@ pub(crate) const ANTIGRAVITY_MODES: &[PermissionMode] = &[
 ///   [`crate::antigravity_install`] sets out, hear a turn begin and end,
 ///   and the terminal's own messages a permission and a cancelled turn. So
 ///   `heard` is true.
+/// - It runs as a conversation, `agy acp` driven over ACP as
+///   [`crate::acp_profiles::ANTIGRAVITY`] says, on every platform: a
+///   conversation needs none of the hooks, and without the tool server's
+///   entry, which Windows does not get, it runs without Chord's tools and
+///   says so. Its id comes with `session/new`. A conversation says its
+///   mode, model and effort, asks permissions and questions, takes images,
+///   gives usage and context and a title of its own, and takes a message
+///   while a turn runs into that turn. It cannot go back.
 /// - Its records are read: the past conversations of a project and their
 ///   titles from its index, each conversation's history, with the model
 ///   each turn ran on, from its readable record, and the account's usage
 ///   limits from its `/usage` command.
-/// - No mode, usage per turn or subagent is read of it, since its hooks
-///   and its records say none of them.
-/// - It runs only in a terminal: there is no integrated session, nothing
-///   driven over ACP, no slash commands listed and no going back.
+/// - In a terminal no mode, usage per turn or subagent is read of it,
+///   since its hooks and its records say none of them. Its slash commands
+///   are not listed.
 /// - It names the terminal by its state, which is no name the user gave, so
 ///   `title_from_terminal` is false.
 /// - Chord lists none of its models, so a start names one only where the
@@ -121,8 +149,11 @@ pub static ANTIGRAVITY_HARNESS: Harness = Harness {
     caps: Caps {
         mints_own_id: true,
         resumable: true,
+        integrated: true,
+        acp: true,
         titles: true,
         turn_models: true,
+        send_now: SendNow::Steers,
         heard: !cfg!(windows),
         ..Caps::NONE
     },
@@ -176,6 +207,48 @@ fn user_settings_path(home: &Path) -> PathBuf {
     home.join(ANTIGRAVITY_DIR)
         .join("antigravity-cli")
         .join("settings.json")
+}
+
+/// Adds the folder, by its resolved path, to the user's own settings'
+/// `trustedWorkspaces`, as `agy`'s own question does when the user trusts
+/// it in a terminal. The path goes last in the list, spaced as the entry
+/// before it, and every other byte of the file stays as it was. A folder
+/// whose path is not valid Unicode, which the file cannot name, a file
+/// that is not a JSON object, and one whose list is not a list are errors,
+/// and the file is left as it is.
+pub fn trust_folder(home: &Path, folder: &Path) -> Result<(), String> {
+    const KEY: &str = "trustedWorkspaces";
+    let resolved = dunce::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf());
+    let Some(named) = resolved.to_str() else {
+        return Err(format!(
+            "{} cannot be trusted from Chord, since its path is not valid Unicode, which Antigravity CLI's settings cannot name.",
+            folder.display()
+        ));
+    };
+    let path = user_settings_path(home);
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(error) => return Err(format!("could not read {}: {error}", path.display())),
+    };
+    let left = |why: String| format!("{} was left as it is: {why}", path.display());
+    let object = crate::json_text::object(&text).map_err(left)?;
+    if crate::json_text::twice(&object, &[KEY]).is_some() {
+        return Err(left(format!("it gives {KEY:?} twice")));
+    }
+    let folder = serde_json::Value::String(named.to_string());
+    match crate::json_text::get(&object, &[], KEY) {
+        None => {}
+        Some(serde_json::Value::Array(listed)) if listed.contains(&folder) => return Ok(()),
+        Some(serde_json::Value::Array(_)) => {}
+        Some(_) => return Err(left(format!("its {KEY:?} is not a list"))),
+    }
+    let changed = crate::json_text::push(&object, &[], KEY, &folder).map_err(left)?;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)
+            .map_err(|e| format!("could not create {}: {e}", dir.display()))?;
+    }
+    crate::hook::write_whole(&path, &changed)
 }
 
 /// Whether the user's own settings already trust the folder, or the
@@ -269,6 +342,10 @@ impl AgentAdapter for Antigravity {
 
     fn installer(&self) -> Option<&'static dyn crate::installer::Installer> {
         Some(&ANTIGRAVITY_INSTALLER)
+    }
+
+    fn integrated(&self) -> Option<&'static dyn crate::integrated::Protocol> {
+        Some(&crate::acp_profiles::ANTIGRAVITY_ACP)
     }
 
     /// Whether the session's folder has the user's trust, as

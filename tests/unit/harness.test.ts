@@ -74,7 +74,7 @@ describe("detection", () => {
     applyDetect(noClaude, true);
     applyDetect(noCodex, true);
     applyDetect(noAntigravity, true);
-    expect(listedInSettings()).toEqual(["claude-code", "codex"]);
+    expect(listedInSettings()).toEqual(["claude-code", "codex", "antigravity"]);
     applyDetect({ ...noAntigravity, path: "/opt/homebrew/bin/agy" }, true);
     expect(listedInSettings()).toEqual(["antigravity"]);
   });

@@ -181,8 +181,8 @@
     "caps": {
       "resumable": true,
       "titles": true,
-      "acp": false,
-      "integrated": false,
+      "acp": true,
+      "integrated": true,
       "mintsOwnId": true,
       "turnSource": "hooks",
       "heard": true,
@@ -197,7 +197,7 @@
       "titleFromTerminal": false,
       "commands": false,
       "turnModels": true,
-      "sendNow": "interrupts",
+      "sendNow": "steers",
       "turnUsage": false,
       "forgetsInstructions": false
     },

@@ -16,7 +16,7 @@ fn launch(env: &HashMap<String, String>) -> Launch<'_> {
         mode: None,
         effort: None,
         config_dir: None,
-        tool_server: None,
+        tool_server: Some(Path::new("/chord/bin/chord-remote")),
         orchestrator: false,
         instructions: None,
         start_only: false,

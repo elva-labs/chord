@@ -2,7 +2,7 @@
 //! needs to know them. None is a harness of the workbench's on this alone:
 //! an agent's adapter names the protocol its integrated sessions take.
 
-use crate::acp::{Acp, Busy, Meta, Profile, ReadsOnly, Uses};
+use crate::acp::{Acp, Busy, Meta, OwnTools, Profile, ReadsOnly, Trust, Uses};
 
 /// Antigravity CLI, started as `agy acp`. A prompt sent while a turn runs
 /// steers that turn. It updates itself only when the user asks, so that a
@@ -17,6 +17,21 @@ use crate::acp::{Acp, Busy, Meta, Profile, ReadsOnly, Uses};
 /// allows it. A tool that writes a file names it under `Path`. It fails a
 /// turn by a message that begins with a warning sign, and answers the
 /// prompt as an end with no usage.
+///
+/// It reaches Chord's tools only through the `chord` server of its global
+/// configuration, which Chord installs, since a server given in
+/// `session/new` cannot be given a timeout and gives up on a call after
+/// three minutes, where Chord's waiting tools wait for half an hour. That
+/// server inherits the `agy acp` process's environment, so it is the
+/// session's own. `agy` asks before each call of it in every mode, and the
+/// driver allows a call of Chord's tools that run unasked by the rule
+/// Chord's hooks apply in a terminal.
+///
+/// In ACP it never asks whether the folder is trusted, and runs the
+/// folder's own `.agents` hooks and servers regardless, so a session
+/// starts only in a folder the user's own settings for it trust, or whose
+/// project they do, and trusting one from Chord adds it there, as its own
+/// question in a terminal does.
 pub static ANTIGRAVITY: Profile = Profile {
     name: "antigravity",
     label: "Antigravity CLI",
@@ -37,6 +52,16 @@ pub static ANTIGRAVITY: Profile = Profile {
     asks_commands: &["default", "accept-edits"],
     path_keys: &["Path"],
     failed_text: Some("\u{26a0}"),
+    own_tools: Some(OwnTools {
+        missing: crate::antigravity::ANTIGRAVITY_NO_TOOLS,
+        without: crate::antigravity::ANTIGRAVITY_TOOLLESS,
+        in_run: crate::antigravity::ANTIGRAVITY_NO_RUNS,
+        approves: crate::antigravity_install::approves_in_conversation,
+    }),
+    trust: Some(Trust {
+        trusted: crate::antigravity::user_trusts,
+        trust: crate::antigravity::trust_folder,
+    }),
 };
 
 pub static ANTIGRAVITY_ACP: Acp = Acp::new(&ANTIGRAVITY);

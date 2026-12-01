@@ -1814,7 +1814,10 @@ mod tests {
 
     #[test]
     fn the_agents_that_run_integrated_are_the_ones_whose_adapter_drives_them() {
-        assert_eq!(integrated_agents(), vec!["claude-code", "codex"]);
+        assert_eq!(
+            integrated_agents(),
+            vec!["claude-code", "codex", "antigravity"]
+        );
         for id in integrated_agents() {
             assert!(adapter_for(id).unwrap().integrated().is_some(), "{id}");
         }

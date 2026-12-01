@@ -11,9 +11,14 @@
 //!
 //! What differs between agents that speak it is a [`Profile`]: the command
 //! that starts one, its environment, which of the optional methods to use,
-//! the `_meta` it understands (which nothing sends yet), what it does with
-//! a prompt sent while a turn runs, its modes, how it is held to reading
-//! only, and how it says a turn failed where the protocol does not.
+//! the `_meta` it understands, what it does with a prompt sent while a turn
+//! runs, its modes, how it is held to reading only, how it says a turn
+//! failed where the protocol does not, how it reaches Chord's tools and
+//! which folders it trusts.
+//!
+//! A session's instructions go through the profile's `_meta` as the
+//! conversation opens, a resumed one included, or else with its first
+//! prompt. The folder is given by its resolved path.
 //!
 //! The client offers the agent no file system and no terminal: the agent
 //! reads and writes files and runs commands itself, in the folder it was
@@ -27,7 +32,11 @@
 //! while it reads only, a command that hands the work over while a gate of
 //! its team's run holds it, and a request the driver cannot read or map
 //! to a refusal, or whose shown input may not be what runs. Those are
-//! refused, or cancelled, at once; no path allows what the user did not.
+//! refused, or cancelled, at once. The one request allowed without asking
+//! is a call of one of Chord's own tools that run unasked, from the
+//! conversation itself, where the profile's rule for its tools says so;
+//! it is allowed once, never always. No other path allows what the user
+//! did not.
 //! A request that comes with no turn running, or in one being stopped, is
 //! answered `cancelled` without asking, as is one still open when its
 //! turn stops, when the session stops, or when the agent withdraws it.
@@ -125,8 +134,7 @@ pub struct Uses {
     pub close: bool,
 }
 
-/// The `_meta` fields beyond the protocol that an agent understands. The
-/// driver sends none of them yet.
+/// The `_meta` fields beyond the protocol that an agent understands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Meta {
     /// Where under `_meta` of `session/new`, `session/resume` and
@@ -189,6 +197,42 @@ pub struct Profile {
     /// contract must watch it. None where the agent fails a turn only by
     /// an error answer.
     pub failed_text: Option<&'static str>,
+    /// Chord's tools, for an agent that reaches them only through a server
+    /// its own configuration names. None for an agent given none.
+    pub own_tools: Option<OwnTools>,
+    /// How the agent's own record of the folders the user trusts is read
+    /// and written, for an agent that runs a folder's own hooks or servers
+    /// without asking in ACP. None where every folder starts unasked.
+    pub trust: Option<Trust>,
+}
+
+/// Chord's tools as an agent reaches them through its own configuration,
+/// which the core reads to give a session the tool server or not.
+#[derive(Debug, Clone, Copy)]
+pub struct OwnTools {
+    /// Why a session that follows a workflow, which hands out its work
+    /// with Chord's tools, is not started where the configuration does not
+    /// name Chord's server.
+    pub missing: &'static str,
+    /// What a session started without them is told, once.
+    pub without: &'static str,
+    /// Why a session is not started in a team's run: the agent's hooks,
+    /// which keep the run's holds, leave a conversation to its driver.
+    pub in_run: &'static str,
+    /// Whether a permission request's tool call, of a session that runs
+    /// in the resolved folder given under the core's home given, is for
+    /// one of Chord's tools that runs unasked, by the rule the agent's
+    /// hooks apply in a terminal. Such a request is allowed once by the
+    /// driver; every other is put to the user.
+    pub approves: fn(&Path, &Value, &Path) -> bool,
+}
+
+/// An agent's record of the folders the user trusts, under the core's
+/// home.
+#[derive(Debug, Clone, Copy)]
+pub struct Trust {
+    pub trusted: fn(&Path, &Path) -> bool,
+    pub trust: fn(&Path, &Path) -> Result<(), String>,
 }
 
 /// An agent that speaks ACP, as its profile describes it.
@@ -224,7 +268,9 @@ impl Protocol for Acp {
         }
         let mut command = process(&binary, launch.env);
         command.args(profile.args);
-        prepare_process(&mut command, launch.project, launch.env);
+        let folder =
+            dunce::canonicalize(launch.project).unwrap_or_else(|_| launch.project.to_path_buf());
+        prepare_process(&mut command, &folder, launch.env);
         command.envs(profile.env.iter().copied());
         if let Some(token) = launch.token {
             command.env(SESSION_VAR, token);
@@ -243,26 +289,39 @@ impl Protocol for Acp {
         Box::new(AcpDriver::new(self.profile, launch))
     }
 
-    /// No profile keeps a record of trusted folders yet, so every folder
-    /// starts without asking.
+    /// By the profile's record, where it keeps one; every folder starts
+    /// without asking otherwise.
     fn trusted(
         &self,
-        _home: &Path,
+        home: &Path,
         _config_dir: Option<&Path>,
         _env: &HashMap<String, String>,
-        _folder: &Path,
+        folder: &Path,
     ) -> bool {
-        true
+        self.profile
+            .trust
+            .is_none_or(|trust| (trust.trusted)(home, folder))
     }
 
     fn trust(
         &self,
-        _home: &Path,
+        home: &Path,
         _config_dir: Option<&Path>,
         _env: &HashMap<String, String>,
-        _folder: &Path,
+        folder: &Path,
     ) -> Result<(), String> {
-        Ok(())
+        match self.profile.trust {
+            Some(trust) => (trust.trust)(home, folder),
+            None => Ok(()),
+        }
+    }
+
+    fn tools_configured(&self) -> Option<&'static str> {
+        self.profile.own_tools.map(|tools| tools.missing)
+    }
+
+    fn keeps_no_runs(&self) -> Option<&'static str> {
+        self.profile.own_tools.map(|tools| tools.in_run)
     }
 }
 
@@ -419,7 +478,21 @@ struct Call {
 /// One session's side of ACP.
 struct AcpDriver {
     profile: &'static Profile,
+    /// The folder the session runs in, by its resolved path, as the agent
+    /// is given it: an agent that is given it through a link may take the
+    /// folder for two and run its own hooks twice.
     project: PathBuf,
+    /// What the session is told beside the agent's own instructions: given
+    /// through the profile's `_meta` as the conversation opens, or else
+    /// with its first prompt, where it is taken from until sent.
+    instructions: Option<String>,
+    /// The core's home, where calls of Chord's own tools that run unasked
+    /// are allowed by the driver: a session of an agent that reaches them
+    /// through its configuration, given the tool server, under a token.
+    approving: Option<PathBuf>,
+    /// Whether the session was started without Chord's tools, which its
+    /// agent reaches only through a configuration that does not name them.
+    toolless: bool,
     /// The conversation to go on with, where the start resumes one.
     resume: Option<String>,
     rpc: Rpc<Sent>,
@@ -495,9 +568,22 @@ struct AcpDriver {
 
 impl AcpDriver {
     fn new(profile: &'static Profile, launch: &Launch) -> Self {
+        let own_tools = profile.own_tools.is_some();
+        let given_tools = launch.tool_server.is_some();
         Self {
             profile,
-            project: launch.project.to_path_buf(),
+            project: dunce::canonicalize(launch.project)
+                .unwrap_or_else(|_| launch.project.to_path_buf()),
+            instructions: launch
+                .instructions
+                .filter(|text| !text.trim().is_empty())
+                .map(str::to_string),
+            approving: launch
+                .home
+                .filter(|_| own_tools && given_tools)
+                .filter(|_| launch.token.is_some_and(|token| !token.trim().is_empty()))
+                .map(Path::to_path_buf),
+            toolless: own_tools && !given_tools,
             resume: launch
                 .resume
                 .then(|| launch.session.map(str::to_string))
@@ -598,6 +684,11 @@ impl AcpDriver {
         if let Some(session) = &self.resume {
             params["sessionId"] = json!(session);
         }
+        if let Some(path) = self.profile.meta.system_prompt_append {
+            if let Some(text) = self.instructions.take() {
+                params["_meta"] = nested(path, Value::String(text));
+            }
+        }
         let (line, _) = self
             .rpc
             .request(opening.method(), params, Sent::Open(opening));
@@ -648,6 +739,12 @@ impl AcpDriver {
         let ready = self.ready_event();
         out.events.push(ready);
         self.told = Some(self.settings());
+        if let Some(tools) = self.profile.own_tools.filter(|_| self.toolless) {
+            out.events.push(Event::Notice {
+                level: NoticeLevel::Warning,
+                message: tools.without.to_string(),
+            });
+        }
     }
 
     /// The value a setting is to be put on as the session opens, where it
@@ -1797,6 +1894,10 @@ impl AcpDriver {
             self.turn_down(acp_rpc::answer(&id, options.refusal()), why, out);
             return;
         }
+        if let Some(allow) = self.approved(call, foreign, &options) {
+            out.writes.push(acp_rpc::answer(&id, allow));
+            return;
+        }
         if self.asked.len() >= ASKED_KEEP {
             let why = format!(
                 "{label} asked to use {tool} while {ASKED_KEEP} of its requests wait for you, so Chord refused it."
@@ -1842,6 +1943,20 @@ impl AcpDriver {
                 },
             },
         );
+    }
+
+    /// The answer that allows a request once without asking, for a call of
+    /// one of Chord's own tools that runs unasked, as the profile's rule
+    /// says, from the conversation itself and not a subagent's. None where
+    /// the request is put to the user, or where it offers no way to allow
+    /// it once: one that would allow always is never chosen for the user.
+    fn approved(&self, call: &Value, foreign: bool, options: &asks::Options) -> Option<Value> {
+        let tools = self.profile.own_tools?;
+        let home = self.approving.as_deref().filter(|_| !foreign)?;
+        if !(tools.approves)(home, call, &self.project) {
+            return None;
+        }
+        options.answer(Choice::Allow)
     }
 
     fn question(&mut self, id: Value, params: &Value, out: &mut Reading) {
@@ -2030,6 +2145,13 @@ fn cut_words(words: &str) -> String {
     let mut words = words.to_string();
     crate::integrated::cut(&mut words, NOTICE_KEEP);
     words
+}
+
+/// `value` under the keys of `path`, each an object holding the next.
+fn nested(path: &[&str], value: Value) -> Value {
+    path.iter()
+        .rev()
+        .fold(value, |inner, key| json!({ *key: inner }))
 }
 
 fn text(value: &Value) -> Option<String> {
@@ -2318,7 +2440,10 @@ impl Driver for AcpDriver {
                 self.profile.label
             ));
         }
-        let prompt = self.content(text, images)?;
+        let mut prompt = self.content(text, images)?;
+        if let Some(told) = self.instructions.take() {
+            prompt.insert(0, json!({ "type": "text", "text": told }));
+        }
         self.prompt(message, prompt)
             .ok_or_else(|| "there is no conversation".to_string())
     }

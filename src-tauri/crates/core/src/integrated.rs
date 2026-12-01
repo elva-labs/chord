@@ -1054,6 +1054,22 @@ pub trait Protocol: Send + Sync {
         env: &HashMap<String, String>,
         folder: &Path,
     ) -> Result<(), String>;
+
+    /// For an agent that reaches Chord's tool server only through its own
+    /// configuration, never by its start: why a session that follows a
+    /// workflow is not started where that configuration does not name the
+    /// server. Such a session is given the server only where it does. None
+    /// for an agent given the server at its start.
+    fn tools_configured(&self) -> Option<&'static str> {
+        None
+    }
+
+    /// Why a session of the agent is not started in a team's run, where
+    /// it does not keep the run's holds as a conversation. None for an
+    /// agent that does.
+    fn keeps_no_runs(&self) -> Option<&'static str> {
+        None
+    }
 }
 
 /// What a start in a folder the agent does not trust fails with, before

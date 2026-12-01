@@ -206,6 +206,8 @@ fn start_on(
     ]);
     let recorder = Arc::new(Recorder::default());
     let sessions = Arc::new(Sessions::default());
+    // A session given Chord's tools, which tells nothing of them.
+    let server = dir.join("chord-remote");
     let mut launch = Launch {
         project: &dir,
         env: &vars,
@@ -216,7 +218,7 @@ fn start_on(
         mode: None,
         effort: None,
         config_dir: None,
-        tool_server: None,
+        tool_server: Some(&server),
         orchestrator: false,
         instructions: None,
         start_only: false,
@@ -455,7 +457,10 @@ fn a_whole_turn_comes_through_with_text_a_tool_call_a_plan_and_usage() {
         json!({"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false, "elicitation": {"form": {}}})
     );
     let new = &h.sent("session/new")[0];
-    assert_eq!(new["params"]["cwd"], h.dir.to_string_lossy().to_string());
+    // The folder goes by its resolved path, which a link in the scratch
+    // folder's own would otherwise not be.
+    let resolved = dunce::canonicalize(&*h.dir).unwrap();
+    assert_eq!(new["params"]["cwd"], resolved.to_string_lossy().to_string());
     assert_eq!(new["params"]["mcpServers"], json!([]));
     let prompt = &h.sent("session/prompt")[0];
     assert_eq!(prompt["id"], PROMPT);
@@ -505,7 +510,10 @@ fn a_conversation_goes_on_by_resume_where_the_agent_offers_it() {
     assert_eq!(resumed["params"]["sessionId"], SESSION);
     assert_eq!(
         resumed["params"]["cwd"],
-        h.dir.to_string_lossy().to_string()
+        dunce::canonicalize(&*h.dir)
+            .unwrap()
+            .to_string_lossy()
+            .to_string()
     );
     assert!(h.sent("session/load").is_empty());
     h.stop();
@@ -1399,8 +1407,10 @@ fn an_error_answer_to_initialize_ends_the_session_as_not_signed_in_where_it_says
         "drain".to_string(),
     ]
     .join("\n");
-    let (error, _) = refused_start("init-auth", &scenario, false);
+    let (error, stdin) = refused_start("init-auth", &scenario, false);
     assert_eq!(error["kind"], "notLoggedIn");
+    // Chord never signs the agent in, which may open a browser.
+    assert!(!stdin.iter().any(|line| line["method"] == "authenticate"));
     assert!(error["message"]
         .as_str()
         .unwrap()
@@ -1973,6 +1983,297 @@ fn a_request_whose_shown_input_may_not_be_what_runs_is_refused() {
             "{request}"
         );
     }
+    h.stop();
+}
+
+/// A call of the global `chord` server's tool, as `agy` asks about it.
+fn server_call(id: &str, server: &str, tool: &str) -> String {
+    format!(
+        r#"{{"sessionUpdate":"tool_call","toolCallId":"call_{id}","name":"call_mcp_tool","args":{{"Arguments":{{}},"ServerName":"{server}","ToolName":"{tool}"}},"status":"pending","kind":"execute","title":"MCP Tool {tool}","rawInput":{{"Arguments":{{}},"ServerName":"{server}","ToolName":"{tool}"}}}}"#
+    )
+}
+
+/// A core's home whose Antigravity CLI names Chord's daemon as its global
+/// `chord` server where `entry` says so, kept for the test's run.
+fn agy_home(name: &str, entry: bool) -> (Scratch, &'static Path) {
+    let home = Scratch::new(&format!("acp-home-{name}"));
+    if entry {
+        let config = home.join(".gemini/config");
+        std::fs::create_dir_all(&config).unwrap();
+        let command = crate::hook::daemon_path(&home);
+        std::fs::write(
+            config.join("mcp_config.json"),
+            json!({"mcpServers": {"chord": {"command": command}}}).to_string(),
+        )
+        .unwrap();
+    }
+    let path: &'static Path = Box::leak(home.to_path_buf().into_boxed_path());
+    (home, path)
+}
+
+impl Harness {
+    /// The `n`th request put to the user, once it is.
+    fn nth_asked(&self, n: usize) -> Value {
+        self.until(|_| of_type(&self.events(), "permissionAsked").len() >= n);
+        of_type(&self.events(), "permissionAsked")[n - 1].clone()
+    }
+}
+
+#[test]
+fn only_a_call_of_chord_s_own_unasked_tool_is_allowed_without_asking() {
+    let foreign = permission("5", &server_call("5", "chord", "notes"), AGY_OPTIONS)
+        .replace(SESSION, "a-subagent-s-conversation");
+    let scenario = [
+        opened(),
+        prompted(),
+        permission("1", &server_call("1", "chord", "notes"), AGY_OPTIONS),
+        r#"expect "id":"1""#.to_string(),
+        permission("2", &server_call("2", "chord", "start"), AGY_OPTIONS),
+        r#"expect "id":"2""#.to_string(),
+        permission("3", &server_call("3", "other", "notes"), AGY_OPTIONS),
+        r#"expect "id":"3""#.to_string(),
+        // A call that only allows always is never allowed for the user.
+        permission(
+            "4",
+            &server_call("4", "chord", "wait"),
+            r#"[{"optionId":"always","name":"Always","kind":"allow_always"},{"optionId":"deny","name":"Deny","kind":"reject_once"}]"#,
+        ),
+        r#"expect "id":"4""#.to_string(),
+        foreign,
+        r#"expect "id":"5""#.to_string(),
+        stopped(PROMPT, "end_turn"),
+        closed(),
+    ]
+    .join("\n");
+    let (_home, home) = agy_home("approve", true);
+    let h = start_on("approve", &ANTIGRAVITY_ACP, &scenario, |launch| {
+        launch.home = Some(home);
+    });
+    h.until_type("ready");
+    h.send("Read the notes, start one, call another server");
+    for (n, (server, tool)) in [("chord", "start"), ("other", "notes"), ("chord", "wait")]
+        .into_iter()
+        .enumerate()
+    {
+        let asked = h.nth_asked(n + 1);
+        assert_eq!(asked["input"]["ServerName"], server, "{asked}");
+        assert_eq!(asked["input"]["ToolName"], tool, "{asked}");
+        h.answer(asked["request"].as_str().unwrap(), Choice::Deny);
+    }
+    let asked = h.nth_asked(4);
+    assert!(
+        asked["description"].as_str().unwrap().contains("notes"),
+        "{asked}"
+    );
+    h.answer(asked["request"].as_str().unwrap(), Choice::Deny);
+    let events = h.until_type("turnEnded");
+    assert_eq!(of_type(&events, "permissionAsked").len(), 4);
+    let answers = h.answers();
+    assert_eq!(
+        answers["1"]["result"],
+        json!({"outcome": {"outcome": "selected", "optionId": "allow"}})
+    );
+    for request in ["2", "3", "4", "5"] {
+        assert_eq!(
+            answers[request]["result"],
+            json!({"outcome": {"outcome": "selected", "optionId": "deny"}}),
+            "{request}"
+        );
+    }
+    assert!(of_type(&events, "notice").is_empty(), "{events:#?}");
+    h.stop();
+}
+
+#[test]
+fn a_call_of_chord_s_tool_is_asked_without_the_global_entry_or_a_token() {
+    let scenario = [
+        opened(),
+        prompted(),
+        permission("1", &server_call("1", "chord", "notes"), AGY_OPTIONS),
+        r#"expect "id":"1""#.to_string(),
+        stopped(PROMPT, "end_turn"),
+        closed(),
+    ]
+    .join("\n");
+    let asks = |name: &str, entry: bool, token: Option<&'static str>| {
+        let (_home, home) = agy_home(name, entry);
+        let h = start_on(name, &ANTIGRAVITY_ACP, &scenario, |launch| {
+            launch.home = Some(home);
+            launch.token = token;
+        });
+        h.until_type("ready");
+        h.send("Read the notes");
+        let asked = h.nth_asked(1);
+        h.answer(asked["request"].as_str().unwrap(), Choice::Allow);
+        h.until_type("turnEnded");
+        h.stop();
+    };
+    asks("approve-no-entry", false, Some("the-token"));
+    asks("approve-no-token", true, None);
+    asks("approve-blank-token", true, Some(" "));
+}
+
+#[test]
+fn a_session_without_chord_s_tools_says_so_once_and_asks_for_every_call() {
+    let scenario = [
+        opened(),
+        prompted(),
+        permission("1", &server_call("1", "chord", "notes"), AGY_OPTIONS),
+        r#"expect "id":"1""#.to_string(),
+        stopped(PROMPT, "end_turn"),
+        prompted(),
+        stopped(SECOND_PROMPT, "end_turn"),
+        closed(),
+    ]
+    .join("\n");
+    let (_home, home) = agy_home("toolless", true);
+    let h = start_on("toolless", &ANTIGRAVITY_ACP, &scenario, |launch| {
+        launch.home = Some(home);
+        launch.tool_server = None;
+    });
+    h.until_type("ready");
+    h.send("Read the notes");
+    let asked = h.nth_asked(1);
+    h.answer(asked["request"].as_str().unwrap(), Choice::Deny);
+    h.until_type("turnEnded");
+    h.send("Again");
+    let events = h.until(|_| of_type(&h.events(), "turnEnded").len() == 2);
+    let notices = of_type(&events, "notice");
+    assert_eq!(notices.len(), 1, "{events:#?}");
+    assert_eq!(
+        notices[0]["message"],
+        crate::antigravity::ANTIGRAVITY_TOOLLESS
+    );
+    let at = |kind: &str| events.iter().position(|event| event["type"] == kind);
+    assert!(at("ready") < at("notice"));
+    assert_eq!(
+        h.answers()["1"]["result"],
+        json!({"outcome": {"outcome": "selected", "optionId": "deny"}})
+    );
+    h.stop();
+}
+
+#[test]
+fn the_agent_is_given_the_session_s_variables_and_its_resolved_folder() {
+    let h = start_on(
+        "environment",
+        &ANTIGRAVITY_ACP,
+        &[opened(), closed()].join("\n"),
+        |launch| {
+            launch.orchestrator = true;
+        },
+    );
+    h.until_type("ready");
+    let env = std::fs::read_to_string(h.dir.join("env")).unwrap();
+    let has = |line: &str| env.lines().any(|got| got == line);
+    assert!(has("CHORD_SESSION=the-token"), "{env}");
+    assert!(has("CHORD_ROLE=orchestrator"), "{env}");
+    assert!(has("CHORD_VIEW=conversation"), "{env}");
+    assert_eq!(
+        std::fs::read_to_string(h.dir.join("args")).unwrap(),
+        "acp\n"
+    );
+    assert_eq!(
+        h.sent("session/new")[0]["params"]["cwd"],
+        dunce::canonicalize(&*h.dir)
+            .unwrap()
+            .to_string_lossy()
+            .to_string()
+    );
+    h.stop();
+
+    let h = start_on(
+        "environment-alone",
+        &ANTIGRAVITY_ACP,
+        &[opened(), closed()].join("\n"),
+        |_| {},
+    );
+    h.until_type("ready");
+    let env = std::fs::read_to_string(h.dir.join("env")).unwrap();
+    assert!(!env.contains("CHORD_ROLE="), "{env}");
+    assert!(
+        env.lines().any(|got| got == "CHORD_VIEW=conversation"),
+        "{env}"
+    );
+    h.stop();
+}
+
+const TOLD: &str = "Answer in one line.";
+
+#[test]
+fn instructions_go_through_meta_on_a_new_and_a_resumed_conversation() {
+    let resumed = [
+        handshake(AGY_CAPS),
+        r#"expect "method":"session/resume""#.to_string(),
+        format!(
+            r#"reply {{"jsonrpc":"2.0","id":@ID@,"result":{}}}"#,
+            session_result()
+        ),
+        prompted(),
+        stopped(PROMPT, "end_turn"),
+        closed(),
+    ]
+    .join("\n");
+    let new = [opened(), prompted(), stopped(PROMPT, "end_turn"), closed()].join("\n");
+    for (name, scenario, method) in [
+        ("told-new", &new, "session/new"),
+        ("told-resumed", &resumed, "session/resume"),
+    ] {
+        let h = start_on(name, &ANTIGRAVITY_ACP, scenario, |launch| {
+            launch.instructions = Some(TOLD);
+            if method == "session/resume" {
+                launch.resume = true;
+                launch.session = Some(SESSION);
+            }
+        });
+        h.until_type("ready");
+        h.send("Hello");
+        h.until_type("turnEnded");
+        let opened = &h.sent(method)[0];
+        assert_eq!(
+            opened["params"]["_meta"],
+            json!({"antigravity": {"systemPrompt": {"append": TOLD}}}),
+            "{name}"
+        );
+        let prompt = &h.sent("session/prompt")[0]["params"]["prompt"];
+        assert_eq!(
+            prompt,
+            &json!([{"type": "text", "text": "Hello"}]),
+            "{name}"
+        );
+        h.stop();
+    }
+}
+
+#[test]
+fn instructions_go_with_the_first_prompt_where_the_agent_takes_no_meta() {
+    let scenario = [
+        opened(),
+        prompted(),
+        stopped(PROMPT, "end_turn"),
+        prompted(),
+        stopped(SECOND_PROMPT, "end_turn"),
+        closed(),
+    ]
+    .join("\n");
+    let h = start_on("told-prompt", &ABORTING_ACP, &scenario, |launch| {
+        launch.instructions = Some(TOLD);
+    });
+    h.until_type("ready");
+    h.send("Hello");
+    h.until_type("turnEnded");
+    h.send("Again");
+    h.until(|_| of_type(&h.events(), "turnEnded").len() == 2);
+    assert!(h.sent("session/new")[0]["params"].get("_meta").is_none());
+    let prompts = h.sent("session/prompt");
+    assert_eq!(
+        prompts[0]["params"]["prompt"],
+        json!([{"type": "text", "text": TOLD}, {"type": "text", "text": "Hello"}])
+    );
+    assert_eq!(
+        prompts[1]["params"]["prompt"],
+        json!([{"type": "text", "text": "Again"}])
+    );
     h.stop();
 }
 
