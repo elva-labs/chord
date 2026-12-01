@@ -63,6 +63,7 @@ pub mod env;
 pub mod events;
 pub mod executable;
 pub mod files;
+pub mod foreign_db;
 pub mod git;
 pub mod going_on;
 pub mod home;
