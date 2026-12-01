@@ -231,8 +231,8 @@
         >
       </p>
     {:else if current !== null && current.keptFromStart !== null}
-      <!-- What Codex kept from the session's start, which this start
-           could not change. -->
+      <!-- What the harness kept from the session's start, which this
+           start could not change. -->
       <p class="refused" data-testid="session-kept">
         <span class="refused-lead">Resumed as it began</span>
         <span class="refused-text">{current.keptFromStart}</span>

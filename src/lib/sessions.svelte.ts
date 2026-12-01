@@ -169,11 +169,10 @@ export interface Session {
       whose kept copy no longer reads: the user says whether it goes on
       without one. Null otherwise. */
   workflowLost: string | null;
-  /** What the user is told of a Codex session resumed under other
-      instructions than it began with: Codex keeps what a thread began
-      with, so neither the instructions nor its own subagent tools are what
-      the workflow says now. Said over the session until put away. Null
-      otherwise. */
+  /** What the user is told of a session resumed under other instructions
+      than it began with, where its harness keeps what a session began
+      with, so the instructions are not what the workflow says now. Said
+      over the session until put away. Null otherwise. */
   keptFromStart: string | null;
   /** The repository root of `cwd`: the worktree the session is in, which
       is the project's own unless the agent has moved. */
@@ -2058,7 +2057,7 @@ export function toldFor(session: Session): Told {
   // recorded. A harness that cannot keeps them, and the user is told.
   const afresh =
     session.resumedFrom !== null && toldAfresh(session.resumedFrom, session.workflow);
-  session.keptFromStart = afresh && !capsOf(session.agent).forgetsInstructions ? keptBy(session.workflow) : null;
+  session.keptFromStart = afresh && !capsOf(session.agent).forgetsInstructions ? keptBy(session.agent, session.workflow) : null;
   return {
     ...(session.workflow === null
       ? {}
@@ -2173,16 +2172,19 @@ export function leaveRun(session: Session) {
   }
 }
 
-/** What a Codex session resumed under other instructions than it began
-    with does: it goes on with those it began with, and with its own
-    subagent tools as they were then. */
-function keptBy(workflow: Workflow | null): string {
+/** What a session of a harness that keeps its instructions does, resumed
+    under other instructions than it began with: it goes on with those it
+    began with. Codex also keeps its own subagent tools as they were then,
+    since the settings that take them away under a workflow are given as
+    its session starts; no other harness is known to set them so. */
+function keptBy(agent: HarnessId, workflow: Workflow | null): string {
+  const kept = `${harnessLabel(agent)} goes on with the instructions${agent === "codex" ? " and the subagent tools" : ""}`;
   return workflow === null
-    ? "Codex goes on with the instructions and the subagent tools this session began with under its workflow. Start a new session to work without one."
-    : `Codex goes on with the instructions and the subagent tools this session began with, not those of "${workflow.name}" as it is now. Start a new session for those.`;
+    ? `${kept} this session began with under its workflow. Start a new session to work without one.`
+    : `${kept} this session began with, not those of "${workflow.name}" as it is now. Start a new session for those.`;
 }
 
-/** Puts away what is said over a session of what Codex kept. */
+/** Puts away what is said over a session of what its harness kept. */
 export function dismissKept(key: string) {
   const session = byKey(key);
   if (session !== null) session.keptFromStart = null;
