@@ -1,4 +1,5 @@
 import { isStartedFolded, resetStartedFolds, setStartedFolded } from "$lib/startedFolds.svelte";
+import { describeMadeUp } from "../madeUpHarness";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { flushSync } from "svelte";
 import { pluginStarted, pluginStartOf, resetPluginStarts } from "$lib/pluginStarts.svelte";
@@ -7875,5 +7876,23 @@ describe("a start that names an agent to work as", () => {
     await handle(call("start", { project: A, prompt: "Fix it", agent: "Reviewer" }, { session: "caller-1" }));
     expect(last().error).toContain("is never told an agent's description");
     expect(forProject(A)).toHaveLength(0);
+  });
+});
+
+describe("a harness the window knows by its description alone", () => {
+  it("carries a folder's started rows to the one session there of a harness that mints its own id, and to no other", () => {
+    const minter = describeMadeUp("minter", { mintsOwnId: true });
+    const plain = describeMadeUp("plain");
+    const entry = (id: string, project: string) => ({ id, project, worktree: null, agent: "codex", name: null });
+    localStorage.setItem("chord.started", JSON.stringify({ [A]: [entry("kid-a", A)], [B]: [entry("kid-b", B)] }));
+    restarted();
+    loadRemembered();
+    carryOver([
+      { project: A, id: "minted-a", agent: minter, startIn: null },
+      { project: B, id: "plain-b", agent: plain, startIn: null },
+    ]);
+    const kept = JSON.parse(localStorage.getItem("chord.started")!) as Record<string, { id: string }[]>;
+    expect(kept["minted-a"].map((known) => known.id)).toEqual(["kid-a"]);
+    expect(kept["plain-b"]).toBeUndefined();
   });
 });

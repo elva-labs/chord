@@ -50,7 +50,7 @@ import {
   namesOwn,
   OWN_LABEL,
 } from "$lib/accounts.svelte";
-import { harnessLabel, installed, isHarness, isStoredHarness } from "$lib/harness.svelte";
+import { capsOf, harnessLabel, installed, isHarness, isStoredHarness } from "$lib/harness.svelte";
 import { offeredHarnesses } from "$lib/models";
 import { untrack } from "svelte";
 import { SvelteMap, SvelteSet } from "svelte/reactivity";
@@ -1161,8 +1161,9 @@ export interface WasOpen {
  * that kept it there, so an orchestration running when the app was updated
  * goes on. Such a version kept what a caller that named no session started
  * under the folder it called from, and the callers that named none were
- * the Codex sessions. A folder that one Codex session among those open at
- * the last quit ran in is that session's, and its list and its workflow's
+ * the sessions of a harness that mints its own id, Codex's. A folder that
+ * one such session among those open at the last quit ran in is that
+ * session's, and its list and its workflow's
  * record are copied to the session's id, which is its token.
  * A folder where none ran, or several did, is left as it was: what it
  * holds was started by another session, and no call acts on it. The
@@ -1186,7 +1187,7 @@ export function carryOver(open: WasOpen[]) {
   for (const folder of folders) {
     looked.add(folder);
     const ran = open.filter(
-      (entry) => entry.agent === "codex" && (entry.startIn ?? entry.project) === folder,
+      (entry) => capsOf(entry.agent).mintsOwnId && (entry.startIn ?? entry.project) === folder,
     );
     if (ran.length !== 1) continue;
     const id = ran[0].id;
@@ -2254,15 +2255,15 @@ function reportNote(caller: string, ending: boolean): Note | null {
     stopped waiting, so a note the agent never read stays untold. The call
     is held to the agent's own id as well, so an agent started from a
     starter's shell, which has the starter's token in its environment, gets
-    nothing; a Codex session whose id the window has not learned yet is
-    taken at its token's word. A call that names no session the workbench
+    nothing; a session of a harness that mints its own id, whose id the
+    window has not learned yet, is taken at its token's word. A call that names no session the workbench
     runs gets nothing. An integrated session is given its note by the
     window, with the message itself. */
 function promptNote(request: ConductRequest): Answered {
   const row = callerRow(request);
   const own = text(request, "agentSession");
   if (row === null || row.kind === "integrated" || own === null) return said("");
-  if (row.id !== own && !(row.id === null && row.agent === "codex")) return said("");
+  if (row.id !== own && !(row.id === null && capsOf(row.agent).mintsOwnId)) return said("");
   const note = reportNote(row.token, false);
   return note === null ? said("") : { ...said(note.text), delivered: note.deliver };
 }
@@ -3160,9 +3161,9 @@ function familyOf(model: string): string | null {
   return TIERS.includes(family) ? family : null;
 }
 
-/** The Codex profile a started session runs under: its starter's, where
-    both run Codex under the same account on the same machine, so the same
-    file is found by the same name. None otherwise; the start tool names
+/** The profile a started session runs under: its starter's, where both
+    run the same harness, one with profiles, under the same account on the
+    same machine, so the same file is found by the same name. None otherwise; the start tool names
     no profile. */
 function profileHandedOn(
   starter: Session | null,
@@ -3171,7 +3172,7 @@ function profileHandedOn(
   project: string,
 ): string | null {
   if (starter === null || starter.profile === null) return null;
-  if (starter.agent !== "codex" || agent !== "codex" || starter.account !== account) return null;
+  if (starter.agent !== agent || !capsOf(agent).hasProfiles || starter.account !== account) return null;
   return hostOf(starter.project) === hostOf(project) ? starter.profile : null;
 }
 
@@ -3271,14 +3272,13 @@ function uncompared(session: Session): boolean {
 }
 
 /** The mode a session runs in now, where the window knows it: an
-    integrated session's as its agent says, a Claude Code terminal's as its
-    hooks last said, since a mode chosen in it is seen only through them,
-    and a Codex terminal's as the workbench started it, since its hooks
-    never say and a change made in it is not seen. Null where none is
-    known. */
+    integrated session's as its agent says, a terminal's as its hooks last
+    said where they say it, since a mode chosen in it is seen only through
+    them, and otherwise as the workbench started it, since a change made in
+    it is not seen. Null where none is known. */
 function modeNow(session: Session): string | null {
   if (session.kind === "integrated") return linkOf(session.key)?.conversation.settings.mode ?? null;
-  return session.agent === "claude-code" ? session.modeSeen : session.modeNamed;
+  return capsOf(session.agent).reportsMode ? session.modeSeen : session.modeNamed;
 }
 
 /** The mode a session of `agent` that `starter` starts begins in: the
@@ -3535,7 +3535,7 @@ function modelFor(
   return {
     agent: first.agent,
     model:
-      first.agent === "codex" && first.model === CODEX_DEFAULT
+      capsOf(first.agent).defaultModelOnly && first.model === CODEX_DEFAULT
         ? null
         : first.model,
     anyModel: false,
