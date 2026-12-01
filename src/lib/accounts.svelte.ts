@@ -209,6 +209,12 @@ export function accountHarnesses(): HarnessId[] {
   });
 }
 
+/** The harnesses no variable moves the directory of, so no account can hold
+    a login for them: each runs on the user's own login under any account. */
+export function ownLoginHarnesses(): HarnessId[] {
+  return HARNESSES.filter((harness) => harnessDescriptor(harness)?.dirVar === "");
+}
+
 /** A harness's own directory under the home, as the user would write it. */
 export function ownDir(harness: HarnessId): string {
   return `~/${harnessDescriptor(harness)?.defaultDir ?? ""}`;

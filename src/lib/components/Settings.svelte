@@ -56,6 +56,7 @@
   import {
     OWN_LABEL,
     accountHarnesses,
+    ownLoginHarnesses,
     accounts,
     addAccount,
     dirFor,
@@ -1207,6 +1208,11 @@
                     </button>
                   {/if}
                 </div>
+                {#if ownLoginHarnesses().length > 0}
+                  <p class="s-after" data-testid="account-own-login">
+                    {ownLoginHarnesses().map(harnessLabel).join(" and ")} always runs on your own login, whatever the account.
+                  </p>
+                {/if}
               </div>
 
               <div class="s-grp">
