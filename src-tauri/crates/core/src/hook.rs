@@ -363,7 +363,7 @@ fn command(home: &Path) -> String {
 
 /// A path as Git Bash reads it: forward slashes. Elsewhere a path is already
 /// that, and a backslash in one is a character, not a separator.
-fn bash_path(path: &str) -> String {
+pub(crate) fn bash_path(path: &str) -> String {
     if cfg!(windows) {
         path.replace('\\', "/")
     } else {
@@ -387,7 +387,7 @@ fn touch_events(home: &Path) -> Result<(), String> {
 }
 
 /// Single quotes, with the one escape that needs: a path can contain anything.
-fn shell_quote(text: &str) -> String {
+pub(crate) fn shell_quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
 }
 
