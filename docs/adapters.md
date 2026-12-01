@@ -91,8 +91,8 @@ groups that hide when empty, so no capability decides them.
 A session whose harness the window has no description of is taken at the
 safe side of each: no id of its own, turns from the hooks, nothing offered
 that it might not have, no title claimed as the user's, sending now said to
-interrupt, and its mode known only from its hooks, so a start from its
-terminal is asked about.
+interrupt, and no mode known of its terminal, so a start from it is asked
+about.
 
 A few details stay with the one harness they belong to: Claude Code's model
 families when one session starts another, the Ctrl-C that quits its
