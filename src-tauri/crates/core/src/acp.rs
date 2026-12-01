@@ -231,6 +231,13 @@ pub struct OwnTools {
     /// it. None where the agent calls them by the name Chord gives them,
     /// or for a call of no server's tool.
     pub names_call: Option<NamesCall>,
+    /// The name a permission request shows such a call by, and the input
+    /// it shows with it, from the agent's own name and input, where the
+    /// call is unambiguous: the request then shows what the agent will run
+    /// whatever names it. Given the core's home where the driver allows
+    /// Chord's own tools and the resolved folder the session runs in. None
+    /// where a request shows the call as the agent gives it.
+    pub names_asked: Option<NamesAsked>,
 }
 
 /// An agent's record of the folders the user trusts, under the core's
@@ -1875,14 +1882,26 @@ impl AcpDriver {
         let kind = text(&call["kind"]).or_else(|| open.and_then(|open| open.kind.clone()));
         let title = text(&call["title"]).map(|title| crate::transcripts::tidy(&title));
         let named = text(&call["name"]).or_else(|| open.and_then(|open| open.name.clone()));
+        let home = self.approving.as_deref().filter(|_| !foreign);
+        let input = permission_input(call, open);
         let own = self
             .profile
             .own_tools
-            .and_then(|own| own.names_call)
+            .and_then(|own| own.names_asked)
+            .filter(|_| input.is_ok())
             .zip(named.as_deref())
             .and_then(|(names, name)| {
                 let raw = given_input(call).or_else(|| open.and_then(|o| o.raw_input.as_ref()));
-                names(name, raw.unwrap_or(&Value::Null))
+                names(home, name, raw.unwrap_or(&Value::Null), &self.project)
+            })
+            .and_then(|(name, shown)| {
+                let mut shown = as_fields(Some(shown));
+                for (key, value) in places(call, open) {
+                    if shown.insert(key, value).is_some() {
+                        return None;
+                    }
+                }
+                Some((name, Value::Object(shown)))
             });
         let tool = own
             .as_ref()
@@ -1907,7 +1926,7 @@ impl AcpDriver {
             self.turn_down(acp_rpc::answer(&id, options.refusal()), why, out);
             return;
         }
-        let input = match permission_input(call, open) {
+        let input = match input {
             Ok(input) => input,
             Err(why) => {
                 let why = refuse(why);
@@ -1944,10 +1963,11 @@ impl AcpDriver {
             return;
         }
         let paths = paths_of(&input, self.profile.path_keys);
-        // The window is shown the tool's own arguments of a renamed call;
-        // the checks above and the approval read the agent's raw call.
+        // The window is shown what the profile shows of a renamed call,
+        // with the places it names; the checks above and the approval read
+        // the agent's raw call.
         let input = match own {
-            Some((_, arguments)) => Value::Object(as_fields(Some(arguments))),
+            Some((_, shown)) => shown,
             None => input,
         };
         let mut description = match (foreign, title) {
@@ -2104,13 +2124,23 @@ fn permission_input(call: &Value, open: Option<&Call>) -> Result<Value, &'static
         .cloned()
         .or_else(|| open.and_then(|open| open.raw_input.clone()));
     let mut input = as_fields(raw);
+    for (key, value) in places(call, open) {
+        input.entry(key).or_insert(value);
+    }
+    Ok(Value::Object(input))
+}
+
+/// What a permission request names beside the tool's input: the places it
+/// touches under `locations` and the diffs it would make under `diffs`.
+fn places(call: &Value, open: Option<&Call>) -> Map<String, Value> {
+    let mut places = Map::new();
     let locations = call["locations"]
         .as_array()
         .filter(|locations| !locations.is_empty())
         .map(|locations| Value::Array(locations.clone()))
         .or_else(|| open.and_then(|open| open.locations.clone()));
     if let Some(locations) = locations {
-        input.entry("locations").or_insert(locations);
+        places.insert("locations".to_string(), locations);
     }
     let diffs: Vec<Value> = call["content"]
         .as_array()
@@ -2120,9 +2150,9 @@ fn permission_input(call: &Value, open: Option<&Call>) -> Result<Value, &'static
         .map(|item| json!({ "path": item["path"], "oldText": item["oldText"], "newText": item["newText"] }))
         .collect();
     if !diffs.is_empty() {
-        input.entry("diffs").or_insert(Value::Array(diffs));
+        places.insert("diffs".to_string(), Value::Array(diffs));
     }
-    Ok(Value::Object(input))
+    places
 }
 
 /// The paths a permission request names, each once: those of its diffs,
@@ -2266,6 +2296,10 @@ fn tool_kind(kind: Option<&str>) -> ToolKind {
 /// How a profile renames a call of an MCP server's tool, as
 /// [`OwnTools::names_call`] holds it.
 pub type NamesCall = fn(&str, &Value) -> Option<(String, Value)>;
+
+/// How a profile renames a call of an MCP server's tool in a permission
+/// request, as [`OwnTools::names_asked`] holds it.
+pub type NamesAsked = fn(Option<&Path>, &str, &Value, &Path) -> Option<(String, Value)>;
 
 /// That a call started, by the name Chord gives it, which marks it told.
 fn started(id: &str, call: &mut Call, names: Option<NamesCall>) -> Event {

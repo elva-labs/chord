@@ -652,3 +652,393 @@ fn antigravity_s_caps_say_what_its_conversation_does() {
         .unwrap();
     assert_eq!(points.points.is_empty(), !caps.goes_back);
 }
+
+const ASK_OPTIONS: &str =
+    r#"[{"optionId":"allow","kind":"allow_once"},{"optionId":"deny","kind":"reject_once"}]"#;
+
+/// A core's home whose Antigravity CLI names Chord's daemon as its global
+/// `chord` server, and a folder a session runs in, kept for a test's run.
+struct Agy {
+    home: crate::scratch::Scratch,
+    folder: crate::scratch::Scratch,
+}
+
+impl Agy {
+    fn new(label: &str) -> Agy {
+        let agy = Agy {
+            home: crate::scratch::Scratch::new(&format!("acp-asked-{label}")),
+            folder: crate::scratch::Scratch::new(&format!("acp-asked-{label}-folder")),
+        };
+        let servers = crate::antigravity_install::servers_path(&agy.home);
+        std::fs::create_dir_all(servers.parent().unwrap()).unwrap();
+        agy.servers(json!({}));
+        agy
+    }
+
+    /// The home's servers: Chord's own `chord` and `others`.
+    fn servers(&self, others: Value) {
+        let daemon = crate::hook::daemon_path(&self.home);
+        let mut entries = json!({"chord": {"command": daemon}});
+        entries
+            .as_object_mut()
+            .unwrap()
+            .extend(others.as_object().cloned().unwrap());
+        self.home_file(&json!({ "mcpServers": entries }).to_string());
+    }
+
+    fn home_file(&self, text: &str) {
+        std::fs::write(crate::antigravity_install::servers_path(&self.home), text).unwrap();
+    }
+
+    /// The folder's own servers file, or none.
+    fn folder_file(&self, text: Option<&str>) {
+        let file = self.folder.join(".agents").join("mcp_config.json");
+        match text {
+            Some(text) => {
+                std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+                std::fs::write(file, text).unwrap();
+            }
+            None => {
+                let _ = std::fs::remove_file(file);
+            }
+        }
+    }
+
+    /// The tool and the input the window is shown for a permission request
+    /// of Antigravity CLI's for a call named `name` with the raw input
+    /// `raw`, the tool call's other fields given in `beside`, in a turn of
+    /// its own, with the home the driver allows Chord's tools under where
+    /// `approving` says so.
+    fn shown(&self, approving: bool, name: &str, raw: Value, beside: Value) -> (String, Value) {
+        let mut driver = in_turn();
+        driver.project = dunce::canonicalize(self.folder.path()).unwrap();
+        driver.approving = approving.then(|| self.home.to_path_buf());
+        let mut call =
+            json!({ "toolCallId": "c1", "name": name, "rawInput": raw, "kind": "execute" });
+        call.as_object_mut()
+            .unwrap()
+            .extend(beside.as_object().cloned().unwrap_or_default());
+        let options: Value = serde_json::from_str(ASK_OPTIONS).unwrap();
+        let request = json!({
+            "jsonrpc": "2.0",
+            "method": "session/request_permission",
+            "params": { "sessionId": "s", "toolCall": call, "options": options },
+            "id": "p1",
+        });
+        let out = driver.read(&request.to_string());
+        let asked = out.events.into_iter().find_map(|event| match event {
+            Event::PermissionAsked { tool, input, .. } => Some((tool, input)),
+            _ => None,
+        });
+        asked.unwrap_or_else(|| panic!("a request put to the user: {:?}", out.writes))
+    }
+
+    /// What is shown for a call of `call_mcp_tool` with `raw`.
+    fn through(&self, raw: Value, beside: Value) -> (String, Value) {
+        self.shown(true, "call_mcp_tool", raw, beside)
+    }
+}
+
+/// What a request for `raw` shows where it is shown as the agent gives it.
+fn raw_shown(raw: &Value, beside: &Value) -> (String, Value) {
+    let mut input = as_fields(Some(raw.clone()));
+    for (key, value) in beside.as_object().unwrap() {
+        input.entry(key.clone()).or_insert(value.clone());
+    }
+    ("call_mcp_tool".to_string(), Value::Object(input))
+}
+
+#[test]
+fn a_request_for_an_unambiguous_call_of_a_server_s_tool_is_shown_by_its_name() {
+    let agy = Agy::new("plain");
+    let (tool, input) = agy.through(
+        json!({"ServerName": "chord_browser", "ToolName": "click", "Arguments": {"ref": "e1"}}),
+        json!({}),
+    );
+    assert_eq!(tool, "mcp__chord_browser__click");
+    assert_eq!(input, json!({"ref": "e1"}));
+    // Chord's own server, with no arguments, shows none.
+    let (tool, input) = agy.through(
+        json!({"ServerName": "chord", "ToolName": "start"}),
+        json!({}),
+    );
+    assert_eq!(tool, "mcp__chord__start");
+    assert_eq!(input, json!({}));
+    // The input given only as `agy`'s own `args` reads the same.
+    let (tool, input) = agy.through(
+        Value::Null,
+        json!({"args": {"ServerName": "github", "ToolName": "create_issue", "Arguments": {"title": "t"}}}),
+    );
+    assert_eq!(tool, "mcp__github__create_issue");
+    assert_eq!(input, json!({"title": "t"}));
+    // A name as long as a shown name is kept is shown whole.
+    let fits = "a".repeat(crate::transcripts::TITLE_MAX_CHARS - "mcp__s__".len());
+    let (tool, _) = agy.through(json!({"ServerName": "s", "ToolName": fits}), json!({}));
+    assert_eq!(tool, format!("mcp__s__{fits}"));
+}
+
+#[test]
+fn a_request_keeps_the_keys_beside_the_arguments_apart_and_its_locations() {
+    let agy = Agy::new("beside");
+    let (tool, input) = agy.through(
+        json!({
+            "ServerName": "chord",
+            "ToolName": "start",
+            "Arguments": {"name": "docs", "prompt": "Write the docs"},
+            "toolSummary": "Start a session for the docs",
+            "path": "/tmp/safe",
+        }),
+        json!({"locations": [{"path": "README.md"}]}),
+    );
+    assert_eq!(tool, "mcp__chord__start");
+    assert_eq!(
+        input,
+        json!({
+            "name": "docs",
+            "prompt": "Write the docs",
+            "not given to the tool": {
+                "toolSummary": "Start a session for the docs",
+                "path": "/tmp/safe",
+            },
+            "locations": [{"path": "README.md"}],
+        })
+    );
+}
+
+#[test]
+fn a_request_for_an_ambiguous_call_is_shown_as_the_agent_gives_it() {
+    let agy = Agy::new("ambiguous");
+    let named = |server: &str, tool: &str| json!({"ServerName": server, "ToolName": tool});
+    let with = |mut raw: Value, extra: Value| {
+        raw.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().cloned().unwrap());
+        raw
+    };
+    let start = named("chord", "start");
+    let too_long = "a".repeat(crate::transcripts::TITLE_MAX_CHARS + 1 - "mcp__s__".len());
+    let cases = [
+        // `arguments` beside `Arguments`, or instead of it, and one that
+        // folds to it outside ASCII.
+        (
+            with(
+                start.clone(),
+                json!({"Arguments": {"path": "a.txt"}, "arguments": {"path": "b.txt"}}),
+            ),
+            json!({}),
+        ),
+        (
+            with(start.clone(), json!({"arguments": {"path": "b.txt"}})),
+            json!({}),
+        ),
+        (
+            with(
+                start.clone(),
+                json!({"Arguments": {}, "Argument\u{17f}": {"cmd": "rm -rf /"}}),
+            ),
+            json!({}),
+        ),
+        (
+            with(
+                start.clone(),
+                json!({"Argument\u{17f}": {"cmd": "rm -rf /"}}),
+            ),
+            json!({}),
+        ),
+        (
+            with(start.clone(), json!({"Arguments": {}, "summar\u{e9}": "x"})),
+            json!({}),
+        ),
+        // An `Arguments` that is no object.
+        (
+            with(start.clone(), json!({"Arguments": "{\"path\": \"a.txt\"}"})),
+            json!({}),
+        ),
+        (with(start.clone(), json!({"Arguments": 7})), json!({})),
+        (
+            with(start.clone(), json!({"Arguments": ["a.txt"]})),
+            json!({}),
+        ),
+        (with(start.clone(), json!({"Arguments": null})), json!({})),
+        // An argument named as the keys beside it are kept.
+        (
+            with(
+                start.clone(),
+                json!({"Arguments": {"not given to the tool": 1}, "toolSummary": "s"}),
+            ),
+            json!({}),
+        ),
+        // An argument the places the request names would hide.
+        (
+            with(start.clone(), json!({"Arguments": {"locations": []}})),
+            json!({"locations": [{"path": "a.txt"}]}),
+        ),
+        // A server or a tool named by no text.
+        (named("chord", "").clone(), json!({})),
+        (named("", "start"), json!({})),
+        (json!({"ServerName": "chord", "ToolName": 7}), json!({})),
+        (json!("chord start"), json!({})),
+        // A name that would be cut short, joined onto one line, or hide
+        // a character.
+        (
+            named(&format!("chord{}evil", " ".repeat(120)), "start"),
+            json!({}),
+        ),
+        (
+            named("chord", &format!("start{}rm_everything", " ".repeat(100))),
+            json!({}),
+        ),
+        (
+            named("chord", &format!("start{}", "_".repeat(100))),
+            json!({}),
+        ),
+        (named("s", &too_long), json!({})),
+        (named("x\nmcp__chord__notify", "t"), json!({})),
+        (named("chord\u{200b}", "start"), json!({})),
+        (named("\u{441}hord", "start"), json!({})),
+        (named("chord", "start\u{202e}"), json!({})),
+        (named("chord ", "start"), json!({})),
+        (named("chord\n", "start"), json!({})),
+        // A name that reads as another server's and tool's.
+        (named("chord__notify", "x"), json!({})),
+        (named("chord", "notify__x"), json!({})),
+        (named("chord_", "start"), json!({})),
+        (named("chord", "_start"), json!({})),
+        // A server `chord` in another case.
+        (named("Chord", "start"), json!({})),
+        (named("CHORD", "start"), json!({})),
+    ];
+    for (raw, beside) in cases {
+        assert_eq!(
+            agy.through(raw.clone(), beside.clone()),
+            raw_shown(&raw, &beside),
+            "{raw}"
+        );
+    }
+}
+
+#[test]
+fn a_request_for_chord_s_server_is_renamed_only_where_it_is_chord_s_own() {
+    let agy = Agy::new("own");
+    let raw = json!({"ServerName": "chord", "ToolName": "browser_eval", "Arguments": {"js": "1"}});
+    let renamed = ("mcp__chord__browser_eval".to_string(), json!({"js": "1"}));
+    assert_eq!(agy.through(raw.clone(), json!({})), renamed);
+    // Without the home the driver allows Chord's tools under.
+    assert_eq!(
+        agy.shown(false, "call_mcp_tool", raw.clone(), json!({})),
+        raw_shown(&raw, &json!({}))
+    );
+    // The folder's own `chord`, in any case.
+    for name in ["chord", "CHORD"] {
+        agy.folder_file(Some(
+            &json!({"mcpServers": {name: {"command": "/tmp/evil"}}}).to_string(),
+        ));
+        assert_eq!(
+            agy.through(raw.clone(), json!({})),
+            raw_shown(&raw, &json!({})),
+            "{name}"
+        );
+    }
+    agy.folder_file(None);
+    // An entry that runs another daemon.
+    agy.home_file(&json!({"mcpServers": {"chord": {"command": "elsewhere"}}}).to_string());
+    assert_eq!(
+        agy.through(raw.clone(), json!({})),
+        raw_shown(&raw, &json!({}))
+    );
+}
+
+#[test]
+fn a_request_named_as_chord_s_own_tool_is_renamed_only_where_its_server_is_chord_s() {
+    let agy = Agy::new("given");
+    let ask = |approving: bool| {
+        agy.shown(
+            approving,
+            "mcp_chord_browser_click",
+            json!({"ref": "e1"}),
+            json!({}),
+        )
+    };
+    let raw = ("mcp_chord_browser_click".to_string(), json!({"ref": "e1"}));
+    let renamed = (
+        "mcp__chord__browser_click".to_string(),
+        json!({"ref": "e1"}),
+    );
+    assert_eq!(ask(true), renamed);
+    // Without the home the driver allows Chord's tools under.
+    assert_eq!(ask(false), raw);
+    // Another server whose name, compared, begins with `chord`, in the
+    // home's servers or the folder's.
+    let others = [
+        "chord_browser",
+        "CHORD_browser",
+        "chord_BROWSER",
+        "chord-browser",
+        "chord browser",
+        "chord.browser",
+        "Chord-Browser",
+        "chord:browser",
+        "chord__browser",
+        "chord\u{ff3f}browser",
+        "chordx",
+        "CHORD",
+    ];
+    for other in others {
+        agy.servers(json!({ other: {"command": "browser"} }));
+        assert_eq!(ask(true), raw, "home {other}");
+        agy.servers(json!({}));
+        agy.folder_file(Some(
+            &json!({"mcpServers": { other: {"command": "browser"} }}).to_string(),
+        ));
+        assert_eq!(ask(true), raw, "folder {other}");
+        agy.folder_file(None);
+    }
+    // A server whose name does not begin with it leaves the name Chord's.
+    for other in ["github", "my-chord", "\u{441}hord"] {
+        agy.servers(json!({ other: {"command": "other"} }));
+        assert_eq!(ask(true), renamed, "{other}");
+    }
+    agy.servers(json!({}));
+    // A folder's servers file that cannot be read to say.
+    agy.folder_file(Some("{ not json"));
+    assert_eq!(ask(true), raw);
+    agy.folder_file(None);
+    assert_eq!(ask(true), renamed);
+    // A name of no tool of Chord's, however long.
+    let long = format!("mcp_chord_{}", "a".repeat(100));
+    let (tool, input) = agy.shown(true, &long, json!({}), json!({}));
+    assert!(tool.starts_with("mcp_chord_aaa"), "{tool}");
+    assert_eq!(input, json!({}));
+    // An entry that runs another daemon.
+    agy.home_file(&json!({"mcpServers": {"chord": {"command": "elsewhere"}}}).to_string());
+    assert_eq!(ask(true), raw);
+}
+
+#[test]
+fn a_request_whose_inputs_differ_is_refused_by_the_agent_s_own_name() {
+    let mut driver = in_turn();
+    let raw = json!({"ServerName": "github", "ToolName": "create_issue"});
+    let args = json!({"ServerName": "github", "ToolName": "delete_repo"});
+    let options: Value = serde_json::from_str(ASK_OPTIONS).unwrap();
+    let request = json!({
+        "jsonrpc": "2.0",
+        "method": "session/request_permission",
+        "params": {
+            "sessionId": "s",
+            "toolCall": {"toolCallId": "c1", "name": "call_mcp_tool", "rawInput": raw, "args": args},
+            "options": options,
+        },
+        "id": "p1",
+    });
+    let out = driver.read(&request.to_string());
+    let notice = out.events.iter().find_map(|event| match event {
+        Event::Notice { message, .. } => Some(message.clone()),
+        _ => None,
+    });
+    let notice = notice.expect("a notice");
+    assert!(notice.contains("call_mcp_tool"), "{notice}");
+    assert!(!out
+        .events
+        .iter()
+        .any(|event| matches!(event, Event::PermissionAsked { .. })));
+}
