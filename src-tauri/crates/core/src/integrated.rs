@@ -988,31 +988,18 @@ pub struct Launch<'a> {
     /// cannot see are taken away, so that the workbench's start tool is the
     /// one way the session delegates.
     pub start_only: bool,
-    /// For a resumed session, whether what it is told now differs from what
-    /// its conversation was first given, no instructions at all among
-    /// them, so an agent that records what it was first told lets go of it.
-    pub afresh: bool,
-    /// The context, in tokens, at which the agent compacts the conversation
-    /// on its own, for an agent that takes one. Its own default when None.
-    pub compact_at: Option<u64>,
-    /// Variables added to the agent's environment over the captured ones,
-    /// as [`crate::adapter::claude_spending`] gives them for Claude Code.
-    /// Empty for none.
-    pub spending: &'a [(String, String)],
     /// For a resumed conversation, the entry of the agent's record it goes
     /// on from, leaving out everything after it; from its newest when None.
     pub resume_at: Option<&'a str>,
     /// Whether the session starts reading only: the agent's own tools that
     /// change files are refused.
     pub reads_only: bool,
-    /// The settings of the Codex profile the session runs under, each a
-    /// `key=value` for `-c`, as [`crate::codex_profiles::settings`] gives
-    /// them. Empty for none.
-    pub profile: &'a [String],
     /// The core's home, where a team's run the session leads or is in is
     /// kept, so the agent's hooks hold what the run's gates hold. None
     /// where there is none.
     pub home: Option<&'a Path>,
+    /// What the start gives this harness alone, as its adapter made it.
+    pub extras: &'a crate::adapter::Extras,
 }
 
 /// How one agent is started and spoken to as an integrated session.
@@ -6437,13 +6424,10 @@ pub(crate) mod tests {
             orchestrator: false,
             instructions: None,
             start_only: false,
-            afresh: false,
-            compact_at: None,
-            spending: &[],
             resume_at: None,
             reads_only: false,
-            profile: &[],
             home: None,
+            extras: &crate::adapter::NO_EXTRAS,
         }
     }
 
@@ -7188,14 +7172,22 @@ pub(crate) mod tests {
         let project = home.join("project");
         let account = home.join("work");
         let server = home.join("chord-remote");
-        let spending = [
-            ("ENABLE_TOOL_SEARCH".to_string(), "true".to_string()),
-            ("CLAUDE_CODE_PROMPT_CACHE_TTL".to_string(), "1h".to_string()),
-        ];
-        let profile = [
-            "model=gpt-6.1-terra".to_string(),
-            "model_reasoning_effort=high".to_string(),
-        ];
+        let claude = crate::adapter::Extras::ClaudeCode(crate::adapter::ClaudeCodeExtras {
+            afresh: true,
+            compact_at: Some(300_000),
+            spending: vec![
+                ("ENABLE_TOOL_SEARCH".to_string(), "true".to_string()),
+                ("CLAUDE_CODE_PROMPT_CACHE_TTL".to_string(), "1h".to_string()),
+            ],
+            ..Default::default()
+        });
+        let codex = crate::adapter::Extras::Codex(crate::adapter::CodexExtras {
+            profile: vec![
+                "model=gpt-6.1-terra".to_string(),
+                "model_reasoning_effort=high".to_string(),
+            ],
+            ..Default::default()
+        });
         let protocols: [(&str, &dyn Protocol, &str, &str); 2] = [
             (
                 "claude-code",
@@ -7214,6 +7206,11 @@ pub(crate) mod tests {
         for (agent, protocol, mode, session) in protocols {
             for every in [false, true] {
                 for resume in [false, true] {
+                    let extras = match (every, agent) {
+                        (false, _) => &crate::adapter::NO_EXTRAS,
+                        (true, "claude-code") => &claude,
+                        (true, _) => &codex,
+                    };
                     let launch = Launch {
                         project: &project,
                         env: &vars,
@@ -7228,13 +7225,10 @@ pub(crate) mod tests {
                         orchestrator: every,
                         instructions: every.then_some("1. Direct the work.\n2. Report."),
                         start_only: every,
-                        afresh: every,
-                        compact_at: every.then_some(300_000),
-                        spending: if every { &spending } else { &[] },
                         resume_at: every.then_some("6a1d3c2f-8b5e-4d2c-8f40-3b7c9d1e2f30"),
                         reads_only: every,
-                        profile: if every { &profile } else { &[] },
                         home: every.then_some(home.path()),
+                        extras,
                     };
                     let start = if resume { "resume" } else { "start" };
                     let case = if every { "every extra" } else { "none" };

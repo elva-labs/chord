@@ -161,9 +161,6 @@ pub struct LaunchCtx<'a> {
     /// instructions, added to what the agent tells itself, from the first
     /// turn and on every resume.
     pub instructions: Option<&'a str>,
-    /// The same instructions in a file of the session's own, for an agent
-    /// that reads them from one rather than from its command line.
-    pub instructions_file: Option<&'a Path>,
     /// Whether the agent's own ways of handing work to agents the user
     /// cannot see are taken away, so that the workbench's start tool is the
     /// one way the session delegates.
@@ -172,35 +169,163 @@ pub struct LaunchCtx<'a> {
     /// that needs the tools where the agent's own configuration does not
     /// point at it.
     pub server: Option<&'a Path>,
-    /// A file naming the same server, for an agent that reads its server
-    /// configuration from one.
-    pub server_file: Option<&'a Path>,
-    /// The workbench's tool server when the agent's own configuration for
-    /// the directory already points at it. An agent that passes its servers
-    /// only the variables it is told to is told the server again here, with
-    /// the session's variables to pass on.
-    pub configured: Option<&'a Path>,
-    /// For a resumed session, whether what it is told now differs from what
-    /// its conversation was first given, no instructions at all among
-    /// them. Claude Code records what it was first told and gives that on
-    /// every resume until told otherwise.
-    pub afresh: bool,
-    /// The context, in tokens, at which the agent compacts the conversation
-    /// on its own, for an agent that takes one. Its own default when None.
-    pub compact_at: Option<u64>,
-    /// Variables added to the agent's environment over the captured ones,
-    /// as [`claude_spending`] gives them for Claude Code. Empty for none.
-    pub spending: &'a [(String, String)],
     /// Whether the workbench hears the session's turns end, so it can wake
     /// the agent once a session it started stops or asks: given to the
     /// agent's environment as [`WAKE_VAR`], which decides what the tool
     /// server tells it to do when the user writes while it waits.
     pub wakes: bool,
+    /// What the start gives this harness alone, as its adapter made it.
+    pub extras: &'a Extras,
+}
+
+/// What a start gives one harness alone, made by that harness's adapter
+/// from what the core knows of the start, and read only by that harness's
+/// launch and driver. Each harness that takes anything of its own has a
+/// variant of its own; one that takes nothing has none.
+#[derive(Debug, Default)]
+pub enum Extras {
+    #[default]
+    None,
+    ClaudeCode(ClaudeCodeExtras),
+    Codex(CodexExtras),
+}
+
+/// What a start gives Claude Code alone.
+#[derive(Debug, Default)]
+pub struct ClaudeCodeExtras {
+    /// For a resumed session, whether what it is told now differs from what
+    /// its conversation was first given, no instructions at all among
+    /// them. Claude Code records what it was first told and gives that on
+    /// every resume until told otherwise.
+    pub afresh: bool,
+    /// The context, in tokens, at which it compacts the conversation on its
+    /// own. Its own default when None, which it is where the user set one,
+    /// as [`claude_compacts_as_set`] says.
+    pub compact_at: Option<u64>,
+    /// Whether the user set their own figure for that, which wins.
+    pub compacts_as_set: bool,
+    /// Variables added to its environment over the captured ones, as
+    /// [`claude_spending`] gives them. Empty for none.
+    pub spending: Vec<(String, String)>,
+    /// A terminal session's workflow instructions in a file of the
+    /// session's own, which it reads them from.
+    pub instructions_file: Option<PathBuf>,
+    /// A terminal session's file naming the tool server, which it reads its
+    /// server configuration from.
+    pub server_file: Option<PathBuf>,
+}
+
+/// What a start gives Codex alone.
+#[derive(Debug, Default)]
+pub struct CodexExtras {
     /// The settings of the Codex profile the session runs under, each a
     /// `key=value` for `-c`, as [`crate::codex_profiles::settings`] gives
     /// them. Empty for none.
-    pub profile: &'a [String],
+    pub profile: Vec<String>,
+    /// A terminal session's tool server where Codex's own configuration
+    /// for the directory already points at it. Codex passes its servers
+    /// only the variables it is told to, so it is told the server again,
+    /// with the session's variables to pass on.
+    pub configured: Option<PathBuf>,
 }
+
+static NO_CLAUDE_CODE_EXTRAS: ClaudeCodeExtras = ClaudeCodeExtras {
+    afresh: false,
+    compact_at: None,
+    compacts_as_set: false,
+    spending: Vec::new(),
+    instructions_file: None,
+    server_file: None,
+};
+
+static NO_CODEX_EXTRAS: CodexExtras = CodexExtras {
+    profile: Vec::new(),
+    configured: None,
+};
+
+impl Extras {
+    /// Claude Code's, or none where the start gave it nothing.
+    pub fn claude_code(&self) -> &ClaudeCodeExtras {
+        match self {
+            Extras::ClaudeCode(own) => own,
+            _ => &NO_CLAUDE_CODE_EXTRAS,
+        }
+    }
+
+    /// Codex's, or none where the start gave it nothing.
+    pub fn codex(&self) -> &CodexExtras {
+        match self {
+            Extras::Codex(own) => own,
+            _ => &NO_CODEX_EXTRAS,
+        }
+    }
+
+    /// Where the session was started to compact and whether the user's own
+    /// figure wins, as the window is told: the figure `asked` and never the
+    /// user's own, for a harness that takes no figure of its own.
+    pub fn compaction(&self, asked: Option<u64>) -> crate::integrated::Compaction {
+        match self {
+            Extras::ClaudeCode(own) => crate::integrated::Compaction {
+                compact_at: own.compact_at,
+                compacts_as_set: own.compacts_as_set,
+            },
+            _ => crate::integrated::Compaction {
+                compact_at: asked,
+                compacts_as_set: false,
+            },
+        }
+    }
+}
+
+/// No extras, for a test's start that gives a harness nothing of its own.
+#[cfg(test)]
+pub(crate) static NO_EXTRAS: Extras = Extras::None;
+
+/// What the core knows of a start that a harness makes its extras from.
+pub struct ExtrasCtx<'a> {
+    /// The user's home, where there is one.
+    pub home: Option<&'a Path>,
+    /// The folder the session runs in.
+    pub project: &'a Path,
+    /// The account's directory for the harness as the settings spell it,
+    /// or None for the harness's own.
+    pub config_dir: Option<&'a str>,
+    /// The captured environment.
+    pub vars: &'a HashMap<String, String>,
+    /// The model the session starts on, when the caller chose one.
+    pub model: Option<&'a str>,
+    /// How long the agent keeps its prompt cache, as the window asks.
+    pub cache_ttl: Option<&'a str>,
+    /// The context, in tokens, at which the window asks the session to
+    /// compact on its own.
+    pub compact_at: Option<u64>,
+    /// The name of the profile the window asks the session to run under.
+    pub profile: Option<&'a str>,
+    /// For a resumed session, whether what it is told now differs from
+    /// what its conversation was first given.
+    pub afresh: bool,
+}
+
+/// What is known of a terminal start once its tool server is, which a
+/// harness adds to its extras.
+pub struct TerminalCtx<'a> {
+    /// A workflow's instructions, for a session that follows one.
+    pub instructions: Option<&'a str>,
+    /// The tool server named on the command line, as in [`LaunchCtx`].
+    pub server: Option<&'a Path>,
+    /// The tool server where the harness's own configuration for the
+    /// directory already points at it, asked for a session that follows a
+    /// workflow or a harness that names its server's variables.
+    pub configured: Option<&'a Path>,
+    /// Writes a file of the session's own, with the extension and the text
+    /// given, which goes when the session does, and answers with where it
+    /// is. None where there is no home to write it in.
+    pub write: Option<&'a mut WriteFile<'a>>,
+}
+
+/// Writes a file of a session's own from its extension and text, and
+/// answers with where it is.
+pub type WriteFile<'a> = dyn FnMut(&str, &str) -> Result<PathBuf, String> + 'a;
 
 /// The tools Claude Code hands work to agents the user cannot see with: its
 /// subagents, its multi-agent workflows, messages to other agents and the
@@ -344,11 +469,18 @@ pub trait AgentAdapter: Send + Sync {
         true
     }
 
-    /// Whether the agent reads a workflow's instructions and its tool
-    /// server from files of the session's own, rather than from its
-    /// command line.
-    fn reads_files(&self) -> bool {
-        false
+    /// What a start gives this harness alone, made from what the core knows
+    /// of the start. An error refuses the start. Nothing, by default.
+    fn extras(&self, _ctx: &ExtrasCtx) -> Result<Extras, String> {
+        Ok(Extras::None)
+    }
+
+    /// Adds to a terminal start's extras what is known once its tool server
+    /// is: the files of the session's own the harness reads, and the server
+    /// its own configuration already names. An error refuses the start.
+    /// Nothing, by default.
+    fn terminal_extras(&self, _extras: &mut Extras, _ctx: TerminalCtx) -> Result<(), String> {
+        Ok(())
     }
 
     /// Whether the agent passes its tool server only the variables the
@@ -500,8 +632,9 @@ pub fn claude_server_config(server: &Path) -> String {
 /// work out taken away. The list of tools comes before a flag of its own,
 /// which ends it.
 fn claude_workflow(ctx: &LaunchCtx) -> Vec<String> {
+    let own = ctx.extras.claude_code();
     let mut args = Vec::new();
-    if let Some(file) = ctx.server_file {
+    if let Some(file) = &own.server_file {
         args.push("--mcp-config".to_string());
         args.push(file.to_string_lossy().to_string());
     }
@@ -509,11 +642,11 @@ fn claude_workflow(ctx: &LaunchCtx) -> Vec<String> {
         args.push("--disallowedTools".to_string());
         args.extend(CLAUDE_SUBAGENT_TOOLS.iter().map(|tool| tool.to_string()));
     }
-    if let Some(file) = ctx.instructions_file {
+    if let Some(file) = &own.instructions_file {
         args.push("--append-system-prompt-file".to_string());
         args.push(file.to_string_lossy().to_string());
     }
-    if ctx.afresh {
+    if own.afresh {
         args.extend(["--system-prompt-snapshot", "off"].map(str::to_string));
     }
     args
@@ -523,7 +656,7 @@ fn claude_workflow(ctx: &LaunchCtx) -> Vec<String> {
 /// conversation on its own, when the session names one. The launch names
 /// none where the user set one, as [`claude_compacts_as_set`] says.
 fn claude_compaction(ctx: &LaunchCtx) -> Vec<String> {
-    match ctx.compact_at {
+    match ctx.extras.claude_code().compact_at {
         Some(tokens) => vec!["--autocompact".to_string(), tokens.to_string()],
         None => Vec::new(),
     }
@@ -825,11 +958,12 @@ fn codex_workflow(ctx: &LaunchCtx, windows: bool, script: bool) -> Result<Vec<St
     // A JSON string is a TOML basic string as well: quoted, on one line,
     // with the same escapes.
     let text = |value: &str| serde_json::Value::from(value).to_string();
-    let configured = ctx.configured.filter(|_| !(windows && script));
+    let own = ctx.extras.codex();
+    let configured = own.configured.as_deref().filter(|_| !(windows && script));
     let named = ctx.server.or(configured);
     // The profile's settings come first, so the workbench's own, given
     // after them, win where both name one.
-    let mut settings = ctx.profile.to_vec();
+    let mut settings = own.profile.clone();
     if let Some(server) = named {
         settings.push(format!(
             "mcp_servers.{CODEX_SERVER_KEY}.command={}",
@@ -1008,7 +1142,7 @@ impl ClaudeCode {
         if let Some(dir) = ctx.config_dir {
             command.env(CLAUDE_CONFIG_VAR, dir);
         }
-        for (key, value) in ctx.spending {
+        for (key, value) in &ctx.extras.claude_code().spending {
             command.env(key, value);
         }
 
@@ -1066,8 +1200,40 @@ impl AgentAdapter for ClaudeCode {
         self.command(ctx, &with_prompt(ctx, args))
     }
 
-    fn reads_files(&self) -> bool {
-        true
+    /// What its settings say of its spending and compaction under the
+    /// account, in the project and where the system manages them.
+    fn extras(&self, ctx: &ExtrasCtx) -> Result<Extras, String> {
+        let settings = match ctx.home {
+            Some(home) => claude_settings(
+                &crate::account::harness_dir(self.harness(), home, ctx.config_dir, ctx.vars),
+                ctx.project,
+            ),
+            None => Vec::new(),
+        };
+        let compacts_as_set = claude_compacts_as_set(ctx.vars, &settings);
+        Ok(Extras::ClaudeCode(ClaudeCodeExtras {
+            afresh: ctx.afresh,
+            compact_at: ctx.compact_at.filter(|_| !compacts_as_set),
+            compacts_as_set,
+            spending: claude_spending(ctx.vars, &settings, ctx.model, ctx.cache_ttl),
+            instructions_file: None,
+            server_file: None,
+        }))
+    }
+
+    /// A workflow's instructions and the server named, each in a file of
+    /// the session's own, so no line of either is on the command line.
+    fn terminal_extras(&self, extras: &mut Extras, ctx: TerminalCtx) -> Result<(), String> {
+        let (Extras::ClaudeCode(own), Some(text), Some(write)) =
+            (extras, ctx.instructions, ctx.write)
+        else {
+            return Ok(());
+        };
+        own.instructions_file = Some(write("md", text)?);
+        if let Some(daemon) = ctx.server {
+            own.server_file = Some(write("json", &claude_server_config(daemon))?);
+        }
+        Ok(())
     }
 
     fn integrated(&self) -> Option<&'static dyn crate::integrated::Protocol> {
@@ -1271,6 +1437,32 @@ impl AgentAdapter for Codex {
 
     fn names_server_vars(&self) -> bool {
         true
+    }
+
+    /// The settings of the profile named, from the account's Codex home.
+    fn extras(&self, ctx: &ExtrasCtx) -> Result<Extras, String> {
+        let profile = match ctx.profile.filter(|name| !name.is_empty()) {
+            Some(name) => {
+                let home = ctx.home.ok_or("there is no home folder")?;
+                crate::codex_profiles::settings(
+                    &crate::account::harness_dir(self.harness(), home, ctx.config_dir, ctx.vars),
+                    name,
+                )?
+            }
+            None => Vec::new(),
+        };
+        Ok(Extras::Codex(CodexExtras {
+            profile,
+            configured: None,
+        }))
+    }
+
+    /// The server its own configuration names, which it is told again.
+    fn terminal_extras(&self, extras: &mut Extras, ctx: TerminalCtx) -> Result<(), String> {
+        if let Extras::Codex(own) = extras {
+            own.configured = ctx.configured.map(Path::to_path_buf);
+        }
+        Ok(())
     }
 }
 
@@ -1494,14 +1686,8 @@ mod tests {
             instructions: None,
             start_only: false,
             server: None,
-            instructions_file: None,
-            server_file: None,
-            configured: None,
-            afresh: false,
-            compact_at: None,
-            spending: &[],
             wakes: false,
-            profile: &[],
+            extras: &crate::adapter::NO_EXTRAS,
         };
         let Surface::Pty(resumed) = Codex.resume(&ctx, "abc").unwrap();
         let argv: Vec<String> = resumed
@@ -1543,14 +1729,8 @@ mod tests {
             instructions: None,
             start_only: false,
             server: None,
-            instructions_file: None,
-            server_file: None,
-            configured: None,
-            afresh: false,
-            compact_at: None,
-            spending: &[],
             wakes: false,
-            profile: &[],
+            extras: &crate::adapter::NO_EXTRAS,
         };
         let argv = |surface: Surface| {
             let Surface::Pty(command) = surface;
@@ -1599,14 +1779,8 @@ mod tests {
             instructions: None,
             start_only: false,
             server: None,
-            instructions_file: None,
-            server_file: None,
-            configured: None,
-            afresh: false,
-            compact_at: None,
-            spending: &[],
             wakes: false,
-            profile: &[],
+            extras: &crate::adapter::NO_EXTRAS,
         };
         let Surface::Pty(claude) = ClaudeCode.launch(&ctx, "abc").unwrap();
         assert_eq!(claude.get_env(CLAUDE_CONFIG_VAR), Some(own.as_os_str()));
@@ -1645,14 +1819,8 @@ mod tests {
             instructions: None,
             start_only: false,
             server: None,
-            instructions_file: None,
-            server_file: None,
-            configured: None,
-            afresh: false,
-            compact_at: None,
-            spending: &[],
             wakes: false,
-            profile: &[],
+            extras: &crate::adapter::NO_EXTRAS,
         };
         let argv = |surface: Surface| {
             let Surface::Pty(command) = surface;
@@ -1722,14 +1890,8 @@ mod tests {
             instructions: None,
             start_only: false,
             server: None,
-            instructions_file: None,
-            server_file: None,
-            configured: None,
-            afresh: false,
-            compact_at: None,
-            spending: &[],
             wakes: false,
-            profile: &[],
+            extras: &crate::adapter::NO_EXTRAS,
         };
         let argv = |surface: Surface| {
             let Surface::Pty(command) = surface;
@@ -1788,6 +1950,15 @@ mod tests {
         let server = Path::new("/home/ada/.chord/bin/chord-remote");
         let told = Path::new("/home/ada/.chord/sessions/abc.md");
         let named = Path::new("/home/ada/.chord/sessions/abc.json");
+        let claude = |afresh: bool, instructions: bool, server: bool| {
+            Extras::ClaudeCode(ClaudeCodeExtras {
+                afresh,
+                instructions_file: instructions.then(|| told.to_path_buf()),
+                server_file: server.then(|| named.to_path_buf()),
+                ..Default::default()
+            })
+        };
+        let given = claude(false, true, true);
         let ctx = LaunchCtx {
             project: Path::new("/tmp"),
             env: &vars,
@@ -1799,16 +1970,10 @@ mod tests {
             mode: None,
             orchestrator: true,
             instructions: Some("1. Direct the work.\n2. Say \"done\"."),
-            instructions_file: Some(told),
             start_only: true,
             server: Some(server),
-            server_file: Some(named),
-            configured: None,
-            afresh: false,
-            compact_at: None,
-            spending: &[],
             wakes: false,
-            profile: &[],
+            extras: &given,
         };
         let argv = |surface: Surface| {
             let Surface::Pty(command) = surface;
@@ -1918,11 +2083,11 @@ mod tests {
 
         // With its own tools left alone and the server already configured,
         // the session is told the workflow and nothing else changes.
+        let unnamed = claude(false, true, false);
         let ctx = LaunchCtx {
             start_only: false,
             server: None,
-            server_file: None,
-            configured: None,
+            extras: &unnamed,
             model: None,
             mode: None,
             prompt: None,
@@ -1943,8 +2108,9 @@ mod tests {
         );
         // Resumed with instructions other than those it was first given,
         // Claude Code is told to read them rather than the record it keeps.
+        let afresh = claude(true, true, false);
         let changed = LaunchCtx {
-            afresh: true,
+            extras: &afresh,
             ..ctx
         };
         assert_eq!(
@@ -1959,24 +2125,24 @@ mod tests {
             ]
         );
         let ctx = LaunchCtx {
-            afresh: false,
+            extras: &unnamed,
             ..changed
         };
         // A session with no workflow starts on Windows as anywhere.
+        let told_nothing = claude(false, false, false);
         let plain = LaunchCtx {
             instructions: None,
-            instructions_file: None,
+            extras: &told_nothing,
             ..ctx
         };
         assert!(codex_workflow(&plain, true, false).unwrap().is_empty());
         // Resumed with no workflow where its conversation was first given
         // one, Claude Code is told to let go of what it recorded, and given
         // nothing in its place.
+        let let_go = claude(true, false, false);
         let without = LaunchCtx {
-            afresh: true,
             start_only: false,
-            server_file: None,
-            configured: None,
+            extras: &let_go,
             ..plain
         };
         assert_eq!(
@@ -2041,16 +2207,10 @@ mod tests {
             mode: None,
             orchestrator: true,
             instructions: Some("1. Direct the work.\n2. Say \"done\"."),
-            instructions_file: None,
             start_only: true,
             server: None,
-            server_file: None,
-            configured: None,
-            afresh: false,
-            compact_at: None,
-            spending: &[],
             wakes: true,
-            profile: &[],
+            extras: &crate::adapter::NO_EXTRAS,
         };
         let settings = codex_workflow(&ctx, false, false).unwrap();
         let setting = settings
@@ -2214,16 +2374,10 @@ mod tests {
             mode: None,
             orchestrator: false,
             instructions: None,
-            instructions_file: None,
             start_only: false,
             server: Some(&daemon),
-            server_file: None,
-            configured: None,
-            afresh: false,
-            compact_at: None,
-            spending: &[],
             wakes: false,
-            profile: &[],
+            extras: &crate::adapter::NO_EXTRAS,
         };
         let named_settings = codex_workflow(&named, false, false).unwrap();
         let said = starts(&named_settings);
@@ -2241,9 +2395,13 @@ mod tests {
         // A session in that project is told the server again, for the
         // variables, and the approvals are the project entry's: the hooks'
         // own, or one the user chose there.
+        let pointed = Extras::Codex(CodexExtras {
+            configured: Some(daemon.clone()),
+            ..Default::default()
+        });
         let configured = LaunchCtx {
             server: None,
-            configured: Some(&daemon),
+            extras: &pointed,
             ..named
         };
         let again = codex_workflow(&configured, false, false).unwrap();
@@ -2305,14 +2463,8 @@ mod tests {
             instructions: None,
             start_only: false,
             server: None,
-            instructions_file: None,
-            server_file: None,
-            configured: None,
-            afresh: false,
-            compact_at: None,
-            spending: &[],
             wakes: false,
-            profile: &[],
+            extras: &crate::adapter::NO_EXTRAS,
         };
         let Surface::Pty(command) = ClaudeCode.launch(&ctx, "abc-123").unwrap();
         assert_eq!(
@@ -2347,26 +2499,19 @@ mod tests {
             instructions: None,
             start_only: false,
             server: None,
-            instructions_file: None,
-            server_file: None,
-            configured: None,
-            afresh: false,
-            compact_at: None,
-            spending: &[],
             wakes: false,
-            profile: &[],
+            extras: &crate::adapter::NO_EXTRAS,
         };
         let Surface::Pty(command) = ClaudeCode.launch(&unnamed, "abc-123").unwrap();
         assert!(command.get_env(SESSION_VAR).is_none());
     }
 
     /// A Codex session's context in `project`, in `mode`, under the Codex
-    /// home given, with the profile's settings given.
+    /// home given.
     fn codex_in<'a>(
         project: &'a Path,
         mode: Option<&'a str>,
         home: &'a Path,
-        profile: &'a [String],
         env: &'a HashMap<String, String>,
     ) -> LaunchCtx<'a> {
         LaunchCtx {
@@ -2382,14 +2527,8 @@ mod tests {
             instructions: None,
             start_only: false,
             server: None,
-            instructions_file: None,
-            server_file: None,
-            configured: None,
-            afresh: false,
-            compact_at: None,
-            spending: &[],
             wakes: false,
-            profile,
+            extras: &NO_EXTRAS,
         }
     }
 
@@ -2397,16 +2536,8 @@ mod tests {
     fn codex_s_reviewer_goes_on_the_command_line_of_auto_review() {
         let home = Scratch::new("adapter-codex-reviewer");
         let env = HashMap::new();
-        let flags = |mode| {
-            codex_mode(&codex_in(
-                Path::new("/tmp"),
-                Some(mode),
-                home.path(),
-                &[],
-                &env,
-            ))
-            .unwrap()
-        };
+        let flags =
+            |mode| codex_mode(&codex_in(Path::new("/tmp"), Some(mode), home.path(), &env)).unwrap();
         assert_eq!(
             flags("auto-review"),
             [
@@ -2446,6 +2577,10 @@ mod tests {
             "model=gpt-6.1-terra".to_string(),
             "model_provider=ollama".to_string(),
         ];
+        let extras = Extras::Codex(CodexExtras {
+            profile: profile.to_vec(),
+            configured: Some(daemon.to_path_buf()),
+        });
         let ctx = LaunchCtx {
             project: Path::new("/tmp"),
             env: &vars,
@@ -2457,16 +2592,10 @@ mod tests {
             mode: None,
             orchestrator: false,
             instructions: None,
-            instructions_file: None,
             start_only: false,
             server: None,
-            server_file: None,
-            configured: Some(daemon),
-            afresh: false,
-            compact_at: None,
-            spending: &[],
             wakes: false,
-            profile: &profile,
+            extras: &extras,
         };
         let given = ["-c", "model=gpt-6.1-terra", "-c", "model_provider=ollama"];
         let settings = codex_workflow(&ctx, false, false).unwrap();
@@ -2498,16 +2627,10 @@ mod tests {
             mode: None,
             orchestrator: false,
             instructions: None,
-            instructions_file: None,
             start_only: false,
             server: None,
-            server_file: None,
-            configured: None,
-            afresh: false,
-            compact_at: None,
-            spending: &[],
             wakes: false,
-            profile: &[],
+            extras: &crate::adapter::NO_EXTRAS,
         };
         // No server anywhere: nothing is said of one, since an entry Codex
         // cannot start would stop the session from starting.
@@ -2517,8 +2640,12 @@ mod tests {
         // approval, so the one the project's entry says holds. What the
         // server tells the session goes with it, whole, as developer
         // instructions.
+        let pointed = Extras::Codex(CodexExtras {
+            configured: Some(daemon.to_path_buf()),
+            ..Default::default()
+        });
         let configured = LaunchCtx {
-            configured: Some(daemon),
+            extras: &pointed,
             ..ctx
         };
         // What the server says holds nothing a TOML string escapes, so the
@@ -2554,7 +2681,6 @@ mod tests {
         // instructions after them.
         let woken = LaunchCtx {
             wakes: true,
-            profile: &[],
             ..configured
         };
         assert_eq!(
@@ -2676,16 +2802,10 @@ mod tests {
             mode: None,
             orchestrator: true,
             instructions: Some("Direct the work."),
-            instructions_file: None,
             start_only: false,
             server: None,
-            server_file: None,
-            configured: None,
-            afresh: false,
-            compact_at: None,
-            spending: &[],
             wakes: false,
-            profile: &[],
+            extras: &crate::adapter::NO_EXTRAS,
         };
         let says = |text: &str| {
             crate::executable::write(&bin, format!("#!/bin/sh\necho '{text}'\n")).unwrap();
@@ -2741,14 +2861,8 @@ mod tests {
                 instructions: None,
                 start_only: false,
                 server: None,
-                instructions_file: None,
-                server_file: None,
-                configured: None,
-                afresh: false,
-                compact_at: None,
-                spending: &[],
                 wakes: false,
-                profile: &[],
+                extras: &crate::adapter::NO_EXTRAS,
             };
             let Surface::Pty(command) = adapter.launch(&ctx, "abc").unwrap();
             command
@@ -2788,14 +2902,8 @@ mod tests {
                 instructions: None,
                 start_only: false,
                 server: None,
-                instructions_file: None,
-                server_file: None,
-                configured: None,
-                afresh: false,
-                compact_at: None,
-                spending: &[],
                 wakes,
-                profile: &[],
+                extras: &crate::adapter::NO_EXTRAS,
             };
             let Surface::Pty(command) = adapter.launch(&ctx, "abc").unwrap();
             command
@@ -2829,14 +2937,8 @@ mod tests {
             instructions: None,
             start_only: false,
             server: None,
-            instructions_file: None,
-            server_file: None,
-            configured: None,
-            afresh: false,
-            compact_at: None,
-            spending: &[],
             wakes: false,
-            profile: &[],
+            extras: &crate::adapter::NO_EXTRAS,
         };
         let error = ClaudeCode.launch(&ctx, "id").unwrap_err();
         assert!(error.contains("claude"), "names the binary: {error}");
@@ -2860,14 +2962,8 @@ mod tests {
             instructions: None,
             start_only: false,
             server: None,
-            instructions_file: None,
-            server_file: None,
-            configured: None,
-            afresh: false,
-            compact_at: None,
-            spending: &[],
             wakes: false,
-            profile: &[],
+            extras: &crate::adapter::NO_EXTRAS,
         };
 
         let Surface::Pty(command) = ClaudeCode.launch(&ctx, "fresh-id").unwrap();
@@ -2884,7 +2980,7 @@ mod tests {
     fn claude_code_compacts_at_the_context_it_is_given() {
         let dir = fake_claude("adapter-compact-at");
         let vars = vars_with_path(&dir);
-        let ctx = |compact_at| LaunchCtx {
+        let ctx = |extras| LaunchCtx {
             project: Path::new("/tmp"),
             env: &vars,
             config_dir: None,
@@ -2897,14 +2993,8 @@ mod tests {
             instructions: None,
             start_only: false,
             server: None,
-            instructions_file: None,
-            server_file: None,
-            configured: None,
-            afresh: false,
-            compact_at,
-            spending: &[],
             wakes: false,
-            profile: &[],
+            extras,
         };
         let argv = |surface: Surface| {
             let Surface::Pty(command) = surface;
@@ -2915,7 +3005,11 @@ mod tests {
                 .map(|arg| arg.to_string_lossy().to_string())
                 .collect::<Vec<_>>()
         };
-        let with = ctx(Some(150_000));
+        let at = Extras::ClaudeCode(ClaudeCodeExtras {
+            compact_at: Some(150_000),
+            ..Default::default()
+        });
+        let with = ctx(&at);
         assert_eq!(
             argv(ClaudeCode.launch(&with, "abc").unwrap()),
             ["--session-id", "abc", "--autocompact", "150000"]
@@ -2924,7 +3018,7 @@ mod tests {
             argv(ClaudeCode.resume(&with, "abc").unwrap()),
             ["--resume", "abc", "--autocompact", "150000"]
         );
-        let without = ctx(None);
+        let without = ctx(&NO_EXTRAS);
         for args in [
             argv(ClaudeCode.launch(&without, "abc").unwrap()),
             argv(ClaudeCode.resume(&without, "abc").unwrap()),
@@ -3125,10 +3219,13 @@ mod tests {
     fn claude_code_is_given_the_variables_that_spend_fewer_tokens() {
         let dir = fake_claude("adapter-spending");
         let vars = vars_with_path(&dir);
-        let spending = [
-            (TOOL_SEARCH_VAR.to_string(), "true".to_string()),
-            (CACHE_TTL_VAR.to_string(), "5m".to_string()),
-        ];
+        let extras = Extras::ClaudeCode(ClaudeCodeExtras {
+            spending: vec![
+                (TOOL_SEARCH_VAR.to_string(), "true".to_string()),
+                (CACHE_TTL_VAR.to_string(), "5m".to_string()),
+            ],
+            ..Default::default()
+        });
         let ctx = LaunchCtx {
             project: Path::new("/tmp"),
             env: &vars,
@@ -3142,14 +3239,8 @@ mod tests {
             instructions: None,
             start_only: false,
             server: None,
-            instructions_file: None,
-            server_file: None,
-            configured: None,
-            afresh: false,
-            compact_at: None,
-            spending: &spending,
             wakes: false,
-            profile: &[],
+            extras: &extras,
         };
         for surface in [
             ClaudeCode.launch(&ctx, "abc").unwrap(),
@@ -3178,14 +3269,8 @@ mod tests {
             instructions: None,
             start_only: false,
             server: None,
-            instructions_file: None,
-            server_file: None,
-            configured: None,
-            afresh: false,
-            compact_at: None,
-            spending: &[],
             wakes: false,
-            profile: &[],
+            extras: &crate::adapter::NO_EXTRAS,
         };
 
         let Surface::Pty(command) = ClaudeCode.resume(&ctx, "abc-123").unwrap();
@@ -3221,14 +3306,8 @@ mod tests {
             instructions: None,
             start_only: false,
             server: None,
-            instructions_file: None,
-            server_file: None,
-            configured: None,
-            afresh: false,
-            compact_at: None,
-            spending: &[],
             wakes: false,
-            profile: &[],
+            extras: &crate::adapter::NO_EXTRAS,
         };
 
         let Surface::Pty(command) = ClaudeCode.launch(&ctx, "id").unwrap();
@@ -3261,14 +3340,8 @@ mod tests {
             instructions: None,
             start_only: false,
             server: None,
-            instructions_file: None,
-            server_file: None,
-            configured: None,
-            afresh: false,
-            compact_at: None,
-            spending: &[],
             wakes: false,
-            profile: &[],
+            extras: &crate::adapter::NO_EXTRAS,
         };
 
         let Surface::Pty(command) = ClaudeCode.launch(&ctx, "id").unwrap();
@@ -3296,14 +3369,8 @@ mod tests {
             instructions: None,
             start_only: false,
             server: None,
-            instructions_file: None,
-            server_file: None,
-            configured: None,
-            afresh: false,
-            compact_at: None,
-            spending: &[],
             wakes: false,
-            profile: &[],
+            extras: &crate::adapter::NO_EXTRAS,
         };
 
         let Surface::Pty(command) = ClaudeCode.launch(&ctx, "id").unwrap();

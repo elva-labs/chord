@@ -813,7 +813,18 @@ impl Core {
             None => None,
         };
         let config_dir = config_dir.filter(|dir| !dir.trim().is_empty());
-        let profile = self.profile_settings(agent, config_dir, profile, vars)?;
+        let model = model.filter(|model| !model.trim().is_empty());
+        let mut extras = adapter.extras(&adapter::ExtrasCtx {
+            home: self.home.as_deref(),
+            project,
+            config_dir,
+            vars,
+            model,
+            cache_ttl,
+            compact_at,
+            profile,
+            afresh: resumed && afresh,
+        })?;
         let expanded =
             config_dir.and_then(|dir| self.home.as_deref().map(|home| account::expand(home, dir)));
         // An account's directory exists before the agent is pointed at it:
@@ -845,20 +856,22 @@ impl Core {
             (Some(hook::ToolServer::Configured), Some(home)) => Some(hook::daemon_path(home)),
             _ => None,
         };
-        // An agent that reads the instructions and the server from files is
-        // given files of the session's own, which go when the session does.
+        // Files the harness reads are files of the session's own, which go
+        // when the session does.
         let mut files = SessionFiles::default();
-        let mut instructions_file = None;
-        let mut server_file = None;
-        if let (Some(text), Some(home), true) =
-            (instructions, self.home.as_deref(), adapter.reads_files())
-        {
-            instructions_file = Some(files.write(home, "md", text)?);
-            if let Some(daemon) = &server {
-                server_file =
-                    Some(files.write(home, "json", &adapter::claude_server_config(daemon))?);
-            }
-        }
+        let mut write = self.home.as_deref().map(|home| {
+            let files = &mut files;
+            move |extension: &str, text: &str| files.write(home, extension, text)
+        });
+        adapter.terminal_extras(
+            &mut extras,
+            adapter::TerminalCtx {
+                instructions,
+                server: server.as_deref(),
+                configured: configured.as_deref(),
+                write: write.as_mut().map(|write| write as &mut adapter::WriteFile),
+            },
+        )?;
         let through_cmd = cfg!(windows)
             && adapter
                 .detect(vars)
@@ -872,10 +885,6 @@ impl Core {
             .is_some_and(|home| hook::hears_turns(home, project, agent));
         let prompt = prompt.filter(|prompt| !prompt.trim().is_empty());
         let prompt = first_prompt(prompt, through_cmd, &mut files, self.home.as_deref())?;
-        let model = model.filter(|model| !model.trim().is_empty());
-        let (spending, compact_at, _) = self.spending(
-            agent, project, config_dir, model, cache_ttl, compact_at, vars,
-        );
         let ctx = LaunchCtx {
             project,
             env: vars,
@@ -887,16 +896,10 @@ impl Core {
             config_dir: expanded.as_deref(),
             orchestrator,
             instructions,
-            instructions_file: instructions_file.as_deref(),
             start_only: instructions.is_some() && start_only,
             server: server.as_deref(),
-            server_file: server_file.as_deref(),
-            configured: configured.as_deref(),
-            afresh: resumed && afresh,
-            compact_at,
-            spending: &spending,
             wakes,
-            profile: &profile,
+            extras: &extras,
         };
         let surface = match &session_id {
             Some(id) if resumed => adapter.resume(&ctx, id)?,
@@ -1057,8 +1060,18 @@ impl Core {
             .clone()
             .or_else(|| adapter.takes_id().then(new_session_id));
         let config_dir = config_dir.filter(|dir| !dir.trim().is_empty());
-        let profile =
-            self.profile_settings(agent, config_dir, run.profile.as_deref(), &environment.vars)?;
+        let model = model.filter(|model| !model.trim().is_empty());
+        let extras = adapter.extras(&adapter::ExtrasCtx {
+            home: self.home.as_deref(),
+            project,
+            config_dir,
+            vars: &environment.vars,
+            model,
+            cache_ttl: run.cache_ttl.as_deref(),
+            compact_at: run.compact_at,
+            profile: run.profile.as_deref(),
+            afresh: resume && afresh,
+        })?;
         let expanded =
             config_dir.and_then(|dir| self.home.as_deref().map(|home| account::expand(home, dir)));
         let tool_server = self
@@ -1097,20 +1110,7 @@ impl Core {
             project,
         );
         let joining = self.engage(&run, project, session.as_deref())?;
-        let model = model.filter(|model| !model.trim().is_empty());
-        let (spending, compact_at, compacts_as_set) = self.spending(
-            agent,
-            project,
-            config_dir,
-            model,
-            run.cache_ttl.as_deref(),
-            run.compact_at,
-            &environment.vars,
-        );
-        let compaction = crate::integrated::Compaction {
-            compact_at,
-            compacts_as_set,
-        };
+        let compaction = extras.compaction(run.compact_at);
         let launch = crate::integrated::Launch {
             project,
             env: &environment.vars,
@@ -1125,13 +1125,10 @@ impl Core {
             orchestrator,
             instructions,
             start_only: instructions.is_some() && start_only,
-            afresh: resume && afresh,
-            compact_at,
-            spending: &spending,
             resume_at: at.as_deref().filter(|_| resume),
             reads_only: run.reads_only,
-            profile: &profile,
             home: self.home.as_deref(),
+            extras: &extras,
         };
         let (starting, ending) = (self.plugins.clone(), self.plugins.clone());
         let (folder, starter) = (project.to_string_lossy().to_string(), run.starter.clone());
@@ -1485,58 +1482,6 @@ impl Core {
         };
         let vars = &env::environment().vars;
         crate::codex_profiles::list(&account::codex_home(home, config_dir, vars))
-    }
-
-    /// What a session of `agent` in `project` is given in its environment
-    /// over the captured `vars` so it spends fewer tokens, for Claude Code
-    /// as [`adapter::claude_spending`] says from the settings files that
-    /// apply under the account, and the context it compacts at from
-    /// `compact_at`, which is None where the user set their own, as
-    /// [`adapter::claude_compacts_as_set`] says, and whether they did.
-    /// None, `compact_at` and false for another harness.
-    #[allow(clippy::too_many_arguments)]
-    fn spending(
-        &self,
-        agent: &str,
-        project: &Path,
-        config_dir: Option<&str>,
-        model: Option<&str>,
-        cache_ttl: Option<&str>,
-        compact_at: Option<u64>,
-        vars: &HashMap<String, String>,
-    ) -> (Vec<(String, String)>, Option<u64>, bool) {
-        if agent != crate::claude_stream::AGENT {
-            return (Vec::new(), compact_at, false);
-        }
-        let settings = match self.home.as_deref() {
-            Some(home) => {
-                adapter::claude_settings(&account::claude_dir(home, config_dir, vars), project)
-            }
-            None => Vec::new(),
-        };
-        let as_set = adapter::claude_compacts_as_set(vars, &settings);
-        (
-            adapter::claude_spending(vars, &settings, model, cache_ttl),
-            compact_at.filter(|_| !as_set),
-            as_set,
-        )
-    }
-
-    /// The settings a session of `agent` is given for the Codex profile
-    /// named, from the account's Codex home: none for no profile, or for
-    /// a harness other than Codex.
-    fn profile_settings(
-        &self,
-        agent: &str,
-        config_dir: Option<&str>,
-        profile: Option<&str>,
-        vars: &HashMap<String, String>,
-    ) -> Result<Vec<String>, String> {
-        let Some(profile) = profile.filter(|name| !name.is_empty() && agent == "codex") else {
-            return Ok(vec![]);
-        };
-        let home = self.home.as_deref().ok_or("there is no home folder")?;
-        crate::codex_profiles::settings(&account::codex_home(home, config_dir, vars), profile)
     }
 
     /// The agents installed for each harness, harness by harness in the
@@ -2805,6 +2750,44 @@ mod tests {
 
     /// A core whose home is the given directory, with no plugins and no
     /// settings.
+    /// What a start of `agent` under `home` is given to spend fewer tokens,
+    /// the figure it is told to compact at and whether the user's own
+    /// figure wins, as its adapter's extras say.
+    #[allow(clippy::too_many_arguments)]
+    fn spending(
+        home: &Path,
+        agent: &str,
+        project: &Path,
+        config_dir: Option<&str>,
+        model: Option<&str>,
+        cache_ttl: Option<&str>,
+        compact_at: Option<u64>,
+        vars: &HashMap<String, String>,
+    ) -> (Vec<(String, String)>, Option<u64>, bool) {
+        let extras = match adapter::adapter_for(agent) {
+            Some(adapter) => adapter
+                .extras(&adapter::ExtrasCtx {
+                    home: Some(home),
+                    project,
+                    config_dir,
+                    vars,
+                    model,
+                    cache_ttl,
+                    compact_at,
+                    profile: None,
+                    afresh: false,
+                })
+                .unwrap(),
+            None => adapter::Extras::None,
+        };
+        let compaction = extras.compaction(compact_at);
+        (
+            extras.claude_code().spending.clone(),
+            compaction.compact_at,
+            compaction.compacts_as_set,
+        )
+    }
+
     fn core_at(home: &Path) -> Core {
         Core {
             sessions: Arc::new(Sessions::default()),
@@ -3250,7 +3233,8 @@ mod tests {
         let vars = HashMap::new();
         let dir = account.to_string_lossy().to_string();
         let spent = |compact_at| {
-            let (_, at, as_set) = core_at(&home).spending(
+            let (_, at, as_set) = spending(
+                &home,
                 "claude-code",
                 &project,
                 Some(&dir),
@@ -3270,8 +3254,7 @@ mod tests {
         .unwrap();
         assert_eq!(spent(Some(300_000)), (None, true));
         assert_eq!(spent(None), (None, true));
-        let (_, at, as_set) =
-            core_at(&home).spending("codex", &project, None, None, None, None, &vars);
+        let (_, at, as_set) = spending(&home, "codex", &project, None, None, None, None, &vars);
         assert_eq!((at, as_set), (None, false));
 
         let told = |compaction| {
@@ -5121,9 +5104,9 @@ mod tests {
         let project = home.join("project");
         std::fs::create_dir_all(&project).unwrap();
         let vars = HashMap::new();
-        let core = core_at(&home);
         let spent = |agent, compact_at, cache_ttl| {
-            core.spending(
+            spending(
+                &home,
                 agent,
                 &project,
                 None,
@@ -5275,5 +5258,101 @@ mod tests {
                 format!("no limits are read for {agent}")
             );
         }
+    }
+
+    /// A harness Chord does not drive that starts in a terminal and keeps
+    /// no extras of its own, telling its command line what its launch was
+    /// given.
+    struct Launched;
+    static LAUNCHED_HARNESS: adapter::Harness = adapter::Harness {
+        id: "launched",
+        product: "Launched",
+        name: "Launched",
+        binary: "launched",
+        dir_var: "LAUNCHED_HOME",
+        default_dir: ".launched",
+        ..FIXED_HARNESS
+    };
+    static LAUNCHED: Launched = Launched;
+
+    impl Launched {
+        fn surface(&self, ctx: &LaunchCtx, verb: &str, session: &str) -> Surface {
+            let mut command = portable_pty::CommandBuilder::new("launched");
+            command.arg(verb);
+            command.arg(session);
+            if let Some(model) = ctx.model {
+                command.arg(model);
+            }
+            command.arg(match ctx.extras {
+                adapter::Extras::None => "no extras",
+                _ => "extras",
+            });
+            Surface::Pty(command)
+        }
+    }
+
+    impl adapter::AgentAdapter for Launched {
+        fn harness(&self) -> &'static adapter::Harness {
+            &LAUNCHED_HARNESS
+        }
+        fn detect(&self, _vars: &HashMap<String, String>) -> Option<PathBuf> {
+            None
+        }
+        fn launch(&self, ctx: &LaunchCtx, session: &str) -> Result<Surface, String> {
+            Ok(self.surface(ctx, "start", session))
+        }
+        fn resume(&self, ctx: &LaunchCtx, session: &str) -> Result<Surface, String> {
+            Ok(self.surface(ctx, "resume", session))
+        }
+    }
+
+    /// A harness's terminal start and resume are served through its
+    /// adapter with no edit to the code that starts them, and one that keeps
+    /// no extras of its own is given none.
+    #[test]
+    fn a_harness_s_launch_is_served_as_its_adapter_says() {
+        adapter::added::add(&LAUNCHED);
+        let home = Scratch::new("api-launch-added");
+        let project = home.join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let core = core_at(&home);
+        let vars = HashMap::new();
+        let argv = |session: Option<&str>| {
+            core.prepare(
+                "launched",
+                &project,
+                None,
+                session.map(str::to_string),
+                None,
+                None,
+                Some("big"),
+                None,
+                None,
+                Some("a-profile"),
+                None,
+                false,
+                true,
+                Some(300_000),
+                Some("1h"),
+                false,
+                &vars,
+            )
+            .map(|prepared| {
+                prepared
+                    .command
+                    .get_argv()
+                    .iter()
+                    .map(|arg| arg.to_string_lossy().to_string())
+                    .collect::<Vec<_>>()
+            })
+        };
+        let started = argv(None).unwrap();
+        assert_eq!(started[0], "launched");
+        assert_eq!(started[1], "start");
+        assert_eq!(&started[3..], ["big", "no extras"], "{started:?}");
+        assert_eq!(
+            argv(Some("s-1")).unwrap(),
+            ["launched", "resume", "s-1", "big", "no extras"]
+        );
     }
 }
