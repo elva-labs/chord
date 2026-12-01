@@ -645,7 +645,7 @@ fn a_file_two_installers_name_is_edited_and_noted_once() {
         })
         .to_string(),
     );
-    let settings = home.join(".claude/settings.json");
+    let settings = home.join(".claude").join("settings.json");
     write(
         &settings,
         r#"{"permissions":{"deny":["mcp__agent-workbench__stop"]}}"#,

@@ -1,0 +1,2 @@
+# Fixtures the core's tests compare byte for byte keep LF line ends on every platform.
+src-tauri/crates/core/fixtures/** text eol=lf

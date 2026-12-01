@@ -39,7 +39,10 @@ fn vars_with_path(dir: &Path) -> HashMap<String, String> {
     HashMap::from([
         (
             "PATH".to_string(),
-            format!("{}:/usr/bin:/bin", dir.display()),
+            std::env::join_paths([dir, Path::new("/usr/bin"), Path::new("/bin")])
+                .unwrap()
+                .to_string_lossy()
+                .into_owned(),
         ),
         ("KEEP_ME".to_string(), "yes".to_string()),
     ])

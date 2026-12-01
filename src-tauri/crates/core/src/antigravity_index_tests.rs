@@ -106,7 +106,10 @@ fn lists_a_project_s_conversations_and_its_worktrees_newest_first() {
     assert_eq!(ids(&listed), ["new", "tree", "old"]);
     assert_eq!(listed[0].modified, 1_796_122_800);
     assert_eq!(listed[0].cwd, None);
-    assert_eq!(listed[1].cwd.as_deref(), Some(worktree.to_str().unwrap()));
+    assert_eq!(
+        listed[1].cwd.as_deref().map(Path::new),
+        Some(worktree.as_path())
+    );
     assert_eq!(listed[0].title.as_deref(), Some("a first prompt"));
     assert_eq!(ids(&list(&dir, &sibling)), ["other"]);
 }
