@@ -120,7 +120,7 @@ const HEAD_KEEP: usize = 512;
 
 /// The most of a tool call's output, and of each string in its input,
 /// passed on to the window.
-const OUTPUT_KEEP: usize = 64 * 1024;
+pub(crate) const OUTPUT_KEEP: usize = 64 * 1024;
 
 /// The most of a changed file, a turn's diff, or a tool call's streamed
 /// input or output, passed on to the window.
@@ -202,6 +202,9 @@ pub enum Event {
     /// The user named the conversation through the agent, by its own
     /// command for it: `title` is the name.
     Titled { title: String },
+    /// The agent gave the conversation a title of its own. A name the user
+    /// gave wins over it.
+    AgentTitled { title: String },
     /// Where a message the window sent stands, between `send` and the turn
     /// that answers it: `sent` when it went to the agent with nothing ahead
     /// of it, `queued` while it waits behind a turn already running,

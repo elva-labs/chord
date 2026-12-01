@@ -639,6 +639,9 @@ export type IntegratedEventBody =
   | { type: "commands"; commands: IntegratedCommand[] }
   /** The user named the conversation through the agent's rename command. */
   | { type: "titled"; title: string }
+  /** The agent gave the conversation a title of its own, which names the
+      session unless the user named it. */
+  | { type: "agentTitled"; title: string }
   /** The model, mode or effort changed; all as they now are. */
   | {
       type: "configured";

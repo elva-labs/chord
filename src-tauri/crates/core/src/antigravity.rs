@@ -64,7 +64,7 @@ pub const ANTIGRAVITY_NO_TOOLS: &str = "Antigravity CLI reaches Chord's tools on
 ///   comes, `request-review`. Whether `always-proceed` lets a mode go
 ///   further than its standing, so that Default would ask nothing, is not
 ///   known.
-const ANTIGRAVITY_MODES: &[PermissionMode] = &[
+pub(crate) const ANTIGRAVITY_MODES: &[PermissionMode] = &[
     PermissionMode {
         asks_first: true,
         ..plain_mode("default", "Default", 1, true, true)
