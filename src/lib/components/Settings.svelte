@@ -70,7 +70,7 @@
   import { hookedProjects, workspace, projectLabel } from "$lib/workspace.svelte";
   import { PAST_SESSIONS, sessions, setPastSessions } from "$lib/sessions.svelte";
   import { canIntegrate, kindFor, setKind } from "$lib/sessionKind.svelte";
-  import { HARNESSES, harnessLabel, harnessTag, installed } from "$lib/harness.svelte";
+  import { harnessLabel, harnessTag, listedInSettings } from "$lib/harness.svelte";
   import { INACTIVE_AFTER, projects, setInactiveAfter } from "$lib/projects.svelte";
   import {
     INTERFACE_FONTS,
@@ -837,7 +837,7 @@
                 <UnreadEntries field={["hooks", "notesOn", "agentsOn"]} />
                 <div class="s-card">
                   <div class="s-wrap" data-testid="session-kinds">
-                    {#each installed().length > 0 ? installed() : HARNESSES as id (id)}
+                    {#each listedInSettings() as id (id)}
                       <div class="s-row" data-testid="session-kind" data-agent={id}>
                         <span class="s-name s-starred">{harnessLabel(id)}<span class="s-star" aria-hidden="true">*</span></span>
                         <div class="s-ctl">
@@ -985,7 +985,7 @@
                 <UnreadEntries field={["lastChosen", "askEveryStart"]} />
                 <div class="s-card">
                   <div class="s-wrap" data-testid="chosen-list">
-                    {#each installed().length > 0 ? installed() : HARNESSES as id (id)}
+                    {#each listedInSettings() as id (id)}
                       <div class="s-row" data-testid="chosen" data-agent={id}>
                         <span class="s-name">Start {harnessLabel(id)} on</span>
                         <div class="s-ctl">

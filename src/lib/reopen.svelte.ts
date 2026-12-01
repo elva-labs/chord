@@ -13,6 +13,7 @@ import {
   reopened,
   restoredOnScreen,
   sessions,
+  unprompted,
   type Session,
 } from "$lib/sessions.svelte";
 import {
@@ -49,7 +50,9 @@ const KEY = "chord.open";
 /** A row as it is remembered: enough to resume it where it ran. */
 interface Open {
   project: string;
-  id: string;
+  /** None for a session never prompted, whose harness gives it an id only
+      with its first prompt: it comes back to start a new conversation. */
+  id: string | null;
   agent: HarnessId;
   startIn: string | null;
   model: string | null;
@@ -132,7 +135,7 @@ function activeOf(session: Session): { active?: number } {
 
 function onRecord(session: Session): boolean {
   return (
-    session.id !== null &&
+    (session.id !== null || unprompted(session)) &&
     (session.status === "dormant" ||
       session.status === "starting" ||
       session.status === "running")
@@ -163,7 +166,7 @@ function isOpenEntry(entry: unknown): entry is Open {
   } = entry as Record<string, unknown>;
   return (
     typeof project === "string" &&
-    typeof id === "string" &&
+    (typeof id === "string" || (id === null && kind !== "integrated")) &&
     isStoredHarness(agent) &&
     (startIn === null || typeof startIn === "string") &&
     (model === null || typeof model === "string") &&
@@ -248,18 +251,18 @@ export function reopen(
   const { open, active } = read();
   // What an earlier version kept of an open session's starts under the
   // folder it called from is that session's from here.
-  carryOver(open);
+  carryOver(open.filter((entry): entry is Open & { id: string } => entry.id !== null));
   const folders = [conductor, chatsFolder].filter((folder) => folder !== null);
   const known = new Set<string>();
   const here = (project: string) => isOpen(project) || known.has(project);
   const bring = (entry: Open) => {
     if (!here(entry.project)) return;
-    if (sessions.all.some((session) => session.id === entry.id)) return;
+    if (entry.id !== null && sessions.all.some((session) => session.id === entry.id)) return;
     // A run the core may still be running is taken up under the token it
     // was started with; anything else starts afresh, under a token the
     // row is given now.
     const running =
-      entry.kind === "integrated" && entry.handle
+      entry.kind === "integrated" && entry.handle && entry.id !== null
         ? (entry.token ?? sessions.tokens[entry.id]?.token ?? entry.id)
         : null;
     const row = reopened(
@@ -293,7 +296,7 @@ export function reopen(
   // its place.
   const front = (project: string | null) => {
     if (project === null || activeSession() !== null) return;
-    const wanted = forProject(project).find((session) => session.id === active);
+    const wanted = active === null ? undefined : forProject(project).find((session) => session.id === active);
     if (wanted === undefined) return;
     sessions.active = wanted.key;
     restoredOnScreen(wanted.key);
@@ -346,7 +349,7 @@ export function reopen(
         [
           ...sessions.all.filter(onRecord).map((session) => ({
             project: session.project,
-            id: session.id!,
+            id: session.id,
             agent: session.agent,
             startIn: session.startIn,
             model: session.model,

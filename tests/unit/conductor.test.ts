@@ -1898,31 +1898,22 @@ describe("a start in the caller's own project, held to what the caller may do", 
     expect(await asks({ project: A, harness: "telling" }, "caller-telling")).toBe(false);
   });
 
-  it("refuses a start on Antigravity CLI, whose turns the caller could not wait on, saying why", async () => {
-    live(A, "pty-caller", "caller-1");
-    await handle(call("start", { project: A, prompt: "Fix it", harness: "antigravity" }, { session: "caller-1" }));
-    expect(conductor.asking).toBeNull();
-    // The harnesses to choose instead are those heard, made-up ones that
-    // earlier tests described among them.
-    expect(last().error).toMatch(
-      /^Chord cannot hear when a turn of Antigravity CLI ends and gives it none of its tools, so no session can start it or wait on it, and a workflow cannot name it\. Choose Claude Code(,| or) Codex/,
-    );
-    expect(forProject(A)).toHaveLength(1);
-  });
-
-  it("runs a start that names no harness on a heard one, though the project last started Antigravity CLI", async () => {
+  it("starts a session on Antigravity CLI, whose turns are heard, named or last started in the project", async () => {
     const before = harnesses.installed;
     harnesses.installed = ["claude-code", "codex", "antigravity" as HarnessId];
     try {
       live(A, "pty-caller", "caller-1");
-      sessions.preferred[A] = "antigravity" as HarnessId;
-      const row = await startAllowed(call("start", { project: A, prompt: "Fix it" }, { session: "caller-1" }), "pty-1", "sid-1");
+      const named = await startAllowed(
+        call("start", { project: A, prompt: "Fix it", harness: "antigravity" }, { session: "caller-1" }),
+        "pty-1",
+        "sid-1",
+      );
       expect(last().error).toBeNull();
-      expect(row.agent).toBe("claude-code");
-      // A heard harness the project last started is still the one taken.
-      sessions.preferred[A] = "codex";
-      const codex = await startAllowed(call("start", { project: A, prompt: "Fix it" }, { session: "caller-1" }), "pty-2", "sid-2");
-      expect(codex.agent).toBe("codex");
+      expect(named.agent).toBe("antigravity");
+      sessions.preferred[A] = "antigravity" as HarnessId;
+      const row = await startAllowed(call("start", { project: A, prompt: "Fix it" }, { session: "caller-1" }), "pty-2", "sid-2");
+      expect(last().error).toBeNull();
+      expect(row.agent).toBe("antigravity");
     } finally {
       harnesses.installed = before;
     }

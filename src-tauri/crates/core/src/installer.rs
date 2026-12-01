@@ -194,6 +194,17 @@ pub trait Installer: Send + Sync {
         Vec::new()
     }
 
+    /// The session's id and the event's name in a line of the session log,
+    /// as the harness's hooks write them, or None for a line they do not
+    /// write. By default `session_id` and `hook_event_name`, as Claude Code
+    /// and Codex give them.
+    fn log_ids<'a>(&self, line: &'a serde_json::Value) -> Option<(&'a str, &'a str)> {
+        Some((
+            line.get("session_id")?.as_str()?,
+            line.get("hook_event_name")?.as_str()?,
+        ))
+    }
+
     /// The kind of the session log's line that a hook of the harness's
     /// wrote for `event`, the hook's own name for it, with the whole line
     /// as `line`. None for an event the harness does not have, or one the
