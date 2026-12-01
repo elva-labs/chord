@@ -48,6 +48,7 @@ mod tag {
     /// the DXK and the device id, of keys made here and not yet known to be
     /// the account's.
     pub const PENDING_KEYS: u8 = 12;
+    pub const PENDING_DEVICE: u8 = 13;
 }
 
 /// The length of the pending keys' field.
@@ -262,6 +263,14 @@ pub(super) fn encode_account(account: &Account) -> Zeroizing<Vec<u8>> {
         value.extend_from_slice(pending.device.as_bytes());
         fields.push((tag::PENDING_KEYS, value));
     }
+    if let Some(pending) = &account.pending_device {
+        let (dsk, dxk) = pending.keys.secret_bytes();
+        let mut bytes = Zeroizing::new(Vec::with_capacity(80));
+        bytes.extend_from_slice(pending.device.as_bytes());
+        bytes.extend_from_slice(&*dsk);
+        bytes.extend_from_slice(&*dxk);
+        fields.push((tag::PENDING_DEVICE, bytes));
+    }
     for (tag, value) in &account.unknown {
         fields.push((*tag, secret(value)));
     }
@@ -273,6 +282,16 @@ pub(super) fn decode_account(expected: &Id, bytes: &[u8]) -> Result<Account, Unr
     let (mut named, mut seen) = (false, false);
     for (tag, value) in decode(ACCOUNT, bytes)? {
         match tag {
+            tag::PENDING_DEVICE => {
+                let mut rest = value;
+                let device = id(take(&mut rest, 16)?)?;
+                let dsk = Zeroizing::new(array::<32>(take(&mut rest, 32)?)?);
+                let dxk = Zeroizing::new(array::<32>(rest)?);
+                account.pending_device = Some(super::PendingDevice {
+                    device,
+                    keys: DeviceKeys::from_secret_bytes(&dsk, *dxk),
+                });
+            }
             tag::ID => {
                 if id(value)? != *expected {
                     return Err(Unreadable::Corrupt);

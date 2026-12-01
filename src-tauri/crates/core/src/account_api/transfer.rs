@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use url::{Host, Url};
 use zeroize::Zeroizing;
 
-use super::{Api, Error, CALL_TIMEOUT, TRANSFER_LIMIT};
+use super::{ApiClient, Error, CALL_TIMEOUT, TRANSFER_LIMIT};
 use crate::account_crypto::wire::{Download, Upload};
 use crate::account_signin::http::{Method, Request};
 
@@ -22,9 +22,9 @@ const UPLOAD_ANSWER_LIMIT: u64 = 64 * 1024;
 /// the address.
 const UNREACHABLE: &str = "the storage could not be reached";
 
-impl Api {
-    /// Puts `bytes` to the address [`Api::begin_segment`] or
-    /// [`Api::begin_asset`] handed out, with the headers it named. The
+impl ApiClient<'_> {
+    /// Puts `bytes` to the address [`ApiClient::begin_segment`] or
+    /// [`ApiClient::begin_asset`] handed out, with the headers it named. The
     /// upload is used once: after a failure, begin it again for a new
     /// address. The length must be the one the upload was begun with.
     pub fn upload(&self, upload: Upload, bytes: &[u8]) -> Result<(), Error> {
@@ -67,7 +67,7 @@ impl Api {
         }
     }
 
-    /// Fetches the bytes at the address [`Api::segment`] or [`Api::asset`]
+    /// Fetches the bytes at the address [`ApiClient::segment`] or [`ApiClient::asset`]
     /// handed out, which are `size` bytes, as the transcript or the asset
     /// list says. More is not read; fewer is [`Error::Invalid`]. The bytes
     /// are an envelope, checked and opened by the caller.

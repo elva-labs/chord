@@ -38,6 +38,7 @@ pub mod http;
 mod discovery;
 mod loopback;
 mod oauth;
+pub(crate) mod session;
 
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -113,6 +114,8 @@ pub enum Error {
     Expired,
     /// The machine is in no account, or holds no tokens for it.
     NotSignedIn,
+    /// A snapshot belongs to a session replaced during a call.
+    SessionChanged,
     /// The issuer refused the refresh token, so this machine is signed out:
     /// its tokens and device keys have been dropped, and the account key
     /// and what it trusts are kept.
@@ -139,6 +142,7 @@ impl fmt::Display for Error {
             }
             Error::Cancelled => f.write_str("the sign-in was cancelled"),
             Error::Expired => f.write_str("the sign-in link expired before the browser came back"),
+            Error::SessionChanged => f.write_str("the account session changed during the call"),
             Error::NotSignedIn => f.write_str("this machine is not signed in to an account"),
             Error::SignedOut => f.write_str("this machine was signed out of the account"),
             Error::Store(error) => error.fmt(f),
@@ -215,6 +219,8 @@ pub enum UnkeptKey {
 /// How a sign-out went.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SignedOut {
+    /// The API removed this device, or reported that it was already removed.
+    pub removed: bool,
     /// Whether the issuer took back the refresh token. When it could not be
     /// reached, the token is gone from this machine and lapses on the
     /// issuer within 30 days of its issue.
@@ -224,11 +230,12 @@ pub struct SignedOut {
 /// Signs this machine in to the account's issuer and keeps its tokens. The
 /// calls block, on the network and on the keychain, so they are made off
 /// any thread that must stay responsive.
+#[derive(Clone)]
 pub struct Client {
     issuer: String,
     http: Arc<dyn Http>,
     store: AccountStore,
-    endpoints: Mutex<Option<Arc<Endpoints>>>,
+    endpoints: Arc<Mutex<Option<Arc<Endpoints>>>>,
 }
 
 impl Client {
@@ -247,7 +254,7 @@ impl Client {
             issuer: issuer.into(),
             http: Arc::new(http),
             store,
-            endpoints: Mutex::new(None),
+            endpoints: Arc::new(Mutex::new(None)),
         })
     }
 
@@ -388,46 +395,53 @@ impl Client {
         // refresh alone.
         let endpoints = self.endpoints()?;
         let (outcome, _) = self.store.update_waiting(&id, |account| {
-            let now = now();
-            let Some(tokens) = account.tokens() else {
-                return Ok(Change::Leave(Refreshed::Gone));
-            };
-            // Another thread or process refreshed while this one waited.
-            if usable(tokens, now) {
-                return Ok(Change::Leave(Refreshed::Token(copy(tokens.access()))));
-            }
-            let refresh = copy(tokens.refresh());
-            let held_device = oauth::device_of(tokens.access(), &id).ok();
-            match oauth::refresh(&*self.http, &endpoints, &refresh) {
-                Ok(TokenAnswer {
-                    access,
-                    refresh: rotated,
-                    expires_in,
-                    ..
-                }) => {
-                    // A token for another account or device is not kept. The
-                    // refresh token presented is spent, so the next refresh
-                    // is refused and the machine is signed out.
-                    let device = oauth::device_of(&access, &id)?;
-                    if held_device.is_some_and(|held| held != device) {
-                        return Err(Error::Invalid("an access token for another device"));
-                    }
-                    let kept = rotated.unwrap_or(refresh);
-                    let expires = now.saturating_add(expires_in);
-                    account.set_tokens(Tokens::new(access.clone(), expires, kept));
-                    Ok(Change::Save(Refreshed::Token(access)))
-                }
-                Err(Refusal::Grant) => {
-                    account.drop_session();
-                    Ok(Change::Save(Refreshed::SignedOut))
-                }
-                Err(other) => Err(other.into_error()),
-            }
+            self.refresh_record(account, &endpoints, stale)
         })?;
-        match outcome {
-            Refreshed::Token(access) => Ok(access),
-            Refreshed::SignedOut => Err(Error::SignedOut),
-            Refreshed::Gone => Err(Error::NotSignedIn),
+        outcome.into_result()
+    }
+
+    /// Refreshes the record in hand. A Save outcome must reach the keychain
+    /// before another request uses the returned token.
+    fn refresh_record(
+        &self,
+        account: &mut account_store::Account,
+        endpoints: &Endpoints,
+        stale: Option<&str>,
+    ) -> Result<Change<Refreshed>, Error> {
+        let issued = now();
+        let Some(tokens) = account.tokens() else {
+            return Ok(Change::Leave(Refreshed::Gone));
+        };
+        if is_fresh(tokens, issued) && stale.is_none_or(|s| s != tokens.access()) {
+            return Ok(Change::Leave(Refreshed::Token(copy(tokens.access()))));
+        }
+        let refresh = copy(tokens.refresh());
+        let held_device = oauth::device_of(tokens.access(), account.id()).ok();
+        match oauth::refresh(&*self.http, endpoints, &refresh) {
+            Ok(TokenAnswer {
+                access,
+                refresh: rotated,
+                expires_in,
+                ..
+            }) => {
+                // A token for another account or device is not kept. The
+                // spent refresh token will be refused at the next refresh.
+                let device = oauth::device_of(&access, account.id())?;
+                if held_device.is_some_and(|held| held != device) {
+                    return Err(Error::Invalid("an access token for another device"));
+                }
+                account.set_tokens(Tokens::new(
+                    access.clone(),
+                    issued.saturating_add(expires_in),
+                    rotated.unwrap_or(refresh),
+                ));
+                Ok(Change::Save(Refreshed::Token(access)))
+            }
+            Err(Refusal::Grant) => {
+                account.drop_session();
+                Ok(Change::Save(Refreshed::SignedOut))
+            }
+            Err(other) => Err(other.into_error()),
         }
     }
 
@@ -441,63 +455,124 @@ impl Client {
         oauth::device_of(tokens.access(), account.id())
     }
 
-    /// Signs this machine out: its refresh token is revoked at the issuer,
-    /// and everything kept for every account is deleted, the account key
-    /// included. The deleting goes ahead when the issuer cannot be reached,
-    /// and when the account's record cannot be read, in which case nothing
-    /// is revoked.
+    /// Runs an operation with the current record locked across its bounded
+    /// network calls. The callback must not re-enter the store or call the
+    /// API while borrowing the session's record.
     ///
-    /// While a record holds an account key that may exist nowhere else, one
-    /// not yet shown or keys pending, `unkept` says whether to refuse with
-    /// [`Error::KeyNotKept`] or go ahead. A record that cannot be read holds
-    /// nothing that can be judged, and does not refuse. Any other error is
-    /// the wipe's.
-    pub fn sign_out(&self, unkept: UnkeptKey) -> Result<SignedOut, Error> {
-        if unkept == UnkeptKey::Refuse && self.holds_unkept_key() {
-            return Err(Error::KeyNotKept);
-        }
-        let revoked = self.revoke_for_sign_out().unwrap_or(false);
-        self.store.wipe()?;
-        Ok(SignedOut { revoked })
-    }
-
-    /// Whether any account's record holds a key that may exist nowhere else.
-    fn holds_unkept_key(&self) -> bool {
-        let Ok(accounts) = self.store.accounts() else {
-            return false;
-        };
-        accounts.iter().any(
-            |id| matches!(self.store.account(id), Ok(Some(account)) if account.key_only_here()),
-        )
-    }
-
-    /// Revokes the refresh token of the account the machine is in and drops
-    /// its session, and says whether the issuer took the token back.
-    fn revoke_for_sign_out(&self) -> Result<bool, Error> {
-        let Some(account) = self.store.load()? else {
-            return Ok(false);
-        };
-        let id = *account.id();
-        let holds_tokens = account.tokens().is_some();
-        drop(account);
-
-        let endpoints = if holds_tokens {
-            self.endpoints().ok()
-        } else {
-            None
-        };
-        remove_device();
-        let (revoked, _) = self.store.update_waiting(&id, |account| {
-            let revoked = match (account.tokens(), &endpoints) {
-                (Some(tokens), Some(endpoints)) => {
-                    oauth::revoke(&*self.http, endpoints, tokens.refresh()).is_ok()
+    /// Registration holds the lock for at most 300 seconds on the network:
+    /// discovery, the initial refresh, and up to four calls per mutation
+    /// (freshness refresh, request, forced refresh, repeated request), each
+    /// bounded by 30 seconds. Removal takes at most 180 seconds. Callbacks
+    /// here do not make repeatable reads with backoff.
+    pub(crate) fn with_account_api<T, E>(
+        &self,
+        action: impl FnOnce(
+            &crate::account_api::ApiClient<'_>,
+            &session::Session<'_>,
+            Id,
+        ) -> Result<T, E>,
+    ) -> Result<T, E>
+    where
+        E: From<account_store::Error> + From<crate::account_api::Error>,
+    {
+        use crate::account_api::{ApiClient, TokenSource};
+        let (answer, _) = self.store.update_current_waiting(|record, save| {
+            let session = Arc::new(session::Session::new(self.clone(), record, save));
+            let api = ApiClient::new(&self.issuer, self.http.clone(), session.clone())
+                .expect("the sign-in issuer is checked");
+            let answer = match session.access_token() {
+                Ok(token) => {
+                    match session.with_record(|record, _| oauth::device_of(&token, record.id())) {
+                        Ok(device) => action(&api, &session, device),
+                        Err(error) => Err(crate::account_api::Error::from(error).into()),
+                    }
                 }
-                _ => false,
+                Err(error) => Err(crate::account_api::Error::from(error).into()),
             };
-            account.drop_session();
-            Ok::<_, Error>(Change::Save(revoked))
+            Ok::<_, E>(Change::Save(answer))
         })?;
-        Ok(revoked)
+        answer
+    }
+
+    /// Reads keys and tokens together for a listing whose network requests
+    /// run after the store lock is released.
+    pub(crate) fn account_snapshot(
+        &self,
+    ) -> Result<(account_store::Account, crate::account_api::Api, Id), crate::account_api::Error>
+    {
+        let record = self
+            .store
+            .load()
+            .map_err(Error::from)?
+            .ok_or(Error::NotSignedIn)?;
+        let token = record.tokens().ok_or(Error::NotSignedIn)?;
+        let device = oauth::device_of(token.access(), record.id())?;
+        let source = session::Snapshot::new(self.clone(), *record.id(), device);
+        let api = crate::account_api::Api::new(&self.issuer, self.http.clone(), source)?;
+        Ok((record, api, device))
+    }
+
+    /// Drops tokens and device keys only if `token` still belongs to the
+    /// current session. Keys, trust, epochs and local data stay.
+    pub(crate) fn refused_session(&self, token: &str) -> Result<bool, Error> {
+        match self.store.update_current_waiting(|record, _| {
+            if record
+                .tokens()
+                .is_none_or(|tokens| tokens.access() != token)
+            {
+                return Ok::<_, Error>(Change::Leave(false));
+            }
+            record.drop_session();
+            Ok(Change::Save(true))
+        }) {
+            Ok((changed, _)) => Ok(changed),
+            Err(Error::Store(account_store::Error::UnknownAccount)) => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Removes this device, revokes its refresh token, then wipes every
+    /// account record. Network failures never prevent the wipe. A device
+    /// already removed counts as removed; an unreachable API does not.
+    /// A failed revocation leaves the issuer's token to expire there.
+    ///
+    /// `Refuse` leaves everything unchanged while any readable record holds
+    /// pending or unshown keys. Other errors are the wipe's.
+    pub fn sign_out(&self, unkept: UnkeptKey) -> Result<SignedOut, Error> {
+        self.store.wipe_waiting(|current, records, save| {
+            if unkept == UnkeptKey::Refuse && records.iter().any(|r| r.key_only_here()) {
+                return Err(Error::KeyNotKept);
+            }
+            let mut answer = SignedOut {
+                revoked: false,
+                removed: false,
+            };
+            if let Some(record) = records.iter_mut().find(|r| Some(*r.id()) == current) {
+                let session = Arc::new(session::Session::new(self.clone(), record, save));
+                let api = crate::account_api::ApiClient::new(
+                    &self.issuer,
+                    self.http.clone(),
+                    session.clone(),
+                )
+                .expect("the sign-in issuer is checked");
+                let removed = api.remove_this_device();
+                answer.removed = matches!(
+                    removed,
+                    Ok(())
+                        | Err(crate::account_api::Error::DeviceRemoved
+                            | crate::account_api::Error::SignedOutEverywhere)
+                );
+                // A refresh during removal rotates this token. Revocation
+                // uses the latest one even if removal dropped the session.
+                let refresh = session.refresh_token();
+                if let Some(refresh) = refresh {
+                    if let Ok(endpoints) = self.endpoints() {
+                        answer.revoked = oauth::revoke(&*self.http, &endpoints, &refresh).is_ok();
+                    }
+                }
+            }
+            Ok(answer)
+        })
     }
 }
 
@@ -507,18 +582,22 @@ impl fmt::Debug for Client {
     }
 }
 
-/// The step of signing out that removes this machine's device from the
-/// account, `DELETE /v1/devices/me`, made with the access token before the
-/// refresh token is revoked. This module makes no call to the sync API, so
-/// the step does nothing here.
-fn remove_device() {}
-
 /// What a refresh under the lock came to.
 enum Refreshed {
     Token(Zeroizing<String>),
     SignedOut,
     /// The session was dropped while this call waited for the lock.
     Gone,
+}
+
+impl Refreshed {
+    fn into_result(self) -> Result<Zeroizing<String>, Error> {
+        match self {
+            Self::Token(token) => Ok(token),
+            Self::SignedOut => Err(Error::SignedOut),
+            Self::Gone => Err(Error::NotSignedIn),
+        }
+    }
 }
 
 fn is_fresh(tokens: &Tokens, now: u64) -> bool {
@@ -530,7 +609,7 @@ fn copy(secret: &str) -> Zeroizing<String> {
 }
 
 /// Seconds since the Unix epoch.
-fn now() -> u64 {
+pub(crate) fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|since| since.as_secs())

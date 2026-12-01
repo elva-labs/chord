@@ -38,6 +38,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use zeroize::Zeroizing;
 
+pub(crate) use account::PendingDevice;
 pub use account::{Account, PendingKeys, Profile, Tokens};
 pub use keychain::{Keychain, KeychainError};
 
@@ -307,6 +308,31 @@ impl AccountStore {
         if !read_index(keychain)?.accounts.contains(id) {
             return Err(Error::UnknownAccount.into());
         }
+        Self::change_locked(keychain, id, change)
+    }
+
+    /// Changes the current account while holding the cross-process lock,
+    /// including while the bounded network calls in `change` run.
+    pub(crate) fn update_current_waiting<T, E: From<Error>>(
+        &self,
+        change: impl FnOnce(
+            &mut Account,
+            &(dyn Fn(&Account) -> Result<(), Error> + Sync),
+        ) -> Result<Change<T>, E>,
+    ) -> Result<(T, Account), E> {
+        let held = self.lock()?;
+        let keychain = &**held.keychain;
+        let id = read_index(keychain)?.current.ok_or(Error::UnknownAccount)?;
+        Self::change_locked(keychain, &id, |record| {
+            change(record, &|record| write_account(keychain, record))
+        })
+    }
+
+    fn change_locked<T, E: From<Error>>(
+        keychain: &dyn Keychain,
+        id: &Id,
+        change: impl FnOnce(&mut Account) -> Result<Change<T>, E>,
+    ) -> Result<(T, Account), E> {
         let mut account = read_account(keychain, id)?;
         let seen = account.highest_seen();
         let value = match change(&mut account)? {
@@ -335,25 +361,49 @@ impl AccountStore {
     /// [`Error::RecordsMayRemain`]. A list a newer version wrote is left as
     /// it is.
     pub fn wipe(&self) -> Result<(), Error> {
+        self.wipe_waiting(|_, _, _| Ok::<_, Error>(()))
+    }
+
+    /// Checks readable records and performs bounded sign-out calls before
+    /// wiping, under the same lock as the deletion. Unreadable records are
+    /// still deleted. A failure from `before` leaves every item unchanged.
+    pub(crate) fn wipe_waiting<T, E: From<Error>>(
+        &self,
+        before: impl FnOnce(
+            Option<Id>,
+            &mut [Account],
+            &(dyn Fn(&Account) -> Result<(), Error> + Sync),
+        ) -> Result<T, E>,
+    ) -> Result<T, E> {
         let held = self.lock()?;
         let keychain = &**held.keychain;
         let mut index = match read_index(keychain) {
             Ok(index) => index,
             Err(Error::Corrupt(_)) => {
-                keychain.delete(INDEX_ITEM)?;
-                return Err(Error::RecordsMayRemain);
+                keychain.delete(INDEX_ITEM).map_err(Error::from)?;
+                return Err(Error::RecordsMayRemain.into());
             }
-            Err(Error::Newer(_, version)) => return Err(Error::WipeNeedsNewer(version)),
-            Err(error) => return Err(error),
+            Err(Error::Newer(_, version)) => return Err(Error::WipeNeedsNewer(version).into()),
+            Err(error) => return Err(error.into()),
         };
+        let mut records: Vec<_> = index
+            .accounts
+            .iter()
+            .filter_map(|id| read_account(keychain, id).ok())
+            .collect();
+        let result = before(index.current, &mut records, &|record| {
+            write_account(keychain, record)
+        })?;
         if index.current.take().is_some() {
-            keychain.set(INDEX_ITEM, &index.encode())?;
+            keychain
+                .set(INDEX_ITEM, &index.encode())
+                .map_err(Error::from)?;
         }
         for id in &index.accounts {
-            delete_account(keychain, id)?;
+            delete_account(keychain, id).map_err(Error::from)?;
         }
-        keychain.delete(INDEX_ITEM)?;
-        Ok(())
+        keychain.delete(INDEX_ITEM).map_err(Error::from)?;
+        Ok(result)
     }
 }
 

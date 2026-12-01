@@ -1214,7 +1214,10 @@ fn signing_out_revokes_the_refresh_token_and_wipes_the_keychain() {
 
     assert_eq!(
         client.sign_out(UnkeptKey::Refuse).unwrap(),
-        SignedOut { revoked: true }
+        SignedOut {
+            revoked: true,
+            removed: false
+        }
     );
 
     assert_eq!(machine.fake.seen(|seen| seen.revoked.clone()), [refresh]);
@@ -1235,7 +1238,10 @@ fn signing_out_offline_still_wipes_the_keychain() {
 
     assert_eq!(
         client.sign_out(UnkeptKey::Refuse).unwrap(),
-        SignedOut { revoked: false }
+        SignedOut {
+            revoked: false,
+            removed: false
+        }
     );
 
     assert!(machine.fake.seen(|seen| seen.revoked.is_empty()));
@@ -1266,7 +1272,10 @@ fn signing_out_wipes_the_keychain_when_the_record_cannot_be_read() {
 
     assert_eq!(
         client.sign_out(UnkeptKey::Refuse).unwrap(),
-        SignedOut { revoked: false }
+        SignedOut {
+            revoked: false,
+            removed: false
+        }
     );
 
     assert!(machine.keychain.items().is_empty());
@@ -1311,7 +1320,10 @@ fn signing_out_is_refused_while_the_account_key_may_be_the_only_copy() {
 
         assert_eq!(
             client.sign_out(UnkeptKey::Delete).unwrap(),
-            SignedOut { revoked: true }
+            SignedOut {
+                revoked: true,
+                removed: false
+            }
         );
         assert!(machine.keychain.items().is_empty());
     }
@@ -1332,7 +1344,10 @@ fn signing_out_goes_ahead_once_the_key_is_kept() {
         .unwrap();
     assert_eq!(
         client.sign_out(UnkeptKey::Refuse).unwrap(),
-        SignedOut { revoked: true }
+        SignedOut {
+            revoked: true,
+            removed: false
+        }
     );
     assert!(machine.keychain.items().is_empty());
 }

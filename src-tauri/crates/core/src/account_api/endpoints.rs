@@ -1,6 +1,6 @@
 //! One method per endpoint, in the order and groups the design lists them.
 
-use super::{check_kind, check_record_id, record_path, Api, Call, Error};
+use super::{check_kind, check_record_id, record_path, ApiClient, Call, Error};
 use crate::account_crypto::wire::{
     Account, AccountKeys, AccountSettings, AnswerPairing, Asset, AssetList, BeginAsset,
     BeginSegment, Changes, CommitResult, CreateKeys, Device, DeviceList, Download, EvictResult,
@@ -24,7 +24,7 @@ pub struct HistoryQuery<'a> {
 }
 
 /// The account.
-impl Api {
+impl ApiClient<'_> {
     /// `GET /v1/account`.
     pub fn account(&self) -> Result<Account, Error> {
         self.call(Call::get("account".into()))
@@ -59,7 +59,7 @@ impl Api {
 }
 
 /// The keys.
-impl Api {
+impl ApiClient<'_> {
     /// `GET /v1/account/keys`, with the rotation statements for every epoch
     /// above `after_epoch`, or all of them.
     pub fn account_keys(&self, after_epoch: Option<u32>) -> Result<AccountKeys, Error> {
@@ -84,7 +84,7 @@ impl Api {
 }
 
 /// The devices.
-impl Api {
+impl ApiClient<'_> {
     /// `GET /v1/devices`.
     pub fn devices(&self) -> Result<DeviceList, Error> {
         self.call(Call::get("devices".into()))
@@ -112,7 +112,7 @@ impl Api {
 }
 
 /// The records and the change feed.
-impl Api {
+impl ApiClient<'_> {
     /// `GET /v1/records`: one page of the account's records, or of one
     /// kind's, from the `next` of the page before. A page can hold no
     /// records and still carry a cursor; the listing ends at the page
@@ -194,7 +194,7 @@ impl Api {
 }
 
 /// The pairings.
-impl Api {
+impl ApiClient<'_> {
     /// `POST /v1/pairings`, made by the joining machine.
     pub fn start_pairing(&self, start: &StartPairing) -> Result<Pairing, Error> {
         self.call(Call::change(Method::Post, "pairings".into()).json(start)?)
@@ -232,7 +232,7 @@ impl Api {
 }
 
 /// The transcripts.
-impl Api {
+impl ApiClient<'_> {
     /// `GET /v1/transcripts`: one page of the account's transcripts, removed
     /// ones included, without their segments.
     pub fn transcripts(&self, after: Option<&str>) -> Result<TranscriptPage, Error> {
@@ -285,7 +285,7 @@ impl Api {
 }
 
 /// The assets.
-impl Api {
+impl ApiClient<'_> {
     /// `GET /v1/assets`: the committed assets.
     pub fn assets(&self) -> Result<AssetList, Error> {
         self.call(Call::get("assets".into()))

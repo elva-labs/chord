@@ -225,3 +225,9 @@ fn is_loopback(address: &str) -> bool {
         _ => false,
     }
 }
+
+impl<T: Http + ?Sized> Http for std::sync::Arc<T> {
+    fn send(&self, request: &Request) -> Result<Response, Failure> {
+        (**self).send(request)
+    }
+}

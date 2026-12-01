@@ -896,3 +896,117 @@ fn debug_shows_no_pending_secret() {
         assert!(!shown.to_lowercase().contains(&hex), "{byte}");
     }
 }
+
+/// The removed-device field is part of version 1, including in the build
+/// before machine removal. A minimal frozen record names device 3.
+const REMOVAL_RECORD: &str = "434841430100000033010000001001010101010101010101010101010101060000000400000000070000001003030303030303030303030303030303";
+
+#[test]
+fn removed_ids_read_in_both_record_versions_without_new_fields() {
+    let bytes = hex::decode(REMOVAL_RECORD).unwrap();
+    let mut record = record::decode_account(&id(1), &bytes).unwrap();
+    assert!(record.removed().contains(&id(3)));
+    assert_eq!(state(&record), bytes);
+    // The preceding build knows all three tags and writes the same frame.
+    let fields = record::fields(&bytes);
+    assert_eq!(
+        fields.iter().map(|(tag, _)| *tag).collect::<Vec<_>>(),
+        [1, 6, 7]
+    );
+    assert_eq!(framed(&fields), bytes);
+    let mut removed = RemovedDevices::default();
+    removed.insert(id(4));
+    record.remember_removed(&removed);
+    let written = state(&record);
+    let read = record::decode_account(&id(1), &written).unwrap();
+    assert!(read.removed().contains(&id(3)) && read.removed().contains(&id(4)));
+}
+
+const PENDING_DEVICE_RECORD: &str = "43484143010000007801000000100101010101010101010101010101010106000000040000000007000000000d000000500303030303030303030303030303030311111111111111111111111111111111111111111111111111111111111111112222222222222222222222222222222222222222222222222222222222222222";
+
+#[test]
+fn pending_registration_reads_in_the_build_before_and_survives_its_write() {
+    let bytes = hex::decode(PENDING_DEVICE_RECORD).unwrap();
+    let record = record::decode_account(&id(1), &bytes).unwrap();
+    let pending = record.pending_device.as_ref().unwrap();
+    assert_eq!(pending.device, id(3));
+    assert_eq!(*pending.keys.secret_bytes().0, [0x11; 32]);
+    assert_eq!(*pending.keys.secret_bytes().1, [0x22; 32]);
+    assert_eq!(state(&record), bytes);
+    let fields = record::fields(&bytes);
+    let (known, new): (Vec<_>, Vec<_>) = fields.iter().partition(|(tag, _)| *tag <= 12);
+    let mut previous = record::decode_account(&id(1), &framed(&known)).unwrap();
+    assert!(previous.pending_device.is_none());
+    previous.unknown = new
+        .iter()
+        .map(|(tag, value)| (*tag, Zeroizing::new(value.to_vec())))
+        .collect();
+    assert_eq!(state(&previous), bytes);
+    let mut read = record::decode_account(&id(1), &state(&previous)).unwrap();
+    assert_eq!(read.pending_device.as_ref().unwrap().device, id(3));
+    read.drop_session();
+    assert!(read.pending_device.is_none());
+}
+
+#[cfg(all(
+    any(target_os = "macos", target_os = "windows", target_os = "linux"),
+    not(target_env = "musl")
+))]
+#[test]
+fn a_fresh_sign_in_can_set_up_after_the_user_clears_a_reset_accounts_keys() {
+    use crate::account_api::fake::machine::World;
+    use crate::account_crypto::wire::{CreateKeys, Device, Platform};
+    use crate::account_keys::{ask, set_up, Keys, ThisDevice};
+    let world = World::new();
+    let account = *world.record().id();
+    let api = world.api();
+    world
+        .fake
+        .answer(404, &serde_json::json!({"error":"no_keys"}));
+    assert_eq!(ask(&api, &world.store, &account).unwrap(), Keys::Gone);
+    let mut record = world.record();
+    let refresh = Zeroizing::new(record.tokens().unwrap().refresh().to_string());
+    // The reset confirmation's owner clears the retained key and epochs.
+    // Writing its resulting record directly keeps that separate operation
+    // outside this test's first-machine setup path.
+    record.key = None;
+    record.trusted = None;
+    record.epoch_keys = None;
+    record.highest_seen = 0;
+    write_account(&world.chain, &record).unwrap();
+    world.fake.serve(|sent| {
+        if sent.method == crate::account_signin::http::Method::Get {
+            Ok((
+                404,
+                serde_json::to_vec(&serde_json::json!({"error":"no_keys"})).unwrap(),
+            ))
+        } else {
+            let request: CreateKeys = serde_json::from_slice(sent.body.as_ref().unwrap()).unwrap();
+            Ok((
+                201,
+                serde_json::to_vec(&Device {
+                    id: request.device.certificate.device_id,
+                    certificate: request.device.certificate,
+                    platform: request.device.platform,
+                    chord_version: request.device.chord_version,
+                    label: request.device.label,
+                    registered: 1,
+                    last_seen: 1,
+                    current: true,
+                })
+                .unwrap(),
+            ))
+        }
+    });
+    let device = ThisDevice {
+        id: crate::account_api::fake::machine::id(2),
+        name: "machine",
+        platform: Platform::Macos,
+    };
+    assert_eq!(
+        set_up(&api, &world.store, &account, &device).unwrap(),
+        Keys::Made
+    );
+    assert_eq!(world.record().tokens().unwrap().refresh(), refresh.as_str());
+    assert_eq!(world.record().highest_seen(), 1);
+}
