@@ -69,7 +69,7 @@ What Chord found on the machine: Claude Code and Codex, one of which it needs, a
 
 ## Accounts
 
-An account is a separate login: a Claude Code configuration directory and a Codex home, such as `~/.claude-work` and `~/.codex-work`. Naming an account logs nothing in. Run the harness once in a terminal with `CLAUDE_CONFIG_DIR` or `CODEX_HOME` set to the directory, and it asks for a login and keeps it there. Each project then runs under the account chosen for it. See [accounts](reference/settings.md#accounts).
+An account is a separate login: a directory of its own for each harness, such as `~/.claude-work` for Claude Code and `~/.codex-work` for Codex. Naming an account logs nothing in. Run the harness once in a terminal with `CLAUDE_CONFIG_DIR` or `CODEX_HOME` set to the directory, and it asks for a login and keeps it there. Each project then runs under the account chosen for it. See [accounts](reference/settings.md#accounts).
 
 ## Plugins
 

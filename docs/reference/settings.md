@@ -756,11 +756,11 @@ can name the harnesses' own login by it (see
 
 The tab lists the accounts, Default first, each with where it keeps each
 harness. With none of your own yet, the card says so. Add account, the
-card's last row, opens a form in its place: a name, and under it the two
-directories the name suggests, `~/.claude-work` and `~/.codex-work` for an
-account called Work, shown as they will be. A pencil beside either opens
-it for editing, and a directory opened that way keeps what is typed into
-it while the other goes on following the name. A directory left blank
+card's last row, opens a form in its place: a name, and under it a
+directory for each harness that the name suggests, `~/.claude-work` and
+`~/.codex-work` for an account called Work, shown as they will be. A pencil
+beside each opens it for editing, and a directory opened that way keeps
+what is typed into it while the others go on following the name. A directory left blank
 means the harness's own, so an account can be for one harness alone. Nothing
 exists until Add. Remove takes an account away; the projects that named
 it follow the rest again.
@@ -788,6 +788,25 @@ shows, and how one session can go another way, is in
 On a remote project the directories are on the remote machine, spelled
 with `~` for its home; the accounts themselves are kept with the settings
 of the machine the window runs on.
+
+In the settings file an account keeps its directories under `directories`,
+by the id of the harness, and Claude Code's and Codex's also under `claude`
+and `codex`, the keys earlier versions of Chord read, so the file reads the
+same in them:
+
+```json
+"Work": {
+  "claude": "~/.claude-work",
+  "codex": null,
+  "directories": { "claude-code": "~/.claude-work" }
+}
+```
+
+A file with only `claude` and `codex`, as earlier versions write it, reads
+as it always did. Where `claude` or `codex` names a directory and
+`directories` names another for the same harness, the one under `claude` or
+`codex` is used, since an earlier version that saves the file changes only
+those. A directory under an id Chord does not know is kept as written.
 
 ## Plugins
 

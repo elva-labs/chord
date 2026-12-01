@@ -61,7 +61,10 @@ goes back, the reader of its installed agents, the installer of the
 hooks and the tool server in its own configuration, which also takes them
 out again, copies a project's trust to its worktrees and says what its
 hooks' events mean, the reader of an account's usage limits, and what a
-start gives that harness alone. The core asks all of these without naming the harness.
+start gives that harness alone. The core asks all of these without naming the harness,
+and an account's directories are kept by harness id, so a harness added to
+the core needs no field of its own in the settings, the core's protocol or
+the window.
 [Harnesses](adapters.md) lists them. A harness with a structured protocol
 can instead run as a process the core speaks to in messages; see
 [sessions in Chord](integrated.md).
