@@ -65,6 +65,13 @@ start gives that harness alone. The core asks all of these without naming the ha
 and an account's directories are kept by harness id, so a harness added to
 the core needs no field of its own in the settings, the core's protocol or
 the window.
+The description also says what the harness can do, as capability flags set
+beside its adapter: who mints a session's id, where a terminal's turns are
+heard from, whether going back restarts the run or puts files back, and the
+like. The window decides how it treats a session by these flags and never by
+the harness's id, and takes a harness it has no description of at the safe
+side of each, as [what a harness can do](adapters.md#what-a-harness-can-do)
+says.
 [Harnesses](adapters.md) lists them. A harness with a structured protocol
 can instead run as a process the core speaks to in messages; see
 [sessions in Chord](integrated.md).
