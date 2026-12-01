@@ -165,10 +165,11 @@ export function followed(session: Session): Session | null {
 }
 
 /** Whether the conversation can go on by itself at all: a conversation of
-    a harness that goes on after a limit, whose account's figures hold a
-    session window. */
+    a harness that goes on after a limit by starting a run at rest again,
+    whose account's figures hold a session window. */
 export function offered(session: Session): boolean {
-  if (session.kind !== "integrated" || !capsOf(session.agent).goesOnAfterLimit) return false;
+  const caps = capsOf(session.agent);
+  if (session.kind !== "integrated" || !caps.goesOnAfterLimit || !caps.restartsOnGoingBack) return false;
   const report = limitsOf(hostOf(session.project), session.agent, session.account);
   return report !== null && report.windows.some((window) => window.kind === "session");
 }
