@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 use zeroize::{Zeroize, Zeroizing};
 
 use super::account::{Account, PendingKeys, Profile, Tokens};
-use super::pairings::StartedPairings;
+use super::pairings::{Approvals, StartedPairings};
 use crate::account_crypto::device::DeviceKeys;
 use crate::account_crypto::key::AccountKey;
 use crate::account_crypto::keyring::{EpochKey, EpochKeys};
@@ -53,6 +53,9 @@ mod tag {
     /// The pairings started here to join, each its id, when it started
     /// (u64) and a byte that is 1 once its seal opened. Absent for none.
     pub const STARTED_PAIRINGS: u8 = 14;
+    /// The pairings answered here, each its id, the joining device's id and
+    /// when it was answered (u64). Absent for none.
+    pub const APPROVALS: u8 = 15;
 }
 
 /// The length of the pending keys' field.
@@ -281,6 +284,9 @@ pub(super) fn encode_account(account: &Account) -> Zeroizing<Vec<u8>> {
             Zeroizing::new(account.started_pairings.to_bytes()),
         ));
     }
+    if !account.approvals.is_empty() {
+        fields.push((tag::APPROVALS, Zeroizing::new(account.approvals.to_bytes())));
+    }
     for (tag, value) in &account.unknown {
         fields.push((*tag, secret(value)));
     }
@@ -402,6 +408,9 @@ pub(super) fn decode_account(expected: &Id, bytes: &[u8]) -> Result<Account, Unr
             tag::STARTED_PAIRINGS => {
                 account.started_pairings =
                     StartedPairings::from_bytes(value).ok_or(Unreadable::Corrupt)?;
+            }
+            tag::APPROVALS => {
+                account.approvals = Approvals::from_bytes(value).ok_or(Unreadable::Corrupt)?;
             }
             other => account.unknown.push((other, secret(value))),
         }

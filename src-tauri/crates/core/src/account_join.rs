@@ -2,7 +2,8 @@
 //! none of them, which is what [`crate::account_keys::Keys::NotHeld`] says.
 //! It gets the account key in one of two ways: the user types it, see
 //! [`join_with_key`], or another machine approves it through a pairing, see
-//! [`start_pairing`] and [`poll_pairing`].
+//! [`start_pairing`] and [`poll_pairing`]. The other side of a pairing, a
+//! machine that holds the key approving it, is [`approve`].
 //!
 //! # Taking a key
 //!
@@ -47,6 +48,8 @@
 //!
 //! Nothing here starts a loop or a timer. A build against musl, which is
 //! the daemon's, has none of this.
+
+pub mod approve;
 
 use std::fmt;
 
@@ -97,6 +100,20 @@ pub enum Error {
     TooManyPairings {
         until: u64,
     },
+    /// A pairing code that is not six digits.
+    BadCode,
+    /// The pairing was started by a device this machine removed.
+    Removed,
+    /// This machine did not answer that pairing, or has seen it end.
+    NotApproved,
+    /// The pairing names as its joining device this machine, or a device
+    /// listed with a certificate that verifies. A joining device has none
+    /// until it opens the seal, so the server is not telling the truth.
+    /// Nothing was sent and nothing remembered.
+    KnownJoiner,
+    /// This machine answered that pairing before, and answers a pairing
+    /// once.
+    AlreadyAnswered,
 }
 
 impl fmt::Display for Error {
@@ -113,6 +130,13 @@ impl fmt::Display for Error {
                  it may have been reset on another machine",
             ),
             Error::PairingOver => f.write_str("the pairing is over"),
+            Error::BadCode => f.write_str("a pairing code is six digits"),
+            Error::Removed => f.write_str("that machine was removed from the account"),
+            Error::NotApproved => f.write_str("this machine did not approve that pairing"),
+            Error::KnownJoiner => {
+                f.write_str("that pairing names a machine already in the account")
+            }
+            Error::AlreadyAnswered => f.write_str("this machine already answered that pairing"),
             Error::TooManyPairings { .. } => {
                 f.write_str("too many pairings did not go through; type the account key instead")
             }

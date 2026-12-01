@@ -1,5 +1,6 @@
-//! The pairings this machine started to join an account, which is what the
-//! limit on failed pairings counts.
+//! The pairings this machine took part in: those it started to join an
+//! account, which is what the limit on failed pairings counts, and those it
+//! answered for another machine.
 //!
 //! Every pairing this machine starts is noted, with when it started, before
 //! it is posted, and the note goes when the pairing ends `joined`. So every
@@ -126,5 +127,99 @@ impl StartedPairings {
             })
             .collect::<Option<Vec<_>>>()
             .map(StartedPairings)
+    }
+}
+
+/// The length of one approval note: the pairing id, the joining device's
+/// id, when it was answered, and whether this machine has seen it end.
+const APPROVAL: usize = 16 + 16 + 8 + 1;
+
+/// A pairing this machine answered, with the joining device it sealed the
+/// key to. The device id is the one bound into the SPAKE2 identities and
+/// the seal, and the one whose certificate the outcome is checked against.
+///
+/// A note is made only after the device list, read for the approval, showed
+/// no certificate under that id that verifies: a joining device has none
+/// until it opens the seal. So a certificate that verifies under it later
+/// is the new machine's, not one that was there before.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Approval {
+    pub pairing: Id,
+    pub joiner: Id,
+    pub answered: u64,
+    /// This machine has seen the pairing end, or declined it.
+    pub ended: bool,
+}
+
+/// The pairings this machine answered. A note stays after the pairing ends,
+/// so that the same pairing is never answered twice, and goes an hour after
+/// its answer, when a pairing's ten minutes have long passed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Approvals(Vec<Approval>);
+
+impl Approvals {
+    pub fn add(&mut self, approval: Approval) {
+        self.0.retain(|note| {
+            note.pairing != approval.pairing
+                && note.answered.saturating_add(WINDOW) > approval.answered
+        });
+        self.0.push(approval);
+    }
+
+    /// The note of a pairing this machine answered and has not seen end.
+    pub fn get(&self, pairing: &Id) -> Option<&Approval> {
+        self.0
+            .iter()
+            .find(|note| note.pairing == *pairing && !note.ended)
+    }
+
+    /// Whether this machine answered the pairing, ended or not.
+    pub fn answered(&self, pairing: &Id) -> bool {
+        self.0.iter().any(|note| note.pairing == *pairing)
+    }
+
+    pub fn end(&mut self, pairing: &Id) {
+        for note in self.0.iter_mut().filter(|note| note.pairing == *pairing) {
+            note.ended = true;
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub(super) fn to_bytes(&self) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(APPROVAL * self.0.len());
+        for note in &self.0 {
+            bytes.extend_from_slice(note.pairing.as_bytes());
+            bytes.extend_from_slice(note.joiner.as_bytes());
+            bytes.extend_from_slice(&note.answered.to_be_bytes());
+            bytes.push(u8::from(note.ended));
+        }
+        bytes
+    }
+
+    pub(super) fn from_bytes(bytes: &[u8]) -> Option<Self> {
+        let (notes, rest) = bytes.as_chunks::<APPROVAL>();
+        if !rest.is_empty() {
+            return None;
+        }
+        notes
+            .iter()
+            .map(|note| {
+                let ended = match note[40] {
+                    0 => false,
+                    1 => true,
+                    _ => return None,
+                };
+                Some(Approval {
+                    pairing: Id::from(<[u8; 16]>::try_from(&note[..16]).ok()?),
+                    joiner: Id::from(<[u8; 16]>::try_from(&note[16..32]).ok()?),
+                    answered: u64::from_be_bytes(note[32..40].try_into().ok()?),
+                    ended,
+                })
+            })
+            .collect::<Option<Vec<_>>>()
+            .map(Approvals)
     }
 }

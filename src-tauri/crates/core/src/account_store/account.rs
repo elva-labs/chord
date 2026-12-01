@@ -12,7 +12,7 @@ use crate::account_crypto::keyring::{EpochKey, EpochKeys};
 use crate::account_crypto::rotation::{ChainEnd, RemovedDevices};
 use crate::account_crypto::wire::Id;
 
-use super::pairings::StartedPairings;
+use super::pairings::{Approvals, StartedPairings};
 
 /// The tokens of a signed-in device. The two are saved together.
 #[derive(Clone)]
@@ -105,6 +105,7 @@ pub struct Account {
     pub(super) key_unshown: bool,
     pub(crate) pending_device: Option<PendingDevice>,
     pub(super) started_pairings: StartedPairings,
+    pub(super) approvals: Approvals,
     /// Fields a later version wrote, saved again as they were read.
     pub(super) unknown: Vec<(u8, Zeroizing<Vec<u8>>)>,
 }
@@ -127,6 +128,7 @@ impl Account {
             unknown: Vec::new(),
             pending_device: None,
             started_pairings: StartedPairings::default(),
+            approvals: Approvals::default(),
         }
     }
 
@@ -208,6 +210,15 @@ impl Account {
 
     pub fn started_pairings_mut(&mut self) -> &mut StartedPairings {
         &mut self.started_pairings
+    }
+
+    /// The pairings this machine answered and has not seen end.
+    pub fn approvals(&self) -> &Approvals {
+        &self.approvals
+    }
+
+    pub fn approvals_mut(&mut self) -> &mut Approvals {
+        &mut self.approvals
     }
 
     pub fn set_key(&mut self, key: AccountKey) {
@@ -303,6 +314,7 @@ impl fmt::Debug for Account {
             .field("pending", &self.pending)
             .field("key_unshown", &self.key_unshown)
             .field("started_pairings", &self.started_pairings)
+            .field("approvals", &self.approvals)
             .finish_non_exhaustive()
     }
 }

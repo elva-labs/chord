@@ -675,3 +675,310 @@ fn two_starts_at_once_cannot_both_pass_the_count() {
     });
     assert_eq!(pairings_posted(&server), 3);
 }
+
+/// The pairing as the approving machine reads it.
+fn seen_by(holder: &Machine, pairing: &Id) -> crate::account_crypto::wire::Pairing {
+    let (_, api, _) = holder.client.account_snapshot().unwrap();
+    api.pairing(pairing).unwrap()
+}
+
+#[test]
+fn a_whole_pairing_between_two_machines_joins_and_the_approver_verifies_it() {
+    use approve::{approve, outcome, Outcome, Request};
+    let (fake, server, keyed) = world();
+    let holder = Machine::holder(2, &fake, &server, &keyed);
+    let joiner = Machine::joiner(5, &fake);
+    let mut joining = start_pairing(&joiner.client, &keyed.keys, Platform::Macos, NOW).unwrap();
+
+    let seen = seen_by(&holder, joining.pairing());
+    let request = Request::of(&seen).unwrap();
+    assert_eq!(request.joiner, id(5));
+    assert_eq!(request.platform, Platform::Macos);
+    assert_eq!(request.chord_version, CHORD_VERSION);
+    assert_eq!(request.created, NOW);
+    approve(&holder.client, &seen, &joining.code(), NOW).unwrap();
+    assert_eq!(
+        outcome(&holder.client, joining.pairing()),
+        Ok(Outcome::Waiting)
+    );
+
+    assert_eq!(
+        poll_pairing(&joiner.client, &mut joining, NAME, Platform::Macos, NOW),
+        Ok(Status::Joined)
+    );
+    assert_joined(&joiner, &server, &keyed);
+    assert_eq!(
+        outcome(&holder.client, joining.pairing()),
+        Ok(Outcome::Joined)
+    );
+    assert!(holder.record().approvals().get(joining.pairing()).is_none());
+    assert_eq!(
+        outcome(&holder.client, joining.pairing()),
+        Err(Error::NotApproved)
+    );
+}
+
+#[test]
+fn a_wrong_code_ends_in_mismatch_on_both_sides() {
+    use approve::{approve, outcome, Outcome};
+    let (fake, server, keyed) = world();
+    let holder = Machine::holder(2, &fake, &server, &keyed);
+    let joiner = Machine::joiner(5, &fake);
+    let mut joining = start_pairing(&joiner.client, &keyed.keys, Platform::Macos, NOW).unwrap();
+    let seen = seen_by(&holder, joining.pairing());
+    approve(&holder.client, &seen, &other_code(&joining.code()), NOW).unwrap();
+    assert_eq!(
+        poll_pairing(&joiner.client, &mut joining, NAME, Platform::Macos, NOW),
+        Ok(Status::Mismatch)
+    );
+    assert_nothing_kept(&joiner);
+    assert_eq!(
+        outcome(&holder.client, joining.pairing()),
+        Ok(Outcome::Mismatch)
+    );
+}
+
+#[test]
+fn a_join_the_server_claims_without_a_certificate_is_not_believed() {
+    use approve::{approve, outcome, Outcome};
+    let (fake, server, keyed) = world();
+    let holder = Machine::holder(2, &fake, &server, &keyed);
+    let joiner = Machine::joiner(5, &fake);
+    let joining = start_pairing(&joiner.client, &keyed.keys, Platform::Macos, NOW).unwrap();
+    let seen = seen_by(&holder, joining.pairing());
+    approve(&holder.client, &seen, &joining.code(), NOW).unwrap();
+    server
+        .state()
+        .pairings
+        .get_mut(joining.pairing())
+        .unwrap()
+        .state = PairingState::Joined;
+    assert_eq!(
+        outcome(&holder.client, joining.pairing()),
+        Ok(Outcome::Unverified)
+    );
+    // A device listed under the joiner's id, certified by another account key.
+    let other = Keyed::new();
+    let mut device = server.state().devices[&id(2)].clone();
+    device.id = id(5);
+    let keys = DeviceKeys::generate();
+    device.certificate = certify(
+        &other.key.derive(&account()).ask,
+        &account(),
+        &id(5),
+        &keys.dsk_public(),
+        &keys.dxk_public(),
+        10,
+    );
+    server.state().devices.insert(id(5), device);
+    assert_eq!(
+        outcome(&holder.client, joining.pairing()),
+        Ok(Outcome::Unverified)
+    );
+    assert!(holder.record().approvals().get(joining.pairing()).is_some());
+}
+
+#[test]
+fn not_me_before_the_answer_removes_the_joiner_and_suggests_no_new_key() {
+    use approve::{approve, not_me};
+    let (fake, server, keyed) = world();
+    let holder = Machine::holder(2, &fake, &server, &keyed);
+    let joiner = Machine::joiner(5, &fake);
+    let mut joining = start_pairing(&joiner.client, &keyed.keys, Platform::Macos, NOW).unwrap();
+    let seen = seen_by(&holder, joining.pairing());
+    let declined = not_me(&holder.client, &seen).unwrap();
+    assert!(!declined.suggest_new_key);
+    assert!(holder.record().removed().contains(&id(5)));
+    assert_eq!(
+        poll_pairing(&joiner.client, &mut joining, NAME, Platform::Macos, NOW),
+        Ok(Status::Declined)
+    );
+    assert_nothing_kept(&joiner);
+
+    // The same device starting again is not answered.
+    let mut again = seen.clone();
+    again.id = id(30);
+    let posted = server.state().calls.len();
+    assert_eq!(
+        approve(&holder.client, &again, "123456", NOW),
+        Err(Error::Removed)
+    );
+    assert_eq!(server.state().calls.len(), posted);
+}
+
+#[test]
+fn not_me_after_the_answer_suggests_a_new_key() {
+    use approve::{approve, not_me};
+    let (fake, server, keyed) = world();
+    let holder = Machine::holder(2, &fake, &server, &keyed);
+    let other = Machine::holder(3, &fake, &server, &keyed);
+    let joiner = Machine::joiner(5, &fake);
+    let mut joining = start_pairing(&joiner.client, &keyed.keys, Platform::Macos, NOW).unwrap();
+    let seen = seen_by(&holder, joining.pairing());
+    approve(&holder.client, &seen, &joining.code(), NOW).unwrap();
+    // Not me on this machine, and on one that saw the pairing still pending.
+    assert!(not_me(&holder.client, &seen).unwrap().suggest_new_key);
+    assert!(not_me(&other.client, &seen).unwrap().suggest_new_key);
+    assert!(holder.record().removed().contains(&id(5)));
+    assert_eq!(
+        poll_pairing(&joiner.client, &mut joining, NAME, Platform::Macos, NOW),
+        Ok(Status::Declined)
+    );
+}
+
+#[test]
+fn what_the_server_says_of_a_pairing_is_checked_before_approving() {
+    use approve::{approve, Request};
+    let (fake, server, keyed) = world();
+    let holder = Machine::holder(2, &fake, &server, &keyed);
+    let joiner = Machine::joiner(5, &fake);
+    let joining = start_pairing(&joiner.client, &keyed.keys, Platform::Macos, NOW).unwrap();
+    let seen = seen_by(&holder, joining.pairing());
+
+    let mut long = seen.clone();
+    long.chord_version = "9".repeat(65);
+    assert!(Request::of(&long).is_none());
+    let mut answered = seen.clone();
+    answered.state = PairingState::Answered;
+    assert!(Request::of(&answered).is_none());
+
+    for msg_a in [
+        vec![],
+        vec![b'B'; 33],
+        vec![b'A'; 33],
+        seen.msg_a.0[..32].to_vec(),
+    ] {
+        let mut bad = seen.clone();
+        bad.msg_a = Bytes::from(msg_a);
+        assert!(matches!(
+            approve(&holder.client, &bad, &joining.code(), NOW),
+            Err(Error::Api(account_api::Error::Invalid(_)))
+        ));
+    }
+    assert_eq!(
+        approve(&holder.client, &seen, "12345", NOW),
+        Err(Error::BadCode)
+    );
+    let mut over = seen.clone();
+    over.expires = NOW;
+    assert_eq!(
+        approve(&holder.client, &over, &joining.code(), NOW),
+        Err(Error::Api(account_api::Error::PairingClosed))
+    );
+    assert!(holder.record().approvals().is_empty());
+    assert_eq!(
+        server.state().pairings[joining.pairing()].state,
+        PairingState::Pending
+    );
+}
+
+/// Every request but reads of the pairing and the device list.
+fn writes(server: &Server) -> Vec<(Method, String)> {
+    server
+        .state()
+        .calls
+        .iter()
+        .filter(|(method, _)| *method != Method::Get)
+        .cloned()
+        .collect()
+}
+
+#[test]
+fn a_pairing_naming_a_machine_in_the_account_is_neither_approved_nor_declined() {
+    use approve::{approve, not_me};
+    let (fake, server, keyed) = world();
+    let holder = Machine::holder(2, &fake, &server, &keyed);
+    Machine::holder(3, &fake, &server, &keyed);
+    let joiner = Machine::joiner(5, &fake);
+    let joining = start_pairing(&joiner.client, &keyed.keys, Platform::Macos, NOW).unwrap();
+    let seen = seen_by(&holder, joining.pairing());
+    let before = writes(&server);
+    // This machine, and another listed with a certificate that verifies.
+    for known in [2, 3] {
+        let mut forged = seen.clone();
+        forged.joiner_device_id = id(known);
+        assert_eq!(
+            approve(&holder.client, &forged, &joining.code(), NOW),
+            Err(Error::KnownJoiner)
+        );
+        assert_eq!(not_me(&holder.client, &forged), Err(Error::KnownJoiner));
+    }
+    let record = holder.record();
+    assert!(!record.removed().contains(&id(2)) && !record.removed().contains(&id(3)));
+    assert!(record.approvals().is_empty());
+    assert_eq!(writes(&server), before);
+    assert!(server.state().devices.contains_key(&id(3)));
+    assert_eq!(
+        server.state().pairings[joining.pairing()].state,
+        PairingState::Pending
+    );
+}
+
+#[test]
+fn not_me_on_a_pairing_naming_the_device_the_record_holds_sends_nothing() {
+    use approve::not_me;
+    let (fake, server, keyed) = world();
+    let holder = Machine::holder(2, &fake, &server, &keyed);
+    let joiner = Machine::joiner(5, &fake);
+    let joining = start_pairing(&joiner.client, &keyed.keys, Platform::Macos, NOW).unwrap();
+    let mut forged = seen_by(&holder, joining.pairing());
+    // Signed in again as device 8, with device 2 not yet replaced.
+    holder
+        .store
+        .update(&account(), |r| {
+            r.set_tokens(tokens(8));
+            Ok(())
+        })
+        .unwrap();
+    forged.joiner_device_id = id(2);
+    let calls = server.state().calls.len();
+    assert_eq!(not_me(&holder.client, &forged), Err(Error::KnownJoiner));
+    assert_eq!(server.state().calls.len(), calls);
+    assert!(!holder.record().removed().contains(&id(2)));
+}
+
+#[test]
+fn a_pairing_is_answered_once_whatever_the_server_says_of_it() {
+    use approve::{approve, outcome, Outcome};
+    let (fake, server, keyed) = world();
+    let holder = Machine::holder(2, &fake, &server, &keyed);
+    let joiner = Machine::joiner(5, &fake);
+    let joining = start_pairing(&joiner.client, &keyed.keys, Platform::Macos, NOW).unwrap();
+    let seen = seen_by(&holder, joining.pairing());
+    approve(&holder.client, &seen, &other_code(&joining.code()), NOW).unwrap();
+    // Shown again as pending, with a new first message.
+    let (_, _, msg_a) = crate::account_crypto::pairing::Joiner::start(PairingIds {
+        account: account(),
+        pairing: *joining.pairing(),
+        joiner: id(5),
+    });
+    let mut again = seen.clone();
+    again.msg_a = Bytes::from(msg_a);
+    let answers = || {
+        server
+            .state()
+            .calls
+            .iter()
+            .filter(|(_, path)| path.ends_with("/answer"))
+            .count()
+    };
+    assert_eq!(
+        approve(&holder.client, &again, &joining.code(), NOW),
+        Err(Error::AlreadyAnswered)
+    );
+    server
+        .state()
+        .pairings
+        .get_mut(joining.pairing())
+        .unwrap()
+        .state = PairingState::Mismatch;
+    assert_eq!(
+        outcome(&holder.client, joining.pairing()),
+        Ok(Outcome::Mismatch)
+    );
+    assert_eq!(
+        approve(&holder.client, &again, &joining.code(), NOW),
+        Err(Error::AlreadyAnswered)
+    );
+    assert_eq!(answers(), 1);
+}

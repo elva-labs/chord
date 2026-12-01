@@ -1065,3 +1065,31 @@ fn three_pairings_that_did_not_join_stop_the_next_for_an_hour() {
     assert_eq!(notes.blocked_until(100 + WINDOW), Some(200 + WINDOW));
     assert_eq!(notes.opened(), vec![id(6)]);
 }
+
+/// A record noting one pairing answered here and not seen to end: pairing
+/// 3, joining device 5, answered at 0x2000.
+const APPROVALS_RECORD: &str = "43484143010000005101000000100101010101010101010101010101010106000000040000000007000000000f000000290303030303030303030303030303030305050505050505050505050505050505000000000000200000";
+
+#[test]
+fn approvals_read_in_the_build_before_and_survive_its_write() {
+    let bytes = hex::decode(APPROVALS_RECORD).unwrap();
+    let record = record::decode_account(&id(1), &bytes).unwrap();
+    let approval = record.approvals().get(&id(3)).unwrap();
+    assert_eq!((approval.joiner, approval.answered), (id(5), 0x2000));
+    assert_eq!(state(&record), bytes);
+    let fields = record::fields(&bytes);
+    let (known, new): (Vec<_>, Vec<_>) = fields.iter().partition(|(tag, _)| *tag <= 13);
+    let mut previous = record::decode_account(&id(1), &framed(&known)).unwrap();
+    assert!(previous.approvals().is_empty());
+    previous.unknown = new
+        .iter()
+        .map(|(tag, value)| (*tag, Zeroizing::new(value.to_vec())))
+        .collect();
+    assert_eq!(state(&previous), bytes);
+    let bad = framed(&[(1, id(1).as_bytes()), (6, &[0; 4]), (15, &[0; 40])]);
+    assert!(record::decode_account(&id(1), &bad).is_err());
+    let mut flag = [0; 41];
+    flag[40] = 2;
+    let bad = framed(&[(1, id(1).as_bytes()), (6, &[0; 4]), (15, &flag)]);
+    assert!(record::decode_account(&id(1), &bad).is_err());
+}
