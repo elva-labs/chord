@@ -705,6 +705,33 @@ describe("history", () => {
     expect(session.account).toBe("Work");
   });
 
+  // Antigravity CLI lists a conversation in its index a moment before its
+  // id reaches the row writing it, so a conversation of the row's folder
+  // written since the row came up is that row's, and is not offered.
+  it("leaves out what a running row with no id yet may be writing", () => {
+    const session = create(A, null, "antigravity" as HarnessId);
+    started(session.key, "pty-1", null);
+    const up = Math.floor((session.startedAt ?? 0) / 1000);
+    const agy = (id: string, modified: number, cwd: string | null = null) => ({
+      ...transcript(id, id, modified),
+      agent: "antigravity" as HarnessId,
+      cwd,
+    });
+    sessions.history[A] = [
+      agy("own", up + 1),
+      agy("before", up - 3600),
+      agy("elsewhere", up + 1, `${A}/.claude/worktrees/w`),
+      { ...transcript("claude", "claude", up + 1) },
+    ];
+    expect(outsideFor(A).map((t) => t.id)).toEqual(["before", "elsewhere", "claude"]);
+
+    identified("pty-1", "own", null);
+    expect(outsideFor(A).map((t) => t.id)).toEqual(["before", "elsewhere", "claude"]);
+    // Once the row is gone its conversation is a past one.
+    close(session.key);
+    expect(historyFor(A).map((t) => t.id)).toEqual(["own"]);
+  });
+
   // Claude Code run in a terminal in the same directory leaves transcripts in
   // the same place. They are not this window's work until it takes one up.
   it("keeps sessions from outside apart, and adopts one when resumed", () => {
