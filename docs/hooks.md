@@ -1,6 +1,6 @@
 # Hooks
 
-Both harnesses can run commands of the user's at points in a session: when a
+Each harness can run commands of the user's at points in a session: when a
 tool finishes, when a prompt is sent, when a turn ends, when permission is
 asked. The app can install a few of its own, chosen once in the settings for
 every project, with a word for any project that should go the other way.
@@ -40,14 +40,29 @@ rest as they are.
 For Codex, entries in the project's `.codex/hooks.json` for prompt
 submitted, stop and permission request, appending to the same log.
 
+For Antigravity CLI, which reads hooks only from a global file, a set
+named `chord` in `~/.gemini/config/hooks.json`, written while any project
+has the hooks and taken out once none has: one when a new conversation
+gets its first prompt, which logs it, notes the conversation's id and
+gives a session under a workflow its instructions; one before each call
+of the model, whose first of a turn is the prompt; and one at a turn's
+end, which says whether an error ended it. Where the daemon is on the
+machine, two more run before a tool: one approves the calls of Chord's
+tools that run without asking, and one asks before a push a team's gate
+holds. Every command does nothing for a session Chord did not start, and
+prints nothing but those answers, since `agy` takes any output before a
+tool as its decision. Every other key of the file stays as it was. Nothing
+is installed on Windows.
+
 Each harness's adapter says what is installed for it, as
 [harnesses](adapters.md#hooks-and-the-tool-server) describes; a harness it
 gives nothing to install for has no hooks.
 
-Where the daemon is on the machine, both files also get a second entry for
-prompt submitted, which runs the daemon to ask Chord what the agent
-is told of the sessions it started, and prints it for the agent with the
-user's message; see [orchestrator](orchestrator.md#when-the-user-writes-to-it).
+Where the daemon is on the machine, Claude Code's and Codex's files also
+get a second entry for prompt submitted, which runs the daemon to ask
+Chord what the agent is told of the sessions it started, and prints it for
+the agent with the user's message; see
+[orchestrator](orchestrator.md#when-the-user-writes-to-it).
 It asks only for an agent Chord started, whose environment names its
 session or its role, so an agent run by hand in the project is not held up,
 and only while a core on the machine that hands the window its calls says
@@ -116,7 +131,10 @@ place in a file, once, for the place being talked about. Claude Code is
 pointed at the server in its own per-project state, the state file of
 every account in the settings as well as the harness's own, so a session
 under any of them has the tools; Codex in the project's
-`.codex/config.toml`, kept out of the repository like the hooks file. Such
+`.codex/config.toml`, kept out of the repository like the hooks file;
+Antigravity CLI in `~/.gemini/config/mcp_config.json`, with no limit on
+how long a call may take, since `agy` gives up after three minutes and a
+wait lasts up to half an hour. Such
 a file is the harness's own: the core changes its one entry and writes the
 rest back as it found it, comments, headers, dotted keys, inline tables,
 line breaks and a byte order mark included, and one it cannot parse or

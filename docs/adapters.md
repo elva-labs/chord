@@ -1,13 +1,15 @@
 # Harnesses
 
-Chord drives two harnesses, both full-screen TUIs in a pty: Claude Code
-and Codex CLI. Either can also run as an
+Chord drives three harnesses, each a full-screen TUI in a pty: Claude
+Code, Codex CLI and Antigravity CLI. Each can also run as a
 [session in Chord](integrated.md), driven in messages with the
 conversation drawn by the window: Claude Code in print mode with JSON
-lines, Codex through its app-server. The differences between them sit behind
-one seam; everything above it sees a session with a harness id, a project,
-and an id to resume by. An agent, in Chord, is a role a session takes on
-rather than the program it runs in; the
+lines, Codex through its app-server, Antigravity CLI over the Agent Client
+Protocol. What Antigravity CLI does in a terminal is set out in [its own
+section](#antigravity-cli-in-a-terminal). The differences between them sit
+behind one seam; everything above it sees a session with a harness id, a
+project, and an id to resume by. An agent, in Chord, is a role a session
+takes on rather than the program it runs in; the
 [settings](reference/settings.md#agents) keep them.
 
 Each harness is described by the core as plain data: its id, its name as a
@@ -36,14 +38,14 @@ doc](orchestrator.md) describes. A harness's own details of a mode, such
 as Codex's approval policy and sandbox, stay with the code that drives it,
 which has one entry for each mode described.
 
-| Claude Code       | Standing | Codex       | Standing |
-| ----------------- | -------- | ----------- | -------- |
-| Plan              | 0        |             |          |
-| Default, Don't ask | 1       | Read only   | 1        |
-| Accept edits      | 2        |             |          |
-|                   |          | Auto        | 3        |
-| Auto              | 4        | Auto review | 4        |
-| Bypass permissions | 5       | Full access | 5        |
+| Claude Code        | Standing | Codex       | Standing | Antigravity CLI | Standing |
+| ------------------ | -------- | ----------- | -------- | --------------- | -------- |
+| Plan               | 0        |             |          | Plan            | 0        |
+| Default, Don't ask | 1        | Read only   | 1        | Default         | 1        |
+| Accept edits       | 2        |             |          | Accept edits    | 2        |
+|                    |          | Auto        | 3        |                 |          |
+| Auto               | 4        | Auto review | 4        | Auto            | 4        |
+| Bypass permissions | 5        | Full access | 5        |                 |          |
 
 |               | Claude Code                                                        | Codex CLI                                                |
 | ------------- | ------------------------------------------------------------------ | -------------------------------------------------------- |
@@ -335,6 +337,14 @@ what its conversation began with, a changed workflow or no workflow where
 it had one, is started with that record turned off, so it reads what it is
 told now.
 
+Antigravity CLI is given them by the hook that runs as a new
+conversation's first prompt is sent, as a system message that stays in
+the conversation. A resumed conversation runs no such hook, so it is given
+the instructions before its first prompt, or as that prompt where the
+start gives none. It reads its tool server only from its global
+configuration, so a session under a workflow is refused where that names
+none of Chord's, and on Windows.
+
 Codex keeps what a thread began with. Resumed, in a terminal or
 in Chord, it reads the instructions its first turn was given, whatever
 it is told now, until it next compacts the thread and puts what it was
@@ -389,6 +399,75 @@ from [an agent it did not start](orchestrator.md#who-is-calling). Its tools
 ask or not as the project's entry for the server says, as they do wherever
 the project's configuration names it.
 
+## Antigravity CLI in a terminal
+
+Antigravity CLI runs as `agy`. A session starts it with one `--settings`
+value of the session's own, which it lays over the user's settings for
+that session and never saves. It trusts the session's folder where the
+user already trusts that folder or the project it is a worktree of, so a
+fresh worktree opens without a question; elsewhere `agy` asks in the
+terminal. It turns on the terminal messages `agy` writes when it waits on
+a permission and when it is ready for input. It gives no permission
+rules, since a list there would replace the user's own for the session.
+The mode goes as `--mode`, or in those settings for Default, the model as
+`--model` where the start names one, and the first prompt with
+`--prompt-interactive`. No reasoning effort is given, so the session runs
+at what its model and the user's settings say. A resume names the
+conversation with `--conversation`.
+
+`agy` takes no hooks and no tool server for one session. It reads both
+from global files under `~/.gemini/config`, which it shares with the
+Antigravity app, so Chord keeps its hooks and its server there, as
+[hooks](hooks.md#what-is-installed) describes. Every hook does nothing for
+a session Chord did not start, or one it draws as a conversation.
+
+What a terminal session does:
+
+- Its id is minted by `agy` when the first prompt is sent, and Chord's
+  hook hands it to the row then. A session closed before its first prompt
+  has no id and cannot be resumed. See [ids that the harness
+  mints](#ids-that-the-harness-mints).
+- Its turns are heard from the hooks: a prompt, a finished turn and one an
+  error ended. A permission and a turn the user cancels fire no hook, and
+  are read from the terminal's own messages. A prompt the service refuses
+  for its policy ends like a finished turn.
+- It reaches Chord's tools through the global server entry. `agy` asks
+  before every call of a server's tool, in every mode, so Chord's hook
+  approves the calls of Chord's tools that run without asking under
+  Codex too, and every other call asks as `agy` would.
+- A call of a server's tool goes through `agy`'s own `call_mcp_tool`,
+  which names the server and the tool in its arguments, after the model
+  reads the tool's description with `read_file`. Chord reads it as a call
+  of the tool it names, in the session's history and in a conversation
+  alike, so a call of `show` reads as Chord's `show`, and reading the
+  description reads as reading a file.
+- Its records give the project's past conversations, their titles, each
+  conversation's history with the model each turn ran on, and the
+  account's usage limits.
+- It follows a workflow, as [under a workflow](#under-a-workflow)
+  describes.
+
+What it does not do:
+
+- It runs on the user's own login, whatever account the project is on: no
+  variable moves its folder, only the home does, and a moved home moves
+  every other login the agent's commands use with it.
+- No mode, usage per turn or subagent is read of it, its slash commands
+  are not listed, and its row is not named from the terminal's title,
+  which says its state.
+- Its conversations cannot go back, and no files are put back.
+- On Windows nothing is installed for it, so its turns are not heard and
+  it does not follow a workflow.
+
+A conversation reaches Chord's tools through the same global entry and
+calls them through `call_mcp_tool` too, which the window draws as Chord's
+own tools, as it does for the other harnesses. A server given to a
+conversation over the protocol is called by a name of `agy`'s own,
+`mcp_<server>_<tool>`, which Chord reads the same way where the server is
+its own. A permission request for a server's tool names the tool and
+shows the arguments the tool itself is given, while what Chord allows
+without asking is decided by the call as `agy` makes it.
+
 ## Detection
 
 Each harness is looked for once, on the login shell's PATH. A machine with one
@@ -412,6 +491,12 @@ after the spawn. Until then the row has no id and no name: it cannot be
 resumed and is not yet the app's own. A Codex row also polls the
 index every couple of seconds for its name. An in-Chord Codex session
 needs no watching: its thread's id comes with the session's ready event.
+
+Antigravity CLI mints its own too, and creates the conversation only when
+the first prompt is sent. Chord's hook writes the id to a file named for
+the session as that prompt goes in, and the core watches for the file
+while the session runs. An in-Chord Antigravity CLI session is given its
+id when the conversation opens.
 
 ## What is quarantined
 
