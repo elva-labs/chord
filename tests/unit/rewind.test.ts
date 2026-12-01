@@ -298,6 +298,27 @@ describe("telling the agent of files put back", () => {
     }
   });
 
+  it("sends a command alone only for an agent that takes commands, Antigravity CLI's among them", async () => {
+    const plain = madeUp("plain", { integrated: true });
+    describeHarnesses([plain]);
+    await install({ mints: true, harnesses: [plain] });
+    notesFrom(() => ({ text: "Reports: B finished.", deliver: () => {}, untold: () => {} }));
+    try {
+      const agy = await started("antigravity" as HarnessId);
+      await said(agy, "One.");
+      send(agy, "/goal Ship it");
+      await settled();
+      expect(lastSent()).toBe("/goal Ship it");
+      const words = await started(plain.id);
+      await said(words, "One.");
+      send(words, "/goal Ship it");
+      await settled();
+      expect(lastSent()).toBe("Reports: B finished.\n\n/goal Ship it");
+    } finally {
+      notesFrom(() => null);
+    }
+  });
+
   it("lets go of files to tell once the conversation goes back past their message", async () => {
     const key = await started();
     await said(key, "One.");

@@ -54,15 +54,14 @@ export function offeredModels(agent: HarnessId): ModelOption[] {
 
 /** The model a terminal start gives the harness's command line. The
     harness's own default goes as no model where the harness runs only that
-    one, or where the window knows none of its models and it lists none,
-    since its command line would take the name for a model it does not
-    have. Any other harness is given the name, as Claude Code takes
-    default for its recommended model. */
+    one, or where the window holds no names it always takes, since a model
+    it lists at run time goes by the list's name and its command line would
+    take `default` for a model it does not have. A harness whose names the
+    window holds is given it, as Claude Code takes default for its
+    recommended model. */
 export function commandModel(agent: HarnessId, model: string | null): string | null {
   if (model !== HARNESS_DEFAULT) return model;
-  const caps = capsOf(agent);
-  const knowsNone = !Object.hasOwn(MODELS, agent) && !caps.listsModels;
-  return caps.defaultModelOnly || knowsNone ? null : model;
+  return capsOf(agent).defaultModelOnly || !Object.hasOwn(MODELS, agent) ? null : model;
 }
 
 /** The model a workflow's orchestrator starts on when nothing says

@@ -105,10 +105,10 @@ pub(crate) const ANTIGRAVITY_MODES: &[PermissionMode] = &[
 /// moved home the login keychain is not found at all.
 ///
 /// Of the capabilities, `mints_own_id`, `resumable`, `integrated`, `acp`,
-/// `titles`, `turn_models` and `heard` are true, `heard` only off Windows,
-/// where Chord installs no hooks for it, as [`crate::antigravity_install`]
-/// says, and `send_now` steers. Every other is false, or the side
-/// [`Caps::NONE`] takes:
+/// `titles`, `turn_models`, `commands`, `lists_models` and `heard` are true,
+/// `heard` only off Windows, where Chord installs no hooks for it, as
+/// [`crate::antigravity_install`] says, and `send_now` steers. Every other
+/// is false, or the side [`Caps::NONE`] takes:
 ///
 /// - It mints a fresh conversation's id. Chord's `SessionStart` hook tells
 ///   it with the first prompt, and the terminal's watch hands it to the
@@ -128,18 +128,30 @@ pub(crate) const ANTIGRAVITY_MODES: &[PermissionMode] = &[
 ///   says so. Its id comes with `session/new`. A conversation says its
 ///   mode, model and effort, asks permissions and questions, takes images,
 ///   gives usage and context and a title of its own, and takes a message
-///   while a turn runs into that turn. It cannot go back.
+///   while a turn runs into that turn. It lists its slash commands once
+///   ready and runs one sent as a prompt that begins with it, as ACP has
+///   it, so `commands` is true. It lists its models in its config options
+///   and they go by the names given there, so `lists_models` is true.
+/// - A conversation cannot go back, so `goes_back` is false. Chord does not
+///   ask it to compact, so `compacts_when_asked` is false: it compacts on
+///   its own, or when sent its own `/compact` command, and takes no figure
+///   to compact at from Chord, so `compacts_at_figure` is false. A
+///   question it asks is answered through the question alone, so a message
+///   sent meanwhile does not settle it and `message_closes_questions` is
+///   false.
 /// - Its records are read: the past conversations of a project and their
 ///   titles from its index, each conversation's history, with the model
 ///   each turn ran on, from its readable record, and the account's usage
-///   limits from its `/usage` command.
+///   limits from its `/usage` command. They do not judge whether a cold
+///   conversation goes on from its notes, so `goes_on_from_notes` is false
+///   and one is always taken up whole.
 /// - In a terminal no mode, usage per turn or subagent is read of it,
-///   since its hooks and its records say none of them. Its slash commands
-///   are not listed.
+///   since its hooks and its records say none of them.
 /// - It names the terminal by its state, which is no name the user gave, so
 ///   `title_from_terminal` is false.
-/// - Chord lists none of its models, so a start names one only where the
-///   caller gives it, and the user's own default runs otherwise.
+/// - Chord knows none of its models before one of its conversations lists
+///   them, so a start names one only where the caller gives it, and the
+///   user's own default runs otherwise.
 /// - A resumed session is given a workflow's instructions again with its
 ///   first prompt, so `forgets_instructions` is false.
 pub static ANTIGRAVITY_HARNESS: Harness = Harness {
@@ -157,6 +169,8 @@ pub static ANTIGRAVITY_HARNESS: Harness = Harness {
         acp: true,
         titles: true,
         turn_models: true,
+        commands: true,
+        lists_models: true,
         send_now: SendNow::Steers,
         heard: !cfg!(windows),
         ..Caps::NONE

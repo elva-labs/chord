@@ -45,6 +45,8 @@ export interface HarnessCaps {
   heard: boolean;
   /** Its hooks say the permission mode a terminal session runs in. */
   reportsMode: boolean;
+  /** A conversation can go back to before a message of the user's. */
+  goesBack: boolean;
   /** Going back in a conversation can put its files back as they were. */
   filesBack: boolean;
   /** A conversation goes back, and goes on after a limit, by starting its
@@ -52,6 +54,10 @@ export interface HarnessCaps {
   restartsOnGoingBack: boolean;
   /** A conversation a usage limit cut short can go on by itself. */
   goesOnAfterLimit: boolean;
+  /** Its records judge whether a conversation that rested cold and large
+      goes on from its notes, so the window asks before the next message.
+      One whose records cannot is always taken up whole. */
+  goesOnFromNotes: boolean;
   /** A session can run under one of the named profiles in its configuration. */
   hasProfiles: boolean;
   /** It lists its models at run time, and they go by that list's names. */
@@ -66,6 +72,16 @@ export interface HarnessCaps {
   titleFromTerminal: boolean;
   /** A conversation takes slash commands, which it lists once ready. */
   commands: boolean;
+  /** Chord can ask a conversation to compact, with what the summary should
+      keep. One that cannot compacts on its own, or through a command of its
+      own where it lists one. */
+  compactsWhenAsked: boolean;
+  /** A run compacts at the context figure Chord gives it, and keeps its
+      cache for as long as Chord says. */
+  compactsAtFigure: boolean;
+  /** A message the user sends while a conversation waits on a question of
+      its own settles the question, and is read in that turn. */
+  messageClosesQuestions: boolean;
   /** Its record of a conversation names the model each turn ran on. */
   turnModels: boolean;
   /** What sending waiting messages now does: interrupt the turn, after

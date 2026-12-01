@@ -499,3 +499,50 @@ fn a_mode_that_runs_commands_unasked_while_the_run_holds_a_push_is_warned_of_onc
     driver.message("m2", "again", &[]).unwrap();
     assert_eq!(warned(&mut driver), 0);
 }
+
+/// Antigravity CLI's description says what its driver and records do: a
+/// compact asked of a conversation is refused exactly where
+/// `compacts_when_asked` is false; going back is refused, and the records
+/// give no point to go back to, exactly where `goes_back` is false; and
+/// the commands it lists reach the window exactly where `commands` is
+/// true.
+#[test]
+fn antigravity_s_caps_say_what_its_conversation_does() {
+    use crate::records::Records;
+    let caps = crate::antigravity::ANTIGRAVITY_HARNESS.caps;
+    let mut driver = driver();
+    open(&mut driver);
+    let out = update(
+        &mut driver,
+        r#"{"sessionUpdate":"available_commands_update","availableCommands":[{"name":"compact","description":"Compact the conversation"}]}"#,
+    );
+    let told = out.events.iter().any(|event| {
+        matches!(event, Event::Commands { commands } if commands.iter().any(|command| command.name == "compact"))
+    });
+    assert_eq!(told, caps.commands);
+
+    let compact = driver.control(&Control::Compact { instructions: None });
+    assert_eq!(compact.is_err(), !caps.compacts_when_asked);
+    let files = driver.control(&Control::RewindFiles {
+        message: "m1".into(),
+        dry_run: true,
+    });
+    assert_eq!(files.is_err(), !caps.goes_back);
+    let revert = driver.control(&Control::Revert { turn: "t1".into() });
+    assert_eq!(revert.is_err(), !caps.goes_back);
+
+    let home = crate::scratch::Scratch::new("acp-caps-points");
+    let vars = HashMap::new();
+    let held = crate::rewind::Held::new(Some(home.path()));
+    let ctx = crate::records::RecordsCtx::new(
+        &crate::antigravity::ANTIGRAVITY_HARNESS,
+        home.path(),
+        None,
+        &vars,
+        &held,
+    );
+    let points = crate::records::ANTIGRAVITY_RECORDS
+        .points(&ctx, Path::new("/w"), None, "s")
+        .unwrap();
+    assert_eq!(points.points.is_empty(), !caps.goes_back);
+}

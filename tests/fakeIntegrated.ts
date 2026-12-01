@@ -487,15 +487,20 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
     turnSource: "hooks",
     heard: true,
     reportsMode: true,
+    goesBack: true,
     filesBack: true,
     restartsOnGoingBack: true,
     goesOnAfterLimit: true,
+    goesOnFromNotes: true,
     hasProfiles: false,
     listsModels: false,
     defaultModelOnly: false,
     knowsSubagents: true,
     titleFromTerminal: true,
     commands: true,
+    compactsWhenAsked: true,
+    compactsAtFigure: true,
+    messageClosesQuestions: true,
     turnModels: true,
     sendNow: "interrupts",
     turnUsage: true,
@@ -507,15 +512,20 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
     turnSource: "log",
     heard: true,
     reportsMode: false,
+    goesBack: true,
     filesBack: false,
     restartsOnGoingBack: false,
     goesOnAfterLimit: false,
+    goesOnFromNotes: true,
     hasProfiles: true,
     listsModels: true,
     defaultModelOnly: true,
     knowsSubagents: false,
     titleFromTerminal: false,
     commands: false,
+    compactsWhenAsked: true,
+    compactsAtFigure: false,
+    messageClosesQuestions: false,
     turnModels: false,
     sendNow: "steers",
     turnUsage: false,
@@ -532,15 +542,20 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
     turnSource: "hooks",
     heard: true,
     reportsMode: false,
+    goesBack: false,
     filesBack: false,
     restartsOnGoingBack: false,
     goesOnAfterLimit: false,
+    goesOnFromNotes: false,
     hasProfiles: false,
-    listsModels: false,
+    listsModels: true,
     defaultModelOnly: false,
     knowsSubagents: false,
     titleFromTerminal: false,
-    commands: false,
+    commands: true,
+    compactsWhenAsked: false,
+    compactsAtFigure: false,
+    messageClosesQuestions: false,
     turnModels: true,
     sendNow: "steers",
     turnUsage: false,
@@ -669,8 +684,19 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
   const CODEX_MODELS = [
     { value: "gpt-5-codex", name: "GPT-5-Codex", description: null, efforts: ["low", "medium", "high"] },
   ];
+  /** The models Antigravity CLI lists in its config options, and its
+      commands, which it runs when sent as a prompt that begins with one. */
+  const ANTIGRAVITY_MODELS = [
+    { value: "gemini-4-neon", name: "Gemini 4 Neon", description: null, efforts: ["low", "medium", "high", "xhigh"] },
+    { value: "gemini-4-carbon", name: "Gemini 4 Carbon", description: null, efforts: ["low", "medium", "high"] },
+  ];
+  const ANTIGRAVITY_COMMANDS = [
+    { ...command("goal", "Set a goal for the conversation", null), builtin: false },
+    { ...command("compact", "Compact the conversation", null), builtin: false },
+  ];
   const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
   // Why the core says a conversation cannot go back.
+  const NO_GOING_BACK = (product: string) => `${product} cannot go back through Chord`;
   const UNSAID = "That message is not in the conversation as the agent keeps it.";
   const COMPACTED =
     "The conversation was compacted after this message, so it cannot go back to before it.";
@@ -714,7 +740,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
   let tasks = 0;
 
   const efforts = (model: string | null) =>
-    [...MODELS, ...CODEX_MODELS].find(
+    [...MODELS, ...CODEX_MODELS, ...ANTIGRAVITY_MODELS].find(
       (entry) => entry.value === model || (model !== null && model.split(/[-_.]/).includes(entry.value)),
     )?.efforts ?? [];
 
@@ -952,6 +978,8 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
     compact(id, instructions) {
       const session = live(id);
       const words = instructions?.trim() ? instructions.trim() : null;
+      if (!session.caps.compactsWhenAsked)
+        throw new Error(`Chord does not ask ${harnessOf(session.agent).product} to compact yet`);
       if (session.agent === "codex" && words !== null) throw new Error("Codex compacts without instructions");
       if (fake.compactRefusal !== null) throw new Error(fake.compactRefusal);
       fake.calls.push({ method: "compact", id, instructions: words });
@@ -1108,6 +1136,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
     rewindPoints(id) {
       const session = live(id);
       fake.calls.push({ method: "rewindPoints", id });
+      if (!session.caps.goesBack) return { points: [], why: null };
       return pointsOf(session);
     },
 
@@ -1122,6 +1151,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
 
     rewind(id, message, what) {
       const session = live(id);
+      if (!session.caps.goesBack) throw new Error(NO_GOING_BACK(harnessOf(session.agent).product));
       const why = unrested(session);
       if (why !== null) throw new Error(why);
       if (!what.conversation && what.files === null)
@@ -1615,10 +1645,11 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
     const id = `int-${++count}`;
     const harness = harnessOf(startOptions.agent);
     const codex = harness.id === "codex";
+    const antigravity = (harness.id as string) === "antigravity";
     const sessionId =
       startOptions.session ?? (options.mints || harness.caps.mintsOwnId ? null : `integrated-session-${count}`);
     const settings = {
-      model: startOptions.model ?? (codex ? "gpt-5-codex" : RESOLVED),
+      model: startOptions.model ?? (codex ? "gpt-5-codex" : antigravity ? "gemini-4-neon" : RESOLVED),
       mode: options.ownMode ?? startOptions.mode ?? options.defaultMode ?? (codex ? "untrusted, workspace-write" : "default"),
       effort: startOptions.effort ?? null,
     };
@@ -1664,10 +1695,10 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
       sessionId: sessionId ?? `agent-thread-${count}`,
       ...settings,
       version: "0.0.0-fake",
-      models: harness.caps.listsModels ? CODEX_MODELS : MODELS,
+      models: antigravity ? ANTIGRAVITY_MODELS : harness.caps.listsModels ? CODEX_MODELS : MODELS,
       modes: menu(harness),
       efforts: efforts(settings.model),
-      commands: harness.caps.commands ? COMMANDS : [],
+      commands: !harness.caps.commands ? [] : antigravity ? ANTIGRAVITY_COMMANDS : COMMANDS,
     };
     sessions.get(id)!.heldReady = ready;
     return { id, sessionId, ...compactionOf(startOptions) };
