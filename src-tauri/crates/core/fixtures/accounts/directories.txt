@@ -3,6 +3,8 @@ claude-code records HOME/.claude given none
 claude-code limits HOME/.claude
 codex records HOME/.codex given none
 codex limits HOME/.codex
+antigravity records HOME/.gemini given none
+antigravity limits HOME/.gemini
 agent claude HOME/.claude/agents/agent.md
 agent codex HOME/.codex/config.toml
 claude-code state HOME/.claude.json
@@ -15,6 +17,8 @@ claude-code records HOME/.claude-work given HOME/.claude-work
 claude-code limits HOME/.claude-work
 codex records HOME/.codex-work given HOME/.codex-work
 codex limits HOME/.codex-work
+antigravity records HOME/.gemini given none
+antigravity limits HOME/.gemini
 agent claude-work HOME/.claude-work/agents/agent.md
 agent codex-work HOME/.codex-work/config.toml
 claude-code state HOME/.claude.json
@@ -32,6 +36,8 @@ claude-code records HOME/.claude-solo given HOME/.claude-solo
 claude-code limits HOME/.claude-solo
 codex records HOME/.codex given none
 codex limits HOME/.codex
+antigravity records HOME/.gemini given none
+antigravity limits HOME/.gemini
 agent claude-solo HOME/.claude-solo/agents/agent.md
 agent codex HOME/.codex/config.toml
 claude-code state HOME/.claude.json
@@ -48,6 +54,8 @@ claude-code records HOME/.claude given none
 claude-code limits HOME/.claude
 codex records HOME/.codex-solo given HOME/.codex-solo
 codex limits HOME/.codex-solo
+antigravity records HOME/.gemini given none
+antigravity limits HOME/.gemini
 agent claude HOME/.claude/agents/agent.md
 agent codex-solo HOME/.codex-solo/config.toml
 claude-code state HOME/.claude.json
@@ -61,6 +69,8 @@ claude-code records HOME given HOME
 claude-code limits HOME
 codex records HOME/.codex-home given HOME/.codex-home
 codex limits HOME/.codex-home
+antigravity records HOME/.gemini given none
+antigravity limits HOME/.gemini
 agent home HOME/agents/agent.md
 agent codex-home HOME/.codex-home/config.toml
 claude-code state HOME/.claude.json
@@ -77,6 +87,8 @@ claude-code records C:/Users/ada/.claude-win given C:/Users/ada/.claude-win
 claude-code limits C:/Users/ada/.claude-win
 codex records D:/codex given D:/codex
 codex limits D:/codex
+antigravity records HOME/.gemini given none
+antigravity limits HOME/.gemini
 claude-code state HOME/.claude.json
 claude-code state C:/Users/ada/.claude-win/.claude.json
 claude-code settings HOME/.claude/settings.json
