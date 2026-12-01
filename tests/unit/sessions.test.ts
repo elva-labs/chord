@@ -3943,6 +3943,22 @@ describe("a harness the window knows by its description alone", () => {
     }
   });
 
+  it("gives a terminal's command line no model for the own default of a harness that runs only it or has no models known", async () => {
+    const run = async (agent: HarnessId, model: string) => {
+      const row = create(A, null, agent, null, "Fix it", model);
+      await launch(row.key, 80, 24, () => {});
+      close(row.key);
+      return spawned.at(-1)!.model;
+    };
+    const modelless = describeMadeUp("modelless");
+    expect(await run(modelless, "default")).toBeUndefined();
+    expect(await run(modelless, "flash")).toBe("flash");
+    expect(await run("codex", "default")).toBeUndefined();
+    // Claude Code takes default as its recommended model.
+    expect(await run("claude-code", "default")).toBe("default");
+    expect(await run("claude-code", "opus")).toBe("opus");
+  });
+
   it("takes a harness it has no description of at the hooks' word, as the safe side", () => {
     const one = create(A, null, "nobody" as HarnessId);
     started(one.key, "pty-nobody", "nobody-id");

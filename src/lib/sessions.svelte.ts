@@ -13,7 +13,7 @@ import { SvelteSet } from "svelte/reactivity";
 import { accountToStart, dirFor, loadPicked, names } from "$lib/accounts.svelte";
 import { loadPickedProfiles } from "$lib/codexProfiles.svelte";
 import { loadPickedAgents } from "$lib/sessionAgents.svelte";
-import { HARNESS_DEFAULT } from "$lib/models";
+import { HARNESS_DEFAULT, commandModel } from "$lib/models";
 import { catalogName, resolvedModel } from "$lib/modelCatalog.svelte";
 import { orchestratorPrompt } from "$lib/workflowInstructions";
 import {
@@ -2627,7 +2627,7 @@ export async function launch(
         session: resume ?? undefined,
         token: session.token,
         prompt,
-        model: session.model ?? undefined,
+        model: commandModel(session.agent, session.model) ?? undefined,
         mode: mode ?? undefined,
         configDir: dirFor(session.account, session.agent),
         profile: session.profile ?? undefined,

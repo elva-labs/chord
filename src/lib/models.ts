@@ -1,5 +1,5 @@
 import type { HarnessId } from "$lib/core";
-import { HARNESSES, isHarness } from "$lib/harness.svelte";
+import { HARNESSES, capsOf, isHarness } from "$lib/harness.svelte";
 import { catalogName, catalogsOf } from "$lib/modelCatalog.svelte";
 
 /**
@@ -49,6 +49,19 @@ export function offeredModels(agent: HarnessId): ModelOption[] {
     .filter((listed) => !always.some((option) => option.model === listed.value))
     .map((listed) => ({ agent, model: listed.value, label: catalogName(agent, listed.value) ?? listed.value }));
   return [...always, ...listed];
+}
+
+/** The model a terminal start gives the harness's command line. The
+    harness's own default goes as no model where the harness runs only that
+    one, or where the window knows none of its models and it lists none,
+    since its command line would take the name for a model it does not
+    have. Any other harness is given the name, as Claude Code takes
+    default for its recommended model. */
+export function commandModel(agent: HarnessId, model: string | null): string | null {
+  if (model !== HARNESS_DEFAULT) return model;
+  const caps = capsOf(agent);
+  const knowsNone = !Object.hasOwn(MODELS, agent) && !caps.listsModels;
+  return caps.defaultModelOnly || knowsNone ? null : model;
 }
 
 /** The model a workflow's orchestrator starts on when nothing says
