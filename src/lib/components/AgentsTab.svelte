@@ -246,10 +246,10 @@
     draft.model = chosen === null ? null : { harness: chosen.agent, model: chosen.model };
   }
 
-  /** The efforts the menu offers: the harness's, then the agent's own
-      where they do not hold it. */
+  /** The efforts the menu offers: those the model takes, then the agent's
+      own where they do not hold it. */
   const efforts = $derived.by(() => {
-    const known = agentEfforts(draft.model?.harness ?? null);
+    const known = agentEfforts(draft.model?.harness ?? null, draft.model?.model ?? null);
     return draft.effort === null || known.includes(draft.effort) ? known : [...known, draft.effort];
   });
 

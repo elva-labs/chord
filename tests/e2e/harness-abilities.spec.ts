@@ -145,7 +145,7 @@ test("an Antigravity CLI conversation offers what it can do, and Claude Code bes
   expect(await sent(page, CLAUDE)).not.toContain("/compact");
 });
 
-test("the agent editor offers Antigravity CLI's models once a conversation of it has listed them", async ({
+test("the agent editor offers Antigravity CLI's models and their efforts once a conversation of it has listed them", async ({
   page,
 }) => {
   await open(page);
@@ -177,4 +177,15 @@ test("the agent editor offers Antigravity CLI's models once a conversation of it
     { label: "Claude", models: ["Fable", "Opus", "Sonnet", "Haiku"] },
     { label: "Antigravity", models: ["Gemini 4 Neon", "Gemini 4 Carbon"] },
   ]);
+
+  // Each of its models is offered the efforts the list says it takes.
+  await page.keyboard.press("ControlOrMeta+,");
+  await page.getByTestId("settings-tab-agents").click();
+  await page.getByTestId("agent-new").click();
+  await page.getByTestId("agent-fold").click();
+  const efforts = page.getByTestId("agent-effort").locator("option");
+  await page.getByTestId("agent-model").selectOption({ label: "Gemini 4 Neon" });
+  await expect(efforts).toHaveText(["Session's effort", "Low", "Medium", "High", "Extra high"]);
+  await page.getByTestId("agent-model").selectOption({ label: "Gemini 4 Carbon" });
+  await expect(efforts).toHaveText(["Session's effort", "Low", "Medium", "High"]);
 });

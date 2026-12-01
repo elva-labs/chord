@@ -2,6 +2,7 @@ import type { HarnessId, InstalledAgent, OwnAgent, Settings } from "$lib/core";
 import { core } from "$lib/core";
 import { accountOf, dirsFor } from "$lib/accounts.svelte";
 import { hidden } from "$lib/bang";
+import { catalogEfforts } from "$lib/modelCatalog.svelte";
 import { modelLabel } from "$lib/models";
 import { persist } from "$lib/persist";
 import { effortName } from "$lib/settingChoices";
@@ -353,19 +354,22 @@ export function newAgent(): OwnAgent {
   return { title: "", description: "", model: { ...sonnet }, effort: "high", readsOnly: true };
 }
 
-/** The efforts the settings page offers for an agent on each harness, from
-    the least to the most. An agent on the session's model is offered
-    Claude Code's. */
+/** The efforts the settings page offers for an agent on Claude Code and on
+    Codex, from the least to the most. An agent on the session's model is
+    offered Claude Code's. */
 const EFFORTS_ON: Record<HarnessId, string[]> = {
   "claude-code": ["low", "medium", "high", "xhigh", "max"],
   codex: ["minimal", "low", "medium", "high", "xhigh"],
 };
 
 /** The efforts an agent on a harness can name, the session's harness
-    when it names no model: none on a harness the window knows no efforts
-    of. */
-export function agentEfforts(harness: HarnessId | null): string[] {
-  return EFFORTS_ON[harness ?? "claude-code"] ?? [];
+    when it names no model. On another harness, the efforts its list of
+    models says `model` takes: none before a list has said. */
+export function agentEfforts(harness: HarnessId | null, model: string | null = null): string[] {
+  const fixed = EFFORTS_ON[harness ?? "claude-code"];
+  if (fixed !== undefined) return fixed;
+  if (harness === null || model === null) return [];
+  return catalogEfforts(harness, model) ?? [];
 }
 
 /** What reading only does to an agent's session, where a lock says it. */
