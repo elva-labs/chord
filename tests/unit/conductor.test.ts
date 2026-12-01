@@ -1036,8 +1036,8 @@ describe("the account a started session runs under", () => {
   beforeEach(() => {
     begun = 0;
     accounts.list = {
-      Work: { claude: "~/.claude-work", codex: null },
-      Home: { claude: "~/.claude-home", codex: "~/.codex-home" },
+      Work: { "claude-code": "~/.claude-work" },
+      Home: { "claude-code": "~/.claude-home", codex: "~/.codex-home" },
     };
   });
 
@@ -1712,7 +1712,7 @@ describe("a start in the caller's own project", () => {
   });
 
   it("asks for another account than the caller's, and for one the caller's no longer in the settings hands back", async () => {
-    accounts.list = { Work: { claude: "~/.claude-work", codex: null } };
+    accounts.list = { Work: { "claude-code": "~/.claude-work" } };
     live(A, "pty-caller", "caller-1");
     const ask = await asked({ project: A, account: "Work" });
     expect(accountWords(ask.named!)).toBe("Under the Work account, not the project's own.");
@@ -5481,7 +5481,7 @@ describe("starting in a workflow's shape", () => {
 
   it("honours an account for a step, and resumes the session under it", async () => {
     adoptAccounts({
-      list: { Work: { claude: "~/.claude-work", codex: null } },
+      list: { Work: { directories: { "claude-code": "~/.claude-work" } } },
       everywhere: null,
       overrides: {},
     });
@@ -5507,8 +5507,8 @@ describe("starting in a workflow's shape", () => {
   describe("the account a step's session runs under", () => {
     beforeEach(() => {
       accounts.list = {
-        Work: { claude: "~/.claude-work", codex: null },
-        Home: { claude: "~/.claude-home", codex: "~/.codex-home" },
+        Work: { "claude-code": "~/.claude-work" },
+        Home: { "claude-code": "~/.claude-home", codex: "~/.codex-home" },
       };
     });
 
@@ -7300,7 +7300,7 @@ describe("a call that waits on the user", () => {
   });
 
   it("refuses only the same start again, not one on another agent or model, under another login or by another name", async () => {
-    accounts.list = { Work: { claude: "~/.claude-work", codex: "~/.codex-work" } };
+    accounts.list = { Work: { "claude-code": "~/.claude-work", codex: "~/.codex-work" } };
     const row = create(A, null, "claude-code", null, null, null, "Work");
     started(row.key, "pty-0", "caller-1");
     exact("caller-1", "prompt");
@@ -7677,7 +7677,7 @@ describe("a session whose work is over", () => {
   });
 
   it("is brought back by a line under its account and in the mode it ran in, whatever its starter runs in now", async () => {
-    accounts.list = { Work: { claude: "~/.claude-work", codex: null } };
+    accounts.list = { Work: { "claude-code": "~/.claude-work" } };
     const starter = create(A, null, "claude-code", null, null, null, "Work", null);
     started(starter.key, "pty-caller", "caller-1");
     heard("caller-1", "plan");

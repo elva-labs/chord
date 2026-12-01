@@ -416,7 +416,7 @@ describe("the orchestrator's tools with an integrated session", () => {
     it("asks nothing of a caller in Auto after a restart, and starts its session in a worktree in Auto", async () => {
       // Every project runs under the Work account, whose settings name no
       // mode, and the caller's conversation last ran in Auto on its chip.
-      accounts.list = { Work: { claude: "~/.claude-work", codex: null } };
+      accounts.list = { Work: { "claude-code": "~/.claude-work" } };
       accounts.everywhere = "Work";
       setKind("claude-code", "integrated");
       keepMode("lead-conversation", "auto", true);
@@ -451,8 +451,8 @@ describe("the orchestrator's tools with an integrated session", () => {
   describe("the account it runs under", () => {
     beforeEach(() => {
       accounts.list = {
-        Work: { claude: "~/.claude-work", codex: null },
-        Home: { claude: "~/.claude-home", codex: "~/.codex-home" },
+        Work: { "claude-code": "~/.claude-work" },
+        Home: { "claude-code": "~/.claude-home", codex: "~/.codex-home" },
       };
       workspace.open.push({ path: B, name: "two", repository: B, isGit: true });
       setKind("claude-code", "integrated");

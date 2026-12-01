@@ -46,7 +46,7 @@ describe("the status bar's session words", () => {
   });
 
   it("names the account when the user has accounts of their own", async () => {
-    accounts.list.Work = { claude: "~/.claude-work", codex: null };
+    accounts.list.Work = { "claude-code": "~/.claude-work" };
     open();
     render(StatusBar);
     expect(screen.getByTestId("account-readout")).toHaveTextContent("account: Default");

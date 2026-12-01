@@ -1127,7 +1127,7 @@ describe("a new session", () => {
   });
 
   it("asks for the account when accounts are named, then starts under it", () => {
-    accounts.list = { Work: { claude: "~/.claude-work", codex: null } };
+    accounts.list = { Work: { "claude-code": "~/.claude-work" } };
     accounts.overrides = { [B]: "Work" };
     openCommands();
     choose("New session");
@@ -1151,13 +1151,13 @@ describe("a new session", () => {
     harnesses.installed = ["claude-code", "codex"];
     expect(stepsLeft([{ kind: "project", path: A }])).toEqual(["agent"]);
     expect(stepsLeft([])).toEqual(["project", "agent"]);
-    accounts.list = { Work: { claude: "~/.claude-work", codex: null } };
+    accounts.list = { Work: { "claude-code": "~/.claude-work" } };
     expect(stepsLeft([])).toEqual(["project", "account", "agent"]);
   });
 
   it("takes each answer as a chip and starts on the last, with the project's agent offered first", () => {
     harnesses.installed = ["claude-code", "codex"];
-    accounts.list = { Work: { claude: "~/.claude-work", codex: null } };
+    accounts.list = { Work: { "claude-code": "~/.claude-work" } };
     sessions.preferred[A] = "codex";
     beginNew(A);
     expect(palette.steps).toEqual([{ kind: "project", path: A }]);
@@ -1194,7 +1194,7 @@ describe("a new session", () => {
   });
 
   it("starts a project's next session under the account picked there last, unless the project names one", () => {
-    accounts.list = { Work: { claude: "~/.claude-work", codex: null } };
+    accounts.list = { Work: { "claude-code": "~/.claude-work" } };
     beginNew(A);
     choose("Change");
     const outcome = choose("Work");
@@ -1219,7 +1219,7 @@ describe("a new session", () => {
   });
 
   it("does not take the defaults' line as a pick", () => {
-    accounts.list = { Work: { claude: "~/.claude-work", codex: null } };
+    accounts.list = { Work: { "claude-code": "~/.claude-work" } };
     accounts.everywhere = "Work";
     beginNew(A);
     choose("New session");
@@ -1228,7 +1228,7 @@ describe("a new session", () => {
 
   it("finds every choice the defaults stand for in what is typed on their line", async () => {
     harnesses.installed = ["claude-code", "codex"];
-    accounts.list = { Work: { claude: "~/.claude-work", codex: null } };
+    accounts.list = { Work: { "claude-code": "~/.claude-work" } };
     accounts.overrides = { [A]: "Work" };
     beginNew(A);
     setQuery("cod");
@@ -1254,7 +1254,7 @@ describe("a new session", () => {
   it("starts the default agent under an account found on the defaults' line, and keeps the pick", async () => {
     harnesses.installed = ["claude-code", "codex"];
     sessions.preferred[A] = "codex";
-    accounts.list = { Work: { claude: "~/.claude-work", codex: null } };
+    accounts.list = { Work: { "claude-code": "~/.claude-work" } };
     beginNew(A);
     setQuery("wor");
     expect(choose("Work")).toEqual({ type: "stay" });
@@ -1272,7 +1272,7 @@ describe("a new session", () => {
   });
 
   it("marks the account the project runs under as the project's", () => {
-    accounts.list = { Work: { claude: "~/.claude-work", codex: null } };
+    accounts.list = { Work: { "claude-code": "~/.claude-work" } };
     beginNew(A);
     choose("Change");
     const marks = stepItems("").map((item) => (item.kind === "choice" ? item.end : null));
@@ -1297,7 +1297,7 @@ describe("a new session", () => {
 
   it("steps back by one answer, to the defaults, and from the first question to the commands", () => {
     harnesses.installed = ["claude-code", "codex"];
-    accounts.list = { Work: { claude: "~/.claude-work", codex: null } };
+    accounts.list = { Work: { "claude-code": "~/.claude-work" } };
     openCommands();
     choose("New session");
     choose("one");
@@ -1447,7 +1447,7 @@ describe("a Codex session's profile", () => {
 
   it("is not asked of Claude Code, of a workflow, or under an account with none", async () => {
     harnesses.installed = ["claude-code", "codex"];
-    accounts.list = { Work: { claude: "~/.claude-work", codex: "~/.codex-work" } };
+    accounts.list = { Work: { "claude-code": "~/.claude-work", codex: "~/.codex-work" } };
     listed.profiles = [fast];
     await readProfiles(A, null);
     const project = { kind: "project", path: A } as const;
@@ -1508,7 +1508,7 @@ describe("a Codex session's profile", () => {
 
   it("asks under a second account once its list is heard", async () => {
     harnesses.installed = ["claude-code", "codex"];
-    accounts.list = { Work: { claude: "~/.claude-work", codex: "~/.codex-work" } };
+    accounts.list = { Work: { "claude-code": "~/.claude-work", codex: "~/.codex-work" } };
     listed.profiles = [];
     beginNew(A);
     await heard();
@@ -1528,7 +1528,7 @@ describe("a Codex session's profile", () => {
 
   it("starts under the account found on the defaults' line with that account's profile, not the default's", async () => {
     harnesses.installed = ["codex"];
-    accounts.list = { Work: { claude: "~/.claude-work", codex: "~/.codex-work" } };
+    accounts.list = { Work: { "claude-code": "~/.claude-work", codex: "~/.codex-work" } };
     listed.profiles = [fast];
     pickProfile(A, "fast");
     beginNew(A);
@@ -1643,7 +1643,7 @@ describe("the agent a new session works as", () => {
 
   it("starts the next new session in the project as the agent last picked, named on the line", () => {
     pickAgentIn(A, "chord:Reviewer");
-    accounts.list = { Work: { claude: "~/.claude-work", codex: null } };
+    accounts.list = { Work: { "claude-code": "~/.claude-work" } };
     accounts.overrides = { [A]: "Work" };
     beginNew(A);
     expect(stepItems("")).toMatchObject([

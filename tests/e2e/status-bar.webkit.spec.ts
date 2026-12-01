@@ -18,7 +18,7 @@ async function open(page: Page) {
     open: [PROJECT],
     settings: {
       integrated: ["claude-code"],
-      accounts: { list: { Work: { claude: "~/.claude-work", codex: null } }, everywhere: "Work", overrides: {} },
+      accounts: { list: { Work: { directories: { "claude-code": "~/.claude-work" } } }, everywhere: "Work", overrides: {} },
     },
   });
   await page.goto("/");

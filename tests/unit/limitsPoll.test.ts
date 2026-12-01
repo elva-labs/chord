@@ -90,7 +90,7 @@ afterEach(() => {
 
 describe("the accounts in use", () => {
   it("are those of the sessions that run and of the one on screen, each once, on its own machine", () => {
-    const dirs = { claude: null, codex: null };
+    const dirs = { directories: {} };
     adoptAccounts({ list: { Work: dirs, Home: dirs, Old: dirs }, everywhere: null, overrides: {} });
     sessions.all = [
       session("a", { account: "Work" }),
@@ -117,7 +117,7 @@ describe("the accounts in use", () => {
 describe("asking for the figures", () => {
   beforeEach(() => {
     adoptAccounts({
-      list: { Work: { claude: "~/.claude-work", codex: "~/.codex-work" } },
+      list: { Work: { directories: { "claude-code": "~/.claude-work", codex: "~/.codex-work" } } },
       everywhere: null,
       overrides: {},
     });

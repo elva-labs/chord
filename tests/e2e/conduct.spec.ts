@@ -1074,7 +1074,7 @@ test.describe("a round of review past the workflow's limit", () => {
         ...once,
         agentsOn: false,
         accounts: {
-          list: { Work: { claude: "~/.claude-work", codex: null } },
+          list: { Work: { directories: { "claude-code": "~/.claude-work" } } },
           everywhere: null,
           overrides: {},
         },

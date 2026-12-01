@@ -7,7 +7,7 @@ import { PROJECT, WITH_WORKFLOW, NO_WORKFLOW, installFakeCore, sessionRowOf, sta
 
 const H = "int-1";
 const WORK = {
-  list: { Work: { claude: "~/.claude-work", codex: "~/.codex-work" } },
+  list: { Work: { directories: { "claude-code": "~/.claude-work", codex: "~/.codex-work" } } },
   everywhere: null,
   overrides: { [PROJECT]: "Work" },
 };
@@ -235,7 +235,7 @@ test.describe("the session on screen", () => {
       open: [PROJECT],
       agents: ["codex"],
       integrable: ["codex"],
-      settings: { integrated: ["codex"], accounts: { ...WORK, list: { personal: { claude: null, codex: "~/.codex-personal" } }, overrides: { [PROJECT]: "personal" } } },
+      settings: { integrated: ["codex"], accounts: { ...WORK, list: { personal: { directories: { codex: "~/.codex-personal" } } }, overrides: { [PROJECT]: "personal" } } },
     });
     await page.goto("/");
     await page.getByTestId("start-agent").click();

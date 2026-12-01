@@ -49,15 +49,18 @@
     updateSource,
   } from "$lib/plugins.svelte";
   import { lastSegment } from "$lib/paths";
-  import { core, type HarnessId, type PluginInfo, type PluginSource } from "$lib/core";
+  import { core, type AccountDirs, type HarnessId, type PluginInfo, type PluginSource } from "$lib/core";
   import { checkSetup, setup } from "$lib/setup.svelte";
   import { blocked, unsure } from "$lib/setupRows";
   import { hook, overrideOf, reapply, setEverywhere, setOverride } from "$lib/hook.svelte";
   import {
     OWN_LABEL,
+    accountHarnesses,
     accounts,
     addAccount,
+    dirFor,
     names,
+    ownDir,
     overrideOf as accountOverrideOf,
     removeAccount,
     setEverywhere as setAccountEverywhere,
@@ -67,7 +70,7 @@
   import { hookedProjects, workspace, projectLabel } from "$lib/workspace.svelte";
   import { PAST_SESSIONS, sessions, setPastSessions } from "$lib/sessions.svelte";
   import { canIntegrate, kindFor, setKind } from "$lib/sessionKind.svelte";
-  import { HARNESSES, harnessLabel, installed } from "$lib/harness.svelte";
+  import { HARNESSES, harnessLabel, harnessTag, installed } from "$lib/harness.svelte";
   import { INACTIVE_AFTER, projects, setInactiveAfter } from "$lib/projects.svelte";
   import {
     INTERFACE_FONTS,
@@ -322,23 +325,24 @@
     if (overrideOf(path) !== value) void setOverride(path, value);
   }
 
-  /** The form for an account of your own: a name, and the two directories
-      it suggests, each shown as it will be and opened for editing with
-      the pencil. A directory not opened follows the name as it is typed;
-      one that was keeps what was typed into it. */
+  /** The form for an account of your own: a name, and a directory it
+      suggests for each harness with one, each shown as it will be and
+      opened for editing with the pencil. A directory not opened follows
+      the name as it is typed; one that was keeps what was typed into it. */
   let addingAccount = $state(false);
   let accountName = $state("");
-  let ownClaude = $state<string | null>(null);
-  let ownCodex = $state<string | null>(null);
+  let ownDirs = $state<AccountDirs>({});
   let accountProblem = $state<string | null>(null);
   const suggested = $derived(suggest(accountName));
-  const claudeDir = $derived(ownClaude ?? suggested.claude ?? "");
-  const codexDir = $derived(ownCodex ?? suggested.codex ?? "");
+  const formDirs = $derived.by(() => {
+    const dirs: AccountDirs = {};
+    for (const harness of accountHarnesses()) dirs[harness] = ownDirs[harness] ?? suggested[harness] ?? "";
+    return dirs;
+  });
 
   function openAccountForm() {
     accountName = "";
-    ownClaude = null;
-    ownCodex = null;
+    ownDirs = {};
     accountProblem = null;
     addingAccount = true;
   }
@@ -347,7 +351,7 @@
       brought to it again, since the server goes into each account's state. */
   function submitAccount(e: SubmitEvent) {
     e.preventDefault();
-    const problem = addAccount(accountName, { claude: claudeDir, codex: codexDir });
+    const problem = addAccount(accountName, formDirs);
     if (problem !== null) {
       accountProblem = problem;
       return;
@@ -435,12 +439,18 @@
   }
 
   function dirsLine(name: string): string {
-    const dirs = accounts.list[name];
-    return [
-      dirs.claude === null ? null : `Claude Code ${dirs.claude}`,
-      dirs.codex === null ? null : `Codex ${dirs.codex}`,
-    ]
-      .filter(Boolean)
+    return accountHarnesses()
+      .flatMap((harness) => {
+        const dir = dirFor(name, harness);
+        return dir === undefined ? [] : [`${harnessLabel(harness)} ${dir}`];
+      })
+      .join(" · ");
+  }
+
+  /** The harnesses' own directories, the account without a name. */
+  function ownLine(): string {
+    return accountHarnesses()
+      .map((harness) => `${harnessLabel(harness)} ${ownDir(harness)}`)
       .join(" · ");
   }
 
@@ -1114,7 +1124,7 @@
                 <div class="s-card">
                   <div class="s-row" data-testid="account-row" data-account="">
                     <span class="s-name"
-                      >{OWN_LABEL}<small class="s-mono">Claude Code ~/.claude · Codex ~/.codex</small></span
+                      >{OWN_LABEL}<small class="s-mono">{ownLine()}</small></span
                     >
                   </div>
                   {#each names() as name (name)}
@@ -1145,40 +1155,30 @@
                           placeholder="Work"
                           data-testid="account-name"
                         />
-                        {#each [["claude", "Claude Code"], ["codex", "Codex"]] as [agent, what] (agent)}
-                          {@const own = agent === "claude" ? ownClaude : ownCodex}
-                          {@const dir = agent === "claude" ? claudeDir : codexDir}
+                        {#each accountHarnesses() as harness (harness)}
+                          {@const what = harnessLabel(harness)}
+                          {@const tag = harnessTag(harness)}
+                          {@const dir = formDirs[harness] ?? ""}
                           <span>{what}</span>
-                          {#if own === null}
+                          {#if ownDirs[harness] === undefined}
                             <span class="s-line">
-                              <span class="s-mono path" data-testid="account-{agent}">{dir}</span>
+                              <span class="s-mono path" data-testid="account-{tag}">{dir}</span>
                               <button
                                 type="button"
                                 class="s-quiet icon"
                                 aria-label="Change the {what} directory"
                                 title="Change the directory"
-                                onclick={() => {
-                                  if (agent === "claude") ownClaude = dir;
-                                  else ownCodex = dir;
-                                }}
-                                data-testid="account-{agent}-edit"><Icon name="edit" size={13} /></button
+                                onclick={() => (ownDirs[harness] = dir)}
+                                data-testid="account-{tag}-edit"><Icon name="edit" size={13} /></button
                               >
                             </span>
-                          {:else if agent === "claude"}
-                            <input
-                              type="text"
-                              class="s-field s-mono"
-                              aria-label="The Claude Code directory"
-                              bind:value={ownClaude}
-                              data-testid="account-claude-dir"
-                            />
                           {:else}
                             <input
                               type="text"
                               class="s-field s-mono"
-                              aria-label="The Codex directory"
-                              bind:value={ownCodex}
-                              data-testid="account-codex-dir"
+                              aria-label="The {what} directory"
+                              bind:value={ownDirs[harness]}
+                              data-testid="account-{tag}-dir"
                             />
                           {/if}
                         {/each}

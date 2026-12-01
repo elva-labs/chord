@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   OWN_LABEL,
   accountOf,
@@ -20,7 +20,9 @@ import {
   slug,
   suggest,
 } from "$lib/accounts.svelte";
-import { HARNESSES } from "$lib/harness.svelte";
+import { HARNESSES, describeHarnesses, forgetHarnesses } from "$lib/harness.svelte";
+import type { AccountDirs, HarnessId } from "$lib/core";
+import { fakeIntegrated } from "../fakeIntegrated";
 
 const sent: unknown[] = [];
 
@@ -48,7 +50,7 @@ describe("a name suggests its directories", () => {
 
   it("puts each beside the agent's own, under the home", () => {
     expect(suggest("Work")).toEqual({
-      claude: "~/.claude-work",
+      "claude-code": "~/.claude-work",
       codex: "~/.codex-work",
     });
   });
@@ -63,7 +65,7 @@ describe("adding and removing", () => {
     expect(sent).toEqual([
       {
         accounts: {
-          list: { Work: { claude: "~/.claude-work", codex: "~/.codex-work" } },
+          list: { Work: { directories: { "claude-code": "~/.claude-work", codex: "~/.codex-work" } } },
           everywhere: null,
           overrides: {},
         },
@@ -72,7 +74,7 @@ describe("adding and removing", () => {
   });
 
   it("takes a directory left blank as the agent's own", () => {
-    expect(addAccount(" Lab ", { claude: " /srv/claude ", codex: "  " })).toBeNull();
+    expect(addAccount(" Lab ", { "claude-code": " /srv/claude ", codex: "  " })).toBeNull();
     expect(names()).toEqual(["Lab"]);
     expect(dirFor("Lab", "claude-code")).toBe("/srv/claude");
     expect(dirFor("Lab", "codex")).toBeUndefined();
@@ -87,7 +89,7 @@ describe("adding and removing", () => {
     for (const own of [OWN_LABEL, OWN_LABEL.toLowerCase(), ` ${OWN_LABEL.toUpperCase()} `])
       expect(addAccount(own, suggest("x"))).toBe("Default is the harnesses' own login, so no account can be called that.");
     expect(addAccount("x".repeat(41), suggest("x"))).toMatch(/at most/);
-    expect(addAccount("Blank", { claude: "", codex: null })).toMatch(
+    expect(addAccount("Blank", { "claude-code": "", codex: undefined })).toMatch(
       /at least one harness/,
     );
     expect(names()).toEqual(["Work"]);
@@ -138,8 +140,8 @@ describe("which account a project runs under", () => {
 
   it("lists every account's directories for the agents' state", () => {
     expect(dirsOf()).toEqual([
-      { claude: "~/.claude-lab", codex: "~/.codex-lab" },
-      { claude: "~/.claude-work", codex: "~/.codex-work" },
+      { "claude-code": "~/.claude-lab", codex: "~/.codex-lab" },
+      { "claude-code": "~/.claude-work", codex: "~/.codex-work" },
     ]);
   });
 });
@@ -190,8 +192,8 @@ describe("taking the core's word", () => {
   it("keeps what is well formed and drops a choice the list does not hold", () => {
     adoptAccounts({
       list: {
-        Work: { claude: "~/.claude-work", codex: null },
-        Bad: "nope" as unknown as { claude: null; codex: null },
+        Work: { directories: { "claude-code": "~/.claude-work" } },
+        Bad: "nope" as unknown as { directories: {} },
       },
       everywhere: "Gone",
       overrides: { [A]: "Work", [B]: "Gone", "/c": null },
@@ -214,11 +216,11 @@ describe("taking the core's word", () => {
 
 /** The accounts the pins hold, as the core hands them to the window. */
 const PINNED = {
-  Both: { claude: "~/.claude-work", codex: "~/.codex-work" },
-  "Claude alone": { claude: "~/.claude-solo", codex: null },
-  "Codex alone": { claude: null, codex: "~/.codex-solo" },
-  Home: { claude: "~", codex: "~/.codex-home" },
-  Windows: { claude: "C:\\Users\\ada\\.claude-win", codex: "D:\\codex" },
+  Both: { directories: { "claude-code": "~/.claude-work", codex: "~/.codex-work" } },
+  "Claude alone": { directories: { "claude-code": "~/.claude-solo" } },
+  "Codex alone": { directories: { codex: "~/.codex-solo" } },
+  Home: { directories: { "claude-code": "~", codex: "~/.codex-home" } },
+  Windows: { directories: { "claude-code": "C:\\Users\\ada\\.claude-win", codex: "D:\\codex" } },
 };
 
 describe("the directory an account names for each harness", () => {
@@ -239,5 +241,65 @@ describe("the directory an account names for each harness", () => {
       Windows: { "claude-code": "C:\\Users\\ada\\.claude-win", codex: "D:\\codex" },
       Gone: { "claude-code": undefined, codex: undefined },
     });
+  });
+});
+
+describe("a harness the window learns of from the core", () => {
+  /** The two harnesses of today and a third, described as the core would. */
+  function withThird() {
+    const today = fakeIntegrated().harnesses();
+    forgetHarnesses();
+    describeHarnesses([
+      ...today,
+      { ...today[1], id: "third" as HarnessId, product: "Third", name: "Third", binary: "third", dirVar: "THIRD_HOME", defaultDir: ".third" },
+    ]);
+  }
+
+  afterEach(() => {
+    forgetHarnesses();
+    describeHarnesses(fakeIntegrated().harnesses());
+  });
+
+  it("has its directory kept, answered by its id and sent back as it came", () => {
+    withThird();
+    adoptAccounts({
+      list: {
+        Work: { directories: { "claude-code": "~/.claude-work", third: "~/.third-work" } as AccountDirs },
+        "Third alone": { directories: { third: "~/.third-solo" } as AccountDirs },
+      },
+      everywhere: null,
+      overrides: {},
+    });
+    const third = "third" as HarnessId;
+    expect(dirFor("Work", third)).toBe("~/.third-work");
+    expect(dirFor("Work", "codex")).toBeUndefined();
+    expect(dirFor("Third alone", third)).toBe("~/.third-solo");
+    expect(dirFor("Third alone", "claude-code")).toBeUndefined();
+    expect(dirFor(null, third)).toBeUndefined();
+    expect(suggest("Lab")).toEqual({ "claude-code": "~/.claude-lab", codex: "~/.codex-lab", third: "~/.third-lab" });
+    setEverywhere("Work");
+    expect(sent).toEqual([
+      {
+        accounts: {
+          list: {
+            Work: { directories: { "claude-code": "~/.claude-work", third: "~/.third-work" } },
+            "Third alone": { directories: { third: "~/.third-solo" } },
+          },
+          everywhere: "Work",
+          overrides: {},
+        },
+      },
+    ]);
+  });
+
+  it("answers no other harness's directory for a harness the account does not name", () => {
+    adoptAccounts({
+      list: { Work: { directories: { "claude-code": "~/.claude-work", unknown: "~/.unknown" } as AccountDirs } },
+      everywhere: null,
+      overrides: {},
+    });
+    expect(dirFor("Work", "codex")).toBeUndefined();
+    expect(dirFor("Work", "unknown" as HarnessId)).toBe("~/.unknown");
+    expect(accountsSettings().list.Work).toEqual({ directories: { "claude-code": "~/.claude-work", unknown: "~/.unknown" } });
   });
 });

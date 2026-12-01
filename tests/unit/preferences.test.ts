@@ -307,7 +307,7 @@ describe("followSettings", () => {
       ...DEFAULTS,
       palette: "indigo",
       accounts: {
-        list: { Work: { claude: null, codex: "~/.codex-work" } },
+        list: { Work: { directories: { codex: "~/.codex-work" } } },
         everywhere: null,
         overrides: { "/p": "Work" },
       },

@@ -1,9 +1,12 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/svelte";
 import Settings from "$lib/components/Settings.svelte";
 import { openSettings } from "$lib/settings.svelte";
 import { adoptAccounts, reset as resetAccounts } from "$lib/accounts.svelte";
 import { reset as resetHook } from "$lib/hook.svelte";
+import { describeHarnesses, forgetHarnesses } from "$lib/harness.svelte";
+import type { AccountDirs, HarnessId } from "$lib/core";
+import { fakeIntegrated } from "../fakeIntegrated";
 import { reset as resetWorkspace } from "$lib/workspace.svelte";
 
 vi.mock("$lib/platform", () => ({ isMac: () => true, isWindows: () => false }));
@@ -36,9 +39,9 @@ beforeEach(() => {
 function adopt() {
   adoptAccounts({
     list: {
-      Both: { claude: "~/.claude-work", codex: "~/.codex-work" },
-      "Claude alone": { claude: "~/.claude-solo", codex: null },
-      "Codex alone": { claude: null, codex: "~/.codex-solo" },
+      Both: { directories: { "claude-code": "~/.claude-work", codex: "~/.codex-work" } },
+      "Claude alone": { directories: { "claude-code": "~/.claude-solo" } },
+      "Codex alone": { directories: { codex: "~/.codex-solo" } },
     },
     everywhere: null,
     overrides: {},
@@ -133,7 +136,58 @@ describe("the accounts in the settings", () => {
     expect(sent).toEqual([
       {
         accounts: {
-          list: { "Elva Labs": { claude: null, codex: "~/.codex-elva" } },
+          list: { "Elva Labs": { directories: { codex: "~/.codex-elva" } } },
+          everywhere: null,
+          overrides: {},
+        },
+      },
+    ]);
+  });
+});
+
+describe("the accounts in the settings with a third harness described", () => {
+  afterEach(() => {
+    forgetHarnesses();
+    describeHarnesses(fakeIntegrated().harnesses());
+  });
+
+  it("draws a directory and a pencil for it after the others, in the order described", async () => {
+    const today = fakeIntegrated().harnesses();
+    forgetHarnesses();
+    describeHarnesses([
+      ...today,
+      { ...today[1], id: "third" as HarnessId, product: "Third", name: "Third", binary: "third", dirVar: "THIRD_HOME", defaultDir: ".third" },
+    ]);
+    adoptAccounts({
+      list: { Work: { directories: { "claude-code": "~/.claude-work", third: "~/.third-work" } as AccountDirs } },
+      everywhere: null,
+      overrides: {},
+    });
+    await openAccounts();
+    expect(screen.getAllByTestId("account-row").map((row) => row.textContent?.replace(/\s+/g, " ").trim())).toEqual([
+      "DefaultClaude Code ~/.claude · Codex ~/.codex · Third ~/.third",
+      "WorkClaude Code ~/.claude-work · Third ~/.third-work Remove",
+    ]);
+    await fireEvent.click(screen.getByTestId("account-add-open"));
+    await fireEvent.input(screen.getByTestId("account-name"), { target: { value: "Lab" } });
+    await fireEvent.click(screen.getByTestId("account-third-edit"));
+    expect(focusOrder()).toEqual([
+      "input account-name placeholder=Work value=Lab",
+      "button account-claude-edit label=Change the Claude Code directory",
+      "button account-codex-edit label=Change the Codex directory",
+      "input account-third-dir label=The Third directory value=~/.third-lab",
+      "button account-add",
+      "button account-cancel",
+    ]);
+    await fireEvent.input(screen.getByTestId("account-third-dir"), { target: { value: "/srv/third" } });
+    await fireEvent.submit(screen.getByTestId("account-form"));
+    expect(sent).toEqual([
+      {
+        accounts: {
+          list: {
+            Work: { directories: { "claude-code": "~/.claude-work", third: "~/.third-work" } },
+            Lab: { directories: { "claude-code": "~/.claude-lab", codex: "~/.codex-lab", third: "/srv/third" } },
+          },
           everywhere: null,
           overrides: {},
         },

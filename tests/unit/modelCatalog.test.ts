@@ -66,7 +66,7 @@ describe("reading Codex's models where no session has listed them", () => {
   beforeEach(() => {
     asked.length = 0;
     answer = async () => ({ models: [SOL] });
-    adoptAccounts({ list: { work: { claude: null, codex: "~/.codex-work" } }, everywhere: null, overrides: { "/w": "work" } });
+    adoptAccounts({ list: { work: { directories: { codex: "~/.codex-work" } } }, everywhere: null, overrides: { "/w": "work" } });
     (window as unknown as { __CHORD_CORE__: unknown }).__CHORD_CORE__ = {
       codexModels: (project: string, configDir?: string) => {
         asked.push({ project, configDir });

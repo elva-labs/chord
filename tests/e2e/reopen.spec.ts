@@ -107,7 +107,7 @@ async function spokenTerminal(page: Page) {
 test("draws what a session reopened as a conversation said before, under its account, with a message sent at once", async ({ page }) => {
   await installFakeCore(page, {
     open: [PROJECT],
-    settings: { accounts: { list: { Work: { claude: "~/.claude-work", codex: null } }, everywhere: null, overrides: { [PROJECT]: "Work" } } },
+    settings: { accounts: { list: { Work: { directories: { "claude-code": "~/.claude-work" } } }, everywhere: null, overrides: { [PROJECT]: "Work" } } },
   });
   await page.goto("/");
   await page.locator(`[data-row="project:${PROJECT}"]`).getByTestId("project-new-session").click();

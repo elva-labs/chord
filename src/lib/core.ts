@@ -133,13 +133,15 @@ export interface Setup {
   fromLoginShell: boolean;
 }
 
-/** The directories of one account: where Claude Code keeps its
-    configuration and where Codex keeps its home, either null for the
-    agent's own. Spelled as the user wrote them, `~` standing for the home
-    of the machine the session runs on. */
-export interface AccountDirs {
-  claude: string | null;
-  codex: string | null;
+/** The directories of one account by harness id: where each harness the
+    account names one for keeps its configuration. A harness left out runs
+    on its own. Spelled as the user wrote them, `~` standing for the home of
+    the machine the session runs on. */
+export type AccountDirs = Partial<Record<HarnessId, string>>;
+
+/** One account as the settings hold it. */
+export interface StoredAccount {
+  directories: AccountDirs;
 }
 
 /** An agent and the name of one of its models. */
@@ -1915,7 +1917,7 @@ export interface Settings {
       that say otherwise, each naming an account or null for the
       harnesses' own. */
   accounts: {
-    list: Record<string, AccountDirs>;
+    list: Record<string, StoredAccount>;
     everywhere: string | null;
     overrides: Record<string, string | null>;
   };
@@ -2219,11 +2221,11 @@ export interface Core {
       history the core does not read. Rejects where the agent could not
       read it, as for a thread Codex does not know. */
   integratedHistory(options: IntegratedHistoryOptions): Promise<IntegratedHistory | null>;
-  /** The agents installed for each harness, read on the project's machine:
-      Claude Code's under the account whose directory is `claudeDir`, or
-      its own, then the project's, then Codex's roles under `codexHome`, or
-      its own. */
-  installedAgents(project: string, claudeDir?: string, codexHome?: string): Promise<InstalledAgent[]>;
+  /** The agents installed for each harness, harness by harness, read on
+      the project's machine under the harness's directory for the account,
+      or its own: Claude Code's own, then the project's, then Codex's
+      roles. */
+  installedAgents(project: string, account: AccountDirs): Promise<InstalledAgent[]>;
   /** The models Codex offers the account whose home is `configDir`, read
       by a Codex of the core's own on the project's machine, which takes a
       second or two. Rejects where Codex cannot be started or will not list
@@ -2420,14 +2422,14 @@ export interface Core {
       change to the files is not told; it shows on the next read. */
   onRunChanged(handler: (changed: { lead: string }) => void): Promise<() => void>;
   /** Adds an entry to a session's usage log, where its project is. With
-      `transcript`, for a turn of a Claude Code session in a terminal, the
-      core reads the turn's tokens and the context from the conversation's
-      transcript. */
+      `transcript`, for a turn of a session in a terminal, the core reads
+      the turn's tokens and the context from the conversation's transcript
+      where the harness's records hold them. */
   usageLog(
     project: string,
     token: string,
     entry: Record<string, unknown>,
-    transcript?: { cwd?: string; session: string; configDir?: string },
+    transcript?: { agent: HarnessId; cwd?: string; session: string; configDir?: string },
   ): Promise<void>;
   /** How a session's conversation is taken up again, judged where its
       project is: whole, or fresh from the briefing the answer holds. */
@@ -2898,8 +2900,8 @@ const tauriCore: Core = {
   integratedSnapshot: (id) => invoke<IntegratedSnapshot>("integrated_snapshot", { id }),
   integratedHistory: (options) =>
     invoke<IntegratedHistory | null>("integrated_history", { ...options }),
-  installedAgents: (project, claudeDir, codexHome) =>
-    invoke<InstalledAgent[]>("installed_agents", { project, claudeDir, codexHome }),
+  installedAgents: (project, account) =>
+    invoke<InstalledAgent[]>("installed_agents", { project, account }),
   codexModels: (project, configDir) => invoke<CodexModels>("codex_models", { project, configDir }),
   codexProfiles: (project, configDir) =>
     invoke<CodexProfile[]>("codex_profiles", { project, configDir }),

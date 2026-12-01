@@ -2284,7 +2284,7 @@ describe("what a resumed session said before", () => {
     const conversation = conversationOf(row.key);
     expect(conversation.earlier).toBe("loading");
     expect(conversation.began).toMatchObject({ after: null });
-    adoptAccounts({ list: { Work: { claude: "~/.claude-work", codex: null } }, everywhere: null, overrides: {} });
+    adoptAccounts({ list: { Work: { directories: { "claude-code": "~/.claude-work" } } }, everywhere: null, overrides: {} });
     adoptWorkflows({ list: [defaultWorkflow()], default: null, overrides: {} });
     await launching;
     await vi.waitFor(() => expect(conversation.earlier).toBe("read"));
@@ -4077,7 +4077,7 @@ describe("a running Claude Code session whose figure to compact at changed", () 
       },
       true,
     );
-    adoptAccounts({ list: { Work: { claude: "~/.claude-work", codex: null } }, everywhere: null, overrides: {} });
+    adoptAccounts({ list: { Work: { directories: { "claude-code": "~/.claude-work" } } }, everywhere: null, overrides: {} });
     const worktree = `${PROJECT}/.claude/worktrees/fix`;
     const made = create(PROJECT, null, "claude-code", worktree, null, "sonnet", "Work", defaultWorkflow(), "integrated");
     await launch(made.key);
