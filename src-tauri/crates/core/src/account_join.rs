@@ -13,7 +13,7 @@
 //! chain of rotation statements leads to from the ASPK it trusts. Any
 //! other ASPK is [`Error::Reset`]: the account was reset on another machine
 //! or the server is lying, and the user is asked before anything is kept;
-//! see [`crate::account_keys::forget`]. The key, the chain end and the
+//! see [`crate::account_keys::retire`]. The key, the chain end and the
 //! epoch keys it opens are saved together under the store's lock, judged
 //! against the record as it is then, with no network call in between.
 //!

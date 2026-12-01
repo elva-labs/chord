@@ -982,3 +982,390 @@ fn a_pairing_is_answered_once_whatever_the_server_says_of_it() {
     );
     assert_eq!(answers(), 1);
 }
+
+/// Holds the first request `matches` picks until released, with no lock
+/// held, so that another thread can go on meanwhile.
+struct Gate {
+    reached: std::sync::mpsc::Receiver<()>,
+    release: std::sync::mpsc::Sender<()>,
+}
+
+impl Gate {
+    fn on(
+        server: &Server,
+        matches: impl Fn(&crate::account_api::fake::Sent) -> bool + Send + Sync + 'static,
+    ) -> Gate {
+        let (reach, reached) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let held = std::sync::Mutex::new(Some((reach, released)));
+        server.hook(move |sent| {
+            if matches(sent) {
+                let taken = held.lock().unwrap().take();
+                if let Some((reach, released)) = taken {
+                    reach.send(()).unwrap();
+                    released.recv().unwrap();
+                }
+            }
+        });
+        Gate { reached, release }
+    }
+
+    fn reached(&self) {
+        self.reached.recv().unwrap();
+    }
+
+    fn release(&self) {
+        self.release.send(()).unwrap();
+    }
+}
+
+fn api_of(machine: &Machine, fake: &Fake) -> crate::account_api::Api {
+    crate::account_api::Api::of_sign_in(std::sync::Arc::new(machine.client.clone()), fake.clone())
+        .unwrap()
+}
+
+fn this_device(n: u8) -> crate::account_keys::ThisDevice<'static> {
+    crate::account_keys::ThisDevice {
+        id: id(n),
+        name: NAME,
+        platform: Platform::Macos,
+    }
+}
+
+#[test]
+fn a_lost_key_resets_the_account_and_sets_it_up_again() {
+    use crate::account_keys::{reset, Error as KeysError};
+    let (fake, server, keyed) = world();
+    let holder = Machine::holder(2, &fake, &server, &keyed);
+    assert_eq!(
+        reset(&api_of(&holder, &fake), &holder.client, &this_device(2)),
+        Err(KeysError::KeyHeld)
+    );
+    assert_eq!(server.state().resets, 0);
+
+    let joiner = Machine::joiner(5, &fake);
+    let listed = server.state().devices[&id(2)].clone();
+    server.state().devices.insert(id(5), listed);
+    let answer = reset(&api_of(&joiner, &fake), &joiner.client, &this_device(5));
+    assert_eq!(answer, Ok(Keys::Made));
+    let state = server.state();
+    assert_eq!(state.resets, 1);
+    let keys = state.keys.as_ref().unwrap();
+    assert_ne!(keys.aspk, keyed.keys.aspk);
+    assert!(state.removed.contains(&id(2)));
+    // The resetting machine keeps its token, and sets the account up.
+    assert!(!state.removed.contains(&id(5)));
+    assert!(state.devices.contains_key(&id(5)));
+    let record = joiner.record();
+    assert_eq!(record.key().unwrap().derive(&account()).aspk(), keys.aspk);
+    assert!(record.key_unshown());
+}
+
+#[test]
+fn a_key_taken_while_a_reset_waits_is_kept_and_the_reset_refused() {
+    use crate::account_keys::{reset, Error as KeysError};
+    let (fake, server, keyed) = world();
+    let joiner = Machine::joiner(5, &fake);
+    let gate = Gate::on(&server, |sent| {
+        sent.method == Method::Post && sent.path() == "/v1/devices"
+    });
+    std::thread::scope(|scope| {
+        let text = keyed.key.to_text();
+        let keys = keyed.keys.clone();
+        let client = joiner.restarted(&fake);
+        let joined =
+            scope.spawn(move || join_with_key(&client, &text, &keys, NAME, Platform::Macos));
+        // The key is kept, and the registration holds the lock.
+        gate.reached();
+        let other = joiner.restarted(&fake);
+        let resetting = scope.spawn(move || {
+            let api = crate::account_api::Api::of_sign_in(
+                std::sync::Arc::new(other.clone()),
+                fake.clone(),
+            )
+            .unwrap();
+            reset(&api, &other, &this_device(5))
+        });
+        gate.release();
+        assert_eq!(joined.join().unwrap(), Ok(()));
+        assert_eq!(resetting.join().unwrap(), Err(KeysError::KeyHeld));
+    });
+    assert_eq!(server.state().resets, 0);
+    assert_joined(&joiner, &server, &keyed);
+}
+
+#[test]
+fn a_key_typed_while_a_reset_is_sent_never_registers_under_the_deleted_keys() {
+    use crate::account_keys::reset;
+    let (fake, server, keyed) = world();
+    let joiner = Machine::joiner(5, &fake);
+    let gate = Gate::on(&server, |sent| {
+        sent.method == Method::Post && sent.path() == "/v1/account/reset"
+    });
+    std::thread::scope(|scope| {
+        let client = joiner.restarted(&fake);
+        let api = api_of(&joiner, &fake);
+        let resetting = scope.spawn(move || reset(&api, &client, &this_device(5)));
+        // The reset holds the lock and is on the wire.
+        gate.reached();
+        let text = keyed.key.to_text();
+        let keys = keyed.keys.clone();
+        let client = joiner.restarted(&fake);
+        let typed =
+            scope.spawn(move || join_with_key(&client, &text, &keys, NAME, Platform::Macos));
+        gate.release();
+        let reset = resetting.join().unwrap();
+        let typed = typed.join().unwrap();
+        // Whichever took the lock first after the reset, the deleted
+        // keys never leave this machine registered under them.
+        assert!(typed.is_err(), "{typed:?}");
+        assert!(
+            matches!(reset, Ok(Keys::Made) | Ok(Keys::Gone)),
+            "{reset:?}"
+        );
+    });
+    let record = joiner.record();
+    let state = server.state();
+    assert_eq!(state.resets, 1);
+    match &state.keys {
+        Some(made) => {
+            assert_eq!(record.key().unwrap().derive(&account()).aspk(), made.aspk);
+        }
+        None => assert!(!state.devices.contains_key(&id(5))),
+    }
+}
+
+#[test]
+fn a_machine_that_finds_its_account_reset_sets_it_up_again_once_confirmed() {
+    use crate::account_keys::{ask, retire, set_up_again};
+    let (fake, server, keyed) = world();
+    let holder = Machine::holder(2, &fake, &server, &keyed);
+    let mut removed = crate::account_crypto::rotation::RemovedDevices::default();
+    removed.insert(id(8));
+    holder
+        .store
+        .update(&account(), |r| {
+            r.remember_removed(&removed);
+            r.started_pairings_mut().start(id(40), NOW);
+            Ok(())
+        })
+        .unwrap();
+    server.state().keys = None;
+    let api = api_of(&holder, &fake);
+    assert_eq!(ask(&api, &holder.store, &account()), Ok(Keys::Gone));
+    let confirmed = *holder.record().trusted().unwrap();
+    assert_eq!(
+        set_up_again(&api, &holder.store, &account(), &this_device(2), &confirmed),
+        Ok(Keys::Made)
+    );
+    let record = holder.record();
+    let made = server.state().keys.clone().unwrap();
+    assert_eq!(record.key().unwrap().derive(&account()).aspk(), made.aspk);
+    assert_eq!(record.trusted().unwrap().aspk, made.aspk);
+    assert_eq!(record.highest_seen(), 1);
+    // What retiring keeps in place, and the keys it set aside.
+    assert!(record.removed().contains(&id(8)));
+    assert!(record.tokens().is_some());
+    assert!(!record.started_pairings().is_empty());
+    let [retired] = record.retired() else {
+        panic!("one set of keys retired");
+    };
+    assert_eq!(
+        retired.key.as_ref().unwrap().as_bytes(),
+        keyed.key.as_bytes()
+    );
+    assert_eq!(retired.trusted, confirmed);
+    assert_eq!(retired.highest_seen, 1);
+    assert_eq!(retired.epoch_keys.as_ref().unwrap().latest().epoch(), 1);
+
+    // A confirmation for the old keys no longer retires anything.
+    assert!(retire(&holder.store, &account(), &confirmed).is_err());
+    assert_eq!(holder.record().trusted().unwrap().aspk, made.aspk);
+    assert_eq!(holder.record().retired().len(), 1);
+}
+
+#[test]
+fn a_machine_that_finds_other_keys_joins_them_once_confirmed() {
+    use crate::account_keys::{ask, join_instead};
+    let (fake, server, keyed) = world();
+    let holder = Machine::holder(2, &fake, &server, &keyed);
+    let other = Keyed::new();
+    server.state().keys = Some(other.keys.clone());
+    let api = api_of(&holder, &fake);
+    let Ok(Keys::NotHeld(keys)) = ask(&api, &holder.store, &account()) else {
+        panic!("the keys are not held");
+    };
+    let text = other.key.to_text();
+    assert_eq!(
+        join_with_key(&holder.client, &text, &keys, NAME, Platform::Macos),
+        Err(Error::Reset)
+    );
+    let confirmed = *holder.record().trusted().unwrap();
+    let Ok(Keys::NotHeld(keys)) = join_instead(&api, &holder.store, &account(), &confirmed) else {
+        panic!("the keys are still there to join");
+    };
+    assert!(holder.record().key().is_none());
+    join_with_key(&holder.client, &text, &keys, NAME, Platform::Macos).unwrap();
+    assert_joined(&holder, &server, &other);
+}
+
+#[test]
+fn two_confirmed_set_ups_at_once_keep_one_new_key() {
+    use crate::account_keys::set_up_again;
+    let (fake, server, keyed) = world();
+    let holder = Machine::holder(2, &fake, &server, &keyed);
+    server.state().keys = None;
+    let confirmed = *holder.record().trusted().unwrap();
+    let (put, first_put) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let gate = std::sync::Mutex::new(Some((put, released)));
+    server.hook(move |sent| {
+        if sent.method == Method::Put {
+            let taken = gate.lock().unwrap().take();
+            if let Some((put, released)) = taken {
+                put.send(()).unwrap();
+                released.recv().unwrap();
+            }
+        }
+    });
+    let answers = std::thread::scope(|scope| {
+        let first_client = holder.restarted(&fake);
+        let first_store = first_client.store().clone();
+        let first_api =
+            crate::account_api::Api::of_sign_in(std::sync::Arc::new(first_client), fake.clone())
+                .unwrap();
+        let first = scope.spawn(move || {
+            set_up_again(
+                &first_api,
+                &first_store,
+                &account(),
+                &this_device(2),
+                &confirmed,
+            )
+        });
+        // The first run has forgotten the old keys and is sending new ones.
+        first_put.recv().unwrap();
+        let second_client = holder.restarted(&fake);
+        let second = set_up_again(
+            &api_of(&holder, &fake),
+            second_client.store(),
+            &account(),
+            &this_device(2),
+            &confirmed,
+        );
+        release.send(()).unwrap();
+        [first.join().unwrap(), second]
+    });
+    assert!(answers.contains(&Ok(Keys::Made)), "{answers:?}");
+    for answer in &answers {
+        assert!(matches!(answer, Ok(Keys::Made | Keys::Held)), "{answers:?}");
+    }
+    let made = server.state().keys.clone().unwrap();
+    let record = holder.record();
+    assert_eq!(record.key().unwrap().derive(&account()).aspk(), made.aspk);
+    assert!(record.pending_keys().is_none());
+}
+
+#[test]
+fn a_poll_and_a_restarted_finish_at_once_both_end_joined() {
+    let (fake, server, keyed) = world();
+    let holder = Machine::holder(2, &fake, &server, &keyed);
+    let joiner = Machine::joiner(5, &fake);
+    let mut joining = start_pairing(&joiner.client, &keyed.keys, Platform::Macos, NOW).unwrap();
+    let pairing = *joining.pairing();
+    answer_with(&holder, &pairing, &joining.code());
+    let finish = format!("/v1/pairings/{pairing}/finish");
+    let gate = Gate::on(&server, move |sent| sent.path() == finish);
+    std::thread::scope(|scope| {
+        let client = &joiner.client;
+        let first =
+            scope.spawn(move || poll_pairing(client, &mut joining, NAME, Platform::Macos, NOW));
+        // The key is kept and registered, and telling the server is held.
+        gate.reached();
+        let other = joiner.restarted(&fake);
+        assert_eq!(finish_opened(&other, NAME, Platform::Macos), Ok(true));
+        gate.release();
+        assert_eq!(first.join().unwrap(), Ok(Status::Joined));
+    });
+    assert_joined(&joiner, &server, &keyed);
+    assert_eq!(
+        server.state().pairings[&pairing].state,
+        PairingState::Joined
+    );
+    assert!(joiner.record().started_pairings().is_empty());
+}
+
+#[test]
+fn not_me_while_an_approval_reads_the_devices_stops_the_answer() {
+    use approve::{approve, not_me};
+    let (fake, server, keyed) = world();
+    let holder = Machine::holder(2, &fake, &server, &keyed);
+    let joiner = Machine::joiner(5, &fake);
+    let joining = start_pairing(&joiner.client, &keyed.keys, Platform::Macos, NOW).unwrap();
+    let seen = seen_by(&holder, joining.pairing());
+    let gate = Gate::on(&server, |sent| {
+        sent.method == Method::Get && sent.path() == "/v1/devices"
+    });
+    std::thread::scope(|scope| {
+        let client = holder.restarted(&fake);
+        let (pairing, code) = (seen.clone(), joining.code());
+        let approving = scope.spawn(move || approve(&client, &pairing, &code, NOW));
+        // The approval has checked the record and is reading the devices.
+        gate.reached();
+        let declined = not_me(&holder.restarted(&fake), &seen).unwrap();
+        assert!(!declined.suggest_new_key);
+        gate.release();
+        assert_eq!(approving.join().unwrap(), Err(Error::Removed));
+    });
+    assert!(holder.record().approvals().is_empty());
+    assert_eq!(
+        server.state().pairings[joining.pairing()].state,
+        PairingState::Declined
+    );
+    assert!(!writes(&server)
+        .iter()
+        .any(|(_, path)| path.ends_with("/answer")));
+}
+
+#[test]
+fn an_outcome_read_while_the_record_changes_is_read_again() {
+    use approve::{approve, outcome, Outcome};
+    let (fake, server, keyed) = world();
+    let holder = Machine::holder(2, &fake, &server, &keyed);
+    let joiner = Machine::joiner(5, &fake);
+    let joining = start_pairing(&joiner.client, &keyed.keys, Platform::Macos, NOW).unwrap();
+    let pairing = *joining.pairing();
+    let seen = seen_by(&holder, &pairing);
+    approve(&holder.client, &seen, &other_code(&joining.code()), NOW).unwrap();
+    server.state().pairings.get_mut(&pairing).unwrap().state = PairingState::Mismatch;
+    let path = format!("/v1/pairings/{pairing}");
+    let gate = Gate::on(&server, move |sent| sent.path() == path);
+    let reads = || {
+        server
+            .state()
+            .calls
+            .iter()
+            .filter(|(method, path)| *method == Method::Get && path.ends_with(&pairing.to_string()))
+            .count()
+    };
+    let before = reads();
+    std::thread::scope(|scope| {
+        let client = holder.restarted(&fake);
+        let reading = scope.spawn(move || outcome(&client, &pairing));
+        gate.reached();
+        let mut removed = crate::account_crypto::rotation::RemovedDevices::default();
+        removed.insert(id(9));
+        holder
+            .store
+            .update(&account(), |r| {
+                r.remember_removed(&removed);
+                Ok(())
+            })
+            .unwrap();
+        gate.release();
+        assert_eq!(reading.join().unwrap(), Ok(Outcome::Mismatch));
+    });
+    assert_eq!(reads() - before, 2);
+    assert!(holder.record().approvals().get(&pairing).is_none());
+    assert!(holder.record().removed().contains(&id(9)));
+}

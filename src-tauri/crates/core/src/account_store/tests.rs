@@ -953,7 +953,7 @@ fn pending_registration_reads_in_the_build_before_and_survives_its_write() {
     not(target_env = "musl")
 ))]
 #[test]
-fn a_fresh_sign_in_can_set_up_after_the_user_clears_a_reset_accounts_keys() {
+fn a_fresh_sign_in_can_set_up_after_the_user_retires_a_reset_accounts_keys() {
     use crate::account_api::fake::machine::World;
     use crate::account_crypto::wire::{CreateKeys, Device, Platform};
     use crate::account_keys::{ask, set_up, Keys, ThisDevice};
@@ -964,16 +964,12 @@ fn a_fresh_sign_in_can_set_up_after_the_user_clears_a_reset_accounts_keys() {
         .fake
         .answer(404, &serde_json::json!({"error":"no_keys"}));
     assert_eq!(ask(&api, &world.store, &account).unwrap(), Keys::Gone);
-    let mut record = world.record();
+    let record = world.record();
     let refresh = Zeroizing::new(record.tokens().unwrap().refresh().to_string());
-    // The reset confirmation's owner clears the retained key and epochs.
-    // Writing its resulting record directly keeps that separate operation
-    // outside this test's first-machine setup path.
-    record.key = None;
-    record.trusted = None;
-    record.epoch_keys = None;
-    record.highest_seen = 0;
-    write_account(&world.chain, &record).unwrap();
+    world
+        .store
+        .retire_keys(&account, record.trusted().unwrap())
+        .unwrap();
     world.fake.serve(|sent| {
         if sent.method == crate::account_signin::http::Method::Get {
             Ok((
@@ -1092,4 +1088,47 @@ fn approvals_read_in_the_build_before_and_survive_its_write() {
     flag[40] = 2;
     let bad = framed(&[(1, id(1).as_bytes()), (6, &[0; 4]), (15, &flag)]);
     assert!(record::decode_account(&id(1), &bad).is_err());
+}
+
+/// A record holding nothing live, with one set of keys retired for a reset:
+/// key 0x0a.., unshown, trusted at epoch 1 under ASPK 0x0b.., highest epoch
+/// 1, and the key of epoch 1, 0x0c...
+const RETIRED_RECORD: &str = "43484143010000008901000000100101010101010101010101010101010106000000040000000007000000001000000061030a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a000000010b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0000000100000001000000010c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c";
+
+#[test]
+fn retired_keys_read_in_the_build_before_and_survive_its_write() {
+    let bytes = hex::decode(RETIRED_RECORD).unwrap();
+    let record = record::decode_account(&id(1), &bytes).unwrap();
+    assert!(record.key().is_none() && record.trusted().is_none());
+    assert_eq!(record.highest_seen(), 0);
+    let [retired] = record.retired() else {
+        panic!("one set of keys retired");
+    };
+    assert_eq!(retired.key.as_ref().unwrap().as_bytes(), &[0x0a; 16]);
+    assert!(retired.unshown);
+    assert_eq!(retired.trusted, chain(1, 0x0b));
+    assert_eq!(retired.highest_seen, 1);
+    let epochs = retired.epoch_keys.as_ref().unwrap();
+    assert_eq!(epochs.latest().epoch(), 1);
+    assert_eq!(epochs.latest().as_bytes(), &[0x0c; 32]);
+    assert!(!format!("{record:?}").contains("0a, 0a"));
+    assert_eq!(state(&record), bytes);
+    let fields = record::fields(&bytes);
+    let (known, new): (Vec<_>, Vec<_>) = fields.iter().partition(|(tag, _)| *tag <= 13);
+    let mut previous = record::decode_account(&id(1), &framed(&known)).unwrap();
+    assert!(previous.retired().is_empty());
+    previous.unknown = new
+        .iter()
+        .map(|(tag, value)| (*tag, Zeroizing::new(value.to_vec())))
+        .collect();
+    assert_eq!(state(&previous), bytes);
+    let entry = &fields.iter().find(|(tag, _)| *tag == 16).unwrap().1;
+    let mut flags = entry.to_vec();
+    flags[0] = 4;
+    let mut short = entry.to_vec();
+    short.pop();
+    for bad in [flags, short] {
+        let bad = framed(&[(1, id(1).as_bytes()), (6, &[0; 4]), (16, &bad)]);
+        assert!(record::decode_account(&id(1), &bad).is_err());
+    }
 }

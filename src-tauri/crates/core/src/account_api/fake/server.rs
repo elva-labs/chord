@@ -21,9 +21,6 @@ use crate::account_signin::http::Method;
 /// How long a pairing lives, in seconds.
 pub(crate) const PAIRING_LIFETIME: u64 = 600;
 
-/// Runs before a request is answered, outside the server's lock, so that
-/// it may wait on a gate.
-pub(crate) type Hook = Arc<dyn Fn(&Sent) + Send + Sync>;
 /// Changes a pairing as the joining machine reads it.
 pub(crate) type Tamper = Box<dyn FnMut(&mut Pairing) + Send>;
 
@@ -47,7 +44,7 @@ pub(crate) struct State {
 #[derive(Clone, Default)]
 pub(crate) struct Server {
     pub state: Arc<Mutex<State>>,
-    hook: Arc<Mutex<Option<Hook>>>,
+    fake: Arc<Mutex<Option<Fake>>>,
 }
 
 fn json(status: u16, body: &impl Serialize) -> Scripted {
@@ -72,22 +69,23 @@ impl Server {
     pub(crate) fn serve(&self, fake: &Fake) {
         let server = self.clone();
         fake.serve(move |sent| server.answer(sent));
+        *self.fake.lock().unwrap() = Some(fake.clone());
     }
 
     pub(crate) fn state(&self) -> std::sync::MutexGuard<'_, State> {
         self.state.lock().unwrap()
     }
 
-    /// Runs `hook` before each request is answered.
+    /// Runs `hook` before each request is answered, with no lock held, so
+    /// that it may wait on a gate while other requests go through.
     pub(crate) fn hook(&self, hook: impl Fn(&Sent) + Send + Sync + 'static) {
-        *self.hook.lock().unwrap() = Some(Arc::new(hook));
+        let fake = self.fake.lock().unwrap();
+        fake.as_ref()
+            .expect("the server serves a fake")
+            .before(hook);
     }
 
     fn answer(&self, sent: &Sent) -> Scripted {
-        let hook = self.hook.lock().unwrap().clone();
-        if let Some(hook) = hook {
-            hook(sent);
-        }
         let mut state = self.state();
         let path = sent
             .path()
@@ -135,7 +133,14 @@ impl State {
             (Method::Post, ["account", "reset"]) => {
                 self.resets += 1;
                 self.keys = None;
-                let ids: Vec<Id> = self.devices.keys().copied().collect();
+                // The caller's device goes without the removed mark, so its
+                // token still works.
+                let ids: Vec<Id> = self
+                    .devices
+                    .keys()
+                    .copied()
+                    .filter(|id| *id != did)
+                    .collect();
                 self.removed.extend(ids);
                 self.devices.clear();
                 self.pairings.clear();

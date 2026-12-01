@@ -83,6 +83,32 @@ impl fmt::Debug for PendingKeys {
     }
 }
 
+/// The keys this machine held for an account the user confirmed was reset,
+/// set aside so that the live fields are clear for new ones and nothing is
+/// destroyed. Nothing reads them yet. A later piece offers them back if the
+/// account turns out to hold them after all, as when a server said falsely
+/// that it held none; they are deleted only when this machine signs out,
+/// with the rest of the record.
+pub struct RetiredKeys {
+    /// `None` for a machine that trusted the account's ASPK without
+    /// holding its key.
+    pub key: Option<AccountKey>,
+    /// Whether the key was still waiting to be shown to the user.
+    pub unshown: bool,
+    pub trusted: ChainEnd,
+    pub epoch_keys: Option<EpochKeys>,
+    pub highest_seen: u32,
+}
+
+impl fmt::Debug for RetiredKeys {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RetiredKeys")
+            .field("trusted", &self.trusted)
+            .field("highest_seen", &self.highest_seen)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Device keys saved before their registration request is sent.
 pub(crate) struct PendingDevice {
     pub device: Id,
@@ -106,6 +132,8 @@ pub struct Account {
     pub(crate) pending_device: Option<PendingDevice>,
     pub(super) started_pairings: StartedPairings,
     pub(super) approvals: Approvals,
+    /// Keys set aside for resets the user confirmed, oldest first.
+    pub(super) retired: Vec<RetiredKeys>,
     /// Fields a later version wrote, saved again as they were read.
     pub(super) unknown: Vec<(u8, Zeroizing<Vec<u8>>)>,
 }
@@ -129,6 +157,7 @@ impl Account {
             pending_device: None,
             started_pairings: StartedPairings::default(),
             approvals: Approvals::default(),
+            retired: Vec::new(),
         }
     }
 
@@ -287,6 +316,33 @@ impl Account {
         self.key_unshown = unshown;
     }
 
+    /// Keys set aside for resets the user confirmed, oldest first.
+    pub fn retired(&self) -> &[RetiredKeys] {
+        &self.retired
+    }
+
+    /// Moves the account key, the trusted chain end, the epoch keys and the
+    /// highest epoch seen into [`RetiredKeys`], for an account the user
+    /// confirmed was reset, so that keys can be made or taken afresh. The
+    /// device keys the retired key certified are dropped, so that the
+    /// machine registers again with new ones. Everything else stays, the
+    /// device id among it. A record that trusts no chain end is left as it
+    /// is.
+    pub(super) fn retire_keys(&mut self) {
+        let Some(trusted) = self.trusted.take() else {
+            return;
+        };
+        self.retired.push(RetiredKeys {
+            key: self.key.take(),
+            unshown: std::mem::take(&mut self.key_unshown),
+            trusted,
+            epoch_keys: self.epoch_keys.take(),
+            highest_seen: std::mem::take(&mut self.highest_seen),
+        });
+        self.device_keys = None;
+        self.pending_device = None;
+    }
+
     /// What a machine does on finding itself removed or signed out: the
     /// tokens and device keys go, and everything else stays, the device id
     /// included so that the next sign-in can remove it, and the profile so
@@ -315,6 +371,7 @@ impl fmt::Debug for Account {
             .field("key_unshown", &self.key_unshown)
             .field("started_pairings", &self.started_pairings)
             .field("approvals", &self.approvals)
+            .field("retired", &self.retired)
             .finish_non_exhaustive()
     }
 }

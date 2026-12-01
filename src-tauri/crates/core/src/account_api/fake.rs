@@ -56,6 +56,9 @@ pub(crate) type Scripted = Result<(u16, Vec<u8>), Failure>;
 
 /// What answers a request once the script is spent.
 type Server = Box<dyn FnMut(&Sent) -> Scripted + Send>;
+/// Runs before each request is answered, with no lock held, so that it may
+/// wait on a gate while other requests are answered.
+pub(crate) type Before = Arc<dyn Fn(&Sent) + Send + Sync>;
 
 /// Answers from a script, in order, and keeps what it was sent. With
 /// nothing left in the script it answers from the server it was given, or,
@@ -65,6 +68,7 @@ pub(crate) struct Fake {
     sent: Arc<Mutex<Vec<Sent>>>,
     script: Arc<Mutex<VecDeque<Scripted>>>,
     server: Arc<Mutex<Option<Server>>>,
+    before: Arc<Mutex<Option<Before>>>,
 }
 
 impl Fake {
@@ -98,6 +102,12 @@ impl Fake {
         self
     }
 
+    /// Runs `before` ahead of answering each request.
+    pub(crate) fn before(&self, before: impl Fn(&Sent) + Send + Sync + 'static) -> &Self {
+        *self.before.lock().unwrap() = Some(Arc::new(before));
+        self
+    }
+
     pub(crate) fn sent(&self) -> Vec<Sent> {
         self.sent.lock().unwrap().clone()
     }
@@ -127,6 +137,10 @@ impl Http for Fake {
             limit: request.limit,
             timeout: request.timeout,
         };
+        let before = self.before.lock().unwrap().clone();
+        if let Some(before) = before {
+            before(&sent);
+        }
         self.sent.lock().unwrap().push(sent.clone());
         let next = self.script.lock().unwrap().pop_front();
         let next = next.or_else(|| {

@@ -10,7 +10,7 @@
 use sha2::{Digest, Sha256};
 use zeroize::{Zeroize, Zeroizing};
 
-use super::account::{Account, PendingKeys, Profile, Tokens};
+use super::account::{Account, PendingKeys, Profile, RetiredKeys, Tokens};
 use super::pairings::{Approvals, StartedPairings};
 use crate::account_crypto::device::DeviceKeys;
 use crate::account_crypto::key::AccountKey;
@@ -56,7 +56,16 @@ mod tag {
     /// The pairings answered here, each its id, the joining device's id and
     /// when it was answered (u64). Absent for none.
     pub const APPROVALS: u8 = 15;
+    /// Keys set aside for resets the user confirmed, one after another,
+    /// each a byte of flags (1: a key is kept, 2: it was unshown), the key
+    /// or 16 zero bytes, the trusted epoch and ASPK, the highest epoch
+    /// seen, and a count of epoch keys followed by each epoch and key.
+    /// Absent for none.
+    pub const RETIRED: u8 = 16;
 }
+
+/// The length of a retired entry before its epoch keys.
+const RETIRED_HEAD: usize = 1 + 16 + 4 + 32 + 4 + 4;
 
 /// The length of the pending keys' field.
 const PENDING_LENGTH: usize = 16 + 4 + 32 + 32 + 32 + 16;
@@ -287,6 +296,9 @@ pub(super) fn encode_account(account: &Account) -> Zeroizing<Vec<u8>> {
     if !account.approvals.is_empty() {
         fields.push((tag::APPROVALS, Zeroizing::new(account.approvals.to_bytes())));
     }
+    if !account.retired.is_empty() {
+        fields.push((tag::RETIRED, encode_retired(&account.retired)));
+    }
     for (tag, value) in &account.unknown {
         fields.push((*tag, secret(value)));
     }
@@ -412,6 +424,7 @@ pub(super) fn decode_account(expected: &Id, bytes: &[u8]) -> Result<Account, Unr
             tag::APPROVALS => {
                 account.approvals = Approvals::from_bytes(value).ok_or(Unreadable::Corrupt)?;
             }
+            tag::RETIRED => account.retired = decode_retired(value)?,
             other => account.unknown.push((other, secret(value))),
         }
     }
@@ -432,6 +445,71 @@ pub(super) fn decode_account(expected: &Id, bytes: &[u8]) -> Result<Account, Unr
         return Err(Unreadable::Corrupt);
     }
     Ok(account)
+}
+
+fn encode_retired(retired: &[RetiredKeys]) -> Zeroizing<Vec<u8>> {
+    let epochs = |entry: &RetiredKeys| entry.epoch_keys.iter().flat_map(|k| k.iter()).count();
+    let length = retired
+        .iter()
+        .map(|entry| RETIRED_HEAD + 36 * epochs(entry))
+        .sum();
+    let mut value = Zeroizing::new(Vec::with_capacity(length));
+    for entry in retired {
+        value.push(u8::from(entry.key.is_some()) | (u8::from(entry.unshown) << 1));
+        match &entry.key {
+            Some(key) => value.extend_from_slice(key.as_bytes()),
+            None => value.extend_from_slice(&[0; 16]),
+        }
+        value.extend_from_slice(&entry.trusted.epoch.to_be_bytes());
+        value.extend_from_slice(entry.trusted.aspk.as_bytes());
+        value.extend_from_slice(&entry.highest_seen.to_be_bytes());
+        let count = u32::try_from(epochs(entry)).expect("epoch keys fit in a u32 count");
+        value.extend_from_slice(&count.to_be_bytes());
+        for key in entry.epoch_keys.iter().flat_map(|k| k.iter()) {
+            value.extend_from_slice(&key.epoch().to_be_bytes());
+            value.extend_from_slice(key.as_bytes());
+        }
+    }
+    value
+}
+
+fn decode_retired(mut rest: &[u8]) -> Result<Vec<RetiredKeys>, Unreadable> {
+    let mut retired = Vec::new();
+    while !rest.is_empty() {
+        let flags = take(&mut rest, 1)?[0];
+        if flags > 3 {
+            return Err(Unreadable::Corrupt);
+        }
+        let mut key = array::<16>(take(&mut rest, 16)?)?;
+        let key = if flags & 1 == 1 {
+            Some(AccountKey::from_bytes(&mut key))
+        } else {
+            key.zeroize();
+            None
+        };
+        let epoch = take_u32(&mut rest)?;
+        let aspk = Key::from(array::<32>(take(&mut rest, 32)?)?);
+        let highest_seen = take_u32(&mut rest)?;
+        let count = take_u32(&mut rest)? as usize;
+        let mut keys = Vec::new();
+        for _ in 0..count {
+            let epoch = take_u32(&mut rest)?;
+            let mut key = array::<32>(take(&mut rest, 32)?)?;
+            keys.push(EpochKey::from_bytes(epoch, &mut key));
+        }
+        let epoch_keys = match keys.is_empty() {
+            true => None,
+            false => Some(EpochKeys::from_keys(keys).map_err(|_| Unreadable::Corrupt)?),
+        };
+        retired.push(RetiredKeys {
+            key,
+            unshown: flags & 2 == 2,
+            trusted: ChainEnd { epoch, aspk },
+            epoch_keys,
+            highest_seen,
+        });
+    }
+    Ok(retired)
 }
 
 fn text(bytes: &[u8]) -> Result<Zeroizing<String>, Unreadable> {
