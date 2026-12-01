@@ -408,6 +408,11 @@ impl<'de> Deserialize<'de> for Account {
     }
 }
 
+/// The keys of an account in the settings file that the versions before
+/// its `directories` table read, by harness id, and the only ones they
+/// read: Claude Code's and Codex's. No later harness has one.
+const EARLIER_KEYS: [(&str, &str); 2] = [("claude-code", "claude"), ("codex", "codex")];
+
 /// An account as the file or the window gives it, by the rule [`Account`]
 /// describes. Read `strict`, a value that is not an object, a `directories`
 /// that is not a table or a directory that is not text does not read;
@@ -439,9 +444,9 @@ fn stored_account(value: &Value, strict: bool) -> Result<Account, String> {
         Some(_) if strict => return Err("directories is a table by harness".into()),
         Some(_) => return Ok(Account::default()),
         None => {
-            for adapter in crate::adapter::adapters() {
-                if let Some(dir) = adapter.settings_key().and_then(|key| fields.get(key)) {
-                    take(adapter.id(), dir)?;
+            for (harness, key) in EARLIER_KEYS {
+                if let Some(dir) = fields.get(key) {
+                    take(harness, dir)?;
                 }
             }
         }
@@ -480,10 +485,10 @@ fn account_shape(name: &str) -> String {
     format!("{name} is {words}")
 }
 
-/// Writes beside each account's directories by harness id the directory
-/// under each key of a harness's own, or none, as the earlier versions read
-/// it.
-fn with_own_keys(fields: &mut Map<String, Value>, settings: &Settings) {
+/// Writes beside each account's directories by harness id each of the
+/// [`EARLIER_KEYS`], holding the account's directory for its harness or
+/// none, as the earlier versions read it.
+fn with_earlier_keys(fields: &mut Map<String, Value>, settings: &Settings) {
     let Some(list) = fields
         .get_mut("accounts")
         .and_then(|accounts| accounts.get_mut("list"))
@@ -497,14 +502,12 @@ fn with_own_keys(fields: &mut Map<String, Value>, settings: &Settings) {
         else {
             continue;
         };
-        for adapter in crate::adapter::adapters() {
-            if let Some(key) = adapter.settings_key() {
-                let dir = account.directories.0.get(adapter.id());
-                written.insert(
-                    key.into(),
-                    dir.map_or(Value::Null, |dir| dir.as_str().into()),
-                );
-            }
+        for (harness, key) in EARLIER_KEYS {
+            let dir = account.directories.0.get(harness);
+            written.insert(
+                key.into(),
+                dir.map_or(Value::Null, |dir| dir.as_str().into()),
+            );
         }
     }
 }
@@ -1917,7 +1920,7 @@ fn render(settings: &Settings) -> String {
     if let Some(fields) = value.as_object_mut() {
         fields.insert("workflows".into(), workflow::for_file(&settings.workflows));
         fields.remove("unreadEntries");
-        with_own_keys(fields, settings);
+        with_earlier_keys(fields, settings);
         // An entry of a list goes back in order, so each lands where it
         // stood.
         let mut entries: Vec<&UnreadEntry> = settings.unread_entries.iter().collect();

@@ -462,14 +462,6 @@ pub trait AgentAdapter: Send + Sync {
         None
     }
 
-    /// The key of its own an account in the settings file also holds this
-    /// harness's directory under, beside the directories by harness id, for
-    /// the earlier versions of Chord that read that key alone. None, by
-    /// default: a harness those versions did not know has no such key.
-    fn settings_key(&self) -> Option<&'static str> {
-        None
-    }
-
     /// Whether the agent takes a fresh session's id from the workbench,
     /// which then chooses it. When it does not, the agent mints one and the
     /// workbench has to find it afterwards.
@@ -1263,10 +1255,6 @@ impl AgentAdapter for ClaudeCode {
     fn limits(&self) -> Option<&'static dyn crate::limits::Reader> {
         Some(&crate::limits::CLAUDE_CODE_LIMITS)
     }
-
-    fn settings_key(&self) -> Option<&'static str> {
-        Some("claude")
-    }
 }
 
 /// Codex CLI: a full-screen TUI like Claude Code, run the same way, or an
@@ -1441,10 +1429,6 @@ impl AgentAdapter for Codex {
 
     fn limits(&self) -> Option<&'static dyn crate::limits::Reader> {
         Some(&crate::limits::CODEX_LIMITS)
-    }
-
-    fn settings_key(&self) -> Option<&'static str> {
-        Some("codex")
     }
 
     fn takes_id(&self) -> bool {
