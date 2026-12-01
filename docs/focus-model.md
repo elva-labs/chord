@@ -679,7 +679,10 @@ included. A shortcut that moves the keyboard elsewhere, such as one to another
 pane, puts it away and leaves the keyboard where the shortcut sent it. A change
 of the window's size leaves it open, above its control. The allowance is a
 stop of its own, WebKit included, and opens on <kbd>Enter</kbd> or
-<kbd>Space</kbd>.
+<kbd>Space</kbd>. Where the popover offers Refresh, <kbd>Tab</kbd> puts the
+keyboard on it and <kbd>Shift</kbd><kbd>Tab</kbd> takes it back, and
+<kbd>Enter</kbd> or <kbd>Space</kbd> there reads without putting the popover
+away.
 
 The bar is drawn along the window's foot but comes after the panes and
 before the terminal panel in the walk: the panel ends in a shell, which

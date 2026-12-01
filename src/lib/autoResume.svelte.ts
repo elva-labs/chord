@@ -51,7 +51,8 @@
 import { dirFor } from "$lib/accounts.svelte";
 import { core, type Settings } from "$lib/core";
 import { capsOf } from "$lib/harness.svelte";
-import { clock, heardLimits, limitsOf, toneOf } from "$lib/limits.svelte";
+import { clock, heardAnswer, limitsOf, readStateOf, toneOf } from "$lib/limits.svelte";
+import { failureWords, namesOf } from "$lib/limitsWords";
 import { persist } from "$lib/persist";
 import { hostOf } from "$lib/remote.svelte";
 import { byKey, type Session } from "$lib/sessions.svelte";
@@ -316,6 +317,15 @@ function standing(session: Session, stopped: Stopped, now: number): "open" | "no
   return later !== null && later > now ? later : "shut";
 }
 
+/** Why the last read of a session's account failed, as a sentence to
+    follow another, or nothing where its machine did not say. */
+function whyUnread(session: Session): string {
+  const failure = readStateOf(hostOf(session.project), session.agent, session.account)?.failure ?? null;
+  if (failure === null) return "";
+  const dir = dirFor(session.account, session.agent) ?? null;
+  return ` ${failureWords(session.agent, namesOf(session.agent), failure, dir)}`;
+}
+
 async function goOn(session: Session, stopped: Stopped, now: number) {
   const key = session.key;
   stopped.going = true;
@@ -323,15 +333,16 @@ async function goOn(session: Session, stopped: Stopped, now: number) {
   const first = before === undefined || now - before.latest >= PAUSED_AFTER ? now : before.first;
   stopped.tries = { first, latest: now };
   try {
-    const report = await core().accountLimits({
+    const answer = await core().accountLimits({
       project: session.project,
       agent: session.agent,
       configDir: dirFor(session.account, session.agent),
       read: true,
       worked: true,
       since: Math.ceil(stopped.resetsAt / 1000),
+      state: true,
     });
-    if (report !== null && report !== undefined) heardLimits(hostOf(session.project), session.account, report);
+    heardAnswer(hostOf(session.project), session.agent, session.account, answer);
   } catch {
     // Read as figures that did not come.
   }
@@ -346,7 +357,7 @@ async function goOn(session: Session, stopped: Stopped, now: number) {
     stopped.going = false;
     if (now - first >= GIVE_UP_AFTER) {
       forget(key);
-      hands?.say(key, "Did not go on by itself: the usage could not be read after the limit reset.", true);
+      hands?.say(key, `Did not go on by itself: the usage could not be read after the limit reset.${whyUnread(row)}`, true);
     }
     return;
   }

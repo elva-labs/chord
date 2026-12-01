@@ -1055,7 +1055,36 @@ gives no reading of how near its end a limit window is.
 The usage request Claude Code answers is not a documented interface, and
 either harness may refuse a read or answer in a shape Chord does not
 know. The session then goes on with no figures, or with the last ones it
-had, and says nothing of it.
+had. A read that fails is told to the window as a kind, never as words:
+not signed in, no plan limits, no folder for the account, the harness not
+found, a harness too old to report its usage, an answer Chord does not
+read, no answer in time, or a failure with the harness's own words where
+it gave any. With it go when the failure came, when the next read is due,
+and whether reads wait on a turn. The window words each kind itself.
+
+Claude Code answers a login with an API key or through a cloud provider
+the same as one with no plan at all: no plan and no limits. Chord cannot
+tell those apart from a login that is gone, so it says the account has
+no plan limits to show, names all three cases and how to sign in, and
+never that it is signed out. That is a state of the login, not a failed
+read: the window says no retry for it, though the core still reads it
+again after a while. A plan answered with no limits is a read that
+failed, as while Claude Code's own fetch of the usage fails, and is tried
+again. An agent's own words are told as their first line, cut short, and
+no path under the home reaches the window. Codex says when no one
+is signed in. Antigravity CLI is read only after a session of the account
+has finished a turn in this run, and after it answers that it is not
+signed in, not again until another turn ends, since a read without a
+sign-in opens a Google sign-in page.
+
+A read can also be asked for by hand, from the allowance's popover: one
+read now of that account, whatever the back-off or the age of the
+figures. It is refused while a read of the account runs, within a minute
+of the last read ending, and wherever reads wait on a turn, so it never
+starts a sign-in and never ends either hold. One that fails counts as one
+more failure, its wait starting when it ended. Where a read was already
+under way, the window asks again every few seconds until that read's
+answer lands.
 
 ### Going on after a limit
 

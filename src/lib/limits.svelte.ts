@@ -1,4 +1,4 @@
-import type { HarnessId, IntegratedEventBody, IntegratedLimitWindow } from "$lib/core";
+import type { HarnessId, IntegratedEventBody, IntegratedLimitWindow, LimitsState, LimitsTold } from "$lib/core";
 
 /**
  * The usage limits of each account, as the agents report them.
@@ -13,6 +13,11 @@ import type { HarnessId, IntegratedEventBody, IntegratedLimitWindow } from "$lib
  * when it comes to a session late, and from the machine's own reads, which
  * the limits poll asks for.
  *
+ * Beside each account's figures is where its machine's reads of them
+ * stand: the last read that failed, when the next is due, and whether a
+ * read waits on a turn. A machine whose core is older tells none, and its
+ * figures show with no reason.
+ *
  * Below the store is what the status bar and its popover say of a report:
  * the order and names of its windows, how near its end each is, which is
  * the most used, when each resets and how old the figures are.
@@ -21,6 +26,9 @@ import type { HarnessId, IntegratedEventBody, IntegratedLimitWindow } from "$lib
 export type LimitsReport = Extract<IntegratedEventBody, { type: "limits" }>;
 
 const known = $state<Record<string, LimitsReport>>({});
+const states = $state<Record<string, LimitsState>>({});
+/** The accounts a read by hand is out for. */
+const byHand = $state<Record<string, true>>({});
 
 function keyOf(host: string | null, agent: string, account: string | null): string {
   return JSON.stringify([host, agent, account]);
@@ -69,9 +77,46 @@ export function limitsOf(host: string | null, agent: HarnessId, account: string 
   return known[keyOf(host, agent, account)] ?? null;
 }
 
+/** Takes what a machine answered for an account: the figures alone, as an
+    older core answers, or the figures with where its reads stand. */
+export function heardAnswer(
+  host: string | null,
+  agent: HarnessId,
+  account: string | null,
+  answer: LimitsReport | LimitsTold | null | undefined,
+) {
+  if (answer === null || answer === undefined) return;
+  if ("type" in answer) {
+    heardLimits(host, account, answer);
+    return;
+  }
+  if (answer.limits !== null) heardLimits(host, account, answer.limits);
+  states[keyOf(host, agent, account)] = answer.state;
+}
+
+/** Where the reads of an account stand, or null where its machine has not
+    said. */
+export function readStateOf(host: string | null, agent: HarnessId, account: string | null): LimitsState | null {
+  return states[keyOf(host, agent, account)] ?? null;
+}
+
+/** Marks a read by hand of an account as out, or no longer. */
+export function readingByHand(host: string | null, agent: HarnessId, account: string | null, out: boolean) {
+  const key = keyOf(host, agent, account);
+  if (out) byHand[key] = true;
+  else delete byHand[key];
+}
+
+/** Whether a read by hand of an account is out. */
+export function isReadingByHand(host: string | null, agent: HarnessId, account: string | null): boolean {
+  return byHand[keyOf(host, agent, account)] === true;
+}
+
 /** Test seam. */
 export function resetLimits() {
   for (const key of Object.keys(known)) delete known[key];
+  for (const key of Object.keys(states)) delete states[key];
+  for (const key of Object.keys(byHand)) delete byHand[key];
 }
 
 // ---- what a report says ----
