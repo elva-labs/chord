@@ -1341,3 +1341,11 @@ impl Driver for AcpDriver {
         out
     }
 }
+
+#[cfg(test)]
+#[path = "acp_tests.rs"]
+mod tests;
+
+#[cfg(all(test, unix))]
+#[path = "acp_stand_in.rs"]
+mod stand_in;
