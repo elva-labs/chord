@@ -1,4 +1,5 @@
 import { Conversation, type Part } from "$lib/conversation.svelte";
+import { madeUp } from "../madeUpHarness";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   answer,
@@ -97,7 +98,7 @@ import { choose } from "$lib/settingChoices";
 import { create as createShell, forOwner, reset as resetShells } from "$lib/terminals.svelte";
 import { conductor, resetConductor, startedFor } from "$lib/conductor.svelte";
 import { attention, resetAttention } from "$lib/attention.svelte";
-import { applyDetect, resetHarnesses } from "$lib/harness.svelte";
+import { applyDetect, describeHarnesses, resetHarnesses } from "$lib/harness.svelte";
 import { adoptWorkflows, defaultWorkflow, reset as resetWorkflows, unknowWorkflows } from "$lib/workflows.svelte";
 import { adoptAccounts, reset as resetAccounts } from "$lib/accounts.svelte";
 import { orchestratorPrompt } from "$lib/workflowInstructions";
@@ -4486,5 +4487,21 @@ describe("a running Claude Code session whose figure to compact at changed", () 
       expect(starts()).toHaveLength(before);
       expect(sends().at(-1)!.text).toContain("BRIEFING");
     });
+  });
+});
+
+describe("a harness the window knows by its description alone", () => {
+  it("names on a row the model the harness says it runs on only where default is the one model it takes", async () => {
+    const plain = madeUp("plain", { integrated: true });
+    const own = madeUp("own", { integrated: true, defaultModelOnly: true });
+    describeHarnesses([plain, own]);
+    await install({ harnesses: [plain, own] });
+    const one = create(PROJECT, null, plain.id, null, null, null, null, undefined, "integrated");
+    await launch(one.key);
+    expect(byKey(one.key)!.runsOn).toBeNull();
+    const two = create(PROJECT, null, own.id, null, null, null, null, undefined, "integrated");
+    await launch(two.key);
+    expect(byKey(two.key)!.model).toBeNull();
+    expect(byKey(two.key)!.runsOn).toBe("claude-sonnet-5-5");
   });
 });
