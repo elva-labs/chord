@@ -1,0 +1,15 @@
+{
+  "projects": {
+    "PROJECT": {
+      "mcpServers": {
+        "chord": {
+          "args": [
+            "mcp"
+          ],
+          "command": "HOME/.chord/bin/chord-remote",
+          "type": "stdio"
+        }
+      }
+    }
+  }
+}

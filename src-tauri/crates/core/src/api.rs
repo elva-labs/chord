@@ -2399,13 +2399,14 @@ impl Core {
         if cwd == project {
             return;
         }
-        let dir = config_dir
+        // The session's account, in the form its harness's installer takes
+        // it; none for its own directory or a harness with no installer.
+        let account = config_dir
             .filter(|dir| !dir.trim().is_empty())
-            .map(str::to_string);
-        let accounts = [account::Dirs {
-            claude: dir.clone().filter(|_| agent == "claude-code"),
-            codex: dir.filter(|_| agent == "codex"),
-        }];
+            .zip(adapter_for(agent).and_then(|adapter| adapter.installer()))
+            .map(|(dir, installer)| installer.account(dir.to_string()))
+            .unwrap_or_default();
+        let accounts = [account];
         if let Err(error) = hook::share(home, project, cwd, &accounts, &env::environment().vars) {
             eprintln!("hooks for the worktree {}: {error}", cwd.display());
         }
@@ -4346,6 +4347,43 @@ mod tests {
         std::fs::create_dir_all(&other).unwrap();
         core.hooks_for("claude-code", &project, Some(&other), None);
         assert!(!other.join(".claude").exists());
+    }
+
+    // The account a session runs under reaches its harness's installer in
+    // the form that installer takes it: Claude Code's server goes into
+    // that account's state, and a session of Codex's under a directory of
+    // the same name writes nothing there.
+    #[test]
+    fn a_session_in_a_worktree_brings_the_hooks_under_its_own_account() {
+        let (_base, home, project) = hooked_repository("worktree-hooks-account", &[]);
+        let core = Core::at_home(Arc::new(Recorder::default()), Some(home.clone()));
+        core.hook_install(&project, &[]).unwrap();
+        let work = home.join("work").join(".claude.json");
+        let has_server = |tree: &Path| {
+            let key = dunce::canonicalize(tree)
+                .unwrap()
+                .to_string_lossy()
+                .to_string();
+            hook::read_settings(&work)
+                .get("projects")
+                .and_then(|projects| projects.get(&key))
+                .and_then(|project| project.get("mcpServers"))
+                .and_then(|servers| servers.get(crate::adapter::SERVER_NAME))
+                .is_some()
+        };
+        for (agent, name, served) in [
+            ("claude-code", "claude", true),
+            ("codex", "codex", false),
+            ("nobody", "nobody", false),
+        ] {
+            let tree = PathBuf::from(git::worktree_add(&project, name).unwrap());
+            core.hooks_for(agent, &project, Some(&tree), Some("~/work"));
+            assert!(
+                hook::status(&home, &tree, &[], &HashMap::new()).installed,
+                "{agent}"
+            );
+            assert_eq!(has_server(&tree), served, "{agent}");
+        }
     }
 
     #[test]

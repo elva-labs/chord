@@ -324,6 +324,12 @@ pub trait AgentAdapter: Send + Sync {
         None
     }
 
+    /// How Chord's hooks and its tool server are installed in the
+    /// harness's own configuration, for a harness Chord installs into.
+    fn installer(&self) -> Option<&'static dyn crate::installer::Installer> {
+        None
+    }
+
     /// Whether the agent takes a fresh session's id from the workbench,
     /// which then chooses it. When it does not, the agent mints one and the
     /// workbench has to find it afterwards.
@@ -1068,6 +1074,10 @@ impl AgentAdapter for ClaudeCode {
     fn agents(&self) -> Option<&'static dyn crate::agents::Agents> {
         Some(&crate::agents::CLAUDE_CODE_AGENTS)
     }
+
+    fn installer(&self) -> Option<&'static dyn crate::installer::Installer> {
+        Some(&crate::installer::CLAUDE_CODE_INSTALLER)
+    }
 }
 
 /// Codex CLI: a full-screen TUI like Claude Code, run the same way, or an
@@ -1234,6 +1244,10 @@ impl AgentAdapter for Codex {
 
     fn agents(&self) -> Option<&'static dyn crate::agents::Agents> {
         Some(&crate::agents::CODEX_AGENTS)
+    }
+
+    fn installer(&self) -> Option<&'static dyn crate::installer::Installer> {
+        Some(&crate::installer::CODEX_INSTALLER)
     }
 
     fn takes_id(&self) -> bool {

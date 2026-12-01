@@ -38,6 +38,7 @@ use crate::adapter::{
     CODEX_APPROVAL_SETTING, CODEX_APPROVE, CODEX_SERVER_KEY, CODEX_TOOLS, CODEX_TOOL_APPROVAL,
     SERVER_NAME,
 };
+use crate::installer::{InstallCtx, Installer, Part};
 use crate::mcp::RUN_UNASKED;
 
 /// Held across each read, change and write of an account's agent state, so
@@ -71,7 +72,8 @@ pub struct HookStatus {
     /// They work as they are, so a project that should have no hooks is
     /// still uninstalled.
     pub outdated: bool,
-    /// Where the settings file is, whether or not it exists yet.
+    /// Where the first harness's hooks file is, whether or not it exists
+    /// yet.
     pub settings: String,
     pub events: String,
 }
@@ -193,11 +195,20 @@ pub(crate) fn codex_config_path(project: &Path) -> PathBuf {
     project.join(".codex").join("config.toml")
 }
 
-/// The files the hooks write in a folder, as paths inside it.
+/// The files the hooks write in a folder for Claude Code and for Codex, as
+/// paths inside it.
 pub(crate) const CLAUDE_LOCAL: &str = ".claude/settings.local.json";
 pub(crate) const CODEX_HOOKS: &str = ".codex/hooks.json";
 pub(crate) const CODEX_CONFIG: &str = ".codex/config.toml";
-const FILES: [&str; 3] = [CLAUDE_LOCAL, CODEX_HOOKS, CODEX_CONFIG];
+
+/// The files the hooks write in a folder, as paths inside it: each
+/// harness's, as its installer names them, in the order the harnesses are
+/// offered.
+fn files() -> Vec<&'static str> {
+    installers()
+        .flat_map(|installer| installer.files().iter().copied())
+        .collect()
+}
 
 /// Where a session that needs the workbench's tools finds the tool server.
 #[derive(Debug, PartialEq, Eq)]
@@ -213,9 +224,11 @@ pub enum ToolServer {
 
 /// Where a session in `dir` finds the tool server: the daemon, when there is
 /// one here, named on the command line unless the agent's own configuration
-/// for the directory already points at it. `config_dir` is the account's
-/// directory for the agent, spelled as the settings spell it, and `env` the
-/// environment the agent is started with.
+/// for the directory already points at it, as the harness's installer
+/// reads it. A harness with no installer is never pointed at it, so the
+/// daemon is named. `config_dir` is the account's directory for the agent,
+/// spelled as the settings spell it, and `env` the environment the agent is
+/// started with.
 pub fn tool_server(
     home: &Path,
     dir: &Path,
@@ -228,38 +241,60 @@ pub fn tool_server(
         return ToolServer::Missing;
     }
     let command = daemon.to_string_lossy().to_string();
-    let installed = match agent {
-        "claude-code" => {
-            let key = dunce::canonicalize(dir)
-                .unwrap_or_else(|_| dir.to_path_buf())
-                .to_string_lossy()
-                .to_string();
-            read_settings(&account::claude_json(home, config_dir, env))
-                .get("projects")
-                .and_then(|projects| projects.get(&key))
-                .and_then(|project| project.get("mcpServers"))
-                .and_then(|servers| servers.get(SERVER_NAME))
-                .and_then(|server| server.get("command"))
-                .and_then(Value::as_str)
-                == Some(command.as_str())
-        }
-        "codex" => std::fs::read_to_string(codex_config_path(dir))
-            .ok()
-            .and_then(|text| text.parse::<toml_edit::DocumentMut>().ok())
-            .is_some_and(|document| {
-                document
-                    .get("mcp_servers")
-                    .and_then(|servers| servers.get(CODEX_SERVER_KEY))
-                    .and_then(|server| server.as_table_like())
-                    .is_some_and(|server| runs_daemon(server, &command))
-            }),
-        _ => true,
-    };
+    let installed = installer_for(agent)
+        .is_some_and(|installer| installer.points_at(home, env, dir, config_dir, &command));
     if installed {
         ToolServer::Configured
     } else {
         ToolServer::Named(daemon)
     }
+}
+
+/// Whether the Claude Code state of the account whose directory is
+/// `config_dir` points Claude Code at the daemon `command` for `dir`.
+pub(crate) fn claude_points_at(
+    home: &Path,
+    env: &HashMap<String, String>,
+    dir: &Path,
+    config_dir: Option<&str>,
+    command: &str,
+) -> bool {
+    let key = dunce::canonicalize(dir)
+        .unwrap_or_else(|_| dir.to_path_buf())
+        .to_string_lossy()
+        .to_string();
+    read_settings(&account::claude_json(home, config_dir, env))
+        .get("projects")
+        .and_then(|projects| projects.get(&key))
+        .and_then(|project| project.get("mcpServers"))
+        .and_then(|servers| servers.get(SERVER_NAME))
+        .and_then(|server| server.get("command"))
+        .and_then(Value::as_str)
+        == Some(command)
+}
+
+/// Whether the Codex config in `dir` points Codex at the daemon `command`.
+pub(crate) fn codex_points_at(dir: &Path, command: &str) -> bool {
+    std::fs::read_to_string(codex_config_path(dir))
+        .ok()
+        .and_then(|text| text.parse::<toml_edit::DocumentMut>().ok())
+        .is_some_and(|document| {
+            document
+                .get("mcp_servers")
+                .and_then(|servers| servers.get(CODEX_SERVER_KEY))
+                .and_then(|server| server.as_table_like())
+                .is_some_and(|server| runs_daemon(server, command))
+        })
+}
+
+/// Every harness's installer, in the order the harnesses are offered.
+fn installers() -> impl Iterator<Item = &'static dyn Installer> {
+    crate::adapter::adapters().filter_map(|adapter| adapter.installer())
+}
+
+/// The installer of the harness `agent` names, where it has one.
+fn installer_for(agent: &str) -> Option<&'static dyn Installer> {
+    crate::adapter::adapter_for(agent).and_then(|adapter| adapter.installer())
 }
 
 pub(crate) fn settings_path(project: &Path) -> PathBuf {
@@ -494,7 +529,7 @@ fn remove_entries(settings: &mut Map<String, Value>, event: &str, home: &Path) {
 }
 
 /// Whether one of the files the hooks write in a folder, named as in
-/// [`FILES`], holds anything they do not write there: an entry of the
+/// [`files`], holds anything they do not write there: an entry of the
 /// user's or another tool's, a setting, another server. The permissions in
 /// Claude Code's local settings are not counted, since Claude Code keeps
 /// there what the user allowed in answer to its own prompts. A file that
@@ -548,8 +583,9 @@ fn session_entry(home: &Path) -> Value {
     json!({ "hooks": [{ "type": "command", "command": activity_command(home) }] })
 }
 
-/// Installed is all of ours in Claude Code's settings. The Codex file is
-/// written alongside and not asked about: a project without Codex has none.
+/// Installed is every harness's installer saying its part is in place, and
+/// out of date is one of them saying its part is in a form the next install
+/// brings up to date.
 pub fn status(
     home: &Path,
     project: &Path,
@@ -561,9 +597,9 @@ pub fn status(
         .expect("one answer for one project")
 }
 
-/// The status of each project, in the order given. Each account's Claude
-/// Code state, which can be large, is read and parsed once for all of
-/// them, and only when a project with the hooks in place needs it.
+/// The status of each project, in the order given, each harness's part
+/// asked of its installer for all of them at once. The settings file the
+/// status names is the first harness's hooks file.
 pub fn status_many(
     home: &Path,
     projects: &[PathBuf],
@@ -573,16 +609,57 @@ pub fn status_many(
     for project in projects {
         crate::migrate::project(home, project);
     }
+    let ctx = InstallCtx {
+        home,
+        accounts,
+        env,
+    };
+    let parts: Vec<Vec<Part>> = installers()
+        .map(|installer| installer.status(&ctx, projects))
+        .collect();
+    let first = installers().next();
+    let events = events_path(home).to_string_lossy().to_string();
+    projects
+        .iter()
+        .enumerate()
+        .map(|(n, project)| {
+            let installed = parts
+                .iter()
+                .all(|part| part.get(n).is_some_and(|one| one.installed));
+            HookStatus {
+                installed,
+                outdated: installed
+                    && parts
+                        .iter()
+                        .any(|part| part.get(n).is_some_and(|one| one.outdated)),
+                settings: first
+                    .map(|installer| installer.settings(project))
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .to_string(),
+                events: events.clone(),
+            }
+        })
+        .collect()
+}
+
+/// Claude Code's part of the status of each project: installed where its
+/// local settings hold every hook and, with a daemon here, the prompt hook
+/// that asks through it and the server in every account's state; out of
+/// date where they hold a tool hook on the shell tool while no enabled
+/// plugin listens for commands, or none while one does. Each account's
+/// state, which can be large, is read and parsed once for all of them, and
+/// only when a project with the hooks in place needs it.
+pub(crate) fn claude_status(ctx: &InstallCtx, projects: &[PathBuf]) -> Vec<Part> {
+    let home = ctx.home;
     let daemon_here = daemon_path(home).is_file();
     let hears = hears_commands(home);
-    let failures = claude_knows_failed_turns(home, env);
-    let events = events_path(home).to_string_lossy().to_string();
+    let failures = claude_knows_failed_turns(home, ctx.env);
     let mut servers: Option<Vec<Map<String, Value>>> = None;
     projects
         .iter()
         .map(|project| {
-            let settings = settings_path(project);
-            let read = read_settings(&settings);
+            let read = read_settings(&settings_path(project));
             let hooks = has_hooks_in(&read, home, failures);
             // With a daemon here the server and the prompt hook that asks
             // through it are part of what is installed: a project that got
@@ -591,18 +668,30 @@ pub fn status_many(
             let installed = hooks
                 && (!daemon_here
                     || has_command(&read, PROMPT_EVENT, &reports_command(home)) && {
-                        let states =
-                            servers.get_or_insert_with(|| read_servers(home, accounts, env));
+                        let states = servers
+                            .get_or_insert_with(|| read_servers(home, ctx.accounts, ctx.env));
                         has_server(states, home, project)
                     });
-            HookStatus {
+            Part {
                 installed,
-                outdated: installed
-                    && (daemon_here && !codex_current(home, project)
-                        || has_command(&read, "PostToolUse", &activity_command(home)) != hears),
-                settings: settings.to_string_lossy().to_string(),
-                events: events.clone(),
+                outdated: has_command(&read, "PostToolUse", &activity_command(home)) != hears,
             }
+        })
+        .collect()
+}
+
+/// Codex's part of the status of each project. Its files are written
+/// alongside Claude Code's and not asked about, since a project without
+/// Codex has none, so its part is always installed. It is out of date
+/// where, with a daemon here, the project's Codex entry for the server says
+/// nothing of its tools' approval.
+pub(crate) fn codex_status(ctx: &InstallCtx, projects: &[PathBuf]) -> Vec<Part> {
+    let daemon_here = daemon_path(ctx.home).is_file();
+    projects
+        .iter()
+        .map(|project| Part {
+            installed: true,
+            outdated: daemon_here && !codex_current(ctx.home, project),
         })
         .collect()
 }
@@ -974,15 +1063,19 @@ pub fn install(
     accounts: &[Dirs],
     env: &HashMap<String, String>,
 ) -> Result<HookStatus, String> {
-    let failures = claude_knows_failed_turns(home, env);
+    let ctx = InstallCtx {
+        home,
+        accounts,
+        env,
+    };
     crate::migrate::project(home, project);
-    add_hooks(home, project, &[], failures)?;
+    add_hooks(&ctx, project, &[])?;
     let listed = sharing(project);
     let mut trees = Vec::new();
     for tree in &listed {
         crate::migrate::project(home, tree);
         let leave = tracked(tree);
-        if add_hooks(home, tree, &leave, failures).is_ok() {
+        if add_hooks(&ctx, tree, &leave).is_ok() {
             trees.push((tree.clone(), leave));
         }
     }
@@ -994,35 +1087,49 @@ pub fn install(
     if daemon_path(home).is_file() {
         let mut folders = vec![project.to_path_buf()];
         folders.extend(trees.iter().map(|(tree, _)| tree.clone()));
-        claude_servers(home, accounts, env, &folders, gone)?;
-        point_codex(home, project)?;
+        for installer in installers() {
+            installer.point_accounts(&ctx, &folders, &gone)?;
+        }
+        for installer in installers() {
+            installer.point_folder(&ctx, project, &[])?;
+        }
         for (tree, leave) in &trees {
-            if !leave.contains(&CODEX_CONFIG) {
-                let _ = point_codex(home, tree);
+            for installer in installers() {
+                let _ = installer.point_folder(&ctx, tree, leave);
             }
         }
     } else {
-        claude_servers(home, accounts, env, &[], gone)?;
+        for installer in installers() {
+            installer.point_accounts(&ctx, &[], &gone)?;
+        }
     }
     exclude_from_git(project);
     Ok(status(home, project, accounts, env))
 }
 
-/// Whether the project has the hooks in its own settings, whatever else is
-/// or is not in place, the failed-turn hook among them.
+/// Whether the project has the hooks in its own files, as every harness's
+/// installer says, whatever else is or is not in place.
 fn has_hooks(home: &Path, project: &Path) -> bool {
-    has_hooks_in(&read_settings(&settings_path(project)), home, false)
+    installers().all(|installer| installer.has_hooks(home, project))
 }
 
-/// Whether the workbench hears a turn of this agent's end in a terminal in
-/// this folder: the agent's own hooks there write the stop to the session
-/// log, which is how the window learns a turn ended.
+/// Whether Claude Code's local settings in the folder hold the hooks,
+/// whatever else is or is not in place, the failed-turn hook among them.
+pub(crate) fn claude_has_hooks(home: &Path, folder: &Path) -> bool {
+    has_hooks_in(&read_settings(&settings_path(folder)), home, false)
+}
+
+/// Whether Chord hears a turn of this agent's end in a terminal in this
+/// folder: the agent's own hooks there write the stop to the session log,
+/// which is how the window learns a turn ended. A harness with no
+/// installer has no hooks, and its turns are not heard.
 pub fn hears_turns(home: &Path, folder: &Path, agent: &str) -> bool {
-    let settings = match agent {
-        "codex" => codex_hooks_path(folder),
-        _ => settings_path(folder),
-    };
-    has_command(&read_settings(&settings), "Stop", &activity_command(home))
+    installer_for(agent).is_some_and(|installer| installer.hears_turns(home, folder))
+}
+
+/// Whether the hooks file `settings` writes the stop to the session log.
+pub(crate) fn hears_stop_in(home: &Path, settings: &Path) -> bool {
+    has_command(&read_settings(settings), "Stop", &activity_command(home))
 }
 
 /// Whether Claude Code's settings hold the tool hook and every session
@@ -1057,12 +1164,19 @@ pub fn share(
     }
     crate::migrate::project(home, worktree);
     let leave = tracked(worktree);
-    add_hooks(home, worktree, &leave, claude_knows_failed_turns(home, env))?;
+    let ctx = InstallCtx {
+        home,
+        accounts,
+        env,
+    };
+    add_hooks(&ctx, worktree, &leave)?;
     touch_events(home)?;
     if daemon_path(home).is_file() {
-        claude_servers(home, accounts, env, &[worktree.to_path_buf()], |_| false)?;
-        if !leave.contains(&CODEX_CONFIG) {
-            point_codex(home, worktree)?;
+        for installer in installers() {
+            installer.point_accounts(&ctx, &[worktree.to_path_buf()], &|_| false)?;
+        }
+        for installer in installers() {
+            installer.point_folder(&ctx, worktree, &leave)?;
         }
     }
     exclude_from_git(project);
@@ -1159,7 +1273,7 @@ fn state_key(folder: &Path) -> String {
 /// Those are the checkout's own, and writing into one would show as a
 /// change to it.
 fn tracked(folder: &Path) -> Vec<&'static str> {
-    tracked_of(folder, &FILES)
+    tracked_of(folder, &files())
 }
 
 /// Which of `files`, as paths inside a folder, the checkout the folder is
@@ -1183,11 +1297,28 @@ pub(crate) fn tracked_of<'a>(folder: &Path, files: &[&'a str]) -> Vec<&'a str> {
         .collect()
 }
 
-/// Adds the hooks to the agents' settings files in a folder, all but those
-/// named in `leave`, which are not read or written. The prompt hook that
-/// asks through the daemon goes in only where there is a daemon, and the
-/// failed-turn hook only where `failures` says Claude Code knows it.
-fn add_hooks(home: &Path, folder: &Path, leave: &[&str], failures: bool) -> Result<(), String> {
+/// Adds the hooks to every harness's files in a folder, all but those named
+/// in `leave`, which are not read or written, each harness's as its
+/// installer writes them, in the order the harnesses are offered. The first
+/// that fails stops the rest.
+fn add_hooks(ctx: &InstallCtx, folder: &Path, leave: &[&str]) -> Result<(), String> {
+    for installer in installers() {
+        installer.add_hooks(ctx, folder, leave)?;
+    }
+    Ok(())
+}
+
+/// Adds the hooks to Claude Code's local settings in a folder, unless
+/// `leave` names them. The prompt hook that asks through the daemon goes
+/// in only where there is a daemon, and the failed-turn hook only where
+/// the Claude Code the environment finds knows it.
+pub(crate) fn add_claude_hooks(
+    home: &Path,
+    env: &HashMap<String, String>,
+    folder: &Path,
+    leave: &[&str],
+) -> Result<(), String> {
+    let failures = claude_knows_failed_turns(home, env);
     let asks = daemon_path(home).is_file();
     if !leave.contains(&CLAUDE_LOCAL) {
         let path = settings_path(folder);
@@ -1225,7 +1356,14 @@ fn add_hooks(home: &Path, folder: &Path, leave: &[&str], failures: bool) -> Resu
             write_settings(&path, &settings)?;
         }
     }
+    Ok(())
+}
 
+/// Adds the hooks to Codex's hooks file in a folder, unless `leave` names
+/// it. The prompt hook that asks through the daemon goes in only where
+/// there is a daemon.
+pub(crate) fn add_codex_hooks(home: &Path, folder: &Path, leave: &[&str]) -> Result<(), String> {
+    let asks = daemon_path(home).is_file();
     if !leave.contains(&CODEX_HOOKS) {
         let codex = codex_hooks_path(folder);
         let mut hooks = read_for_writing(&codex)?;
@@ -1287,7 +1425,7 @@ fn has_server(states: &[Map<String, Value>], home: &Path, project: &Path) -> boo
 /// folder whose key `drop` picks. Each state file is read and written once,
 /// however many folders there are, and one that is not there is made only
 /// to add to.
-fn claude_servers(
+pub(crate) fn claude_servers(
     home: &Path,
     accounts: &[Dirs],
     env: &HashMap<String, String>,
@@ -1552,7 +1690,7 @@ fn codex_current(home: &Path, folder: &Path) -> bool {
 
 /// Points Codex at the daemon as an MCP server in the folder's own config,
 /// beside its hooks file, as [`pointed`] says.
-fn point_codex(home: &Path, folder: &Path) -> Result<(), String> {
+pub(crate) fn point_codex(home: &Path, folder: &Path) -> Result<(), String> {
     let daemon = daemon_path(home).to_string_lossy().to_string();
     let codex = codex_config_path(folder);
     let file = std::fs::read_to_string(&codex).unwrap_or_default();
@@ -1624,7 +1762,7 @@ fn exclude_from_git(project: &Path) {
     let exclude = repo.commondir().join("info").join("exclude");
     let mut text = std::fs::read_to_string(&exclude).unwrap_or_default();
     let before = text.len();
-    for file in FILES {
+    for file in files() {
         let line = format!(
             "/{}",
             inside.join(file).to_string_lossy().replace('\\', "/")
@@ -3795,5 +3933,487 @@ mod tests {
             .iter()
             .all(|project| status(&home, project, &accounts, &HashMap::new()).installed));
         assert!(trusted(&folders), "a trust write was lost beside removals");
+    }
+
+    /// A file the install wrote, with the paths of the scratch home and
+    /// project, as given and resolved, written as HOME and PROJECT.
+    #[cfg(unix)]
+    fn written(home: &Path, project: &Path, file: &Path) -> String {
+        let mut text = std::fs::read_to_string(file).unwrap();
+        for (path, name) in [(project, "PROJECT"), (home, "HOME")] {
+            let resolved = dunce::canonicalize(path).unwrap();
+            text = text.replace(&*resolved.to_string_lossy(), name);
+            text = text.replace(&*path.to_string_lossy(), name);
+        }
+        text
+    }
+
+    /// Every file an install writes for a project: its own three, then the
+    /// Claude Code state under the home and in the account `~/work`.
+    #[cfg(unix)]
+    fn written_by_install(home: &Path, project: &Path) -> [String; 5] {
+        [
+            written(home, project, &settings_path(project)),
+            written(home, project, &codex_hooks_path(project)),
+            written(home, project, &codex_config_path(project)),
+            written(home, project, &claude_json_path(home)),
+            written(
+                home,
+                project,
+                &account::claude_json(home, Some("~/work"), &HashMap::new()),
+            ),
+        ]
+    }
+
+    /// The accounts an install is given in the pinned tests: one named
+    /// account beside the default.
+    #[cfg(unix)]
+    fn pinned_accounts() -> [Dirs; 1] {
+        [Dirs {
+            claude: Some("~/work".into()),
+            codex: None,
+        }]
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_files_written_into_a_fresh_project_are_as_pinned() {
+        let (home, project) = fixture("pinned-fresh");
+        with_daemon(&home);
+        let env = claude_saying(&home.join("bin-new"), "2.1.325");
+        install(&home, &project, &pinned_accounts(), &env).unwrap();
+        let files = written_by_install(&home, &project);
+        assert_eq!(files, PINNED_FRESH);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_files_written_beside_the_user_s_own_are_as_pinned() {
+        let (home, project) = fixture("pinned-theirs");
+        with_daemon(&home);
+        std::fs::create_dir_all(project.join(".claude")).unwrap();
+        std::fs::create_dir_all(project.join(".codex")).unwrap();
+        std::fs::write(
+            settings_path(&project),
+            r#"{"permissions":{"allow":["Bash(ls)"]},"hooks":{"Stop":[{"hooks":[{"type":"command","command":"say done"}]}],"PostToolUse":[{"matcher":"Read","hooks":[{"type":"command","command":"echo read"}]}]},"model":"opus"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            codex_hooks_path(&project),
+            r#"{"description":"mine","hooks":{"Stop":[{"hooks":[{"type":"command","command":"say done"}]}]}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            codex_config_path(&project),
+            "# mine\nmodel = \"o3\"\n\n[mcp_servers.other]\ncommand = \"other\" # theirs\n",
+        )
+        .unwrap();
+        std::fs::write(
+            claude_json_path(&home),
+            r#"{"numStartups":3,"projects":{"/elsewhere":{"allowedTools":[]}},"userID":"x"}"#,
+        )
+        .unwrap();
+        install(&home, &project, &pinned_accounts(), &HashMap::new()).unwrap();
+        let files = written_by_install(&home, &project);
+        assert_eq!(files, PINNED_THEIRS);
+    }
+
+    /// What an install writes into a fresh project, under a home with a
+    /// daemon and a Claude Code that knows the failed-turn event.
+    #[cfg(unix)]
+    const PINNED_FRESH: [&str; 5] = [
+        include_str!("../fixtures/hook-install/fresh/settings.local.json"),
+        include_str!("../fixtures/hook-install/fresh/hooks.json"),
+        include_str!("../fixtures/hook-install/fresh/config.toml"),
+        include_str!("../fixtures/hook-install/fresh/claude.json"),
+        include_str!("../fixtures/hook-install/fresh/claude-work.json"),
+    ];
+
+    /// What an install writes beside the user's own hooks, settings,
+    /// servers and Claude Code state.
+    #[cfg(unix)]
+    const PINNED_THEIRS: [&str; 5] = [
+        include_str!("../fixtures/hook-install/theirs/settings.local.json"),
+        include_str!("../fixtures/hook-install/theirs/hooks.json"),
+        include_str!("../fixtures/hook-install/theirs/config.toml"),
+        include_str!("../fixtures/hook-install/theirs/claude.json"),
+        include_str!("../fixtures/hook-install/theirs/claude-work.json"),
+    ];
+
+    /// A harness Chord does not drive, whose installer keeps its hooks and
+    /// its server in files of its own in the folder, and notes in a file
+    /// under the home each call to point it at the daemon per account.
+    struct Staged;
+    static STAGED_HARNESS: crate::adapter::Harness = crate::adapter::Harness {
+        id: "staged",
+        product: "Staged",
+        name: "Staged",
+        binary: "staged",
+        dir_var: "STAGED_HOME",
+        default_dir: ".staged",
+        modes: &[],
+        caps: crate::adapter::Caps {
+            resumable: false,
+            titles: false,
+            acp: false,
+            integrated: false,
+        },
+    };
+    static STAGED: Staged = Staged;
+    const STAGED_HOOKS: &str = ".staged/hooks";
+    const STAGED_SERVER: &str = ".staged/server";
+
+    impl crate::adapter::AgentAdapter for Staged {
+        fn harness(&self) -> &'static crate::adapter::Harness {
+            &STAGED_HARNESS
+        }
+        fn detect(&self, _vars: &HashMap<String, String>) -> Option<PathBuf> {
+            None
+        }
+        fn launch(
+            &self,
+            _ctx: &crate::adapter::LaunchCtx,
+            _session: &str,
+        ) -> Result<crate::adapter::Surface, String> {
+            Err("not started here".into())
+        }
+        fn resume(
+            &self,
+            _ctx: &crate::adapter::LaunchCtx,
+            _session: &str,
+        ) -> Result<crate::adapter::Surface, String> {
+            Err("not started here".into())
+        }
+        fn installer(&self) -> Option<&'static dyn Installer> {
+            Some(&STAGED)
+        }
+    }
+
+    fn staged_write(folder: &Path, file: &str, text: &str) -> Result<(), String> {
+        let path = folder.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).map_err(|e| e.to_string())?;
+        std::fs::write(path, text).map_err(|e| e.to_string())
+    }
+
+    /// Where `Staged` notes the calls to point it at the daemon per
+    /// account.
+    fn staged_calls(home: &Path) -> PathBuf {
+        home.join("staged-calls")
+    }
+
+    impl Installer for Staged {
+        fn files(&self) -> &'static [&'static str] {
+            &[STAGED_HOOKS, STAGED_SERVER]
+        }
+        fn settings(&self, folder: &Path) -> PathBuf {
+            folder.join(STAGED_HOOKS)
+        }
+        fn add_hooks(&self, ctx: &InstallCtx, folder: &Path, leave: &[&str]) -> Result<(), String> {
+            if leave.contains(&STAGED_HOOKS) {
+                return Ok(());
+            }
+            staged_write(folder, STAGED_HOOKS, &activity_command(ctx.home))
+        }
+        fn has_hooks(&self, _home: &Path, folder: &Path) -> bool {
+            folder.join(STAGED_HOOKS).is_file()
+        }
+        fn status(&self, ctx: &InstallCtx, projects: &[PathBuf]) -> Vec<Part> {
+            let daemon = daemon_path(ctx.home).to_string_lossy().to_string();
+            projects
+                .iter()
+                .map(|project| Part {
+                    installed: self.has_hooks(ctx.home, project)
+                        && self.points_at(ctx.home, ctx.env, project, None, &daemon),
+                    outdated: false,
+                })
+                .collect()
+        }
+        fn hears_turns(&self, home: &Path, folder: &Path) -> bool {
+            std::fs::read_to_string(folder.join(STAGED_HOOKS))
+                .is_ok_and(|text| text == activity_command(home))
+        }
+        fn point_accounts(
+            &self,
+            ctx: &InstallCtx,
+            add: &[PathBuf],
+            _drop: &dyn Fn(&str) -> bool,
+        ) -> Result<(), String> {
+            let mut calls = std::fs::read_to_string(staged_calls(ctx.home)).unwrap_or_default();
+            calls.push_str(&format!("{add:?} {:?}\n", ctx.accounts));
+            std::fs::write(staged_calls(ctx.home), calls).map_err(|e| e.to_string())
+        }
+        fn point_folder(
+            &self,
+            ctx: &InstallCtx,
+            folder: &Path,
+            leave: &[&str],
+        ) -> Result<(), String> {
+            if leave.contains(&STAGED_SERVER) {
+                return Ok(());
+            }
+            staged_write(
+                folder,
+                STAGED_SERVER,
+                &daemon_path(ctx.home).to_string_lossy(),
+            )
+        }
+        fn points_at(
+            &self,
+            _home: &Path,
+            _env: &HashMap<String, String>,
+            dir: &Path,
+            _config_dir: Option<&str>,
+            command: &str,
+        ) -> bool {
+            std::fs::read_to_string(dir.join(STAGED_SERVER)).is_ok_and(|text| text == command)
+        }
+    }
+
+    /// A harness Chord does not drive, with no installer.
+    struct Bare;
+    static BARE_HARNESS: crate::adapter::Harness = crate::adapter::Harness {
+        id: "bare",
+        product: "Bare",
+        name: "Bare",
+        binary: "bare",
+        dir_var: "BARE_HOME",
+        default_dir: ".bare",
+        modes: &[],
+        caps: crate::adapter::Caps {
+            resumable: false,
+            titles: false,
+            acp: false,
+            integrated: false,
+        },
+    };
+    static BARE: Bare = Bare;
+
+    impl crate::adapter::AgentAdapter for Bare {
+        fn harness(&self) -> &'static crate::adapter::Harness {
+            &BARE_HARNESS
+        }
+        fn detect(&self, _vars: &HashMap<String, String>) -> Option<PathBuf> {
+            None
+        }
+        fn launch(
+            &self,
+            _ctx: &crate::adapter::LaunchCtx,
+            _session: &str,
+        ) -> Result<crate::adapter::Surface, String> {
+            Err("not started here".into())
+        }
+        fn resume(
+            &self,
+            _ctx: &crate::adapter::LaunchCtx,
+            _session: &str,
+        ) -> Result<crate::adapter::Surface, String> {
+            Err("not started here".into())
+        }
+    }
+
+    /// A harness whose installer answers a status for no project at all.
+    struct Short;
+    static SHORT_HARNESS: crate::adapter::Harness = crate::adapter::Harness {
+        id: "short",
+        product: "Short",
+        name: "Short",
+        binary: "short",
+        dir_var: "SHORT_HOME",
+        default_dir: ".short",
+        modes: &[],
+        caps: crate::adapter::Caps {
+            resumable: false,
+            titles: false,
+            acp: false,
+            integrated: false,
+        },
+    };
+    static SHORT: Short = Short;
+
+    impl crate::adapter::AgentAdapter for Short {
+        fn harness(&self) -> &'static crate::adapter::Harness {
+            &SHORT_HARNESS
+        }
+        fn detect(&self, _vars: &HashMap<String, String>) -> Option<PathBuf> {
+            None
+        }
+        fn launch(
+            &self,
+            _ctx: &crate::adapter::LaunchCtx,
+            _session: &str,
+        ) -> Result<crate::adapter::Surface, String> {
+            Err("not started here".into())
+        }
+        fn resume(
+            &self,
+            _ctx: &crate::adapter::LaunchCtx,
+            _session: &str,
+        ) -> Result<crate::adapter::Surface, String> {
+            Err("not started here".into())
+        }
+        fn installer(&self) -> Option<&'static dyn Installer> {
+            Some(&SHORT)
+        }
+    }
+
+    impl Installer for Short {
+        fn files(&self) -> &'static [&'static str] {
+            &[]
+        }
+        fn settings(&self, folder: &Path) -> PathBuf {
+            folder.join(".short/hooks")
+        }
+        fn add_hooks(
+            &self,
+            _ctx: &InstallCtx,
+            _folder: &Path,
+            _leave: &[&str],
+        ) -> Result<(), String> {
+            Ok(())
+        }
+        fn has_hooks(&self, _home: &Path, _folder: &Path) -> bool {
+            true
+        }
+        fn status(&self, _ctx: &InstallCtx, _projects: &[PathBuf]) -> Vec<Part> {
+            Vec::new()
+        }
+        fn hears_turns(&self, _home: &Path, _folder: &Path) -> bool {
+            false
+        }
+        fn points_at(
+            &self,
+            _home: &Path,
+            _env: &HashMap<String, String>,
+            _dir: &Path,
+            _config_dir: Option<&str>,
+            _command: &str,
+        ) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    fn an_installer_that_answers_too_few_projects_reads_as_not_installed() {
+        let (home, project) = fixture("installer-short");
+        crate::adapter::added::add(&SHORT);
+        let other = project.join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        let answers = status_many(&home, &[project.to_path_buf(), other], &[], &HashMap::new());
+        assert_eq!(answers.len(), 2);
+        assert!(answers.iter().all(|answer| !answer.installed));
+        assert!(answers.iter().all(|answer| !answer.outdated));
+    }
+
+    #[test]
+    fn a_harness_s_hooks_status_server_and_turns_are_served_by_its_installer() {
+        let (home, project) = fixture("installer-staged");
+        crate::adapter::added::add(&STAGED);
+        git2::Repository::init(&project).unwrap();
+        let none = HashMap::new();
+        let accounts = [Dirs {
+            claude: Some("~/.claude-work".into()),
+            codex: None,
+        }];
+
+        // Nothing of its own is in place before the install.
+        assert!(!hears_turns(&home, &project, "staged"));
+        assert_eq!(
+            tool_server(&home, &project, "staged", None, &none),
+            ToolServer::Missing
+        );
+        with_daemon(&home);
+        assert_eq!(
+            tool_server(&home, &project, "staged", None, &none),
+            ToolServer::Named(daemon_path(&home))
+        );
+
+        let status = install(&home, &project, &accounts, &none).unwrap();
+        assert!(status.installed);
+        assert_eq!(
+            status.settings,
+            settings_path(&project).to_string_lossy(),
+            "the status names the first harness's file"
+        );
+        assert!(hears_turns(&home, &project, "staged"));
+        assert_eq!(
+            tool_server(&home, &project, "staged", None, &none),
+            ToolServer::Configured
+        );
+        assert_eq!(
+            std::fs::read_to_string(staged_calls(&home)).unwrap(),
+            format!("{:?} {accounts:?}\n", [project.to_path_buf()])
+        );
+        // Its files are kept out of the repository with the others.
+        let exclude = std::fs::read_to_string(project.join(".git/info/exclude")).unwrap();
+        let lines: Vec<&str> = exclude
+            .lines()
+            .filter(|line| line.starts_with('/'))
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                "/.claude/settings.local.json",
+                "/.codex/hooks.json",
+                "/.codex/config.toml",
+                "/.staged/hooks",
+                "/.staged/server"
+            ]
+        );
+
+        // Its part counts in the status, alone of the others.
+        std::fs::remove_file(project.join(STAGED_SERVER)).unwrap();
+        assert!(!status_many(&home, &[project.to_path_buf()], &accounts, &none)[0].installed);
+        assert!(hears_turns(&home, &project, "staged"));
+        install(&home, &project, &accounts, &none).unwrap();
+        assert!(status_many(&home, &[project.to_path_buf()], &accounts, &none)[0].installed);
+    }
+
+    #[test]
+    fn a_harness_s_hooks_reach_a_worktree_through_its_installer() {
+        let (home, project) = fixture("installer-staged-share");
+        crate::adapter::added::add(&STAGED);
+        with_daemon(&home);
+        committed(&project, &[(STAGED_SERVER, "theirs")]);
+        install(&home, &project, &[], &HashMap::new()).unwrap();
+
+        let tree = PathBuf::from(crate::git::worktree_add(&project, "fix").unwrap());
+        assert!(share(&home, &project, &tree, &[], &HashMap::new()).unwrap());
+        assert!(hears_turns(&home, &tree, "staged"));
+        // The checkout tracks its server file, so that is left as it was.
+        assert_eq!(
+            std::fs::read_to_string(tree.join(STAGED_SERVER)).unwrap(),
+            "theirs"
+        );
+        assert!(std::fs::read_to_string(staged_calls(&home))
+            .unwrap()
+            .ends_with(&format!("{:?} []\n", std::slice::from_ref(&tree))));
+        assert_eq!(porcelain(&tree), "", "the worktree shows no change");
+    }
+
+    #[test]
+    fn a_harness_with_no_installer_is_named_the_server_and_its_turns_are_not_heard() {
+        let (home, project) = fixture("installer-bare");
+        crate::adapter::added::add(&BARE);
+        let none = HashMap::new();
+        for agent in ["bare", "nobody"] {
+            assert_eq!(
+                tool_server(&home, &project, agent, None, &none),
+                ToolServer::Missing,
+                "{agent}"
+            );
+        }
+        with_daemon(&home);
+        install(&home, &project, &[], &none).unwrap();
+        assert!(status(&home, &project, &[], &none).installed);
+        for agent in ["bare", "nobody"] {
+            // Claude Code's hooks and server are in the folder, and they are
+            // not this harness's.
+            assert!(!hears_turns(&home, &project, agent), "{agent}");
+            assert_eq!(
+                tool_server(&home, &project, agent, None, &none),
+                ToolServer::Named(daemon_path(&home)),
+                "{agent}"
+            );
+        }
     }
 }

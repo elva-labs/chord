@@ -93,6 +93,22 @@ project's, then Codex's roles. The call that asks for them names an
 account's directory for Claude Code and for Codex; any other harness reads
 its own.
 
+## Hooks and the tool server
+
+What Chord installs into a harness's own configuration is written the same
+way, by an installer its adapter gives: the files in a project the harness
+keeps its hooks in and their format, the events it is given hooks for, and
+where it is pointed at Chord's tool server, per account or in the project.
+The core asks every installer, in the order harnesses are offered, to add
+its hooks to a project and its worktrees and to point its harness at the
+server, and asks each whether its part is in place for the status and
+whether a terminal's turns are heard to end. The
+[hooks](hooks.md#what-is-installed) say what each of the two writes. A
+harness whose adapter gives no installer, or an id no adapter has, has
+nothing installed for it: its turns in a terminal are not heard to end, and
+a session of it that needs the tool server has the server named on its
+command line wherever there is one.
+
 ## Accounts
 
 Each harness keeps its login, its settings and its record of past sessions in
