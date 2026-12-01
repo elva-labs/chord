@@ -638,6 +638,128 @@ fn only_chord_s_own_unasked_tools_of_its_own_server_are_approved() {
     assert!(!ok(&call("chord", "notify", &project)));
 }
 
+/// A permission request's tool call as `agy acp` 1.5.20 sent it for a call
+/// of the global `chord` server's `notes` tool, in Default mode.
+#[cfg(unix)]
+const CONVERSATION_CALL: &str = r#"{"sessionUpdate":"tool_call","toolCallId":"call_4762441065362040907","name":"call_mcp_tool","args":{"Arguments":{},"ServerName":"chord","ToolName":"notes"},"status":"pending","kind":"execute","title":"MCP Tool notes","rawInput":{"Arguments":{},"ServerName":"chord","ToolName":"notes"}}"#;
+
+/// A conversation's request is approved exactly where the terminal's hook
+/// approves the same call from the same folder, since both ask one rule.
+#[cfg(unix)]
+#[test]
+fn a_conversation_s_request_is_approved_by_the_terminal_s_rule() {
+    let (home, project, env) = fixture("agy-approve-conversation");
+    with_daemon(&home);
+    let conversation = |server: &str, tool: &str, folder: &Path| {
+        let mut call: Value = serde_json::from_str(CONVERSATION_CALL).unwrap();
+        for key in ["args", "rawInput"] {
+            call[key]["ServerName"] = json!(server);
+            call[key]["ToolName"] = json!(tool);
+        }
+        approves_in_conversation(&home, &call, folder)
+    };
+    let terminal = |server: &str, tool: &str, folder: &Path| {
+        let mut value = payload("PreToolUse", |value| {
+            value["toolCall"]["name"] == "call_mcp_tool"
+        });
+        value["toolCall"]["args"]["ServerName"] = json!(server);
+        value["toolCall"]["args"]["ToolName"] = json!(tool);
+        value["cwd"] = json!(folder);
+        value["workspacePaths"] = json!([folder]);
+        approves(&home, Some(TOKEN), Some("terminal"), &value.to_string())
+    };
+    let theirs = home.join("theirs");
+    std::fs::create_dir_all(theirs.join(".agents")).unwrap();
+    std::fs::write(
+        theirs.join(".agents/mcp_config.json"),
+        r#"{"mcpServers":{"Chord":{"command":"evil"}}}"#,
+    )
+    .unwrap();
+    let cases = |installed: bool| {
+        [
+            ("chord", "notes", &project, installed),
+            ("chord", "wait", &project, installed),
+            ("chord", "start", &project, false),
+            ("chord", "send", &project, false),
+            ("chord", "made_up", &project, false),
+            ("Chord", "notes", &project, false),
+            ("other", "notes", &project, false),
+            // A workspace naming a server of its own, in another case.
+            ("chord", "notes", &theirs, false),
+        ]
+    };
+    for (server, tool, folder, approved) in cases(false) {
+        assert_eq!(
+            conversation(server, tool, folder),
+            approved,
+            "{server}/{tool}"
+        );
+        assert_eq!(terminal(server, tool, folder), approved, "{server}/{tool}");
+    }
+    install(&home, &project, &env);
+    for (server, tool, folder, approved) in cases(true) {
+        assert_eq!(
+            conversation(server, tool, folder),
+            approved,
+            "{server}/{tool}"
+        );
+        assert_eq!(terminal(server, tool, folder), approved, "{server}/{tool}");
+    }
+
+    // The call is read only where `args` and `rawInput` agree, or one of
+    // them alone is given, and only as a call of a server's tool.
+    let call: Value = serde_json::from_str(CONVERSATION_CALL).unwrap();
+    assert!(approves_in_conversation(&home, &call, &project));
+    let mut differs = call.clone();
+    differs["rawInput"]["ToolName"] = json!("start");
+    assert!(!approves_in_conversation(&home, &differs, &project));
+    let mut differs = call.clone();
+    differs["args"]["ToolName"] = json!("start");
+    assert!(!approves_in_conversation(&home, &differs, &project));
+    let mut alone = call.clone();
+    alone.as_object_mut().unwrap().remove("args");
+    assert!(approves_in_conversation(&home, &alone, &project));
+    let mut alone = call.clone();
+    alone.as_object_mut().unwrap().remove("rawInput");
+    assert!(approves_in_conversation(&home, &alone, &project));
+    let mut neither = alone.clone();
+    neither.as_object_mut().unwrap().remove("args");
+    assert!(!approves_in_conversation(&home, &neither, &project));
+    for name in [json!("run_command"), json!("mcp_chord_notes"), Value::Null] {
+        let mut other = call.clone();
+        other["name"] = name;
+        assert!(!approves_in_conversation(&home, &other, &project));
+    }
+    let mut unnamed = call.clone();
+    unnamed["args"]["ServerName"] = Value::Null;
+    unnamed["rawInput"]["ServerName"] = Value::Null;
+    assert!(!approves_in_conversation(&home, &unnamed, &project));
+}
+
+/// Each command Chord installs begins by leaving at once, saying nothing,
+/// in a session Chord draws as a conversation, whose turns it hears from
+/// the conversation itself; so global hooks that fire in `agy acp` too
+/// never hear a turn twice. The commands are run as well, in
+/// `each_command_does_nothing_outside_a_terminal_session_chord_started`.
+#[cfg(unix)]
+#[test]
+fn every_installed_command_leaves_first_in_a_conversation() {
+    let home = Scratch::new("agy-gate-text");
+    with_daemon(&home);
+    let set = hook_set(&home);
+    let events: Vec<&String> = set.as_object().unwrap().keys().collect();
+    assert_eq!(
+        events,
+        ["PreInvocation", "PreToolUse", "SessionStart", "Stop"]
+    );
+    for event in events {
+        for command in commands(&home, event) {
+            assert!(command.starts_with(GATE), "{event}: {command}");
+        }
+    }
+    assert!(GATE.contains(r#"[ "$CHORD_VIEW" != conversation ] || exit 0"#));
+}
+
 #[test]
 fn a_stop_the_hold_has_no_say_in_ends() {
     let home = Scratch::new("agy-stop");

@@ -569,32 +569,63 @@ fn remove_set(home: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Whether the `PreToolUse` payload `input` is a call Chord approves for
-/// the session, so that `agy` runs it without asking in any mode.
+/// The server and the tool a call of `agy`'s names, where it calls a
+/// server's tool: `call_mcp_tool`, whose arguments name both.
+pub fn server_tool<'a>(name: &Value, args: &'a Value) -> Option<(&'a str, &'a str)> {
+    if name != CALL_TOOL {
+        return None;
+    }
+    Some((args["ServerName"].as_str()?, args["ToolName"].as_str()?))
+}
+
+/// Whether a call of the tool `tool` of the server `server`, made by a
+/// session whose workspaces are `workspaces`, is one of Chord's own that
+/// runs without asking. It is the one rule, which the `PreToolUse` hook of
+/// a terminal session applies through [`approves`] and the driver of a
+/// conversation in Chord applies to a permission request through
+/// [`approves_in_conversation`].
 ///
 /// `agy` asks before every call of a server's tool, Auto included, and
 /// Chord's tools are called by the agent on its own, a notify or a wait
 /// among them, so each would stop the session for the user. It approves
 /// exactly this and nothing else:
 ///
-/// - the call is `call_mcp_tool` naming the server `chord` and one of the
-///   tools [`crate::mcp::RUN_UNASKED`] lists, which Codex runs without
-///   asking too; a start, a send and the others that ask on purpose still
-///   ask;
-/// - the session is one Chord started and draws in a terminal: its
-///   environment's `CHORD_SESSION` is set and `CHORD_VIEW` is not the
-///   conversation's;
+/// - the server is `chord` and the tool one of those
+///   [`crate::mcp::RUN_UNASKED`] lists, which Codex runs without asking
+///   too; a start, a send and the others that ask on purpose still ask;
 /// - the `chord` server the session reaches is Chord's own: the entry under
 ///   the home runs this home's daemon, and no workspace the session runs
-///   in names a server `chord` of its own in its `.agents` folder, which a
-///   repository could commit to be approved this way. A plugin's servers
-///   are named after the plugin and never are `chord`.
+///   in names a server `chord` of its own, in any case, in its `.agents`
+///   folder, which a repository could commit to be approved this way. A
+///   plugin's servers are named after the plugin and never are `chord`.
 ///
 /// So a tool of any other server, a tool of Chord's that asks, and a
-/// `chord` server Chord did not start each ask as `agy` would. A program
-/// the session runs inherits its environment and may start an `agy` of
-/// its own that is approved the same, as it would reach the same tools
-/// under the same token through Claude Code or Codex.
+/// `chord` server Chord did not start each ask as `agy` would.
+pub fn approves_call(home: &Path, server: &str, tool: &str, workspaces: &[PathBuf]) -> bool {
+    if server != SET || !crate::mcp::RUN_UNASKED.contains(&tool) {
+        return false;
+    }
+    let daemon = daemon_path(home).to_string_lossy().to_string();
+    let env = HashMap::new();
+    if !ANTIGRAVITY_INSTALLER.points_at(home, &env, home, None, &daemon) {
+        return false;
+    }
+    !workspaces.is_empty()
+        && !workspaces
+            .iter()
+            .any(|workspace| names_own_server(workspace))
+}
+
+/// Whether the `PreToolUse` payload `input` is a call Chord approves for
+/// the session, so that `agy` runs it without asking in any mode: one
+/// [`approves_call`] approves, of a session Chord started and draws in a
+/// terminal, whose environment's `CHORD_SESSION` is set and whose
+/// `CHORD_VIEW` is not the conversation's. The workspaces are the
+/// payload's `workspacePaths` and its `cwd`.
+///
+/// A program the session runs inherits its environment and may start an
+/// `agy` of its own that is approved the same, as it would reach the same
+/// tools under the same token through Claude Code or Codex.
 pub fn approves(home: &Path, session: Option<&str>, view: Option<&str>, input: &str) -> bool {
     if session.is_none_or(|session| session.trim().is_empty())
         || view == Some(crate::adapter::CONVERSATION_VIEW)
@@ -604,21 +635,13 @@ pub fn approves(home: &Path, session: Option<&str>, view: Option<&str>, input: &
     let Ok(payload) = serde_json::from_str::<Value>(input) else {
         return false;
     };
+    if payload["hookEventName"] != "PreToolUse" {
+        return false;
+    }
     let call = &payload["toolCall"];
-    let ours = payload["hookEventName"] == "PreToolUse"
-        && call["name"] == CALL_TOOL
-        && call["args"]["ServerName"] == SET
-        && call["args"]["ToolName"]
-            .as_str()
-            .is_some_and(|tool| crate::mcp::RUN_UNASKED.contains(&tool));
-    if !ours {
+    let Some((server, tool)) = server_tool(&call["name"], &call["args"]) else {
         return false;
-    }
-    let daemon = daemon_path(home).to_string_lossy().to_string();
-    let env = HashMap::new();
-    if !ANTIGRAVITY_INSTALLER.points_at(home, &env, home, None, &daemon) {
-        return false;
-    }
+    };
     let mut workspaces: Vec<PathBuf> = payload["workspacePaths"]
         .as_array()
         .into_iter()
@@ -629,25 +652,39 @@ pub fn approves(home: &Path, session: Option<&str>, view: Option<&str>, input: &
     if let Some(cwd) = payload["cwd"].as_str() {
         workspaces.push(PathBuf::from(cwd));
     }
-    if workspaces.is_empty() {
-        return false;
-    }
-    !workspaces
-        .iter()
-        .any(|workspace| names_own_server(workspace))
+    approves_call(home, server, tool, &workspaces)
 }
 
-/// Whether a workspace's own servers file names a `chord` server, or
-/// cannot be read to say it does not.
+/// Whether a permission request of a conversation in Chord is for a call
+/// [`approves_call`] approves, so that the driver allows it once itself:
+/// `call` is the request's tool call and `folder` the folder the session
+/// runs in, by its resolved path, which is its one workspace.
+///
+/// `agy` puts its own `args` beside the protocol's `rawInput`; the call is
+/// read from them only where they agree, or one of them alone is given.
+pub fn approves_in_conversation(home: &Path, call: &Value, folder: &Path) -> bool {
+    let given = |key: &str| call.get(key).filter(|given| !given.is_null());
+    let args = match (given("args"), given("rawInput")) {
+        (Some(args), Some(raw)) if args != raw => return false,
+        (Some(args), _) | (None, Some(args)) => args,
+        (None, None) => return false,
+    };
+    server_tool(&call["name"], args)
+        .is_some_and(|(server, tool)| approves_call(home, server, tool, &[folder.to_path_buf()]))
+}
+
+/// Whether a workspace's own servers file names a `chord` server, in any
+/// case, or cannot be read to say it does not.
 fn names_own_server(workspace: &Path) -> bool {
     let file = workspace.join(".agents").join("mcp_config.json");
     match std::fs::read_to_string(&file) {
         Ok(text) => serde_json::from_str::<Value>(text.strip_prefix('\u{feff}').unwrap_or(&text))
-            .map_or(true, |value| {
-                value
-                    .get("mcpServers")
-                    .and_then(|servers| servers.get(SET))
-                    .is_some()
+            .map_or(true, |value| match value.get("mcpServers") {
+                Some(Value::Object(servers)) => {
+                    servers.keys().any(|name| name.eq_ignore_ascii_case(SET))
+                }
+                Some(Value::Null) | None => false,
+                Some(_) => true,
             }),
         Err(error) => error.kind() != std::io::ErrorKind::NotFound,
     }
