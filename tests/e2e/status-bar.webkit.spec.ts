@@ -13,7 +13,11 @@ function agent(page: Page, script: string) {
   return page.evaluate(`(() => { const f = window.__integrated; ${script} })()`);
 }
 
-async function open(page: Page) {
+/** Where the account's reads stand on the fake machine, with `refreshIn`
+    in seconds from now: what decides whether its popover offers Refresh. */
+type ReadState = { reading?: boolean; refreshIn?: number; waits?: "turn" };
+
+async function open(page: Page, read: ReadState = {}) {
   await installFakeCore(page, {
     open: [PROJECT],
     settings: {
@@ -22,6 +26,18 @@ async function open(page: Page) {
     },
   });
   await page.goto("/");
+  await page.evaluate((read) => {
+    const now = Math.floor(Date.now() / 1000);
+    (window as unknown as { __limitsStates: Record<string, unknown> }).__limitsStates = {
+      "claude-code ~/.claude-work": {
+        reading: read.reading ?? false,
+        failure: null,
+        nextReadAt: null,
+        refreshAt: read.refreshIn === undefined ? null : now + read.refreshIn,
+        waits: read.waits ?? null,
+      },
+    };
+  }, read);
   await page.getByTestId("start-agent").click();
   await startNew(page);
   await expect(page.getByTestId("composer-input")).toBeFocused();
@@ -81,16 +97,57 @@ test("opens the allowance on Enter, and Escape gives the keyboard back", async (
   expect(await focused(page)).toBe("account-group");
 });
 
-test("stops on the allowance on Tab from its popover", async ({ page }) => {
+test("stops on the allowance on Tab from its popover, by way of Refresh where it can be pressed", async ({ page }) => {
   await open(page);
   await page.getByTestId("composer-input").fill("a draft");
   await page.getByTestId("account-group").click();
   const popover = page.getByTestId("allowance-popover");
+  const refresh = page.getByTestId("limits-refresh");
   await expect(popover).toBeVisible();
+  await expect(refresh).toHaveAttribute("aria-disabled", "false");
+  // Tab goes to Refresh inside the popover, and on from there puts the
+  // popover away and stops on the allowance.
+  await page.keyboard.press("Tab");
+  await expect(popover).toBeVisible();
+  expect(await focused(page)).toBe("limits-refresh");
+  expect(await visiblyFocused(page)).toBe(true);
   await page.keyboard.press("Tab");
   await expect(popover).toHaveCount(0);
   expect(await focused(page)).toBe("account-group");
+  // Shift Tab mirrors it: back from Refresh to the popover, then away to
+  // the allowance.
+  await page.keyboard.press("Enter");
+  await expect(popover).toBeVisible();
+  await page.keyboard.press("Tab");
+  expect(await focused(page)).toBe("limits-refresh");
+  await page.keyboard.press("Shift+Tab");
+  await expect(popover).toBeVisible();
+  expect(await focused(page)).toBe("allowance-popover");
+  await page.keyboard.press("Shift+Tab");
+  await expect(popover).toHaveCount(0);
+  expect(await focused(page)).toBe("account-group");
 });
+
+for (const [name, read, offered] of [
+  ["no Refresh is offered", { waits: "turn" }, false],
+  ["Refresh is greyed while it reads", { reading: true }, true],
+  ["Refresh is greyed for a minute after a read", { refreshIn: 60 }, true],
+] as const)
+  test(`stops on the allowance on Tab or Shift Tab from its popover where ${name}`, async ({ page }) => {
+    await open(page, read);
+    await page.getByTestId("composer-input").fill("a draft");
+    const popover = page.getByTestId("allowance-popover");
+    const refresh = page.getByTestId("limits-refresh");
+    for (const key of ["Tab", "Shift+Tab"]) {
+      await page.getByTestId("account-group").click();
+      await expect(popover).toBeVisible();
+      if (offered) await expect(refresh).toHaveAttribute("aria-disabled", "true");
+      else await expect(refresh).toHaveCount(0);
+      await page.keyboard.press(key);
+      await expect(popover).toHaveCount(0);
+      expect(await focused(page)).toBe("account-group");
+    }
+  });
 
 test("hands the keyboard back to the composer when the allowance opened by a press is put away", async ({ page }) => {
   await open(page);

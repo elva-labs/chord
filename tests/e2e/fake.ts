@@ -967,16 +967,48 @@ export async function installFakeCore(
         integratedSnapshot: async (id: string) => integrated().snapshot(id),
         integratedHistory: async (options: Parameters<FakeIntegrated["history"]>[0]) =>
           integrated().history(options),
-        accountLimits: async (asked: { agent: string; configDir?: string; read: boolean }) => {
+        accountLimits: async (asked: { agent: string; configDir?: string; read: boolean; state?: boolean }) => {
           // A test puts the figures each machine holds in __accountLimits,
-          // by agent and directory, and reads what was asked in
-          // __limitsAsked.
+          // and where its reads stand in __limitsStates, each by agent and
+          // directory, and reads what was asked in __limitsAsked. Figures
+          // given with their state, as { limits, state }, stand for both.
           const w = window as unknown as {
             __accountLimits?: Record<string, unknown>;
+            __limitsStates?: Record<string, unknown>;
             __limitsAsked?: unknown[];
           };
           (w.__limitsAsked ??= []).push(asked);
-          return w.__accountLimits?.[`${asked.agent} ${asked.configDir ?? ""}`] ?? null;
+          const key = `${asked.agent} ${asked.configDir ?? ""}`;
+          const held = (w.__accountLimits?.[key] ?? null) as { limits?: unknown; state?: unknown } | null;
+          const told = held !== null && "state" in held ? held : null;
+          const limits = told === null ? held : (told.limits ?? null);
+          if (!asked.state) return limits;
+          const state = w.__limitsStates?.[key] ??
+            told?.state ?? { reading: false, failure: null, nextReadAt: null, refreshAt: null, waits: null };
+          return { limits, state };
+        },
+        refreshLimits: async (asked: { agent: string; configDir?: string }) => {
+          // A test puts what a read by hand comes to in __limitsRefreshed,
+          // as { limits, state, refused }, by agent and directory, and may
+          // hold the answer back until __releaseRefresh() is called. What
+          // was asked is in __refreshAsked. The answer stands for what the
+          // machine holds after.
+          const w = window as unknown as {
+            __accountLimits?: Record<string, unknown>;
+            __limitsStates?: Record<string, unknown>;
+            __limitsRefreshed?: Record<string, { limits: unknown; state: unknown; refused?: string }>;
+            __refreshAsked?: unknown[];
+            __holdRefresh?: boolean;
+            __releaseRefresh?: () => void;
+          };
+          (w.__refreshAsked ??= []).push(asked);
+          if (w.__holdRefresh) await new Promise<void>((done) => (w.__releaseRefresh = done));
+          const key = `${asked.agent} ${asked.configDir ?? ""}`;
+          const answer = w.__limitsRefreshed?.[key];
+          if (answer === undefined) return null;
+          (w.__accountLimits ??= {})[key] = answer.limits;
+          (w.__limitsStates ??= {})[key] = answer.state;
+          return answer;
         },
         installedAgents: async () => {
           // A test puts the agents installed for each harness in

@@ -125,21 +125,49 @@ fn claude_code_is_asked_for_its_usage_without_the_transcript_scan() {
 }
 
 #[test]
-fn claude_code_signed_out_or_refusing_gives_no_figures() {
-    // A configuration directory nobody signed in to answers with no rows.
-    let signed_out = json!({
+fn claude_code_with_no_plan_limits_or_refusing_says_which_kind() {
+    // A configuration directory nobody signed in to answers with no rate
+    // limits and no plan, as a login with an API key or through a cloud
+    // provider does: Claude Code's own schema says the two alike.
+    let no_plan = json!({
         "behaviors": null, "rate_limits": null, "rate_limits_available": false,
         "session": {"total_cost_usd": 0, "model_usage": {}}, "subscription_type": null,
     });
-    for answer in [
-        Answer::Result(signed_out),
-        Answer::Result(json!({"rate_limits": {"limits": "soon"}})),
-        Answer::Refused("get_usage is not supported".into()),
-        Answer::Gone("Claude Code did not answer in time".into()),
-        Answer::TooLong,
+    for (answer, kind) in [
+        (Answer::Result(no_plan), Unread::NoPlan),
+        (
+            Answer::Result(json!({"rate_limits": {"limits": "soon"}})),
+            Unread::Unknown,
+        ),
+        // A plan whose usage fetch fails for now: a read that retries.
+        (
+            Answer::Result(json!({"rate_limits": null, "subscription_type": "max"})),
+            Unread::Failed { words: None },
+        ),
+        (
+            Answer::Refused("Unsupported control request subtype: get_usage".into()),
+            Unread::TooOld,
+        ),
+        (
+            Answer::Refused("get_usage is not supported in this context".into()),
+            Unread::TooOld,
+        ),
+        (
+            Answer::Refused("Overloaded".into()),
+            Unread::failed("Overloaded"),
+        ),
+        (
+            Answer::Gone("Claude Code did not answer in time".into()),
+            Unread::Late,
+        ),
+        (
+            Answer::Gone("Claude Code ended before it answered".into()),
+            Unread::Failed { words: None },
+        ),
+        (Answer::TooLong, Unread::Unknown),
     ] {
         let mut control = Recorded::new([answer]);
-        assert!(claude_limits(&mut control).is_err());
+        assert_eq!(claude_limits(&mut control), Err(kind));
     }
 }
 
@@ -172,16 +200,84 @@ fn codex_is_asked_for_its_rate_limits_without_the_credit_details() {
 }
 
 #[test]
-fn codex_signed_out_or_answering_otherwise_gives_no_figures() {
-    for answer in [
-        Answer::Refused("codex account authentication required to read rate limits".into()),
-        Answer::Result(json!({"rateLimits": null})),
-        Answer::Gone("Codex ended before it answered".into()),
-        Answer::TooLong,
+fn codex_signed_out_or_answering_otherwise_says_which_kind() {
+    for (answer, kind) in [
+        (
+            Answer::Refused("codex account authentication required to read rate limits".into()),
+            Unread::SignedOut,
+        ),
+        (Answer::Result(json!({"rateLimits": null})), Unread::Unknown),
+        (
+            Answer::Refused("rate limits are unavailable".into()),
+            Unread::failed("rate limits are unavailable"),
+        ),
+        (
+            Answer::Gone("Codex did not answer in time".into()),
+            Unread::Late,
+        ),
+        (
+            Answer::Gone("Codex ended before it answered".into()),
+            Unread::Failed { words: None },
+        ),
+        (Answer::TooLong, Unread::Unknown),
     ] {
         let mut server = Recorded::new([answer]);
-        assert!(codex_limits(&mut server).is_err());
+        assert_eq!(codex_limits(&mut server), Err(kind));
     }
+}
+
+/// The kinds reach the window as kinds, the agent's words beside one that
+/// failed with some.
+#[test]
+fn a_failure_is_told_as_its_kind() {
+    assert_eq!(
+        serde_json::to_value(Failure {
+            unread: Unread::SignedOut,
+            at: 7
+        })
+        .unwrap(),
+        json!({"kind": "signedOut", "at": 7})
+    );
+    assert_eq!(
+        serde_json::to_value(Unread::failed("Overloaded")).unwrap(),
+        json!({"kind": "failed", "words": "Overloaded"})
+    );
+    // An agent's words are told as their first line, cut down, and none
+    // where that line is empty.
+    assert_eq!(
+        Unread::failed("Overloaded.\n  at the server\n  and more"),
+        Unread::failed("Overloaded")
+    );
+    let Unread::Failed { words: Some(long) } = Unread::failed("é".repeat(500)) else {
+        panic!("a long refusal keeps its words");
+    };
+    assert!(long.len() <= 200 + '…'.len_utf8(), "{}", long.len());
+    assert!(long.ends_with('…'));
+    assert_eq!(Unread::failed("\n second"), Unread::Failed { words: None });
+    let kinds: Vec<Value> = [
+        Unread::NoPlan,
+        Unread::NoFolder,
+        Unread::Missing,
+        Unread::TooOld,
+        Unread::Unknown,
+        Unread::Late,
+        Unread::Failed { words: None },
+    ]
+    .iter()
+    .map(|unread| serde_json::to_value(unread).unwrap())
+    .collect();
+    assert_eq!(
+        kinds,
+        [
+            json!({"kind": "noPlan"}),
+            json!({"kind": "noFolder"}),
+            json!({"kind": "missing"}),
+            json!({"kind": "tooOld"}),
+            json!({"kind": "unknown"}),
+            json!({"kind": "late"}),
+            json!({"kind": "failed"}),
+        ]
+    );
 }
 
 #[test]
@@ -191,20 +287,19 @@ fn an_agent_with_no_limits_is_not_read() {
     assert!(read("nobody", &none, None, &folder, Duration::from_secs(1)).is_err());
 }
 
-/// The errors of a read that cannot be made, word for word: an agent whose
-/// limits are not read, and each agent's binary missing from the PATH.
+/// Why a read that cannot be made was not: an agent whose limits are not
+/// read, and each agent's binary missing from the PATH.
 #[test]
-fn a_read_that_cannot_be_made_says_why_as_pinned() {
+fn a_read_that_cannot_be_made_says_why() {
     let vars = HashMap::from([("PATH".to_string(), "/nowhere".to_string())]);
     let folder = Scratch::new("limits-unread");
-    let error = |agent| {
-        read(agent, &vars, None, &folder, READ_WAIT)
-            .unwrap_err()
-            .to_string()
-    };
-    assert_eq!(error("nobody"), "no limits are read for nobody");
-    assert_eq!(error("claude-code"), "claude is not on your PATH");
-    assert_eq!(error("codex"), "codex is not on your PATH");
+    let error = |agent| read(agent, &vars, None, &folder, READ_WAIT).unwrap_err();
+    assert_eq!(
+        error("nobody"),
+        Unread::failed("no limits are read for nobody")
+    );
+    assert_eq!(error("claude-code"), Unread::Missing);
+    assert_eq!(error("codex"), Unread::Missing);
 }
 
 // ---- the readers, against stand-ins for the agents' binaries ----
@@ -349,9 +444,8 @@ fn a_read_that_is_not_answered_ends_at_its_deadline_and_the_process_with_it() {
         &work(&dir),
         Duration::from_millis(1500),
     )
-    .unwrap_err()
-    .to_string();
-    assert!(error.contains("did not answer in time"), "{error}");
+    .unwrap_err();
+    assert_eq!(error, Unread::Late);
     assert!(started.elapsed() < Duration::from_secs(10));
     let pid: i32 = written(&dir, "pid").parse().unwrap();
     // Its input closed, the stand-in ends; whatever is left is killed.
@@ -368,10 +462,8 @@ fn a_missing_binary_is_an_error() {
     let vars = HashMap::from([("PATH".to_string(), "/nowhere".to_string())]);
     let folder = Scratch::new("limits-missing");
     for agent in ["claude-code", "codex"] {
-        let error = read(agent, &vars, None, &folder, READ_WAIT)
-            .unwrap_err()
-            .to_string();
-        assert!(error.contains("not on your PATH"), "{error}");
+        let error = read(agent, &vars, None, &folder, READ_WAIT).unwrap_err();
+        assert_eq!(error, Unread::Missing, "{agent}");
     }
 }
 
@@ -430,8 +522,8 @@ fn the_real_agents_answer_with_no_turn() {
     let folder = Scratch::new("limits-real");
     for agent in ["claude-code", "codex"] {
         let started = Instant::now();
-        let event =
-            read(agent, &vars, None, &folder, READ_WAIT).unwrap_or_else(|e| panic!("{agent}: {e}"));
+        let event = read(agent, &vars, None, &folder, READ_WAIT)
+            .unwrap_or_else(|e| panic!("{agent}: {e:?}"));
         let (_, _, windows, read_at, _) = told(&event);
         eprintln!(
             "{agent}: {} windows in {:?}",
@@ -522,11 +614,11 @@ fn an_account_is_read_once_its_last_read_is_five_minutes_old() {
     // Each agent's account is its own, and so is each directory.
     limits.poll("codex", Path::new(DIR), true, || {
         reads.fetch_add(1, Ordering::SeqCst);
-        Err("signed out".into())
+        Err(Unread::failed("signed out"))
     });
     limits.poll("claude-code", Path::new("/home/ada/.claude"), true, || {
         reads.fetch_add(1, Ordering::SeqCst);
-        Err("signed out".into())
+        Err(Unread::failed("signed out"))
     });
     assert_eq!(reads.load(Ordering::SeqCst), 4);
 }
@@ -609,11 +701,13 @@ fn figures_read_before_a_time_asked_about_are_read_again_at_once() {
     since(&limits, T0 + MINUTE);
     assert_eq!(reads.load(Ordering::SeqCst), 2);
     // A read that failed holds the next back, asked about a time or not.
-    failing.poll("claude-code", Path::new(DIR), true, || Err("no".into()));
+    failing.poll("claude-code", Path::new(DIR), true, || {
+        Err(Unread::failed("no"))
+    });
     let again = AtomicUsize::new(0);
     failing.poll_since("claude-code", Path::new(DIR), true, Some(T0), || {
         again.fetch_add(1, Ordering::SeqCst);
-        Err("no".into())
+        Err(Unread::failed("no"))
     });
     assert_eq!(again.load(Ordering::SeqCst), 0);
 }
@@ -626,7 +720,7 @@ fn a_failed_read_is_quiet_and_tried_again_later_and_later() {
     let failing = |limits: &Limits| {
         limits.poll("claude-code", Path::new(DIR), true, || {
             attempts.fetch_add(1, Ordering::SeqCst);
-            Err("Claude Code did not answer in time".into())
+            Err(Unread::failed("Claude Code did not answer in time"))
         })
     };
     // The figures held stay as they were.
@@ -933,7 +1027,7 @@ fn the_last_full_read_of_each_account_is_kept_across_a_restart() {
         let limits = limits(&clock, Some(file.clone()));
         poll(&limits, &clock, &reads, 12.0);
         limits.poll("codex", Path::new("/home/ada/.codex"), true, || {
-            Err("signed out".into())
+            Err(Unread::failed("signed out"))
         });
     }
     let kept: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
@@ -1090,7 +1184,7 @@ fn a_read_that_could_start_a_sign_in_waits_for_a_turn_to_end() {
 
 #[cfg(unix)]
 #[test]
-fn a_read_that_found_no_login_is_not_retried_until_a_turn_ends_or_a_refresh() {
+fn a_read_that_found_no_login_is_not_retried_until_a_turn_ends() {
     let clock = Clock::new();
     let limits = limits(&clock, None);
     let (dir, vars) = agy_stand_in();
@@ -1111,9 +1205,341 @@ fn a_read_that_found_no_login_is_not_retried_until_a_turn_ends_or_a_refresh() {
     clock.on(3 * 60 * MINUTE);
     assert_eq!(poll_agy(&limits, &dir, &vars, None), None);
     assert_eq!(starts(&dir), 2);
-    // The user asks for the figures: one read is made.
+}
+
+/// Refreshes an Antigravity CLI account through its reader and the
+/// stand-in, with the latest turn of the account ended at `turn_ended`.
+#[cfg(unix)]
+fn refresh_agy(
+    limits: &Limits,
+    dir: &Path,
+    vars: &HashMap<String, String>,
+    turn_ended: Option<u64>,
+) -> Refreshed {
+    let account = dir.join("home/.gemini");
+    limits.refresh(
+        "antigravity",
+        &account,
+        Login::TurnEnded(turn_ended),
+        || ANTIGRAVITY_LIMITS.read(vars, Some(&account), &work(dir), Instant::now() + READ_WAIT),
+    )
+}
+
+#[cfg(unix)]
+#[test]
+fn a_refresh_after_a_sign_out_answer_keeps_the_hold_until_a_turn_ends() {
+    let clock = Clock::new();
+    let limits = limits(&clock, None);
+    let (dir, vars) = agy_stand_in();
+    std::fs::write(dir.join("answer"), AGY_SIGNED_OUT).unwrap();
+    let turn = clock.now() - 5;
+    poll_agy(&limits, &dir, &vars, Some(turn));
+    assert_eq!(starts(&dir), 1);
+    let account = dir.join("home/.gemini");
+    let state = limits.state_of("antigravity", &account, Login::TurnEnded(Some(turn)));
+    assert_eq!(state.waits, Some(Wait::Turn));
+    assert_eq!(state.next_read_at, None, "no time ends the hold");
+    assert_eq!(
+        state.failure.map(|failure| failure.unread),
+        Some(Unread::SignedOut)
+    );
+    // However long after, and however often, a refresh starts nothing.
+    for _ in 0..5 {
+        clock.on(10 * MINUTE);
+        assert_eq!(
+            refresh_agy(&limits, &dir, &vars, Some(turn)),
+            Err(Refused::Turn)
+        );
+    }
+    assert_eq!(starts(&dir), 1);
+    // A turn that ended after the answer lets a refresh read.
     std::fs::write(dir.join("answer"), AGY_FIGURES).unwrap();
-    limits.refresh("antigravity", &dir.join("home/.gemini"));
-    assert!(poll_agy(&limits, &dir, &vars, None).is_some());
-    assert_eq!(starts(&dir), 3);
+    assert!(matches!(
+        refresh_agy(&limits, &dir, &vars, Some(clock.now())),
+        Ok(Some(_))
+    ));
+    assert_eq!(starts(&dir), 2);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_refresh_before_the_first_turn_of_the_run_starts_nothing() {
+    let clock = Clock::new();
+    let limits = limits(&clock, None);
+    let (dir, vars) = agy_stand_in();
+    std::fs::write(dir.join("answer"), AGY_FIGURES).unwrap();
+    let account = dir.join("home/.gemini");
+    let state = limits.state_of("antigravity", &account, Login::TurnEnded(None));
+    assert_eq!(state.waits, Some(Wait::Turn));
+    assert_eq!(state.failure, None, "never read, nothing failed");
+    for _ in 0..5 {
+        assert_eq!(refresh_agy(&limits, &dir, &vars, None), Err(Refused::Turn));
+        clock.on(10 * MINUTE);
+    }
+    assert_eq!(starts(&dir), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_restart_keeps_figures_but_neither_hold_is_lifted() {
+    let clock = Clock::new();
+    let (dir, vars) = agy_stand_in();
+    let file = dir.join("limits.json");
+    let account = dir.join("home/.gemini");
+    {
+        let limits = limits(&clock, Some(file.clone()));
+        std::fs::write(dir.join("answer"), AGY_FIGURES).unwrap();
+        assert!(poll_agy(&limits, &dir, &vars, Some(clock.now() - 5)).is_some());
+        clock.on(QUIET_FOR);
+        std::fs::write(dir.join("answer"), AGY_SIGNED_OUT).unwrap();
+        poll_agy(&limits, &dir, &vars, Some(clock.now() - 5));
+        assert_eq!(starts(&dir), 2);
+    }
+    // The next run holds the figures, and no turn of it has ended: no read
+    // is made, by the poll or by hand, however long it runs.
+    std::fs::write(dir.join("answer"), AGY_FIGURES).unwrap();
+    let limits = limits(&clock, Some(file));
+    assert!(limits.held("antigravity", &account).is_some());
+    for _ in 0..(3 * 60) {
+        clock.on(MINUTE);
+        poll_agy(&limits, &dir, &vars, None);
+        assert_eq!(refresh_agy(&limits, &dir, &vars, None), Err(Refused::Turn));
+    }
+    assert_eq!(starts(&dir), 2);
+}
+
+// ---- where the reads stand, and reads by hand ----
+
+/// Where the reads of the test's account stand, with no turn asked for.
+fn state(limits: &Limits) -> ReadState {
+    limits.state_of("claude-code", Path::new(DIR), Login::Unasked)
+}
+
+/// Refreshes the account at the clock's time, counting the reads made, the
+/// read answering with `answer`.
+fn refresh(
+    limits: &Limits,
+    clock: &Clock,
+    reads: &AtomicUsize,
+    answer: Result<f64, Unread>,
+) -> Refreshed {
+    let at = clock.now();
+    limits.refresh("claude-code", Path::new(DIR), Login::Unasked, || {
+        reads.fetch_add(1, Ordering::SeqCst);
+        answer.map(|percent| read_at(at, percent))
+    })
+}
+
+#[test]
+fn each_failure_kind_is_kept_with_its_time_until_a_read_works() {
+    let clock = Clock::new();
+    let limits = limits(&clock, None);
+    let reads = AtomicUsize::new(0);
+    assert_eq!(
+        state(&limits),
+        ReadState {
+            reading: false,
+            failure: None,
+            next_read_at: None,
+            refresh_at: None,
+            waits: None,
+        },
+        "never read"
+    );
+    for unread in [
+        Unread::SignedOut,
+        Unread::NoPlan,
+        Unread::NoFolder,
+        Unread::Missing,
+        Unread::TooOld,
+        Unread::Unknown,
+        Unread::Late,
+        Unread::failed("Overloaded"),
+        Unread::Failed { words: None },
+    ] {
+        clock.on(2 * 60 * MINUTE);
+        let failing = unread.clone();
+        limits.poll("claude-code", Path::new(DIR), true, || Err(failing));
+        let now = clock.now();
+        let told = state(&limits);
+        assert_eq!(
+            told.failure,
+            Some(Failure { unread, at: now }),
+            "the newest kind, with when it failed"
+        );
+        assert!(told.next_read_at.is_some_and(|at| at > now));
+        assert_eq!(told.refresh_at, Some(now + REFRESH_AFTER));
+        assert_eq!(told.waits, None);
+    }
+    // A read that works ends the failure and the back-off.
+    clock.on(2 * 60 * MINUTE);
+    assert_eq!(percent(poll(&limits, &clock, &reads, 12.0)), Some(12.0));
+    let told = state(&limits);
+    assert_eq!(told.failure, None);
+    assert_eq!(told.next_read_at, None);
+}
+
+#[test]
+fn the_next_read_is_due_when_the_back_off_ends() {
+    let clock = Clock::new();
+    let limits = limits(&clock, None);
+    limits.poll("claude-code", Path::new(DIR), true, || Err(Unread::Late));
+    assert_eq!(state(&limits).next_read_at, Some(clock.now() + MINUTE));
+    clock.on(MINUTE);
+    limits.poll("claude-code", Path::new(DIR), true, || Err(Unread::Late));
+    assert_eq!(state(&limits).next_read_at, Some(clock.now() + 2 * MINUTE));
+}
+
+#[test]
+fn a_failure_older_than_figures_a_session_reported_is_not_told() {
+    let clock = Clock::new();
+    let limits = limits(&clock, None);
+    limits.poll("claude-code", Path::new(DIR), true, || Err(Unread::Late));
+    assert!(state(&limits).failure.is_some());
+    clock.on(MINUTE);
+    let heard = serde_json::to_value(read_at(clock.now(), 40.0)).unwrap();
+    limits.heard("claude-code", Path::new(DIR), &heard);
+    assert_eq!(state(&limits).failure, None);
+}
+
+#[test]
+fn a_refresh_reads_past_the_back_off_and_however_fresh_the_figures() {
+    let clock = Clock::new();
+    let limits = limits(&clock, None);
+    let reads = AtomicUsize::new(0);
+    poll(&limits, &clock, &reads, 10.0);
+    assert_eq!(reads.load(Ordering::SeqCst), 1);
+    // Fresh figures, a minute on: the poll would not read; a refresh does.
+    clock.on(MINUTE);
+    assert_eq!(
+        percent(refresh(&limits, &clock, &reads, Ok(20.0)).unwrap()),
+        Some(20.0)
+    );
+    assert_eq!(reads.load(Ordering::SeqCst), 2);
+    // Failures that hold the poll back for an hour do not hold it back.
+    for _ in 0..8 {
+        clock.on(2 * 60 * MINUTE);
+        limits.poll("claude-code", Path::new(DIR), true, || Err(Unread::Late));
+    }
+    clock.on(2 * MINUTE);
+    let held = refresh(&limits, &clock, &reads, Err(Unread::Late));
+    assert_eq!(percent(held.unwrap()), Some(20.0), "the figures held stay");
+    assert_eq!(reads.load(Ordering::SeqCst), 3);
+    // One that fails counts as one more failure, its wait from its end.
+    assert_eq!(state(&limits).next_read_at, Some(clock.now() + 60 * MINUTE));
+}
+
+#[test]
+fn a_refresh_that_fails_is_one_more_failure() {
+    let clock = Clock::new();
+    let limits = limits(&clock, None);
+    let reads = AtomicUsize::new(0);
+    limits.poll("claude-code", Path::new(DIR), true, || Err(Unread::Late));
+    assert_eq!(state(&limits).next_read_at, Some(clock.now() + MINUTE));
+    clock.on(MINUTE);
+    assert!(refresh(&limits, &clock, &reads, Err(Unread::Late)).is_ok());
+    assert_eq!(state(&limits).next_read_at, Some(clock.now() + 2 * MINUTE));
+}
+
+#[test]
+fn a_refresh_is_refused_within_a_minute_of_a_read_ending() {
+    let clock = Clock::new();
+    let limits = limits(&clock, None);
+    let reads = AtomicUsize::new(0);
+    // Never read: it reads at once.
+    assert!(refresh(&limits, &clock, &reads, Ok(10.0)).is_ok());
+    assert_eq!(reads.load(Ordering::SeqCst), 1);
+    for _ in 0..(REFRESH_AFTER - 1) {
+        clock.on(1);
+        assert_eq!(
+            refresh(&limits, &clock, &reads, Ok(20.0)),
+            Err(Refused::Soon)
+        );
+    }
+    assert_eq!(reads.load(Ordering::SeqCst), 1);
+    clock.on(1);
+    assert!(refresh(&limits, &clock, &reads, Ok(20.0)).is_ok());
+    assert_eq!(reads.load(Ordering::SeqCst), 2);
+    // A failed read counts as a read that ended, and so do figures a
+    // session reported.
+    clock.on(MINUTE);
+    assert!(refresh(&limits, &clock, &reads, Err(Unread::Late)).is_ok());
+    clock.on(MINUTE - 1);
+    assert_eq!(
+        refresh(&limits, &clock, &reads, Ok(20.0)),
+        Err(Refused::Soon)
+    );
+    clock.on(MINUTE);
+    let heard = serde_json::to_value(read_at(clock.now(), 40.0)).unwrap();
+    limits.heard("claude-code", Path::new(DIR), &heard);
+    assert_eq!(
+        refresh(&limits, &clock, &reads, Ok(20.0)),
+        Err(Refused::Soon)
+    );
+    assert_eq!(reads.load(Ordering::SeqCst), 3);
+}
+
+#[test]
+fn a_refresh_is_refused_while_a_read_of_the_account_runs() {
+    let clock = Clock::new();
+    let limits = Arc::new(limits(&clock, None));
+    let (entered, entered_seen) = mpsc::channel();
+    let (release, released) = mpsc::channel::<()>();
+    let polling = {
+        let limits = Arc::clone(&limits);
+        std::thread::spawn(move || {
+            limits.poll("claude-code", Path::new(DIR), true, move || {
+                entered.send(()).unwrap();
+                released.recv().unwrap();
+                Ok(read_at(T0, 10.0))
+            })
+        })
+    };
+    entered_seen.recv().unwrap();
+    assert!(state(&limits).reading);
+    let reads = AtomicUsize::new(0);
+    assert_eq!(
+        refresh(&limits, &clock, &reads, Ok(20.0)),
+        Err(Refused::Reading)
+    );
+    assert_eq!(reads.load(Ordering::SeqCst), 0);
+    release.send(()).unwrap();
+    assert_eq!(percent(polling.join().unwrap()), Some(10.0));
+    assert!(!state(&limits).reading);
+}
+
+#[test]
+fn a_read_that_waits_on_a_turn_says_so_and_a_refresh_keeps_it_waiting() {
+    let clock = Clock::new();
+    let limits = limits(&clock, None);
+    let reads = AtomicUsize::new(0);
+    let dir = Path::new("/home/ada/.gemini");
+    let refresh = |turn_ended| {
+        limits.refresh("antigravity", dir, Login::TurnEnded(turn_ended), || {
+            reads.fetch_add(1, Ordering::SeqCst);
+            Err(Unread::SignedOut)
+        })
+    };
+    let waits = |turn_ended| {
+        limits
+            .state_of("antigravity", dir, Login::TurnEnded(turn_ended))
+            .waits
+    };
+    // Before the first turn of the run.
+    assert_eq!(waits(None), Some(Wait::Turn));
+    assert_eq!(refresh(None), Err(Refused::Turn));
+    assert_eq!(reads.load(Ordering::SeqCst), 0);
+    // A turn ended: a refresh reads, and finds no login.
+    let turn = clock.now();
+    assert_eq!(waits(Some(turn)), None);
+    clock.on(1);
+    assert_eq!(refresh(Some(turn)), Ok(None));
+    assert_eq!(reads.load(Ordering::SeqCst), 1);
+    // The hold that answer set stands through every later refresh.
+    assert_eq!(waits(Some(turn)), Some(Wait::Turn));
+    for _ in 0..5 {
+        clock.on(60 * MINUTE);
+        assert_eq!(refresh(Some(turn)), Err(Refused::Turn));
+    }
+    assert_eq!(reads.load(Ordering::SeqCst), 1);
 }

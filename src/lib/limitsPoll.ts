@@ -1,7 +1,7 @@
 import { core, type HarnessId } from "$lib/core";
 import { accounts, dirFor } from "$lib/accounts.svelte";
 import { HARNESSES } from "$lib/harness.svelte";
-import { heardLimits, limitsOf } from "$lib/limits.svelte";
+import { heardAnswer, limitsOf, readingByHand } from "$lib/limits.svelte";
 import { hostOf } from "$lib/remote.svelte";
 import { byKey, isLive, sessions, type Session } from "$lib/sessions.svelte";
 
@@ -31,6 +31,11 @@ import { byKey, isLive, sessions, type Session } from "$lib/sessions.svelte";
  * in front of an unattended machine asks for nothing, and the first act
  * after asks at once. A question that fails says nothing; the next minute
  * asks again.
+ *
+ * Each answer says where the machine's reads of the account stand beside
+ * its figures, so the window can say why there are none or why they are
+ * old. The user may also ask for one read of an account now, which the
+ * machine makes within its own bounds.
  */
 
 /** How often the accounts in use are asked for while the window is in use. */
@@ -140,15 +145,16 @@ function turnEndedOf(use: InUse): number | undefined {
 
 async function take(use: InUse, read: boolean): Promise<void> {
   try {
-    const report = await core().accountLimits({
+    const answer = await core().accountLimits({
       project: use.project,
       agent: use.agent,
       configDir: dirFor(use.account, use.agent),
       read,
       worked: read && workedSince(use),
       turnEnded: turnEndedOf(use),
+      state: true,
     });
-    if (report !== null && report !== undefined) heardLimits(use.host, use.account, report);
+    heardAnswer(use.host, use.agent, use.account, answer);
   } catch {
     // Quiet: the figures stay as they were, and the next minute asks again.
   }
@@ -168,6 +174,51 @@ export function askFor(use: InUse): Promise<void> {
   })().finally(() => asking.delete(key));
   asking.set(key, asked);
   return asked;
+}
+
+/** How often a read by hand the machine refused as one under way asks
+    again whether that read has ended, and how many times at most. */
+export const REREAD_EVERY = 2_000;
+const REREAD_TIMES = 60;
+
+/** Asks the machine of a session's account to read its figures now, as the
+    user asks. The machine refuses a read under way, one within a minute of
+    the last, and one that waits on a turn; what it answers is taken
+    either way. Where a read was under way, it asks again until that read's
+    answer has landed, so Reading ends with it. A question that fails says
+    nothing. */
+export async function refreshFor(session: Session): Promise<void> {
+  const use = useOf(session);
+  if (use === null) return;
+  readingByHand(use.host, use.agent, use.account, true);
+  try {
+    const answer = await core().refreshLimits({
+      project: use.project,
+      agent: use.agent,
+      configDir: dirFor(use.account, use.agent),
+      turnEnded: turnEndedOf(use),
+    });
+    heardAnswer(use.host, use.agent, use.account, answer);
+    let stillReading = answer?.refused === "reading";
+    for (let times = 0; stillReading && times < REREAD_TIMES; times++) {
+      await new Promise((done) => setTimeout(done, REREAD_EVERY));
+      const now = await core().accountLimits({
+        project: use.project,
+        agent: use.agent,
+        configDir: dirFor(use.account, use.agent),
+        read: false,
+        worked: false,
+        turnEnded: turnEndedOf(use),
+        state: true,
+      });
+      heardAnswer(use.host, use.agent, use.account, now);
+      stillReading = now !== null && !("type" in now) && now.state.reading;
+    }
+  } catch {
+    // Quiet: an older machine has no read by hand, and the figures stay.
+  } finally {
+    readingByHand(use.host, use.agent, use.account, false);
+  }
 }
 
 /** Asks for the figures of every account in use. */

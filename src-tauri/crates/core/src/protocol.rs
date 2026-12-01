@@ -210,6 +210,19 @@ struct AccountLimitsParams {
     since: Option<u64>,
     #[serde(default)]
     turn_ended: Option<u64>,
+    /// Answer where the account's reads stand beside its figures.
+    #[serde(default)]
+    state: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RefreshLimitsParams {
+    agent: String,
+    #[serde(default)]
+    config_dir: Option<String>,
+    #[serde(default)]
+    turn_ended: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -908,14 +921,29 @@ pub fn dispatch(
         }
         "account_limits" => {
             let p: AccountLimitsParams = parse(params)?;
-            value(core.account_limits(
-                &p.agent,
-                p.config_dir.as_deref(),
-                p.read,
-                p.worked,
-                p.since,
-                p.turn_ended,
-            ))
+            if p.state {
+                value(core.account_limits_told(
+                    &p.agent,
+                    p.config_dir.as_deref(),
+                    p.read,
+                    p.worked,
+                    p.since,
+                    p.turn_ended,
+                ))
+            } else {
+                value(core.account_limits(
+                    &p.agent,
+                    p.config_dir.as_deref(),
+                    p.read,
+                    p.worked,
+                    p.since,
+                    p.turn_ended,
+                ))
+            }
+        }
+        "refresh_limits" => {
+            let p: RefreshLimitsParams = parse(params)?;
+            value(core.refresh_limits(&p.agent, p.config_dir.as_deref(), p.turn_ended))
         }
         "integrated_stop" => {
             let p: IdParams = parse(params)?;
@@ -1362,6 +1390,46 @@ mod tests {
         )
         .unwrap();
         assert_eq!(read, Value::Null);
+    }
+
+    #[test]
+    fn account_limits_with_state_tell_where_the_reads_stand_and_older_asks_get_none() {
+        let core = core();
+        let asked = |params: Value| dispatch(&core, "account_limits", params, no_output).unwrap();
+        let params = json!({ "agent": "codex", "configDir": "~/.codex-elsewhere" });
+        assert_eq!(
+            asked(params.clone()),
+            Value::Null,
+            "as an older window asks"
+        );
+        let mut with_state = params;
+        with_state["state"] = json!(true);
+        assert_eq!(
+            asked(with_state),
+            json!({
+                "limits": null,
+                "state": {
+                    "reading": false,
+                    "failure": null,
+                    "nextReadAt": null,
+                    "refreshAt": null,
+                    "waits": null,
+                },
+            })
+        );
+        assert_eq!(
+            asked(json!({ "agent": "nobody", "state": true })),
+            Value::Null
+        );
+        // A read by hand of an agent with no limits answers nothing.
+        let refreshed = dispatch(
+            &core,
+            "refresh_limits",
+            json!({ "agent": "nobody" }),
+            no_output,
+        )
+        .unwrap();
+        assert_eq!(refreshed, Value::Null);
     }
 
     #[test]

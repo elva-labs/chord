@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { describeMadeUp } from "../madeUpHarness";
-import type { AccountLimitsOptions, IntegratedLimitWindow } from "$lib/core";
+import type { AccountLimitsOptions, IntegratedLimitWindow, LimitsTold } from "$lib/core";
 import type { LimitsReport } from "$lib/limits.svelte";
 import type { Session } from "$lib/sessions.svelte";
 
@@ -9,7 +9,7 @@ const parents = new Map<string, string>();
 const asked: AccountLimitsOptions[] = [];
 const persisted: unknown[] = [];
 /** What a read of the usage answers with, or null for a read that fails. */
-let read: (() => LimitsReport | null) | null = null;
+let read: (() => LimitsReport | LimitsTold | null) | null = null;
 
 vi.mock("$lib/core", () => ({
   core: () => ({
@@ -352,7 +352,7 @@ describe("going on once the limit resets", () => {
     await look(AFTER);
     // The figures are asked for as they stand since the reset.
     expect(asked).toEqual([
-      { project: "/p", agent: "claude-code", configDir: "work", read: true, worked: true, since: RESET },
+      { project: "/p", agent: "claude-code", configDir: "work", read: true, worked: true, since: RESET, state: true },
     ]);
     expect(went).toEqual([{ key: "a", at: RESET * 1000 }]);
     expect(sent).toMatchObject([{ key: "a", text: GO_ON }]);
@@ -402,6 +402,25 @@ describe("going on once the limit resets", () => {
     expect(said).toEqual([
       { key: "a", text: "Did not go on by itself: the usage could not be read after the limit reset.", warning: true },
     ]);
+  });
+
+  it("gives up saying why the reads failed, where the machine says", async () => {
+    withWindow();
+    const one = row();
+    choose("a", true);
+    limitEnded("a", "session", RESET);
+    const failure = { kind: "late" as const, at: RESET + 60 };
+    read = () => ({
+      limits: null,
+      state: { reading: false, failure, nextReadAt: RESET + 120, refreshAt: RESET + 120, waits: null },
+    });
+    await keepsTrying(AFTER, AFTER + GIVE_UP_AFTER);
+    await look(AFTER + GIVE_UP_AFTER);
+    expect(resumesAt(one)).toBeNull();
+    expect(said).toHaveLength(1);
+    expect(said[0].text).toMatch(
+      /^Did not go on by itself: the usage could not be read after the limit reset\. \S.* did not answer in time\.$/,
+    );
   });
 
   it("counts towards giving up from the first try, however late after the reset it is made", async () => {
