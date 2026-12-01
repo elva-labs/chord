@@ -1,0 +1,45 @@
+== ~/.claude.json
+{
+  "numStartups": 3,
+  "projects": {
+    "/elsewhere": {
+      "hasTrustDialogAccepted": true
+    },
+    "PROJECT": {
+      "allowedTools": [
+        "Read"
+      ],
+      "hasTrustDialogAccepted": true
+    },
+    "PROJECT/.claude/worktrees/fix": {
+      "hasTrustDialogAccepted": true
+    }
+  },
+  "userID": "x"
+}
+== ~/work/.claude.json
+{"projects":{"PROJECT":{"hasTrustDialogAccepted":false}}}== ~/never/.claude.json
+(none)
+== ~/.codex/config.toml
+# mine
+model = "o3"
+
+[projects."PROJECT"]
+trust_level = "trusted" # yes
+
+[projects."/elsewhere"]
+trust_level = "trusted"
+
+[projects."PROJECT/.claude/worktrees/fix"]
+trust_level = "trusted"
+
+[mcp_servers.other]
+command = "other"
+== ~/codex-work/config.toml
+[projects."PROJECT"]
+trust_level = "untrusted"
+
+[projects."PROJECT/.claude/worktrees/fix"]
+model = "o4"
+== ~/codex-never/config.toml
+(none)

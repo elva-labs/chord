@@ -1,10 +1,11 @@
 //! What the session hooks say, as it lands.
 //!
-//! Both agents' hooks append their stdin to one log, a JSON object per line,
-//! and this tails it: a watcher on the file, a remembered offset, and one
-//! event to the window per line that is one of the transitions a row shows.
-//! The log is the agents' format, quarantined here like the transcripts:
-//! a line that does not parse is skipped, never fatal.
+//! Every harness's hooks append their stdin to one log, a JSON object per
+//! line, and this tails it: a watcher on the file, a remembered offset, and
+//! one event to the window per line that is one of the transitions a row
+//! shows. The log is the agents' format, quarantined here like the
+//! transcripts: a line that does not parse is skipped, never fatal, and
+//! each harness's installer says which of its hooks' events is which kind.
 
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -15,6 +16,7 @@ use notify::{RecursiveMode, Watcher};
 use serde::Serialize;
 
 use crate::events::Sink;
+use crate::installer::LogKind;
 
 pub const SESSION_EVENT: &str = "session_event";
 
@@ -137,23 +139,19 @@ pub fn command_of(line: &str) -> Option<CommandRan> {
     })
 }
 
-/// One line of the log, as an event, if it is one the rows care about.
+/// One line of the log, as an event, if it is one the rows care about. The
+/// line does not say which harness's hook wrote it, so its event is asked
+/// of each harness's installer in the order the harnesses are offered, and
+/// the first that knows it gives its kind. A stop with subagents still
+/// running is a delegation.
 pub fn classify(line: &str) -> Option<SessionEvent> {
     let value: serde_json::Value = serde_json::from_str(line).ok()?;
     let session_id = value.get("session_id")?.as_str()?.to_string();
     let event = value.get("hook_event_name")?.as_str()?;
-    let kind = match event {
-        "UserPromptSubmit" => "prompt",
-        "Stop" if subagents_running(&value) => "delegated",
-        "Stop" => "stop",
-        "StopFailure" => "failed",
-        "PermissionRequest" => "permission",
-        "Notification" => match value.get("notification_type").and_then(|v| v.as_str()) {
-            Some("permission_prompt") => "permission",
-            Some("idle_prompt") => "idle",
-            _ => return None,
-        },
-        _ => return None,
+    let kind = crate::hook::installers().find_map(|installer| installer.log_kind(event, &value))?;
+    let kind = match kind {
+        LogKind::Stop if subagents_running(&value) => "delegated",
+        kind => kind.name(),
     };
     let note = if matches!(kind, "stop" | "delegated" | "failed") {
         value

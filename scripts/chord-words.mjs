@@ -48,7 +48,7 @@ const OLD_REPOSITORY = /elva-labs\/agent-workbench(?!-plugins)/i;
 
 /** The migration and its tests, which name the old app on purpose: the
     check lists them, and the rewrite leaves them as they are. */
-const MIGRATION = /(^|\/)migrate(_tests)?\.rs$|(^|\/)migrate(\.test)?\.ts$|tests\/upgrade\.rs$/;
+const MIGRATION = /(^|\/)migrate(_tests)?\.rs$|(^|\/)migrate(\.test)?\.ts$|tests\/upgrade\.rs$|fixtures\/migrate\//;
 
 /** Files that name the old app on purpose throughout. */
 const SKIP = new Set(["scripts/chord-words.mjs", "src-tauri/windows/hooks.nsh"]);

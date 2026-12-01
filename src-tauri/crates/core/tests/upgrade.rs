@@ -567,3 +567,151 @@ fn a_fresh_install_has_nothing_to_move() {
     );
     assert!(!scratch.join(".chord").exists());
 }
+
+/// Every file of the harnesses' under the home after a run, by its path
+/// with the home written as HOME, then the lines the note gained, sorted,
+/// with the time of each run as TIME. The order the note lists files in is
+/// not pinned.
+fn harness_files_and_note(home: &Path) -> String {
+    let spelled = |text: &str| {
+        text.replace(&mangle(home), "HOME")
+            .replace(&*home.to_string_lossy(), "HOME")
+    };
+    let mut out = String::new();
+    for (path, text) in snapshot(home) {
+        let rest = path.strip_prefix(home).unwrap();
+        let skipped = [".chord", ".agent-workbench", ".ssh"]
+            .iter()
+            .any(|top| rest.starts_with(top));
+        if !skipped {
+            out.push_str(&format!(
+                "== {}\n{}",
+                spelled(&rest.to_string_lossy()),
+                spelled(&text)
+            ));
+        }
+    }
+    let note = read(&home.join(".chord/migration.md"));
+    let mut lines: Vec<String> = note
+        .lines()
+        .map(|line| {
+            if line.starts_with("## ") {
+                "## TIME".to_string()
+            } else {
+                spelled(line)
+            }
+        })
+        .collect();
+    lines.sort();
+    out.push_str("== migration.md, sorted\n");
+    for line in lines {
+        out.push_str(&line);
+        out.push('\n');
+    }
+    out
+}
+
+/// The note as the migration wrote it, whole and in order, with the home
+/// written as HOME and the time of each run as TIME.
+fn note_as_written(home: &Path) -> String {
+    let spelled = |text: &str| {
+        text.replace(&mangle(home), "HOME")
+            .replace(&*home.to_string_lossy(), "HOME")
+    };
+    let note = read(&home.join(".chord/migration.md"));
+    let mut out = String::new();
+    for line in note.lines() {
+        if line.starts_with("## ") {
+            out.push_str("## TIME");
+        } else {
+            out.push_str(&spelled(line));
+        }
+        out.push('\n');
+    }
+    out
+}
+
+/// The project's files that can carry the old names, each with them, and
+/// some of the user's own beside them.
+fn old_project_files(project: &Path, old: &Path) {
+    let commands = hook_commands(old, "agent-workbench-remote");
+    write(
+        &project.join(".claude/settings.local.json"),
+        &serde_json::to_string_pretty(&json!({
+            "hooks": hooks(&commands, true),
+            "permissions": { "allow": ["mcp__agent-workbench__show", "Read"] },
+            "enabledMcpjsonServers": ["agent-workbench", "theirs"],
+        }))
+        .unwrap(),
+    );
+    write(
+        &project.join(".claude/settings.json"),
+        "{\"permissions\":{\"ask\":[\"mcp__agent-workbench__start\"]},  \"model\": \"opus\"}\n",
+    );
+    write(
+        &project.join(".codex/hooks.json"),
+        &serde_json::to_string_pretty(
+            &json!({ "description": "mine", "hooks": hooks(&commands, false) }),
+        )
+        .unwrap(),
+    );
+    write(
+        &project.join(".mcp.json"),
+        &format!(
+            "{{\n  \"mcpServers\": {{\n    \"agent-workbench\": {{ \"command\": \"{}\" }},\n    \"theirs\": {{ \"command\": \"theirs\" }}\n  }}\n}}\n",
+            old.join("bin/agent-workbench-remote").display()
+        ),
+    );
+    write(
+        &project.join(".codex/config.toml"),
+        &format!(
+            "# mine\nmodel = \"o3\"\n\n[mcp_servers.agent_workbench]\ncommand = \"{}\" # ours\nargs = [\"mcp\"]\n\n[mcp_servers.agent_workbench.tools.notify]\napproval_mode = \"approve\"\n\n[mcp_servers.theirs]\ncommand = \"theirs\"\n",
+            old.join("bin/agent-workbench-remote").display()
+        ),
+    );
+}
+
+#[test]
+fn the_files_an_upgrade_leaves_are_as_pinned() {
+    let fixture = beta_6_home();
+    write(
+        &fixture.project.join(".mcp.json"),
+        "{\"mcpServers\":{\"agent-workbench\":{\"command\":\"agent-workbench-remote\"}}}\n",
+    );
+    write(
+        &fixture.home.join(".claude/settings.local.json"),
+        "{\"permissions\":{\"deny\":[\"mcp__agent-workbench__terminal\"]}}\n",
+    );
+    let run = migrate(&fixture.home);
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(
+        harness_files_and_note(&fixture.home),
+        include_str!("../fixtures/migrate/upgrade.txt")
+    );
+    assert_eq!(
+        note_as_written(&fixture.home),
+        include_str!("../fixtures/migrate/upgrade-note.txt")
+    );
+}
+
+#[test]
+fn the_files_of_a_project_opened_later_are_as_pinned() {
+    let fixture = beta_6_home();
+    let run = migrate(&fixture.home);
+    assert!(run.status.success());
+    let later = fixture.home.join("dev/later");
+    old_project_files(&later, &fixture.old_dir());
+    chord_core::hook::status(&fixture.home, &later, &[], &Default::default());
+    assert_eq!(
+        harness_files_and_note(&fixture.home),
+        include_str!("../fixtures/migrate/opened-later.txt")
+    );
+    assert_eq!(
+        note_as_written(&fixture.home),
+        include_str!("../fixtures/migrate/opened-later-note.txt")
+    );
+}

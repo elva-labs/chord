@@ -1,0 +1,179 @@
+== PROJECT/.claude/settings.local.json
+{
+  "hooks": {
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "command": "echo read",
+            "type": "command"
+          }
+        ],
+        "matcher": "Read"
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "command": "say done",
+            "type": "command"
+          }
+        ]
+      }
+    ]
+  },
+  "model": "opus",
+  "permissions": {
+    "allow": [
+      "Bash(ls)"
+    ]
+  }
+}
+== PROJECT/.codex/hooks.json
+{
+  "description": "mine",
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "command": "say done",
+            "type": "command"
+          }
+        ]
+      }
+    ]
+  }
+}
+== PROJECT/.codex/config.toml
+# mine
+model = "o3"
+
+[mcp_servers.other]
+command = "other" # theirs
+== fix/.claude/settings.local.json
+{}
+== fix/.codex/hooks.json
+(none)
+== fix/.codex/config.toml
+(none)
+== broken/.claude/settings.local.json
+not json== broken/.codex/hooks.json
+{
+  "hooks": {
+    "PermissionRequest": [
+      {
+        "hooks": [
+          {
+            "command": "mkdir -p 'HOME/.chord' && cat >> 'HOME/.chord/sessions.jsonl'",
+            "type": "command"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "command": "mkdir -p 'HOME/.chord' && cat >> 'HOME/.chord/sessions.jsonl'",
+            "type": "command"
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "command": "mkdir -p 'HOME/.chord' && cat >> 'HOME/.chord/sessions.jsonl'",
+            "type": "command"
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "command": "'HOME/.chord/bin/chord-remote' reports 2>/dev/null || true",
+            "type": "command"
+          }
+        ]
+      }
+    ]
+  }
+}
+== broken/.codex/config.toml
+[mcp_servers.chord]
+command = "HOME/.chord/bin/chord-remote"
+args = ["mcp"]
+tools.notify.approval_mode = "approve"
+tools.name.approval_mode = "approve"
+tools.note.approval_mode = "approve"
+tools.notes.approval_mode = "approve"
+tools.selection.approval_mode = "approve"
+tools.sessions.approval_mode = "approve"
+tools.read.approval_mode = "approve"
+tools.wait.approval_mode = "approve"
+tools.projects.approval_mode = "approve"
+tools.show.approval_mode = "approve"
+tools.diff.approval_mode = "approve"
+tools.present.approval_mode = "approve"
+tools.settings.approval_mode = "approve"
+tools.settings_change.approval_mode = "approve"
+tools.theme_save.approval_mode = "approve"
+tools.styles_write.approval_mode = "approve"
+tools.plan.approval_mode = "approve"
+tools.gate_add.approval_mode = "approve"
+tools.keep.approval_mode = "approve"
+tools.verdict.approval_mode = "approve"
+tools.gates.approval_mode = "approve"
+== ~/.claude.json
+{
+  "numStartups": 3,
+  "projects": {
+    "/elsewhere": {
+      "allowedTools": [],
+      "mcpServers": {
+        "chord": {
+          "command": "elsewhere"
+        }
+      }
+    },
+    "PROJECT": {
+      "hasTrustDialogAccepted": true,
+      "mcpServers": {
+        "other": {
+          "command": "other"
+        }
+      }
+    },
+    "PROJECT/.claude/worktrees/broken": {
+      "mcpServers": {}
+    },
+    "PROJECT/.claude/worktrees/fix": {
+      "mcpServers": {}
+    }
+  },
+  "userID": "x"
+}
+== ~/work/.claude.json
+{
+  "projects": {
+    "PROJECT": {
+      "mcpServers": {}
+    },
+    "PROJECT/.claude/worktrees/broken": {
+      "mcpServers": {}
+    },
+    "PROJECT/.claude/worktrees/fix": {
+      "mcpServers": {}
+    },
+    "PROJECT/.claude/worktrees/old": {
+      "mcpServers": {
+        "other": {
+          "command": "other"
+        }
+      }
+    }
+  }
+}

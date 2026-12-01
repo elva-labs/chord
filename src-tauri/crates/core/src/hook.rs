@@ -97,7 +97,7 @@ const CLAUDE_SESSION_EVENTS: &[&str] = &["UserPromptSubmit", "Stop", "Notificati
 /// broken settings file and ignores the whole file, the user's own
 /// permissions with it, so the entry goes in only where the Claude Code on
 /// the machine knows the event. Codex has no such event.
-const FAILED_TURN_EVENT: &str = "StopFailure";
+pub(crate) const FAILED_TURN_EVENT: &str = "StopFailure";
 const FAILED_TURN_SINCE: (u64, u64, u64) = (2, 1, 78);
 
 /// What `claude --version` was found to say of each binary, by its path,
@@ -288,7 +288,7 @@ pub(crate) fn codex_points_at(dir: &Path, command: &str) -> bool {
 }
 
 /// Every harness's installer, in the order the harnesses are offered.
-fn installers() -> impl Iterator<Item = &'static dyn Installer> {
+pub(crate) fn installers() -> impl Iterator<Item = &'static dyn Installer> {
     crate::adapter::adapters().filter_map(|adapter| adapter.installer())
 }
 
@@ -528,41 +528,42 @@ fn remove_entries(settings: &mut Map<String, Value>, event: &str, home: &Path) {
     }
 }
 
-/// Whether one of the files the hooks write in a folder, named as in
-/// [`files`], holds anything they do not write there: an entry of the
-/// user's or another tool's, a setting, another server. The permissions in
-/// Claude Code's local settings are not counted, since Claude Code keeps
-/// there what the user allowed in answer to its own prompts. A file that
-/// is not there holds nothing, and one that cannot be read holds more.
-pub(crate) fn holds_more_than_ours(home: &Path, folder: &Path, file: &str) -> bool {
-    let path = folder.join(file);
-    if file == CODEX_CONFIG {
-        let text = match std::fs::read_to_string(&path) {
-            Ok(text) => text,
-            Err(error) => return error.kind() != std::io::ErrorKind::NotFound,
-        };
-        let Ok(mut document) = parse_codex(&text) else {
-            return true;
-        };
-        let daemon = daemon_path(home).to_string_lossy().to_string();
-        if let Some(servers) = document
-            .get_mut("mcp_servers")
-            .and_then(toml_edit::Item::as_table_like_mut)
-        {
-            let ours = servers
-                .get(CODEX_SERVER_KEY)
-                .and_then(toml_edit::Item::as_table_like)
-                .is_some_and(|server| runs_daemon(server, &daemon));
-            if ours {
-                servers.remove(CODEX_SERVER_KEY);
-            }
-            if servers.is_empty() {
-                document.remove("mcp_servers");
-            }
+/// Whether a Codex config holds anything the hooks do not write there:
+/// a setting, another server. A file that is not there holds nothing, and
+/// one that cannot be read holds more.
+pub(crate) fn codex_config_holds_more(home: &Path, path: &Path) -> bool {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) => return error.kind() != std::io::ErrorKind::NotFound,
+    };
+    let Ok(mut document) = parse_codex(&text) else {
+        return true;
+    };
+    let daemon = daemon_path(home).to_string_lossy().to_string();
+    if let Some(servers) = document
+        .get_mut("mcp_servers")
+        .and_then(toml_edit::Item::as_table_like_mut)
+    {
+        let ours = servers
+            .get(CODEX_SERVER_KEY)
+            .and_then(toml_edit::Item::as_table_like)
+            .is_some_and(|server| runs_daemon(server, &daemon));
+        if ours {
+            servers.remove(CODEX_SERVER_KEY);
         }
-        return !document.as_table().is_empty();
+        if servers.is_empty() {
+            document.remove("mcp_servers");
+        }
     }
-    let Ok(mut settings) = read_for_writing(&path) else {
+    !document.as_table().is_empty()
+}
+
+/// Whether a JSON hooks file holds anything the hooks do not write there,
+/// leaving out the settings named in `not_counted`: an entry of the user's
+/// or another tool's, a setting. A file that is not there holds nothing,
+/// and one that cannot be read holds more.
+pub(crate) fn json_holds_more(home: &Path, path: &Path, not_counted: &[&str]) -> bool {
+    let Ok(mut settings) = read_for_writing(path) else {
         return true;
     };
     let events: Vec<String> = settings
@@ -573,8 +574,8 @@ pub(crate) fn holds_more_than_ours(home: &Path, folder: &Path, file: &str) -> bo
     for event in &events {
         remove_entries(&mut settings, event, home);
     }
-    if file == CLAUDE_LOCAL {
-        settings.remove("permissions");
+    for key in not_counted {
+        settings.remove(*key);
     }
     !settings.is_empty()
 }
@@ -696,13 +697,13 @@ pub(crate) fn codex_status(ctx: &InstallCtx, projects: &[PathBuf]) -> Vec<Part> 
         .collect()
 }
 
-/// Gives a worktree the trust its project has. Both agents ask, the first
-/// time they run in a directory, whether its files are to be trusted, and
-/// a worktree is the project's own files under another path: what the user
-/// said of the project holds for it. Claude Code keeps the answer in its
-/// state file, Codex in its own config; each account has its own of both,
-/// and each is copied only where the project's says yes. A file that
-/// cannot be read is left alone.
+/// Gives a worktree the trust its project has. A harness asks, the first
+/// time it runs in a directory, whether its files are to be trusted, and a
+/// worktree is the project's own files under another path: what the user
+/// said of the project holds for it. Each harness's installer copies the
+/// answer in its own records, under every account, in the order the
+/// harnesses are offered, and only where the project's says yes. The
+/// first that fails stops the rest.
 pub fn trust_like(
     home: &Path,
     project: &Path,
@@ -717,11 +718,31 @@ pub fn trust_like(
             .to_string()
     };
     let (from, to) = (canonical(project), canonical(worktree));
-    for claude in account::claude_jsons(home, accounts, env) {
-        trust_claude(&claude, &from, &to)?;
+    let ctx = InstallCtx {
+        home,
+        accounts,
+        env,
+    };
+    for installer in installers() {
+        installer.trust_like(&ctx, &from, &to)?;
     }
-    for codex in account::codex_homes(home, accounts, env) {
-        trust_codex(&codex.join("config.toml"), &from, &to)?;
+    Ok(())
+}
+
+/// Gives the folder `to` Claude Code's trust where `from` has it, in each
+/// account's state.
+pub(crate) fn claude_trust_like(ctx: &InstallCtx, from: &str, to: &str) -> Result<(), String> {
+    for claude in account::claude_jsons(ctx.home, ctx.accounts, ctx.env) {
+        trust_claude(&claude, from, to)?;
+    }
+    Ok(())
+}
+
+/// Gives the folder `to` Codex's trust where `from` has it, in each
+/// account's config.
+pub(crate) fn codex_trust_like(ctx: &InstallCtx, from: &str, to: &str) -> Result<(), String> {
+    for codex in account::codex_homes(ctx.home, ctx.accounts, ctx.env) {
+        trust_codex(&codex.join("config.toml"), from, to)?;
     }
     Ok(())
 }
@@ -1183,9 +1204,11 @@ pub fn share(
     Ok(true)
 }
 
-/// Takes out of the agents' own state what [`share`] put there for a
-/// worktree that is gone: the server Claude Code was pointed at for it. Its
-/// own files went with it.
+/// Takes out of the harnesses' own state what [`share`] put there for a
+/// worktree that is gone: the server each harness's installer pointed it
+/// at for the worktree per account, in the order the harnesses are
+/// offered. Its own files went with it. The first that fails stops the
+/// rest.
 pub fn forget(
     home: &Path,
     worktree: &Path,
@@ -1193,7 +1216,15 @@ pub fn forget(
     env: &HashMap<String, String>,
 ) -> Result<(), String> {
     let key = state_key(worktree);
-    claude_servers(home, accounts, env, &[], |other| other == key)
+    let ctx = InstallCtx {
+        home,
+        accounts,
+        env,
+    };
+    for installer in installers() {
+        installer.point_accounts(&ctx, &[], &|other| other == key)?;
+    }
+    Ok(())
 }
 
 /// The worktrees the workbench made for the project that it shares its
@@ -1711,7 +1742,7 @@ pub(crate) fn point_codex(home: &Path, folder: &Path) -> Result<(), String> {
 /// held nothing but it goes too. A `[mcp_servers]` header the user wrote
 /// stays, with whatever is said above it, though no server is left under
 /// it.
-fn unpoint_codex(folder: &Path) -> Result<(), String> {
+pub(crate) fn unpoint_codex(folder: &Path) -> Result<(), String> {
     let codex = codex_config_path(folder);
     if !codex.exists() {
         return Ok(());
@@ -1784,12 +1815,13 @@ fn exclude_from_git(project: &Path) {
     }
 }
 
-/// Removes only our entries. Anything else in the files stays, and a Codex
-/// file that held nothing but ours goes with them. The worktrees the
-/// project shares its hooks with lose theirs too; one whose files cannot
-/// be read keeps what is in them. Each account's state is read and written
-/// once, and loses the server of the project and of every folder in its
-/// worktrees' folder, listed by git or not.
+/// Removes only our entries, each harness's as its installer takes them
+/// out. Anything else in the files stays. The worktrees the project shares
+/// its hooks with lose theirs too; one whose files cannot be read keeps
+/// what is in them, its server among it. What each harness keeps per
+/// account loses the server of the project and of every folder in its
+/// worktrees' folder, listed by git or not. Then each harness's server
+/// goes from the project's own configuration, and from each worktree's.
 pub fn uninstall(
     home: &Path,
     project: &Path,
@@ -1806,21 +1838,44 @@ pub fn uninstall(
     }
     let own = state_key(project);
     let bases = worktree_bases(project);
-    claude_servers(home, accounts, env, &[], |key| {
-        key == own || under(&bases, key)
-    })?;
-    unpoint_codex(project)?;
+    let ctx = InstallCtx {
+        home,
+        accounts,
+        env,
+    };
+    let drop = |key: &str| key == own || under(&bases, key);
+    for installer in installers() {
+        installer.point_accounts(&ctx, &[], &drop)?;
+    }
+    for installer in installers() {
+        installer.unpoint_folder(project, &[])?;
+    }
     for (tree, leave) in &trees {
-        if !leave.contains(&CODEX_CONFIG) {
-            let _ = unpoint_codex(tree);
+        for installer in installers() {
+            let _ = installer.unpoint_folder(tree, leave);
         }
     }
     Ok(status(home, project, accounts, env))
 }
 
-/// Removes our entries from the agents' settings files in a folder, all
-/// but those named in `leave`, which are not read or written.
+/// Takes the hooks out of every harness's files in a folder, all but those
+/// named in `leave`, which are not read or written, each harness's as its
+/// installer takes them out, in the order the harnesses are offered. The
+/// first that fails stops the rest.
 fn remove_hooks(home: &Path, folder: &Path, leave: &[&str]) -> Result<(), String> {
+    for installer in installers() {
+        installer.remove_hooks(home, folder, leave)?;
+    }
+    Ok(())
+}
+
+/// Takes our entries out of Claude Code's local settings in a folder,
+/// unless `leave` names them.
+pub(crate) fn remove_claude_hooks(
+    home: &Path,
+    folder: &Path,
+    leave: &[&str],
+) -> Result<(), String> {
     let path = settings_path(folder);
     if path.exists() && !leave.contains(&CLAUDE_LOCAL) {
         let mut settings = read_for_writing(&path)?;
@@ -1832,7 +1887,12 @@ fn remove_hooks(home: &Path, folder: &Path, leave: &[&str]) -> Result<(), String
         }
         write_settings(&path, &settings)?;
     }
+    Ok(())
+}
 
+/// Takes our entries out of Codex's hooks file in a folder, unless `leave`
+/// names it, and a file that held nothing but ours goes with them.
+pub(crate) fn remove_codex_hooks(home: &Path, folder: &Path, leave: &[&str]) -> Result<(), String> {
     let codex = codex_hooks_path(folder);
     if codex.exists() && !leave.contains(&CODEX_HOOKS) {
         let mut hooks = read_for_writing(&codex)?;
@@ -3472,6 +3532,27 @@ mod tests {
     }
 
     #[test]
+    fn an_uninstall_leaves_a_worktree_s_tracked_codex_config_as_it_is() {
+        let (home, project) = fixture("uninstall-tracked");
+        with_daemon(&home);
+        let theirs = "model = \"o3\"\n";
+        committed(&project, &[(CODEX_CONFIG, theirs)]);
+        install(&home, &project, &[], &HashMap::new()).unwrap();
+        let tree = PathBuf::from(crate::git::worktree_add(&project, "fix").unwrap());
+        assert!(share(&home, &project, &tree, &[], &HashMap::new()).unwrap());
+
+        uninstall(&home, &project, &[], &HashMap::new()).unwrap();
+
+        assert!(!has_hooks(&home, &tree));
+        assert!(!codex_hooks_path(&tree).exists());
+        assert_eq!(
+            std::fs::read_to_string(tree.join(CODEX_CONFIG)).unwrap(),
+            theirs
+        );
+        assert_eq!(porcelain(&tree), "", "the worktree shows no change");
+    }
+
+    #[test]
     fn a_worktree_of_a_project_without_hooks_gets_nothing() {
         let (home, project) = fixture("share-off");
         with_daemon(&home);
@@ -4040,6 +4121,204 @@ mod tests {
         include_str!("../fixtures/hook-install/theirs/claude-work.json"),
     ];
 
+    /// The files named, each under its label, with what it holds or
+    /// `(none)` where it is not there, as [`written`] spells the paths.
+    #[cfg(unix)]
+    fn listing(home: &Path, project: &Path, files: &[(&str, PathBuf)]) -> String {
+        let mut text = String::new();
+        for (label, file) in files {
+            text.push_str(&format!("== {label}\n"));
+            if file.exists() {
+                text.push_str(&written(home, project, file));
+            } else {
+                text.push_str("(none)\n");
+            }
+        }
+        text
+    }
+
+    /// The files of a folder the hooks write, under labels that start with
+    /// `name`.
+    #[cfg(unix)]
+    fn folder_files(name: &str, folder: &Path) -> Vec<(String, PathBuf)> {
+        [CLAUDE_LOCAL, CODEX_HOOKS, CODEX_CONFIG]
+            .iter()
+            .map(|file| (format!("{name}/{file}"), folder.join(file)))
+            .collect()
+    }
+
+    /// A project as the pinned removals find it: the user's own hooks,
+    /// settings and servers beside an install under the default account
+    /// and `~/work`, given to one worktree whose files are whole and to one
+    /// whose Claude Code settings cannot be read. `~/work`'s state holds
+    /// the server for a folder in the worktrees' folder that git no longer
+    /// lists.
+    #[cfg(unix)]
+    fn installed_beside_theirs(name: &str) -> (Scratch, Scratch, PathBuf, PathBuf) {
+        let (home, project) = fixture(name);
+        with_daemon(&home);
+        committed(&project, &[]);
+        let own = state_key(&project);
+        std::fs::create_dir_all(project.join(".claude")).unwrap();
+        std::fs::create_dir_all(project.join(".codex")).unwrap();
+        std::fs::write(
+            settings_path(&project),
+            r#"{"permissions":{"allow":["Bash(ls)"]},"hooks":{"Stop":[{"hooks":[{"type":"command","command":"say done"}]}],"PostToolUse":[{"matcher":"Read","hooks":[{"type":"command","command":"echo read"}]}]},"model":"opus"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            codex_hooks_path(&project),
+            r#"{"description":"mine","hooks":{"Stop":[{"hooks":[{"type":"command","command":"say done"}]}]}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            codex_config_path(&project),
+            "# mine\nmodel = \"o3\"\n\n[mcp_servers.other]\ncommand = \"other\" # theirs\n",
+        )
+        .unwrap();
+        std::fs::write(
+            claude_json_path(&home),
+            format!(
+                r#"{{"numStartups":3,"projects":{{"/elsewhere":{{"allowedTools":[],"mcpServers":{{"chord":{{"command":"elsewhere"}}}}}},"{own}":{{"hasTrustDialogAccepted":true,"mcpServers":{{"other":{{"command":"other"}}}}}}}},"userID":"x"}}"#
+            ),
+        )
+        .unwrap();
+        let work = account::claude_json(&home, Some("~/work"), &HashMap::new());
+        std::fs::create_dir_all(work.parent().unwrap()).unwrap();
+        std::fs::write(
+            &work,
+            format!(
+                r#"{{"projects":{{"{own}/.claude/worktrees/old":{{"mcpServers":{{"chord":{{"command":"old"}},"other":{{"command":"other"}}}}}}}}}}"#
+            ),
+        )
+        .unwrap();
+        let env = claude_saying(&home.join("bin-new"), "2.1.325");
+        install(&home, &project, &pinned_accounts(), &env).unwrap();
+        let tree = PathBuf::from(crate::git::worktree_add(&project, "fix").unwrap());
+        let broken = PathBuf::from(crate::git::worktree_add(&project, "broken").unwrap());
+        for folder in [&tree, &broken] {
+            assert!(share(&home, &project, folder, &pinned_accounts(), &env).unwrap());
+        }
+        std::fs::write(settings_path(&broken), "not json").unwrap();
+        (home, project, tree, broken)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_files_left_by_an_uninstall_are_as_pinned() {
+        let (home, project, tree, broken) = installed_beside_theirs("pinned-uninstall");
+        let env = claude_saying(&home.join("bin-new"), "2.1.325");
+        uninstall(&home, &project, &pinned_accounts(), &env).unwrap();
+        let mut files: Vec<(String, PathBuf)> = folder_files("PROJECT", &project);
+        files.extend(folder_files("fix", &tree));
+        files.extend(folder_files("broken", &broken));
+        files.push(("~/.claude.json".into(), claude_json_path(&home)));
+        files.push((
+            "~/work/.claude.json".into(),
+            account::claude_json(&home, Some("~/work"), &HashMap::new()),
+        ));
+        let files: Vec<(&str, PathBuf)> = files
+            .iter()
+            .map(|(label, path)| (label.as_str(), path.clone()))
+            .collect();
+        assert_eq!(
+            listing(&home, &project, &files),
+            include_str!("../fixtures/hook-removal/uninstall.txt")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_states_left_by_forgetting_a_worktree_are_as_pinned() {
+        let (home, project, tree, _broken) = installed_beside_theirs("pinned-forget");
+        crate::git::worktree_remove(&project, "fix").unwrap();
+        forget(&home, &tree, &pinned_accounts(), &HashMap::new()).unwrap();
+        let files = [
+            ("~/.claude.json", claude_json_path(&home)),
+            (
+                "~/work/.claude.json",
+                account::claude_json(&home, Some("~/work"), &HashMap::new()),
+            ),
+        ];
+        assert_eq!(
+            listing(&home, &project, &files),
+            include_str!("../fixtures/hook-removal/forget.txt")
+        );
+    }
+
+    /// The trust a worktree is given from its project, under the default
+    /// account, `~/work`, and an account whose files are not there: Claude
+    /// Code's and Codex's where the project's says yes, nothing where it
+    /// says no or has no record, and no file made where there was none.
+    #[cfg(unix)]
+    #[test]
+    fn the_trust_copied_to_a_worktree_is_as_pinned() {
+        let (home, project) = fixture("pinned-trust");
+        let tree = project.join(".claude/worktrees/fix");
+        std::fs::create_dir_all(&tree).unwrap();
+        let (from, to) = (state_key(&project), state_key(&tree));
+        let accounts = [
+            Dirs {
+                claude: Some("~/work".into()),
+                codex: Some("~/codex-work".into()),
+            },
+            Dirs {
+                claude: Some("~/never".into()),
+                codex: Some("~/codex-never".into()),
+            },
+        ];
+        let none = HashMap::new();
+        let claude_work = account::claude_json(&home, Some("~/work"), &none);
+        let codex = home.join(".codex/config.toml");
+        let codex_work = home.join("codex-work/config.toml");
+        for file in [&claude_work, &codex, &codex_work] {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        }
+        std::fs::write(
+            claude_json_path(&home),
+            format!(
+                r#"{{"numStartups":3,"projects":{{"{from}":{{"hasTrustDialogAccepted":true,"allowedTools":["Read"]}},"/elsewhere":{{"hasTrustDialogAccepted":true}}}},"userID":"x"}}"#
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            &claude_work,
+            format!(r#"{{"projects":{{"{from}":{{"hasTrustDialogAccepted":false}}}}}}"#),
+        )
+        .unwrap();
+        std::fs::write(
+            &codex,
+            format!(
+                "# mine\nmodel = \"o3\"\n\n[projects.\"{from}\"]\ntrust_level = \"trusted\" # yes\n\n[projects.\"/elsewhere\"]\ntrust_level = \"trusted\"\n\n[mcp_servers.other]\ncommand = \"other\"\n"
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            &codex_work,
+            format!("[projects.\"{from}\"]\ntrust_level = \"untrusted\"\n\n[projects.\"{to}\"]\nmodel = \"o4\"\n"),
+        )
+        .unwrap();
+        trust_like(&home, &project, &tree, &accounts, &none).unwrap();
+        let files = [
+            ("~/.claude.json", claude_json_path(&home)),
+            ("~/work/.claude.json", claude_work),
+            (
+                "~/never/.claude.json",
+                account::claude_json(&home, Some("~/never"), &none),
+            ),
+            ("~/.codex/config.toml", codex),
+            ("~/codex-work/config.toml", codex_work),
+            (
+                "~/codex-never/config.toml",
+                home.join("codex-never/config.toml"),
+            ),
+        ];
+        assert_eq!(
+            listing(&home, &project, &files),
+            include_str!("../fixtures/hook-removal/trust.txt")
+        );
+    }
+
     /// A harness Chord does not drive, whose installer keeps its hooks and
     /// its server in files of its own in the folder, and notes in a file
     /// under the home each call to point it at the daemon per account.
@@ -4136,11 +4415,22 @@ mod tests {
             &self,
             ctx: &InstallCtx,
             add: &[PathBuf],
-            _drop: &dyn Fn(&str) -> bool,
+            drop: &dyn Fn(&str) -> bool,
         ) -> Result<(), String> {
             let mut calls = std::fs::read_to_string(staged_calls(ctx.home)).unwrap_or_default();
             calls.push_str(&format!("{add:?} {:?}\n", ctx.accounts));
-            std::fs::write(staged_calls(ctx.home), calls).map_err(|e| e.to_string())
+            std::fs::write(staged_calls(ctx.home), calls).map_err(|e| e.to_string())?;
+            let added: Vec<String> = add.iter().map(|folder| state_key(folder)).collect();
+            let mut keys: Vec<String> = staged_keys(ctx.home)
+                .into_iter()
+                .filter(|key| added.contains(key) || !drop(key))
+                .collect();
+            for key in added {
+                if !keys.contains(&key) {
+                    keys.push(key);
+                }
+            }
+            std::fs::write(staged_state(ctx.home), keys.join("\n")).map_err(|e| e.to_string())
         }
         fn point_folder(
             &self,
@@ -4167,6 +4457,59 @@ mod tests {
         ) -> bool {
             std::fs::read_to_string(dir.join(STAGED_SERVER)).is_ok_and(|text| text == command)
         }
+        fn remove_hooks(&self, _home: &Path, folder: &Path, leave: &[&str]) -> Result<(), String> {
+            if leave.contains(&STAGED_HOOKS) {
+                return Ok(());
+            }
+            let _ = std::fs::remove_file(folder.join(STAGED_HOOKS));
+            Ok(())
+        }
+        fn unpoint_folder(&self, folder: &Path, leave: &[&str]) -> Result<(), String> {
+            if leave.contains(&STAGED_SERVER) {
+                return Ok(());
+            }
+            let _ = std::fs::remove_file(folder.join(STAGED_SERVER));
+            Ok(())
+        }
+        fn trust_like(&self, ctx: &InstallCtx, from: &str, to: &str) -> Result<(), String> {
+            let path = ctx.home.join("staged-trust");
+            let mut text = std::fs::read_to_string(&path).unwrap_or_default();
+            text.push_str(&format!("{from} -> {to}\n"));
+            std::fs::write(path, text).map_err(|e| e.to_string())
+        }
+        fn holds_more_than_ours(&self, home: &Path, folder: &Path, file: &str) -> bool {
+            let ours = if file == STAGED_HOOKS {
+                activity_command(home)
+            } else {
+                daemon_path(home).to_string_lossy().to_string()
+            };
+            std::fs::read_to_string(folder.join(file)).is_ok_and(|text| text != ours)
+        }
+        fn log_kind(
+            &self,
+            event: &str,
+            _line: &serde_json::Value,
+        ) -> Option<crate::installer::LogKind> {
+            match event {
+                "BeforeAgent" => Some(crate::installer::LogKind::Prompt),
+                "AfterAgent" => Some(crate::installer::LogKind::Stop),
+                _ => None,
+            }
+        }
+    }
+
+    /// Where `Staged` keeps, for every account, the folders it is pointed
+    /// at the daemon for.
+    fn staged_state(home: &Path) -> PathBuf {
+        home.join("staged-state")
+    }
+
+    fn staged_keys(home: &Path) -> Vec<String> {
+        std::fs::read_to_string(staged_state(home))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_string)
+            .collect()
     }
 
     /// A harness Chord does not drive, with no installer.
@@ -4415,5 +4758,124 @@ mod tests {
                 "{agent}"
             );
         }
+    }
+
+    #[test]
+    fn a_harness_s_removal_and_forgetting_are_served_by_its_installer() {
+        let (home, project) = fixture("installer-staged-removal");
+        crate::adapter::added::add(&STAGED);
+        with_daemon(&home);
+        committed(&project, &[]);
+        let none = HashMap::new();
+        install(&home, &project, &[], &none).unwrap();
+        let tree = PathBuf::from(crate::git::worktree_add(&project, "fix").unwrap());
+        let gone = PathBuf::from(crate::git::worktree_add(&project, "gone").unwrap());
+        for folder in [&tree, &gone] {
+            assert!(share(&home, &project, folder, &[], &none).unwrap());
+        }
+        assert_eq!(
+            staged_keys(&home),
+            [state_key(&project), state_key(&tree), state_key(&gone)]
+        );
+
+        crate::git::worktree_remove(&project, "gone").unwrap();
+        forget(&home, &gone, &[], &none).unwrap();
+        assert_eq!(staged_keys(&home), [state_key(&project), state_key(&tree)]);
+
+        uninstall(&home, &project, &[], &none).unwrap();
+        assert!(staged_keys(&home).is_empty());
+        for folder in [project.to_path_buf(), tree] {
+            let folder = &folder;
+            assert!(!folder.join(STAGED_HOOKS).exists());
+            assert!(!folder.join(STAGED_SERVER).exists());
+            assert!(!hears_turns(&home, folder, "staged"));
+        }
+        assert!(!status(&home, &project, &[], &none).installed);
+    }
+
+    #[test]
+    fn a_harness_s_trust_reaches_a_worktree_through_its_installer() {
+        let (home, project) = fixture("installer-staged-trust");
+        crate::adapter::added::add(&STAGED);
+        let tree = project.join(".claude/worktrees/fix");
+        std::fs::create_dir_all(&tree).unwrap();
+        trust_like(&home, &project, &tree, &[], &HashMap::new()).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(home.join("staged-trust")).unwrap(),
+            format!("{} -> {}\n", state_key(&project), state_key(&tree))
+        );
+    }
+
+    #[test]
+    fn a_harness_s_files_in_the_chats_folder_are_judged_by_its_installer() {
+        let (home, _project) = fixture("installer-staged-chats");
+        crate::adapter::added::add(&STAGED);
+        with_daemon(&home);
+        let dir = crate::chats::path(&home);
+        crate::chats::make(&dir).unwrap();
+        install(&home, &dir, &[], &HashMap::new()).unwrap();
+        assert_eq!(crate::chats::foreign(&home, &dir), Vec::<String>::new());
+
+        std::fs::write(dir.join(".staged/notes"), "theirs").unwrap();
+        std::fs::write(dir.join(STAGED_HOOKS), "theirs").unwrap();
+        assert_eq!(
+            crate::chats::foreign(&home, &dir),
+            [STAGED_HOOKS, ".staged/notes"]
+        );
+    }
+
+    #[test]
+    fn a_harness_s_hook_events_reach_the_log_kinds_through_its_installer() {
+        crate::adapter::added::add(&STAGED);
+        let kind = |line: &str| crate::activity::classify(line).map(|event| event.kind);
+        assert_eq!(
+            kind(r#"{"session_id":"s1","hook_event_name":"BeforeAgent"}"#).as_deref(),
+            Some("prompt")
+        );
+        assert_eq!(
+            kind(r#"{"session_id":"s1","hook_event_name":"AfterAgent"}"#).as_deref(),
+            Some("stop")
+        );
+        assert_eq!(
+            kind(r#"{"session_id":"s1","hook_event_name":"AfterAgent","background_tasks":[{"type":"subagent"}]}"#).as_deref(),
+            Some("delegated")
+        );
+        assert_eq!(
+            kind(r#"{"session_id":"s1","hook_event_name":"AfterTool"}"#),
+            None
+        );
+    }
+
+    #[test]
+    fn a_harness_with_no_installer_has_nothing_removed_trusted_or_named() {
+        let (home, project) = fixture("installer-bare-removal");
+        crate::adapter::added::add(&BARE);
+        let none = HashMap::new();
+        let bare = project.join(".bare/hooks");
+        std::fs::create_dir_all(bare.parent().unwrap()).unwrap();
+        std::fs::write(&bare, activity_command(&home)).unwrap();
+        install(&home, &project, &[], &none).unwrap();
+        let tree = project.join("tree");
+        std::fs::create_dir_all(&tree).unwrap();
+        trust_like(&home, &project, &tree, &[], &none).unwrap();
+        uninstall(&home, &project, &[], &none).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&bare).unwrap(),
+            activity_command(&home)
+        );
+        assert_eq!(
+            crate::chats::foreign(&home, &project),
+            Vec::<String>::new(),
+            "its folder is not one Chord knows of"
+        );
+        let kind = |line: &str| crate::activity::classify(line).map(|event| event.kind);
+        assert_eq!(
+            kind(r#"{"session_id":"s1","hook_event_name":"AfterAgent"}"#),
+            None
+        );
+        assert_eq!(
+            kind(r#"{"session_id":"s1","hook_event_name":"Stop"}"#).as_deref(),
+            Some("stop")
+        );
     }
 }

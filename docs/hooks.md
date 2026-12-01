@@ -97,7 +97,11 @@ the harness's own word for working, waiting and asking for permission, in
 place of the reading off its output. [Sessions](reference/sessions.md#what-a-row-says) describes both.
 
 The session log holds a line per event and is trimmed once it grows past
-half a megabyte; nothing in it is needed after the window has seen it.
+half a megabyte; nothing in it is needed after the window has seen it. A
+line does not say which harness wrote it, so each harness's adapter says
+which of its events is a prompt, a stop, a failed turn, a permission
+request or a wait, and a line whose event none of them names is passed
+over.
 
 ## The agent's tools
 
@@ -472,4 +476,6 @@ it, and the tool server's entry for it in each account's Claude Code state
 goes too. A worktree that went another way, removed by hand or deleted,
 loses that entry the next time the hooks are turned on or off. Each
 account's state file is read and written once for the project and all of
-its worktrees. On a remote project the same is done on that machine.
+its worktrees. Each harness's adapter takes out what it installed, as
+[harnesses](adapters.md#hooks-and-the-tool-server) describes. On a remote
+project the same is done on that machine.

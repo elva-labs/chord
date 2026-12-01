@@ -1,16 +1,22 @@
-//! What Chord installs into a harness's own configuration, through one
-//! trait.
+//! What Chord installs into a harness's own configuration, and takes out
+//! of it again, through one trait.
 //!
 //! Chord hears a harness's sessions through hooks in the harness's own
 //! files in a project, and points the harness at its tool server where the
 //! harness keeps its servers: Claude Code in the project's local settings
 //! and in each account's state, Codex in the project's hooks file and
-//! config. The core adds the hooks, points the harness at the tool server,
-//! reads the status and asks whether a harness's turns are heard through
-//! [`Installer`], reached from its adapter, without choosing a file or a
-//! format by the harness's name. A harness whose adapter gives no installer
-//! has nothing installed for it: its turns in a terminal are not heard, and
-//! a session that needs the tool server has it named on its command line.
+//! config. Through [`Installer`], reached from its adapter, the core adds
+//! and removes the hooks, points the harness at the tool server and takes
+//! it away, reads the status, asks whether a harness's turns are heard,
+//! copies the trust a project was given to its worktrees, asks whether a
+//! harness's file holds more than Chord wrote there, learns which of a
+//! harness's files the move to Chord's names edits and how, and maps each
+//! harness's hook events onto the session log's kinds. None of these
+//! chooses a file, a format or an event by the harness's name. A harness
+//! whose adapter gives no installer has nothing installed for it: its turns
+//! in a terminal are not heard, a session that needs the tool server has it
+//! named on its command line, nothing is removed or trusted for it, and no
+//! event in the session log is read as its own.
 //!
 //! The writing itself lives beside the other hook files' handling, which
 //! reads and writes defensively: a file that cannot be read is left alone,
@@ -20,7 +26,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use crate::account::Dirs;
+use crate::account::{self, Dirs};
 use crate::hook;
 
 /// What an install, a status or a share is made with, for one call.
@@ -45,8 +51,9 @@ pub struct Part {
     pub outdated: bool,
 }
 
-/// How Chord's hooks and its tool server are installed for a harness, and
-/// read back.
+/// How Chord's hooks and its tool server are installed for a harness, read
+/// back and taken out, and what else Chord does in the harness's own
+/// configuration.
 pub trait Installer: Send + Sync {
     /// The files the hooks write in a folder, as paths inside it. They are
     /// kept out of the repository's diffs, and one the folder's checkout
@@ -120,6 +127,128 @@ pub trait Installer: Send + Sync {
         config_dir: Option<&str>,
         command: &str,
     ) -> bool;
+
+    /// Takes the hooks out of the harness's files in `folder`, but out of
+    /// those named in `leave`, which are not read or written. What else is
+    /// in them stays, and a file that cannot be read is an error, left as
+    /// it is. Nothing, by default.
+    fn remove_hooks(&self, _home: &Path, _folder: &Path, _leave: &[&str]) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// Takes the daemon out of the folder's own configuration as a tool
+    /// server, unless `leave` names the file it is kept in. What else is in
+    /// it stays. Nothing, by default.
+    fn unpoint_folder(&self, _folder: &Path, _leave: &[&str]) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// Gives the folder `to` the trust the harness's own trust question
+    /// recorded for the folder `from`, under every account, where that
+    /// says yes. Both are resolved paths. A file that cannot be read is
+    /// left alone. Nothing, by default.
+    fn trust_like(&self, _ctx: &InstallCtx, _from: &str, _to: &str) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// Whether `file`, one of the harness's [`Installer::files`], holds in
+    /// `folder` anything the hooks do not write there: an entry of the
+    /// user's or another tool's, a setting, another server. A file that is
+    /// not there holds nothing. By default, one that is there holds more,
+    /// as nothing tells what in it is Chord's.
+    fn holds_more_than_ours(&self, _home: &Path, folder: &Path, file: &str) -> bool {
+        std::fs::symlink_metadata(folder.join(file)).is_ok()
+    }
+
+    /// The harness's files in a project that the move to Chord's names
+    /// edits, as paths inside it, each with how. A file that several
+    /// installers name is edited and noted once, as the first installer
+    /// in the order the harnesses are offered names it. None, by default.
+    fn renamed_in_project(&self) -> &'static [(&'static str, Edit)] {
+        &[]
+    }
+
+    /// Each account's file of the harness's that keeps its servers and its
+    /// records of the folders it ran in, each once, with how the move to
+    /// Chord's names edits it. The folders it has records of are the
+    /// projects the move looks in. A file that several installers name is
+    /// edited and noted once, as the first installer in the order the
+    /// harnesses are offered names it. None, by default.
+    fn account_states(&self, _ctx: &InstallCtx) -> Vec<(PathBuf, Edit)> {
+        Vec::new()
+    }
+
+    /// Each account's other files of the harness's that can name Chord's
+    /// server, each once, with how the move to Chord's names edits it. A
+    /// file that several installers name is edited and noted once, as the
+    /// first installer in the order the harnesses are offered names it.
+    /// None, by default.
+    fn account_settings(&self, _ctx: &InstallCtx) -> Vec<(PathBuf, Edit)> {
+        Vec::new()
+    }
+
+    /// Where the harness keeps records of each folder it ran in under a
+    /// name made from the folder's path, each such directory once, with
+    /// the names it gives `from` and `to`, which a folder that moves from
+    /// one to the other takes with it. None, by default.
+    fn records(
+        &self,
+        _ctx: &InstallCtx,
+        _from: &Path,
+        _to: &Path,
+    ) -> Vec<(PathBuf, String, String)> {
+        Vec::new()
+    }
+
+    /// The kind of the session log's line that a hook of the harness's
+    /// wrote for `event`, the hook's own name for it, with the whole line
+    /// as `line`. None for an event the harness does not have, or one the
+    /// log has no kind for, which is every event by default.
+    fn log_kind(&self, _event: &str, _line: &serde_json::Value) -> Option<LogKind> {
+        None
+    }
+}
+
+/// How the move to Chord's names edits a file of a harness's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Edit {
+    /// JSON settings, hooks or state: the server's entries, the names in
+    /// lists of servers, the permission rules and the hooks' commands.
+    Json,
+    /// A TOML config: the server's table with its tools' approvals, and
+    /// the records of folders.
+    Toml,
+    /// A file the project shares with its team: only the strings that are
+    /// the server's name or a rule for it, as text in place.
+    Text,
+}
+
+/// What a line of the session log says, as the window is told it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LogKind {
+    /// The user sent a prompt and the agent is at work.
+    Prompt,
+    /// The agent ended its turn.
+    Stop,
+    /// The turn ended on an error.
+    Failed,
+    /// The agent asks for a permission.
+    Permission,
+    /// The agent has waited for the user a while.
+    Idle,
+}
+
+impl LogKind {
+    /// The kind's name in the event the window is sent.
+    pub fn name(self) -> &'static str {
+        match self {
+            LogKind::Prompt => "prompt",
+            LogKind::Stop => "stop",
+            LogKind::Failed => "failed",
+            LogKind::Permission => "permission",
+            LogKind::Idle => "idle",
+        }
+    }
 }
 
 /// Claude Code's install: the hooks in the folder's local settings, the
@@ -187,7 +316,86 @@ impl Installer for ClaudeCodeInstaller {
     ) -> bool {
         hook::claude_points_at(home, env, dir, config_dir, command)
     }
+
+    /// The failed-turn hook among them, wherever the Claude Code here is
+    /// of a version that knows it or not.
+    fn remove_hooks(&self, home: &Path, folder: &Path, leave: &[&str]) -> Result<(), String> {
+        hook::remove_claude_hooks(home, folder, leave)
+    }
+
+    /// In each account's state, where the answer is filed under the
+    /// folder's resolved path.
+    fn trust_like(&self, ctx: &InstallCtx, from: &str, to: &str) -> Result<(), String> {
+        hook::claude_trust_like(ctx, from, to)
+    }
+
+    /// The permissions in its local settings are not counted, since Claude
+    /// Code keeps there what the user allowed in answer to its own prompts.
+    fn holds_more_than_ours(&self, home: &Path, folder: &Path, file: &str) -> bool {
+        hook::json_holds_more(home, &folder.join(file), &["permissions"])
+    }
+
+    /// The local settings, and the two files a project shares with its
+    /// team, which Chord writes nothing else into.
+    fn renamed_in_project(&self) -> &'static [(&'static str, Edit)] {
+        &[
+            (hook::CLAUDE_LOCAL, Edit::Json),
+            (CLAUDE_SHARED, Edit::Text),
+            (MCP_SHARED, Edit::Text),
+        ]
+    }
+
+    fn account_states(&self, ctx: &InstallCtx) -> Vec<(PathBuf, Edit)> {
+        account::claude_jsons(ctx.home, ctx.accounts, ctx.env)
+            .into_iter()
+            .map(|state| (state, Edit::Json))
+            .collect()
+    }
+
+    /// Each account's shared and local settings.
+    fn account_settings(&self, ctx: &InstallCtx) -> Vec<(PathBuf, Edit)> {
+        account::claude_dirs(ctx.home, ctx.accounts, ctx.env)
+            .iter()
+            .flat_map(|dir| {
+                ["settings.json", "settings.local.json"].map(|file| (dir.join(file), Edit::Json))
+            })
+            .collect()
+    }
+
+    /// Its transcripts, a folder for each folder it ran in under each
+    /// account's `projects`.
+    fn records(&self, ctx: &InstallCtx, from: &Path, to: &Path) -> Vec<(PathBuf, String, String)> {
+        let (from, to) = (
+            crate::transcripts::mangle(from),
+            crate::transcripts::mangle(to),
+        );
+        account::claude_dirs(ctx.home, ctx.accounts, ctx.env)
+            .into_iter()
+            .map(|dir| (dir.join("projects"), from.clone(), to.clone()))
+            .collect()
+    }
+
+    /// A notification is a permission prompt or the agent waiting for the
+    /// user, by its type; one of another type has no kind.
+    fn log_kind(&self, event: &str, line: &serde_json::Value) -> Option<LogKind> {
+        match event {
+            "UserPromptSubmit" => Some(LogKind::Prompt),
+            "Stop" => Some(LogKind::Stop),
+            hook::FAILED_TURN_EVENT => Some(LogKind::Failed),
+            "Notification" => match line.get("notification_type").and_then(|v| v.as_str()) {
+                Some("permission_prompt") => Some(LogKind::Permission),
+                Some("idle_prompt") => Some(LogKind::Idle),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
 }
+
+/// The files a project shares with its team that Claude Code reads, as
+/// paths inside it.
+const CLAUDE_SHARED: &str = ".claude/settings.json";
+const MCP_SHARED: &str = ".mcp.json";
 
 /// Codex's install: the hooks in the folder's hooks file, and the server
 /// in the folder's own config beside it.
@@ -248,5 +456,60 @@ impl Installer for CodexInstaller {
         command: &str,
     ) -> bool {
         hook::codex_points_at(dir, command)
+    }
+
+    /// A hooks file that held nothing but the hooks goes with them.
+    fn remove_hooks(&self, home: &Path, folder: &Path, leave: &[&str]) -> Result<(), String> {
+        hook::remove_codex_hooks(home, folder, leave)
+    }
+
+    /// A config that held nothing but the server goes with it. A
+    /// `[mcp_servers]` header the user wrote stays, with whatever is said
+    /// above it, though no server is left under it.
+    fn unpoint_folder(&self, folder: &Path, leave: &[&str]) -> Result<(), String> {
+        if leave.contains(&hook::CODEX_CONFIG) {
+            return Ok(());
+        }
+        hook::unpoint_codex(folder)
+    }
+
+    /// In each account's config, where the answer is filed under the
+    /// folder's resolved path. A config that is not there is not made.
+    fn trust_like(&self, ctx: &InstallCtx, from: &str, to: &str) -> Result<(), String> {
+        hook::codex_trust_like(ctx, from, to)
+    }
+
+    fn holds_more_than_ours(&self, home: &Path, folder: &Path, file: &str) -> bool {
+        let path = folder.join(file);
+        if file == hook::CODEX_CONFIG {
+            hook::codex_config_holds_more(home, &path)
+        } else {
+            hook::json_holds_more(home, &path, &[])
+        }
+    }
+
+    fn renamed_in_project(&self) -> &'static [(&'static str, Edit)] {
+        &[
+            (hook::CODEX_HOOKS, Edit::Json),
+            (hook::CODEX_CONFIG, Edit::Toml),
+        ]
+    }
+
+    /// Each account's config, which keeps the servers and the folders'
+    /// trust.
+    fn account_states(&self, ctx: &InstallCtx) -> Vec<(PathBuf, Edit)> {
+        account::codex_homes(ctx.home, ctx.accounts, ctx.env)
+            .into_iter()
+            .map(|codex| (codex.join("config.toml"), Edit::Toml))
+            .collect()
+    }
+
+    fn log_kind(&self, event: &str, _line: &serde_json::Value) -> Option<LogKind> {
+        match event {
+            "UserPromptSubmit" => Some(LogKind::Prompt),
+            "Stop" => Some(LogKind::Stop),
+            "PermissionRequest" => Some(LogKind::Permission),
+            _ => None,
+        }
     }
 }

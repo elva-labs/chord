@@ -1,0 +1,36 @@
+# Moved from Agent Workbench to Chord
+
+Chord moved its folder from `HOME/.agent-workbench` to `HOME/.chord` and left a link at the old path. Each file it changed to the new names is listed below, under the time it was changed, and each file it could not change under its own heading. A project opened later that still had the old names is added when it is opened.
+
+## TIME
+
+- `HOME/.chord`: moved here from `HOME/.agent-workbench`
+- `HOME/.agent-workbench`: now a link to `.chord`
+- `HOME/.claude/projects/HOME--chord-orchestrator`: Claude Code's transcripts, moved from `HOME--agent-workbench-orchestrator`
+- `HOME/.claude-work/projects/HOME--chord-orchestrator`: Claude Code's transcripts, moved from `HOME--agent-workbench-orchestrator`
+- `HOME/.claude.json`: the orchestrator folder's entry, its trust with it, moved to the new path
+- `HOME/.claude-work/.claude.json`: the orchestrator folder's entry, its trust with it, moved to the new path
+- `HOME/.codex/config.toml`: the orchestrator folder's trust moved to its new path
+- `HOME/.codex-work/config.toml`: the orchestrator folder's trust moved to its new path
+- `HOME/.claude.json`: the tool server's old name and the hooks' old paths changed to the new, rules kept as allow, ask or deny
+- `HOME/.claude-work/.claude.json`: the tool server's old name and the hooks' old paths changed to the new, rules kept as allow, ask or deny
+- `HOME/.codex/config.toml`: the tool server's table renamed, its tools' approvals as they were
+- `HOME/.codex-work/config.toml`: the tool server's table renamed, its tools' approvals as they were
+- `HOME/.claude/settings.json`: the tool server's old name and the hooks' old paths changed to the new, rules kept as allow, ask or deny
+- `HOME/.claude-work/settings.json`: the tool server's old name and the hooks' old paths changed to the new, rules kept as allow, ask or deny
+- `HOME/dev/demo/.claude/settings.local.json`: the tool server's old name and the hooks' old paths changed to the new, rules kept as allow, ask or deny
+- `HOME/dev/demo/.claude/settings.json`: the tool server's old name changed to the new where it stood, nothing else in the file touched
+- `HOME/dev/demo/.codex/hooks.json`: the tool server's old name and the hooks' old paths changed to the new, rules kept as allow, ask or deny
+- `HOME/dev/demo/.codex/config.toml`: the tool server's table renamed, its tools' approvals as they were
+- `HOME/.chord/settings.json`: paths under `HOME/.agent-workbench` now under `HOME/.chord`
+- `HOME/.ssh/authorized_keys`: the pairings' lines run the renamed daemon
+- `HOME/.chord/bin/agent-workbench-remote`: removed; the daemon is `chord-remote` beside it
+
+## TIME
+
+- `HOME/dev/later/.claude/settings.local.json`: the tool server's old name and the hooks' old paths changed to the new, rules kept as allow, ask or deny
+- `HOME/dev/later/.claude/settings.json`: the tool server's old name changed to the new where it stood, nothing else in the file touched
+- `HOME/dev/later/.mcp.json`: the tool server's old name changed to the new where it stood, nothing else in the file touched
+- `HOME/dev/later/.mcp.json`: still names the earlier daemon or folder, in a command or a path; left for you to change
+- `HOME/dev/later/.codex/hooks.json`: the tool server's old name and the hooks' old paths changed to the new, rules kept as allow, ask or deny
+- `HOME/dev/later/.codex/config.toml`: the tool server's table renamed, its tools' approvals as they were

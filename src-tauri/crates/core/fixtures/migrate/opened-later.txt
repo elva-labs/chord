@@ -1,0 +1,404 @@
+== .claude/projects/HOME--chord-orchestrator/abc.jsonl
+{"cwd":"orchestrator","type":"user"}
+== .claude/settings.json
+{
+  "permissions": {
+    "allow": [
+      "mcp__chord",
+      "Bash(ls)"
+    ]
+  }
+}
+== .claude-work/.claude.json
+{
+  "numStartups": 3,
+  "projects": {
+    "HOME/.chord/orchestrator": {
+      "hasTrustDialogAccepted": true,
+      "mcpServers": {
+        "chord": {
+          "args": [
+            "mcp"
+          ],
+          "command": "HOME/.chord/bin/chord-remote",
+          "type": "stdio"
+        }
+      }
+    },
+    "HOME/dev/demo": {
+      "disabledMcpServers": [
+        "chord"
+      ],
+      "hasTrustDialogAccepted": true,
+      "mcpServers": {
+        "chord": {
+          "args": [
+            "mcp"
+          ],
+          "command": "HOME/.chord/bin/chord-remote",
+          "type": "stdio"
+        },
+        "other": {
+          "command": "other"
+        }
+      }
+    }
+  }
+}
+== .claude-work/projects/HOME--chord-orchestrator/abc.jsonl
+{"cwd":"orchestrator","type":"user"}
+== .claude-work/settings.json
+{
+  "permissions": {
+    "allow": [
+      "mcp__chord__start",
+      "Read"
+    ],
+    "ask": [
+      "mcp__chord__stop"
+    ],
+    "deny": [
+      "mcp__chord__terminal"
+    ]
+  }
+}
+== .claude.json
+{
+  "numStartups": 3,
+  "projects": {
+    "HOME/.chord/orchestrator": {
+      "hasTrustDialogAccepted": true,
+      "mcpServers": {
+        "chord": {
+          "args": [
+            "mcp"
+          ],
+          "command": "HOME/.chord/bin/chord-remote",
+          "type": "stdio"
+        }
+      }
+    },
+    "HOME/dev/demo": {
+      "disabledMcpServers": [
+        "chord"
+      ],
+      "hasTrustDialogAccepted": true,
+      "mcpServers": {
+        "chord": {
+          "args": [
+            "mcp"
+          ],
+          "command": "HOME/.chord/bin/chord-remote",
+          "type": "stdio"
+        },
+        "other": {
+          "command": "other"
+        }
+      }
+    }
+  }
+}
+== .codex/config.toml
+model = "gpt-5"
+
+[projects."HOME/.chord/orchestrator"]
+trust_level = "trusted"
+
+[projects."HOME/dev/demo"]
+trust_level = "trusted"
+
+[mcp_servers.chord.tools.start]
+approval_mode = "approve"
+== .codex-work/config.toml
+model = "gpt-5"
+
+[projects."HOME/.chord/orchestrator"]
+trust_level = "trusted"
+
+[projects."HOME/dev/demo"]
+trust_level = "trusted"
+
+[mcp_servers.chord.tools.start]
+approval_mode = "approve"
+== dev/demo/.claude/settings.json
+{
+  "permissions": {
+    "ask": [
+      "mcp__chord__start"
+    ]
+  }
+}== dev/demo/.claude/settings.local.json
+{
+  "hooks": {
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "command": "mkdir -p 'HOME/.chord' && cat > 'HOME/.chord/last-tool-use.json'",
+            "type": "command"
+          }
+        ],
+        "matcher": "Edit|Write|MultiEdit|NotebookEdit"
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "command": "mkdir -p 'HOME/.chord' && cat >> 'HOME/.chord/sessions.jsonl'",
+            "type": "command"
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "command": "say done",
+            "type": "command"
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "command": "mkdir -p 'HOME/.chord' && cat >> 'HOME/.chord/sessions.jsonl'",
+            "type": "command"
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "command": "'HOME/.chord/bin/chord-remote' reports 2>/dev/null || true",
+            "type": "command"
+          }
+        ]
+      }
+    ]
+  },
+  "permissions": {
+    "allow": [
+      "mcp__chord__show",
+      "Read"
+    ]
+  }
+}
+== dev/demo/.codex/config.toml
+[mcp_servers.chord]
+command = "HOME/.chord/bin/chord-remote"
+args = ["mcp"]
+
+[mcp_servers.chord.tools.notify]
+approval_mode = "approve"
+== dev/demo/.codex/hooks.json
+{
+  "hooks": {
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "command": "mkdir -p 'HOME/.chord' && cat > 'HOME/.chord/last-tool-use.json'",
+            "type": "command"
+          }
+        ],
+        "matcher": "Edit|Write|MultiEdit|NotebookEdit"
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "command": "mkdir -p 'HOME/.chord' && cat >> 'HOME/.chord/sessions.jsonl'",
+            "type": "command"
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "command": "mkdir -p 'HOME/.chord' && cat >> 'HOME/.chord/sessions.jsonl'",
+            "type": "command"
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "command": "'HOME/.chord/bin/chord-remote' reports 2>/dev/null || true",
+            "type": "command"
+          }
+        ]
+      }
+    ]
+  }
+}
+== dev/later/.claude/settings.json
+{"permissions":{"ask":["mcp__chord__start"]},  "model": "opus"}
+== dev/later/.claude/settings.local.json
+{
+  "enabledMcpjsonServers": [
+    "chord",
+    "theirs"
+  ],
+  "hooks": {
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "command": "mkdir -p 'HOME/.chord' && cat > 'HOME/.chord/last-tool-use.json'",
+            "type": "command"
+          }
+        ],
+        "matcher": "Edit|Write|MultiEdit|NotebookEdit"
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "command": "mkdir -p 'HOME/.chord' && cat >> 'HOME/.chord/sessions.jsonl'",
+            "type": "command"
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "command": "say done",
+            "type": "command"
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "command": "mkdir -p 'HOME/.chord' && cat >> 'HOME/.chord/sessions.jsonl'",
+            "type": "command"
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "command": "'HOME/.chord/bin/chord-remote' reports 2>/dev/null || true",
+            "type": "command"
+          }
+        ]
+      }
+    ]
+  },
+  "permissions": {
+    "allow": [
+      "mcp__chord__show",
+      "Read"
+    ]
+  }
+}
+== dev/later/.codex/config.toml
+# mine
+model = "o3"
+
+[mcp_servers.chord]
+command = "HOME/.chord/bin/chord-remote" # ours
+args = ["mcp"]
+
+[mcp_servers.chord.tools.notify]
+approval_mode = "approve"
+
+[mcp_servers.theirs]
+command = "theirs"
+== dev/later/.codex/hooks.json
+{
+  "description": "mine",
+  "hooks": {
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "command": "mkdir -p 'HOME/.chord' && cat > 'HOME/.chord/last-tool-use.json'",
+            "type": "command"
+          }
+        ],
+        "matcher": "Edit|Write|MultiEdit|NotebookEdit"
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "command": "mkdir -p 'HOME/.chord' && cat >> 'HOME/.chord/sessions.jsonl'",
+            "type": "command"
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "command": "mkdir -p 'HOME/.chord' && cat >> 'HOME/.chord/sessions.jsonl'",
+            "type": "command"
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "command": "'HOME/.chord/bin/chord-remote' reports 2>/dev/null || true",
+            "type": "command"
+          }
+        ]
+      }
+    ]
+  }
+}
+== dev/later/.mcp.json
+{
+  "mcpServers": {
+    "chord": { "command": "HOME/.agent-workbench/bin/agent-workbench-remote" },
+    "theirs": { "command": "theirs" }
+  }
+}
+== migration.md, sorted
+
+
+
+
+
+# Moved from Agent Workbench to Chord
+## TIME
+## TIME
+- `HOME/.agent-workbench`: now a link to `.chord`
+- `HOME/.chord/bin/agent-workbench-remote`: removed; the daemon is `chord-remote` beside it
+- `HOME/.chord/settings.json`: paths under `HOME/.agent-workbench` now under `HOME/.chord`
+- `HOME/.chord`: moved here from `HOME/.agent-workbench`
+- `HOME/.claude-work/.claude.json`: the orchestrator folder's entry, its trust with it, moved to the new path
+- `HOME/.claude-work/.claude.json`: the tool server's old name and the hooks' old paths changed to the new, rules kept as allow, ask or deny
+- `HOME/.claude-work/projects/HOME--chord-orchestrator`: Claude Code's transcripts, moved from `HOME--agent-workbench-orchestrator`
+- `HOME/.claude-work/settings.json`: the tool server's old name and the hooks' old paths changed to the new, rules kept as allow, ask or deny
+- `HOME/.claude.json`: the orchestrator folder's entry, its trust with it, moved to the new path
+- `HOME/.claude.json`: the tool server's old name and the hooks' old paths changed to the new, rules kept as allow, ask or deny
+- `HOME/.claude/projects/HOME--chord-orchestrator`: Claude Code's transcripts, moved from `HOME--agent-workbench-orchestrator`
+- `HOME/.claude/settings.json`: the tool server's old name and the hooks' old paths changed to the new, rules kept as allow, ask or deny
+- `HOME/.codex-work/config.toml`: the orchestrator folder's trust moved to its new path
+- `HOME/.codex-work/config.toml`: the tool server's table renamed, its tools' approvals as they were
+- `HOME/.codex/config.toml`: the orchestrator folder's trust moved to its new path
+- `HOME/.codex/config.toml`: the tool server's table renamed, its tools' approvals as they were
+- `HOME/.ssh/authorized_keys`: the pairings' lines run the renamed daemon
+- `HOME/dev/demo/.claude/settings.json`: the tool server's old name changed to the new where it stood, nothing else in the file touched
+- `HOME/dev/demo/.claude/settings.local.json`: the tool server's old name and the hooks' old paths changed to the new, rules kept as allow, ask or deny
+- `HOME/dev/demo/.codex/config.toml`: the tool server's table renamed, its tools' approvals as they were
+- `HOME/dev/demo/.codex/hooks.json`: the tool server's old name and the hooks' old paths changed to the new, rules kept as allow, ask or deny
+- `HOME/dev/later/.claude/settings.json`: the tool server's old name changed to the new where it stood, nothing else in the file touched
+- `HOME/dev/later/.claude/settings.local.json`: the tool server's old name and the hooks' old paths changed to the new, rules kept as allow, ask or deny
+- `HOME/dev/later/.codex/config.toml`: the tool server's table renamed, its tools' approvals as they were
+- `HOME/dev/later/.codex/hooks.json`: the tool server's old name and the hooks' old paths changed to the new, rules kept as allow, ask or deny
+- `HOME/dev/later/.mcp.json`: still names the earlier daemon or folder, in a command or a path; left for you to change
+- `HOME/dev/later/.mcp.json`: the tool server's old name changed to the new where it stood, nothing else in the file touched
+Chord moved its folder from `HOME/.agent-workbench` to `HOME/.chord` and left a link at the old path. Each file it changed to the new names is listed below, under the time it was changed, and each file it could not change under its own heading. A project opened later that still had the old names is added when it is opened.

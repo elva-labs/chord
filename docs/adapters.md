@@ -101,13 +101,20 @@ keeps its hooks in and their format, the events it is given hooks for, and
 where it is pointed at Chord's tool server, per account or in the project.
 The core asks every installer, in the order harnesses are offered, to add
 its hooks to a project and its worktrees and to point its harness at the
-server, and asks each whether its part is in place for the status and
-whether a terminal's turns are heard to end. The
+server, to take both out again, and to forget the server of a worktree
+that is gone. It asks each whether its part is in place for the status and
+whether a terminal's turns are heard to end. The installer also copies the
+trust its harness was given for a project to the project's worktrees, says
+whether one of its files in the chats folder holds more than Chord wrote
+there, names the files the move from Chord's earlier name edits and how,
+and says which of its hooks' events is a prompt, a stop, a failed turn, a
+permission request or a wait in the session log. The
 [hooks](hooks.md#what-is-installed) say what each of the two writes. A
 harness whose adapter gives no installer, or an id no adapter has, has
-nothing installed for it: its turns in a terminal are not heard to end, and
-a session of it that needs the tool server has the server named on its
-command line wherever there is one.
+nothing installed for it: its turns in a terminal are not heard to end, a
+session of it that needs the tool server has the server named on its
+command line wherever there is one, nothing is removed, trusted or renamed
+for it, and no event is read as its own in the session log.
 
 ## Accounts
 

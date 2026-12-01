@@ -53,9 +53,10 @@ use std::sync::Mutex;
 
 use serde_json::{Map, Value};
 
-use crate::account::{self, Dirs};
+use crate::account::Dirs;
 use crate::adapter::{CODEX_SERVER_KEY, SERVER_NAME};
-use crate::hook;
+use crate::hook::{self, installers};
+use crate::installer::{Edit, InstallCtx};
 
 /// The folder's earlier name.
 const OLD_DIR: &str = ".agent-workbench";
@@ -80,18 +81,6 @@ const SERVER_LISTS: [&str; 3] = [
     "disabledMcpServers",
     "enabledMcpjsonServers",
     "disabledMcpjsonServers",
-];
-/// The files a project shares with its team, which the app never writes
-/// otherwise, as paths inside it.
-const CLAUDE_SHARED: &str = ".claude/settings.json";
-const MCP_SHARED: &str = ".mcp.json";
-/// The files in a project that can carry the old names.
-const PROJECT_FILES: [&str; 5] = [
-    hook::CLAUDE_LOCAL,
-    CLAUDE_SHARED,
-    hook::CODEX_HOOKS,
-    MCP_SHARED,
-    hook::CODEX_CONFIG,
 ];
 
 /// The folders [`project`] has checked in this process.
@@ -188,31 +177,35 @@ pub fn run(
     move_folder(home, &mut changes)?;
 
     let accounts = accounts(home);
+    let ctx = InstallCtx {
+        home,
+        accounts: &accounts,
+        env,
+    };
     let new_orchestrator = canonical(&new).join("orchestrator");
     if old_orchestrator != new_orchestrator {
-        carry_orchestrator(
-            home,
-            &accounts,
-            env,
-            &old_orchestrator,
-            &new_orchestrator,
-            &mut changes,
-        );
+        carry_orchestrator(&ctx, &old_orchestrator, &new_orchestrator, &mut changes);
     }
     let renames = Renames::of(home);
     let mut projects = vec![new_orchestrator];
-    for state in account::claude_jsons(home, &accounts, env) {
-        rename_in_json(&state, &renames, &mut changes);
-        projects.extend(project_keys(&hook::read_settings(&state)));
+    let mut seen: Vec<PathBuf> = Vec::new();
+    for installer in installers() {
+        for (state, edit) in installer.account_states(&ctx) {
+            if seen.contains(&state) {
+                continue;
+            }
+            seen.push(state.clone());
+            rename_in(&state, edit, &renames, &mut changes);
+            projects.extend(folders_in(&state, edit));
+        }
     }
-    for codex in account::codex_homes(home, &accounts, env) {
-        let config = codex.join("config.toml");
-        rename_in_codex(&config, &renames, &mut changes);
-        projects.extend(codex_projects(&config));
-    }
-    for dir in claude_dirs(home, &accounts, env) {
-        for file in ["settings.json", "settings.local.json"] {
-            rename_in_json(&dir.join(file), &renames, &mut changes);
+    for installer in installers() {
+        for (file, edit) in installer.account_settings(&ctx) {
+            if seen.contains(&file) {
+                continue;
+            }
+            seen.push(file.clone());
+            rename_in(&file, edit, &renames, &mut changes);
         }
     }
     projects.sort();
@@ -554,18 +547,6 @@ fn accounts(home: &Path) -> Vec<Dirs> {
         .collect()
 }
 
-/// Each account's Claude Code configuration folder, once each.
-fn claude_dirs(home: &Path, accounts: &[Dirs], env: &HashMap<String, String>) -> Vec<PathBuf> {
-    let mut dirs = vec![account::claude_dir(home, None, env)];
-    for account in accounts {
-        let dir = account::claude_dir(home, account.claude.as_deref(), env);
-        if !dirs.contains(&dir) {
-            dirs.push(dir);
-        }
-    }
-    dirs
-}
-
 /// The keys Claude Code may file a folder under: as resolved, and with
 /// forward slashes.
 fn keys(folder: &Path) -> Vec<String> {
@@ -590,21 +571,21 @@ fn read_named(path: &Path, changes: &mut Changes) -> Option<String> {
     }
 }
 
-/// Carries the orchestrator folder's identity from `from` to `to`.
-fn carry_orchestrator(
-    home: &Path,
-    accounts: &[Dirs],
-    env: &HashMap<String, String>,
-    from: &Path,
-    to: &Path,
-    changes: &mut Changes,
-) {
-    let (old_name, new_name) = (
-        crate::transcripts::mangle(from),
-        crate::transcripts::mangle(to),
-    );
-    for dir in claude_dirs(home, accounts, env) {
-        let projects = dir.join("projects");
+/// Carries the orchestrator folder's identity from `from` to `to`: each
+/// harness's records of it kept under a name made from its path, then its
+/// entry in each account's state, the trust it was given with it, each
+/// harness's as its installer names them.
+fn carry_orchestrator(ctx: &InstallCtx, from: &Path, to: &Path, changes: &mut Changes) {
+    let records: Vec<(&str, (PathBuf, String, String))> = crate::adapter::adapters()
+        .filter_map(|adapter| Some((adapter.harness().product, adapter.installer()?)))
+        .flat_map(|(product, installer)| {
+            installer
+                .records(ctx, from, to)
+                .into_iter()
+                .map(move |record| (product, record))
+        })
+        .collect();
+    for (product, (projects, old_name, new_name)) in records {
         let Ok(entries) = std::fs::read_dir(&projects) else {
             continue;
         };
@@ -621,7 +602,7 @@ fn carry_orchestrator(
                 match move_entry(&source, &target) {
                     Ok(()) => changes.add(
                         &target,
-                        &format!("Claude Code's transcripts, moved from `{name}`"),
+                        &format!("{product}'s transcripts, moved from `{name}`"),
                     ),
                     Err(error) => changes.fail(&source, &error),
                 }
@@ -634,7 +615,7 @@ fn carry_orchestrator(
                         changes.add(
                             &target,
                             &format!(
-                                "Claude Code's transcripts from `{name}` added, {moved} of them"
+                                "{product}'s transcripts from `{name}` added, {moved} of them"
                             ),
                         );
                     }
@@ -644,72 +625,110 @@ fn carry_orchestrator(
         }
     }
     let pairs: Vec<(String, String)> = keys(from).into_iter().zip(keys(to)).collect();
-    for state in account::claude_jsons(home, accounts, env) {
-        if read_named(&state, changes).is_none() {
-            continue;
-        }
-        let mut moved = false;
-        let result = hook::update_settings(&state, |state| {
-            let Some(projects) = state.get_mut("projects").and_then(Value::as_object_mut) else {
-                return Ok(false);
-            };
-            for (from, to) in &pairs {
-                let Some(entry) = projects.remove(from) else {
-                    continue;
-                };
-                match projects.get_mut(to).and_then(Value::as_object_mut) {
-                    Some(there) => {
-                        if let Value::Object(entry) = entry {
-                            for (key, value) in entry {
-                                there.entry(key).or_insert(value);
-                            }
-                        }
-                    }
-                    None => {
-                        projects.insert(to.clone(), entry);
-                    }
-                }
-                moved = true;
+    let mut seen: Vec<PathBuf> = Vec::new();
+    for installer in installers() {
+        for (state, edit) in installer.account_states(ctx) {
+            if seen.contains(&state) {
+                continue;
             }
-            Ok(moved)
-        });
-        match result {
-            Err(error) => changes.fail(&state, &error),
-            Ok(()) if moved => changes.add(
-                &state,
-                "the orchestrator folder's entry, its trust with it, moved to the new path",
-            ),
-            Ok(()) => {}
+            seen.push(state.clone());
+            match edit {
+                Edit::Json => move_json_entry(&state, &pairs, changes),
+                Edit::Toml => move_toml_entry(&state, &pairs, changes),
+                Edit::Text => {}
+            }
         }
-    }
-    for codex in account::codex_homes(home, accounts, env) {
-        edit_codex(
-            &codex.join("config.toml"),
-            changes,
-            "the orchestrator folder's trust moved to its new path",
-            |document| {
-                let Some(projects) = document
-                    .get_mut("projects")
-                    .and_then(|item| item.as_table_like_mut())
-                else {
-                    return false;
-                };
-                let mut changed = false;
-                for (from, to) in &pairs {
-                    if let Some(entry) = projects.remove(from) {
-                        if projects.get(to).is_none() {
-                            projects.insert(to, entry);
-                        }
-                        changed = true;
-                    }
-                }
-                changed
-            },
-        );
     }
 }
 
-/// The folders a Claude Code state file has entries for.
+/// Moves a folder's entry in a JSON state from each first key of `pairs`
+/// to its second, merged into an entry already there.
+fn move_json_entry(state: &Path, pairs: &[(String, String)], changes: &mut Changes) {
+    if read_named(state, changes).is_none() {
+        return;
+    }
+    let mut moved = false;
+    let result = hook::update_settings(state, |state| {
+        let Some(projects) = state.get_mut("projects").and_then(Value::as_object_mut) else {
+            return Ok(false);
+        };
+        for (from, to) in pairs {
+            let Some(entry) = projects.remove(from) else {
+                continue;
+            };
+            match projects.get_mut(to).and_then(Value::as_object_mut) {
+                Some(there) => {
+                    if let Value::Object(entry) = entry {
+                        for (key, value) in entry {
+                            there.entry(key).or_insert(value);
+                        }
+                    }
+                }
+                None => {
+                    projects.insert(to.clone(), entry);
+                }
+            }
+            moved = true;
+        }
+        Ok(moved)
+    });
+    match result {
+        Err(error) => changes.fail(state, &error),
+        Ok(()) if moved => changes.add(
+            state,
+            "the orchestrator folder's entry, its trust with it, moved to the new path",
+        ),
+        Ok(()) => {}
+    }
+}
+
+/// Moves a folder's record in a TOML config from each first key of `pairs`
+/// to its second, unless the second has one already.
+fn move_toml_entry(config: &Path, pairs: &[(String, String)], changes: &mut Changes) {
+    edit_codex(
+        config,
+        changes,
+        "the orchestrator folder's trust moved to its new path",
+        |document| {
+            let Some(projects) = document
+                .get_mut("projects")
+                .and_then(|item| item.as_table_like_mut())
+            else {
+                return false;
+            };
+            let mut changed = false;
+            for (from, to) in pairs {
+                if let Some(entry) = projects.remove(from) {
+                    if projects.get(to).is_none() {
+                        projects.insert(to, entry);
+                    }
+                    changed = true;
+                }
+            }
+            changed
+        },
+    );
+}
+
+/// The folders a file of `edit`'s kind has records of, under `projects`.
+fn folders_in(file: &Path, edit: Edit) -> Vec<PathBuf> {
+    match edit {
+        Edit::Json => project_keys(&hook::read_settings(file)),
+        Edit::Toml => codex_projects(file),
+        Edit::Text => Vec::new(),
+    }
+}
+
+/// Edits a harness's file that carries the old names as `edit` says.
+fn rename_in(path: &Path, edit: Edit, renames: &Renames, changes: &mut Changes) {
+    match edit {
+        Edit::Json => rename_in_json(path, renames, changes),
+        Edit::Toml => rename_in_codex(path, renames, changes),
+        Edit::Text => rename_shared(path, changes),
+    }
+}
+
+/// The folders a JSON state file has entries for.
 fn project_keys(state: &Map<String, Value>) -> Vec<PathBuf> {
     state
         .get("projects")
@@ -718,7 +737,7 @@ fn project_keys(state: &Map<String, Value>) -> Vec<PathBuf> {
         .unwrap_or_default()
 }
 
-/// The folders a Codex config has entries for.
+/// The folders a TOML config has entries for.
 fn codex_projects(config: &Path) -> Vec<PathBuf> {
     std::fs::read_to_string(config)
         .ok()
@@ -1245,31 +1264,36 @@ fn take_approvals(from: &toml_edit::Item, into: &mut dyn toml_edit::TableLike) {
     }
 }
 
-/// A project's own files that carry the old names. A file git tracks is
-/// named in the note and left as it is. What fails is noted and not tried
-/// again until the project is opened again.
+/// A project's own files that carry the old names, each harness's as its
+/// installer names them, in the order the harnesses are offered. A file
+/// git tracks is named in the note and left as it is. What fails is noted
+/// and not tried again until the project is opened again.
 fn project_files(home: &Path, folder: &Path, changes: &mut Changes) {
     let mut here = Changes::default();
-    let named: Vec<&str> = PROJECT_FILES
-        .into_iter()
-        .filter(|file| read_named(&folder.join(file), &mut here).is_some())
+    let mut offered: Vec<&str> = Vec::new();
+    let named: Vec<(&str, Edit)> = installers()
+        .flat_map(|installer| installer.renamed_in_project().iter().copied())
+        .filter(|(file, _)| {
+            if offered.contains(file) {
+                return false;
+            }
+            offered.push(file);
+            read_named(&folder.join(file), &mut here).is_some()
+        })
         .collect();
     if !named.is_empty() {
-        let tracked = hook::tracked_of(folder, &named);
+        let files: Vec<&str> = named.iter().map(|(file, _)| *file).collect();
+        let tracked = hook::tracked_of(folder, &files);
         let renames = Renames::of(home);
-        for file in named {
+        for (file, edit) in named {
             let path = folder.join(file);
             if tracked.contains(&file) {
                 here.add(
                     &path,
                     "names the earlier tool server, daemon or folder, and git tracks it, so it is left for you to change",
                 );
-            } else if file == CLAUDE_SHARED || file == MCP_SHARED {
-                rename_shared(&path, &mut here);
-            } else if file == hook::CODEX_CONFIG {
-                rename_in_codex(&path, &renames, &mut here);
             } else {
-                rename_in_json(&path, &renames, &mut here);
+                rename_in(&path, edit, &renames, &mut here);
             }
         }
     }
