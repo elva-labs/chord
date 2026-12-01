@@ -115,7 +115,7 @@ fn a_title_is_told_when_it_changes_and_not_again() {
             ))
             .events
             .into_iter()
-            .filter(|event| matches!(event, Event::Titled { .. }))
+            .filter(|event| matches!(event, Event::AgentTitled { .. }))
             .count()
     };
     assert_eq!(title(&mut driver, "Fix the build"), 1);

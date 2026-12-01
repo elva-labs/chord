@@ -677,7 +677,7 @@ impl AcpDriver {
                     .filter(|title| !title.is_empty());
                 if let Some(title) = title.filter(|title| self.title.as_ref() != Some(title)) {
                     self.title = Some(title.clone());
-                    out.events.push(Event::Titled { title });
+                    out.events.push(Event::AgentTitled { title });
                 }
                 return;
             }

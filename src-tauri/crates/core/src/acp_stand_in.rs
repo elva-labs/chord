@@ -346,7 +346,7 @@ fn a_whole_turn_comes_through_with_text_a_tool_call_a_plan_and_usage() {
             "turnStarted",
             "commands",
             "context",
-            "titled",
+            "agentTitled",
             "thinking",
             "thinking",
             "thinking",
@@ -467,7 +467,10 @@ fn a_conversation_goes_on_by_resume_where_the_agent_offers_it() {
     });
     let ready = h.until_type("ready").pop().unwrap();
     assert_eq!(ready["sessionId"], SESSION);
-    assert_eq!(h.until_type("titled").pop().unwrap()["title"], "Earlier");
+    assert_eq!(
+        h.until_type("agentTitled").pop().unwrap()["title"],
+        "Earlier"
+    );
     let resumed = &h.sent("session/resume")[0];
     assert_eq!(resumed["params"]["sessionId"], SESSION);
     assert_eq!(

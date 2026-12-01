@@ -82,6 +82,7 @@ import {
   nameLine,
   namedForNow,
   renamed,
+  titled,
   newTurnLine,
   lineComing,
   userWrote,
@@ -418,6 +419,7 @@ function isWork(body: IntegratedEventBody): boolean {
     case "readsOnly":
     case "commands":
     case "titled":
+    case "agentTitled":
     case "limits":
     case "limitReached":
     case "context":
@@ -547,6 +549,9 @@ function deliver(key: string, link: Link, body: IntegratedEventBody) {
       break;
     case "titled":
       renamed(key, body.title);
+      break;
+    case "agentTitled":
+      titled(key, body.title);
       break;
     case "limits":
       heardLimits(hostOf(session.project), session.account, body);
