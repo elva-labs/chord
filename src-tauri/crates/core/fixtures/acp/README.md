@@ -18,7 +18,8 @@ of the Antigravity spike, one a line. An answer names the method it answers in
 `answers`. Left out: the answer to `session/list`, which named the user's
 other folders, and to `session/set_model`, which the driver never sends. The
 `_meta.antigravity.tier` values are replaced with placeholders of the same
-shape.
+shape, and the session ids and tool call ids with made-up ones, each the same
+wherever it recurs.
 
 `agy-extras.json` pins what `agy` takes and sends outside the schema: the
 `_meta` it takes the instructions under, the `_meta` it answers with, and the
