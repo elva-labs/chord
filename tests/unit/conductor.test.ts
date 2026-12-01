@@ -1878,12 +1878,12 @@ describe("a start in the caller's own project, held to what the caller may do", 
   });
 
   it("asks for a terminal caller of a harness whose hooks do not say its mode, whatever mode it was started in", async () => {
-    // Two made-up harnesses with Claude Code's modes, whose hooks say a
-    // mode or do not.
+    // Two made-up harnesses with Claude Code's modes, heard as it is,
+    // whose hooks say a mode or do not.
     const modes = harnessDescriptor("claude-code")!.modes;
     describeHarnesses([
-      { ...madeUp("quiet"), modes },
-      { ...madeUp("telling", { reportsMode: true }), modes },
+      { ...madeUp("quiet", { heard: true }), modes },
+      { ...madeUp("telling", { heard: true, reportsMode: true }), modes },
     ]);
     const quiet = create(A, null, "quiet" as HarnessId, null);
     started(quiet.key, "pty-quiet", "caller-quiet");
@@ -1896,6 +1896,25 @@ describe("a start in the caller's own project, held to what the caller may do", 
     expect(await asks({ project: A, harness: "telling" }, "caller-telling")).toBe(true);
     heard("caller-telling", "acceptEdits");
     expect(await asks({ project: A, harness: "telling" }, "caller-telling")).toBe(false);
+  });
+
+  it("runs a start that names no harness on a heard one, though the project last started one that is not", async () => {
+    const unheard = describeMadeUp("unheard");
+    const before = harnesses.installed;
+    harnesses.installed = ["claude-code", "codex", unheard];
+    try {
+      live(A, "pty-caller", "caller-1");
+      sessions.preferred[A] = unheard;
+      const row = await startAllowed(call("start", { project: A, prompt: "Fix it" }, { session: "caller-1" }), "pty-1", "sid-1");
+      expect(last().error).toBeNull();
+      expect(row.agent).toBe("claude-code");
+      // A heard harness the project last started is still the one taken.
+      sessions.preferred[A] = "codex";
+      const codex = await startAllowed(call("start", { project: A, prompt: "Fix it" }, { session: "caller-1" }), "pty-2", "sid-2");
+      expect(codex.agent).toBe("codex");
+    } finally {
+      harnesses.installed = before;
+    }
   });
 
   it("gives the narrower of the caller's mode when the start was asked about and when its session is made", async () => {

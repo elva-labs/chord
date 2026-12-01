@@ -8,8 +8,10 @@ import {
   harnessName,
   harnessProfile,
   harnessTag,
+  heardHarnesses,
   installed,
   isHarness,
+  unheardReason,
 } from "$lib/harness.svelte";
 import { modelFromKey, offeredHarnesses } from "$lib/models";
 import { readWorkflow } from "$lib/workflows.svelte";
@@ -101,6 +103,30 @@ describe("the harnesses the core describes", () => {
 
     applyDetect({ id: "claude-code", path: "/usr/local/bin/claude", caps: null, fromLoginShell: true }, true);
     expect(installed()).toEqual(["claude-code"]);
+  });
+
+  it("leave a harness whose turns are not heard out of every workflow", () => {
+    expect(heardHarnesses()).toEqual(["claude-code", "codex"]);
+    const reason =
+      "Chord cannot hear when a turn of Gemini CLI ends and gives it none of its tools, so no session can start it or wait on it, and a workflow cannot name it. Choose Claude Code or Codex.";
+    expect(unheardReason(gemini.id)).toBe(reason);
+    expect(() => readWorkflow({ name: "W", orchestrator: { agent: "gemini", model: "flash" }, steps: [] })).toThrow(
+      `The orchestrator names Gemini CLI. ${reason}`,
+    );
+    expect(() =>
+      readWorkflow({
+        name: "W",
+        orchestrator: { agent: "claude-code", model: "opus" },
+        steps: [{ kind: "work", name: "Work", models: [{ agent: "gemini", model: "flash" }], parallel: 1 }],
+      }),
+    ).toThrow(`Step 1 names Gemini CLI. ${reason}`);
+    expect(() =>
+      readWorkflow({
+        name: "W",
+        orchestrator: { agent: "codex", model: "default" },
+        steps: [{ kind: "work", name: "Work", models: [], parallel: 1 }],
+      }),
+    ).not.toThrow();
   });
 
   it("offer, fit and keep a harness's modes as the core describes them", () => {

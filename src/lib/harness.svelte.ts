@@ -117,6 +117,22 @@ export function capsOf(id: string): HarnessCaps {
   return Object.hasOwn(described, id) ? described[id].caps : UNDESCRIBED;
 }
 
+/** The harnesses whose turns Chord can hear, in the order they are
+    offered: the ones another session starts and a workflow names. */
+export function heardHarnesses(): HarnessId[] {
+  return HARNESSES.filter((id) => capsOf(id).heard);
+}
+
+/** Why a session of `id`, whose turns Chord cannot hear, is not started by
+    another session nor named by a workflow, as the core says it. */
+export function unheardReason(id: HarnessId): string {
+  const heard = heardHarnesses().map(harnessLabel);
+  const last = heard.pop();
+  const choose =
+    last === undefined ? "" : ` Choose ${heard.length === 0 ? last : `${heard.join(", ")} or ${last}`}.`;
+  return `Chord cannot hear when a turn of ${harnessLabel(id)} ends and gives it none of its tools, so no session can start it or wait on it, and a workflow cannot name it.${choose}`;
+}
+
 /** A harness's name as a product, such as Claude Code. */
 export function harnessLabel(id: HarnessId): string {
   return described[id]?.product ?? id;

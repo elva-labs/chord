@@ -50,7 +50,7 @@ import {
   namesOwn,
   OWN_LABEL,
 } from "$lib/accounts.svelte";
-import { capsOf, harnessLabel, installed, isHarness, isStoredHarness } from "$lib/harness.svelte";
+import { capsOf, harnessLabel, installed, isHarness, isStoredHarness, unheardReason } from "$lib/harness.svelte";
 import { offeredHarnesses } from "$lib/models";
 import { untrack } from "svelte";
 import { SvelteMap, SvelteSet } from "svelte/reactivity";
@@ -67,7 +67,6 @@ import {
   close,
   create,
   disown,
-  defaultAgent,
   drafting,
   isLive,
   keepName,
@@ -2917,6 +2916,9 @@ async function startFitted(
 ): Promise<Answered> {
   const wants = flag(request, "worktree");
   const agent = fit?.agent ?? agentOf(request, project);
+  // The caller waits on the session's turns and is answered through
+  // Chord's tools, so a harness whose turns are not heard is not started.
+  if (!capsOf(agent).heard) return refused(unheardReason(agent));
   const { account, say } = underFor(request, project, agent, wanted);
   const bare =
     account !== null && dirFor(account, agent) === undefined ? agent : null;
@@ -4762,7 +4764,18 @@ function harnessText(request: ConductRequest): string | null {
 function agentOf(request: ConductRequest, project: string): HarnessId {
   const wanted = harnessText(request);
   if (isHarness(wanted)) return wanted;
-  return roleNamed(request, project)?.model?.harness ?? defaultAgent(project);
+  return roleNamed(request, project)?.model?.harness ?? heardDefault(project);
+}
+
+/** The harness a start that names none runs on: the one last started in
+    the project where its turns are heard, else the first installed one
+    that is heard, else Claude Code. The caller waits on the session, so a
+    harness it could not wait on is never picked for it. */
+function heardDefault(project: string): HarnessId {
+  const heard = installed().filter((id) => capsOf(id).heard);
+  const preferred = sessions.preferred[project];
+  if (preferred !== undefined && heard.includes(preferred)) return preferred;
+  return heard[0] ?? "claude-code";
 }
 
 /** The title a start names with agent, the agent to work as; null where
