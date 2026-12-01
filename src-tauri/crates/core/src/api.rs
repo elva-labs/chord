@@ -1934,17 +1934,21 @@ impl Core {
         read: bool,
         worked: bool,
         since: Option<u64>,
-        turn_ended: Option<u64>,
+        turn_ends: Option<crate::limits::Turns>,
     ) -> Option<crate::integrated::Event> {
         let environment = env::environment();
-        let account = self.limits_account(agent, config_dir, turn_ended, &environment.vars)?;
+        let account = self.limits_account(agent, config_dir, turn_ends, &environment.vars)?;
         if !read {
             return self.limits.held(agent, &account.dir);
         }
-        self.limits
-            .poll_after(agent, &account.dir, worked, since, account.login, || {
-                self.read_limits(agent, &account, &environment.vars)
-            })
+        self.limits.poll_after(
+            agent,
+            &account.dir,
+            worked,
+            since,
+            account.login.clone(),
+            || self.read_limits(agent, &account, &environment.vars),
+        )
     }
 
     /// As [`Core::account_limits`], with where the reads of the account
@@ -1956,11 +1960,11 @@ impl Core {
         read: bool,
         worked: bool,
         since: Option<u64>,
-        turn_ended: Option<u64>,
+        turn_ends: Option<crate::limits::Turns>,
     ) -> Option<crate::limits::Told> {
-        let limits = self.account_limits(agent, config_dir, read, worked, since, turn_ended);
+        let limits = self.account_limits(agent, config_dir, read, worked, since, turn_ends.clone());
         let environment = env::environment();
-        let account = self.limits_account(agent, config_dir, turn_ended, &environment.vars)?;
+        let account = self.limits_account(agent, config_dir, turn_ends, &environment.vars)?;
         Some(crate::limits::Told {
             limits,
             state: self.limits.state_of(agent, &account.dir, account.login),
@@ -1978,13 +1982,15 @@ impl Core {
         &self,
         agent: &str,
         config_dir: Option<&str>,
-        turn_ended: Option<u64>,
+        turn_ends: Option<crate::limits::Turns>,
     ) -> Option<crate::limits::Told> {
         let environment = env::environment();
-        let account = self.limits_account(agent, config_dir, turn_ended, &environment.vars)?;
-        let refreshed = self.limits.refresh(agent, &account.dir, account.login, || {
-            self.read_limits(agent, &account, &environment.vars)
-        });
+        let account = self.limits_account(agent, config_dir, turn_ends, &environment.vars)?;
+        let refreshed = self
+            .limits
+            .refresh(agent, &account.dir, account.login.clone(), || {
+                self.read_limits(agent, &account, &environment.vars)
+            });
         let (limits, refused) = match refreshed {
             Ok(limits) => (limits, None),
             Err(refused) => (self.limits.held(agent, &account.dir), Some(refused)),
@@ -2003,7 +2009,7 @@ impl Core {
         &self,
         agent: &str,
         config_dir: Option<&str>,
-        turn_ended: Option<u64>,
+        turn_ends: Option<crate::limits::Turns>,
         vars: &HashMap<String, String>,
     ) -> Option<LimitsAccount> {
         let dir = self.limits_dir(agent, config_dir, vars)?;
@@ -2020,7 +2026,7 @@ impl Core {
                 .map(|_| dir.clone())
         };
         let login = if signs_in {
-            crate::limits::Login::TurnEnded(turn_ended)
+            crate::limits::Login::TurnEnds(turn_ends)
         } else {
             crate::limits::Login::Unasked
         };
@@ -5569,7 +5575,14 @@ mod tests {
         assert_eq!(told.state.waits, Some(crate::limits::Wait::Turn));
         assert_eq!(told.limits, None);
         assert_eq!(reads(), 0);
-        let read = core.account_limits("signing", None, true, true, None, Some(1));
+        let read = core.account_limits(
+            "signing",
+            None,
+            true,
+            true,
+            None,
+            crate::limits::Turns::told(Some("w".into()), Some(1)),
+        );
         assert_eq!(reads(), 1);
         assert_eq!(plan_of(read), Some(dir.to_string_lossy().to_string()));
     }

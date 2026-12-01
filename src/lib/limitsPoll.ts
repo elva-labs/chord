@@ -87,10 +87,16 @@ const asking = new Map<string, Promise<void>>();
 const seen = new Set<string>();
 /** When a session of each account was last seen at work, by account. */
 const workedAt = new Map<string, number>();
-/** When a turn of a session of each account was last heard to end in this
-    run, by account: a session whose hooks or events report it seen at work
-    and then not. */
-const turnEndedAt = new Map<string, number>();
+/** The id of this run of the window, made when it starts and kept nowhere:
+    the machine keeps the last count told under each id, so a window that
+    starts over is a new one to it. */
+const RUN = Math.random().toString(36).slice(2) + Date.now().toString(36);
+
+/** How many turns of the sessions of each account were heard to end in this
+    window's run, by account: a session whose hooks or events report it seen
+    at work and then not. A count, so that the machine compares no time of
+    this window's. */
+const turnEnds = new Map<string, number>();
 
 /** The sessions at work when the sessions were last looked at, by key. */
 const atWork = new Set<string>();
@@ -115,7 +121,7 @@ export function lookAtWork(all: readonly Session[], now = Date.now()) {
     if (session.working || was.has(session.key)) noteWork(session, now);
     if (!session.working && was.has(session.key) && (session.exact || session.kind === "integrated")) {
       const use = useOf(session);
-      if (use !== null) turnEndedAt.set(keyOf(use), now);
+      if (use !== null) turnEnds.set(keyOf(use), (turnEnds.get(keyOf(use)) ?? 0) + 1);
     }
   }
 }
@@ -136,11 +142,11 @@ function workedSince(use: InUse): boolean {
   return worked >= readAt * 1000;
 }
 
-/** When a turn of a session of the account last ended in this run, in
-    seconds since the epoch, or none where none has. */
-function turnEndedOf(use: InUse): number | undefined {
-  const ended = turnEndedAt.get(keyOf(use));
-  return ended === undefined ? undefined : Math.floor(ended / 1000);
+/** What is told of the turns of the account: how many ended in this run
+    and the run's id, or neither before one has. */
+function turnsOf(use: InUse): { turnEnds?: number; turnRun?: string } {
+  const ends = turnEnds.get(keyOf(use));
+  return ends === undefined ? {} : { turnEnds: ends, turnRun: RUN };
 }
 
 async function take(use: InUse, read: boolean): Promise<void> {
@@ -151,7 +157,7 @@ async function take(use: InUse, read: boolean): Promise<void> {
       configDir: dirFor(use.account, use.agent),
       read,
       worked: read && workedSince(use),
-      turnEnded: turnEndedOf(use),
+      ...turnsOf(use),
       state: true,
     });
     heardAnswer(use.host, use.agent, use.account, answer);
@@ -196,7 +202,7 @@ export async function refreshFor(session: Session): Promise<void> {
       project: use.project,
       agent: use.agent,
       configDir: dirFor(use.account, use.agent),
-      turnEnded: turnEndedOf(use),
+      ...turnsOf(use),
     });
     heardAnswer(use.host, use.agent, use.account, answer);
     let stillReading = answer?.refused === "reading";
@@ -208,7 +214,7 @@ export async function refreshFor(session: Session): Promise<void> {
         configDir: dirFor(use.account, use.agent),
         read: false,
         worked: false,
-        turnEnded: turnEndedOf(use),
+        ...turnsOf(use),
         state: true,
       });
       heardAnswer(use.host, use.agent, use.account, now);
@@ -287,7 +293,7 @@ export function resetLimitsPoll() {
   asking.clear();
   seen.clear();
   workedAt.clear();
-  turnEndedAt.clear();
+  turnEnds.clear();
   atWork.clear();
   lastUsed = 0;
 }

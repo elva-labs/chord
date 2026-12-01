@@ -209,7 +209,10 @@ struct AccountLimitsParams {
     #[serde(default)]
     since: Option<u64>,
     #[serde(default)]
-    turn_ended: Option<u64>,
+    turn_ends: Option<u64>,
+    /// The id of the window's run, which the count belongs to.
+    #[serde(default)]
+    turn_run: Option<String>,
     /// Answer where the account's reads stand beside its figures.
     #[serde(default)]
     state: bool,
@@ -222,7 +225,10 @@ struct RefreshLimitsParams {
     #[serde(default)]
     config_dir: Option<String>,
     #[serde(default)]
-    turn_ended: Option<u64>,
+    turn_ends: Option<u64>,
+    /// The id of the window's run, which the count belongs to.
+    #[serde(default)]
+    turn_run: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -928,7 +934,7 @@ pub fn dispatch(
                     p.read,
                     p.worked,
                     p.since,
-                    p.turn_ended,
+                    crate::limits::Turns::told(p.turn_run, p.turn_ends),
                 ))
             } else {
                 value(core.account_limits(
@@ -937,13 +943,17 @@ pub fn dispatch(
                     p.read,
                     p.worked,
                     p.since,
-                    p.turn_ended,
+                    crate::limits::Turns::told(p.turn_run, p.turn_ends),
                 ))
             }
         }
         "refresh_limits" => {
             let p: RefreshLimitsParams = parse(params)?;
-            value(core.refresh_limits(&p.agent, p.config_dir.as_deref(), p.turn_ended))
+            value(core.refresh_limits(
+                &p.agent,
+                p.config_dir.as_deref(),
+                crate::limits::Turns::told(p.turn_run, p.turn_ends),
+            ))
         }
         "integrated_stop" => {
             let p: IdParams = parse(params)?;
