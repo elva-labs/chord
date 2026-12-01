@@ -28,7 +28,6 @@
 //! there, it is not signed in, and it answered in a shape not known here.
 
 use std::collections::HashMap;
-use std::fmt;
 use std::path::Path;
 use std::time::Instant;
 
@@ -60,26 +59,8 @@ pub enum Failure {
     /// It did not answer in time.
     Late,
     /// It could not be started, ended without answering, or said why it
-    /// could not answer.
-    Failed(String),
-}
-
-impl fmt::Display for Failure {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        match self {
-            Self::Missing => write!(f, "agy is not on your PATH"),
-            Self::SignedOut => write!(
-                f,
-                "Antigravity CLI is not signed in. Run agy in a terminal to sign in."
-            ),
-            Self::Unknown => write!(
-                f,
-                "Antigravity CLI answered /usage in a shape Chord does not know"
-            ),
-            Self::Late => write!(f, "Antigravity CLI did not answer /usage in time"),
-            Self::Failed(why) => write!(f, "{why}"),
-        }
-    }
+    /// could not answer: its words, or the system's, where there are some.
+    Failed(Option<String>),
 }
 
 /// Whether a line of `agy`'s errors asks for a sign-in.
@@ -158,9 +139,7 @@ pub(crate) fn answered(answer: &Value) -> Result<Vec<LimitWindow>, Failure> {
             } else if why.is_empty() {
                 Err(Failure::Unknown)
             } else {
-                Err(Failure::Failed(format!(
-                    "Antigravity CLI could not answer /usage: {why}"
-                )))
+                Err(Failure::Failed(Some(why.to_string())))
             }
         }
         None => Err(Failure::Unknown),
@@ -179,18 +158,14 @@ pub fn ask(
     command.args(ARGS);
     prepare_process(&mut command, folder, env);
     let mut agy = ShortLived::start_with_errors(command, deadline)
-        .map_err(|e| Failure::Failed(format!("agy could not be started: {e}")))?;
+        .map_err(|e| Failure::Failed(Some(e.to_string())))?;
     agy.close_input();
     loop {
         let line = match agy.next() {
             Ok(Line::Whole(line)) => line,
             Ok(Line::Long(_)) => return Err(Failure::Unknown),
             Err(Gone::Late) => return Err(Failure::Late),
-            Err(Gone::Ended) => {
-                return Err(Failure::Failed(
-                    "Antigravity CLI ended without answering /usage".into(),
-                ))
-            }
+            Err(Gone::Ended) => return Err(Failure::Failed(None)),
         };
         if asks_to_sign_in(&line) {
             return Err(Failure::SignedOut);

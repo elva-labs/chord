@@ -114,21 +114,8 @@ fn an_answer_is_read_as_windows_or_as_why_there_are_none() {
     }
     assert_eq!(
         answered(&json!({"status": "ERROR", "error": "the service is down"})),
-        Err(Failure::Failed(
-            "Antigravity CLI could not answer /usage: the service is down".into()
-        ))
+        Err(Failure::Failed(Some("the service is down".into())))
     );
-}
-
-#[test]
-fn not_there_not_signed_in_and_an_unknown_shape_say_different_things() {
-    let said: Vec<String> = [Failure::Missing, Failure::SignedOut, Failure::Unknown]
-        .iter()
-        .map(Failure::to_string)
-        .collect();
-    assert_eq!(said[0], "agy is not on your PATH");
-    assert!(said[1].contains("not signed in"));
-    assert!(said[2].contains("shape"));
 }
 
 #[cfg(unix)]
@@ -227,7 +214,7 @@ fn a_stand_in_that_ends_without_answering_or_hangs_is_told_apart() {
     );
     assert!(matches!(
         ask_within(&vars, &dir, Duration::from_secs(10)),
-        Err(Failure::Failed(why)) if why.contains("ended without answering")
+        Err(Failure::Failed(None))
     ));
     let (dir, vars) = stand_in("agy-limits-late", "sleep 30");
     let started = Instant::now();
@@ -240,7 +227,7 @@ fn a_stand_in_that_ends_without_answering_or_hangs_is_told_apart() {
 
 #[cfg(unix)]
 #[test]
-fn the_reader_answers_through_the_adapter_in_words() {
+fn the_reader_answers_through_the_adapter_with_a_kind() {
     let (dir, vars) = stand_in("agy-limits-reader", "exit 0");
     let reader = crate::adapter::adapter_for("antigravity")
         .and_then(|adapter| adapter.limits())
@@ -253,10 +240,7 @@ fn the_reader_answers_through_the_adapter_in_words() {
             Instant::now() + Duration::from_secs(10),
         )
         .unwrap_err();
-    assert_eq!(
-        error,
-        Unread::Failed("Antigravity CLI ended without answering /usage".into())
-    );
+    assert_eq!(error, Unread::Failed { words: None });
 }
 
 #[cfg(unix)]
@@ -280,7 +264,7 @@ fn the_reader_runs_agy_with_the_home_that_holds_the_account_s_directory() {
             Instant::now() + Duration::from_secs(10),
         )
         .unwrap_err();
-    assert!(matches!(error, Unread::SignedOut(_)), "{error:?}");
+    assert_eq!(error, Unread::SignedOut);
     assert_eq!(
         std::fs::read_to_string(dir.join("home")).unwrap().trim(),
         account.to_str().unwrap()
@@ -300,6 +284,6 @@ fn the_reader_reads_nothing_without_an_account_s_directory() {
             &dir,
             Instant::now() + Duration::from_secs(1)
         ),
-        Err(Unread::Failed(_))
+        Err(Unread::NoFolder)
     ));
 }

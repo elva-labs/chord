@@ -32,6 +32,14 @@
 //! later one until another turn of the account ends, or the user asks for
 //! the figures again.
 //!
+//! A read that fails says why as a kind, which the window words: no login,
+//! a login with no plan limits, no directory for the account, no binary,
+//! an agent too old to answer, an answer of a shape not known here, no
+//! answer in time, or a failure in the agent's own words. The last failure
+//! of each account is kept in memory, not in the file, beside when the
+//! failures hold the next read back to and what it waits on, until a read
+//! works.
+//!
 //! What an integrated session's agent reports reaches the same figures on
 //! the way to the window, so the figures of an account a session reads as
 //! it goes are fresh and none is read for it here while the session's
@@ -44,12 +52,13 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use serde::Serialize;
 use serde_json::{json, Value};
 
 use crate::adapter::{prepare_process, process, CLAUDE_CODE_HARNESS, CLAUDE_CONFIG_VAR};
 use crate::claude_stream::usage_limits;
 use crate::codex_app_server::{limit_windows, merge};
-use crate::codex_history::{Answer, AppServer, Ask};
+use crate::codex_history::{Answer, AppServer, Ask, LATE as CODEX_LATE};
 use crate::env::find_on_path;
 use crate::events::Sink;
 use crate::integrated::{
@@ -67,6 +76,9 @@ const FRESH_FOR: u64 = LIMITS_AGE.as_secs();
 /// How long they stand where none did, so that only the account's use
 /// elsewhere can have moved them.
 const QUIET_FOR: u64 = 30 * 60;
+/// How long after the newest read of an account ends a read by hand may be
+/// made, in seconds.
+pub const REFRESH_AFTER: u64 = 60;
 /// How long the first failed read holds back the next, in seconds, and the
 /// longest any does.
 const RETRY_FIRST: u64 = 60;
@@ -101,34 +113,111 @@ const CLAUDE_ARGS: &[&str] = &[
 /// Safe mode as Claude Code's environment has it, set to agree with the
 /// flag whatever the shell set it to.
 const CLAUDE_SAFE_MODE_VAR: &str = "CLAUDE_CODE_SAFE_MODE";
+/// What Claude Code's stream is gone with where it did not answer in time.
+const CLAUDE_LATE: &str = "Claude Code did not answer in time";
 
-/// Why a read of an account's limits came to nothing.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Why a read of an account's limits came to nothing, as the window is told
+/// it: a kind, and the agent's own words where it gave some. The window
+/// words each kind itself.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Unread {
-    /// The account has no login, in these words.
-    SignedOut(String),
-    /// Anything else, in these words.
-    Failed(String),
+    /// The account has no login.
+    SignedOut,
+    /// The login answers with no plan and no plan limits, as one with an
+    /// API key or through a cloud provider does, and as Claude Code does
+    /// where it has no login at all: its answer does not tell them apart.
+    NoPlan,
+    /// The account's directory is not there, so nobody has signed in to it.
+    NoFolder,
+    /// The agent's binary is not on the PATH.
+    Missing,
+    /// The agent is too old to answer the question.
+    TooOld,
+    /// It answered, in a shape not known here.
+    Unknown,
+    /// It did not answer in time.
+    Late,
+    /// It could not be started, ended without answering, or refused, with
+    /// its own words or the system's where there are some.
+    Failed {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        words: Option<String>,
+    },
 }
 
-impl std::fmt::Display for Unread {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        match self {
-            Self::SignedOut(why) | Self::Failed(why) => write!(f, "{why}"),
+/// The most of an agent's words a failure keeps, in bytes.
+const WORDS_KEEP: usize = 200;
+
+impl Unread {
+    /// A failure in these words: their first line alone, cut down to
+    /// `WORDS_KEEP` bytes, and none where that line is empty.
+    pub fn failed(words: impl Into<String>) -> Self {
+        let words = words.into();
+        let mut first = words
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .trim()
+            .trim_end_matches('.')
+            .to_string();
+        if crate::integrated::cut(&mut first, WORDS_KEEP) {
+            first.push('…');
+        }
+        Self::Failed {
+            words: (!first.is_empty()).then_some(first),
         }
     }
-}
 
-impl From<String> for Unread {
-    fn from(why: String) -> Self {
-        Self::Failed(why)
+    /// A failure with no words of the agent's, as when it ended.
+    pub fn ended() -> Self {
+        Self::Failed { words: None }
     }
 }
 
-impl From<&str> for Unread {
-    fn from(why: &str) -> Self {
-        Self::Failed(why.to_string())
-    }
+/// The last failed read of an account, where none has worked since: why,
+/// and when it ended, in seconds since the epoch.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Failure {
+    #[serde(flatten)]
+    pub unread: Unread,
+    pub at: u64,
+}
+
+/// What a read of an account waits on that no time ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Wait {
+    /// A turn of a session of the account to end in this run: none has,
+    /// or none has since a read found no login.
+    Turn,
+}
+
+/// Where the reads of an account stand, beside the figures held for it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReadState {
+    /// A read of the account is under way, or waits for the one before it.
+    pub reading: bool,
+    /// The last read that failed, where none has worked since.
+    pub failure: Option<Failure>,
+    /// When the failures hold the next read back to, in seconds since the
+    /// epoch, where they do and no turn is waited on.
+    pub next_read_at: Option<u64>,
+    /// When a read by hand may next be made, in seconds since the epoch: a
+    /// minute after the newest read ended. None where none has.
+    pub refresh_at: Option<u64>,
+    /// What a read waits on that no time ends, where one does.
+    pub waits: Option<Wait>,
+}
+
+/// The figures held for an account and where its reads stand, as the
+/// window is told them.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Told {
+    pub limits: Option<Event>,
+    pub state: ReadState,
 }
 
 /// What a read of an account's limits waits on before it is made.
@@ -157,7 +246,7 @@ pub fn read(
     let deadline = Instant::now() + wait;
     let reader = crate::adapter::adapter_for(agent)
         .and_then(|adapter| adapter.limits())
-        .ok_or_else(|| format!("no limits are read for {agent}"))?;
+        .ok_or_else(|| Unread::failed(format!("no limits are read for {agent}")))?;
     reader.read(env, config_dir, folder, deadline)
 }
 
@@ -200,7 +289,7 @@ impl Reader for ClaudeCodeLimits {
         deadline: Instant,
     ) -> Result<Event, Unread> {
         let mut control = ClaudeControl::start(env, config_dir, folder, deadline)?;
-        Ok(claude_limits(&mut control)?)
+        claude_limits(&mut control)
     }
 }
 
@@ -218,9 +307,13 @@ impl Reader for CodexLimits {
         folder: &Path,
         deadline: Instant,
     ) -> Result<Event, Unread> {
-        let mut server = AppServer::start(env, config_dir, folder, deadline)?;
-        server.introduce()?;
-        Ok(codex_limits(&mut server)?)
+        if find_on_path(env, "codex").is_none() {
+            return Err(Unread::Missing);
+        }
+        let mut server =
+            AppServer::start(env, config_dir, folder, deadline).map_err(Unread::failed)?;
+        server.handshake().map_err(codex_unread)?;
+        codex_limits(&mut server)
     }
 }
 
@@ -240,18 +333,22 @@ impl Reader for AntigravityLimits {
         folder: &Path,
         deadline: Instant,
     ) -> Result<Event, Unread> {
-        let home = config_dir
-            .and_then(Path::parent)
-            .ok_or("Antigravity CLI's limits are read only for an account's directory")?;
+        let home = config_dir.and_then(Path::parent).ok_or(Unread::NoFolder)?;
         let mut env = env.clone();
         let home = home.to_string_lossy().into_owned();
         if cfg!(windows) {
             env.insert("USERPROFILE".into(), home.clone());
         }
         env.insert("HOME".into(), home);
-        crate::antigravity_limits::ask(&env, folder, deadline).map_err(|failure| match failure {
-            crate::antigravity_limits::Failure::SignedOut => Unread::SignedOut(failure.to_string()),
-            failure => Unread::Failed(failure.to_string()),
+        crate::antigravity_limits::ask(&env, folder, deadline).map_err(|failure| {
+            use crate::antigravity_limits::Failure;
+            match failure {
+                Failure::Missing => Unread::Missing,
+                Failure::SignedOut => Unread::SignedOut,
+                Failure::Unknown => Unread::Unknown,
+                Failure::Late => Unread::Late,
+                Failure::Failed(words) => words.map_or_else(Unread::ended, Unread::failed),
+            }
         })
     }
 
@@ -262,23 +359,40 @@ impl Reader for AntigravityLimits {
 
 /// Claude Code's limits, from its answer to a usage control request. The
 /// behaviours a full answer adds come from a scan of the past week's
-/// transcripts, which the limits do not need.
-pub(crate) fn claude_limits(control: &mut dyn Ask) -> Result<Event, String> {
+/// transcripts, which the limits do not need. An answer with no rate
+/// limits and no plan is what a login with no plan limits gives, an API
+/// key's or a cloud provider's, and a missing login gives the same. A plan
+/// with no rate limits is a read that failed for now, as while Claude
+/// Code's own fetch of the usage fails.
+pub(crate) fn claude_limits(control: &mut dyn Ask) -> Result<Event, Unread> {
     match control.ask("get_usage", json!({ "skip_behaviors": true })) {
-        Answer::Result(body) => {
-            let (plan, windows) =
-                usage_limits(&body).ok_or("Claude Code answered with no limits")?;
-            Ok(taken_now(crate::claude_stream::AGENT, plan, windows))
-        }
-        Answer::Refused(error) | Answer::Gone(error) => Err(error),
-        Answer::TooLong => Err("Claude Code's answer was too long to read".into()),
+        Answer::Result(body) => match usage_limits(&body) {
+            Some((plan, windows)) => Ok(taken_now(crate::claude_stream::AGENT, plan, windows)),
+            None if body["rate_limits"].is_null() && body["subscription_type"].is_null() => {
+                Err(Unread::NoPlan)
+            }
+            None if body["rate_limits"].is_null() => Err(Unread::ended()),
+            None => Err(Unread::Unknown),
+        },
+        Answer::Refused(error) if too_old(&error) => Err(Unread::TooOld),
+        Answer::Refused(error) => Err(Unread::failed(error)),
+        Answer::Gone(error) if error == CLAUDE_LATE => Err(Unread::Late),
+        Answer::Gone(_) => Err(Unread::ended()),
+        Answer::TooLong => Err(Unread::Unknown),
     }
+}
+
+/// Whether Claude Code refused the usage request as one it does not know,
+/// as a version from before it does.
+fn too_old(error: &str) -> bool {
+    let error = error.to_lowercase();
+    error.contains("unsupported control request") || error.contains("is not supported")
 }
 
 /// Codex's limits, from its answer to a rate limits request. The details
 /// of the credits that reset a limit are a read of their own, which the
 /// limits do not need.
-pub(crate) fn codex_limits(server: &mut dyn Ask) -> Result<Event, String> {
+pub(crate) fn codex_limits(server: &mut dyn Ask) -> Result<Event, Unread> {
     match server.ask(
         "account/rateLimits/read",
         json!({ "excludeResetCreditDetails": true }),
@@ -289,9 +403,29 @@ pub(crate) fn codex_limits(server: &mut dyn Ask) -> Result<Event, String> {
             let (plan, windows) = limit_windows(&limits);
             Ok(taken_now(crate::codex_app_server::AGENT, plan, windows))
         }
-        Answer::Result(_) => Err("Codex answered with no limits".into()),
-        Answer::Refused(error) | Answer::Gone(error) => Err(error),
-        Answer::TooLong => Err("Codex's answer was too long to read".into()),
+        Answer::Result(_) => Err(Unread::Unknown),
+        answer => Err(codex_unread(answer)),
+    }
+}
+
+/// Why Codex gave no answer, from what came back instead. Its app-server
+/// refuses an account with no login as needing authentication.
+fn codex_unread(answer: Answer) -> Unread {
+    match answer {
+        Answer::Refused(error) => {
+            let lower = error.to_lowercase();
+            if ["authentication required", "not signed in", "unauthorized"]
+                .iter()
+                .any(|said| lower.contains(said))
+            {
+                Unread::SignedOut
+            } else {
+                Unread::failed(error)
+            }
+        }
+        Answer::Gone(error) if error == CODEX_LATE => Unread::Late,
+        Answer::Gone(_) => Unread::ended(),
+        Answer::TooLong | Answer::Result(_) => Unread::Unknown,
     }
 }
 
@@ -320,10 +454,9 @@ impl ClaudeControl {
         config_dir: Option<&Path>,
         folder: &Path,
         deadline: Instant,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, Unread> {
         let name = CLAUDE_CODE_HARNESS.binary;
-        let binary =
-            find_on_path(env, name).ok_or_else(|| format!("{name} is not on your PATH"))?;
+        let binary = find_on_path(env, name).ok_or(Unread::Missing)?;
         let mut command = process(&binary, env);
         command.args(CLAUDE_ARGS);
         prepare_process(&mut command, folder, env);
@@ -333,7 +466,7 @@ impl ClaudeControl {
         }
         // Claude Code's lines do not begin with the request they answer.
         let process = ShortLived::start(command, deadline, |_| None)
-            .map_err(|e| format!("{name} could not be started: {e}"))?;
+            .map_err(|e| Unread::failed(e.to_string()))?;
         Ok(Self { process, next: 0 })
     }
 }
@@ -359,9 +492,7 @@ impl Ask for ClaudeControl {
             let text = match self.process.next() {
                 Ok(Line::Whole(text)) => text,
                 Ok(Line::Long(_)) => continue,
-                Err(Gone::Late) => {
-                    return Answer::Gone("Claude Code did not answer in time".into())
-                }
+                Err(Gone::Late) => return Answer::Gone(CLAUDE_LATE.into()),
                 Err(Gone::Ended) => {
                     return Answer::Gone("Claude Code ended before it answered".into())
                 }
@@ -502,9 +633,73 @@ struct Account {
     turn_ended: Option<u64>,
     /// When a read last found no login, where none has found one since.
     signed_out_at: Option<u64>,
+    /// The last failed read, where none has worked since.
+    failure: Option<Failure>,
+    /// When the newest read made here ended, in seconds since the epoch.
+    ended_at: Option<u64>,
 }
 
 impl Account {
+    /// Takes the end of the turn `login` names, where it is later than any
+    /// heard of.
+    fn note(&mut self, login: Login) {
+        if let Login::TurnEnded(Some(ended)) = login {
+            self.turn_ended = self.turn_ended.max(Some(ended));
+        }
+    }
+
+    /// When a read by hand may next be made: a minute after the newest
+    /// read, made here or reported, ended.
+    fn refresh_at(&self) -> Option<u64> {
+        self.ended_at
+            .max(self.last_read)
+            .map(|at| at.saturating_add(REFRESH_AFTER))
+    }
+
+    /// Where the reads stand, with `login` as the window asks.
+    fn state(&self, login: Login) -> ReadState {
+        let waits = (!self.signed_in(login)).then_some(Wait::Turn);
+        // A failure older than the newest read, a session's own among them,
+        // says nothing of the figures held.
+        let failure = self
+            .failure
+            .clone()
+            .filter(|failure| self.last_read.is_none_or(|read| failure.at >= read));
+        let next_read_at = (self.failures > 0 && waits.is_none())
+            .then(|| self.failed_at.saturating_add(retry_after(self.failures)));
+        ReadState {
+            reading: self.reading,
+            failure,
+            next_read_at,
+            refresh_at: self.refresh_at(),
+            waits,
+        }
+    }
+
+    /// Takes what a read made here came to at `now`, a read by hand as
+    /// any other: one that fails is one more failure, its wait starting
+    /// when it ended. Says whether figures were taken that the file keeps.
+    fn ended(&mut self, outcome: Result<Event, Unread>, now: u64) -> bool {
+        self.ended_at = Some(now);
+        let unread = match outcome.map(|event| Figures::of_event(&event)) {
+            Ok(Some(figures)) => {
+                self.failures = 0;
+                self.signed_out_at = None;
+                self.failure = None;
+                return self.take(figures);
+            }
+            Ok(None) => Unread::Unknown,
+            Err(unread) => unread,
+        };
+        self.failures = self.failures.saturating_add(1);
+        self.failed_at = now;
+        if unread == Unread::SignedOut {
+            self.signed_out_at = Some(now);
+        }
+        self.failure = Some(Failure { unread, at: now });
+        false
+    }
+
     /// Whether `login` lets a read be made: always where none is asked
     /// for, and otherwise once a turn has ended, and since the last read
     /// found no login where one did.
@@ -691,59 +886,13 @@ impl Limits {
             let mut state = self.state();
             let now = (self.clock)();
             let account = state.accounts.entry(key.clone()).or_default();
-            if let Login::TurnEnded(Some(ended)) = login {
-                account.turn_ended = account.turn_ended.max(Some(ended));
-            }
+            account.note(login);
             if account.reading || !ready(account, now) {
                 return account.figures.as_ref().map(|figures| figures.event(agent));
             }
             account.reading = true;
         }
-        let read = {
-            let _turn = lock(&self.turn);
-            let due = {
-                let state = self.state();
-                let now = (self.clock)();
-                state
-                    .accounts
-                    .get(&key)
-                    .is_none_or(|account| ready(account, now))
-            };
-            // A read that panics fails like any other, so the account is
-            // not left marked as being read.
-            due.then(|| {
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(read))
-                    .unwrap_or_else(|_| Err("the read of the limits panicked".into()))
-            })
-        };
-        let saved = {
-            let mut state = self.state();
-            let now = (self.clock)();
-            let account = state.accounts.entry(key.clone()).or_default();
-            account.reading = false;
-            match read.map(|read| read.map(|event| Figures::of_event(&event))) {
-                Some(Ok(Some(figures))) => {
-                    account.failures = 0;
-                    account.signed_out_at = None;
-                    account.take(figures)
-                }
-                Some(Err(Unread::SignedOut(_))) => {
-                    account.failures = account.failures.saturating_add(1);
-                    account.failed_at = now;
-                    account.signed_out_at = Some(now);
-                    false
-                }
-                Some(Ok(None) | Err(Unread::Failed(_))) => {
-                    account.failures = account.failures.saturating_add(1);
-                    account.failed_at = now;
-                    false
-                }
-                None => false,
-            }
-        };
-        if saved {
-            self.save();
-        }
+        self.made(&key, ready, read);
         self.held(agent, dir)
     }
 
@@ -756,6 +905,54 @@ impl Limits {
             account.failures = 0;
             account.signed_out_at = None;
         }
+    }
+
+    /// Makes the read of an account marked as being read, once the read
+    /// under way on the machine has ended and where `ready` still lets it
+    /// be made, then takes what it came to. Says whether it was made.
+    fn made(
+        &self,
+        key: &Key,
+        ready: impl Fn(&Account, u64) -> bool,
+        read: impl FnOnce() -> Result<Event, Unread>,
+    ) -> bool {
+        let outcome = {
+            let _turn = lock(&self.turn);
+            let due = {
+                let state = self.state();
+                let now = (self.clock)();
+                state
+                    .accounts
+                    .get(key)
+                    .is_none_or(|account| ready(account, now))
+            };
+            // A read that panics fails like any other, so the account is
+            // not left marked as being read.
+            due.then(|| {
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(read))
+                    .unwrap_or_else(|_| Err(Unread::failed("the read of the limits panicked")))
+            })
+        };
+        let saved = {
+            let mut state = self.state();
+            let now = (self.clock)();
+            let account = state.accounts.entry(key.clone()).or_default();
+            account.reading = false;
+            outcome.map(|outcome| account.ended(outcome, now))
+        };
+        if saved == Some(true) {
+            self.save();
+        }
+        saved.is_some()
+    }
+
+    /// Where the reads of the agent's account in `dir` stand, with `login`
+    /// as the window says it.
+    pub fn state_of(&self, agent: &str, dir: &Path, login: Login) -> ReadState {
+        let mut state = self.state();
+        let account = state.accounts.entry(key(agent, dir)).or_default();
+        account.note(login);
+        account.state(login)
     }
 
     /// Takes the figures of a limits event an integrated session of the
