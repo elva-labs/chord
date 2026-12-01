@@ -217,6 +217,9 @@ fn plain(error: String) -> String {
     first
 }
 
+/// What a read that ran out of time is gone with.
+pub(crate) const LATE: &str = "Codex did not answer in time";
+
 /// What came back for a request.
 #[derive(Debug)]
 pub(crate) enum Answer {
@@ -801,6 +804,16 @@ impl AppServer {
 
     /// The handshake every client begins with.
     pub(crate) fn introduce(&mut self) -> Result<(), String> {
+        self.handshake().map_err(|answer| match answer {
+            Answer::Refused(error) | Answer::Gone(error) => {
+                format!("Codex would not begin: {error}")
+            }
+            Answer::TooLong | Answer::Result(_) => "Codex would not begin".into(),
+        })
+    }
+
+    /// The handshake, or the answer that ended it.
+    pub(crate) fn handshake(&mut self) -> Result<(), Answer> {
         let answer = self.ask(
             "initialize",
             json!({
@@ -813,11 +826,10 @@ impl AppServer {
             }),
         );
         match answer {
-            Answer::Result(_) => self.write(&json!({ "method": "initialized" }).to_string()),
-            Answer::Refused(error) | Answer::Gone(error) => {
-                Err(format!("Codex would not begin: {error}"))
-            }
-            Answer::TooLong => Err("Codex would not begin".into()),
+            Answer::Result(_) => self
+                .write(&json!({ "method": "initialized" }).to_string())
+                .map_err(Answer::Gone),
+            answer => Err(answer),
         }
     }
 
@@ -841,7 +853,7 @@ impl Ask for AppServer {
                 Ok(Line::Long(Some(of))) if of == id => return Answer::TooLong,
                 Ok(Line::Long(_)) => continue,
                 Ok(Line::Whole(text)) => text,
-                Err(Gone::Late) => return Answer::Gone("Codex did not answer in time".into()),
+                Err(Gone::Late) => return Answer::Gone(LATE.into()),
                 Err(Gone::Ended) => return Answer::Gone("Codex ended before it answered".into()),
             };
             let Ok(value) = serde_json::from_str::<Value>(&text) else {

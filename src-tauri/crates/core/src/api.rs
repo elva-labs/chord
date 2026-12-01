@@ -94,6 +94,15 @@ pub struct DirEntry {
     pub path: String,
 }
 
+/// An account whose limits are read: the directory they are held under,
+/// the one the read is given where it is given one, and what a read waits
+/// on.
+struct LimitsAccount {
+    dir: PathBuf,
+    given: Option<PathBuf>,
+    login: crate::limits::Login,
+}
+
 pub struct Core {
     pub sessions: Arc<Sessions>,
     /// The integrated sessions, beside the ptys.
@@ -1928,16 +1937,82 @@ impl Core {
         turn_ended: Option<u64>,
     ) -> Option<crate::integrated::Event> {
         let environment = env::environment();
-        let dir = self.limits_dir(agent, config_dir, &environment.vars)?;
+        let account = self.limits_account(agent, config_dir, turn_ended, &environment.vars)?;
         if !read {
-            return self.limits.held(agent, &dir);
+            return self.limits.held(agent, &account.dir);
         }
+        self.limits
+            .poll_after(agent, &account.dir, worked, since, account.login, || {
+                self.read_limits(agent, &account, &environment.vars)
+            })
+    }
+
+    /// As [`Core::account_limits`], with where the reads of the account
+    /// stand beside the figures.
+    pub fn account_limits_told(
+        &self,
+        agent: &str,
+        config_dir: Option<&str>,
+        read: bool,
+        worked: bool,
+        since: Option<u64>,
+        turn_ended: Option<u64>,
+    ) -> Option<crate::limits::Told> {
+        let limits = self.account_limits(agent, config_dir, read, worked, since, turn_ended);
+        let environment = env::environment();
+        let account = self.limits_account(agent, config_dir, turn_ended, &environment.vars)?;
+        Some(crate::limits::Told {
+            limits,
+            state: self.limits.state_of(agent, &account.dir, account.login),
+            refused: None,
+        })
+    }
+
+    /// Reads an agent's account's limits on this machine now, as the user
+    /// asks, within the bounds the limits module sets a read by hand: the
+    /// figures then held and where the reads stand, with why no read was
+    /// made where none was. A read that would start a sign-in is never made
+    /// by hand where the scheduled one would not be. None for an agent
+    /// whose limits are not read here.
+    pub fn refresh_limits(
+        &self,
+        agent: &str,
+        config_dir: Option<&str>,
+        turn_ended: Option<u64>,
+    ) -> Option<crate::limits::Told> {
+        let environment = env::environment();
+        let account = self.limits_account(agent, config_dir, turn_ended, &environment.vars)?;
+        let refreshed = self.limits.refresh(agent, &account.dir, account.login, || {
+            self.read_limits(agent, &account, &environment.vars)
+        });
+        let (limits, refused) = match refreshed {
+            Ok(limits) => (limits, None),
+            Err(refused) => (self.limits.held(agent, &account.dir), Some(refused)),
+        };
+        Some(crate::limits::Told {
+            limits,
+            state: self.limits.state_of(agent, &account.dir, account.login),
+            refused,
+        })
+    }
+
+    /// The account whose limits are asked for: the directory they are held
+    /// under, the one the read is given, and what the read waits on. None
+    /// for an agent whose limits are not read here.
+    fn limits_account(
+        &self,
+        agent: &str,
+        config_dir: Option<&str>,
+        turn_ended: Option<u64>,
+        vars: &HashMap<String, String>,
+    ) -> Option<LimitsAccount> {
+        let dir = self.limits_dir(agent, config_dir, vars)?;
         let signs_in = adapter_for(agent)
             .and_then(|adapter| adapter.limits())
             .is_some_and(|reader| reader.signs_in());
         // The agent's own directory is left to the agent to find, as a
         // session started under it does, unless its read is given it.
-        let config_dir = if signs_in {
+        let given = if signs_in {
             Some(dir.clone())
         } else {
             config_dir
@@ -1949,21 +2024,33 @@ impl Core {
         } else {
             crate::limits::Login::Unasked
         };
-        self.limits
-            .poll_after(agent, &dir, worked, since, login, || {
-                // An account whose directory is not there has never been signed
-                // in to, and the agent would make the directory to say so.
-                if !dir.is_dir() {
-                    return Err(format!("{} is not there", dir.display()).into());
-                }
-                crate::limits::read(
-                    agent,
-                    &environment.vars,
-                    config_dir.as_deref(),
-                    &self.limits.folder()?,
-                    crate::limits::READ_WAIT,
-                )
-            })
+        Some(LimitsAccount { dir, given, login })
+    }
+
+    /// One read of the account's limits, by the agent's own process.
+    fn read_limits(
+        &self,
+        agent: &str,
+        account: &LimitsAccount,
+        vars: &HashMap<String, String>,
+    ) -> Result<crate::integrated::Event, crate::limits::Unread> {
+        // An account whose directory is not there has never been signed
+        // in to, and the agent would make the directory to say so.
+        if !account.dir.is_dir() {
+            return Err(crate::limits::Unread::NoFolder);
+        }
+        // The error names a path under the home, which the window is not
+        // told.
+        let folder = self.limits.folder().map_err(|_| {
+            crate::limits::Unread::failed("Chord's folder for the limits could not be made")
+        })?;
+        crate::limits::read(
+            agent,
+            vars,
+            account.given.as_deref(),
+            &folder,
+            crate::limits::READ_WAIT,
+        )
     }
 
     /// The directory an agent keeps the account in whose configuration
@@ -5460,8 +5547,8 @@ mod tests {
     }
 
     /// A harness whose read would start a sign-in is read only once a turn
-    /// of the account has ended, and is given the account's directory
-    /// though the account names none.
+    /// of the account has ended, by hand as on the schedule, and is given
+    /// the account's directory though the account names none.
     #[test]
     fn a_read_that_could_start_a_sign_in_waits_for_a_turn_and_is_given_the_directory() {
         adapter::added::add(&FIXED);
@@ -5475,6 +5562,12 @@ mod tests {
             core.account_limits("signing", None, true, true, None, None),
             None
         );
+        assert_eq!(reads(), 0);
+        // Nor by hand: the refresh is refused, and says what it waits on.
+        let told = core.refresh_limits("signing", None, None).unwrap();
+        assert_eq!(told.refused, Some(crate::limits::Refused::Turn));
+        assert_eq!(told.state.waits, Some(crate::limits::Wait::Turn));
+        assert_eq!(told.limits, None);
         assert_eq!(reads(), 0);
         let read = core.account_limits("signing", None, true, true, None, Some(1));
         assert_eq!(reads(), 1);
@@ -5549,11 +5642,32 @@ mod tests {
                     &folder,
                     std::time::Duration::from_secs(1)
                 )
-                .unwrap_err()
-                .to_string(),
-                format!("no limits are read for {agent}")
+                .unwrap_err(),
+                crate::limits::Unread::failed(format!("no limits are read for {agent}"))
             );
         }
+    }
+
+    /// Where Chord's own folder to read in cannot be made, the failure the
+    /// window is told names no path.
+    #[test]
+    fn a_read_with_no_folder_of_chord_s_own_tells_no_path() {
+        adapter::added::add(&METERED);
+        let home = Scratch::new("api-limits-no-read-folder");
+        let core = core_at(&home);
+        std::fs::create_dir_all(home.join("metered-work")).unwrap();
+        // A file where Chord's own folder goes, so nothing can be made in it.
+        std::fs::write(crate::home::dir(&home), "").unwrap();
+        let told = core
+            .account_limits_told("metered", Some("~/metered-work"), true, true, None, None)
+            .unwrap();
+        let failure = told.state.failure.unwrap();
+        assert_eq!(
+            failure.unread,
+            crate::limits::Unread::failed("Chord's folder for the limits could not be made")
+        );
+        let said = serde_json::to_string(&failure).unwrap();
+        assert!(!said.contains(&*home.to_string_lossy()), "{said}");
     }
 
     /// A harness Chord does not drive that starts in a terminal and keeps

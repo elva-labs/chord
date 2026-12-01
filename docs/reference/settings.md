@@ -772,6 +772,15 @@ for a login the first time and keeps it there. Whatever of the harness's
 global configuration the account should share, Claude Code's `CLAUDE.md`
 and skills most of all, is copied or linked in by hand.
 
+Antigravity CLI always runs on the login of the user's own home, whatever
+account a project is on. It takes no directory in an account, and the tab
+says so under the list. Nothing but `HOME` moves its folder, so a
+second login would mean running it under another home, which moves the home of
+every command the agent runs too: its git identity, SSH keys, `gh` login and
+caches. Its sign-in is also one keychain item with a fixed name, so whether a
+second sign-in stays apart from the first or overwrites it is not known, and
+under a moved home the login keychain is not found at all.
+
 Under the list, Which account is chosen the way live updates are: one
 account for every project, and a fold of project overrides where a project
 can name an account of its own, or Default, whatever the rest. A new

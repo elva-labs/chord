@@ -1043,6 +1043,62 @@ export interface AccountLimitsOptions {
       seconds since the epoch. A harness whose read would start a sign-in
       where the account has none is read only once one has. */
   turnEnded?: number;
+  /** Answer where the account's reads stand beside its figures, as
+      `LimitsTold`. A machine whose core is older answers the figures
+      alone. */
+  state?: boolean;
+}
+
+/** Why the last read of an account's limits came to nothing, as a kind the
+    window words: `signedOut` the account has no login; `noPlan` its login
+    reports no plan limits, as one with an API key does; `noFolder` its
+    directory is not there; `missing` the agent is not on the PATH;
+    `tooOld` the agent cannot answer the question; `unknown` it answered in
+    a shape the core does not read; `late` it did not answer in time;
+    `failed` anything else, with the agent's words where it gave some.
+    `at` is when it failed, in seconds since the epoch. */
+export type LimitsFailure = (
+  | {
+      kind: "signedOut" | "noPlan" | "noFolder" | "missing" | "tooOld" | "unknown" | "late";
+    }
+  | { kind: "failed"; words?: string }
+) & { at: number };
+
+/** Where the reads of an account's limits stand on its machine. Times are
+    in seconds since the epoch. */
+export interface LimitsState {
+  /** A read of the account is under way, or waits for the one before it. */
+  reading: boolean;
+  /** The last read that failed, where none has worked since. */
+  failure: LimitsFailure | null;
+  /** When the next read is due after failed ones, where no turn is waited
+      on. */
+  nextReadAt: number | null;
+  /** When a read by hand may next be made: a minute after the newest read
+      ended. */
+  refreshAt: number | null;
+  /** `turn`: no read is made until a session of the account ends a turn in
+      this run, since the read would start a sign-in without a login. */
+  waits: "turn" | null;
+}
+
+/** An account's figures with where its reads stand. `refused` says why a
+    read by hand was not made, where one was asked for: `reading` one is
+    under way, `soon` the newest ended under a minute ago, `turn` the read
+    waits on a turn. */
+export interface LimitsTold {
+  limits: Extract<IntegratedEventBody, { type: "limits" }> | null;
+  state: LimitsState;
+  refused?: "reading" | "soon" | "turn";
+}
+
+/** Whose limits `refreshLimits` reads now: as `AccountLimitsOptions` names
+    the account and the turn. */
+export interface RefreshLimitsOptions {
+  project: string;
+  agent: HarnessId;
+  configDir?: string;
+  turnEnded?: number;
 }
 
 /** A transition reported by an agent hook or session log, by session id:
@@ -2303,7 +2359,12 @@ export interface Core {
       read them; null where there are none. */
   accountLimits(
     options: AccountLimitsOptions,
-  ): Promise<Extract<IntegratedEventBody, { type: "limits" }> | null>;
+  ): Promise<Extract<IntegratedEventBody, { type: "limits" }> | LimitsTold | null>;
+  /** Reads an account's limits now, as the user asks: once a minute at
+      most, never beside a read under way, and never where a read would
+      start a sign-in, which `refused` says. Null where the agent's limits
+      are not read; rejects where the machine's core is older. */
+  refreshLimits(options: RefreshLimitsOptions): Promise<LimitsTold | null>;
   /** Where the session's conversation can go back to, for a session at
       rest: for each message of the user's, whether the conversation and
       the files can go back to before it. Codex's are read through a Codex
@@ -2983,7 +3044,8 @@ const tauriCore: Core = {
   codexProfiles: (project, configDir) =>
     invoke<CodexProfile[]>("codex_profiles", { project, configDir }),
   accountLimits: (options) =>
-    invoke<Extract<IntegratedEventBody, { type: "limits" }> | null>("account_limits", { ...options }),
+    invoke<Extract<IntegratedEventBody, { type: "limits" }> | LimitsTold | null>("account_limits", { ...options }),
+  refreshLimits: (options) => invoke<LimitsTold | null>("refresh_limits", { ...options }),
   integratedRewindPoints: (id) => invoke<IntegratedPoints>("integrated_rewind_points", { id }),
   integratedRewindPreview: (id, message) =>
     invoke<IntegratedPreview>("integrated_rewind_preview", { id, message }),
@@ -3458,6 +3520,9 @@ const detachedCore: Core = {
     return [];
   },
   async accountLimits() {
+    return null;
+  },
+  async refreshLimits() {
     return null;
   },
   async integratedRewindPoints() {

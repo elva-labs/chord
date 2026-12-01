@@ -194,8 +194,22 @@ share used and when it resets in words, such as `resets in 2 h 10 min` or
 `resets Thursday 9:00`, with the account and its plan above and how old
 the figures are below. Where some figures moved after the last full read,
 it says how old each part is: `Some figures are from just now, the rest
-from 20 min ago`. How the bar's menus and the popover take the
-keyboard and give it back is in the [focus model](../focus-model.md#the-status-bar).
+from 20 min ago`.
+
+Where a read failed and no figures stand, the bar shows the account with a
+quiet gauge mark after it, its hover saying why in short, and the popover
+says why in full and when Chord tries again. Antigravity CLI before its
+first finished turn shows the same mark, saying it reads after that turn.
+Where figures stand but they are over fifteen minutes old and the newer
+read failed, a small clock follows them; the popover says the newer read
+failed and why, however old the figures. The popover's foot ends in
+Refresh, a read by hand, except where reads wait on a turn. For a minute
+after a read it rests, dimmed, and while the read runs it says Reading.
+What the read came to is said to a screen reader once it ends. An
+account with no plan limits to show takes the same mark, its hover saying
+so, with no retry in the foot. How the bar's menus and the popover take
+the keyboard and give it back is in the
+[focus model](../focus-model.md#the-status-bar).
 
 Short of room, the bar lets its parts go in this order: the words
 `account:` and `profile:`, then every figure but the one nearest its end,

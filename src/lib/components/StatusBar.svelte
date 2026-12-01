@@ -1,6 +1,6 @@
 <script lang="ts">
   import { tick, untrack } from "svelte";
-  import { accountLabel, hasAccounts } from "$lib/accounts.svelte";
+  import { accountLabel, dirFor, hasAccounts, ownDir } from "$lib/accounts.svelte";
   import { harnessLabel } from "$lib/harness.svelte";
   import { profileOf, profilesKnown, readProfiles } from "$lib/codexProfiles.svelte";
   import { core } from "$lib/core";
@@ -10,13 +10,17 @@
   import {
     ageOf,
     figuresOf,
+    isReadingByHand,
     limitsOf,
+    readStateOf,
     planName,
     resetWhen,
     resetWords,
     topFigure,
     type Figure,
   } from "$lib/limits.svelte";
+  import { refreshFor } from "$lib/limitsPoll";
+  import { namesOf, said } from "$lib/limitsWords";
   import { sessionState } from "$lib/orchestrator.svelte";
   import { hostOf } from "$lib/remote.svelte";
   import { activeSession, unreadCount } from "$lib/sessions.svelte";
@@ -39,6 +43,15 @@
    * where it was; the keyboard going elsewhere by a chord puts it away too
    * and stays where it went. What is open stays above its control as the
    * window changes size.
+   *
+   * Where a read of the account's figures failed, the bar stays calm: with
+   * no figures a quiet mark follows the account, and figures the newer read
+   * failed to replace, once they are old, have a small clock after them.
+   * The reason is in the hover and the popover, whose foot says what Chord
+   * does next and offers Refresh, one read now, wherever a read cannot
+   * start a sign-in. Tab reaches it from the popover while it is at rest;
+   * Enter or Space on it reads, and the popover stays open to show the
+   * answer.
    *
    * Short of room, the bar lets its parts go in order: the words "account:"
    * and "profile:", then every figure but the one nearest its end, then the
@@ -63,6 +76,7 @@
   let bar = $state<HTMLElement | null>(null);
   let layer = $state<HTMLElement | null>(null);
   let popover = $state<HTMLElement | null>(null);
+  let refreshButton = $state<HTMLElement | null>(null);
 
   let session = $derived(activeSession());
   let chat = $derived(session !== null && isChat(session));
@@ -118,6 +132,46 @@
   let figures = $derived(report === null ? [] : figuresOf(report, now));
   let top = $derived(topFigure(figures));
   let age = $derived(report === null ? null : ageOf(report, now));
+  let readState = $derived(session === null ? null : readStateOf(hostOf(session.project), session.agent, session.account));
+  /** The folder the core reads for this account and harness, as the user
+      would write it: the account's own, or the harness's where the account
+      names none. */
+  let folder = $derived(
+    session === null ? null : (dirFor(session.account, session.agent) ?? ownDir(session.agent)),
+  );
+  let told = $derived(
+    session === null
+      ? null
+      : said(session.agent, namesOf(session.agent), readState, figures.length > 0, folder, now),
+  );
+  /** The quiet mark's hover, where there are no figures and a reason. */
+  let mark = $derived(figures.length === 0 ? (told?.mark ?? null) : null);
+  /** Old figures the newer read failed to replace carry a clock on the bar. */
+  let staleFailed = $derived(figures.length > 0 && age?.stale === true && told?.failed === true);
+  let byHand = $derived(session !== null && isReadingByHand(hostOf(session.project), session.agent, session.account));
+  /** Refresh at rest, while a read runs, or resting for a minute after the
+      newest read ended. */
+  let refreshing = $derived.by((): "rest" | "reading" | "soon" | null => {
+    if (told === null || !told.refresh || readState === null) return null;
+    if (byHand || readState.reading) return "reading";
+    if (readState.refreshAt !== null && readState.refreshAt * 1000 > now) return "soon";
+    return "rest";
+  });
+  // A new answer is said against the time it landed, not the last tick.
+  $effect(() => {
+    void report;
+    void readState;
+    untrack(() => (now = Date.now()));
+  });
+  // The clock moves on when Refresh may be pressed again.
+  $effect(() => {
+    const at = readState?.refreshAt ?? null;
+    if (at === null) return;
+    const wait = at * 1000 - Date.now();
+    if (wait <= 0) return;
+    const timer = setTimeout(() => (now = Date.now()), wait + 50);
+    return () => clearTimeout(timer);
+  });
 
   /** What a figure says in the bar: its share, or that it has reset. */
   function share(figure: Figure): string {
@@ -134,8 +188,10 @@
     const who =
       (account === null ? "" : `Account ${account}. `) +
       (profile === null ? "" : `Profile ${profile}${leftOutWords === "" ? "" : `, ${leftOutWords}`}. `);
+    if (figures.length === 0) return `${who}${mark ?? ""}`;
     const old = age?.stale ? `. Figures from ${age.long}` : "";
-    return `${who}Allowance: ${parts.join(", ")}${old}`;
+    const failed = told?.failed ? ". The newer read failed" : "";
+    return `${who}Allowance: ${parts.join(", ")}${old}${failed}`;
   });
 
   // ---- what opens from the bar ----
@@ -228,9 +284,28 @@
     returnFocus();
   }
 
-  /** Escape, Enter and Space put the popover away as its control does,
-      and Tab stops on the control. */
+  /** Escape, Enter and Space put the popover away as its control does, and
+      Tab puts it away and stops on the control. Where Refresh is at rest,
+      Tab goes to it first and Shift Tab back from it. Enter and Space on
+      Refresh read. */
   function onPopoverKey(e: KeyboardEvent) {
+    const onRefresh = refreshButton !== null && e.target === refreshButton;
+    if (onRefresh && (e.key === "Enter" || e.key === " ")) {
+      e.stopPropagation();
+      return;
+    }
+    if (e.key === "Tab" && refreshButton !== null && refreshing === "rest" && !onRefresh && !e.shiftKey) {
+      e.preventDefault();
+      e.stopPropagation();
+      refreshButton.focus();
+      return;
+    }
+    if (e.key === "Tab" && onRefresh && e.shiftKey) {
+      e.preventDefault();
+      e.stopPropagation();
+      popover?.focus();
+      return;
+    }
     if (e.key === "Escape" || e.key === "Enter" || e.key === " ") {
       e.preventDefault();
       e.stopPropagation();
@@ -275,8 +350,14 @@
   });
 
   $effect(() => {
-    if (open === "allowance" && figures.length === 0) untrack(() => close(true));
+    if (open === "allowance" && figures.length === 0 && (told?.why ?? null) === null) untrack(() => close(true));
   });
+
+  /** One read of the account now, where Refresh is at rest. */
+  function refresh() {
+    if (session === null || refreshing !== "rest") return;
+    void refreshFor(session);
+  }
 
   let heading = $derived(account ?? (session === null ? "" : harnessLabel(session.agent)));
   let subheading = $derived(
@@ -291,10 +372,33 @@
       ? `Some figures are from ${age.newer}, the rest from ${age.long}`
       : `Figures from ${age.long}`;
   });
+  /** What a read by hand came to, said to a screen reader once it ends:
+      the reason where there is one, then the foot. */
+  let heard = $state("");
+  let wasByHand = false;
+  $effect(() => {
+    const reading = byHand;
+    if (wasByHand && !reading) heard = [told?.why ?? "", foot].filter((words) => words !== "").join(" ");
+    if (reading) heard = "";
+    wasByHand = reading;
+  });
+  /** The foot's words: how old the figures are, then what Chord does next. */
+  let foot = $derived.by(() => {
+    const next = told?.next ?? "";
+    if (figures.length === 0 || updated === "") return next;
+    return next === "" ? updated : `${updated}. ${next}.`;
+  });
 </script>
 
 {#snippet clock()}
   <svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6" /><path d="M8 4.5V8l2.2 1.4" /></svg>
+{/snippet}
+
+<!-- The quiet mark: a gauge with nothing on it. -->
+{#snippet gauge()}
+  <svg class="ic ic12" viewBox="0 0 16 16" aria-hidden="true"
+    ><path d="M2.6 11.5a6 6 0 1 1 10.8 0" /><path d="M8 11V9.3" /><circle cx="8" cy="11.6" r="0.4" fill="currentColor" /></svg
+  >
 {/snippet}
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
@@ -312,7 +416,7 @@
     </span>
   {/if}
 
-  {#if session !== null && (account !== null || profile !== null || figures.length > 0)}
+  {#if session !== null && (account !== null || profile !== null || figures.length > 0 || mark !== null)}
     {#snippet who()}
       {#if account !== null}
         <span class="who" data-testid="account-readout"><span class="pre">{"account: "}</span><span class="name">{account}</span></span>
@@ -325,7 +429,7 @@
         >
       {/if}
     {/snippet}
-    {#if figures.length > 0}
+    {#if figures.length > 0 || mark !== null}
       <button
         class="acct"
         class:open={open === "allowance"}
@@ -335,10 +439,13 @@
         aria-haspopup="dialog"
         aria-expanded={open === "allowance"}
         aria-label={spoken}
-        title="Allowance of this account"
+        title={mark ?? (staleFailed && age !== null ? `Figures from ${age.long}. The newer read failed.` : "Allowance of this account")}
         data-testid="account-group"
       >
         {@render who()}
+        {#if mark !== null}
+          <span class="mk" data-testid="limits-mark">{@render gauge()}</span>
+        {:else}
         <span class="lims" data-testid="limits-readout">
           {#each figures as figure (figure.kind + figure.label)}
             <span
@@ -356,6 +463,8 @@
             >
           {/each}
         </span>
+        {#if staleFailed}<span class="stale" data-testid="limits-stale">{@render clock()}</span>{/if}
+        {/if}
       </button>
     {:else}
       <span class="acct" data-testid="account-group">{@render who()}</span>
@@ -371,7 +480,7 @@
   {/if}
 
   <div class="layer" bind:this={layer}>
-    {#if open === "allowance" && report !== null}
+    {#if open === "allowance" && (figures.length > 0 || (told?.why ?? null) !== null)}
       <div
         bind:this={popover}
         class="pop"
@@ -390,6 +499,7 @@
           <b data-testid="allowance-account">{heading}</b>
           {#if subheading !== ""}<span data-testid="allowance-plan">{subheading}</span>{/if}
         </div>
+        {#if figures.length > 0}
         <div class="rows">
           {#each figures as figure (figure.kind + figure.label)}
             <div
@@ -407,8 +517,28 @@
             </div>
           {/each}
         </div>
-        <div class="ft" data-testid="allowance-updated">
-          {#if age?.stale}{@render clock()}{/if}<span>{updated}</span>
+        {/if}
+        {#if told?.why}<p class="why" data-testid="allowance-why">{told.why}</p>{/if}
+        <span class="sr" role="status" aria-live="polite" data-testid="allowance-heard">{heard}</span>
+        <div class="ft">
+          {#if figures.length > 0 && age?.stale}{@render clock()}{/if}<span class="tx" data-testid="allowance-updated">{foot}</span>
+          {#if refreshing !== null}
+            <button
+              bind:this={refreshButton}
+              class="rf"
+              aria-disabled={refreshing !== "rest"}
+              title={refreshing === "soon" ? "Read under a minute ago" : undefined}
+              onclick={refresh}
+              data-state={refreshing}
+              data-testid="limits-refresh"
+            >
+              {#if refreshing === "reading"}
+                <svg class="ic spin" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.5a5.5 5.5 0 1 1-5.5 5.5" /></svg>Reading
+              {:else}
+                <svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M13 8a5 5 0 1 1-1.5-3.6" /><path d="M13 2.5v2.8h-2.8" /></svg>Refresh
+              {/if}
+            </button>
+          {/if}
         </div>
       </div>
     {/if}
@@ -637,6 +767,31 @@
     stroke-linejoin: round;
   }
 
+  .ic12 {
+    width: 12px;
+    height: 12px;
+  }
+
+  /* The quiet mark and the stale clock, in the bar's quieter ink: a failed
+     read never takes the warning tone. */
+  .mk,
+  .stale {
+    display: inline-flex;
+    align-items: center;
+    color: var(--status-quiet);
+  }
+
+  .stale {
+    margin-left: -5px;
+  }
+
+  button.acct:hover .mk,
+  button.acct.open .mk,
+  button.acct:hover .stale,
+  button.acct.open .stale {
+    color: var(--ink-2);
+  }
+
   /* ---- what gives way ---- */
 
   .status:global([data-fit~="prefix"]) .pre {
@@ -768,10 +923,81 @@
     display: flex;
     align-items: center;
     gap: 6px;
+    min-height: 22px;
     margin-top: 6px;
     padding-top: 7px;
     border-top: 1px solid var(--divider, var(--rule));
     font-size: calc(var(--row-size) - 1px);
     color: var(--ink-2);
+  }
+
+  .ft .tx {
+    flex: 1;
+    min-width: 0;
+  }
+
+  /* Why there are no figures, or why the newer read failed. */
+  .why {
+    margin: 0 0 2px;
+    color: var(--ink);
+    line-height: 1.45;
+  }
+
+  .rows + .why {
+    margin-top: 8px;
+    padding-top: 8px;
+    border-top: 1px solid var(--divider, var(--rule));
+    color: var(--ink-2);
+  }
+
+  /* Refresh, the popover's one button, quiet until the pointer or the
+     keyboard is on it. */
+  .rf {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 22px;
+    padding: 0 8px;
+    margin-right: -4px;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: none;
+    color: var(--ink-2);
+    font: inherit;
+    font-weight: 500;
+    cursor: pointer;
+  }
+
+  .rf:hover {
+    background: color-mix(in srgb, var(--paint-surface) 88%, var(--ink) 12%);
+    color: var(--ink);
+  }
+
+  .rf:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+  }
+
+  .rf[aria-disabled="true"] {
+    color: var(--ink-3);
+    background: none;
+    cursor: default;
+  }
+
+  .spin {
+    animation: spin 0.9s linear infinite;
+  }
+
+  @keyframes spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .spin {
+      animation: none;
+    }
   }
 </style>

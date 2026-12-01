@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { AccountLimitsOptions, HarnessId } from "$lib/core";
+import type { AccountLimitsOptions, HarnessId, LimitsState, LimitsTold, RefreshLimitsOptions } from "$lib/core";
 import { adoptAccounts, reset as resetAccounts } from "$lib/accounts.svelte";
-import { limitsOf, resetLimits, type LimitsReport } from "$lib/limits.svelte";
+import { isReadingByHand, limitsOf, readStateOf, resetLimits, type LimitsReport } from "$lib/limits.svelte";
 import {
   ASK_EVERY,
   IDLE_AFTER,
@@ -10,6 +10,8 @@ import {
   followLimits,
   lookAtWork,
   noteWork,
+  REREAD_EVERY,
+  refreshFor,
   resetLimitsPoll,
   used,
 } from "$lib/limitsPoll";
@@ -48,6 +50,12 @@ let held: Record<string, LimitsReport>;
 let fresh: Record<string, LimitsReport>;
 let hold: Promise<void> | null;
 let failing: boolean;
+/** Where each machine's reads stand, by agent and directory, told only to
+    a question that asks for it. */
+let states: Record<string, LimitsState>;
+/** What a read by hand comes to, and what was asked of one. */
+let refreshed: Record<string, LimitsTold>;
+let refreshAsked: RefreshLimitsOptions[];
 
 function install() {
   asked = [];
@@ -55,13 +63,24 @@ function install() {
   fresh = {};
   hold = null;
   failing = false;
+  states = {};
+  refreshed = {};
+  refreshAsked = [];
   (window as unknown as { __CHORD_CORE__: unknown }).__CHORD_CORE__ = {
     accountLimits: async (options: AccountLimitsOptions) => {
       asked.push(options);
       if (hold !== null) await hold;
       if (failing) throw new Error("not connected");
       const key = `${options.agent} ${options.configDir ?? ""}`;
-      return (options.read ? (fresh[key] ?? held[key]) : held[key]) ?? null;
+      const limits = (options.read ? (fresh[key] ?? held[key]) : held[key]) ?? null;
+      const state = states[key];
+      return options.state && state !== undefined ? { limits, state } : limits;
+    },
+    refreshLimits: async (options: RefreshLimitsOptions) => {
+      refreshAsked.push(options);
+      if (hold !== null) await hold;
+      if (failing) throw new Error("no such method");
+      return refreshed[`${options.agent} ${options.configDir ?? ""}`] ?? null;
     },
   };
 }
@@ -131,8 +150,8 @@ describe("asking for the figures", () => {
     stop = followLimits();
     await settle();
     expect(asked).toEqual([
-      { project: LOCAL, agent: "claude-code", configDir: "~/.claude-work", read: false, worked: false },
-      { project: LOCAL, agent: "claude-code", configDir: "~/.claude-work", read: true, worked: false },
+      { project: LOCAL, agent: "claude-code", configDir: "~/.claude-work", read: false, worked: false, state: true },
+      { project: LOCAL, agent: "claude-code", configDir: "~/.claude-work", read: true, worked: false, state: true },
     ]);
     expect(limitsOf(null, "claude-code", "Work")?.windows[0].percent).toBe(10);
 
@@ -383,5 +402,96 @@ describe("asking for the figures", () => {
     window.dispatchEvent(new Event("pointerdown"));
     await vi.advanceTimersByTimeAsync(5 * ASK_EVERY);
     expect(asked.length).toBe(before);
+  });
+});
+
+describe("where the reads stand, and a read by hand", () => {
+  const STATE: LimitsState = { reading: false, failure: null, nextReadAt: null, refreshAt: null, waits: null };
+
+  beforeEach(() => {
+    adoptAccounts({
+      list: { Work: { directories: { codex: "~/.codex-work" } } },
+      everywhere: null,
+      overrides: {},
+    });
+  });
+
+  it("takes where the reads stand beside the figures, and figures alone from an older machine", async () => {
+    const failure = { kind: "signedOut" as const, at: 100 };
+    states["codex ~/.codex-work"] = { ...STATE, failure, nextReadAt: 160 };
+    sessions.all = [session("a", { agent: "codex", account: "Work" })];
+    stop = followLimits();
+    await settle();
+    expect(asked.every((options) => options.state === true)).toBe(true);
+    expect(readStateOf(null, "codex", "Work")?.failure).toEqual(failure);
+    expect(limitsOf(null, "codex", "Work")).toBeNull();
+    // An older machine answers the figures alone: they are taken, and the
+    // state told before stands.
+    delete states["codex ~/.codex-work"];
+    fresh["codex ~/.codex-work"] = { ...report(30, Math.floor(Date.now() / 1000)), agent: "codex" };
+    vi.advanceTimersByTime(ASK_EVERY);
+    await settle();
+    expect(limitsOf(null, "codex", "Work")?.windows[0].percent).toBe(30);
+  });
+
+  it("asks the session's machine to read now, marks the account as reading meanwhile, and takes the answer", async () => {
+    const now = Math.floor(Date.now() / 1000);
+    refreshed["codex ~/.codex-work"] = {
+      limits: { ...report(40, now), agent: "codex" },
+      state: { ...STATE, refreshAt: now + 60 },
+    };
+    let release = () => {};
+    hold = new Promise((done) => (release = done));
+    const one = session("a", { agent: "codex", account: "Work" });
+    const out = refreshFor(one);
+    await settle();
+    expect(refreshAsked).toEqual([{ project: LOCAL, agent: "codex", configDir: "~/.codex-work", turnEnded: undefined }]);
+    expect(isReadingByHand(null, "codex", "Work")).toBe(true);
+    release();
+    await out;
+    expect(isReadingByHand(null, "codex", "Work")).toBe(false);
+    expect(limitsOf(null, "codex", "Work")?.windows[0].percent).toBe(40);
+    expect(readStateOf(null, "codex", "Work")?.refreshAt).toBe(now + 60);
+  });
+
+  it("asks again where a read was under way, until that read's answer lands", async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const key = "codex ~/.codex-work";
+    refreshed[key] = { limits: null, state: { ...STATE, reading: true }, refused: "reading" };
+    states[key] = { ...STATE, reading: true };
+    const out = refreshFor(session("a", { agent: "codex", account: "Work" }));
+    await settle();
+    expect(isReadingByHand(null, "codex", "Work")).toBe(true);
+    await vi.advanceTimersByTimeAsync(REREAD_EVERY);
+    expect(asked.at(-1)).toMatchObject({ read: false, state: true });
+    expect(isReadingByHand(null, "codex", "Work")).toBe(true);
+    // The other read ends: the next question takes its answer, and Reading
+    // ends with it, with no read by hand made again.
+    held[key] = { ...report(55, now), agent: "codex" };
+    states[key] = { ...STATE, refreshAt: now + 60 };
+    await vi.advanceTimersByTimeAsync(REREAD_EVERY);
+    await out;
+    expect(isReadingByHand(null, "codex", "Work")).toBe(false);
+    expect(limitsOf(null, "codex", "Work")?.windows[0].percent).toBe(55);
+    expect(refreshAsked).toHaveLength(1);
+  });
+
+  it("tells the machine when a turn of the account last ended, so it keeps a read that waits on one waiting", async () => {
+    const agy = session("a", { agent: AGY, account: null, exact: true, working: true } as Partial<Session>);
+    sessions.all = [agy];
+    lookAtWork(sessions.all, Date.now());
+    await refreshFor(agy);
+    expect(refreshAsked.at(-1)?.turnEnded).toBeUndefined();
+    const rested = { ...agy, working: false } as Session;
+    lookAtWork([rested], Date.now());
+    await refreshFor(rested);
+    expect(refreshAsked.at(-1)?.turnEnded).toBe(Math.floor(Date.now() / 1000));
+  });
+
+  it("is quiet where the machine has no read by hand, and the figures stay", async () => {
+    failing = true;
+    const one = session("a", { agent: "codex", account: "Work" });
+    await expect(refreshFor(one)).resolves.toBeUndefined();
+    expect(isReadingByHand(null, "codex", "Work")).toBe(false);
   });
 });

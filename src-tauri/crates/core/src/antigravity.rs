@@ -98,7 +98,11 @@ pub(crate) const ANTIGRAVITY_MODES: &[PermissionMode] = &[
 ///
 /// No variable moves its folder, so its directory variable is empty, and
 /// an account names no directory for it: a session runs on the user's own
-/// login whatever account the project is on.
+/// login whatever account the project is on. Only `HOME` moves the folder,
+/// and a moved home would also move the git identity, SSH keys, `gh` login
+/// and caches of every command the agent runs. Its sign-in is one keychain
+/// item with a fixed name, which a second sign-in may overwrite, and under a
+/// moved home the login keychain is not found at all.
 ///
 /// Of the capabilities, `mints_own_id`, `resumable`, `integrated`, `acp`,
 /// `titles`, `turn_models` and `heard` are true, `heard` only off Windows,

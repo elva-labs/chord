@@ -32,6 +32,12 @@ test.describe("the accounts tab", () => {
     await page.getByTestId("settings-tab-accounts").click();
   });
 
+  test("says an agent no account can hold a login for runs on the user's own", async ({ page }) => {
+    await expect(page.getByTestId("account-own-login")).toHaveText(
+      "Antigravity CLI always runs on your own login, whatever the account.",
+    );
+  });
+
   test("names an account, suggests its directories from the name, and keeps it", async ({
     page,
   }) => {
