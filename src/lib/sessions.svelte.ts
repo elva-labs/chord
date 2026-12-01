@@ -26,7 +26,7 @@ import {
 import { persist } from "$lib/persist";
 import { compactFigure } from "$lib/compactAt.svelte";
 import { identifiedZoom } from "$lib/zoom.svelte";
-import { HARNESSES, harnessLabel, harnessProfile, installed, isStoredHarness } from "$lib/harness.svelte";
+import { HARNESSES, capsOf, harnessLabel, harnessProfile, installed, isStoredHarness } from "$lib/harness.svelte";
 import { attention } from "$lib/attention.svelte";
 import { isChat } from "$lib/chats.svelte";
 import { hostOf } from "$lib/remote.svelte";
@@ -3930,7 +3930,7 @@ export function exact(
   }
   // The model a terminal session's own picker or configuration left it on,
   // which its row and pane name in place of the one it was started with.
-  if (typeof more.model === "string" && more.model !== "" && harnessProfile(session.agent).namesRunningModel)
+  if (typeof more.model === "string" && more.model !== "" && capsOf(session.agent).defaultModelOnly)
     session.runsOn = more.model;
   answered.delete(session.key);
   // The line a run that a reopen stops leaves on its way out is not left

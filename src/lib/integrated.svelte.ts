@@ -30,7 +30,7 @@ import { modeName as nameOfMode, nextNarrower } from "$lib/modeFit";
 import { heardOffers } from "$lib/lastChosen.svelte";
 import { limitEnded, runOver, setHands, settle as settleAutoResume, turnMoved } from "$lib/autoResume.svelte";
 import { modelLabel } from "$lib/models";
-import { harnessLabel, harnessProfile } from "$lib/harness.svelte";
+import { capsOf, harnessLabel } from "$lib/harness.svelte";
 import { heardCatalog } from "$lib/modelCatalog.svelte";
 import { goesAsCommand, readsAsCommand } from "$lib/slash";
 import { offeredModel, thoughtAnswers } from "$lib/thread";
@@ -529,13 +529,13 @@ function deliver(key: string, link: Link, body: IntegratedEventBody) {
         );
         heardCatalog(session.agent, hostOf(session.project), session.account, body.models);
       }
-      if (harnessProfile(session.agent).namesRunningModel) session.runsOn = body.model ?? body.defaultModel ?? null;
+      if (capsOf(session.agent).defaultModelOnly) session.runsOn = body.model ?? body.defaultModel ?? null;
       if (session.modeGiven !== null && session.modeNamed === session.modeGiven && body.mode !== session.modeGiven)
         void fallBack(key, link, session.agent, session.modeGiven, body.mode);
       else if (session.carried !== null) void fallBackCarried(key, link, session, session.carried);
       break;
     case "configured":
-      if (!harnessProfile(session.agent).namesRunningModel) session.model = body.model;
+      if (!capsOf(session.agent).defaultModelOnly) session.model = body.model;
       else {
         // A new model is the one chosen; an effort or a mode changed on
         // the agent's default leaves the session on no model chosen.
@@ -1372,7 +1372,7 @@ export function reattach(key: string, handle: string, spoken = true): Promise<Re
         identify(session, snapshot.ready.sessionId);
         if (session.profile === null)
           heardCatalog(session.agent, hostOf(session.project), session.account, snapshot.ready.models);
-        if (harnessProfile(session.agent).namesRunningModel)
+        if (capsOf(session.agent).defaultModelOnly)
           session.runsOn = snapshot.settings.model ?? snapshot.ready.defaultModel ?? null;
       }
       settle(session, snapshot.state, before, link, true);
@@ -1891,7 +1891,7 @@ function restedSince(conversation: Conversation, aside: (said: Message) => boole
 /** Whether a message to the row's run goes, or went, to its agent as a
     command, which is aside from the conversation's words. */
 function asCommand(session: Session, link: Link): (said: { text: string; images: readonly unknown[] }) => boolean {
-  if (!harnessProfile(session.agent).commands) return () => false;
+  if (!capsOf(session.agent).commands) return () => false;
   const listed = link.conversation.ready?.commands ?? null;
   return (said) => goesAsCommand(said.text, said.images.length, listed);
 }

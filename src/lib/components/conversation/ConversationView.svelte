@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { harnessProfile } from "$lib/harness.svelte";
+  import { capsOf, harnessProfile } from "$lib/harness.svelte";
   import { dirFor } from "$lib/accounts.svelte";
   import {
     aloneOn,
@@ -70,6 +70,7 @@
   let link = $derived(linkFor(session.key));
   let conversation = $derived(link.conversation);
   let profile = $derived(harnessProfile(session.agent));
+  let caps = $derived(capsOf(session.agent));
   let agent = $derived(profile.product);
   let folder = $derived(session.startIn ?? session.project);
 
@@ -109,7 +110,7 @@
     const many = queued.length > 1;
     const chord = sendChord === null ? "" : ` (${sendChord})`;
     const title =
-      profile.sendNow === "interrupts"
+      caps.sendNow === "interrupts"
         ? `Sends ${many ? `the ${queued.length} waiting messages now, in order` : "this now"}: ${name} takes ${many ? "them" : "it"} into the running turn, or stops the turn for ${many ? "them" : "it"}${chord}`
         : `Adds ${many ? `the ${queued.length} waiting messages` : "this"} to the running turn${many ? ", in order," : ""} without stopping it${chord}`;
     const line = going
@@ -405,7 +406,7 @@
       root={folder}
       {intro}
       agent={name}
-      models={profile.turnModels}
+      models={caps.turnModels}
       onPutBack={putBack}
       {waiting}
       sender={(message) => senderOf(message)}
@@ -468,7 +469,7 @@
           {nowHint}
           answers={docked.some(answerable)}
           defaultModel={session.model === null}
-          slash={profile.commands}
+          slash={caps.commands}
           root={sessionRoot(session)}
           dir={session.cwd ?? folder}
           project={projectLabel(session.project)}
