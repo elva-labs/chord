@@ -345,7 +345,11 @@ fn a_pairing_answered_with_the_right_code_joins() {
     let holder = Machine::holder(2, &fake, &server, &keyed);
     let joiner = Machine::joiner(5, &fake);
     let mut joining = start_pairing(&joiner.client, &keyed.keys, Platform::Macos, NOW).unwrap();
-    assert!(!format!("{joining:?}").contains(&joining.code()[..3]));
+    // The ids it shows hold digits of their own, so a part of the code
+    // could turn up by chance; the whole code never does.
+    let shown = format!("{joining:?}");
+    let code = joining.code();
+    assert!(!shown.contains(code.as_str()) && !shown.contains(&code.replace(' ', "")));
     let poll = |joining: &mut Joining| {
         poll_pairing(&joiner.client, joining, NAME, Platform::Macos, NOW + 5)
     };
