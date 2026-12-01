@@ -546,7 +546,9 @@ in, then those in `config/agents` in the CLI's folder in the home, each a
 in no repository has its own folder read alone, and a file that links out
 of the repository is not read. The frontmatter gives the description and
 the model, and the name, which is otherwise the file's or the folder's;
-the body is how it works. One whose `tools` name only tools of the CLI's that
+the body is how it works. A model named as the CLI takes it, such as
+`gemini-4-neon-high`, is read as its family and effort, as the CLI's list
+of models reads them. One whose `tools` name only tools of the CLI's that
 read reads only. Of agents of the same name, ignoring case, the nearest to
 the project is listed and the place lists 64 at most. That is Chord's own
 rule: how the CLI itself settles such a clash is not known. A file that
@@ -579,10 +581,16 @@ open: a Codex of Chord's own is started on the project's machine under the
 account's home and asked for its models, once for each account on each
 machine while the window is open, and again when the tab is next opened
 where it could not say or listed none. Antigravity CLI offers the models
-one of its conversations listed when it was ready, by the names it gave
-them, and none before any of its conversations has, so the agent form
-shows no group for it until then. A model that no list offers is shown by
-its id.
+it lists, by the names it gives them, each with the efforts it takes. A
+conversation of it lists the efforts of the model it is on alone, so the
+CLI's own list is read too, while the agents tab is open, by running
+`agy models` on the project's machine, which reaches no model and spends
+no quota. A model a later list gives no efforts keeps those an earlier
+one gave it. The list is read once while the window is open, and again
+when the tab is next opened where the CLI could not say, as when it is
+not signed in; until it has said, the agent form shows no group for it.
+Where two models' names differ only in a note in brackets, the note is
+kept. A model that no list offers is shown by its id.
 
 A step has a name, a kind and the models it may use. The models are any, or
 a chosen set across the harnesses, and the first one chosen is the default, the one

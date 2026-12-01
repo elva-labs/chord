@@ -18,7 +18,7 @@
    * one opens to read: its description, how it works, what it runs on and
    * where it is kept.
    */
-  import { tick } from "svelte";
+  import { tick, untrack } from "svelte";
   import type { HarnessId, InstalledAgent, OwnAgent } from "$lib/core";
   import Icon from "$lib/components/conversation/Icon.svelte";
   import ConfirmStrip from "$lib/components/ConfirmStrip.svelte";
@@ -48,7 +48,7 @@
   import { isChatsFolder } from "$lib/chats.svelte";
   import { capsOf, harnessName, installed } from "$lib/harness.svelte";
   import { modelFromKey, modelKey, modelLabel, offeredHarnesses, offeredModels } from "$lib/models";
-  import { askCodexCatalog } from "$lib/modelCatalog.svelte";
+  import { askCatalog } from "$lib/modelCatalog.svelte";
   import { hostOf } from "$lib/remote.svelte";
   import { effortName } from "$lib/settingChoices";
   import { workspace } from "$lib/workspace.svelte";
@@ -224,11 +224,18 @@
     ),
   );
 
-  // Where Codex is offered, the models it lists for the active project's
-  // account, asked once.
+  // Where a harness that runs as a conversation and lists its models is
+  // installed, the models it lists for the active project's account, so
+  // the editor offers them before a session of it has run. Opening the
+  // editor asks again for a list that could not be read; a list heard
+  // meanwhile asks nothing. A harness the core reads no list for is not
+  // asked.
   $effect(() => {
-    if (view.kind !== "edit" || project === null || !harnesses.includes("codex")) return;
-    void askCodexCatalog(project, hostOf(project));
+    if (view.kind !== "edit" || project === null) return;
+    const at = project;
+    for (const id of installed()) {
+      if (capsOf(id).integrated && capsOf(id).listsModels) untrack(() => void askCatalog(id, at, hostOf(at), true));
+    }
   });
 
   /** A harness's models in the menu: those it offers, then the agent's own

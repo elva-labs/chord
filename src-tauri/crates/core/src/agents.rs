@@ -902,12 +902,23 @@ fn antigravity_agent(path: PathBuf, named: &str) -> Option<InstalledAgent> {
                 .iter()
                 .all(|tool| ANTIGRAVITY_READING_TOOLS.contains(&tool.as_str()))
     });
+    // A model is named as the CLI takes it, by a slug that may end with an
+    // effort; Chord keeps the family and the effort apart, as the CLI's
+    // list of models reads them.
+    let slug = text_of("model").filter(|model| model != "inherit");
+    let (model, effort) = match slug
+        .as_deref()
+        .and_then(crate::antigravity_models::effort_of)
+    {
+        Some((family, effort)) => (Some(family.to_string()), Some(effort.to_string())),
+        None => (slug, None),
+    };
     Some(InstalledAgent {
         source: Source::Antigravity,
         name,
         description,
-        model: text_of("model").filter(|model| model != "inherit"),
-        effort: None,
+        model,
+        effort,
         reads_only,
         text,
         path,
@@ -1455,7 +1466,7 @@ mod tests {
         assert_eq!(
             read,
             [
-                ("Near", Some("near-low"), None),
+                ("Near", Some("near"), Some("low")),
                 ("Rooted", Some("root"), None),
                 ("shared", Some("app"), None),
             ]
@@ -1528,7 +1539,8 @@ mod tests {
             .find(|agent| agent.name == "Reviewer")
             .unwrap();
         assert!(home_reviewer.reads_only);
-        assert_eq!(home_reviewer.model.as_deref(), Some("gemini-4-neon-high"));
+        assert_eq!(home_reviewer.model.as_deref(), Some("gemini-4-neon"));
+        assert_eq!(home_reviewer.effort.as_deref(), Some("high"));
         assert!(ANTIGRAVITY_AGENTS
             .installed(&home, &home.join("none"), &home.join("none"))
             .is_empty());

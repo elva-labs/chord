@@ -1565,6 +1565,21 @@ impl Core {
         crate::codex_models::read(&environment.vars, config_dir.as_deref(), project)
     }
 
+    /// The models Antigravity CLI offers the user's own login, read by an
+    /// `agy` of its own in the project, for a window that has heard no
+    /// conversation list them.
+    pub fn antigravity_models(
+        &self,
+        project: &Path,
+    ) -> Result<crate::codex_models::ModelCatalog, String> {
+        let environment = env::environment();
+        crate::antigravity_models::read(
+            &environment.vars,
+            project,
+            std::time::Instant::now() + crate::limits::READ_WAIT,
+        )
+    }
+
     /// The Codex profiles of the account whose configuration directory is
     /// given, or of Codex's own home.
     pub fn codex_profiles(&self, config_dir: Option<&str>) -> Vec<crate::codex_profiles::Profile> {

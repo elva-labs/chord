@@ -237,7 +237,12 @@ the harness too, and one that leaves the harness out is refused rather than
 given the project's last.
 A start can name an effort with `effort`, by the name the harness takes:
 `low`, `medium`, `high`, `xhigh` and `max` for Claude Code, and `minimal`,
-`low`, `medium`, `high` and `xhigh` for Codex. It holds from the session's
+`low`, `medium`, `high` and `xhigh` for Codex. Antigravity CLI takes those
+any of its models lists. A conversation of the CLI lists the efforts of
+the model it is on alone, so Chord reads the CLI's own list with
+`agy models` once while the window is open, and refuses an effort while
+the CLI has said none, as when it is not signed in. A start does not read
+a list again that could not be read. It holds from the session's
 first turn, goes before the agent's effort and before what the account's
 settings keep for the model, and may be named for a workflow step that fixes
 the model. An effort's name belongs to one harness, so a start that names an
