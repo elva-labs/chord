@@ -46,7 +46,7 @@
     shippedAgents,
   } from "$lib/agents.svelte";
   import { isChatsFolder } from "$lib/chats.svelte";
-  import { harnessName, installed } from "$lib/harness.svelte";
+  import { capsOf, harnessName, installed } from "$lib/harness.svelte";
   import { modelFromKey, modelKey, modelLabel, offeredHarnesses, offeredModels } from "$lib/models";
   import { askCodexCatalog } from "$lib/modelCatalog.svelte";
   import { hostOf } from "$lib/remote.svelte";
@@ -213,9 +213,14 @@
     section.querySelector<HTMLElement>(`[data-testid="${asker}"]`)?.focus();
   }
 
-  // The harnesses whose models the editor offers: those installed, and the
-  // one the agent names so its model can be shown.
-  const harnesses = $derived(offeredHarnesses(installed(), draft.model === null ? [] : [draft.model.harness]));
+  // The harnesses whose models the editor offers: those installed that run
+  // as a conversation, since an agent applies only there, and the one the
+  // agent names so its model can be shown.
+  const harnesses = $derived(
+    offeredHarnesses(installed(), draft.model === null ? [] : [draft.model.harness]).filter(
+      (id) => capsOf(id).integrated || id === draft.model?.harness,
+    ),
+  );
 
   // Where Codex is offered, the models it lists for the active project's
   // account, asked once.

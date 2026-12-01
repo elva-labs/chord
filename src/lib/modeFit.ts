@@ -59,6 +59,15 @@ export function fitsBetween(from: HarnessId, agent: HarnessId): boolean {
   return modesOf(from).length > 0 && startedIn(agent).length > 0;
 }
 
+/** The narrowest mode the workbench starts a session of the agent in; of
+    two on one step, the one its menu lists first. Null where it starts
+    one in none. */
+export function narrowestMode(agent: HarnessId): string | null {
+  const modes = startedIn(agent);
+  const least = modes.at(-1);
+  return least === undefined ? null : (modes.find((each) => each.standing === least.standing) ?? least).id;
+}
+
 /** The nearest mode below `mode` that the workbench starts a session of
     the agent in. Null where none is, and for a mode not on the scale. */
 export function nextNarrower(agent: HarnessId, mode: string): string | null {

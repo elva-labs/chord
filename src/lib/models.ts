@@ -1,5 +1,5 @@
 import type { HarnessId } from "$lib/core";
-import { HARNESSES, isHarness } from "$lib/harness.svelte";
+import { HARNESSES, capsOf, isHarness } from "$lib/harness.svelte";
 import { catalogName, catalogsOf } from "$lib/modelCatalog.svelte";
 
 /**
@@ -35,20 +35,34 @@ const MODELS: Record<HarnessId, ModelOption[]> = {
   codex: [{ agent: "codex", model: HARNESS_DEFAULT, label: "Codex" }],
 };
 
-/** The names an agent always takes, most capable first. */
+/** The names an agent always takes, most capable first: none for a
+    harness the window lists no models of. */
 export function modelsOf(agent: HarnessId): ModelOption[] {
-  return MODELS[agent];
+  return MODELS[agent] ?? [];
 }
 
 /** What a picker offers for an agent: the names it always takes, then the
     models it listed for any account heard, each once, in its list's order
     and by its list's names. Claude Code's are the names alone. */
 export function offeredModels(agent: HarnessId): ModelOption[] {
-  const always = MODELS[agent];
+  const always = modelsOf(agent);
   const listed = catalogsOf(agent)
     .filter((listed) => !always.some((option) => option.model === listed.value))
     .map((listed) => ({ agent, model: listed.value, label: catalogName(agent, listed.value) ?? listed.value }));
   return [...always, ...listed];
+}
+
+/** The model a terminal start gives the harness's command line. The
+    harness's own default goes as no model where the harness runs only that
+    one, or where the window knows none of its models and it lists none,
+    since its command line would take the name for a model it does not
+    have. Any other harness is given the name, as Claude Code takes
+    default for its recommended model. */
+export function commandModel(agent: HarnessId, model: string | null): string | null {
+  if (model !== HARNESS_DEFAULT) return model;
+  const caps = capsOf(agent);
+  const knowsNone = !Object.hasOwn(MODELS, agent) && !caps.listsModels;
+  return caps.defaultModelOnly || knowsNone ? null : model;
 }
 
 /** The model a workflow's orchestrator starts on when nothing says

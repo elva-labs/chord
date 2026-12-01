@@ -211,7 +211,7 @@ async function installFakeCore(page: Page, options: FakeOptions = {}) {
         harnesses: async () => harnesses,
         detect: async (agent: string) => ({
           id: agent,
-          path: agent === "codex" ? fake.codex : fake.binary,
+          path: agent === "codex" ? fake.codex : agent === "claude-code" ? fake.binary : null,
           caps: null,
           fromLoginShell: true,
         }),

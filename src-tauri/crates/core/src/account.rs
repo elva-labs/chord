@@ -110,13 +110,17 @@ fn launch_dir(home: &Path, env: &HashMap<String, String>, var: &str) -> Option<P
 /// Where a harness keeps its configuration and its records: the account's
 /// directory, else the one a process started with `env` runs with, as the
 /// harness's directory variable names it, else its default directory under
-/// the home.
+/// the home. A harness that no variable moves is always in its default
+/// directory, whatever an account names for it.
 pub fn harness_dir(
     harness: &Harness,
     home: &Path,
     dir: Option<&str>,
     env: &HashMap<String, String>,
 ) -> PathBuf {
+    if !harness.takes_account_dir() {
+        return home.join(harness.default_dir);
+    }
     match dir.filter(|dir| !dir.trim().is_empty()) {
         Some(dir) => expand(home, dir),
         None => {
@@ -339,5 +343,22 @@ mod tests {
         let wire = serde_json::json!({ "claude-code": "~/.claude-work", "third": "  " });
         assert_eq!(serde_json::to_value(&account).unwrap(), wire);
         assert_eq!(serde_json::from_value::<Dirs>(wire).unwrap(), account);
+    }
+
+    /// Nothing but the home moves Antigravity CLI's folder, so an account
+    /// that names a directory for it, as a hand-edited file may, still has
+    /// it in its own, and so does an environment that sets a variable.
+    #[test]
+    fn a_harness_no_variable_moves_is_always_in_its_own_directory() {
+        let home = Path::new("/home/ada");
+        let harness = &crate::antigravity::ANTIGRAVITY_HARNESS;
+        assert!(!harness.takes_account_dir());
+        assert!(CLAUDE_CODE_HARNESS.takes_account_dir() && CODEX_HARNESS.takes_account_dir());
+        let env = HashMap::from([(String::new(), "/elsewhere".to_string())]);
+        let own = home.join(".gemini");
+        assert_eq!(harness_dir(harness, home, None, &env), own);
+        assert_eq!(harness_dir(harness, home, Some("~/.agy-work"), &env), own);
+        let accounts = [Dirs::each(&[("antigravity", "~/.agy-work")])];
+        assert_eq!(harness_dirs(harness, home, &accounts, &env), vec![own]);
     }
 }

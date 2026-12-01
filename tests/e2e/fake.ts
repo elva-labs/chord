@@ -781,10 +781,10 @@ export async function installFakeCore(
           caps: { resumable: true, titles: true, acp: false, integrated: integrable.includes(agent) },
           fromLoginShell: true,
         }),
-        // What the machine holds: what a test put in `__setup`, or both
-        // agents and git found. Each read is counted in `__setupReads` and
-        // whether it was fresh kept in `__setupFresh`; `__setupFails` makes
-        // the read fail.
+        // What the machine holds: what a test put in `__setup`, or Claude
+        // Code, Codex and git found and Antigravity CLI not. Each read is counted
+        // in `__setupReads` and whether it was fresh kept in `__setupFresh`;
+        // `__setupFails` makes the read fail.
         setupChecks: async (fresh?: boolean) => {
           const w = window as unknown as {
             __setup?: unknown;
@@ -810,6 +810,12 @@ export async function installFakeCore(
               checks: [
                 found("claude-code", "Claude Code", "claude", true, "2.1.34"),
                 found("codex", "Codex", "codex", true, "0.118.0"),
+                {
+                  ...found("antigravity", "Antigravity CLI", "agy", true, ""),
+                  path: null,
+                  version: null,
+                  signedIn: null,
+                },
                 found("git", "git", "git", false, "2.51.0"),
               ],
               fromLoginShell: true,

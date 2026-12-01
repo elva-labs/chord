@@ -181,12 +181,13 @@ export function known(account: string | null): boolean {
 }
 
 /** Where a harness keeps its configuration under an account, or nothing
-    for the harness's own directory. */
+    for the harness's own directory, which a harness the core describes
+    with no variable to move it always runs on. */
 export function dirFor(
   account: string | null,
   agent: HarnessId,
 ): string | undefined {
-  if (account === null) return undefined;
+  if (account === null || harnessDescriptor(agent)?.dirVar === "") return undefined;
   const dirs = accounts.list[account];
   if (dirs === undefined || !Object.hasOwn(dirs, agent)) return undefined;
   const dir = dirs[agent];
@@ -199,9 +200,13 @@ export function dirsFor(account: string | null): AccountDirs {
 }
 
 /** The harnesses an account names a directory for, in the order they are
-    offered: each the core describes with a directory of its own. */
+    offered: each the core describes with a variable that moves its
+    directory and a directory of its own under the home. */
 export function accountHarnesses(): HarnessId[] {
-  return HARNESSES.filter((harness) => (harnessDescriptor(harness)?.defaultDir ?? "") !== "");
+  return HARNESSES.filter((harness) => {
+    const described = harnessDescriptor(harness);
+    return (described?.dirVar ?? "") !== "" && (described?.defaultDir ?? "") !== "";
+  });
 }
 
 /** A harness's own directory under the home, as the user would write it. */

@@ -49,6 +49,28 @@ describe("the mode a started session is given", () => {
     expect(fitsBetween("gemini" as HarnessId, "codex")).toBe(false);
   });
 
+  it("is the widest Antigravity CLI mode that goes no further, and back", () => {
+    const antigravity = "antigravity" as HarnessId;
+    expect(fitsBetween("claude-code", antigravity)).toBe(true);
+    expect(fitsBetween(antigravity, "codex")).toBe(true);
+    expect(fitMode("claude-code", "default", antigravity)).toBe("default");
+    expect(fitMode("claude-code", "acceptEdits", antigravity)).toBe("accept-edits");
+    expect(fitMode("claude-code", "auto", antigravity)).toBe("auto");
+    expect(fitMode("claude-code", "bypassPermissions", antigravity)).toBe("auto");
+    expect(fitMode("claude-code", "plan", antigravity)).toBe("plan");
+    expect(fitMode("claude-code", "dontAsk", antigravity)).toBe("default");
+    expect(fitMode("codex", "read-only", antigravity)).toBe("default");
+    expect(fitMode("codex", "auto", antigravity)).toBe("accept-edits");
+    expect(fitMode("codex", "auto-review", antigravity)).toBe("auto");
+    expect(fitMode("codex", "full-access", antigravity)).toBe("auto");
+    expect(fitMode(antigravity, "accept-edits", "claude-code")).toBe("acceptEdits");
+    expect(fitMode(antigravity, "auto", "claude-code")).toBe("auto");
+    expect(fitMode(antigravity, "auto", "codex")).toBe("auto-review");
+    expect(fitMode(antigravity, "accept-edits", "codex")).toBe("read-only");
+    expect(fitMode(antigravity, "plan", "codex")).toBe("read-only");
+    expect(nextNarrower(antigravity, "auto")).toBe("accept-edits");
+  });
+
   it("is none for a mode not on the scale", () => {
     expect(fitMode("claude-code", "somethingNew", "claude-code")).toBeNull();
     expect(fitMode("codex", "untrusted, workspace-write", "codex")).toBeNull();

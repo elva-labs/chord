@@ -17,10 +17,20 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// Refuses a model of `owner`'s that names a harness other than one of
-/// `harnesses`, saying which there are.
+/// `harnesses`, saying which there are, or for a harness Chord drives whose
+/// turns it cannot hear, saying why that one is not among them.
 pub fn check_harness(harnesses: &[&str], owner: &str, harness: &str) -> Result<(), String> {
     if harnesses.contains(&harness) {
         return Ok(());
+    }
+    if let Some(adapter) =
+        crate::adapter::adapter_for(harness).filter(|adapter| !adapter.caps().heard)
+    {
+        return Err(format!(
+            "{owner} names {}. {}",
+            adapter.harness().product,
+            crate::adapter::unheard(adapter.harness())
+        ));
     }
     Err(format!(
         "{owner} names the harness {harness:?}, which is one of {}",
@@ -225,8 +235,10 @@ fn check_name(what: &str, name: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// A workflow's models name only harnesses whose turns Chord hears, since
+/// the orchestrator starts its steps' sessions and waits on them.
 fn check_model(owner: &str, model: &Model) -> Result<(), String> {
-    check_harness(&crate::adapter::agent_ids(), owner, &model.agent)?;
+    check_harness(&crate::adapter::heard_ids(), owner, &model.agent)?;
     let name = model.model.trim();
     if name.is_empty()
         || name.chars().count() > LONGEST_NAME
@@ -559,6 +571,19 @@ mod tests {
         assert_eq!(
             check_model("a step", &gemini),
             Err(r#"a step names the harness "gemini", which is one of claude-code, codex"#.into())
+        );
+        // Antigravity CLI is driven, but its turns are not heard, so a
+        // workflow names it nowhere, and is told why.
+        let antigravity = Model {
+            agent: "antigravity".into(),
+            model: "gemini-4-neon".into(),
+        };
+        assert_eq!(
+            check_model("the orchestrator of Build", &antigravity),
+            Err(format!(
+                "the orchestrator of Build names Antigravity CLI. {}",
+                crate::adapter::unheard(&crate::antigravity::ANTIGRAVITY_HARNESS)
+            ))
         );
         let three = ["claude-code", "codex", "gemini"];
         assert!(check_harness(&three, "a step", "gemini").is_ok());

@@ -13,7 +13,7 @@ import { SvelteSet } from "svelte/reactivity";
 import { accountToStart, dirFor, loadPicked, names } from "$lib/accounts.svelte";
 import { loadPickedProfiles } from "$lib/codexProfiles.svelte";
 import { loadPickedAgents } from "$lib/sessionAgents.svelte";
-import { HARNESS_DEFAULT } from "$lib/models";
+import { HARNESS_DEFAULT, commandModel } from "$lib/models";
 import { catalogName, resolvedModel } from "$lib/modelCatalog.svelte";
 import { orchestratorPrompt } from "$lib/workflowInstructions";
 import {
@@ -35,7 +35,7 @@ import { handOver, sessionClosed as closeShells } from "$lib/terminals.svelte";
 import { isReady } from "$lib/harness.svelte";
 import { claim, resetExits } from "$lib/exits";
 import { canIntegrate, kindFor, type SessionKind } from "$lib/sessionKind.svelte";
-import { isInstalled } from "$lib/hook.svelte";
+import { hearsTurns } from "$lib/hook.svelte";
 import { keepRun, ranOn } from "$lib/sessionModels";
 import { holdMode, modeOf, terminalEnded } from "$lib/sessionModes";
 import { chosenFor, modelToStart, narrowTo } from "$lib/lastChosen.svelte";
@@ -2627,7 +2627,7 @@ export async function launch(
         session: resume ?? undefined,
         token: session.token,
         prompt,
-        model: session.model ?? undefined,
+        model: commandModel(session.agent, session.model) ?? undefined,
         mode: mode ?? undefined,
         configDir: dirFor(session.account, session.agent),
         profile: session.profile ?? undefined,
@@ -3047,9 +3047,9 @@ export function onSaid(handler: (session: Session) => boolean) {
     resumed, started with a prompt, or a turn of it was heard. Where no hook
     and no log of the agent's reports its turns, a line sent to it counts,
     since a short turn shows nothing in its output. */
-function saidInTerminal(row: Session): boolean {
+export function saidInTerminal(row: Session): boolean {
   if (row.resumedFrom !== null || row.prompt !== null || row.turns > 0) return true;
-  const reported = row.exact || capsOf(row.agent).turnSource === "log" || isInstalled(row.project);
+  const reported = row.exact || hearsTurns(row.agent, row.project);
   return row.engaged && !reported;
 }
 

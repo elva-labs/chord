@@ -19,6 +19,7 @@ const claude = {
 const codex = { id: "codex", path: "/usr/local/bin/codex", caps: null, fromLoginShell: true };
 const noClaude = { ...claude, path: null };
 const noCodex = { ...codex, path: null };
+const noAntigravity = { id: "antigravity", path: null, caps: null, fromLoginShell: true };
 
 beforeEach(resetHarnesses);
 
@@ -48,6 +49,8 @@ describe("detection", () => {
     expect(harnesses.availability).toBe("unknown");
     expect(unavailableReason()).toContain("Looking for");
     applyDetect(noCodex, true);
+    expect(harnesses.availability).toBe("unknown");
+    applyDetect(noAntigravity, true);
     expect(harnesses.availability).toBe("missing");
     expect(isReady()).toBe(false);
   });
@@ -62,12 +65,14 @@ describe("detection", () => {
   it("qualifies missing binaries when the login shell could not be read", () => {
     applyDetect({ ...noClaude, fromLoginShell: false }, true);
     applyDetect({ ...noCodex, fromLoginShell: false }, true);
+    applyDetect({ ...noAntigravity, fromLoginShell: false }, true);
     expect(unavailableReason()).toContain("login shell could not be read");
   });
 
   it("names both agents when neither is there", () => {
     applyDetect(noClaude, true);
     applyDetect(noCodex, true);
+    applyDetect(noAntigravity, true);
     expect(unavailableReason()).toContain("Neither claude nor codex was found on your PATH");
     expect(unavailableReason()).not.toContain("could not be read");
   });

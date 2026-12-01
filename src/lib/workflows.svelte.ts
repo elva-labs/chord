@@ -8,7 +8,7 @@ import type {
   WorkflowStep,
 } from "$lib/core";
 import { modelLabel, mostCapable, sameModel } from "$lib/models";
-import { HARNESSES, isHarness } from "$lib/harness.svelte";
+import { capsOf, harnessLabel, heardHarnesses, isHarness, unheardReason } from "$lib/harness.svelte";
 import { core } from "$lib/core";
 import { persist, recovering } from "$lib/persist";
 import { startsOnly } from "$lib/workflowInstructions";
@@ -331,8 +331,13 @@ function only(value: Record<string, unknown>, allowed: string[], what: string) {
 function readModel(value: unknown, what: string): WorkflowModel {
   if (!isObject(value)) throw new Error(`${what} is a model: {"agent": ..., "model": ...}.`);
   only(value, ["agent", "model"], what);
+  // A workflow's sessions are started and waited on by its orchestrator,
+  // so it names only harnesses whose turns are heard.
+  if (isHarness(value.agent) && !capsOf(value.agent).heard) {
+    throw new Error(`${what} names ${harnessLabel(value.agent)}. ${unheardReason(value.agent)}`);
+  }
   if (!isHarness(value.agent)) {
-    throw new Error(`${what} names a harness that is one of ${HARNESSES.join(", ")}.`);
+    throw new Error(`${what} names a harness that is one of ${heardHarnesses().join(", ")}.`);
   }
   if (typeof value.model !== "string") throw new Error(`${what} names its model as text.`);
   return { agent: value.agent as HarnessId, model: value.model.trim() };

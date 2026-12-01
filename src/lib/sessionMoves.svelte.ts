@@ -3,7 +3,7 @@ import { SvelteMap, SvelteSet } from "svelte/reactivity";
 import { dirFor } from "$lib/accounts.svelte";
 import { typingInto, waitedOn, wakeComing } from "$lib/conductor.svelte";
 import { core, type IntegratedHistoryOptions } from "$lib/core";
-import { isInstalled } from "$lib/hook.svelte";
+import { hearsTurns } from "$lib/hook.svelte";
 import { linkOf, type Link } from "$lib/integrated.svelte";
 import { agentVisible } from "$lib/layout.svelte";
 import { settings } from "$lib/settings.svelte";
@@ -228,11 +228,10 @@ function terminalHold(session: Session): Hold | null {
   // Words on its line are the user's, which quitting it would clear.
   if (drafting(session.key) || typingInto(session.key)) return busy("being written to");
   // An agent at work on a long command may draw only its spinner's clock,
-  // which its output cannot tell from rest: where its turns are heard from
-  // the hooks, only they say when it is. Turns read from its own log are
-  // known either way.
+  // which its output cannot tell from rest: only its turns being heard,
+  // from its hooks or its own log, says when it is.
   const background = [...session.background];
-  if (capsOf(session.agent).turnSource === "hooks" && !session.exact && !isInstalled(session.project))
+  if (!session.exact && !hearsTurns(session.agent, session.project))
     return { kind: "stays", why: "unknown", ends: background };
   return background.length > 0 ? { kind: "until", ends: background } : null;
 }
