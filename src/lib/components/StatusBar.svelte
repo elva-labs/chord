@@ -49,8 +49,9 @@
    * failed to replace, once they are old, have a small clock after them.
    * The reason is in the hover and the popover, whose foot says what Chord
    * does next and offers Refresh, one read now, wherever a read cannot
-   * start a sign-in. Tab reaches it from the popover; Enter or Space on it
-   * reads, and the popover stays open to show the answer.
+   * start a sign-in. Tab reaches it from the popover while it is at rest;
+   * Enter or Space on it reads, and the popover stays open to show the
+   * answer.
    *
    * Short of room, the bar lets its parts go in order: the words "account:"
    * and "profile:", then every figure but the one nearest its end, then the
@@ -155,6 +156,12 @@
     if (byHand || readState.reading) return "reading";
     if (readState.refreshAt !== null && readState.refreshAt * 1000 > now) return "soon";
     return "rest";
+  });
+  // A new answer is said against the time it landed, not the last tick.
+  $effect(() => {
+    void report;
+    void readState;
+    untrack(() => (now = Date.now()));
   });
   // The clock moves on when Refresh may be pressed again.
   $effect(() => {
@@ -278,7 +285,8 @@
   }
 
   /** Escape, Enter and Space put the popover away as its control does, and
-      Tab goes to Refresh, then stops on the control. Enter and Space on
+      Tab puts it away and stops on the control. Where Refresh is at rest,
+      Tab goes to it first and Shift Tab back from it. Enter and Space on
       Refresh read. */
   function onPopoverKey(e: KeyboardEvent) {
     const onRefresh = refreshButton !== null && e.target === refreshButton;
@@ -286,7 +294,7 @@
       e.stopPropagation();
       return;
     }
-    if (e.key === "Tab" && refreshButton !== null && !onRefresh && !e.shiftKey) {
+    if (e.key === "Tab" && refreshButton !== null && refreshing === "rest" && !onRefresh && !e.shiftKey) {
       e.preventDefault();
       e.stopPropagation();
       refreshButton.focus();
