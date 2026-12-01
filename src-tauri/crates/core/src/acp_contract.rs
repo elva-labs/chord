@@ -278,6 +278,10 @@ pub(super) struct Log {
     /// The agent's lines that are messages of a method the schema knows,
     /// or answers, and are not the schema's, with why.
     pub heard_broken: Vec<String>,
+    /// The ids, as [`Checked`] compares them, under which the driver may
+    /// answer a request the agent did not make or made once and answered:
+    /// those a test sends wrong on purpose.
+    pub unasked: BTreeSet<String>,
 }
 
 /// A driver whose every line is checked against the schema as it goes,
@@ -345,6 +349,7 @@ impl Checked {
     fn sent(&mut self, text: &str) {
         for line in text.split('\n').filter(|line| !line.trim().is_empty()) {
             let message: Option<Value> = serde_json::from_str(line).ok();
+            let mut unasked = None;
             let answering = message.as_ref().and_then(|message| {
                 let id = Self::key(&message["id"]);
                 match message["method"].as_str() {
@@ -354,11 +359,22 @@ impl Checked {
                         }
                         None
                     }
-                    None => self.asked.remove(&id),
+                    None => {
+                        let asked = self.asked.remove(&id);
+                        if asked.is_none() {
+                            unasked = Some(id);
+                        }
+                        asked
+                    }
                 }
             });
             let checked = schema().check(Side::Client, line, answering.as_deref());
             let mut log = self.log.lock().unwrap();
+            if let Some(id) = unasked.filter(|id| !log.unasked.contains(id)) {
+                log.broken.push(format!(
+                    "an answer to no request, under {id}\n    in {line}"
+                ));
+            }
             match checked {
                 Ok(what) => {
                     log.sent.insert(what);
@@ -669,6 +685,18 @@ fn the_check_turns_down_what_is_not_the_schema_s() {
         ),
         Ok("request session/prompt".to_string())
     );
+    // An answer the driver writes to a request the agent never made.
+    let log = Arc::new(Mutex::new(Log::default()));
+    let mut checked = Checked::new(
+        Drive::new(&ANTIGRAVITY_ACP, |_| {}).driver,
+        Arc::clone(&log),
+    );
+    checked.sent(r#"{"jsonrpc":"2.0","id":"x","result":{"outcome":{"outcome":"cancelled"}}}"#);
+    let broken = std::mem::take(&mut log.lock().unwrap().broken);
+    assert!(
+        matches!(&broken[..], [why] if why.starts_with("an answer to no request")),
+        "{broken:?}"
+    );
     // What the client may not write, an agent may, and the driver takes.
     assert_eq!(
         schema.of("CreateElicitationResponse", &json!({"action": "accepted"})),
@@ -967,7 +995,15 @@ fn every_line_the_driver_writes_is_the_schema_s() {
     let out = drive.read(question("q3"));
     drive.driver.reply(&asked_key(&out), None).unwrap();
     // Requests it was not offered, one under an id that waits already,
-    // and one with an id that is no id.
+    // and one with an id that is no id: the refusal of the second "p3" is
+    // taken as the answer to the first, and the one with no id is answered
+    // under none.
+    drive
+        .log
+        .lock()
+        .unwrap()
+        .unasked
+        .extend(["p3", "null"].map(String::from));
     drive.read(json!({"id": 7, "method": "fs/read_text_file", "params": {"sessionId": SESSION, "path": "/w/a"}}));
     drive.read(permission("p3", SESSION));
     drive.read(permission("p3", SESSION));
@@ -1011,8 +1047,15 @@ fn every_line_the_driver_writes_is_the_schema_s() {
         .unwrap();
     drive.answer(&line, json!({"stopReason": "cancelled"}));
     // Lines too long to read: a permission request, a question, another
-    // request, and an answer.
+    // request, and an answer. The check never sees the requests the
+    // driver answers from their heads.
     drive.driver.message("m4", "more", &[]).unwrap();
+    drive
+        .log
+        .lock()
+        .unwrap()
+        .unasked
+        .extend(["p6", "q6", "8"].map(String::from));
     for head in [
         r#"{"jsonrpc":"2.0","id":"p6","method":"session/request_permission","params":{"x":""#,
         r#"{"jsonrpc":"2.0","id":"q6","method":"elicitation/create","params":{"x":""#,

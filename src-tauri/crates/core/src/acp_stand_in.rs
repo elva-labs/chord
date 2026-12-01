@@ -289,6 +289,13 @@ fn begin(name: &str, scenario: &str) -> Harness {
 }
 
 impl Harness {
+    /// Lets the driver answer under ids the scenario sends wrong on
+    /// purpose, before the prompt that starts them.
+    fn unasked(&self, ids: &[&str]) {
+        let mut log = self.log.lock().unwrap();
+        log.unasked.extend(ids.iter().map(|id| (*id).to_string()));
+    }
+
     fn events(&self) -> Vec<Value> {
         self.recorder
             .events
@@ -832,6 +839,8 @@ fn a_line_longer_than_the_bound_is_skipped_and_the_turn_goes_on() {
     ]
     .join("\n");
     let h = begin("too-long", &scenario);
+    // The request is in the line skipped, so the check never sees it.
+    h.unasked(&["7"]);
     h.until_type("ready");
     h.send("Go");
     let events = h.until_type("turnEnded");
@@ -1212,6 +1221,8 @@ fn a_request_that_cannot_be_read_or_refused_is_never_allowed() {
     let mut h = begin("permission-unreadable", &scenario);
     // Requests with no id, or one that is no id, are not ACP's.
     h.off_protocol = true;
+    // Its answer to the request whose id is no id has none either.
+    h.unasked(&["null"]);
     h.until_type("ready");
     h.send("Sleep");
     let events = h.until_type("turnEnded");
@@ -2093,6 +2104,8 @@ fn requests_are_keyed_by_chord_so_an_id_the_agent_uses_again_is_a_new_request() 
     ]
     .join("\n");
     let h = begin("asked-again", &scenario);
+    // The refusal of the second "1" is taken as the answer to the first.
+    h.unasked(&["1"]);
     h.until_type("ready");
     h.send("Sleep");
     let events = h.until_type("turnEnded");
