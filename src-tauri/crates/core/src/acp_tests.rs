@@ -514,9 +514,12 @@ fn said(driver: &mut AcpDriver) -> Reading {
 #[test]
 fn a_lead_whose_run_holds_its_stop_goes_on_once_in_the_same_turn() {
     let home = run_held("acp-stop");
-    let mut driver = in_turn();
-    driver.run = Some((home.to_path_buf(), "lead".into()));
-    said(&mut driver);
+    let mut held = in_turn();
+    held.run = Some((home.to_path_buf(), "lead".into()));
+    said(&mut held);
+    // The prompt it goes on with is held to ACP's schema as it is written.
+    let log = std::sync::Arc::new(std::sync::Mutex::new(super::contract::Log::default()));
+    let mut driver = super::contract::Checked::new(Box::new(held), std::sync::Arc::clone(&log));
     let out = driver.read(r#"{"jsonrpc":"2.0","result":{"stopReason":"end_turn"},"id":3}"#);
     assert!(!out
         .events
@@ -528,7 +531,10 @@ fn a_lead_whose_run_holds_its_stop_goes_on_once_in_the_same_turn() {
     let told = line["params"]["prompt"][0]["text"].as_str().unwrap();
     assert!(told.contains("gates tool"), "{told}");
     // The turn it went on in ends it, held again or not.
-    said(&mut driver);
+    driver.read(&format!(
+        r#"{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"s","update":{}}}}}"#,
+        r#"{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Done."}}"#
+    ));
     let out = driver.read(r#"{"jsonrpc":"2.0","result":{"stopReason":"end_turn"},"id":4}"#);
     assert!(out.writes.is_empty());
     assert!(out.events.iter().any(|event| matches!(
@@ -538,6 +544,14 @@ fn a_lead_whose_run_holds_its_stop_goes_on_once_in_the_same_turn() {
             ..
         }
     )));
+    let log = log.lock().unwrap();
+    assert!(log.broken.is_empty(), "{:?}", log.broken);
+    assert!(log.heard_broken.is_empty(), "{:?}", log.heard_broken);
+    assert!(
+        log.sent.contains("request session/prompt"),
+        "{:?}",
+        log.sent
+    );
 }
 
 #[test]
