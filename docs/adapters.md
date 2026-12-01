@@ -163,13 +163,15 @@ An account holds its directories by harness id, in the core, in the
 settings, on the way to and from the window and in the window, so a harness
 added to the core needs no field of its own to have one, and nothing picks a
 directory by a harness's name. In the settings file each account keeps them
-under `directories`. Claude Code's and Codex's are also written under
-`claude` and `codex` beside it, the keys earlier versions of Chord read
-alone, so a file written now reads the same in them. Where such a key and
-the directory by id disagree, the key wins: an earlier version that writes
-the file keeps only that key, so it holds what the user set last. A key that
-is null or left out leaves the directory by id as it is. An entry for a
-harness this version does not know is kept as written.
+under `directories`, and only that table is read for an account that has
+it. Claude Code's and Codex's are also written under `claude` and `codex`
+beside it, as copies for earlier versions of Chord, which read those keys
+alone. They are read only from an account without `directories`, which is
+what an earlier version leaves when it saves the file. That save keeps only
+those two keys, so a directory for any other harness is lost then. An entry
+for a harness this version does not know is kept as written. The
+[settings reference](reference/settings.md#accounts) says which key to edit
+by hand.
 
 ## Codex profiles
 

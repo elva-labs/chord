@@ -790,9 +790,10 @@ with `~` for its home; the accounts themselves are kept with the settings
 of the machine the window runs on.
 
 In the settings file an account keeps its directories under `directories`,
-by the id of the harness, and Claude Code's and Codex's also under `claude`
-and `codex`, the keys earlier versions of Chord read, so the file reads the
-same in them:
+by the id of the harness. Chord also writes Claude Code's and Codex's
+directories under `claude` and `codex` beside it, as copies for earlier
+versions of Chord, which read those two keys and nothing else. A copy holds
+`null` where `directories` has no entry for its harness:
 
 ```json
 "Work": {
@@ -802,11 +803,17 @@ same in them:
 }
 ```
 
-A file with only `claude` and `codex`, as earlier versions write it, reads
-as it always did. Where `claude` or `codex` names a directory and
-`directories` names another for the same harness, the one under `claude` or
-`codex` is used, since an earlier version that saves the file changes only
-those. A directory under an id Chord does not know is kept as written.
+To change or clear a directory by hand, edit `directories`: change the
+entry, or remove it or set it to `null`. Where an account has `directories`,
+`claude` and `codex` are not read, so editing them there changes nothing,
+and they are written again to match `directories` the next time Chord saves
+the file. They are read only from an account that has no `directories`,
+which is how earlier versions leave every account when they save the file.
+An earlier version that saves the file keeps only `claude` and `codex`, so a
+directory for any other harness is lost then. An account whose
+`directories` is not a table, `null` included, does not read, and is not
+used and kept as written like any entry that does not read. A directory
+under an id Chord does not know is kept as written.
 
 ## Plugins
 
