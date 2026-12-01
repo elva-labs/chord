@@ -1,6 +1,8 @@
 //! The next machine: one that signs in to an account with keys and holds
 //! none of them, which is what [`crate::account_keys::Keys::NotHeld`] says.
-//! It gets the account key by the user typing it, see [`join_with_key`].
+//! It gets the account key in one of two ways: the user types it, see
+//! [`join_with_key`], or another machine approves it through a pairing, see
+//! [`start_pairing`] and [`poll_pairing`].
 //!
 //! # Taking a key
 //!
@@ -18,16 +20,40 @@
 //! tokens through [`crate::account_devices::register_again`], which can be
 //! called again after a registration whose answer was lost.
 //!
+//! # Pairing, the joining side
+//!
+//! [`start_pairing`] draws the code, starts SPAKE2 as side A and posts the
+//! pairing, and hands back a [`Joining`] that holds the code to show and the
+//! SPAKE2 state. The caller calls [`poll_pairing`] with it, every three
+//! seconds as the design has it, until it reports an end. When the pairing
+//! is answered, that call finishes SPAKE2, opens the seal, checks the key
+//! against the ASPK, keeps it, registers, and tells the server `joined`; or
+//! tells it `mismatch`. Each call is told the time, which judges the
+//! pairing's ten minutes from when it started here.
+//!
+//! The SPAKE2 state lives only in the [`Joining`], in memory, and a restart
+//! ends the pairing: the user is shown a new code. The `spake2` crate gives
+//! no way to save its state, and keeping the code and the generator's draws
+//! in the keychain instead would put a secret at rest that guards a guess
+//! at the account key, for a pairing that lives ten minutes. The pairing
+//! left behind expires on the server.
+//!
 //! Nothing here starts a loop or a timer. A build against musl, which is
 //! the daemon's, has none of this.
 
 use std::fmt;
 
-use crate::account_api;
+use zeroize::Zeroizing;
+
+use crate::account_api::{self, CHORD_VERSION};
 use crate::account_crypto::key::{AccountKey, KeyTextError};
 use crate::account_crypto::keyring;
+use crate::account_crypto::pairing::{new_pairing_id, Joiner, PairingCode, PairingIds};
 use crate::account_crypto::rotation::{verify_chain, ChainEnd};
-use crate::account_crypto::wire::{AccountKeys, Id, Platform};
+use crate::account_crypto::wire::{
+    AccountKeys, AnswerPairing, Bytes, FinishPairing, Id, PairingOutcome, PairingState, Platform,
+    StartPairing,
+};
 use crate::account_crypto::{self as crypto};
 use crate::account_devices;
 use crate::account_keys::Keys;
@@ -56,6 +82,8 @@ pub enum Error {
     /// The account's ASPK does not follow from the one this machine
     /// trusts. Nothing was kept.
     Reset,
+    /// The pairing has ended; a new one has a new code.
+    PairingOver,
 }
 
 impl fmt::Display for Error {
@@ -71,6 +99,7 @@ impl fmt::Display for Error {
                 "the account's keys are not the ones this machine trusts: \
                  it may have been reset on another machine",
             ),
+            Error::PairingOver => f.write_str("the pairing is over"),
         }
     }
 }
@@ -128,6 +157,213 @@ pub fn join_with_key(
 fn register(client: &Client, name: &str, platform: Platform) -> Result<(), Error> {
     account_devices::register_again(client, &Keys::Held, name, platform)?;
     Ok(())
+}
+
+/// How long a pairing lives after it starts, in seconds.
+pub const PAIRING_LIFETIME: u64 = 600;
+
+/// A pairing this machine started, between showing the code and the end.
+/// It holds the code and the SPAKE2 state, and dropping it ends the
+/// pairing. Its `Debug` shows neither.
+pub struct Joining {
+    ids: PairingIds,
+    keys: AccountKeys,
+    code: PairingCode,
+    started: u64,
+    stage: Stage,
+}
+
+enum Stage {
+    /// Posted, and waiting for an answer.
+    Waiting(Joiner),
+    /// The seal opened. The key is here until the record holds it; then
+    /// registering and telling the server `joined` are left.
+    Opened(Option<AccountKey>),
+    Over,
+}
+
+impl Joining {
+    /// The code to show, as two groups of three digits.
+    pub fn code(&self) -> Zeroizing<String> {
+        self.code.display()
+    }
+
+    pub fn pairing(&self) -> &Id {
+        &self.ids.pairing
+    }
+
+    /// When the pairing runs out, by the clock that started it.
+    pub fn expires(&self) -> u64 {
+        self.started.saturating_add(PAIRING_LIFETIME)
+    }
+}
+
+impl fmt::Debug for Joining {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Joining")
+            .field("ids", &self.ids)
+            .field("started", &self.started)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Where a pairing this machine started stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Status {
+    /// Not answered yet.
+    Waiting,
+    /// This machine holds the account key and is registered.
+    Joined,
+    /// The code did not match, or the answer did not come from a machine
+    /// that knew it. The pairing is over.
+    Mismatch,
+    /// Another machine declined it. Which one is not known. The decline
+    /// marks this device removed, so its tokens have been dropped and it
+    /// signs in again before anything else.
+    Declined,
+    /// Its ten minutes passed.
+    Expired,
+}
+
+/// Starts a pairing to join with: draws the code, starts SPAKE2 as side A
+/// and posts the pairing. `keys` are the account's keys as
+/// [`Keys::NotHeld`] carried them, which the key that comes back must
+/// derive; `now` is the time in seconds since the Unix epoch.
+pub fn start_pairing(
+    client: &Client,
+    keys: &AccountKeys,
+    platform: Platform,
+    now: u64,
+) -> Result<Joining, Error> {
+    let (record, api, this) = client.account_snapshot()?;
+    let account = *record.id();
+    trusted_end(&record, &account, keys)?;
+    let ids = PairingIds {
+        account,
+        pairing: new_pairing_id(),
+        joiner: this,
+    };
+    let (joiner, code, msg_a) = Joiner::start(ids);
+    let pairing = api.start_pairing(&StartPairing {
+        pairing_id: ids.pairing,
+        msg_a: Bytes::from(msg_a),
+        platform,
+        chord_version: CHORD_VERSION.to_string(),
+    })?;
+    if pairing.id != ids.pairing || pairing.joiner_device_id != this {
+        return Err(account_api::Error::Invalid("a pairing other than the one started").into());
+    }
+    Ok(Joining {
+        ids,
+        keys: keys.clone(),
+        code,
+        started: now,
+        stage: Stage::Waiting(joiner),
+    })
+}
+
+/// Reads the pairing once and goes on from what it says. Called again
+/// after an error, it picks up where that call stopped; once it has
+/// reported an end other than [`Status::Waiting`], it answers
+/// [`Error::PairingOver`].
+pub fn poll_pairing(
+    client: &Client,
+    joining: &mut Joining,
+    name: &str,
+    platform: Platform,
+    now: u64,
+) -> Result<Status, Error> {
+    match &joining.stage {
+        Stage::Over => return Err(Error::PairingOver),
+        Stage::Opened(_) => return finish_joined(client, joining, name, platform),
+        Stage::Waiting(_) => {}
+    }
+    if now >= joining.expires() {
+        joining.stage = Stage::Over;
+        return Ok(Status::Expired);
+    }
+    let (record, api, this) = client.account_snapshot()?;
+    if this != joining.ids.joiner || *record.id() != joining.ids.account {
+        return Err(account_api::Error::SessionChanged.into());
+    }
+    let pairing = match api.pairing(&joining.ids.pairing) {
+        Ok(pairing) => pairing,
+        // A decline marks the joining device removed, so the pairing's
+        // state cannot be read after it.
+        Err(account_api::Error::DeviceRemoved) => {
+            joining.stage = Stage::Over;
+            return Ok(Status::Declined);
+        }
+        Err(error) => return Err(error.into()),
+    };
+    if pairing.id != joining.ids.pairing || pairing.joiner_device_id != joining.ids.joiner {
+        return Err(account_api::Error::Invalid("a pairing other than this machine's").into());
+    }
+    let ended = match pairing.state {
+        PairingState::Pending | PairingState::Unknown => return Ok(Status::Waiting),
+        PairingState::Answered => None,
+        PairingState::Declined => Some(Status::Declined),
+        PairingState::Expired => Some(Status::Expired),
+        // Ended without this machine saying so.
+        PairingState::Joined | PairingState::Mismatch => Some(Status::Mismatch),
+    };
+    let Stage::Waiting(joiner) = std::mem::replace(&mut joining.stage, Stage::Over) else {
+        unreachable!("the stage was waiting");
+    };
+    if let Some(ended) = ended {
+        return Ok(ended);
+    }
+    let opened = match (pairing.approver_device_id, pairing.msg_b, pairing.sealed) {
+        (Some(approver), Some(msg_b), Some(sealed)) => joiner
+            .finish(
+                &joining.keys.aspk,
+                &approver,
+                &AnswerPairing { msg_b, sealed },
+            )
+            .ok(),
+        _ => None,
+    };
+    let Some((key, _)) = opened else {
+        // The pairing is over here whether or not the server hears of it;
+        // unheard, it expires there.
+        let mismatch = FinishPairing {
+            outcome: PairingOutcome::Mismatch,
+        };
+        let _ = api.finish_pairing(&joining.ids.pairing, &mismatch);
+        return Ok(Status::Mismatch);
+    };
+    joining.stage = Stage::Opened(Some(key));
+    finish_joined(client, joining, name, platform)
+}
+
+/// Keeps the opened key, registers, and tells the server `joined`.
+fn finish_joined(
+    client: &Client,
+    joining: &mut Joining,
+    name: &str,
+    platform: Platform,
+) -> Result<Status, Error> {
+    if let Stage::Opened(slot) = &mut joining.stage {
+        if let Some(key) = slot.take() {
+            let copy = AccountKey::from_bytes(&mut key.as_bytes().clone());
+            if let Err(error) = take_key(client.store(), &joining.ids.account, key, &joining.keys) {
+                *slot = Some(copy);
+                return Err(error);
+            }
+        }
+    }
+    register(client, name, platform)?;
+    let (_, api, _) = client.account_snapshot()?;
+    let joined = FinishPairing {
+        outcome: PairingOutcome::Joined,
+    };
+    match api.finish_pairing(&joining.ids.pairing, &joined) {
+        // A pairing that ran out meanwhile still leaves this machine joined.
+        Ok(_) | Err(account_api::Error::PairingClosed) => {}
+        Err(error) => return Err(error.into()),
+    }
+    joining.stage = Stage::Over;
+    Ok(Status::Joined)
 }
 
 /// Keeps `key` as the account's when it derives the ASPK of `keys` and that

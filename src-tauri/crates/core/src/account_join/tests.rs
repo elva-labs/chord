@@ -5,6 +5,7 @@ use crate::account_api::fake::{Fake, BASE};
 use crate::account_crypto::device::{certify, verify_certificate, DeviceKeys};
 use crate::account_crypto::envelope::seal_label;
 use crate::account_crypto::keyring::EpochKeys;
+use crate::account_crypto::pairing::{PairingCode, PairingIds};
 use crate::account_crypto::wire::{Bytes, Device};
 use crate::account_store::keychain::MemoryKeychain;
 use crate::scratch::Scratch;
@@ -289,4 +290,183 @@ fn errors_say_nothing_of_the_key() {
         let shown = format!("{error} {error:?}");
         assert!(!shown.contains(&text[6..10]), "{shown}");
     }
+}
+
+/// Answers a pairing as `holder` with `code`, through the crypto alone.
+fn answer_with(holder: &Machine, pairing: &Id, code: &str) -> account_api::Error {
+    let (record, api, this) = holder.client.account_snapshot().unwrap();
+    let seen = api.pairing(pairing).unwrap();
+    let ids = PairingIds {
+        account: account(),
+        pairing: *pairing,
+        joiner: seen.joiner_device_id,
+    };
+    let code = PairingCode::parse(code).unwrap();
+    let answer = crate::account_crypto::pairing::approve(
+        record.key().unwrap(),
+        &ids,
+        &this,
+        &code,
+        seen.msg_a.as_slice(),
+    )
+    .unwrap();
+    match api.answer_pairing(pairing, &answer) {
+        Ok(_) => account_api::Error::NotFound,
+        Err(error) => error,
+    }
+}
+
+fn other_code(code: &str) -> String {
+    let digits: String = code.chars().filter(char::is_ascii_digit).collect();
+    let first = digits.as_bytes()[0];
+    let swapped = if first == b'9' {
+        '0'
+    } else {
+        (first + 1) as char
+    };
+    format!("{swapped}{}", &digits[1..])
+}
+
+const NOW: u64 = 1_000;
+
+#[test]
+fn a_pairing_answered_with_the_right_code_joins() {
+    let (fake, server, keyed) = world();
+    let holder = Machine::holder(2, &fake, &server, &keyed);
+    let joiner = Machine::joiner(5, &fake);
+    let mut joining = start_pairing(&joiner.client, &keyed.keys, Platform::Macos, NOW).unwrap();
+    assert!(!format!("{joining:?}").contains(&joining.code()[..3]));
+    let poll = |joining: &mut Joining| {
+        poll_pairing(&joiner.client, joining, NAME, Platform::Macos, NOW + 5)
+    };
+    assert_eq!(poll(&mut joining), Ok(Status::Waiting));
+    answer_with(&holder, joining.pairing(), &joining.code());
+    assert_eq!(poll(&mut joining), Ok(Status::Joined));
+    assert_joined(&joiner, &server, &keyed);
+    assert_eq!(
+        server.state().pairings[joining.pairing()].state,
+        PairingState::Joined
+    );
+    assert_eq!(poll(&mut joining), Err(Error::PairingOver));
+}
+
+#[test]
+fn a_wrong_code_ends_in_mismatch_and_keeps_nothing() {
+    let (fake, server, keyed) = world();
+    let holder = Machine::holder(2, &fake, &server, &keyed);
+    let joiner = Machine::joiner(5, &fake);
+    let mut joining = start_pairing(&joiner.client, &keyed.keys, Platform::Macos, NOW).unwrap();
+    answer_with(&holder, joining.pairing(), &other_code(&joining.code()));
+    assert_eq!(
+        poll_pairing(&joiner.client, &mut joining, NAME, Platform::Macos, NOW),
+        Ok(Status::Mismatch)
+    );
+    assert_nothing_kept(&joiner);
+    assert_eq!(
+        server.state().pairings[joining.pairing()].state,
+        PairingState::Mismatch
+    );
+}
+
+#[test]
+fn a_decline_and_an_expiry_are_ends_of_their_own() {
+    let (fake, server, keyed) = world();
+    let holder = Machine::holder(2, &fake, &server, &keyed);
+    let joiner = Machine::joiner(5, &fake);
+    let mut declined = start_pairing(&joiner.client, &keyed.keys, Platform::Macos, NOW).unwrap();
+    let (_, api, _) = holder.client.account_snapshot().unwrap();
+    api.decline_pairing(declined.pairing()).unwrap();
+    assert_eq!(
+        poll_pairing(&joiner.client, &mut declined, NAME, Platform::Macos, NOW),
+        Ok(Status::Declined)
+    );
+
+    let joiner = Machine::joiner(6, &fake);
+    let mut expired = start_pairing(&joiner.client, &keyed.keys, Platform::Macos, NOW).unwrap();
+    server.state().now = NOW + 601;
+    assert_eq!(
+        poll_pairing(&joiner.client, &mut expired, NAME, Platform::Macos, NOW + 5),
+        Ok(Status::Expired)
+    );
+    let mut local = start_pairing(&joiner.client, &keyed.keys, Platform::Macos, NOW).unwrap();
+    let calls = server.state().calls.len();
+    assert_eq!(
+        poll_pairing(&joiner.client, &mut local, NAME, Platform::Macos, NOW + 600),
+        Ok(Status::Expired)
+    );
+    assert_eq!(server.state().calls.len(), calls);
+    assert_nothing_kept(&joiner);
+}
+
+#[test]
+fn a_server_that_swaps_the_messages_gets_a_mismatch() {
+    let (fake, server, keyed) = world();
+    let holder = Machine::holder(2, &fake, &server, &keyed);
+    let joiner = Machine::joiner(5, &fake);
+    let mut joining = start_pairing(&joiner.client, &keyed.keys, Platform::Macos, NOW).unwrap();
+    answer_with(&holder, joining.pairing(), &joining.code());
+    server.state().tamper = Some(Box::new(|pairing| {
+        pairing.msg_b = Some(pairing.msg_a.clone());
+    }));
+    assert_eq!(
+        poll_pairing(&joiner.client, &mut joining, NAME, Platform::Macos, NOW),
+        Ok(Status::Mismatch)
+    );
+    assert_nothing_kept(&joiner);
+}
+
+#[test]
+fn an_answer_for_another_pairing_or_device_is_not_taken() {
+    let (fake, server, keyed) = world();
+    let holder = Machine::holder(2, &fake, &server, &keyed);
+    let first = Machine::joiner(5, &fake);
+    let second = Machine::joiner(6, &fake);
+    let mut mine = start_pairing(&first.client, &keyed.keys, Platform::Macos, NOW).unwrap();
+    let theirs = start_pairing(&second.client, &keyed.keys, Platform::Macos, NOW).unwrap();
+    answer_with(&holder, theirs.pairing(), &theirs.code());
+    let answered = server.state().pairings[theirs.pairing()].clone();
+
+    // The other pairing's answer, moved onto this one.
+    server.state().tamper = Some(Box::new(move |pairing| {
+        pairing.state = PairingState::Answered;
+        pairing.approver_device_id = answered.approver_device_id;
+        pairing.msg_b = answered.msg_b.clone();
+        pairing.sealed = answered.sealed.clone();
+    }));
+    assert_eq!(
+        poll_pairing(&first.client, &mut mine, NAME, Platform::Macos, NOW),
+        Ok(Status::Mismatch)
+    );
+    assert_nothing_kept(&first);
+
+    // A pairing that names another joiner, or is another pairing.
+    for tamper in [
+        Box::new(|pairing: &mut crate::account_crypto::wire::Pairing| {
+            pairing.joiner_device_id = id(9)
+        }) as Box<dyn FnMut(&mut _) + Send>,
+        Box::new(|pairing: &mut crate::account_crypto::wire::Pairing| pairing.id = id(9)),
+    ] {
+        let mut joining = start_pairing(&first.client, &keyed.keys, Platform::Macos, NOW).unwrap();
+        server.state().tamper = None;
+        answer_with(&holder, joining.pairing(), &joining.code());
+        server.state().tamper = Some(tamper);
+        assert!(matches!(
+            poll_pairing(&first.client, &mut joining, NAME, Platform::Macos, NOW),
+            Err(Error::Api(account_api::Error::Invalid(_)))
+        ));
+        assert_nothing_kept(&first);
+    }
+
+    // An answer that says it came from another approver.
+    let mut joining = start_pairing(&first.client, &keyed.keys, Platform::Macos, NOW).unwrap();
+    server.state().tamper = None;
+    answer_with(&holder, joining.pairing(), &joining.code());
+    server.state().tamper = Some(Box::new(|pairing| {
+        pairing.approver_device_id = Some(id(9));
+    }));
+    assert_eq!(
+        poll_pairing(&first.client, &mut joining, NAME, Platform::Macos, NOW),
+        Ok(Status::Mismatch)
+    );
+    assert_nothing_kept(&first);
 }
