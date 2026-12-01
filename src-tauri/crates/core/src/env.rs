@@ -211,16 +211,18 @@ pub fn find_on_path(vars: &HashMap<String, String>, program: &str) -> Option<Pat
         .find(|candidate| is_executable(candidate))
 }
 
-/// The names a program may go by in a PATH directory. On Windows a program
-/// installed by npm is `claude.cmd`, and what PATHEXT lists is what the shell
-/// would try; elsewhere the name is the name.
+/// The names a program may go by in a PATH directory, in the order tried.
+/// On Windows what PATHEXT lists is what the shell would try, and comes
+/// first: npm installs a command as `claude.cmd` beside a shell script named
+/// `claude` that Windows cannot start. Elsewhere the name is the name.
 fn candidates(program: &str, pathext: Option<&str>) -> Vec<String> {
-    let mut names = vec![program.to_string()];
-    if let Some(pathext) = pathext {
-        for ext in pathext.split(';').filter(|ext| !ext.is_empty()) {
-            names.push(format!("{program}{}", ext.to_ascii_lowercase()));
-        }
-    }
+    let mut names: Vec<String> = pathext
+        .into_iter()
+        .flat_map(|pathext| pathext.split(';'))
+        .filter(|ext| !ext.is_empty())
+        .map(|ext| format!("{program}{}", ext.to_ascii_lowercase()))
+        .collect();
+    names.push(program.to_string());
     names
 }
 
@@ -446,13 +448,23 @@ mod tests {
         assert_eq!(
             candidates("claude", Some(".COM;.EXE;.BAT;.CMD")),
             [
-                "claude",
                 "claude.com",
                 "claude.exe",
                 "claude.bat",
-                "claude.cmd"
+                "claude.cmd",
+                "claude"
             ]
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn finds_the_command_npm_installs_and_not_the_shell_script_beside_it() {
+        let dir = Scratch::new("path-test-npm");
+        std::fs::write(dir.join("codex"), b"#!/bin/sh\n").unwrap();
+        std::fs::write(dir.join("codex.cmd"), b"@echo off\r\n").unwrap();
+        let vars = HashMap::from([("PATH".to_string(), dir.to_string_lossy().to_string())]);
+        assert_eq!(find_on_path(&vars, "codex"), Some(dir.join("codex.cmd")));
     }
 
     #[test]
