@@ -1095,7 +1095,85 @@ fn a_key_taken_while_a_reset_waits_is_kept_and_the_reset_refused() {
 }
 
 #[test]
-fn a_key_typed_while_a_reset_is_sent_never_registers_under_the_deleted_keys() {
+fn a_key_typed_while_a_reset_makes_keys_is_refused_and_the_keys_kept() {
+    use crate::account_keys::reset;
+    let (fake, server, keyed) = world();
+    let joiner = Machine::joiner(5, &fake);
+    let gate = Gate::on(&server, |sent| {
+        sent.method == Method::Put && sent.path() == "/v1/account/keys"
+    });
+    std::thread::scope(|scope| {
+        let client = joiner.restarted(&fake);
+        let api = api_of(&joiner, &fake);
+        let resetting = scope.spawn(move || reset(&api, &client, &this_device(5)));
+        // The account is reset, and the new keys are pending and on the
+        // wire.
+        gate.reached();
+        let pending_before = joiner.record().pending_keys().is_some();
+        let text = keyed.key.to_text();
+        let client = joiner.restarted(&fake);
+        let typed = join_with_key(&client, &text, &keyed.keys, NAME, Platform::Macos);
+        let record = joiner.record();
+        gate.release();
+        let reset = resetting.join().unwrap();
+        assert!(pending_before);
+        assert_eq!(typed, Err(Error::KeysPending));
+        assert!(record.pending_keys().is_some());
+        assert!(record.key().is_none());
+        assert_eq!(reset, Ok(Keys::Made));
+    });
+    let record = joiner.record();
+    let state = server.state();
+    assert_eq!(state.resets, 1);
+    let made = state.keys.as_ref().unwrap();
+    assert_eq!(record.key().unwrap().derive(&account()).aspk(), made.aspk);
+    assert!(record.pending_keys().is_none());
+    assert!(state.devices.contains_key(&id(5)));
+}
+
+#[test]
+fn a_key_typed_after_a_reset_and_before_keys_are_made_finds_the_account_gone() {
+    use crate::account_keys::reset;
+    let (fake, server, keyed) = world();
+    let joiner = Machine::joiner(5, &fake);
+    let gate = Gate::on(&server, |sent| {
+        sent.method == Method::Get && sent.path().starts_with("/v1/account/keys")
+    });
+    std::thread::scope(|scope| {
+        let client = joiner.restarted(&fake);
+        let api = api_of(&joiner, &fake);
+        let resetting = scope.spawn(move || reset(&api, &client, &this_device(5)));
+        // The account is reset, and the reset asks for its keys before
+        // making any.
+        gate.reached();
+        let pending_before = joiner.record().pending_keys().is_some();
+        let text = keyed.key.to_text();
+        let client = joiner.restarted(&fake);
+        let typed = join_with_key(&client, &text, &keyed.keys, NAME, Platform::Macos);
+        gate.release();
+        let reset = resetting.join().unwrap();
+        assert!(!pending_before);
+        // The key is kept, judged against the keys as they were read, and
+        // registering under the deleted keys fails.
+        assert!(typed.is_err(), "{typed:?}");
+        // The record holds a key the account no longer does, which the
+        // user is asked about before new keys are made.
+        assert_eq!(reset, Ok(Keys::Gone));
+    });
+    let record = joiner.record();
+    let state = server.state();
+    assert_eq!(state.resets, 1);
+    assert!(state.keys.is_none());
+    assert!(!state.devices.contains_key(&id(5)));
+    assert_eq!(
+        record.key().unwrap().derive(&account()).aspk(),
+        keyed.keys.aspk
+    );
+    assert!(record.pending_keys().is_none());
+}
+
+#[test]
+fn a_key_typed_while_a_reset_runs_never_leaves_the_account_keys_held_nowhere() {
     use crate::account_keys::reset;
     let (fake, server, keyed) = world();
     let joiner = Machine::joiner(5, &fake);
@@ -1116,7 +1194,7 @@ fn a_key_typed_while_a_reset_is_sent_never_registers_under_the_deleted_keys() {
         gate.release();
         let reset = resetting.join().unwrap();
         let typed = typed.join().unwrap();
-        // Whichever took the lock first after the reset, the deleted
+        // Whichever takes the lock first after the reset, the deleted
         // keys never leave this machine registered under them.
         assert!(typed.is_err(), "{typed:?}");
         assert!(
@@ -1127,11 +1205,18 @@ fn a_key_typed_while_a_reset_is_sent_never_registers_under_the_deleted_keys() {
     let record = joiner.record();
     let state = server.state();
     assert_eq!(state.resets, 1);
-    match &state.keys {
-        Some(made) => {
-            assert_eq!(record.key().unwrap().derive(&account()).aspk(), made.aspk);
-        }
-        None => assert!(!state.devices.contains_key(&id(5))),
+    // Keys the account holds have their account key on this machine.
+    if let Some(held) = &state.keys {
+        let derives = |key: &crate::account_crypto::key::AccountKey| {
+            key.derive(&account()).aspk() == held.aspk
+        };
+        assert!(
+            record.key().is_some_and(derives)
+                || record.pending_keys().is_some_and(|p| derives(&p.key)),
+            "the account's keys are held nowhere"
+        );
+    } else {
+        assert!(!state.devices.contains_key(&id(5)));
     }
 }
 

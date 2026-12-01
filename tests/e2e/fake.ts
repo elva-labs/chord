@@ -2174,6 +2174,25 @@ export async function installFakeCore(
           const w = window as unknown as { __revealed?: string[] };
           (w.__revealed ??= []).push(path);
         },
+        // The path the save dialog hands back: what a test put in
+        // `__savePath`, once, or nothing, as when the user cancels. The name
+        // asked for is kept in `__saveAsked`.
+        pickSavePath: async (name: string) => {
+          const w = window as unknown as { __savePath?: string | null; __saveAsked?: string[] };
+          (w.__saveAsked ??= []).push(name);
+          const chosen = w.__savePath ?? null;
+          w.__savePath = null;
+          return chosen;
+        },
+        copyFile: async (from: string, to: string) => {
+          const w = window as unknown as { __copiedFiles?: string[][]; __copyFileFails?: string };
+          if (w.__copyFileFails) throw w.__copyFileFails;
+          (w.__copiedFiles ??= []).push([from, to]);
+        },
+        copyImage: async (rgba: Uint8Array, width: number, height: number) => {
+          const w = window as unknown as { __copiedImages?: number[][] };
+          (w.__copiedImages ??= []).push([rgba.length, width, height]);
+        },
         copyText: async (text: string) => {
           const w = window as unknown as { __copied?: string[] };
           (w.__copied ??= []).push(text);

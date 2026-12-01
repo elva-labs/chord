@@ -395,6 +395,69 @@ test.describe("going back to an earlier message", () => {
     await expect(page.getByTestId("composer-input")).toBeFocused();
   });
 
+  test("after going on from its notes, only a message said since goes back", async ({ page }) => {
+    const PAST = "past-1";
+    const at = Date.now() - 3 * 3600_000;
+    const ended = { type: "turnEnded", outcome: "done", error: null, totalCostUsd: null, durationMs: 5000, usage: null };
+    const before = [
+      ["m-1", "Count the files in src", "There are 12."],
+      ["m-2", "Rename the counter to total", "Renamed it."],
+    ].flatMap(([message, words, answer], index) => [
+      { at: at + index * 60_000, event: { type: "message", message, state: "sent", error: null, text: words, images: [] } },
+      { at: at + index * 60_000, event: { type: "turnStarted", messages: [message] } },
+      { at: at + index * 60_000 + 5000, event: { type: "text", block: `b-${message}`, parent: null, text: answer, done: true } },
+      { at: at + index * 60_000 + 5000, event: ended },
+    ]);
+    const briefing = `From Chord, not the user: this conversation goes on from an earlier one of yours, which was not read again, since reading all of it with its cache lapsed would cost far more. What you need to go on is below.\n\nNo notes were kept of the earlier conversation.\nEnd of Chord's briefing.`;
+    await page.addInitScript(
+      (briefing) => ((window as unknown as { __goingOn: unknown }).__goingOn = { context: 412_000, idle: 7200, goesOn: true, briefing }),
+      briefing,
+    );
+    await installFakeCore(page, {
+      open: [PROJECT],
+      settings: { integrated: ["claude-code"] },
+      keepIntegrated: true,
+      transcripts: [{ id: PAST, modified: Math.floor(at / 1000), size: 100, title: "Count the files in src" }],
+    });
+    await page.addInitScript(
+      ({ project, past }) => localStorage.setItem("chord.mine", JSON.stringify({ [project]: [past] })),
+      { project: PROJECT, past: PAST },
+    );
+    await page.goto("/");
+    await agent(page, `f.transcript("${PAST}", ${JSON.stringify(before)});`);
+    await page.getByTestId("past-session").click();
+    await expect(page.getByTestId("run-began")).toHaveText(/^Went on from its notes here/);
+
+    // The messages above the line are the conversation before its notes,
+    // which the agent cannot go back in: no button, and no list.
+    const said = page.getByTestId("user-message");
+    await expect(said).toHaveCount(2);
+    await said.first().hover();
+    await expect(page.getByTestId("go-back-here")).toHaveCount(0);
+    const field = page.getByTestId("composer-input");
+    await field.focus();
+    await field.press("Escape");
+    await field.press("Escape");
+    await expect(page.getByTestId("back-menu")).toHaveCount(0);
+
+    // A message said since has the button, which opens the list at it.
+    await field.fill("And the tests?");
+    await field.press("Enter");
+    await expect(said).toHaveCount(3);
+    await agent(page, `f.turn("${H}", "Four of them pass.");`);
+    await expect(page.getByTestId("agent-text").last()).toHaveText("Four of them pass.");
+    await expect(page.getByTestId("go-back-here")).toHaveCount(1);
+    const since = said.last();
+    await since.hover();
+    await since.getByTestId("go-back-here").click();
+    await expect(page.getByTestId("back-choices-head")).toContainText("And the tests?");
+    await field.press("Escape");
+    const list = page.getByTestId("back-menu");
+    await expect(list).toBeVisible();
+    await expect(list.getByTestId("back-menu-row")).toHaveCount(1);
+    await expect(list.getByTestId("back-menu-row")).toContainText("And the tests?");
+  });
+
   test("Codex goes back in the same session, with the conversation alone, and says files stay", async ({ page }) => {
     await open(page, "codex");
     await talk(page, H, false);

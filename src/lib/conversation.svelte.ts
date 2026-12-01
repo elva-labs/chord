@@ -74,6 +74,17 @@ export interface Message {
   at: number | null;
   /** Whether it stands in the thread, rather than waiting under it. */
   placed: boolean;
+  /** The agent's id for the conversation it stands in, where known: one
+      that went on from its notes, or was started again as a new one, is
+      another than the one the agent runs now. */
+  conversationId?: string | null;
+}
+
+/** What was said before, as it is laid: each item with the agent's id for
+    the conversation it was read from, where known. */
+export interface Earlier {
+  items: (IntegratedHistory["items"][number] & { conversationId?: string })[];
+  cut: boolean;
 }
 
 export type CommandState =
@@ -363,6 +374,8 @@ export class Conversation {
   /** What was said before is being laid: a command read stands where the
       transcript has it. */
   #laying = false;
+  /** The conversation the item being laid was read from, where known. */
+  #layingIn: string | null = null;
   /** What the thread held before it went back, while that can be undone. */
   #before: {
     entries: Entry[];
@@ -666,6 +679,15 @@ export class Conversation {
     );
   }
 
+  /** Whether a message stands in the conversation the agent runs now, the
+      only one it can go back in: not in one this went on from, such as
+      one before its notes. One whose conversation is not known is taken
+      to. */
+  runsNow(message: Message): boolean {
+    const id = message.conversationId ?? null;
+    return id === null || this.sessionId === null || id === this.sessionId;
+  }
+
   /** The session starts again on another run before anything was said in
       it: nothing its last run said stands. With the same agent, what the
       agent offers, the mode and the effort stay until the new run says its
@@ -816,7 +838,7 @@ export class Conversation {
    * is from before, or the thread already has a turn running: then it is
    * over, and with all of it from before its calls with no finish failed.
    */
-  lay(history: IntegratedHistory, run: Run | null) {
+  lay(history: Earlier, run: Run | null) {
     this.#changed();
     const later = this.entries;
     const running = this.current;
@@ -832,6 +854,7 @@ export class Conversation {
       const main = !("parent" in item.event) || item.event.parent === null;
       if (after === undefined && run !== null && run.since !== null && main && item.at >= run.since)
         after = this.entries[this.entries.length - 1]?.key ?? null;
+      this.#layingIn = item.conversationId ?? null;
       this.apply(item.event, item.at);
       if (item.event.type === "turnStarted" && item.model !== undefined) {
         const turn = this.turn;
@@ -839,6 +862,7 @@ export class Conversation {
       }
     }
     this.#laying = false;
+    this.#layingIn = null;
     this.stoppedAt = stoppedAt;
     this.#limitHeard = limitHeard;
     if (after === undefined) after = this.entries[this.entries.length - 1]?.key ?? null;
@@ -1313,6 +1337,7 @@ export class Conversation {
   #place(message: Message) {
     if (message.placed) return;
     message.placed = true;
+    message.conversationId = this.#laying ? this.#layingIn : this.sessionId;
     this.#push({ kind: "user", key: "", message: message.id });
   }
 
