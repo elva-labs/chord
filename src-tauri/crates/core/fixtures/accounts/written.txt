@@ -1,0 +1,217 @@
+== default only
+{
+  "accounts": {
+    "everywhere": null,
+    "list": {},
+    "overrides": {}
+  },
+  "agents": [],
+  "agentsOn": true,
+  "appearance": "system",
+  "askEveryStart": false,
+  "autoResume": false,
+  "backgrounds": {},
+  "cards": {},
+  "chime": false,
+  "compact": false,
+  "hooks": {
+    "everywhere": true,
+    "overrides": {}
+  },
+  "inactiveAfter": "week",
+  "integrated": [],
+  "interfaceFont": "system",
+  "keys": {},
+  "lastChosen": {},
+  "look": "modern",
+  "notesOn": true,
+  "notifications": true,
+  "ownCompactAt": null,
+  "palette": "teal",
+  "pastSessions": "forever",
+  "startedCompactAt": null,
+  "terminalFont": "system",
+  "themes": {},
+  "userStyles": false,
+  "wordWrap": false,
+  "workflows": {
+    "default": null,
+    "list": [
+      {
+        "name": "Build and review",
+        "orchestrator": {
+          "agent": "claude-code",
+          "model": "fable"
+        },
+        "steps": [
+          {
+            "kind": "work",
+            "models": [
+              {
+                "agent": "claude-code",
+                "model": "sonnet"
+              }
+            ],
+            "name": "Work",
+            "parallel": 1
+          },
+          {
+            "backTo": "Work",
+            "kind": "review",
+            "limit": 3,
+            "models": [
+              {
+                "agent": "claude-code",
+                "model": "opus"
+              }
+            ],
+            "name": "Review",
+            "orchestratorAgrees": true,
+            "reviewerApproves": true
+          }
+        ]
+      },
+      {
+        "name": "Direct",
+        "orchestrator": {
+          "agent": "claude-code",
+          "model": "fable"
+        },
+        "steps": [
+          {
+            "kind": "work",
+            "models": [],
+            "name": "Work",
+            "parallel": 8
+          }
+        ]
+      }
+    ],
+    "overrides": {}
+  }
+}
+-- read back
+everywhere=None overrides={}
+== named
+{
+  "accounts": {
+    "everywhere": "Both",
+    "list": {
+      "Both": {
+        "claude": "~/.claude-work",
+        "codex": "~/.codex-work"
+      },
+      "Claude alone": {
+        "claude": "~/.claude-solo",
+        "codex": null
+      },
+      "Codex alone": {
+        "claude": null,
+        "codex": "~/.codex-solo"
+      },
+      "Home": {
+        "claude": "~",
+        "codex": "~/.codex-home"
+      },
+      "Windows": {
+        "claude": "C:\\Users\\ada\\.claude-win",
+        "codex": "D:\\codex"
+      }
+    },
+    "overrides": {
+      "/home/ada/toy": null,
+      "/home/ada/win": "Windows"
+    }
+  },
+  "agents": [],
+  "agentsOn": true,
+  "appearance": "system",
+  "askEveryStart": false,
+  "autoResume": false,
+  "backgrounds": {},
+  "cards": {},
+  "chime": false,
+  "compact": false,
+  "hooks": {
+    "everywhere": true,
+    "overrides": {}
+  },
+  "inactiveAfter": "week",
+  "integrated": [],
+  "interfaceFont": "system",
+  "keys": {},
+  "lastChosen": {},
+  "look": "modern",
+  "notesOn": true,
+  "notifications": true,
+  "ownCompactAt": null,
+  "palette": "teal",
+  "pastSessions": "forever",
+  "startedCompactAt": null,
+  "terminalFont": "system",
+  "themes": {},
+  "userStyles": false,
+  "wordWrap": false,
+  "workflows": {
+    "default": null,
+    "list": [
+      {
+        "name": "Build and review",
+        "orchestrator": {
+          "agent": "claude-code",
+          "model": "fable"
+        },
+        "steps": [
+          {
+            "kind": "work",
+            "models": [
+              {
+                "agent": "claude-code",
+                "model": "sonnet"
+              }
+            ],
+            "name": "Work",
+            "parallel": 1
+          },
+          {
+            "backTo": "Work",
+            "kind": "review",
+            "limit": 3,
+            "models": [
+              {
+                "agent": "claude-code",
+                "model": "opus"
+              }
+            ],
+            "name": "Review",
+            "orchestratorAgrees": true,
+            "reviewerApproves": true
+          }
+        ]
+      },
+      {
+        "name": "Direct",
+        "orchestrator": {
+          "agent": "claude-code",
+          "model": "fable"
+        },
+        "steps": [
+          {
+            "kind": "work",
+            "models": [],
+            "name": "Work",
+            "parallel": 8
+          }
+        ]
+      }
+    ],
+    "overrides": {}
+  }
+}
+-- read back
+Both claude-code=Some("~/.claude-work") codex=Some("~/.codex-work")
+Claude alone claude-code=Some("~/.claude-solo") codex=None
+Codex alone claude-code=None codex=Some("~/.codex-solo")
+Home claude-code=Some("~") codex=Some("~/.codex-home")
+Windows claude-code=Some("C:\\Users\\ada\\.claude-win") codex=Some("D:\\codex")
+everywhere=Some("Both") overrides={"/home/ada/toy": None, "/home/ada/win": Some("Windows")}

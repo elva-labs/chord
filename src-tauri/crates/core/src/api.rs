@@ -5355,4 +5355,197 @@ mod tests {
             ["launched", "resume", "s-1", "big", "no extras"]
         );
     }
+
+    /// The accounts the directory pins resolve under: the harnesses' own,
+    /// then each of the settings pins' accounts as the settings read them.
+    fn pinned_accounts() -> Vec<(String, Option<crate::settings::Account>)> {
+        let list = serde_json::json!({
+            "Both": { "claude": "~/.claude-work", "codex": "~/.codex-work" },
+            "Claude alone": { "claude": "~/.claude-solo", "codex": null },
+            "Codex alone": { "claude": null, "codex": "~/.codex-solo" },
+            "Home": { "claude": "~", "codex": "~/.codex-home" },
+            "Windows": { "claude": "C:\\Users\\ada\\.claude-win", "codex": "D:\\codex" }
+        });
+        let mut accounts = vec![("Default".to_string(), None)];
+        for (name, account) in list.as_object().unwrap() {
+            accounts.push((
+                name.clone(),
+                Some(serde_json::from_value(account.clone()).unwrap()),
+            ));
+        }
+        accounts
+    }
+
+    /// The directory an account names for a harness, as the window hands
+    /// it to the core.
+    fn given<'a>(account: &'a crate::settings::Account, harness: &str) -> Option<&'a str> {
+        match harness {
+            "claude-code" => account.claude.as_deref(),
+            "codex" => account.codex.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// An account as the window hands it to the installs.
+    fn dirs_of(account: &crate::settings::Account) -> account::Dirs {
+        account::Dirs {
+            claude: account.claude.clone(),
+            codex: account.codex.clone(),
+        }
+    }
+
+    /// The agents installed under an account, as the window asks for them.
+    fn installed_under(
+        core: &Core,
+        project: &Path,
+        account: Option<&crate::settings::Account>,
+    ) -> Vec<crate::agents::InstalledAgent> {
+        let dir = |harness| account.and_then(|account| given(account, harness));
+        core.installed_agents(project, dir("claude-code"), dir("codex"))
+    }
+
+    /// A path as the pins write it: the home as HOME, and forward slashes,
+    /// so it reads the same on every system.
+    fn pinned_path(home: &Path, path: &Path) -> String {
+        let text = path.to_string_lossy().to_string();
+        let text = match dunce::canonicalize(home) {
+            Ok(resolved) => text.replace(&*resolved.to_string_lossy(), "HOME"),
+            Err(_) => text,
+        };
+        text.replace(&*home.to_string_lossy(), "HOME")
+            .replace('\\', "/")
+    }
+
+    /// The directory each reader resolves for each harness under each
+    /// account: the records, the limits, the agents installed, and the
+    /// files an install, a removal and the migration edit per account.
+    #[test]
+    fn the_directories_of_each_account_are_as_pinned() {
+        let home = Scratch::new("api-account-dirs-pin");
+        let core = core_at(&home);
+        let project = home.join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        for dir in [".claude", ".claude-work", ".claude-solo", ""] {
+            let agents = home.join(dir).join("agents");
+            std::fs::create_dir_all(&agents).unwrap();
+            let name = if dir.is_empty() {
+                "home"
+            } else {
+                dir.trim_start_matches('.')
+            };
+            std::fs::write(
+                agents.join("agent.md"),
+                format!("---\nname: {name}\ndescription: Works.\n---\nYou work.\n"),
+            )
+            .unwrap();
+        }
+        for dir in [".codex", ".codex-work", ".codex-solo", ".codex-home"] {
+            std::fs::create_dir_all(home.join(dir)).unwrap();
+            std::fs::write(
+                home.join(dir).join("config.toml"),
+                format!(
+                    "[agents.{}]\ndescription = \"Works.\"\n",
+                    dir.trim_start_matches('.')
+                ),
+            )
+            .unwrap();
+        }
+        let vars = HashMap::new();
+        let shown = |path: &Path| pinned_path(&home, path);
+        let mut out = String::new();
+        for (name, account) in pinned_accounts() {
+            out.push_str(&format!("== {name}\n"));
+            for harness in adapter::harnesses() {
+                let given = account
+                    .as_ref()
+                    .and_then(|account| given(account, harness.id));
+                let id = harness.id;
+                if let Some((_, ctx)) = core.records(id, given) {
+                    out.push_str(&format!(
+                        "{id} records {} given {}\n",
+                        shown(&ctx.dir),
+                        ctx.given.as_deref().map_or("none".into(), &shown)
+                    ));
+                }
+                if let Some(dir) = core.limits_dir(id, given, &vars) {
+                    out.push_str(&format!("{id} limits {}\n", shown(&dir)));
+                }
+            }
+            for agent in installed_under(&core, &project, account.as_ref()) {
+                out.push_str(&format!("agent {} {}\n", agent.name, shown(&agent.path)));
+            }
+            let accounts: Vec<account::Dirs> = account.iter().map(dirs_of).collect();
+            let ctx = crate::installer::InstallCtx {
+                home: &home,
+                accounts: &accounts,
+                env: &vars,
+            };
+            for adapter in adapter::adapters() {
+                let Some(installer) = adapter.installer() else {
+                    continue;
+                };
+                let id = adapter.id();
+                for (path, _) in installer.account_states(&ctx) {
+                    out.push_str(&format!("{id} state {}\n", shown(&path)));
+                }
+                for (path, _) in installer.account_settings(&ctx) {
+                    out.push_str(&format!("{id} settings {}\n", shown(&path)));
+                }
+                for (path, _, _) in installer.records(&ctx, &project, &project) {
+                    out.push_str(&format!("{id} moved {}\n", shown(&path)));
+                }
+            }
+        }
+        assert_eq!(out, include_str!("../fixtures/accounts/directories.txt"));
+    }
+
+    /// What a terminal start of each harness under each account is given
+    /// in its environment as the directory it runs on.
+    #[cfg(unix)]
+    #[test]
+    fn the_directory_a_start_runs_on_under_each_account_is_as_pinned() {
+        let home = Scratch::new("api-account-launch-pin");
+        let bin = home.join("bin");
+        let project = home.join("project");
+        for dir in [&bin, &project] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        crate::executable::write(bin.join("claude"), b"#!/bin/sh\n").unwrap();
+        crate::executable::write(bin.join("codex"), b"#!/bin/sh\necho codex-cli 0.200.0\n")
+            .unwrap();
+        let vars = HashMap::from([("PATH".to_string(), bin.to_string_lossy().to_string())]);
+        let core = core_at(&home);
+        let mut out = String::new();
+        // A start makes the directory it runs on, so the account whose
+        // directories are Windows paths, relative here, is left out.
+        for (name, account) in pinned_accounts()
+            .into_iter()
+            .filter(|(name, _)| name != "Windows")
+        {
+            out.push_str(&format!("== {name}\n"));
+            for harness in adapter::harnesses() {
+                let given = account
+                    .as_ref()
+                    .and_then(|account| given(account, harness.id));
+                let prepared = core
+                    .prepare(
+                        harness.id, &project, None, None, None, None, None, None, given, None,
+                        None, false, false, None, None, false, &vars,
+                    )
+                    .unwrap();
+                let mut env: Vec<String> = prepared
+                    .command
+                    .iter_full_env_as_str()
+                    .filter(|(key, _)| key.ends_with("_DIR") || key.ends_with("_HOME"))
+                    .map(|(key, value)| format!("{} env {key}={value}", harness.id))
+                    .collect();
+                env.sort();
+                for line in env {
+                    out.push_str(&pinned_path(&home, Path::new(&line)));
+                    out.push('\n');
+                }
+            }
+        }
+        assert_eq!(out, include_str!("../fixtures/accounts/launch.txt"));
+    }
 }

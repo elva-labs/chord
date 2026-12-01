@@ -4848,4 +4848,85 @@ mod tests {
         // A harness not described keeps nothing.
         assert!(last_chosen(&json!({ "gemini": { "mode": "default" } })).is_err());
     }
+
+    /// The directory an account names for a harness, as the core reads it.
+    fn given<'a>(account: &'a Account, harness: &str) -> Option<&'a str> {
+        match harness {
+            "claude-code" => account.claude.as_deref(),
+            "codex" => account.codex.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// Each account of the settings by name, with the directory it names
+    /// for each harness the core describes, or none.
+    fn accounts_read(settings: &Settings) -> String {
+        let mut out = String::new();
+        for (name, account) in &settings.accounts.list {
+            out.push_str(name);
+            for harness in crate::adapter::harnesses() {
+                out.push_str(&format!(" {}={:?}", harness.id, given(account, harness.id)));
+            }
+            out.push('\n');
+        }
+        out.push_str(&format!(
+            "everywhere={:?} overrides={:?}\n",
+            settings.accounts.everywhere, settings.accounts.overrides
+        ));
+        out
+    }
+
+    /// The accounts the pins write: none, then one with both directories,
+    /// one with Claude Code's alone, one with Codex's alone, one under the
+    /// home itself and one with Windows paths, as the window sends them.
+    fn pinned_accounts() -> Vec<(&'static str, Value)> {
+        vec![
+            (
+                "default only",
+                json!({ "list": {}, "everywhere": null, "overrides": {} }),
+            ),
+            (
+                "named",
+                json!({
+                    "list": {
+                        "Both": { "claude": "~/.claude-work", "codex": "~/.codex-work" },
+                        "Claude alone": { "claude": "~/.claude-solo", "codex": null },
+                        "Codex alone": { "claude": null, "codex": "~/.codex-solo" },
+                        "Home": { "claude": "~", "codex": "~/.codex-home" },
+                        "Windows": { "claude": "C:\\Users\\ada\\.claude-win", "codex": "D:\\codex" }
+                    },
+                    "everywhere": "Both",
+                    "overrides": { "/home/ada/toy": null, "/home/ada/win": "Windows" }
+                }),
+            ),
+        ]
+    }
+
+    /// The settings file each set of accounts is written as, whole, and the
+    /// accounts it reads back as.
+    #[test]
+    fn the_file_written_for_each_set_of_accounts_is_as_pinned() {
+        let mut out = String::new();
+        for (case, accounts) in pinned_accounts() {
+            let home = home("accounts-pin");
+            let store = Store::new(&home, Arc::new(Recorder::default()));
+            store.set(&json!({ "accounts": accounts })).unwrap();
+            let text = std::fs::read_to_string(store.path()).unwrap();
+            out.push_str(&format!("== {case}\n{text}-- read back\n"));
+            out.push_str(&accounts_read(&parse(&text).unwrap()));
+        }
+        assert_eq!(out, include_str!("../fixtures/accounts/written.txt"));
+    }
+
+    /// A file as beta 14 writes it reads with the accounts and directories
+    /// it names, and nothing set aside.
+    #[test]
+    fn a_file_beta_14_wrote_reads_with_its_accounts_as_pinned() {
+        let read = parse(include_str!("../fixtures/accounts/beta-14.json")).unwrap();
+        assert!(read.unread_entries.is_empty(), "{:?}", read.unread_entries);
+        assert_eq!(
+            accounts_read(&read),
+            include_str!("../fixtures/accounts/beta-14-read.txt")
+        );
+    }
 }

@@ -1,0 +1,6 @@
+Both claude-code=Some("~/.claude-work") codex=Some("~/.codex-work")
+Claude alone claude-code=Some("~/.claude-solo") codex=None
+Codex alone claude-code=None codex=Some("~/.codex-solo")
+Home claude-code=Some("~") codex=Some("~/.codex-home")
+Windows claude-code=Some("C:\\Users\\ada\\.claude-win") codex=Some("D:\\codex")
+everywhere=Some("Both") overrides={"/home/ada/toy": None, "/home/ada/win": Some("Windows")}

@@ -20,6 +20,7 @@ import {
   slug,
   suggest,
 } from "$lib/accounts.svelte";
+import { HARNESSES } from "$lib/harness.svelte";
 
 const sent: unknown[] = [];
 
@@ -208,5 +209,35 @@ describe("taking the core's word", () => {
     adoptAccounts(undefined);
     expect(names()).toEqual([]);
     expect(accountOf(A)).toBeNull();
+  });
+});
+
+/** The accounts the pins hold, as the core hands them to the window. */
+const PINNED = {
+  Both: { claude: "~/.claude-work", codex: "~/.codex-work" },
+  "Claude alone": { claude: "~/.claude-solo", codex: null },
+  "Codex alone": { claude: null, codex: "~/.codex-solo" },
+  Home: { claude: "~", codex: "~/.codex-home" },
+  Windows: { claude: "C:\\Users\\ada\\.claude-win", codex: "D:\\codex" },
+};
+
+describe("the directory an account names for each harness", () => {
+  it("is the one the account holds for it, else the harness's own", () => {
+    adoptAccounts({ list: PINNED, everywhere: null, overrides: {} });
+    const read: Record<string, Record<string, string | undefined>> = {};
+    for (const name of [null, ...names(), "Gone"]) {
+      const dirs: Record<string, string | undefined> = {};
+      for (const harness of HARNESSES) dirs[harness] = dirFor(name, harness);
+      read[name ?? OWN_LABEL] = dirs;
+    }
+    expect(read).toEqual({
+      Default: { "claude-code": undefined, codex: undefined },
+      Both: { "claude-code": "~/.claude-work", codex: "~/.codex-work" },
+      "Claude alone": { "claude-code": "~/.claude-solo", codex: undefined },
+      "Codex alone": { "claude-code": undefined, codex: "~/.codex-solo" },
+      Home: { "claude-code": "~", codex: "~/.codex-home" },
+      Windows: { "claude-code": "C:\\Users\\ada\\.claude-win", codex: "D:\\codex" },
+      Gone: { "claude-code": undefined, codex: undefined },
+    });
   });
 });
