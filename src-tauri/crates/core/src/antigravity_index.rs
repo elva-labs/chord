@@ -21,8 +21,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use rusqlite::types::ValueRef;
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::Connection;
 
+use crate::foreign_db::open_read_only;
 use crate::transcripts::{epoch_seconds, tidy, Transcript};
 
 /// Antigravity CLI's own folder, under its folder in the home.
@@ -51,28 +52,10 @@ const KNOWN: [&str; 9] = [
 ];
 
 /// The index under `dir`, Antigravity CLI's folder in the home, opened so
-/// that reading it writes nothing beside it. The index keeps a write-ahead
-/// log while Antigravity CLI has it open and removes it when it closes.
-/// With no log beside it, nothing is mid-write, and the file is opened as
-/// immutable, which takes no lock and makes no file. With one, a read-only
-/// open uses the log and the shared memory already there. None where the
-/// index is not there or cannot be opened.
+/// that reading it writes nothing beside it. None where the index is not
+/// there or cannot be opened.
 fn open(dir: &Path) -> Option<Connection> {
-    let path = dir.join(CLI_DIR).join(INDEX);
-    if !path.is_file() {
-        return None;
-    }
-    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let mut log = path.clone().into_os_string();
-    log.push("-wal");
-    let connection = if Path::new(&log).exists() {
-        Connection::open_with_flags(&path, flags)
-    } else {
-        let mut uri = url::Url::from_file_path(&path).ok()?;
-        uri.set_query(Some("mode=ro&immutable=1"));
-        Connection::open_with_flags(uri.as_str(), flags | OpenFlags::SQLITE_OPEN_URI)
-    }
-    .ok()?;
+    let connection = open_read_only(&dir.join(CLI_DIR).join(INDEX))?;
     connection.busy_timeout(BUSY_WAIT).ok()?;
     Some(connection)
 }
