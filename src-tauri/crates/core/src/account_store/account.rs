@@ -13,6 +13,7 @@ use crate::account_crypto::rotation::{ChainEnd, RemovedDevices};
 use crate::account_crypto::wire::Id;
 
 /// The tokens of a signed-in device. The two are saved together.
+#[derive(Clone)]
 pub struct Tokens {
     access: Zeroizing<String>,
     access_expires: u64,
@@ -80,8 +81,13 @@ impl fmt::Debug for PendingKeys {
     }
 }
 
-/// Everything kept under one account's id. A part is `None` until it is
-/// first saved.
+/// Device keys saved before their registration request is sent.
+pub(crate) struct PendingDevice {
+    pub device: Id,
+    pub keys: DeviceKeys,
+}
+
+/// Everything kept under one account's id. A part is `None` until first saved.
 pub struct Account {
     pub(super) id: Id,
     pub(super) key: Option<AccountKey>,
@@ -95,6 +101,7 @@ pub struct Account {
     pub(super) profile: Option<Profile>,
     pub(super) pending: Option<PendingKeys>,
     pub(super) key_unshown: bool,
+    pub(crate) pending_device: Option<PendingDevice>,
     /// Fields a later version wrote, saved again as they were read.
     pub(super) unknown: Vec<(u8, Zeroizing<Vec<u8>>)>,
 }
@@ -115,6 +122,7 @@ impl Account {
             pending: None,
             key_unshown: false,
             unknown: Vec::new(),
+            pending_device: None,
         }
     }
 
@@ -253,6 +261,7 @@ impl Account {
     /// included so that the next sign-in can remove it, and the profile so
     /// that the user can be told whose account to sign in to again.
     pub fn drop_session(&mut self) {
+        self.pending_device = None;
         self.tokens = None;
         self.device_keys = None;
     }

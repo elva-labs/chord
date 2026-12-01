@@ -896,3 +896,54 @@ fn debug_shows_no_pending_secret() {
         assert!(!shown.to_lowercase().contains(&hex), "{byte}");
     }
 }
+
+/// The removed-device field is part of version 1, including in the build
+/// before machine removal. A minimal frozen record names device 3.
+const REMOVAL_RECORD: &str = "434841430100000033010000001001010101010101010101010101010101060000000400000000070000001003030303030303030303030303030303";
+
+#[test]
+fn removed_ids_read_in_both_record_versions_without_new_fields() {
+    let bytes = hex::decode(REMOVAL_RECORD).unwrap();
+    let mut record = record::decode_account(&id(1), &bytes).unwrap();
+    assert!(record.removed().contains(&id(3)));
+    assert_eq!(state(&record), bytes);
+    // The preceding build knows all three tags and writes the same frame.
+    let fields = record::fields(&bytes);
+    assert_eq!(
+        fields.iter().map(|(tag, _)| *tag).collect::<Vec<_>>(),
+        [1, 6, 7]
+    );
+    assert_eq!(framed(&fields), bytes);
+    let mut removed = RemovedDevices::default();
+    removed.insert(id(4));
+    record.remember_removed(&removed);
+    let written = state(&record);
+    let read = record::decode_account(&id(1), &written).unwrap();
+    assert!(read.removed().contains(&id(3)) && read.removed().contains(&id(4)));
+}
+
+const PENDING_DEVICE_RECORD: &str = "43484143010000007801000000100101010101010101010101010101010106000000040000000007000000000d000000500303030303030303030303030303030311111111111111111111111111111111111111111111111111111111111111112222222222222222222222222222222222222222222222222222222222222222";
+
+#[test]
+fn pending_registration_reads_in_the_build_before_and_survives_its_write() {
+    let bytes = hex::decode(PENDING_DEVICE_RECORD).unwrap();
+    let record = record::decode_account(&id(1), &bytes).unwrap();
+    let pending = record.pending_device.as_ref().unwrap();
+    assert_eq!(pending.device, id(3));
+    assert_eq!(*pending.keys.secret_bytes().0, [0x11; 32]);
+    assert_eq!(*pending.keys.secret_bytes().1, [0x22; 32]);
+    assert_eq!(state(&record), bytes);
+    let fields = record::fields(&bytes);
+    let (known, new): (Vec<_>, Vec<_>) = fields.iter().partition(|(tag, _)| *tag <= 12);
+    let mut previous = record::decode_account(&id(1), &framed(&known)).unwrap();
+    assert!(previous.pending_device.is_none());
+    previous.unknown = new
+        .iter()
+        .map(|(tag, value)| (*tag, Zeroizing::new(value.to_vec())))
+        .collect();
+    assert_eq!(state(&previous), bytes);
+    let mut read = record::decode_account(&id(1), &state(&previous)).unwrap();
+    assert_eq!(read.pending_device.as_ref().unwrap().device, id(3));
+    read.drop_session();
+    assert!(read.pending_device.is_none());
+}
