@@ -414,19 +414,16 @@ fn settle_as(
     registered: Option<Id>,
 ) -> Result<Keys, Error> {
     let (answer, _) = store.update_waiting(account, |record| {
-        let Some(pending) = record.pending_keys() else {
+        // A failure below saves nothing, so the keys taken stay pending.
+        let Some(pending) = record.take_pending_keys() else {
             return Ok(Change::Leave(held_or_not(record, account, &keys)));
         };
         let secrets = pending.key.derive(account);
         if secrets.aspk() != keys.aspk {
-            record.take_pending_keys();
             return Ok(Change::Save(held_or_not(record, account, &keys)));
         }
         let epoch_keys =
             keyring::open(&secrets.kek, account, &keys.keyring, record.highest_seen())?;
-        let pending = record
-            .take_pending_keys()
-            .expect("the pending keys were there");
         debug_assert!(
             record.key().is_none(),
             "keys are pending only without a key"

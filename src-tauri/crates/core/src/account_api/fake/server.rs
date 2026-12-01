@@ -163,6 +163,11 @@ impl State {
                     },
                 )
             }
+            (Method::Delete, ["devices", "me"]) => {
+                self.removed.insert(did);
+                self.devices.remove(&did);
+                json(204, &())
+            }
             (Method::Delete, ["devices", id]) => {
                 let id: Id = id.parse().unwrap();
                 self.removed.insert(id);
@@ -284,5 +289,41 @@ impl State {
         };
         self.devices.insert(did, device.clone());
         json(201, &device)
+    }
+}
+
+/// Holds the first request `matches` picks until released, with no lock
+/// held, so that another thread can go on meanwhile.
+pub(crate) struct Gate {
+    reached: std::sync::mpsc::Receiver<()>,
+    release: std::sync::mpsc::Sender<()>,
+}
+
+impl Gate {
+    pub(crate) fn on(
+        server: &Server,
+        matches: impl Fn(&Sent) -> bool + Send + Sync + 'static,
+    ) -> Gate {
+        let (reach, reached) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let held = std::sync::Mutex::new(Some((reach, released)));
+        server.hook(move |sent| {
+            if matches(sent) {
+                let taken = held.lock().unwrap().take();
+                if let Some((reach, released)) = taken {
+                    reach.send(()).unwrap();
+                    released.recv().unwrap();
+                }
+            }
+        });
+        Gate { reached, release }
+    }
+
+    pub(crate) fn reached(&self) {
+        self.reached.recv().unwrap();
+    }
+
+    pub(crate) fn release(&self) {
+        self.release.send(()).unwrap();
     }
 }

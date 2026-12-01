@@ -11,8 +11,9 @@
 
 use std::path::{Path, PathBuf};
 
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::Connection;
 
+use crate::foreign_db::open_read_only;
 use crate::transcripts::{epoch_seconds, last_in_tail, tidy, Transcript};
 
 /// The newest state database by schema number: Codex bumps the number when
@@ -36,11 +37,7 @@ fn state_db(codex_home: &Path) -> Option<PathBuf> {
 
 fn open(codex_home: &Path) -> Option<Connection> {
     let path = state_db(codex_home)?;
-    Connection::open_with_flags(
-        path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .ok()
+    open_read_only(&path)
 }
 
 /// A thread as listed. Sessions run non-interactively (`codex exec`) are left
@@ -779,5 +776,32 @@ mod tests {
             .unwrap();
         assert!(list(&dir, Path::new(P)).is_empty());
         assert_eq!(started_since(&dir, Path::new(P), 0), None);
+    }
+
+    /// The names in a folder, sorted.
+    fn names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    // The index is Codex's own. Listing from a database in WAL mode that no
+    // one has open must leave its folder as it was.
+    #[test]
+    fn listing_from_a_wal_index_leaves_no_files_in_codex_folder() {
+        let dir = codex_home("wal");
+        seed(&dir, 5, &[("a", P, "", "one", "hello", 1, 100, 0, "cli")]);
+        let connection = Connection::open(dir.join("state_5.sqlite")).unwrap();
+        connection
+            .pragma_update(None, "journal_mode", "WAL")
+            .unwrap();
+        drop(connection);
+        assert_eq!(names(&dir), ["state_5.sqlite"]);
+        assert_eq!(list(&dir, Path::new(P)).len(), 1);
+        assert!(started_since(&dir, Path::new(P), 0).is_some());
+        assert_eq!(names(&dir), ["state_5.sqlite"]);
     }
 }
