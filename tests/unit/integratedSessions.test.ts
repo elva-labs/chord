@@ -56,7 +56,7 @@ import {
   unansweredNote,
 } from "$lib/instructions";
 import { leftOutOf, resetSenders, typedOf } from "$lib/senders.svelte";
-import type { IntegratedImage } from "$lib/core";
+import type { HarnessId, IntegratedImage } from "$lib/core";
 import { stateWord } from "$lib/orchestrator.svelte";
 import { setAgentsOn, switches } from "$lib/switches.svelte";
 import { forgetAgentRow, keepLastAgent, lastAgent } from "$lib/sessionAgents.svelte";
@@ -318,6 +318,19 @@ describe("a row at rest whose conversation went cold and large", () => {
     expect(await goOnIfCold(key, Date.now(), true)).toBe(false);
     expect(asked).toBe(1);
     expect(handleOf(key)).toBe(handle);
+  });
+
+  it("never asks for a harness whose records do not go on from notes", async () => {
+    judging();
+    const session = create(PROJECT, null, "antigravity" as HarnessId, null, null, null, null, undefined, "integrated");
+    await launch(session.key);
+    const handle = handleOf(session.key)!;
+    fake.emit(handle, { type: "context", used: 400_000, size: 1_000_000 });
+    await settled();
+    expect(await goOnIfCold(session.key, Date.now(), true)).toBe(false);
+    expect(linkFor(session.key).restarting).toBe(false);
+    expect(asked).toBe(0);
+    expect(handleOf(session.key)).toBe(handle);
   });
 
   it("asks once for a message to a cold row, which goes to the run that went on", async () => {
