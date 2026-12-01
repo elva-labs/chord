@@ -1657,7 +1657,7 @@ fn a_message_is_steered_into_the_turn_that_runs_and_taken_once_codex_answers() {
     assert!(reading.events.is_empty());
     assert_eq!(
         reading.unsteered,
-        [(M1.to_string(), "turn is not steerable".to_string())]
+        [(M1.to_string(), Some("turn is not steerable".to_string()))]
     );
 }
 
