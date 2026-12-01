@@ -162,7 +162,7 @@ fn it_is_described_and_found_by_its_id() {
     assert_eq!(adapter.harness().product, "Antigravity CLI");
     assert_eq!(adapter.harness().binary, "agy");
     assert!(!adapter.takes_id());
-    assert!(adapter.integrated().is_none());
+    assert_eq!(adapter.integrated().unwrap().name(), "antigravity");
     assert!(adapter.records().is_some());
     assert!(adapter.installer().is_some());
     assert!(adapter.limits().is_some());
@@ -173,8 +173,11 @@ fn it_is_described_and_found_by_its_id() {
     // No hooks are installed for it on Windows, so its turns are not heard.
     assert_eq!(caps.heard, !cfg!(windows));
     assert!(!caps.forgets_instructions && !caps.reports_mode);
-    assert!(caps.titles && caps.turn_models);
-    assert!(!caps.integrated && !caps.acp && !caps.title_from_terminal);
+    // It runs as a conversation over ACP, which titles it and takes a
+    // message into a running turn.
+    assert!(caps.integrated && caps.acp && caps.titles && !caps.title_from_terminal);
+    assert!(caps.turn_models);
+    assert_eq!(caps.send_now, crate::adapter::SendNow::Steers);
     assert!(!adapter.harness().takes_account_dir());
 }
 

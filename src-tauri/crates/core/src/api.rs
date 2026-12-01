@@ -4082,6 +4082,124 @@ mod tests {
     }
 
     #[test]
+    fn an_antigravity_conversation_is_refused_without_its_entry_in_a_team_or_untrusted() {
+        let home = Scratch::new("api-integrated-agy");
+        let folder = home.join("project");
+        std::fs::create_dir_all(&folder).unwrap();
+        let core = Core {
+            settings: Some(Arc::new(crate::settings::Store::new(
+                &home,
+                Arc::new(Recorder::default()),
+            ))),
+            ..core_at(&home)
+        };
+        let start_as = |token: &str,
+                        instructions: Option<&str>,
+                        team: Option<&str>,
+                        joining: Option<crate::run::Joining>| {
+            core.integrated_start(
+                "antigravity",
+                &folder,
+                None,
+                None,
+                Some(token),
+                None,
+                None,
+                None,
+                None,
+                None,
+                instructions,
+                false,
+                false,
+                None,
+                None,
+                None,
+                None,
+                false,
+                None,
+                team,
+                joining,
+            )
+            .err()
+        };
+        let start = |instructions: Option<&str>, joining: Option<crate::run::Joining>| {
+            start_as("the-token", instructions, None, joining)
+        };
+        let workflow = Some("1. Direct the work.");
+        assert_eq!(start(workflow, None).as_deref(), Some(NO_TOOLS));
+        std::fs::create_dir_all(hook::daemon_path(&home).parent().unwrap()).unwrap();
+        crate::executable::write(hook::daemon_path(&home), "#!/bin/sh\n").unwrap();
+        assert_eq!(
+            start(workflow, None).as_deref(),
+            Some(crate::antigravity::ANTIGRAVITY_NO_TOOLS)
+        );
+        let no_runs = Some(crate::antigravity::ANTIGRAVITY_NO_RUNS);
+        let joining = crate::run::Joining {
+            by: "lead-token".into(),
+            agent: "antigravity".into(),
+            brief: String::new(),
+        };
+        assert_eq!(start(None, Some(joining)).as_deref(), no_runs);
+        // Nor as a lead with a team, which is told it, before the tools.
+        assert_eq!(
+            start_as("the-token", None, Some(crate::team::QUICK_FIX), None).as_deref(),
+            no_runs
+        );
+        assert_eq!(crate::run::state(&home, "the-token").unwrap(), None);
+        // Nor started again under a token a run has as its lead or a
+        // member, with agents switched on or off.
+        let team = crate::team::shipped()
+            .into_iter()
+            .find(|team| team.name == crate::team::QUICK_FIX)
+            .unwrap();
+        crate::run::begin(&home, "a-lead", &team, &folder).unwrap();
+        crate::run::join(
+            &home,
+            "a-lead",
+            "a-member",
+            "Developer",
+            &folder,
+            None,
+            false,
+            "",
+        )
+        .unwrap();
+        let settings = crate::settings::settings_path(&home);
+        std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+        for on in [true, false] {
+            std::fs::write(&settings, format!(r#"{{ "agentsOn": {on} }}"#)).unwrap();
+            for token in ["a-lead", "a-member"] {
+                assert_eq!(
+                    start_as(token, None, None, None).as_deref(),
+                    no_runs,
+                    "{token}, agents on: {on}"
+                );
+            }
+        }
+        std::fs::remove_file(&settings).unwrap();
+        // Alone, it is asked about the folder its user has not trusted.
+        let untrusted = start(None, None).unwrap();
+        assert!(
+            untrusted.starts_with(crate::integrated::UNTRUSTED),
+            "{untrusted}"
+        );
+        // With the entry, a workflow is refused only for the folder.
+        let config = home.join(".gemini/config");
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::write(
+            config.join("mcp_config.json"),
+            serde_json::json!({"mcpServers": {"chord": {"command": hook::daemon_path(&home)}}})
+                .to_string(),
+        )
+        .unwrap();
+        let untrusted = start(workflow, None).unwrap();
+        assert!(
+            untrusted.starts_with(crate::integrated::UNTRUSTED),
+            "{untrusted}"
+        );
+    }
+
+    #[test]
     fn a_session_file_is_made_new_for_its_owner_alone_and_goes_with_the_session() {
         let home = Scratch::new("api-session-files");
         let mut files = SessionFiles::default();

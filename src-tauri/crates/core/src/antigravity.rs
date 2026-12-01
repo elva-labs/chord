@@ -1,4 +1,6 @@
-//! Antigravity CLI, run full-screen in a terminal as `agy`.
+//! Antigravity CLI, run full-screen in a terminal as `agy`, or as a
+//! conversation in Chord as `agy acp`, which [`crate::acp_profiles`]
+//! describes.
 //!
 //! It mints a fresh conversation's id itself, and resumes one with
 //! `--conversation <id>`. The model goes with `--model`, the mode with
@@ -19,7 +21,7 @@ use std::path::{Path, PathBuf};
 
 use crate::adapter::{
     name_session, plain_mode, prepare, program, AgentAdapter, AntigravityExtras, Caps, Extras,
-    ExtrasCtx, Harness, LaunchCtx, PermissionMode, Surface, TerminalCtx, Watch, WatchCtx,
+    ExtrasCtx, Harness, LaunchCtx, PermissionMode, SendNow, Surface, TerminalCtx, Watch, WatchCtx,
 };
 use crate::antigravity_install::{ANTIGRAVITY_INSTALLER, START_VAR};
 use crate::env::find_on_path;
@@ -98,10 +100,11 @@ pub(crate) const ANTIGRAVITY_MODES: &[PermissionMode] = &[
 /// an account names no directory for it: a session runs on the user's own
 /// login whatever account the project is on.
 ///
-/// Of the capabilities, `mints_own_id`, `resumable`, `titles`,
-/// `turn_models` and `heard` are true, `heard` only off Windows, where
-/// Chord installs no hooks for it, as [`crate::antigravity_install`] says.
-/// Every other is false, or the side [`Caps::NONE`] takes:
+/// Of the capabilities, `mints_own_id`, `resumable`, `integrated`, `acp`,
+/// `titles`, `turn_models` and `heard` are true, `heard` only off Windows,
+/// where Chord installs no hooks for it, as [`crate::antigravity_install`]
+/// says, and `send_now` steers. Every other is false, or the side
+/// [`Caps::NONE`] takes:
 ///
 /// - It mints a fresh conversation's id. Chord's `SessionStart` hook tells
 ///   it with the first prompt, and the terminal's watch hands it to the
@@ -114,14 +117,21 @@ pub(crate) const ANTIGRAVITY_MODES: &[PermissionMode] = &[
 ///   [`crate::antigravity_install`] sets out, hear a turn begin and end,
 ///   and the terminal's own messages a permission and a cancelled turn. So
 ///   `heard` is true.
+/// - It runs as a conversation, `agy acp` driven over ACP as
+///   [`crate::acp_profiles::ANTIGRAVITY`] says, on every platform: a
+///   conversation needs none of the hooks, and without the tool server's
+///   entry, which Windows does not get, it runs without Chord's tools and
+///   says so. Its id comes with `session/new`. A conversation says its
+///   mode, model and effort, asks permissions and questions, takes images,
+///   gives usage and context and a title of its own, and takes a message
+///   while a turn runs into that turn. It cannot go back.
 /// - Its records are read: the past conversations of a project and their
 ///   titles from its index, each conversation's history, with the model
 ///   each turn ran on, from its readable record, and the account's usage
 ///   limits from its `/usage` command.
-/// - No mode, usage per turn or subagent is read of it, since its hooks
-///   and its records say none of them.
-/// - It runs only in a terminal: there is no integrated session, nothing
-///   driven over ACP, no slash commands listed and no going back.
+/// - In a terminal no mode, usage per turn or subagent is read of it,
+///   since its hooks and its records say none of them. Its slash commands
+///   are not listed.
 /// - It names the terminal by its state, which is no name the user gave, so
 ///   `title_from_terminal` is false.
 /// - Chord lists none of its models, so a start names one only where the
@@ -139,8 +149,11 @@ pub static ANTIGRAVITY_HARNESS: Harness = Harness {
     caps: Caps {
         mints_own_id: true,
         resumable: true,
+        integrated: true,
+        acp: true,
         titles: true,
         turn_models: true,
+        send_now: SendNow::Steers,
         heard: !cfg!(windows),
         ..Caps::NONE
     },
@@ -329,6 +342,10 @@ impl AgentAdapter for Antigravity {
 
     fn installer(&self) -> Option<&'static dyn crate::installer::Installer> {
         Some(&ANTIGRAVITY_INSTALLER)
+    }
+
+    fn integrated(&self) -> Option<&'static dyn crate::integrated::Protocol> {
+        Some(&crate::acp_profiles::ANTIGRAVITY_ACP)
     }
 
     /// Whether the session's folder has the user's trust, as

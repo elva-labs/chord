@@ -1407,8 +1407,10 @@ fn an_error_answer_to_initialize_ends_the_session_as_not_signed_in_where_it_says
         "drain".to_string(),
     ]
     .join("\n");
-    let (error, _) = refused_start("init-auth", &scenario, false);
+    let (error, stdin) = refused_start("init-auth", &scenario, false);
     assert_eq!(error["kind"], "notLoggedIn");
+    // Chord never signs the agent in, which may open a browser.
+    assert!(!stdin.iter().any(|line| line["method"] == "authenticate"));
     assert!(error["message"]
         .as_str()
         .unwrap()

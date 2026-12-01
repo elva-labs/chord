@@ -521,13 +521,13 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
     turnUsage: false,
     forgetsInstructions: false,
   };
-  /** Antigravity CLI, which runs only in a terminal and mints its own
-      conversation's id, which Chord's hooks tell it. */
+  /** Antigravity CLI, which mints its own conversation's id, which Chord's
+      hooks tell it in a terminal, and runs as a conversation over ACP. */
   const ANTIGRAVITY_CAPS: HarnessCaps = {
     resumable: true,
     titles: true,
-    acp: false,
-    integrated: false,
+    acp: true,
+    integrated: true,
     mintsOwnId: true,
     turnSource: "hooks",
     heard: true,
@@ -542,7 +542,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
     titleFromTerminal: false,
     commands: false,
     turnModels: true,
-    sendNow: "interrupts",
+    sendNow: "steers",
     turnUsage: false,
     forgetsInstructions: false,
   };
