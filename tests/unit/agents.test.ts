@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { InstalledAgent, OwnAgent } from "$lib/core";
+import type { HarnessId, InstalledAgent, OwnAgent } from "$lib/core";
+import { heardCatalog, resetCatalogs } from "$lib/modelCatalog.svelte";
 
 const sent: unknown[] = [];
 /** What the core answers the next change with: null keeps it. */
@@ -301,6 +302,21 @@ describe("the efforts an agent names", () => {
     expect(agentEfforts("codex")).toEqual(["minimal", "low", "medium", "high", "xhigh"]);
     expect(agentEfforts(null)).toEqual(agentEfforts("claude-code"));
     expect(agentEfforts("claude-code")).toContain("max");
+  });
+
+  it("are, on a harness that lists its models, those its list says the model takes", () => {
+    const agy = "antigravity" as HarnessId;
+    resetCatalogs();
+    expect(agentEfforts(agy, "gemini-neon")).toEqual([]);
+    heardCatalog(agy, null, null, [
+      { value: "gemini-neon", name: "Gemini Neon", efforts: ["low", "medium", "high", "xhigh"] },
+      { value: "gemini-flat", name: "Gemini Flat", efforts: [] },
+    ]);
+    expect(agentEfforts(agy, "gemini-neon")).toEqual(["low", "medium", "high", "xhigh"]);
+    expect(agentEfforts(agy, "gemini-flat")).toEqual([]);
+    expect(agentEfforts(agy, "unlisted")).toEqual([]);
+    expect(agentEfforts(agy)).toEqual([]);
+    resetCatalogs();
   });
 });
 

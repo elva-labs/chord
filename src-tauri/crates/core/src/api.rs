@@ -3263,6 +3263,38 @@ mod tests {
         assert_eq!(judged.briefing, None);
     }
 
+    /// A harness says it goes on from notes exactly where its records, asked
+    /// to go on from a stored conversation's notes, do.
+    #[test]
+    fn a_harness_goes_on_from_notes_exactly_where_its_records_do() {
+        let home = Scratch::new("api-goes-on-from-notes");
+        let (codex, _) = codex_account(&home, Some(CODEX_INDEX));
+        let project = home.path();
+        let claude = home
+            .path()
+            .join(".claude")
+            .join("projects")
+            .join(crate::transcripts::folder_name(project));
+        std::fs::create_dir_all(&claude).unwrap();
+        std::fs::write(
+            claude.join("thread.jsonl"),
+            r#"{"type":"user","timestamp":"2026-01-02T08:00:00.000Z","message":{"role":"user","content":"Build the importer."}}"#.to_string() + "\n",
+        )
+        .unwrap();
+        let core = core_at(&home);
+        for harness in adapter::harnesses() {
+            let dir = (harness.id == "codex").then(|| codex.to_str().unwrap());
+            let taken = core
+                .taken_up(harness.id, project, None, "thread", dir, "token", true)
+                .unwrap();
+            assert_eq!(
+                taken.goes_on, harness.caps.goes_on_from_notes,
+                "{}",
+                harness.id
+            );
+        }
+    }
+
     /// A cold and large Codex conversation whose rollout the account's
     /// thread index does not lead to is resumed whole.
     fn resumed_whole_without_its_index(name: &str, index: Option<&str>) {

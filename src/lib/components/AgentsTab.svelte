@@ -214,11 +214,12 @@
   }
 
   // The harnesses whose models the editor offers: those installed that run
-  // as a conversation, since an agent applies only there, and the one the
-  // agent names so its model can be shown.
+  // as a conversation, since an agent applies only there, and that have a
+  // model to offer, which one Chord knows no list for has not; and the one
+  // the agent names so its model can be shown.
   const harnesses = $derived(
     offeredHarnesses(installed(), draft.model === null ? [] : [draft.model.harness]).filter(
-      (id) => capsOf(id).integrated || id === draft.model?.harness,
+      (id) => id === draft.model?.harness || (capsOf(id).integrated && modelsOf(id).length > 0),
     ),
   );
 
@@ -245,10 +246,10 @@
     draft.model = chosen === null ? null : { harness: chosen.agent, model: chosen.model };
   }
 
-  /** The efforts the menu offers: the harness's, then the agent's own
-      where they do not hold it. */
+  /** The efforts the menu offers: those the model takes, then the agent's
+      own where they do not hold it. */
   const efforts = $derived.by(() => {
-    const known = agentEfforts(draft.model?.harness ?? null);
+    const known = agentEfforts(draft.model?.harness ?? null, draft.model?.model ?? null);
     return draft.effort === null || known.includes(draft.effort) ? known : [...known, draft.effort];
   });
 

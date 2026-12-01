@@ -1229,9 +1229,10 @@ workflow.
 
 A slash typed as the first thing in the composer opens a menu over the
 thread of the harness's slash commands, then its skills, for a harness that
-lists them, as Claude Code does; Codex lists none, so there a slash is
-text. Each shows its argument hint, what it does, and where it comes from:
-built in, a project, the user, a plugin or an MCP server. Typing narrows
+lists them, as Claude Code and Antigravity CLI do; Codex lists none, so
+there a slash is text. Each shows its argument hint, what it does, and
+where it comes from: built in, a project, the user, a plugin or an MCP
+server. Typing narrows
 the list to names that begin with what was typed, then names with a later
 word that does, and marks the letters that match; the first is marked.
 Taking one puts it in the composer with a space after it, and its argument
@@ -1242,12 +1243,15 @@ a slash is not sent. A word nothing matches is said to go as a message,
 and the menu closes at the first space. Which entries are skills the harness
 says when its first turn starts, so until then those that are not its own
 are listed as skills. An MCP server's prompt is offered by the name a
-message gives it, which starts with `mcp__`. The compact command does not
-go as a message: the conversation is compacted through the harness's own
-compaction, with any words after the command for the summary to keep, and
-while a turn runs the composer says it waits for the turn to end. A
-compaction that fails says so in the thread, with the harness's reason, and
-words that could not be sent to compact go back in the composer.
+message gives it, which starts with `mcp__`. For a harness Chord can ask to
+compact, as Claude Code, the compact command does not go as a message: the
+conversation is compacted through the harness's own compaction, with any
+words after the command for the summary to keep, and while a turn runs the
+composer says it waits for the turn to end. A compaction that fails says
+so in the thread, with the harness's reason, and words that could not be
+sent to compact go back in the composer. Antigravity CLI is not asked to
+compact: it compacts by itself, and its own compact command, which it
+lists, goes to it as any of its commands does.
 
 An `@` typed at the start of the composer or after a space opens the
 project's files in the same kind of menu: the changed files first, with
@@ -1335,7 +1339,9 @@ saying the agent did not go on from the command and why, and what waited
 goes on.
 
 A session at rest goes back to before one of the user's own messages, as
-[sessions in Chord](../integrated.md#going-back) describes. Esc twice within a
+[sessions in Chord](../integrated.md#going-back) describes, where its
+harness can go back; Antigravity CLI cannot, so its conversations offer
+none of what follows. Esc twice within a
 moment in its empty composer, or Go back to an earlier message in the
 palette, opens a list over the composer of the user's own messages the
 harness keeps, oldest first, with the newest marked; a first Esc says what a

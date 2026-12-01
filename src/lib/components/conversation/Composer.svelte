@@ -60,7 +60,16 @@
     toList,
   } from "$lib/rewind.svelte";
   import { pieces } from "$lib/completion";
-  import { complete, goesAsCommand, named, slashGroups, slashWord, sourceOf, waitingHint } from "$lib/slash";
+  import {
+    asksToCompact,
+    complete,
+    goesAsCommand,
+    named,
+    slashGroups,
+    slashWord,
+    sourceOf,
+    waitingHint,
+  } from "$lib/slash";
   import {
     forAgent,
     mentionSpans,
@@ -124,7 +133,8 @@
    * typing narrows them, the arrows mark one, and Tab or Enter puts it in
    * the field, its argument hint waiting after it until something is
    * typed. Escape puts the menu away and stops nothing. A message that is
-   * the compact command compacts through the agent's own compaction.
+   * the compact command asks the agent to compact, for an agent Chord can
+   * ask; another agent's own compact command goes to it as any command.
    *
    * An `@` typed at the start or after a space opens the project's files in
    * the same menu: what changed first, then the top of the project, and,
@@ -180,7 +190,7 @@
     /** The project's name, as the menu says it. */
     project?: string;
     /** The harness the session runs on. */
-    harness?: HarnessId;
+    harness: HarnessId;
     /** The name of the agent it runs on under no workflow. */
     alone?: string;
     /** The workflow the session follows, which holds its model; null for
@@ -221,7 +231,7 @@
     root = null,
     dir = "",
     project = "the project",
-    harness = "claude-code",
+    harness,
     alone = agent,
     workflow = null,
     choosable = false,
@@ -723,7 +733,7 @@
       answer: said, and sent only on a second Enter. */
   let digit = $state<string | null>(null);
   /** A message sent now would settle a question the agent waits on. */
-  let closesQuestion = $derived(harness === "claude-code" && questionsAMessageAnswers(link).length > 0);
+  let closesQuestion = $derived(capsOf(harness).messageClosesQuestions && questionsAMessageAnswers(link).length > 0);
 
   $effect(() => {
     if (reading === 0 && held && !link.restarting && link.goingBack === null) {
@@ -766,7 +776,7 @@
     digit = null;
     const asked =
       slash && link.images.length === 0 && link.files.length === 0 ? named(link.draft, commands) : null;
-    if (asked?.command.name === "compact") {
+    if (asked !== null && asksToCompact(asked.command.name, harness)) {
       // The words come back if the compaction could not be asked for.
       const typed = link.draft;
       const held = link;

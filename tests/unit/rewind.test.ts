@@ -298,6 +298,27 @@ describe("telling the agent of files put back", () => {
     }
   });
 
+  it("sends a command alone only for an agent that takes commands, Antigravity CLI's among them", async () => {
+    const plain = madeUp("plain", { integrated: true });
+    describeHarnesses([plain]);
+    await install({ mints: true, harnesses: [plain] });
+    notesFrom(() => ({ text: "Reports: B finished.", deliver: () => {}, untold: () => {} }));
+    try {
+      const agy = await started("antigravity" as HarnessId);
+      await said(agy, "One.");
+      send(agy, "/goal Ship it");
+      await settled();
+      expect(lastSent()).toBe("/goal Ship it");
+      const words = await started(plain.id);
+      await said(words, "One.");
+      send(words, "/goal Ship it");
+      await settled();
+      expect(lastSent()).toBe("Reports: B finished.\n\n/goal Ship it");
+    } finally {
+      notesFrom(() => null);
+    }
+  });
+
   it("lets go of files to tell once the conversation goes back past their message", async () => {
     const key = await started();
     await said(key, "One.");
@@ -536,8 +557,33 @@ describe("going back from the window", () => {
 });
 
 describe("a harness the window knows by its description alone", () => {
+  it("offers no going back where it says it cannot go back", async () => {
+    const stays = madeUp("stays", { integrated: true });
+    describeHarnesses([stays]);
+    await install({ mints: true, harnesses: [stays] });
+    const key = await started(stays.id);
+    await said(key, "One.");
+    await said(key, "Two.");
+    expect(canGoBack(key)).toBe(false);
+  });
+
+  it("offers going back on Claude Code, Codex and an agent that says it goes back, and not on Antigravity CLI", async () => {
+    const goes = madeUp("goes", { integrated: true, goesBack: true });
+    describeHarnesses([goes]);
+    await install({ mints: true, harnesses: [goes] });
+    const keys: Record<string, string> = {};
+    for (const agent of ["claude-code", "codex", "antigravity", goes.id] as HarnessId[]) {
+      keys[agent] = await started(agent);
+      await said(keys[agent], "One.");
+    }
+    expect(canGoBack(keys["claude-code"])).toBe(true);
+    expect(canGoBack(keys.codex)).toBe(true);
+    expect(canGoBack(keys[goes.id])).toBe(true);
+    expect(canGoBack(keys.antigravity)).toBe(false);
+  });
+
   it("goes back in the same session, keeping the files, where it says nothing of either", async () => {
-    const plain = madeUp("plain", { integrated: true });
+    const plain = madeUp("plain", { integrated: true, goesBack: true });
     describeHarnesses([plain]);
     await install({ mints: true, harnesses: [plain] });
     const key = await started(plain.id);
@@ -553,7 +599,7 @@ describe("a harness the window knows by its description alone", () => {
   });
 
   it("goes back by starting again, with the files, where it says it does", async () => {
-    const both = madeUp("both", { integrated: true, filesBack: true, restartsOnGoingBack: true });
+    const both = madeUp("both", { integrated: true, goesBack: true, filesBack: true, restartsOnGoingBack: true });
     describeHarnesses([both]);
     await install({ harnesses: [both] });
     const key = await started(both.id);
@@ -567,7 +613,7 @@ describe("a harness the window knows by its description alone", () => {
   });
 
   it("says going back can be undone, and offers Undo, where it starts again but keeps the files", async () => {
-    const restarts = madeUp("restarts", { integrated: true, restartsOnGoingBack: true });
+    const restarts = madeUp("restarts", { integrated: true, goesBack: true, restartsOnGoingBack: true });
     describeHarnesses([restarts]);
     await install({ harnesses: [restarts] });
     const key = await started(restarts.id);
@@ -586,7 +632,7 @@ describe("a harness the window knows by its description alone", () => {
   });
 
   it("says going back cannot be undone, and offers no Undo, where it puts files back without starting again", async () => {
-    const files = madeUp("files", { integrated: true, filesBack: true });
+    const files = madeUp("files", { integrated: true, goesBack: true, filesBack: true });
     describeHarnesses([files]);
     await install({ mints: true, harnesses: [files] });
     const key = await started(files.id);
