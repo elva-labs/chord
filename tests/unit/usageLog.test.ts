@@ -49,6 +49,12 @@ describe("the usage log", () => {
     ]);
   });
 
+  it("names no conversation for the core to read of a terminal Codex turn", () => {
+    logUsage(row({ agent: "codex", account: "work" }), "turn");
+    expect(logged).toHaveLength(1);
+    expect(logged[0][3]).toBeUndefined();
+  });
+
   it("names the model the agent says the session runs on, where it said one", () => {
     logUsage(row({ agent: "codex", kind: "integrated", model: null, runsOn: "gpt-6.1-sol" }), "start");
     expect(logged[0][2]).toMatchObject({ agent: "codex", model: "gpt-6.1-sol" });

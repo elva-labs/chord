@@ -6152,6 +6152,16 @@ describe("sessions told apart by their tokens", () => {
     expect(conductor.woken[second.key]).toBeUndefined();
   });
 
+  it("carries nothing kept under a folder to the one Claude Code session open there", () => {
+    const entry = (id: string) => ({ id, project: A, worktree: null, agent: "claude-code", name: null });
+    localStorage.setItem("chord.started", JSON.stringify({ [A]: [entry("kid-a")] }));
+    restartedWithTokens();
+    carryOver([{ project: A, id: "claude-a", agent: "claude-code", startIn: null }]);
+    const kept = JSON.parse(localStorage.getItem("chord.started")!) as Record<string, { id: string }[]>;
+    expect(kept["claude-a"]).toBeUndefined();
+    expect(kept[A].map((known) => known.id)).toEqual(["kid-a"]);
+  });
+
   it("carries what an earlier version kept under a folder to the one Codex session open there", async () => {
     const entry = (id: string) => ({ id, project: B, worktree: null, agent: "codex", name: null });
     localStorage.setItem("chord.started", JSON.stringify({ [A]: [entry("kid-a")], [B]: [entry("kid-b")] }));

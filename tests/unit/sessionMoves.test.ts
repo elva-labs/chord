@@ -255,6 +255,22 @@ describe("switching how an agent's sessions run", () => {
     expect(byKey(row.key)!.kind).toBe("terminal");
   });
 
+  it("asks the core of no Codex conversation whether it is held", async () => {
+    const seam = (window as unknown as { __CHORD_CORE__: Record<string, unknown> }).__CHORD_CORE__;
+    const asked: unknown[] = [];
+    seam.integratedHeld = async (options: unknown) => {
+      asked.push(options);
+      return true;
+    };
+    const row = create(PROJECT, null, "codex", null, null, null, null, undefined, "integrated");
+    await launch(row.key);
+    send(row.key, "Look at the cache");
+    fake.turn(handleOf(row.key)!, "Done.");
+    expect(byKey(row.key)!.id).not.toBeNull();
+    expect(await heldNow(byKey(row.key)!)).toBe(false);
+    expect(asked).toEqual([]);
+  });
+
   it("leaves a conversation held at a point it went back to, until a message is sent from there, and says so", async () => {
     const seam = (window as unknown as { __CHORD_CORE__: Record<string, unknown> }).__CHORD_CORE__;
     const asked: unknown[] = [];

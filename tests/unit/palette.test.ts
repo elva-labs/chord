@@ -1554,6 +1554,19 @@ describe("a Codex session's profile", () => {
     expect(sessions.all[0]).toMatchObject({ project: A, agent: "codex", kind: "integrated", profile: "fast" });
   });
 
+  it("starts Claude Code the other way under no profile", async () => {
+    harnesses.installed = ["claude-code"];
+    harnesses.integrable = ["claude-code"];
+    listed.profiles = [fast];
+    pickProfile(A, "fast");
+    workspace.active = A;
+    openCommands();
+    const outcome = choose("New session in Chord in one");
+    expect(outcome.type).toBe("close");
+    if (outcome.type === "close") await outcome.then();
+    expect(sessions.all[0]).toMatchObject({ project: A, agent: "claude-code", kind: "integrated", profile: null });
+  });
+
   it("says one setting left out of a profile in the singular", async () => {
     harnesses.installed = ["codex"];
     listed.profiles = [{ ...fast, leftOut: ["skills"] }];

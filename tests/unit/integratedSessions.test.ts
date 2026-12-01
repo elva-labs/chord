@@ -568,6 +568,17 @@ describe("a row at rest whose conversation went cold and large", () => {
     expect(wentOn(row.key)).toMatchObject({ briefing: null, spoken: true });
   });
 
+  it("starts no Codex run at rest again when a limit resets", async () => {
+    const row = create(PROJECT, null, "codex", null, null, null, null, undefined, "integrated");
+    await launch(row.key);
+    const handle = handleOf(row.key)!;
+    send(row.key, "Go");
+    fake.turn(handle, "Done.");
+    await settled();
+    expect(await goOnAfterLimit(row.key, Date.now())).toBe(false);
+    expect(handleOf(row.key)).toBe(handle);
+  });
+
   it("goes on with a Codex row as with a Claude Code one", async () => {
     const judged = judging();
     const row = create(PROJECT, null, "codex", null, null, null, null, undefined, "integrated");
@@ -2806,6 +2817,23 @@ describe("a session reopened the other way", () => {
       options: { session: "conversation-1", token },
     });
     expect(sessions.all.filter((one) => one.id === "conversation-1")).toHaveLength(1);
+  });
+
+  it("goes on from a terminal row only typed into on its conversation for Claude Code unheard, and afresh for Codex", async () => {
+    for (const [agent, id, pty, from] of [
+      ["claude-code", "conversation-c", "pty-c", "conversation-c"],
+      ["codex", "conversation-x", "pty-x", null],
+    ] as const) {
+      const row = create(PROJECT, id, agent, null, null, null, null, undefined, "terminal");
+      startedTerminal(row.key, pty, id);
+      byKey(row.key)!.resumedFrom = null;
+      byKey(row.key)!.engaged = true;
+      const reopening = reopenOtherWay(row.key);
+      await settled();
+      endedTerminal({ id: pty, code: 0, clean: true });
+      await reopening;
+      expect(byKey(row.key)!.resumedFrom).toBe(from);
+    }
   });
 
   it("goes on with a conversation in a terminal once its agent has ended, in the same row", async () => {

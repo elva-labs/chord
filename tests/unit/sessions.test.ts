@@ -3795,3 +3795,79 @@ describe("a session whose Codex profile is gone", () => {
     expect(profileGone(byKey(fresh.key)!)).toBe(false);
   });
 });
+
+describe("what each harness's terminal does", () => {
+  it("names a Claude Code row as the user named it in its records, and a Codex row as Codex did", async () => {
+    vi.useFakeTimers();
+    try {
+      const stop = followCwd();
+      const claude = live(A, "pty-1");
+      givenNames["session-pty-1"] = "Mine";
+      await vi.advanceTimersByTimeAsync(2100);
+      expect(label(claude)).toBe("Mine");
+      expect(claude.ownTitle).toBe(true);
+      const codex = create(A, "codex-id", "codex");
+      started(codex.key, "codex-pty", "codex-id");
+      givenNames["codex-id"] = "Its own";
+      await vi.advanceTimersByTimeAsync(2100);
+      expect(label(codex)).toBe("Its own");
+      expect(codex.ownTitle).toBe(false);
+      stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("is idle at rest where Claude Code's hooks are heard, and running for Codex", () => {
+    const claude = live(A, "pty-1");
+    exact("session-pty-1", "prompt");
+    exact("session-pty-1", "stop");
+    expect(statusLabel(claude)).toBe("idle");
+    const codex = create(A, null, "codex");
+    started(codex.key, "codex-pty", "codex-id");
+    exact("codex-id", "prompt");
+    exact("codex-id", "stop");
+    expect(statusLabel(codex)).toBe("running");
+  });
+
+  it("reads Escape at a permission prompt as the turn cut short where Claude Code's hooks are heard, and not for Codex", () => {
+    vi.useFakeTimers();
+    try {
+      const claude = create(A, null, "claude-code");
+      started(claude.key, "pty-asks", "asks-id");
+      exact("asks-id", "prompt");
+      exact("asks-id", "permission");
+      typed("pty-asks", "\x1b");
+      output(claude.key, WORK_BYTES);
+      vi.advanceTimersByTime(QUIET_EXACT_MS);
+      expect(claude.turnEnd).toBe("cut");
+      const codex = create(A, null, "codex");
+      started(codex.key, "codex-pty", "codex-id");
+      exact("codex-id", "prompt");
+      exact("codex-id", "permission");
+      typed("codex-pty", "\x1b");
+      output(codex.key, WORK_BYTES);
+      vi.advanceTimersByTime(QUIET_EXACT_MS);
+      expect(codex.turnEnd).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("ends a Claude Code turn cut by Escape as done when its stop hook follows", () => {
+    vi.useFakeTimers();
+    try {
+      const session = live(A, "pty-1");
+      exact("session-pty-1", "prompt");
+      output(session.key, WORK_BYTES * 2);
+      typed("pty-1", "\x1b");
+      output(session.key, WORK_BYTES);
+      vi.advanceTimersByTime(QUIET_EXACT_MS);
+      expect(session.turnEnd).toBe("cut");
+      exact("session-pty-1", "stop");
+      expect(session.turnEnd).toBe("done");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
