@@ -257,6 +257,7 @@ export function choicesOf(key: string): BackChoice[] {
       : "";
   const harness = byKey(key)?.agent;
   const filesStay = harness !== undefined && !capsOf(harness).filesBack;
+  const restarts = harness === undefined || capsOf(harness).restartsOnGoingBack;
   const names = shortNames(files);
   const as = `back as ${files.length === 1 ? "it was" : "they were"}${counts}.`;
   const putting = (before: string, after: string) => ({
@@ -273,7 +274,7 @@ export function choicesOf(key: string): BackChoice[] {
         ? "Your message comes back to edit."
         : "Your message comes back to edit. Files stay as they are.",
       files: null,
-      undoable: !filesStay,
+      undoable: restarts,
     });
   if (row.conversation && files.length > 0)
     out.push({
@@ -285,8 +286,10 @@ export function choicesOf(key: string): BackChoice[] {
     out.push({
       way: "files",
       label: "Only the files",
-      // Only Claude Code puts files back.
-      ...putting("Puts ", ` ${as} The conversation stays as it is, and Claude Code is told of it. It cannot be undone.`),
+      ...putting(
+        "Puts ",
+        ` ${as} The conversation stays as it is, and ${harness === undefined ? "the agent" : harnessLabel(harness)} is told of it. It cannot be undone.`,
+      ),
     });
   return out;
 }
@@ -347,26 +350,28 @@ export function backSaidOf(key: string, agent: string): string {
   return !filesStay && !row.files ? `${leaves} Files cannot go back to here.` : leaves;
 }
 
-/** What taking the marked choice costs, under the choices: the harness
-    starting again and the commands it left running that stop with it, or,
-    for one that cannot put files back, that files stay and it cannot be
-    undone. Putting only the
-    files back starts nothing again, so it costs nothing said here. */
+/** What taking the marked choice costs, under the choices: for a harness
+    that cannot put files back, that files stay; then, for one that starts
+    again to go back, that it does and the commands it left running that
+    stop with it, and for one that does not, that going back cannot be
+    undone. Putting only the files back starts nothing again, so it costs
+    nothing said here. */
 export function backCostOf(key: string): string {
   const session = byKey(key);
   const link = linkOf(key);
   if (session === null || link === null) return "";
-  if (!capsOf(session.agent).filesBack)
-    return `${harnessLabel(session.agent)} cannot put files back: they stay as they are now. Going back cannot be undone.`;
+  const caps = capsOf(session.agent);
+  const product = harnessLabel(session.agent);
   const back = backOf(key);
-  if (back.phase === "choices" && choicesOf(key)[back.choice]?.way === "files") return "";
+  if (caps.filesBack && back.phase === "choices" && choicesOf(key)[back.choice]?.way === "files") return "";
+  const files = caps.filesBack ? "" : `${product} cannot put files back: they stay as they are now. `;
+  if (!caps.restartsOnGoingBack) return `${files}Going back cannot be undone.`;
   const running = link.conversation.tasks
     .filter((task) => task.kind === "shell" && task.background && task.status === "running")
     .map((task) => task.description ?? "a command")
     .filter((name, at, all) => all.indexOf(name) === at);
-  const product = harnessLabel(session.agent);
-  if (running.length === 0) return `${product} starts again for this.`;
-  return `${product} starts again for this, so ${joined(running)}, which it left running, ${running.length === 1 ? "stops" : "stop"}.`;
+  if (running.length === 0) return `${files}${product} starts again for this.`;
+  return `${files}${product} starts again for this, so ${joined(running)}, which it left running, ${running.length === 1 ? "stops" : "stop"}.`;
 }
 
 /** Test seam. */

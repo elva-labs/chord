@@ -534,4 +534,47 @@ describe("a harness the window knows by its description alone", () => {
     expect(handleOf(key)).not.toBe(before);
     expect(conversationOf(key).entries.at(-1)).toMatchObject({ kind: "rewound", undo: true });
   });
+
+  it("says going back can be undone, and offers Undo, where it starts again but keeps the files", async () => {
+    const restarts = madeUp("restarts", { integrated: true, restartsOnGoingBack: true });
+    describeHarnesses([restarts]);
+    await install({ harnesses: [restarts] });
+    const key = await started(restarts.id);
+    await said(key, "One.");
+    const second = await said(key, "Two.");
+    expect(backCostOf(key)).toBe(
+      "restarts CLI cannot put files back: they stay as they are now. restarts CLI starts again for this.",
+    );
+    expect(await openBack(key, second, true)).toBe(true);
+    await settled();
+    expect(choicesOf(key).map((choice) => [choice.way, choice.detail, choice.undoable])).toEqual([
+      ["conversation", "Your message comes back to edit.", true],
+    ]);
+    expect(await pickBack(key, 0)).toBeNull();
+    expect(conversationOf(key).entries.at(-1)).toMatchObject({ kind: "rewound", undo: true });
+  });
+
+  it("says going back cannot be undone, and offers no Undo, where it puts files back without starting again", async () => {
+    const files = madeUp("files", { integrated: true, filesBack: true });
+    describeHarnesses([files]);
+    await install({ mints: true, harnesses: [files] });
+    const key = await started(files.id);
+    const first = await said(key, "One.");
+    await said(key, "Two.");
+    fake.files.set(first, { files: ["/w/a.ts"], insertions: 1, deletions: 2 });
+    expect(backCostOf(key)).toBe("Going back cannot be undone.");
+    expect(await openBack(key, first, true)).toBe(true);
+    await settled();
+    expect(choicesOf(key).map((choice) => [choice.way, choice.detail, choice.undoable])).toEqual([
+      ["conversation", "Your message comes back to edit. Files stay as they are.", false],
+      ["both", "Also puts a.ts back as it was, +1\u00a0−2. What commands changed stays. It cannot be undone.", false],
+      [
+        "files",
+        "Puts a.ts back as it was, +1\u00a0−2. The conversation stays as it is, and files CLI is told of it. It cannot be undone.",
+        false,
+      ],
+    ]);
+    expect(await pickBack(key, 0)).toBeNull();
+    expect(conversationOf(key).entries.at(-1)).toMatchObject({ kind: "rewound", undo: false });
+  });
 });

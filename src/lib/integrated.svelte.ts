@@ -2482,8 +2482,8 @@ export async function goBack(key: string, id: string, way: BackWay, shown: strin
     if (!conversation) filesToTell(link, said, went.files);
     link.backSaid = `${putBackAt(went.files, at)}. What commands changed stays.${conversation ? "" : ` ${agent} is told with your next message.`}`;
   }
-  // Claude Code's going back of the conversation alone can be undone, until
-  // anything is said from there.
+  // Going back of the conversation alone by starting again can be undone,
+  // until anything is said from there.
   if (restarts && went.files.length === 0) link.conversation.undoable(true);
   return null;
 }
