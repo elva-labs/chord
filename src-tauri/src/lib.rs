@@ -557,7 +557,9 @@ async fn integrated_snapshot(
 /// The usage limits of an account on the machine the project is on, read
 /// there first where `read` asks and a read is due, sooner where `worked`
 /// says a session of the account worked since the last, and where the
-/// newest was taken before `since`. Null where there are none.
+/// newest was taken before `since`. A harness whose read would start a
+/// sign-in is read only once `turn_ended` says a turn of the account's
+/// sessions ended in this run. Null where there are none.
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
 async fn account_limits(
@@ -569,14 +571,20 @@ async fn account_limits(
     read: bool,
     worked: Option<bool>,
     since: Option<u64>,
+    turn_ended: Option<u64>,
 ) -> Result<Value, String> {
     let core = Arc::clone(&core);
     let remotes = Arc::clone(&remotes);
     let worked = worked.unwrap_or(false);
     blocking(move || match route(&project) {
-        Route::Local(_) => {
-            value(core.account_limits(&agent, config_dir.as_deref(), read, worked, since))
-        }
+        Route::Local(_) => value(core.account_limits(
+            &agent,
+            config_dir.as_deref(),
+            read,
+            worked,
+            since,
+            turn_ended,
+        )),
         Route::Remote { host, .. } => remotes.connection(&host)?.call(
             "account_limits",
             json!({
@@ -585,6 +593,7 @@ async fn account_limits(
                 "read": read,
                 "worked": worked,
                 "since": since,
+                "turnEnded": turn_ended,
             }),
         ),
     })

@@ -1214,7 +1214,32 @@ function closed(project: string): HistoryEntry[] {
   // from the moment its row decides to go on.
   const left = leftBy(sessions.all.map((session) => session.key));
   return known.filter(
-    (transcript) => !open.has(transcript.id) && !left.has(transcript.id) && !wentOnFromIt(transcript.id),
+    (transcript) =>
+      !open.has(transcript.id) &&
+      !left.has(transcript.id) &&
+      !wentOnFromIt(transcript.id) &&
+      !mayBeWriting(project, transcript),
+  );
+}
+
+/** Whether a transcript may be the one a running row of the project is
+    writing though the row has no id yet: the row's agent mints its own and
+    has not told it, and the transcript is that agent's, in the row's
+    folder, and written to since the row's process came up. Such a row
+    holds its id from its first prompt on, but the agent's records can list
+    the conversation a moment before the id reaches the row, and a row
+    whose agent's hooks are not installed never learns it. */
+function mayBeWriting(project: string, transcript: HistoryEntry): boolean {
+  const folder = transcript.cwd ?? project;
+  return forProject(project).some(
+    (session) =>
+      session.id === null &&
+      session.status === "running" &&
+      session.startedAt !== null &&
+      session.agent === transcript.agent &&
+      capsOf(session.agent).mintsOwnId &&
+      (session.startIn ?? project) === folder &&
+      transcript.modified * 1000 >= session.startedAt,
   );
 }
 

@@ -370,7 +370,9 @@ export async function installFakeCore(
 
       // The past sessions the core finds in a folder: the test's for the
       // first project, the orchestrator folder and the chats folder, none
-      // elsewhere.
+      // elsewhere. A test adds to the first project's in `__transcripts`,
+      // as an agent writing a new one does.
+      (window as unknown as { __transcripts?: typeof transcripts }).__transcripts = transcripts;
       const pastIn = (project: string) =>
         project === open[0]
           ? transcripts
@@ -1035,6 +1037,9 @@ export async function installFakeCore(
             integrated().terminalResume(spawnOptions.session, spawnOptions.bringBack === true);
           const ptyId = `pty-${++ptyCount}`;
           agentPtys.add(ptyId);
+          // Antigravity CLI mints its own id, which the core hands the row
+          // only once the agent has told it, through `__identify`.
+          const minted = spawnOptions.agent === "antigravity" && spawnOptions.session === undefined;
           const sessionId = spawnOptions.session ?? `session-${ptyCount}`;
           if (spawnOptions.token !== undefined) tokens[sessionId] = spawnOptions.token;
           // What each spawn asked for, and a way for a test to put bytes on
@@ -1048,7 +1053,7 @@ export async function installFakeCore(
           (w.__outputs ??= {})[ptyId] = onOutput;
           w.__say ??= (id, text) =>
             w.__outputs?.[id]?.(new TextEncoder().encode(text));
-          return { ptyId, sessionId };
+          return { ptyId, sessionId: minted ? null : sessionId };
         },
         // A shell draws its prompt a moment after it is up.
         spawnShell: async (
@@ -1324,7 +1329,13 @@ export async function installFakeCore(
           endedHandlers.add(handler);
           return () => endedHandlers.delete(handler);
         },
-        onSessionIdentified: async () => () => {},
+        // A test tells the window an agent's minted id through `__identify`.
+        onSessionIdentified: async (
+          handler: (identified: { ptyId: string; sessionId: string; title: string | null }) => void,
+        ) => {
+          (window as unknown as { __identify?: typeof handler }).__identify = handler;
+          return () => {};
+        },
         onSessionEvent: async (
           handler: (event: { sessionId: string; kind: string }) => void,
         ) => {

@@ -82,6 +82,10 @@ const asking = new Map<string, Promise<void>>();
 const seen = new Set<string>();
 /** When a session of each account was last seen at work, by account. */
 const workedAt = new Map<string, number>();
+/** When a turn of a session of each account was last heard to end in this
+    run, by account: a session whose hooks or events report it seen at work
+    and then not. */
+const turnEndedAt = new Map<string, number>();
 
 /** The sessions at work when the sessions were last looked at, by key. */
 const atWork = new Set<string>();
@@ -93,14 +97,21 @@ export function noteWork(session: Session, now = Date.now()) {
 }
 
 /** Takes in which sessions are at work, as their state changes: one at
-    work, and one that has just stopped, worked up to now. A turn that runs
-    on past a read so counts as work since it. */
+    work, and one that has just stopped, worked up to now, and ended a turn
+    where its hooks or its events say when it works. A turn that runs on
+    past a read so counts as work since it. A terminal whose work is only
+    guessed from what it draws ends no turn here: an agent asking the user
+    to sign in draws as well. */
 export function lookAtWork(all: readonly Session[], now = Date.now()) {
   const was = new Set(atWork);
   atWork.clear();
   for (const session of all) {
     if (session.working) atWork.add(session.key);
     if (session.working || was.has(session.key)) noteWork(session, now);
+    if (!session.working && was.has(session.key) && (session.exact || session.kind === "integrated")) {
+      const use = useOf(session);
+      if (use !== null) turnEndedAt.set(keyOf(use), now);
+    }
   }
 }
 
@@ -120,6 +131,13 @@ function workedSince(use: InUse): boolean {
   return worked >= readAt * 1000;
 }
 
+/** When a turn of a session of the account last ended in this run, in
+    seconds since the epoch, or none where none has. */
+function turnEndedOf(use: InUse): number | undefined {
+  const ended = turnEndedAt.get(keyOf(use));
+  return ended === undefined ? undefined : Math.floor(ended / 1000);
+}
+
 async function take(use: InUse, read: boolean): Promise<void> {
   try {
     const report = await core().accountLimits({
@@ -128,6 +146,7 @@ async function take(use: InUse, read: boolean): Promise<void> {
       configDir: dirFor(use.account, use.agent),
       read,
       worked: read && workedSince(use),
+      turnEnded: turnEndedOf(use),
     });
     if (report !== null && report !== undefined) heardLimits(use.host, use.account, report);
   } catch {
@@ -217,6 +236,7 @@ export function resetLimitsPoll() {
   asking.clear();
   seen.clear();
   workedAt.clear();
+  turnEndedAt.clear();
   atWork.clear();
   lastUsed = 0;
 }

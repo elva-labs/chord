@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { AccountLimitsOptions } from "$lib/core";
+import type { AccountLimitsOptions, HarnessId } from "$lib/core";
 import { adoptAccounts, reset as resetAccounts } from "$lib/accounts.svelte";
 import { limitsOf, resetLimits, type LimitsReport } from "$lib/limits.svelte";
 import {
@@ -17,6 +17,7 @@ import { sessions, type Session } from "$lib/sessions.svelte";
 
 const LOCAL = "/home/ada/dev/demo";
 const REMOTE = "ssh://build#/srv/demo";
+const AGY = "antigravity" as HarnessId;
 
 function session(key: string, fields: Partial<Session>): Session {
   return {
@@ -202,6 +203,60 @@ describe("asking for the figures", () => {
     window.dispatchEvent(new Event("pointermove"));
     await vi.advanceTimersByTimeAsync(ASK_EVERY);
     expect(worked().at(-1)).toBe(false);
+  });
+
+  it("says when a turn of the account last ended in this run, and nothing before one has", async () => {
+    sessions.all = [session("a", { account: "Work", working: false, exact: true })];
+    lookAtWork(sessions.all);
+    const ended = () => asked.filter((options) => options.read).map((options) => options.turnEnded);
+    stop = followLimits();
+    await settle();
+    // Never at work: no turn has ended.
+    expect(ended()).toEqual([undefined]);
+    sessions.all[0].working = true;
+    lookAtWork(sessions.all);
+    window.dispatchEvent(new Event("pointermove"));
+    await vi.advanceTimersByTimeAsync(ASK_EVERY);
+    // At work: the turn has not ended yet.
+    expect(ended().at(-1)).toBeUndefined();
+    sessions.all[0].working = false;
+    lookAtWork(sessions.all);
+    const stoppedAt = Math.floor(Date.now() / 1000);
+    window.dispatchEvent(new Event("pointermove"));
+    await vi.advanceTimersByTimeAsync(ASK_EVERY);
+    expect(ended().at(-1)).toBe(stoppedAt);
+  });
+
+  // Antigravity CLI's limits are read only once a turn of the account has
+  // ended, since the read asks the user to sign in where there is no login.
+  // Its hooks tell the turn's end, and the read follows. A terminal whose
+  // hooks have not spoken going still after drawing is no turn's end.
+  it("says a turn ended only where the session's hooks said so", async () => {
+    sessions.all = [session("a", { agent: AGY, working: false, exact: false })];
+    lookAtWork(sessions.all);
+    const ended = () =>
+      asked.filter((options) => options.read && options.agent === AGY).map((options) => options.turnEnded);
+    stop = followLimits();
+    await settle();
+    expect(ended()).toEqual([undefined]);
+    // Drawn work, guessed from the screen, comes and goes.
+    sessions.all[0].working = true;
+    lookAtWork(sessions.all);
+    sessions.all[0].working = false;
+    lookAtWork(sessions.all);
+    window.dispatchEvent(new Event("pointermove"));
+    await vi.advanceTimersByTimeAsync(ASK_EVERY);
+    expect(ended().at(-1)).toBeUndefined();
+    // The hooks say a turn began and then stopped.
+    sessions.all[0].exact = true;
+    sessions.all[0].working = true;
+    lookAtWork(sessions.all);
+    sessions.all[0].working = false;
+    lookAtWork(sessions.all);
+    const stoppedAt = Math.floor(Date.now() / 1000);
+    window.dispatchEvent(new Event("pointermove"));
+    await vi.advanceTimersByTimeAsync(ASK_EVERY);
+    expect(ended().at(-1)).toBe(stoppedAt);
   });
 
   it("asks for nothing once the window has been left alone a long while, and at once when it is used again", async () => {

@@ -11,7 +11,7 @@
 //! session runs at the effort its model and the user's settings give it.
 //!
 //! Chord installs its hooks and its tool server into the user's own
-//! configuration and reads none of its records, so its capabilities are
+//! configuration and reads the records it keeps, so its capabilities are
 //! those [`ANTIGRAVITY_HARNESS`] says.
 
 use std::collections::HashMap;
@@ -80,22 +80,28 @@ pub(crate) const ANTIGRAVITY_MODES: &[PermissionMode] = &[
 /// an account names no directory for it: a session runs on the user's own
 /// login whatever account the project is on.
 ///
-/// Of the capabilities, `mints_own_id`, `resumable` and `heard` are true,
-/// `heard` only off Windows, where Chord installs no hooks for it, as
-/// [`crate::antigravity_install`] says. Every other is false, or the side
-/// [`Caps::NONE`] takes:
+/// Of the capabilities, `mints_own_id`, `resumable`, `titles`,
+/// `turn_models` and `heard` are true, `heard` only off Windows, where
+/// Chord installs no hooks for it, as [`crate::antigravity_install`] says.
+/// Every other is false, or the side [`Caps::NONE`] takes:
 ///
 /// - It mints a fresh conversation's id. Chord's `SessionStart` hook tells
 ///   it with the first prompt, and the terminal's watch hands it to the
 ///   row, as [`crate::antigravity_pty`] says. A session is resumed with
 ///   `--conversation <id>`, and its row is kept across a restart once it
-///   has an id. A row whose session was never prompted has none.
+///   has an id. A row whose session was never prompted has none. A past
+///   conversation from its records, whose id the index gives, is resumed
+///   the same way.
 /// - `turn_source` is hooks: the hooks Chord installs, as
 ///   [`crate::antigravity_install`] sets out, hear a turn begin and end,
 ///   and the terminal's own messages a permission and a cancelled turn. So
 ///   `heard` is true.
-/// - No title, mode, model, usage or subagent is read of it, since none of
-///   its records are read.
+/// - Its records are read: the past conversations of a project and their
+///   titles from its index, each conversation's history, with the model
+///   each turn ran on, from its readable record, and the account's usage
+///   limits from its `/usage` command.
+/// - No mode, usage per turn or subagent is read of it, since its hooks
+///   and its records say none of them.
 /// - It runs only in a terminal: there is no integrated session, nothing
 ///   driven over ACP, no slash commands listed and no going back.
 /// - It names the terminal by its state, which is no name the user gave, so
@@ -115,6 +121,8 @@ pub static ANTIGRAVITY_HARNESS: Harness = Harness {
     caps: Caps {
         mints_own_id: true,
         resumable: true,
+        titles: true,
+        turn_models: true,
         heard: !cfg!(windows),
         ..Caps::NONE
     },
@@ -318,6 +326,14 @@ impl AgentAdapter for Antigravity {
 
     fn watch_terminal(&self, ctx: WatchCtx) -> Option<Watch> {
         Some(crate::antigravity_pty::watch(ctx))
+    }
+
+    fn records(&self) -> Option<&'static dyn crate::records::Records> {
+        Some(&crate::records::ANTIGRAVITY_RECORDS)
+    }
+
+    fn limits(&self) -> Option<&'static dyn crate::limits::Reader> {
+        Some(&crate::limits::ANTIGRAVITY_LIMITS)
     }
 }
 

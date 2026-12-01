@@ -8,8 +8,9 @@
 //! folder of the workbench's own that only the user can write and under the
 //! account's directory, asked for the limits with no turn, and ended.
 //! Each harness's adapter says how, through [`Reader`]: Claude Code is
-//! asked through its stream's usage control request and Codex through its
-//! app-server's rate limits request. Neither question reaches a model. A
+//! asked through its stream's usage control request, Codex through its
+//! app-server's rate limits request, and Antigravity CLI through its own
+//! `/usage` command. None of the questions reaches a model. A
 //! harness whose adapter gives no reader has no limits read or held, and
 //! what its sessions report of them is not kept either.
 //!
@@ -23,6 +24,13 @@
 //! to an hour. One read runs at a time on the machine, so a window that
 //! asks for many accounts at once starts their processes one after
 //! another.
+//!
+//! A harness whose read starts a sign-in when the account has no login,
+//! as Antigravity CLI's does, is read only once a session of the account
+//! has ended a turn in this run, which it could not have done without a
+//! login, and never before. A read that finds no login holds back every
+//! later one until another turn of the account ends, or the user asks for
+//! the figures again.
 //!
 //! What an integrated session's agent reports reaches the same figures on
 //! the way to the window, so the figures of an account a session reads as
@@ -94,6 +102,46 @@ const CLAUDE_ARGS: &[&str] = &[
 /// flag whatever the shell set it to.
 const CLAUDE_SAFE_MODE_VAR: &str = "CLAUDE_CODE_SAFE_MODE";
 
+/// Why a read of an account's limits came to nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unread {
+    /// The account has no login, in these words.
+    SignedOut(String),
+    /// Anything else, in these words.
+    Failed(String),
+}
+
+impl std::fmt::Display for Unread {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            Self::SignedOut(why) | Self::Failed(why) => write!(f, "{why}"),
+        }
+    }
+}
+
+impl From<String> for Unread {
+    fn from(why: String) -> Self {
+        Self::Failed(why)
+    }
+}
+
+impl From<&str> for Unread {
+    fn from(why: &str) -> Self {
+        Self::Failed(why.to_string())
+    }
+}
+
+/// What a read of an account's limits waits on before it is made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Login {
+    /// Nothing: the harness's read cannot start a sign-in.
+    Unasked,
+    /// A turn of a session of the account having ended in this run, since
+    /// the read would start a sign-in without a login: when the latest
+    /// ended, in seconds since the epoch, or None where none has.
+    TurnEnded(Option<u64>),
+}
+
 /// The account's limits, read by the agent's binary on the PATH of `env`
 /// under the account's directory where one is given, or the agent's own,
 /// started in `folder`, as the agent's adapter reads them. An error for an
@@ -105,7 +153,7 @@ pub fn read(
     config_dir: Option<&Path>,
     folder: &Path,
     wait: Duration,
-) -> Result<Event, String> {
+) -> Result<Event, Unread> {
     let deadline = Instant::now() + wait;
     let reader = crate::adapter::adapter_for(agent)
         .and_then(|adapter| adapter.limits())
@@ -128,7 +176,14 @@ pub trait Reader: Send + Sync {
         config_dir: Option<&Path>,
         folder: &Path,
         deadline: Instant,
-    ) -> Result<Event, String>;
+    ) -> Result<Event, Unread>;
+
+    /// Whether a read starts a sign-in where the account has no login. Such
+    /// a read is made only once a turn of the account has ended, and is
+    /// always given the account's directory.
+    fn signs_in(&self) -> bool {
+        false
+    }
 }
 
 /// Claude Code's limits, asked of its stream with a usage control request.
@@ -143,9 +198,9 @@ impl Reader for ClaudeCodeLimits {
         config_dir: Option<&Path>,
         folder: &Path,
         deadline: Instant,
-    ) -> Result<Event, String> {
+    ) -> Result<Event, Unread> {
         let mut control = ClaudeControl::start(env, config_dir, folder, deadline)?;
-        claude_limits(&mut control)
+        Ok(claude_limits(&mut control)?)
     }
 }
 
@@ -162,10 +217,46 @@ impl Reader for CodexLimits {
         config_dir: Option<&Path>,
         folder: &Path,
         deadline: Instant,
-    ) -> Result<Event, String> {
+    ) -> Result<Event, Unread> {
         let mut server = AppServer::start(env, config_dir, folder, deadline)?;
         server.introduce()?;
-        codex_limits(&mut server)
+        Ok(codex_limits(&mut server)?)
+    }
+}
+
+/// Antigravity CLI's limits, from its answer to its own `/usage` command.
+/// No variable moves its folder, which is always under the home, so the
+/// read is run with the home that holds the account's directory, whatever
+/// home the environment names: it reads the login that directory keeps.
+pub struct AntigravityLimits;
+
+pub static ANTIGRAVITY_LIMITS: AntigravityLimits = AntigravityLimits;
+
+impl Reader for AntigravityLimits {
+    fn read(
+        &self,
+        env: &HashMap<String, String>,
+        config_dir: Option<&Path>,
+        folder: &Path,
+        deadline: Instant,
+    ) -> Result<Event, Unread> {
+        let home = config_dir
+            .and_then(Path::parent)
+            .ok_or("Antigravity CLI's limits are read only for an account's directory")?;
+        let mut env = env.clone();
+        let home = home.to_string_lossy().into_owned();
+        if cfg!(windows) {
+            env.insert("USERPROFILE".into(), home.clone());
+        }
+        env.insert("HOME".into(), home);
+        crate::antigravity_limits::ask(&env, folder, deadline).map_err(|failure| match failure {
+            crate::antigravity_limits::Failure::SignedOut => Unread::SignedOut(failure.to_string()),
+            failure => Unread::Failed(failure.to_string()),
+        })
+    }
+
+    fn signs_in(&self) -> bool {
+        true
     }
 }
 
@@ -406,9 +497,26 @@ struct Account {
     /// the last of them ended, in seconds since the epoch.
     failures: u32,
     failed_at: u64,
+    /// When the latest turn of a session of the account ended in this
+    /// run, as far as anyone said, in seconds since the epoch.
+    turn_ended: Option<u64>,
+    /// When a read last found no login, where none has found one since.
+    signed_out_at: Option<u64>,
 }
 
 impl Account {
+    /// Whether `login` lets a read be made: always where none is asked
+    /// for, and otherwise once a turn has ended, and since the last read
+    /// found no login where one did.
+    fn signed_in(&self, login: Login) -> bool {
+        match login {
+            Login::Unasked => true,
+            Login::TurnEnded(_) => self
+                .turn_ended
+                .is_some_and(|ended| self.signed_out_at.is_none_or(|out| ended > out)),
+        }
+    }
+
     /// Whether a read is due at `now`: the newest full read is `fresh_for`
     /// seconds old or was taken before `since`, or there is none, and no
     /// failed read holds the next back. A read under way is not
@@ -542,7 +650,7 @@ impl Limits {
         agent: &str,
         dir: &Path,
         worked: bool,
-        read: impl FnOnce() -> Result<Event, String>,
+        read: impl FnOnce() -> Result<Event, Unread>,
     ) -> Option<Event> {
         self.poll_since(agent, dir, worked, None, read)
     }
@@ -557,15 +665,36 @@ impl Limits {
         dir: &Path,
         worked: bool,
         since: Option<u64>,
-        read: impl FnOnce() -> Result<Event, String>,
+        read: impl FnOnce() -> Result<Event, Unread>,
+    ) -> Option<Event> {
+        self.poll_after(agent, dir, worked, since, Login::Unasked, read)
+    }
+
+    /// As [`Limits::poll_since`], with no read made until `login` lets
+    /// one be, and a read that finds no login holding back the next until
+    /// it does again.
+    pub fn poll_after(
+        &self,
+        agent: &str,
+        dir: &Path,
+        worked: bool,
+        since: Option<u64>,
+        login: Login,
+        read: impl FnOnce() -> Result<Event, Unread>,
     ) -> Option<Event> {
         let key = key(agent, dir);
         let fresh_for = if worked { FRESH_FOR } else { QUIET_FOR };
+        let ready = |account: &Account, now: u64| {
+            account.signed_in(login) && account.due(now, fresh_for, since)
+        };
         {
             let mut state = self.state();
             let now = (self.clock)();
             let account = state.accounts.entry(key.clone()).or_default();
-            if account.reading || !account.due(now, fresh_for, since) {
+            if let Login::TurnEnded(Some(ended)) = login {
+                account.turn_ended = account.turn_ended.max(Some(ended));
+            }
+            if account.reading || !ready(account, now) {
                 return account.figures.as_ref().map(|figures| figures.event(agent));
             }
             account.reading = true;
@@ -578,7 +707,7 @@ impl Limits {
                 state
                     .accounts
                     .get(&key)
-                    .is_none_or(|account| account.due(now, fresh_for, since))
+                    .is_none_or(|account| ready(account, now))
             };
             // A read that panics fails like any other, so the account is
             // not left marked as being read.
@@ -595,9 +724,16 @@ impl Limits {
             match read.map(|read| read.map(|event| Figures::of_event(&event))) {
                 Some(Ok(Some(figures))) => {
                     account.failures = 0;
+                    account.signed_out_at = None;
                     account.take(figures)
                 }
-                Some(Ok(None) | Err(_)) => {
+                Some(Err(Unread::SignedOut(_))) => {
+                    account.failures = account.failures.saturating_add(1);
+                    account.failed_at = now;
+                    account.signed_out_at = Some(now);
+                    false
+                }
+                Some(Ok(None) | Err(Unread::Failed(_))) => {
                     account.failures = account.failures.saturating_add(1);
                     account.failed_at = now;
                     false
@@ -609,6 +745,17 @@ impl Limits {
             self.save();
         }
         self.held(agent, dir)
+    }
+
+    /// Lets the next read of the account be made at once, as when the user
+    /// asks for its figures: what held it back after failed reads, or one
+    /// that found no login, no longer does. A read that waits on a turn
+    /// still waits for one.
+    pub fn refresh(&self, agent: &str, dir: &Path) {
+        if let Some(account) = self.state().accounts.get_mut(&key(agent, dir)) {
+            account.failures = 0;
+            account.signed_out_at = None;
+        }
     }
 
     /// Takes the figures of a limits event an integrated session of the

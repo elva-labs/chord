@@ -197,7 +197,11 @@ fn an_agent_with_no_limits_is_not_read() {
 fn a_read_that_cannot_be_made_says_why_as_pinned() {
     let vars = HashMap::from([("PATH".to_string(), "/nowhere".to_string())]);
     let folder = Scratch::new("limits-unread");
-    let error = |agent| read(agent, &vars, None, &folder, READ_WAIT).unwrap_err();
+    let error = |agent| {
+        read(agent, &vars, None, &folder, READ_WAIT)
+            .unwrap_err()
+            .to_string()
+    };
     assert_eq!(error("nobody"), "no limits are read for nobody");
     assert_eq!(error("claude-code"), "claude is not on your PATH");
     assert_eq!(error("codex"), "codex is not on your PATH");
@@ -345,7 +349,8 @@ fn a_read_that_is_not_answered_ends_at_its_deadline_and_the_process_with_it() {
         &work(&dir),
         Duration::from_millis(1500),
     )
-    .unwrap_err();
+    .unwrap_err()
+    .to_string();
     assert!(error.contains("did not answer in time"), "{error}");
     assert!(started.elapsed() < Duration::from_secs(10));
     let pid: i32 = written(&dir, "pid").parse().unwrap();
@@ -363,7 +368,9 @@ fn a_missing_binary_is_an_error() {
     let vars = HashMap::from([("PATH".to_string(), "/nowhere".to_string())]);
     let folder = Scratch::new("limits-missing");
     for agent in ["claude-code", "codex"] {
-        let error = read(agent, &vars, None, &folder, READ_WAIT).unwrap_err();
+        let error = read(agent, &vars, None, &folder, READ_WAIT)
+            .unwrap_err()
+            .to_string();
         assert!(error.contains("not on your PATH"), "{error}");
     }
 }
@@ -532,7 +539,7 @@ fn a_read_that_panics_fails_and_the_account_is_read_again_later() {
         "claude-code",
         Path::new(DIR),
         true,
-        || -> Result<Event, String> { panic!("a reader's own fault") },
+        || -> Result<Event, Unread> { panic!("a reader's own fault") },
     );
     assert_eq!(held, None);
     clock.on(MINUTE);
@@ -1014,4 +1021,99 @@ fn the_file_keeps_the_most_recently_read_accounts() {
     assert_eq!(dirs.len(), KEEP_ACCOUNTS);
     assert_eq!(dirs[0], format!("/home/ada/{}", KEEP_ACCOUNTS + 3));
     assert!(!dirs.contains(&"/home/ada/0".to_string()));
+}
+
+/// The answers a stand-in `agy` gives: no login, and figures.
+#[cfg(unix)]
+const AGY_SIGNED_OUT: &str = r#"{"status":"ERROR","error":"authentication failed or timed out"}"#;
+#[cfg(unix)]
+const AGY_FIGURES: &str = r#"{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-5h","window":"5h","remaining_fraction":0.5,"reset_time":"2033-05-18T05:00:00Z"}]}]}}}"#;
+
+/// A stand-in `agy` that writes a line for each time it is started and
+/// answers with what the file `answer` beside it holds.
+#[cfg(unix)]
+fn agy_stand_in() -> (Scratch, HashMap<String, String>) {
+    stand_in(
+        "agy",
+        "#!/bin/sh\nhere=\"$(dirname \"$0\")\"\necho started >> \"$here/starts\"\ncat > /dev/null\ncat \"$here/answer\"\necho\n",
+        None,
+    )
+}
+
+#[cfg(unix)]
+fn starts(dir: &Path) -> usize {
+    written(dir, "starts").lines().count()
+}
+
+/// Polls an Antigravity CLI account's limits as the core does, through its
+/// reader and the stand-in, with the latest turn of the account ended at
+/// `turn_ended`.
+#[cfg(unix)]
+fn poll_agy(
+    limits: &Limits,
+    dir: &Path,
+    vars: &HashMap<String, String>,
+    turn_ended: Option<u64>,
+) -> Option<Event> {
+    let account = dir.join("home/.gemini");
+    limits.poll_after(
+        "antigravity",
+        &account,
+        false,
+        None,
+        Login::TurnEnded(turn_ended),
+        || ANTIGRAVITY_LIMITS.read(vars, Some(&account), &work(dir), Instant::now() + READ_WAIT),
+    )
+}
+
+#[cfg(unix)]
+#[test]
+fn a_read_that_could_start_a_sign_in_waits_for_a_turn_to_end() {
+    let clock = Clock::new();
+    let limits = limits(&clock, None);
+    let (dir, vars) = agy_stand_in();
+    std::fs::write(dir.join("answer"), AGY_FIGURES).unwrap();
+    // However long the window asks, no turn has ended: nothing is started.
+    for _ in 0..180 {
+        assert_eq!(poll_agy(&limits, &dir, &vars, None), None);
+        clock.on(MINUTE);
+    }
+    assert_eq!(starts(&dir), 0);
+    // A turn ended: the read is made, and the figures held.
+    assert!(poll_agy(&limits, &dir, &vars, Some(clock.now() - 5)).is_some());
+    assert_eq!(starts(&dir), 1);
+    // Then it is read on the schedule, the turn already proven.
+    clock.on(QUIET_FOR);
+    poll_agy(&limits, &dir, &vars, None);
+    assert_eq!(starts(&dir), 2);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_read_that_found_no_login_is_not_retried_until_a_turn_ends_or_a_refresh() {
+    let clock = Clock::new();
+    let limits = limits(&clock, None);
+    let (dir, vars) = agy_stand_in();
+    std::fs::write(dir.join("answer"), AGY_SIGNED_OUT).unwrap();
+    let turn = clock.now() - 5;
+    assert_eq!(poll_agy(&limits, &dir, &vars, Some(turn)), None);
+    assert_eq!(starts(&dir), 1);
+    // The clock passes every backoff, with the same turn as proof: no start.
+    for _ in 0..(3 * 60) {
+        clock.on(MINUTE);
+        assert_eq!(poll_agy(&limits, &dir, &vars, Some(turn)), None);
+    }
+    assert_eq!(starts(&dir), 1);
+    // A turn that ended after the answer proves a login again.
+    clock.on(retry_after(1));
+    assert_eq!(poll_agy(&limits, &dir, &vars, Some(clock.now())), None);
+    assert_eq!(starts(&dir), 2);
+    clock.on(3 * 60 * MINUTE);
+    assert_eq!(poll_agy(&limits, &dir, &vars, None), None);
+    assert_eq!(starts(&dir), 2);
+    // The user asks for the figures: one read is made.
+    std::fs::write(dir.join("answer"), AGY_FIGURES).unwrap();
+    limits.refresh("antigravity", &dir.join("home/.gemini"));
+    assert!(poll_agy(&limits, &dir, &vars, None).is_some());
+    assert_eq!(starts(&dir), 3);
 }

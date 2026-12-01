@@ -1891,31 +1891,45 @@ impl Core {
         read: bool,
         worked: bool,
         since: Option<u64>,
+        turn_ended: Option<u64>,
     ) -> Option<crate::integrated::Event> {
         let environment = env::environment();
         let dir = self.limits_dir(agent, config_dir, &environment.vars)?;
         if !read {
             return self.limits.held(agent, &dir);
         }
+        let signs_in = adapter_for(agent)
+            .and_then(|adapter| adapter.limits())
+            .is_some_and(|reader| reader.signs_in());
         // The agent's own directory is left to the agent to find, as a
-        // session started under it does.
-        let config_dir = config_dir
-            .filter(|named| !named.trim().is_empty())
-            .map(|_| dir.clone());
-        self.limits.poll_since(agent, &dir, worked, since, || {
-            // An account whose directory is not there has never been signed
-            // in to, and the agent would make the directory to say so.
-            if !dir.is_dir() {
-                return Err(format!("{} is not there", dir.display()));
-            }
-            crate::limits::read(
-                agent,
-                &environment.vars,
-                config_dir.as_deref(),
-                &self.limits.folder()?,
-                crate::limits::READ_WAIT,
-            )
-        })
+        // session started under it does, unless its read is given it.
+        let config_dir = if signs_in {
+            Some(dir.clone())
+        } else {
+            config_dir
+                .filter(|named| !named.trim().is_empty())
+                .map(|_| dir.clone())
+        };
+        let login = if signs_in {
+            crate::limits::Login::TurnEnded(turn_ended)
+        } else {
+            crate::limits::Login::Unasked
+        };
+        self.limits
+            .poll_after(agent, &dir, worked, since, login, || {
+                // An account whose directory is not there has never been signed
+                // in to, and the agent would make the directory to say so.
+                if !dir.is_dir() {
+                    return Err(format!("{} is not there", dir.display()).into());
+                }
+                crate::limits::read(
+                    agent,
+                    &environment.vars,
+                    config_dir.as_deref(),
+                    &self.limits.folder()?,
+                    crate::limits::READ_WAIT,
+                )
+            })
     }
 
     /// The directory an agent keeps the account in whose configuration
@@ -5147,7 +5161,10 @@ mod tests {
         );
         assert_eq!(dir("codex", Some("  "), &none), Some(home.join(".codex")));
         assert_eq!(dir("nobody", Some("~/work"), &named), None);
-        assert_eq!(core.account_limits("nobody", None, true, true, None), None);
+        assert_eq!(
+            core.account_limits("nobody", None, true, true, None, None),
+            None
+        );
     }
 
     /// What a start gives Claude Code in its environment and where it is
@@ -5228,7 +5245,7 @@ mod tests {
             config_dir: Option<&Path>,
             _folder: &Path,
             _deadline: std::time::Instant,
-        ) -> Result<crate::integrated::Event, String> {
+        ) -> Result<crate::integrated::Event, crate::limits::Unread> {
             Ok(crate::integrated::Event::Limits {
                 agent: "metered".into(),
                 plan: Some(
@@ -5239,6 +5256,77 @@ mod tests {
                 taken_at: 1,
             })
         }
+    }
+
+    /// A harness whose limits read would start a sign-in, as Antigravity
+    /// CLI's does, counting each read.
+    struct Signing;
+    static SIGNING_HARNESS: adapter::Harness = adapter::Harness {
+        id: "signing",
+        product: "Signing",
+        name: "Signing",
+        binary: "signing",
+        dir_var: "",
+        default_dir: ".signing",
+        ..FIXED_HARNESS
+    };
+    static SIGNING: Signing = Signing;
+    static SIGNING_READS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    impl adapter::AgentAdapter for Signing {
+        fn harness(&self) -> &'static adapter::Harness {
+            &SIGNING_HARNESS
+        }
+        fn detect(&self, _vars: &HashMap<String, String>) -> Option<PathBuf> {
+            None
+        }
+        fn launch(&self, _ctx: &LaunchCtx, _session: &str) -> Result<Surface, String> {
+            Err("not started here".into())
+        }
+        fn resume(&self, _ctx: &LaunchCtx, _session: &str) -> Result<Surface, String> {
+            Err("not started here".into())
+        }
+        fn limits(&self) -> Option<&'static dyn crate::limits::Reader> {
+            Some(&SIGNING)
+        }
+    }
+
+    impl crate::limits::Reader for Signing {
+        fn read(
+            &self,
+            env: &HashMap<String, String>,
+            config_dir: Option<&Path>,
+            folder: &Path,
+            deadline: std::time::Instant,
+        ) -> Result<crate::integrated::Event, crate::limits::Unread> {
+            SIGNING_READS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            METERED.read(env, config_dir, folder, deadline)
+        }
+        fn signs_in(&self) -> bool {
+            true
+        }
+    }
+
+    /// A harness whose read would start a sign-in is read only once a turn
+    /// of the account has ended, and is given the account's directory
+    /// though the account names none.
+    #[test]
+    fn a_read_that_could_start_a_sign_in_waits_for_a_turn_and_is_given_the_directory() {
+        adapter::added::add(&FIXED);
+        adapter::added::add(&SIGNING);
+        let home = Scratch::new("api-limits-signing");
+        let core = core_at(&home);
+        let dir = home.join(".signing");
+        std::fs::create_dir_all(&dir).unwrap();
+        let reads = || SIGNING_READS.load(std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(
+            core.account_limits("signing", None, true, true, None, None),
+            None
+        );
+        assert_eq!(reads(), 0);
+        let read = core.account_limits("signing", None, true, true, None, Some(1));
+        assert_eq!(reads(), 1);
+        assert_eq!(plan_of(read), Some(dir.to_string_lossy().to_string()));
     }
 
     /// The plan a limits event says, where it is one.
@@ -5270,14 +5358,14 @@ mod tests {
         );
         // An account whose directory is not there is never read.
         assert_eq!(
-            core.account_limits("metered", Some("~/metered-gone"), true, true, None),
+            core.account_limits("metered", Some("~/metered-gone"), true, true, None, None),
             None
         );
         std::fs::create_dir_all(&account).unwrap();
-        let read = core.account_limits("metered", Some("~/metered-work"), true, true, None);
+        let read = core.account_limits("metered", Some("~/metered-work"), true, true, None, None);
         assert_eq!(plan_of(read), Some(account.to_string_lossy().to_string()));
         // Held for the account once read.
-        let held = core.account_limits("metered", Some("~/metered-work"), false, false, None);
+        let held = core.account_limits("metered", Some("~/metered-work"), false, false, None, None);
         assert_eq!(plan_of(held), Some(account.to_string_lossy().to_string()));
         let folder = Scratch::new("api-limits-added-folder");
         assert_eq!(
@@ -5297,7 +5385,7 @@ mod tests {
         for agent in ["fixed", "nobody"] {
             assert_eq!(core.limits_dir(agent, None, &vars), None, "{agent}");
             assert_eq!(
-                core.account_limits(agent, None, true, true, None),
+                core.account_limits(agent, None, true, true, None, None),
                 None,
                 "{agent}"
             );
@@ -5309,7 +5397,8 @@ mod tests {
                     &folder,
                     std::time::Duration::from_secs(1)
                 )
-                .unwrap_err(),
+                .unwrap_err()
+                .to_string(),
                 format!("no limits are read for {agent}")
             );
         }

@@ -208,6 +208,8 @@ struct AccountLimitsParams {
     worked: bool,
     #[serde(default)]
     since: Option<u64>,
+    #[serde(default)]
+    turn_ended: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -906,7 +908,14 @@ pub fn dispatch(
         }
         "account_limits" => {
             let p: AccountLimitsParams = parse(params)?;
-            value(core.account_limits(&p.agent, p.config_dir.as_deref(), p.read, p.worked, p.since))
+            value(core.account_limits(
+                &p.agent,
+                p.config_dir.as_deref(),
+                p.read,
+                p.worked,
+                p.since,
+                p.turn_ended,
+            ))
         }
         "integrated_stop" => {
             let p: IdParams = parse(params)?;
