@@ -38,7 +38,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use zeroize::Zeroizing;
 
-pub use account::{Account, Profile, Tokens};
+pub use account::{Account, PendingKeys, Profile, Tokens};
 pub use keychain::{Keychain, KeychainError};
 
 use crate::account_crypto::wire::Id;
@@ -244,6 +244,12 @@ impl AccountStore {
             return Ok(None);
         }
         read_account(keychain, id).map(Some)
+    }
+
+    /// The ids of every account with a record here.
+    pub fn accounts(&self) -> Result<Vec<Id>, Error> {
+        let held = self.lock()?;
+        Ok(read_index(&**held.keychain)?.accounts)
     }
 
     /// Puts the machine in an account, with whatever is already kept for it.

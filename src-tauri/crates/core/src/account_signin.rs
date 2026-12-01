@@ -119,6 +119,11 @@ pub enum Error {
     SignedOut,
     /// The account store failed.
     Store(account_store::Error),
+    /// Signing out was refused: an account key this machine holds may exist
+    /// nowhere else yet, because it has not been shown to the user, or
+    /// because keys made here may have reached the account unconfirmed.
+    /// Nothing was changed.
+    KeyNotKept,
 }
 
 impl fmt::Display for Error {
@@ -137,6 +142,9 @@ impl fmt::Display for Error {
             Error::NotSignedIn => f.write_str("this machine is not signed in to an account"),
             Error::SignedOut => f.write_str("this machine was signed out of the account"),
             Error::Store(error) => error.fmt(f),
+            Error::KeyNotKept => f.write_str(
+                "signing out would delete an account key that has not been kept anywhere else",
+            ),
         }
     }
 }
@@ -191,6 +199,17 @@ pub struct SignedIn {
     /// under until the device is registered again.
     pub device: Id,
     pub profile: Profile,
+}
+
+/// What a sign-out does when an account key may exist only on this
+/// machine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnkeptKey {
+    /// Refuse with [`Error::KeyNotKept`], and change nothing.
+    Refuse,
+    /// Sign out anyway, deleting the key. The user has been told it may be
+    /// the only copy.
+    Delete,
 }
 
 /// How a sign-out went.
@@ -426,11 +445,30 @@ impl Client {
     /// and everything kept for every account is deleted, the account key
     /// included. The deleting goes ahead when the issuer cannot be reached,
     /// and when the account's record cannot be read, in which case nothing
-    /// is revoked. An error is the wipe's.
-    pub fn sign_out(&self) -> Result<SignedOut, Error> {
+    /// is revoked.
+    ///
+    /// While a record holds an account key that may exist nowhere else, one
+    /// not yet shown or keys pending, `unkept` says whether to refuse with
+    /// [`Error::KeyNotKept`] or go ahead. A record that cannot be read holds
+    /// nothing that can be judged, and does not refuse. Any other error is
+    /// the wipe's.
+    pub fn sign_out(&self, unkept: UnkeptKey) -> Result<SignedOut, Error> {
+        if unkept == UnkeptKey::Refuse && self.holds_unkept_key() {
+            return Err(Error::KeyNotKept);
+        }
         let revoked = self.revoke_for_sign_out().unwrap_or(false);
         self.store.wipe()?;
         Ok(SignedOut { revoked })
+    }
+
+    /// Whether any account's record holds a key that may exist nowhere else.
+    fn holds_unkept_key(&self) -> bool {
+        let Ok(accounts) = self.store.accounts() else {
+            return false;
+        };
+        accounts.iter().any(
+            |id| matches!(self.store.account(id), Ok(Some(account)) if account.key_only_here()),
+        )
     }
 
     /// Revokes the refresh token of the account the machine is in and drops

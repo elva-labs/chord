@@ -8,7 +8,7 @@ use zeroize::Zeroizing;
 use super::Error;
 use crate::account_crypto::device::DeviceKeys;
 use crate::account_crypto::key::AccountKey;
-use crate::account_crypto::keyring::EpochKeys;
+use crate::account_crypto::keyring::{EpochKey, EpochKeys};
 use crate::account_crypto::rotation::{ChainEnd, RemovedDevices};
 use crate::account_crypto::wire::Id;
 
@@ -58,6 +58,28 @@ pub struct Profile {
     pub picture: Option<String>,
 }
 
+/// Keys this machine made for an account that had none, kept before they are
+/// sent so that the account key exists here whatever becomes of the request.
+/// They are not the account's keys until the account is found to hold them.
+pub struct PendingKeys {
+    pub key: AccountKey,
+    /// The first epoch key.
+    pub epoch_key: EpochKey,
+    pub device_keys: DeviceKeys,
+    /// The device id the keys were last sent under, the `did` of the token
+    /// that sent them.
+    pub device: Id,
+}
+
+impl fmt::Debug for PendingKeys {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PendingKeys")
+            .field("device_keys", &self.device_keys)
+            .field("device", &self.device)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Everything kept under one account's id. A part is `None` until it is
 /// first saved.
 pub struct Account {
@@ -71,6 +93,8 @@ pub struct Account {
     pub(super) epoch_keys: Option<EpochKeys>,
     pub(super) tokens: Option<Tokens>,
     pub(super) profile: Option<Profile>,
+    pub(super) pending: Option<PendingKeys>,
+    pub(super) key_unshown: bool,
     /// Fields a later version wrote, saved again as they were read.
     pub(super) unknown: Vec<(u8, Zeroizing<Vec<u8>>)>,
 }
@@ -88,6 +112,8 @@ impl Account {
             epoch_keys: None,
             tokens: None,
             profile: None,
+            pending: None,
+            key_unshown: false,
             unknown: Vec::new(),
         }
     }
@@ -137,6 +163,23 @@ impl Account {
 
     pub fn profile(&self) -> Option<&Profile> {
         self.profile.as_ref()
+    }
+
+    /// Keys made here and not yet known to be the account's.
+    pub fn pending_keys(&self) -> Option<&PendingKeys> {
+        self.pending.as_ref()
+    }
+
+    /// Whether the account key is waiting to be shown to the user for the
+    /// first time. A record without the mark reads as shown.
+    pub fn key_unshown(&self) -> bool {
+        self.key_unshown
+    }
+
+    /// Whether the account key may exist nowhere but this record: it waits
+    /// to be shown, or keys made here are pending and may be the account's.
+    pub fn key_only_here(&self) -> bool {
+        self.key_unshown || self.pending.is_some()
     }
 
     pub fn set_key(&mut self, key: AccountKey) {
@@ -193,6 +236,18 @@ impl Account {
         self.profile = Some(profile);
     }
 
+    pub fn set_pending_keys(&mut self, keys: PendingKeys) {
+        self.pending = Some(keys);
+    }
+
+    pub fn take_pending_keys(&mut self) -> Option<PendingKeys> {
+        self.pending.take()
+    }
+
+    pub fn set_key_unshown(&mut self, unshown: bool) {
+        self.key_unshown = unshown;
+    }
+
     /// What a machine does on finding itself removed or signed out: the
     /// tokens and device keys go, and everything else stays, the device id
     /// included so that the next sign-in can remove it, and the profile so
@@ -216,6 +271,8 @@ impl fmt::Debug for Account {
             .field("epoch_keys", &self.epoch_keys)
             .field("tokens", &self.tokens)
             .field("profile", &self.profile)
+            .field("pending", &self.pending)
+            .field("key_unshown", &self.key_unshown)
             .finish_non_exhaustive()
     }
 }

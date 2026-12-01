@@ -716,3 +716,183 @@ fn the_system_keychain_keeps_an_account() {
     assert_eq!(loaded.unwrap().unwrap().highest_seen(), 2);
     assert!(system().load().unwrap().is_none());
 }
+
+fn pending() -> PendingKeys {
+    PendingKeys {
+        key: AccountKey::from_bytes(&mut [0x51; 16]),
+        epoch_key: EpochKey::from_bytes(1, &mut [0x52; 32]),
+        device_keys: DeviceKeys::from_secret_bytes(&[0x53; 32], [0x54; 32]),
+        device: id(55),
+    }
+}
+
+#[test]
+fn pending_keys_and_the_unshown_mark_come_back_after_a_restart() {
+    for limit in LIMITS {
+        let keychain = MemoryKeychain::with_limit(limit);
+        let store = open(keychain.clone());
+        store.enter(&id(1)).unwrap();
+        store
+            .update(&id(1), |a| {
+                a.set_pending_keys(pending());
+                a.set_key_unshown(true);
+                Ok(())
+            })
+            .unwrap();
+        let account = reopen(&keychain).unwrap().unwrap();
+        assert!(account.key_unshown());
+        let kept = account.pending_keys().unwrap();
+        assert_eq!(kept.key.as_bytes(), &[0x51; 16]);
+        assert_eq!(kept.epoch_key.epoch(), 1);
+        assert_eq!(kept.epoch_key.as_bytes(), &[0x52; 32]);
+        let (dsk, dxk) = kept.device_keys.secret_bytes();
+        assert_eq!((*dsk, *dxk), ([0x53; 32], [0x54; 32]));
+        assert_eq!(kept.device, id(55));
+
+        store
+            .update(&id(1), |a| {
+                a.take_pending_keys();
+                a.set_key_unshown(false);
+                Ok(())
+            })
+            .unwrap();
+        let account = reopen(&keychain).unwrap().unwrap();
+        assert!(!account.key_unshown());
+        assert!(account.pending_keys().is_none());
+        let items = keychain.items();
+        for value in items.values() {
+            assert!(!value.windows(16).any(|w| w == [0x51; 16]));
+        }
+    }
+}
+
+#[test]
+fn a_record_from_before_the_mark_reads_as_shown_with_nothing_pending() {
+    // Every field this version knows apart from the two below.
+    let (keychain, _) = filled(usize::MAX);
+    let account = reopen(&keychain).unwrap().unwrap();
+    assert!(account.key().is_some());
+    assert!(!account.key_unshown());
+    assert!(account.pending_keys().is_none());
+}
+
+/// A record this version writes for account 1 with keys pending and the
+/// key unshown, frozen as it was first written.
+const PENDING_RECORD: &str = "4348414301000000b10100000010010101010101010101010101010101010600\
+    0000040000000007000000000b000000000c0000008451515151515151515151\
+    5151515151510000000152525252525252525252525252525252525252525252\
+    5252525252525252525253535353535353535353535353535353535353535353\
+    5353535353535353535354545454545454545454545454545454545454545454\
+    5454545454545454545437373737373737373737373737373737";
+
+/// A record's bytes around these fields, as version 1 frames them.
+fn framed(fields: &[(u8, &[u8])]) -> Vec<u8> {
+    let mut body = Vec::new();
+    for (tag, value) in fields {
+        body.push(*tag);
+        body.extend_from_slice(&u32::try_from(value.len()).unwrap().to_be_bytes());
+        body.extend_from_slice(value);
+    }
+    let mut bytes = b"CHAC".to_vec();
+    bytes.push(1);
+    bytes.extend_from_slice(&u32::try_from(body.len()).unwrap().to_be_bytes());
+    bytes.extend_from_slice(&body);
+    bytes
+}
+
+#[test]
+fn a_record_with_keys_pending_keeps_its_bytes() {
+    let fixture = hex::decode(PENDING_RECORD).unwrap();
+    // The version every build since the first reads.
+    assert_eq!(fixture[4], 1);
+    let account = record::decode_account(&id(1), &fixture).unwrap();
+    assert!(account.key_unshown());
+    let kept = account.pending_keys().unwrap();
+    assert_eq!(kept.key.as_bytes(), &[0x51; 16]);
+    assert_eq!(kept.epoch_key.as_bytes(), &[0x52; 32]);
+    assert_eq!(kept.device, id(55));
+    assert_eq!(state(&account), fixture);
+}
+
+#[test]
+fn a_build_before_the_mark_reads_and_keeps_a_record_with_it() {
+    // A build that knows tags 1 to 10 reads every other tag as unknown,
+    // keeps it, and writes it back after the fields it knows.
+    let fixture = hex::decode(PENDING_RECORD).unwrap();
+    let fields = record::fields(&fixture);
+    let (known, new): (Vec<_>, Vec<_>) = fields.iter().partition(|(tag, _)| *tag <= 10);
+    assert_eq!(
+        new.iter().map(|(tag, _)| *tag).collect::<Vec<_>>(),
+        [11, 12]
+    );
+    let mut earlier = record::decode_account(&id(1), &framed(&known)).unwrap();
+    assert!(!earlier.key_unshown() && earlier.pending_keys().is_none());
+    assert_eq!(earlier.highest_seen(), 0);
+    earlier.unknown = new
+        .iter()
+        .map(|(tag, value)| (*tag, Zeroizing::new(value.to_vec())))
+        .collect();
+    earlier.remember_removed(&{
+        let mut removed = RemovedDevices::default();
+        removed.insert(id(77));
+        removed
+    });
+
+    // What it writes back still carries the mark and the pending keys.
+    let written = state(&earlier);
+    let again = record::decode_account(&id(1), &written).unwrap();
+    assert!(again.key_unshown());
+    assert_eq!(again.pending_keys().unwrap().key.as_bytes(), &[0x51; 16]);
+    assert!(again.removed().contains(&id(77)));
+}
+
+#[test]
+fn a_malformed_mark_or_pending_field_is_refused() {
+    let mut account = Account::empty(id(1));
+    account.set_pending_keys(pending());
+    let good = state(&account);
+    for cut in [1, 16, 100] {
+        let mut bytes = good.clone();
+        bytes.truncate(bytes.len() - cut);
+        let body = u32::try_from(bytes.len() - 9).unwrap();
+        bytes[5..9].copy_from_slice(&body.to_be_bytes());
+        assert!(record::decode_account(&id(1), &bytes).is_err(), "{cut}");
+    }
+    let mut bytes = state(&Account::empty(id(1)));
+    bytes.extend_from_slice(&[11, 0, 0, 0, 1, 0]);
+    let body = u32::try_from(bytes.len() - 9).unwrap();
+    bytes[5..9].copy_from_slice(&body.to_be_bytes());
+    assert!(record::decode_account(&id(1), &bytes).is_err());
+
+    // Framed well, with a pending field a byte short or a byte long.
+    let fields = record::fields(&good);
+    for length in [131, 133] {
+        let mut value = fields
+            .iter()
+            .find(|(tag, _)| *tag == 12)
+            .unwrap()
+            .1
+            .to_vec();
+        value.resize(length, 0);
+        let others = fields.iter().filter(|(tag, _)| *tag != 12).copied();
+        let bytes = framed(&others.chain([(12, &value[..])]).collect::<Vec<_>>());
+        assert_eq!(
+            record::decode_account(&id(1), &bytes).unwrap_err(),
+            record::Unreadable::Corrupt,
+            "{length}"
+        );
+    }
+}
+
+#[test]
+fn debug_shows_no_pending_secret() {
+    let mut account = Account::empty(id(1));
+    account.set_pending_keys(pending());
+    let shown = format!("{account:?} {account:#?}");
+    for byte in [0x51u8, 0x52, 0x53, 0x54] {
+        let listed = vec![byte.to_string(); 4].join(", ");
+        let hex = format!("{byte:02x}").repeat(8);
+        assert!(!shown.contains(&listed), "{byte}");
+        assert!(!shown.to_lowercase().contains(&hex), "{byte}");
+    }
+}

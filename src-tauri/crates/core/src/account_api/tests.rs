@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
@@ -9,6 +9,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use zeroize::Zeroizing;
 
+use super::fake::{Fake, Tokens, BASE};
 use super::*;
 use crate::account_crypto::wire::{
     Account, AccountKeys, AccountSettings, AnswerPairing, Asset, AssetList, BeginAsset,
@@ -19,156 +20,7 @@ use crate::account_crypto::wire::{
     SealedKeyFor, Signature, StartPairing, Transcript, TranscriptPage, UpdateDevice, Upload,
     WriteResult,
 };
-use crate::account_signin::http::{Failure, Http, Method, Request, Response, Ureq};
-
-const BASE: &str = "https://chord.example";
-
-// The fake transport and token source.
-
-/// A request as the fake transport saw it.
-#[derive(Debug, Clone)]
-struct Sent {
-    method: Method,
-    url: String,
-    headers: BTreeMap<String, String>,
-    body: Option<Vec<u8>>,
-    limit: u64,
-    timeout: Duration,
-}
-
-impl Sent {
-    /// The path and query after the base.
-    fn path(&self) -> &str {
-        self.url.strip_prefix(BASE).unwrap_or(&self.url)
-    }
-
-    fn json(&self) -> Value {
-        serde_json::from_slice(self.body.as_deref().expect("a body")).expect("a JSON body")
-    }
-
-    fn header(&self, name: &str) -> Option<&str> {
-        self.headers
-            .get(&name.to_ascii_lowercase())
-            .map(String::as_str)
-    }
-}
-
-/// An answer's status and body, or no answer.
-type Scripted = Result<(u16, Vec<u8>), Failure>;
-
-/// Answers from a script, in order, and keeps what it was sent. With
-/// nothing left in the script it answers as an unreachable server.
-#[derive(Clone, Default)]
-struct Fake {
-    sent: Arc<Mutex<Vec<Sent>>>,
-    script: Arc<Mutex<VecDeque<Scripted>>>,
-}
-
-impl Fake {
-    fn answer(&self, status: u16, body: &impl Serialize) -> &Self {
-        let body = serde_json::to_vec(body).unwrap();
-        self.script.lock().unwrap().push_back(Ok((status, body)));
-        self
-    }
-
-    fn empty(&self, status: u16) -> &Self {
-        self.bytes(status, b"")
-    }
-
-    fn bytes(&self, status: u16, body: &[u8]) -> &Self {
-        self.script
-            .lock()
-            .unwrap()
-            .push_back(Ok((status, body.to_vec())));
-        self
-    }
-
-    fn fail(&self) -> &Self {
-        let failure = Failure("connection refused".into());
-        self.script.lock().unwrap().push_back(Err(failure));
-        self
-    }
-
-    fn sent(&self) -> Vec<Sent> {
-        self.sent.lock().unwrap().clone()
-    }
-
-    fn only(&self) -> Sent {
-        let sent = self.sent();
-        assert_eq!(sent.len(), 1, "{sent:?}");
-        sent[0].clone()
-    }
-
-    fn last(&self) -> Sent {
-        self.sent().pop().expect("a request was sent")
-    }
-}
-
-impl Http for Fake {
-    fn send(&self, request: &Request) -> Result<Response, Failure> {
-        self.sent.lock().unwrap().push(Sent {
-            method: request.method,
-            url: request.url.clone(),
-            headers: request
-                .headers
-                .iter()
-                .map(|(name, value)| (name.to_ascii_lowercase(), value.to_string()))
-                .collect(),
-            body: request.body.as_ref().map(|body| body.to_vec()),
-            limit: request.limit,
-            timeout: request.timeout,
-        });
-        let next = self.script.lock().unwrap().pop_front();
-        match next {
-            Some(Ok((status, body))) => Ok(Response {
-                status,
-                body: Zeroizing::new(body),
-            }),
-            Some(Err(failure)) => Err(failure),
-            None => Err(Failure("nothing scripted".into())),
-        }
-    }
-}
-
-#[derive(Default)]
-struct TokenState {
-    issued: u32,
-    /// The tokens renewal was asked to replace.
-    renewed: Vec<String>,
-    access_error: Option<signin::Error>,
-    renew_error: Option<signin::Error>,
-}
-
-/// Hands out `token-1`, and `token-2` and on at each renewal.
-#[derive(Clone, Default)]
-struct Tokens(Arc<Mutex<TokenState>>);
-
-impl Tokens {
-    fn renewed(&self) -> Vec<String> {
-        self.0.lock().unwrap().renewed.clone()
-    }
-}
-
-impl TokenSource for Tokens {
-    fn access_token(&self) -> Result<Zeroizing<String>, signin::Error> {
-        let mut state = self.0.lock().unwrap();
-        if let Some(error) = state.access_error.clone() {
-            return Err(error);
-        }
-        state.issued = state.issued.max(1);
-        Ok(Zeroizing::new(format!("token-{}", state.issued)))
-    }
-
-    fn renew_access_token(&self, stale: &str) -> Result<Zeroizing<String>, signin::Error> {
-        let mut state = self.0.lock().unwrap();
-        state.renewed.push(stale.to_string());
-        if let Some(error) = state.renew_error.clone() {
-            return Err(error);
-        }
-        state.issued += 1;
-        Ok(Zeroizing::new(format!("token-{}", state.issued)))
-    }
-}
+use crate::account_signin::http::{Http, Method, Request, Ureq};
 
 struct Setup {
     api: Api,
