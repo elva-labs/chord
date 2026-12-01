@@ -13,6 +13,7 @@
     HARNESSES,
     harnesses,
     harnessLabel,
+    capsOf,
     applyDetect,
     detectFailed,
     unavailableReason,
@@ -257,7 +258,7 @@
           shown={agentVisible()}
           focused={layout.focus === "agent"}
           start={(cols, rows, onOutput) => launch(session.key, cols, rows, onOutput)}
-          onTitle={session.agent === "claude-code" ? (raw) => titled(session.key, raw) : undefined}
+          onTitle={capsOf(session.agent).titleFromTerminal ? (raw) => titled(session.key, raw) : undefined}
           onAttention={() => belled(session.key)}
           onFileRef={(path, line) => referenced(session.key, path, line)}
           fontSize={sizeOf(session.key, session.id)}

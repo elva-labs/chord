@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { describeMadeUp } from "../madeUpHarness";
 import type { AccountLimitsOptions, IntegratedLimitWindow } from "$lib/core";
 import type { LimitsReport } from "$lib/limits.svelte";
 import type { Session } from "$lib/sessions.svelte";
@@ -619,5 +620,16 @@ describe("going on once the limit resets", () => {
     limitEnded("a", "session", RESET + 5 * 3600);
     expect(resumesAt(one)).toBe((RESET + 5 * 3600) * 1000);
     expect(said).toHaveLength(0);
+  });
+});
+
+describe("a harness the window knows by its description alone", () => {
+  it("is offered only where the harness says a conversation goes on after a limit", () => {
+    const plain = describeMadeUp("plain");
+    const going = describeMadeUp("going", { goesOnAfterLimit: true });
+    for (const agent of [plain, going])
+      heardLimits(null, null, { ...report(NOW / 1000, [session(100, RESET, "reached")]), agent });
+    expect(offered(row({ key: "p", agent: plain }))).toBe(false);
+    expect(offered(row({ key: "g", agent: going }))).toBe(true);
   });
 });

@@ -13,7 +13,7 @@
     unsavedNames,
     ownerSettled,
   } from "$lib/editor.svelte";
-  import { harnessLabel, isReady } from "$lib/harness.svelte";
+  import { capsOf, harnessLabel, isReady } from "$lib/harness.svelte";
   import { accountLabel, accountOf, accountToStart, hasAccounts } from "$lib/accounts.svelte";
   import type { ProjectInfo } from "$lib/core";
   import { busyGoing, closingAside, closingQuestion, type BusyShell, type Closed } from "$lib/leaving.svelte";
@@ -392,7 +392,7 @@
               disabled: !isReady(),
               run: async () => {
                 const account = accountToStart(path);
-                const profile = agent === "codex" ? await profileToStartHeard(path, account) : null;
+                const profile = capsOf(agent).hasProfiles ? await profileToStartHeard(path, account) : null;
                 startSession(path, agent, account, null, other, profile);
                 void reveal(path);
               },
@@ -1003,11 +1003,10 @@
   }
 
   /** A session's subagents as its conversation has them. Only an
-      integrated Claude Code session's are known: Codex's run as threads
-      of their own that the window does not follow, and a terminal's hooks
-      do not say enough. */
+      integrated session's of a harness that says what its subagents do
+      are known: a terminal's hooks do not say enough. */
   function liveSubagents(session: Session): Subagent[] {
-    if (session.kind !== "integrated" || session.agent !== "claude-code" || !isLive(session)) return [];
+    if (session.kind !== "integrated" || !capsOf(session.agent).knowsSubagents || !isLive(session)) return [];
     const link = linkOf(session.key);
     return link === null ? [] : subagentsOf(link.conversation);
   }

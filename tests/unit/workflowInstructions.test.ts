@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { ReviewStep, Workflow, WorkflowStep } from "$lib/core";
 import { instructionLines, instructions, modelText, orchestratorPrompt } from "$lib/workflowInstructions";
 import { defaultWorkflow, directWorkflow } from "$lib/workflows.svelte";
+import { describeMadeUp } from "../madeUpHarness";
 
 const work = (name: string, parallel = 1): WorkflowStep => ({ kind: "work", name, models: [], parallel });
 const review = (name: string, backTo: string, limit = 2): ReviewStep => ({
@@ -164,5 +165,14 @@ describe("what an orchestrator is told", () => {
 
   it("uses no em dashes", () => {
     expect(instructions(defaultWorkflow())).not.toContain("—");
+  });
+});
+
+describe("a harness the window knows by its description alone", () => {
+  it("names its default as no model only where default is the one model it takes", () => {
+    const plain = describeMadeUp("plain");
+    const own = describeMadeUp("own", { defaultModelOnly: true });
+    expect(modelText({ agent: plain, model: "default" })).toBe("plain with the model default");
+    expect(modelText({ agent: own, model: "default" })).toBe("own with no model");
   });
 });

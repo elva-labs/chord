@@ -8,6 +8,7 @@
  */
 import { dirFor } from "$lib/accounts.svelte";
 import { core } from "$lib/core";
+import { capsOf } from "$lib/harness.svelte";
 import { limitsOf } from "$lib/limits.svelte";
 import { hostOf } from "$lib/remote.svelte";
 import type { Session } from "$lib/sessions.svelte";
@@ -37,7 +38,7 @@ export function logUsage(session: Session, kind: UsageKind, extra: Record<string
   };
   const configDir = dirFor(session.account, session.agent);
   const read =
-    kind === "turn" && session.kind === "terminal" && session.agent === "claude-code" && session.id !== null
+    kind === "turn" && session.kind === "terminal" && capsOf(session.agent).turnUsage && session.id !== null
       ? {
           agent: session.agent,
           session: session.id,
