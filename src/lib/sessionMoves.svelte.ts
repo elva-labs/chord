@@ -8,7 +8,7 @@ import { linkOf, type Link } from "$lib/integrated.svelte";
 import { agentVisible } from "$lib/layout.svelte";
 import { settings } from "$lib/settings.svelte";
 import { kindFor, sessionKinds, type SessionKind } from "$lib/sessionKind.svelte";
-import { harnesses } from "$lib/harness.svelte";
+import { capsOf, harnesses } from "$lib/harness.svelte";
 import {
   drafting,
   isLive,
@@ -126,10 +126,10 @@ onWake((session) => {
     revision of the conversation it was asked at: null while it is asked. */
 const heldAt = new SvelteMap<string, { revision: number; held: boolean | null }>();
 
-/** Whether a row's conversation could be held: a Claude Code conversation
-    with an id. */
+/** Whether a row's conversation could be held: one with an id, of a
+    harness that goes back by starting its run again. */
 function holdable(session: Session): boolean {
-  return session.agent === "claude-code" && session.id !== null;
+  return capsOf(session.agent).restartsOnGoingBack && session.id !== null;
 }
 
 function heldOptions(session: Session): IntegratedHistoryOptions {
@@ -227,11 +227,12 @@ function terminalHold(session: Session): Hold | null {
   if (session.working || session.needs !== null || session.delegated) return busy("working");
   // Words on its line are the user's, which quitting it would clear.
   if (drafting(session.key) || typingInto(session.key)) return busy("being written to");
-  // Claude Code at work on a long command draws only its spinner's clock,
-  // which its output cannot tell from rest: only its hooks say when it is.
-  // Codex's turns are read from its own log.
+  // An agent at work on a long command may draw only its spinner's clock,
+  // which its output cannot tell from rest: where its turns are heard from
+  // the hooks, only they say when it is. Turns read from its own log are
+  // known either way.
   const background = [...session.background];
-  if (session.agent === "claude-code" && !session.exact && !isInstalled(session.project))
+  if (capsOf(session.agent).turnSource === "hooks" && !session.exact && !isInstalled(session.project))
     return { kind: "stays", why: "unknown", ends: background };
   return background.length > 0 ? { kind: "until", ends: background } : null;
 }

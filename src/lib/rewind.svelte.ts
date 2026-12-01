@@ -3,6 +3,7 @@ import { core, type IntegratedPreview } from "$lib/core";
 import { goBack, joined, linkOf, shortNames, type BackWay } from "$lib/integrated.svelte";
 import { senderOf } from "$lib/senders.svelte";
 import { byKey } from "$lib/sessions.svelte";
+import { capsOf, harnessLabel } from "$lib/harness.svelte";
 import { spoken } from "$lib/instructions";
 
 /**
@@ -254,7 +255,8 @@ export function choicesOf(key: string): BackChoice[] {
     preview !== undefined && preview !== "reading" && !("error" in preview)
       ? `, +${preview.insertions}\u00a0−${preview.deletions}`
       : "";
-  const codex = byKey(key)?.agent === "codex";
+  const harness = byKey(key)?.agent;
+  const filesStay = harness !== undefined && !capsOf(harness).filesBack;
   const names = shortNames(files);
   const as = `back as ${files.length === 1 ? "it was" : "they were"}${counts}.`;
   const putting = (before: string, after: string) => ({
@@ -267,11 +269,11 @@ export function choicesOf(key: string): BackChoice[] {
     out.push({
       way: "conversation",
       label: "The conversation",
-      detail: codex
+      detail: filesStay
         ? "Your message comes back to edit."
         : "Your message comes back to edit. Files stay as they are.",
       files: null,
-      undoable: !codex,
+      undoable: !filesStay,
     });
   if (row.conversation && files.length > 0)
     out.push({
@@ -331,7 +333,8 @@ export function backSaidOf(key: string, agent: string): string {
   const back = backOf(key);
   const row = back.rows[back.marked];
   if (row === undefined) return "";
-  const codex = byKey(key)?.agent === "codex";
+  const harness = byKey(key)?.agent;
+  const filesStay = harness !== undefined && !capsOf(harness).filesBack;
   if (!row.conversation) {
     const files = previewFiles(back.previews[row.message]).length > 0;
     return `${row.why ?? "The conversation cannot go back to before this message."}${files ? " Its files can." : ""}`;
@@ -341,27 +344,29 @@ export function backSaidOf(key: string, agent: string): string {
     after === 0
       ? `This message and what ${agent} did for it leave the conversation.`
       : `This message and the ${after} after it leave the conversation, with what ${agent} did for them.`;
-  return !codex && !row.files ? `${leaves} Files cannot go back to here.` : leaves;
+  return !filesStay && !row.files ? `${leaves} Files cannot go back to here.` : leaves;
 }
 
-/** What taking the marked choice costs, under the choices: Claude Code
-    starting again and the commands it left running that stop with it, or
-    for Codex that files stay and it cannot be undone. Putting only the
+/** What taking the marked choice costs, under the choices: the harness
+    starting again and the commands it left running that stop with it, or,
+    for one that cannot put files back, that files stay and it cannot be
+    undone. Putting only the
     files back starts nothing again, so it costs nothing said here. */
 export function backCostOf(key: string): string {
   const session = byKey(key);
   const link = linkOf(key);
   if (session === null || link === null) return "";
-  if (session.agent === "codex")
-    return "Codex cannot put files back: they stay as they are now. Going back cannot be undone.";
+  if (!capsOf(session.agent).filesBack)
+    return `${harnessLabel(session.agent)} cannot put files back: they stay as they are now. Going back cannot be undone.`;
   const back = backOf(key);
   if (back.phase === "choices" && choicesOf(key)[back.choice]?.way === "files") return "";
   const running = link.conversation.tasks
     .filter((task) => task.kind === "shell" && task.background && task.status === "running")
     .map((task) => task.description ?? "a command")
     .filter((name, at, all) => all.indexOf(name) === at);
-  if (running.length === 0) return "Claude Code starts again for this.";
-  return `Claude Code starts again for this, so ${joined(running)}, which it left running, ${running.length === 1 ? "stops" : "stop"}.`;
+  const product = harnessLabel(session.agent);
+  if (running.length === 0) return `${product} starts again for this.`;
+  return `${product} starts again for this, so ${joined(running)}, which it left running, ${running.length === 1 ? "stops" : "stop"}.`;
 }
 
 /** Test seam. */

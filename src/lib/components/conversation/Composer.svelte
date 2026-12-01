@@ -41,7 +41,7 @@
   import { asksFirst } from "$lib/lastChosen.svelte";
   import type { HarnessId, Workflow } from "$lib/core";
   import { clock, modelName, offeredModel, tokens } from "$lib/thread";
-  import { harnessLabel } from "$lib/harness.svelte";
+  import { capsOf, harnessLabel } from "$lib/harness.svelte";
   import {
     allNamed,
     backCostOf,
@@ -1366,7 +1366,7 @@
         <span class="back-time num">{row.at === null ? "" : clock(row.at)}<span class="sep">,</span></span>
         <span class="back-line" class:off={!row.conversation}><Plain text={row.line} /></span>
         <span class="back-files" data-testid="back-files"
-          >{#if harness !== "codex"}{#if preview === "reading"}…{:else if files.length > 0}<span class="sep">,</span>{files.length === 1
+          >{#if capsOf(harness).filesBack}{#if preview === "reading"}…{:else if files.length > 0}<span class="sep">,</span>{files.length === 1
                 ? "1 file"
                 : `${files.length} files`}{/if}{/if}</span
         >
@@ -1414,7 +1414,7 @@
       {/snippet}
       {#snippet foot()}
         {#if backCostOf(sessionKey) !== ""}
-          <p class="back-said" class:warn={harness !== "codex"} data-testid="back-cost"><Plain text={backCostOf(sessionKey)} /></p>
+          <p class="back-said" class:warn={capsOf(harness).filesBack} data-testid="back-cost"><Plain text={backCostOf(sessionKey)} /></p>
         {/if}
       {/snippet}
       {#snippet keys()}
@@ -1619,9 +1619,9 @@
   </div>
   {#if pairing}
     <p class="hint" data-testid="composer-esc"><kbd>esc</kbd> again to go back to an earlier message.</p>
-  {:else if link.goingBack !== null && link.goingBack.way !== "files" && harness === "claude-code"}
+  {:else if link.goingBack !== null && link.goingBack.way !== "files" && capsOf(harness).restartsOnGoingBack}
     <p class="hint" data-testid="composer-going-back">
-      Claude Code is starting again from here. What you send waits for it.
+      {harnessLabel(harness)} is starting again from here. What you send waits for it.
     </p>
   {:else if link.backSaid !== null}
     <p class="hint" data-testid="composer-back"><Plain text={link.backSaid} /></p>

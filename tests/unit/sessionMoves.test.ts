@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { describeMadeUp } from "../madeUpHarness";
 import { flushSync } from "svelte";
 import type { ConductRequest } from "$lib/core";
 import { conductor, handle, resetConductor, watchStops } from "$lib/conductor.svelte";
@@ -680,5 +681,22 @@ describe("a session another started, moved by the setting", () => {
     await sent;
     expect(answerTo(sending)?.content).toContain(`Sent to session ${kid.id}`);
     expect(pty.written.some(([id, data]) => id === byKey(kid.key)!.ptyId && data.includes("And the docs"))).toBe(true);
+  });
+});
+
+describe("a harness the window knows by its description alone", () => {
+  it("asks whether a conversation is held only of a harness that goes back by starting again", async () => {
+    const seam = (window as unknown as { __CHORD_CORE__: Record<string, unknown> }).__CHORD_CORE__;
+    const asked: unknown[] = [];
+    seam.integratedHeld = async (options: unknown) => {
+      asked.push(options);
+      return true;
+    };
+    const plain = describeMadeUp("plain");
+    const restarting = describeMadeUp("restarting", { restartsOnGoingBack: true });
+    expect(await heldNow(create(PROJECT, "plain-1", plain, null, null, null, null))).toBe(false);
+    expect(asked).toEqual([]);
+    expect(await heldNow(create(PROJECT, "restarting-1", restarting, null, null, null, null))).toBe(true);
+    expect(asked).toHaveLength(1);
   });
 });

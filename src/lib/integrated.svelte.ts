@@ -2016,7 +2016,7 @@ function atRest(key: string): { session: Session; link: Link } | null {
   const session = byKey(key);
   const link = links.get(key);
   if (session === null || link === undefined || session.kind !== "integrated") return null;
-  if (session.agent !== "claude-code" || session.id === null || session.status !== "running") return null;
+  if (!capsOf(session.agent).restartsOnGoingBack || session.id === null || session.status !== "running") return null;
   if (link.busy || link.handle === null || session.working || link.sendingNow || link.goingBack !== null) return null;
   if (session.needs !== null || link.conversation.working || link.conversation.waiting.length > 0) return null;
   if (link.conversation.commanding) return null;
@@ -2415,7 +2415,7 @@ export async function goBack(key: string, id: string, way: BackWay, shown: strin
   if (link.goingBack !== null) return "It is going back already.";
   const handle = link.handle;
   const conversation = way !== "files";
-  const restarts = conversation && session.agent === "claude-code";
+  const restarts = conversation && capsOf(session.agent).restartsOnGoingBack;
   const asked = { message: { ...said, images: [...said.images] }, way };
   link.nowError = null;
   link.backSaid = null;

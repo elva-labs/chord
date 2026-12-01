@@ -35,6 +35,9 @@ import {
   toChoices,
 } from "$lib/rewind.svelte";
 import { fakeIntegrated, type FakeIntegrated, type FakeIntegratedOptions } from "../fakeIntegrated";
+import { madeUp } from "../madeUpHarness";
+import { describeHarnesses } from "$lib/harness.svelte";
+import type { HarnessId } from "$lib/core";
 
 const PROJECT = "/home/ada/dev/demo";
 let fake: FakeIntegrated;
@@ -70,7 +73,7 @@ async function install(options: FakeIntegratedOptions = {}) {
 const settled = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 /** An integrated row of the agent given, started. */
-async function started(agent: "claude-code" | "codex" = "claude-code") {
+async function started(agent: HarnessId = "claude-code") {
   const session = create(PROJECT, null, agent, null, null, null, null, undefined, "integrated");
   await launch(session.key);
   return session.key;
@@ -498,5 +501,37 @@ describe("going back from the window", () => {
     fake.startTurn(handleOf(key)!);
     expect(canGoBack(key)).toBe(false);
     expect(await openBack(key)).toBe(false);
+  });
+});
+
+describe("a harness the window knows by its description alone", () => {
+  it("goes back in the same session, keeping the files, where it says nothing of either", async () => {
+    const plain = madeUp("plain", { integrated: true });
+    describeHarnesses([plain]);
+    await install({ mints: true, harnesses: [plain] });
+    const key = await started(plain.id);
+    await said(key, "One.");
+    const second = await said(key, "Two.");
+    const handle = handleOf(key);
+    expect(backCostOf(key)).toBe("plain CLI cannot put files back: they stay as they are now. Going back cannot be undone.");
+    expect(await openBack(key, second)).toBe(true);
+    expect(choicesOf(key).map((choice) => choice.way)).toEqual(["conversation"]);
+    expect(await pickBack(key, 0)).toBeNull();
+    expect(handleOf(key)).toBe(handle);
+    expect(conversationOf(key).entries.at(-1)).toMatchObject({ kind: "rewound", undo: false });
+  });
+
+  it("goes back by starting again, with the files, where it says it does", async () => {
+    const both = madeUp("both", { integrated: true, filesBack: true, restartsOnGoingBack: true });
+    describeHarnesses([both]);
+    await install({ harnesses: [both] });
+    const key = await started(both.id);
+    await said(key, "One.");
+    const second = await said(key, "Two.");
+    expect(backCostOf(key)).toBe("both CLI starts again for this.");
+    const before = handleOf(key);
+    expect(await goBack(key, second, "conversation", [])).toBeNull();
+    expect(handleOf(key)).not.toBe(before);
+    expect(conversationOf(key).entries.at(-1)).toMatchObject({ kind: "rewound", undo: true });
   });
 });
