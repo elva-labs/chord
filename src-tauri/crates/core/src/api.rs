@@ -2748,8 +2748,6 @@ mod tests {
         core_with(Arc::new(Recorder::default()))
     }
 
-    /// A core whose home is the given directory, with no plugins and no
-    /// settings.
     /// What a start of `agent` under `home` is given to spend fewer tokens,
     /// the figure it is told to compact at and whether the user's own
     /// figure wins, as its adapter's extras say.
@@ -2788,6 +2786,8 @@ mod tests {
         )
     }
 
+    /// A core whose home is the given directory, with no plugins and no
+    /// settings.
     fn core_at(home: &Path) -> Core {
         Core {
             sessions: Arc::new(Sessions::default()),
