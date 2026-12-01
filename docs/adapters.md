@@ -116,6 +116,35 @@ session of it that needs the tool server has the server named on its
 command line wherever there is one, nothing is removed, trusted or renamed
 for it, and no event is read as its own in the session log.
 
+## Limits and what a start gives one harness
+
+An account's usage limits are read by a reader the harness's adapter gives,
+which asks the harness as [reading the limits with no
+session](integrated.md#reading-the-limits-with-no-session) describes for
+each. It is handed the harness's directory under the account, resolved from
+the harness's description as [accounts](#accounts) says, and the limits it
+reads are held for that directory. A harness whose adapter gives no reader,
+or an id no adapter has, has no limits read or held: a read for it fails
+saying no limits are read for it, and the limits a session of it reports
+are not kept.
+
+What a start gives one harness alone, its adapter makes from what the core
+knows of the start: the project, the account's directory, the captured
+environment, the model, and what the window asked for the prompt cache,
+compaction, the profile and a resumed session's instructions. Claude Code
+is given the variables that spend fewer tokens and the context it compacts
+at, both as its settings files under the account and in the project allow,
+and whether its record of the first system prompt is turned off; in a
+terminal, also the files of the session's own it reads a workflow's
+instructions and the tool server from. Codex is given its profile's
+settings, read as [Codex profiles](#codex-profiles) says, and in a terminal
+the tool server its own configuration already names, which it is told
+again. They are made at the point a start reads the profile, so a profile
+that cannot be read refuses the start before anything is made for it, and a
+terminal session's files are written once its tool server is known. A
+harness whose adapter makes nothing of its own is given nothing, and starts
+on what every harness shares.
+
 ## Accounts
 
 Each harness keeps its login, its settings and its record of past sessions in
