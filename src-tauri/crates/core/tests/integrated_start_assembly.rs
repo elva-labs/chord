@@ -1,0 +1,350 @@
+//! What the core hands each harness when it starts an integrated session:
+//! the arguments and the environment of the process, and the compaction the
+//! start reports. It runs `Core::integrated_start` against stand-ins for
+//! `claude` and `codex` that write down how they were started, and speaks
+//! only to the core's own API.
+//!
+//! The core reads the environment once for the process, so this is one test
+//! in a binary of its own, and it settles the environment before the first
+//! core is made.
+
+#![cfg(unix)]
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use chord_core::api::Core;
+use chord_core::events::Sink;
+use chord_core::integrated::Started;
+use chord_core::scratch::Scratch;
+
+struct Silent;
+
+impl Sink for Silent {
+    fn emit(&self, _event: &str, _payload: serde_json::Value) {}
+}
+
+/// Writes its arguments and its environment into the folder named by
+/// `STAND_IN_OUT`, numbered by start, and ends.
+const STAND_IN: &str = r#"#!/bin/sh
+out="$(dirname "$0")/out"
+n=$(( $(ls "$out" | grep -c '^args\.') + 1 ))
+env > "$out/env.$n"
+printf '%s\n' "$@" > "$out/args.$n"
+"#;
+
+/// Variables the spending measures and the compaction read from the
+/// environment, which the machine running the test must not set.
+const READ_FROM_ENVIRONMENT: &[&str] = &[
+    "ENABLE_TOOL_SEARCH",
+    "CLAUDE_CODE_PROMPT_CACHE_TTL",
+    "ENABLE_PROMPT_CACHING_1H",
+    "CLAUDE_CODE_AUTO_COMPACT_WINDOW",
+    "CLAUDE_CODE_USE_VERTEX",
+    "ANTHROPIC_MODEL",
+    "CLAUDECODE",
+];
+
+struct Recorded {
+    args: Vec<String>,
+    env: HashMap<String, String>,
+}
+
+struct Bench {
+    home: Scratch,
+    folder: PathBuf,
+    core: Core,
+    starts: usize,
+}
+
+impl Bench {
+    fn new() -> Bench {
+        let home = Scratch::new("integrated-start-assembly");
+        let bin = home.join("bin");
+        std::fs::create_dir_all(bin.join("out")).unwrap();
+        for program in ["claude", "codex"] {
+            chord_core::executable::write(bin.join(program), STAND_IN).unwrap();
+        }
+        let folder = home.join("project");
+        std::fs::create_dir_all(&folder).unwrap();
+        // Before the first core, which reads the environment for good.
+        chord_core::scratch::isolate();
+        for name in READ_FROM_ENVIRONMENT {
+            std::env::remove_var(name);
+        }
+        std::env::set_var("HOME", home.path());
+        std::env::set_var("PATH", format!("{}:/usr/bin:/bin", bin.display()));
+        let core = Core::new(Arc::new(Silent));
+        Bench {
+            home,
+            folder,
+            core,
+            starts: 0,
+        }
+    }
+
+    /// An account's directory, made with `files` in it.
+    fn account(&self, name: &str, files: &[(&str, &str)]) -> String {
+        let dir = self.home.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        for (file, text) in files {
+            std::fs::write(dir.join(file), text).unwrap();
+        }
+        format!("~/{name}")
+    }
+
+    /// Starts a session and reads what the stand-in wrote down of it.
+    #[allow(clippy::too_many_arguments)]
+    fn start(
+        &mut self,
+        agent: &str,
+        session: Option<&str>,
+        model: Option<&str>,
+        config_dir: Option<&str>,
+        profile: Option<&str>,
+        afresh: bool,
+        compact_at: Option<u64>,
+        cache_ttl: Option<&str>,
+    ) -> Result<(Started, Recorded), String> {
+        self.core
+            .integrated_trust(agent, &self.folder, None, config_dir)
+            .unwrap();
+        let started = self.core.integrated_start(
+            agent,
+            &self.folder,
+            None,
+            session.map(str::to_string),
+            None,
+            model,
+            None,
+            None,
+            config_dir,
+            profile,
+            None,
+            false,
+            afresh,
+            compact_at,
+            cache_ttl,
+            None,
+            None,
+            false,
+            None,
+            None,
+            None,
+        )?;
+        self.starts += 1;
+        Ok((started, self.recorded(self.starts)))
+    }
+
+    fn recorded(&self, number: usize) -> Recorded {
+        let out = self.home.join("bin").join("out");
+        let args = out.join(format!("args.{number}"));
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !args.exists() {
+            assert!(Instant::now() < deadline, "the stand-in was not started");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // The environment is written first, so it is whole once the
+        // arguments are there.
+        let env = std::fs::read_to_string(out.join(format!("env.{number}"))).unwrap();
+        Recorded {
+            args: std::fs::read_to_string(&args)
+                .unwrap()
+                .lines()
+                .map(str::to_string)
+                .collect(),
+            env: env
+                .lines()
+                .filter_map(|line| line.split_once('='))
+                .map(|(name, value)| (name.to_string(), value.to_string()))
+                .collect(),
+        }
+    }
+}
+
+fn has_pair(args: &[String], first: &str, second: &str) -> bool {
+    args.windows(2)
+        .any(|pair| pair[0] == first && pair[1] == second)
+}
+
+const SESSION: &str = "5f0c2b1e-7a4d-4c1b-9e3f-2a6b8c0d1e2f";
+
+#[test]
+fn a_start_is_given_what_its_harness_asks_for_and_reports_where_it_compacts() {
+    let mut bench = Bench::new();
+    let home = bench.home.path().to_path_buf();
+    let account = |name: &str| -> PathBuf { home.join(name) };
+
+    // Claude Code under an account whose settings give a compaction figure
+    // and a tool search choice of the user's own, resumed afresh with a
+    // model and a cache lifetime asked for.
+    let own = bench.account(
+        ".claude-own",
+        &[(
+            "settings.json",
+            r#"{"autoCompactWindow":150000,"env":{"ENABLE_TOOL_SEARCH":"auto"}}"#,
+        )],
+    );
+    let (started, run) = bench
+        .start(
+            "claude-code",
+            Some(SESSION),
+            Some("sonnet"),
+            Some(&own),
+            None,
+            true,
+            Some(200_000),
+            Some("1h"),
+        )
+        .unwrap();
+    assert!(has_pair(&run.args, "--resume", SESSION), "{:?}", run.args);
+    assert!(has_pair(&run.args, "--system-prompt-snapshot", "off"));
+    assert!(!run.args.contains(&"--autocompact".to_string()));
+    assert_eq!(
+        run.env.get("CLAUDE_CONFIG_DIR").map(String::as_str),
+        account(".claude-own").to_str()
+    );
+    // The user's own choice is left to Claude Code to read from its file.
+    assert!(!run.env.contains_key("ENABLE_TOOL_SEARCH"));
+    assert_eq!(run.env["CLAUDE_CODE_PROMPT_CACHE_TTL"], "1h");
+    let compaction = started.compaction.unwrap();
+    assert_eq!(compaction.compact_at, None);
+    assert!(compaction.compacts_as_set);
+
+    // The same start under an account that says nothing of either: the
+    // figure asked is passed, and tool search is turned on.
+    let plain = bench.account(".claude-plain", &[]);
+    let (started, run) = bench
+        .start(
+            "claude-code",
+            Some(SESSION),
+            Some("sonnet"),
+            Some(&plain),
+            None,
+            true,
+            Some(200_000),
+            Some("1h"),
+        )
+        .unwrap();
+    assert!(has_pair(&run.args, "--autocompact", "200000"));
+    assert!(has_pair(&run.args, "--system-prompt-snapshot", "off"));
+    assert_eq!(run.env["ENABLE_TOOL_SEARCH"], "true");
+    assert_eq!(run.env["CLAUDE_CODE_PROMPT_CACHE_TTL"], "1h");
+    let compaction = started.compaction.unwrap();
+    assert_eq!(compaction.compact_at, Some(200_000));
+    assert!(!compaction.compacts_as_set);
+
+    // A resume that is not afresh keeps the snapshot, and a model that
+    // takes no tool search is not given it.
+    let (_, run) = bench
+        .start(
+            "claude-code",
+            Some(SESSION),
+            Some("claude-3-opus-20240229"),
+            Some(&plain),
+            None,
+            false,
+            None,
+            None,
+        )
+        .unwrap();
+    assert!(has_pair(&run.args, "--resume", SESSION));
+    assert!(!run.args.contains(&"--system-prompt-snapshot".to_string()));
+    assert!(!run.env.contains_key("ENABLE_TOOL_SEARCH"));
+    assert!(!run.env.contains_key("CLAUDE_CODE_PROMPT_CACHE_TTL"));
+
+    // Afresh on a start that resumes nothing changes nothing, and a start
+    // asked for nothing is given tool search only.
+    let (started, run) = bench
+        .start("claude-code", None, None, None, None, true, None, None)
+        .unwrap();
+    assert!(has_pair(
+        &run.args,
+        "--session-id",
+        run.args
+            .iter()
+            .skip_while(|arg| *arg != "--session-id")
+            .nth(1)
+            .unwrap()
+    ));
+    assert!(!run.args.contains(&"--resume".to_string()));
+    assert!(!run.args.contains(&"--system-prompt-snapshot".to_string()));
+    assert!(!run.args.contains(&"--autocompact".to_string()));
+    assert_eq!(run.env["ENABLE_TOOL_SEARCH"], "true");
+    assert!(!run.env.contains_key("CLAUDE_CODE_PROMPT_CACHE_TTL"));
+    assert!(!run.env.contains_key("CLAUDE_CONFIG_DIR"));
+    let compaction = started.compaction.unwrap();
+    assert_eq!(compaction.compact_at, None);
+    assert!(!compaction.compacts_as_set);
+
+    // Codex under an account whose home holds a profile: its settings are
+    // given as overrides, the home is named, and the figure asked is the
+    // one reported. The afresh it is told of reaches nothing.
+    let codex = bench.account(
+        ".codex-own",
+        &[(
+            "fast.config.toml",
+            "model = \"gpt-6.1-terra\"\napproval_policy = \"never\"\n",
+        )],
+    );
+    let (started, run) = bench
+        .start(
+            "codex",
+            Some(SESSION),
+            Some("gpt-a"),
+            Some(&codex),
+            Some("fast"),
+            true,
+            Some(200_000),
+            Some("1h"),
+        )
+        .unwrap();
+    assert_eq!(
+        run.args,
+        ["app-server", "-c", "model=gpt-6.1-terra"].map(String::from)
+    );
+    assert_eq!(
+        run.env.get("CODEX_HOME").map(String::as_str),
+        account(".codex-own").to_str()
+    );
+    assert!(!run.env.contains_key("ENABLE_TOOL_SEARCH"));
+    assert!(!run.env.contains_key("CLAUDE_CODE_PROMPT_CACHE_TTL"));
+    let compaction = started.compaction.unwrap();
+    assert_eq!(compaction.compact_at, Some(200_000));
+    assert!(!compaction.compacts_as_set);
+
+    // A profile the home does not hold refuses the start, and no stand-in
+    // is run for it.
+    let before = bench.starts;
+    let refused = bench
+        .start(
+            "codex",
+            Some(SESSION),
+            None,
+            Some(&codex),
+            Some("slow"),
+            false,
+            None,
+            None,
+        )
+        .err()
+        .unwrap();
+    assert!(
+        refused.starts_with("there is no Codex profile"),
+        "{refused}"
+    );
+    assert_eq!(bench.starts, before);
+
+    // A Codex start asked for nothing has nothing but its subcommand and
+    // reports no figure.
+    let (started, run) = bench
+        .start("codex", None, None, None, None, false, None, None)
+        .unwrap();
+    assert_eq!(run.args, ["app-server".to_string()]);
+    assert!(!run.env.contains_key("CODEX_HOME"));
+    let compaction = started.compaction.unwrap();
+    assert_eq!(compaction.compact_at, None);
+    assert!(!compaction.compacts_as_set);
+}
