@@ -140,8 +140,9 @@ instructions and the tool server from. Codex is given its profile's
 settings, read as [Codex profiles](#codex-profiles) says, and in a terminal
 the tool server its own configuration already names, which it is told
 again. They are made at the point a start reads the profile, so a profile
-that cannot be read refuses the start before anything is made for it, and a
-terminal session's files are written once its tool server is known. A
+that cannot be read refuses the start before the account's directory is
+made and before any file of the session's own is written, and a terminal
+session's files are written once its tool server is known. A
 harness whose adapter makes nothing of its own is given nothing, and starts
 on what every harness shares.
 
