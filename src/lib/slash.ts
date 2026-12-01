@@ -1,5 +1,6 @@
 import type { IntegratedCommand } from "$lib/core";
 import { rank, type Match } from "$lib/completion";
+import { capsOf } from "$lib/harness.svelte";
 
 /**
  * The slash commands and skills an integrated session's agent takes at the
@@ -115,4 +116,11 @@ export function waitingHint(draft: string, commands: readonly IntegratedCommand[
 /** Where a command comes from, as the menu says it. */
 export function sourceOf(command: IntegratedCommand): string {
   return command.builtin ? "built in" : (command.source ?? "");
+}
+
+/** Whether a command named `name` asks the agent of `harness` to compact
+    through Chord: the compact command, for an agent Chord can ask. Any
+    other agent's compact command goes to it as the command it lists. */
+export function asksToCompact(name: string | undefined, harness: string): boolean {
+  return name === "compact" && capsOf(harness).compactsWhenAsked;
 }
