@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetSwitches, switches } from "$lib/switches.svelte";
-import type { SpawnOptions, Transcript, Workflow } from "$lib/core";
+import type { HarnessId, SpawnOptions, Transcript, Workflow } from "$lib/core";
+import { describeMadeUp } from "../madeUpHarness";
 import { applyDetect, resetHarnesses } from "$lib/harness.svelte";
 import { stash } from "$lib/exits";
 import { GOING_ON_WAIT, OUTCOME_ASK, OUTCOME_ASK_TERMINAL } from "$lib/instructions";
@@ -3869,5 +3870,62 @@ describe("what each harness's terminal does", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("a harness the window knows by its description alone", () => {
+  it("names a row from its records as the harness's own name, or as the user's where it titles its terminal", async () => {
+    const plain = describeMadeUp("plain");
+    const titling = describeMadeUp("titling", { titleFromTerminal: true });
+    vi.useFakeTimers();
+    try {
+      const stop = followCwd();
+      const one = create(A, "plain-id", plain);
+      started(one.key, "pty-plain", "plain-id");
+      givenNames["plain-id"] = "Its own";
+      await vi.advanceTimersByTimeAsync(2100);
+      expect(label(one)).toBe("Its own");
+      expect(one.ownTitle).toBe(false);
+      const two = create(A, "titling-id", titling);
+      started(two.key, "pty-titling", "titling-id");
+      givenNames["titling-id"] = "Mine";
+      await vi.advanceTimersByTimeAsync(2100);
+      expect(label(two)).toBe("Mine");
+      expect(two.ownTitle).toBe(true);
+      stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("hears a terminal's turns from the hooks, or from a log where it says so", () => {
+    const plain = describeMadeUp("plain");
+    const logged = describeMadeUp("logged", { turnSource: "log" });
+    const one = create(A, null, plain);
+    started(one.key, "pty-plain", "plain-id");
+    exact("plain-id", "prompt");
+    exact("plain-id", "stop");
+    expect(statusLabel(one)).toBe("idle");
+    exact("plain-id", "prompt");
+    exact("plain-id", "stop", null, true);
+    exact("plain-id", "stop");
+    expect(one.turnEnd).toBe("done");
+    const two = create(A, null, logged);
+    started(two.key, "pty-logged", "logged-id");
+    exact("logged-id", "prompt");
+    exact("logged-id", "stop");
+    expect(statusLabel(two)).toBe("running");
+    exact("logged-id", "prompt");
+    exact("logged-id", "stop", null, true);
+    exact("logged-id", "stop");
+    expect(two.turnEnd).toBe("cut");
+  });
+
+  it("takes a harness it has no description of at the hooks' word, as the safe side", () => {
+    const one = create(A, null, "nobody" as HarnessId);
+    started(one.key, "pty-nobody", "nobody-id");
+    exact("nobody-id", "prompt");
+    exact("nobody-id", "stop");
+    expect(statusLabel(one)).toBe("idle");
   });
 });
