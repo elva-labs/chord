@@ -11,9 +11,13 @@
 //!
 //! What differs between agents that speak it is a [`Profile`]: the command
 //! that starts one, its environment, which of the optional methods to use,
-//! the `_meta` it understands (which nothing sends yet), what it does with
-//! a prompt sent while a turn runs, its modes, how it is held to reading
-//! only, and how it says a turn failed where the protocol does not.
+//! the `_meta` it understands, what it does with a prompt sent while a turn
+//! runs, its modes, how it is held to reading only, how it says a turn
+//! failed where the protocol does not.
+//!
+//! A session's instructions go through the profile's `_meta` as the
+//! conversation opens, a resumed one included, or else with its first
+//! prompt. The folder is given by its resolved path.
 //!
 //! The client offers the agent no file system and no terminal: the agent
 //! reads and writes files and runs commands itself, in the folder it was
@@ -125,8 +129,7 @@ pub struct Uses {
     pub close: bool,
 }
 
-/// The `_meta` fields beyond the protocol that an agent understands. The
-/// driver sends none of them yet.
+/// The `_meta` fields beyond the protocol that an agent understands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Meta {
     /// Where under `_meta` of `session/new`, `session/resume` and
@@ -224,7 +227,9 @@ impl Protocol for Acp {
         }
         let mut command = process(&binary, launch.env);
         command.args(profile.args);
-        prepare_process(&mut command, launch.project, launch.env);
+        let folder =
+            dunce::canonicalize(launch.project).unwrap_or_else(|_| launch.project.to_path_buf());
+        prepare_process(&mut command, &folder, launch.env);
         command.envs(profile.env.iter().copied());
         if let Some(token) = launch.token {
             command.env(SESSION_VAR, token);
@@ -419,7 +424,14 @@ struct Call {
 /// One session's side of ACP.
 struct AcpDriver {
     profile: &'static Profile,
+    /// The folder the session runs in, by its resolved path, as the agent
+    /// is given it: an agent that is given it through a link may take the
+    /// folder for two and run its own hooks twice.
     project: PathBuf,
+    /// What the session is told beside the agent's own instructions: given
+    /// through the profile's `_meta` as the conversation opens, or else
+    /// with its first prompt, where it is taken from until sent.
+    instructions: Option<String>,
     /// The conversation to go on with, where the start resumes one.
     resume: Option<String>,
     rpc: Rpc<Sent>,
@@ -497,7 +509,12 @@ impl AcpDriver {
     fn new(profile: &'static Profile, launch: &Launch) -> Self {
         Self {
             profile,
-            project: launch.project.to_path_buf(),
+            project: dunce::canonicalize(launch.project)
+                .unwrap_or_else(|_| launch.project.to_path_buf()),
+            instructions: launch
+                .instructions
+                .filter(|text| !text.trim().is_empty())
+                .map(str::to_string),
             resume: launch
                 .resume
                 .then(|| launch.session.map(str::to_string))
@@ -597,6 +614,11 @@ impl AcpDriver {
         });
         if let Some(session) = &self.resume {
             params["sessionId"] = json!(session);
+        }
+        if let Some(path) = self.profile.meta.system_prompt_append {
+            if let Some(text) = self.instructions.take() {
+                params["_meta"] = nested(path, Value::String(text));
+            }
         }
         let (line, _) = self
             .rpc
@@ -2032,6 +2054,13 @@ fn cut_words(words: &str) -> String {
     words
 }
 
+/// `value` under the keys of `path`, each an object holding the next.
+fn nested(path: &[&str], value: Value) -> Value {
+    path.iter()
+        .rev()
+        .fold(value, |inner, key| json!({ *key: inner }))
+}
+
 fn text(value: &Value) -> Option<String> {
     value
         .as_str()
@@ -2318,7 +2347,10 @@ impl Driver for AcpDriver {
                 self.profile.label
             ));
         }
-        let prompt = self.content(text, images)?;
+        let mut prompt = self.content(text, images)?;
+        if let Some(told) = self.instructions.take() {
+            prompt.insert(0, json!({ "type": "text", "text": told }));
+        }
         self.prompt(message, prompt)
             .ok_or_else(|| "there is no conversation".to_string())
     }

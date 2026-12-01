@@ -455,7 +455,10 @@ fn a_whole_turn_comes_through_with_text_a_tool_call_a_plan_and_usage() {
         json!({"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false, "elicitation": {"form": {}}})
     );
     let new = &h.sent("session/new")[0];
-    assert_eq!(new["params"]["cwd"], h.dir.to_string_lossy().to_string());
+    // The folder goes by its resolved path, which a link in the scratch
+    // folder's own would otherwise not be.
+    let resolved = dunce::canonicalize(&*h.dir).unwrap();
+    assert_eq!(new["params"]["cwd"], resolved.to_string_lossy().to_string());
     assert_eq!(new["params"]["mcpServers"], json!([]));
     let prompt = &h.sent("session/prompt")[0];
     assert_eq!(prompt["id"], PROMPT);
@@ -505,7 +508,10 @@ fn a_conversation_goes_on_by_resume_where_the_agent_offers_it() {
     assert_eq!(resumed["params"]["sessionId"], SESSION);
     assert_eq!(
         resumed["params"]["cwd"],
-        h.dir.to_string_lossy().to_string()
+        dunce::canonicalize(&*h.dir)
+            .unwrap()
+            .to_string_lossy()
+            .to_string()
     );
     assert!(h.sent("session/load").is_empty());
     h.stop();
@@ -1973,6 +1979,130 @@ fn a_request_whose_shown_input_may_not_be_what_runs_is_refused() {
             "{request}"
         );
     }
+    h.stop();
+}
+
+#[test]
+fn the_agent_is_given_the_session_s_variables_and_its_resolved_folder() {
+    let h = start_on(
+        "environment",
+        &ANTIGRAVITY_ACP,
+        &[opened(), closed()].join("\n"),
+        |launch| {
+            launch.orchestrator = true;
+        },
+    );
+    h.until_type("ready");
+    let env = std::fs::read_to_string(h.dir.join("env")).unwrap();
+    let has = |line: &str| env.lines().any(|got| got == line);
+    assert!(has("CHORD_SESSION=the-token"), "{env}");
+    assert!(has("CHORD_ROLE=orchestrator"), "{env}");
+    assert!(has("CHORD_VIEW=conversation"), "{env}");
+    assert_eq!(
+        std::fs::read_to_string(h.dir.join("args")).unwrap(),
+        "acp\n"
+    );
+    assert_eq!(
+        h.sent("session/new")[0]["params"]["cwd"],
+        dunce::canonicalize(&*h.dir)
+            .unwrap()
+            .to_string_lossy()
+            .to_string()
+    );
+    h.stop();
+
+    let h = start_on(
+        "environment-alone",
+        &ANTIGRAVITY_ACP,
+        &[opened(), closed()].join("\n"),
+        |_| {},
+    );
+    h.until_type("ready");
+    let env = std::fs::read_to_string(h.dir.join("env")).unwrap();
+    assert!(!env.contains("CHORD_ROLE="), "{env}");
+    assert!(
+        env.lines().any(|got| got == "CHORD_VIEW=conversation"),
+        "{env}"
+    );
+    h.stop();
+}
+
+const TOLD: &str = "Answer in one line.";
+
+#[test]
+fn instructions_go_through_meta_on_a_new_and_a_resumed_conversation() {
+    let resumed = [
+        handshake(AGY_CAPS),
+        r#"expect "method":"session/resume""#.to_string(),
+        format!(
+            r#"reply {{"jsonrpc":"2.0","id":@ID@,"result":{}}}"#,
+            session_result()
+        ),
+        prompted(),
+        stopped(PROMPT, "end_turn"),
+        closed(),
+    ]
+    .join("\n");
+    let new = [opened(), prompted(), stopped(PROMPT, "end_turn"), closed()].join("\n");
+    for (name, scenario, method) in [
+        ("told-new", &new, "session/new"),
+        ("told-resumed", &resumed, "session/resume"),
+    ] {
+        let h = start_on(name, &ANTIGRAVITY_ACP, scenario, |launch| {
+            launch.instructions = Some(TOLD);
+            if method == "session/resume" {
+                launch.resume = true;
+                launch.session = Some(SESSION);
+            }
+        });
+        h.until_type("ready");
+        h.send("Hello");
+        h.until_type("turnEnded");
+        let opened = &h.sent(method)[0];
+        assert_eq!(
+            opened["params"]["_meta"],
+            json!({"antigravity": {"systemPrompt": {"append": TOLD}}}),
+            "{name}"
+        );
+        let prompt = &h.sent("session/prompt")[0]["params"]["prompt"];
+        assert_eq!(
+            prompt,
+            &json!([{"type": "text", "text": "Hello"}]),
+            "{name}"
+        );
+        h.stop();
+    }
+}
+
+#[test]
+fn instructions_go_with_the_first_prompt_where_the_agent_takes_no_meta() {
+    let scenario = [
+        opened(),
+        prompted(),
+        stopped(PROMPT, "end_turn"),
+        prompted(),
+        stopped(SECOND_PROMPT, "end_turn"),
+        closed(),
+    ]
+    .join("\n");
+    let h = start_on("told-prompt", &ABORTING_ACP, &scenario, |launch| {
+        launch.instructions = Some(TOLD);
+    });
+    h.until_type("ready");
+    h.send("Hello");
+    h.until_type("turnEnded");
+    h.send("Again");
+    h.until(|_| of_type(&h.events(), "turnEnded").len() == 2);
+    assert!(h.sent("session/new")[0]["params"].get("_meta").is_none());
+    let prompts = h.sent("session/prompt");
+    assert_eq!(
+        prompts[0]["params"]["prompt"],
+        json!([{"type": "text", "text": TOLD}, {"type": "text", "text": "Hello"}])
+    );
+    assert_eq!(
+        prompts[1]["params"]["prompt"],
+        json!([{"type": "text", "text": "Again"}])
+    );
     h.stop();
 }
 
