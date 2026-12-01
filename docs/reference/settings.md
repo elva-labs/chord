@@ -561,8 +561,11 @@ for the account of each open project while the [agents](#agents) tab is
 open: a Codex of Chord's own is started on the project's machine under the
 account's home and asked for its models, once for each account on each
 machine while the window is open, and again when the tab is next opened
-where it could not say or listed none. A model that no list offers is shown
-by its id.
+where it could not say or listed none. Antigravity CLI offers the models
+one of its conversations listed when it was ready, by the names it gave
+them, and none before any of its conversations has, so the agent form
+shows no group for it until then. A model that no list offers is shown by
+its id.
 
 A step has a name, a kind and the models it may use. The models are any, or
 a chosen set across the harnesses, and the first one chosen is the default, the one
