@@ -1,9 +1,9 @@
 import { isStartedFolded, resetStartedFolds, setStartedFolded } from "$lib/startedFolds.svelte";
-import { describeMadeUp } from "../madeUpHarness";
+import { describeMadeUp, madeUp } from "../madeUpHarness";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { flushSync } from "svelte";
 import { pluginStarted, pluginStartOf, resetPluginStarts } from "$lib/pluginStarts.svelte";
-import type { ConductRequest } from "$lib/core";
+import type { ConductRequest, HarnessId } from "$lib/core";
 import { byKey as shellByKey, create as createShell, reset as resetShells } from "$lib/terminals.svelte";
 import {
   CAP,
@@ -131,7 +131,7 @@ import { BOUNDED, BOUNDED_TYPED, FORGED } from "../forgedName";
 import type { Workflow } from "$lib/core";
 import { pickResume, resume } from "$lib/resume.svelte";
 import { AGENT_READS_ONLY, agentNote, OUTCOME_ASK, UNANSWERED_END, UNANSWERED_HEAD } from "$lib/instructions";
-import { harnessDescriptor, harnesses } from "$lib/harness.svelte";
+import { describeHarnesses, harnessDescriptor, harnesses } from "$lib/harness.svelte";
 import { resetSessionKinds, sessionKinds } from "$lib/sessionKind.svelte";
 import { agentOfRow, agentStartsAt, forgetAgentRow, ownStartsAt } from "$lib/sessionAgents.svelte";
 import { agents } from "$lib/agents.svelte";
@@ -1875,6 +1875,27 @@ describe("a start in the caller's own project, held to what the caller may do", 
     heard("caller-1", "plan");
     expect((await unasked({ project: A }, "sid-1")).modeGiven).toBe("plan");
     expect(last().content).toContain("It begins in Plan mode.");
+  });
+
+  it("asks for a terminal caller of a harness whose hooks do not say its mode, whatever mode it was started in", async () => {
+    // Two made-up harnesses with Claude Code's modes, whose hooks say a
+    // mode or do not.
+    const modes = harnessDescriptor("claude-code")!.modes;
+    describeHarnesses([
+      { ...madeUp("quiet"), modes },
+      { ...madeUp("telling", { reportsMode: true }), modes },
+    ]);
+    const quiet = create(A, null, "quiet" as HarnessId, null);
+    started(quiet.key, "pty-quiet", "caller-quiet");
+    quiet.modeNamed = "acceptEdits";
+    heard("caller-quiet", "acceptEdits");
+    expect(await asks({ project: A, harness: "quiet" }, "caller-quiet")).toBe(true);
+    const telling = create(A, null, "telling" as HarnessId, null);
+    started(telling.key, "pty-telling", "caller-telling");
+    telling.modeNamed = "acceptEdits";
+    expect(await asks({ project: A, harness: "telling" }, "caller-telling")).toBe(true);
+    heard("caller-telling", "acceptEdits");
+    expect(await asks({ project: A, harness: "telling" }, "caller-telling")).toBe(false);
   });
 
   it("gives the narrower of the caller's mode when the start was asked about and when its session is made", async () => {

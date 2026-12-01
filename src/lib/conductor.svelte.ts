@@ -3249,8 +3249,8 @@ function underFor(
  * can place it on the scale of modes. The same agent and account mean the
  * same login and the same directory of the agent's own settings. The
  * session begins in the caller's mode, so it begins in no more than the
- * caller. A Claude Code terminal's mode is known only once its hooks have
- * said it, so one whose hooks have not is asked about. A Codex terminal is
+ * caller. A terminal's mode is known only once its hooks have said it, so
+ * one whose hooks have not, or never say it, is asked about. A Codex terminal is
  * not compared: its hooks never say its mode, and Codex asks before
  * `start` itself in each of its modes but full access. Every other start
  * is asked about, an agent the workbench did not start, which has no
@@ -3272,13 +3272,13 @@ function uncompared(session: Session): boolean {
 }
 
 /** The mode a session runs in now, where the window knows it: an
-    integrated session's as its agent says, a terminal's as its hooks last
-    said where they say it, since a mode chosen in it is seen only through
-    them, and otherwise as the workbench started it, since a change made in
-    it is not seen. Null where none is known. */
+    integrated session's as its agent says, and a terminal's as its hooks
+    last said, since a mode chosen in it is seen only through them. A
+    terminal whose hooks do not say its mode has none known: the mode it
+    was started in may have been narrowed since. Null where none is known. */
 function modeNow(session: Session): string | null {
   if (session.kind === "integrated") return linkOf(session.key)?.conversation.settings.mode ?? null;
-  return capsOf(session.agent).reportsMode ? session.modeSeen : session.modeNamed;
+  return capsOf(session.agent).reportsMode ? session.modeSeen : null;
 }
 
 /** The mode a session of `agent` that `starter` starts begins in: the

@@ -85,8 +85,8 @@ export function harnessProfile(id: HarnessId): HarnessProfile {
 /** What the window takes a harness the core has not described to do: the
     safe side of each capability. It is driven by nothing it would need to
     know of the harness, offers nothing it might not have, claims no title
-    as the user's own, and a start from its terminal waits on a mode its
-    hooks would have to say, so the user is asked. */
+    as the user's own, and knows no mode of its terminal, so a start from
+    it is asked about. */
 const UNDESCRIBED: HarnessCaps = {
   resumable: false,
   titles: false,
@@ -94,7 +94,7 @@ const UNDESCRIBED: HarnessCaps = {
   integrated: false,
   mintsOwnId: false,
   turnSource: "hooks",
-  reportsMode: true,
+  reportsMode: false,
   filesBack: false,
   restartsOnGoingBack: false,
   goesOnAfterLimit: false,
