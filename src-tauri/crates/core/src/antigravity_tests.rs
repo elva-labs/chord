@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use portable_pty::{native_pty_system, PtySize};
 
 use super::*;
+use crate::adapter::ExtrasCtx;
 use crate::adapter::{adapter_for, Surface, NO_EXTRAS};
 use crate::scratch::Scratch;
 
@@ -96,11 +97,56 @@ fn run(surface: Surface, dir: &Path) -> (Vec<String>, HashMap<String, String>) {
     (args, env)
 }
 
-/// The session's own settings, with Default's mode where `default` says.
+/// The session's own settings for a session the user's settings do not
+/// trust, with Default's mode where `default` says.
 #[cfg(unix)]
 fn settings(default: bool) -> String {
     let mode = if default { r#""agentMode":"","# } else { "" };
     format!(r#"--settings={{{mode}"notifications":true}}"#)
+}
+
+/// What a start knows of the folder's trust, as the adapter makes it for
+/// the folder under the home.
+#[cfg(unix)]
+fn extras_for(home: &Path, project: &Path, vars: &HashMap<String, String>) -> Extras {
+    Antigravity
+        .extras(&ExtrasCtx {
+            home: Some(home),
+            project,
+            config_dir: None,
+            vars,
+            model: None,
+            cache_ttl: None,
+            compact_at: None,
+            profile: None,
+            afresh: false,
+        })
+        .unwrap()
+}
+
+/// The user's own settings for Antigravity CLI under the home, as text.
+#[cfg(unix)]
+fn user_settings(home: &Path, text: &str) {
+    let path = home.join(".gemini/antigravity-cli/settings.json");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, text).unwrap();
+}
+
+/// What `trustedWorkspaces` a start in `project` gives, read off the
+/// stand-in's arguments.
+#[cfg(unix)]
+fn trust_given(dir: &Path, project: &Path, extras: &Extras) -> serde_json::Value {
+    let vars = vars_with_path(dir);
+    let ctx = LaunchCtx {
+        extras,
+        ..ctx(project, &vars)
+    };
+    let (args, _) = run(Antigravity.launch(&ctx, "s-1").unwrap(), dir);
+    let given: serde_json::Value =
+        serde_json::from_str(args[0].strip_prefix("--settings=").unwrap()).unwrap();
+    assert_eq!(given["notifications"], true);
+    assert!(given.get("permissions").is_none());
+    given["trustedWorkspaces"].clone()
 }
 
 #[test]
@@ -111,13 +157,15 @@ fn it_is_described_and_found_by_its_id() {
     assert!(!adapter.takes_id());
     assert!(adapter.integrated().is_none());
     assert!(adapter.records().is_none());
-    assert!(adapter.installer().is_none());
+    assert!(adapter.installer().is_some());
     assert!(adapter.limits().is_none());
     assert!(adapter.agents().is_none());
     let caps = adapter.caps();
-    assert!(caps.mints_own_id);
-    // Nothing tells Chord the id it minted, so nothing it starts resumes.
-    assert!(!caps.resumable);
+    // Its hooks tell Chord the id it minted, so what it starts resumes.
+    assert!(caps.mints_own_id && caps.resumable);
+    // No hooks are installed for it on Windows, so its turns are not heard.
+    assert_eq!(caps.heard, !cfg!(windows));
+    assert!(!caps.forgets_instructions && !caps.reports_mode);
     assert!(!caps.integrated && !caps.acp && !caps.titles && !caps.title_from_terminal);
     assert!(!adapter.harness().takes_account_dir());
 }
@@ -269,24 +317,221 @@ fn an_account_s_directory_moves_nothing_and_the_session_is_named() {
     assert!(!env.contains_key(crate::adapter::CODEX_HOME_VAR));
 }
 
+/// A folder the user never trusted is given no trust, so `agy` asks before
+/// it runs the folder's own hooks and servers, however the user's settings
+/// are missing or shaped.
+#[cfg(unix)]
 #[test]
-fn a_session_that_follows_a_workflow_or_has_no_agy_is_refused() {
+fn a_folder_the_user_never_trusted_is_given_no_trust() {
+    let dir = stand_in("antigravity-untrusted");
+    let home = dir.join("home");
+    let cloned = dir.join("cloned");
+    std::fs::create_dir_all(&cloned).unwrap();
+    let vars = vars_with_path(&dir);
+    let other = serde_json::json!({ "trustedWorkspaces": [dir.join("elsewhere")] });
+    for settings in [
+        None,
+        Some(String::new()),
+        Some("{ not json".to_string()),
+        Some(r#"{"trustedWorkspaces": "everything"}"#.to_string()),
+        Some(r#"{"trustedWorkspaces": [true, ""]}"#.to_string()),
+        Some(other.to_string()),
+    ] {
+        if let Some(text) = &settings {
+            user_settings(&home, text);
+        }
+        assert!(!user_trusts(&home, &cloned), "{settings:?}");
+        let extras = extras_for(&home, &cloned, &vars);
+        assert!(!extras.antigravity().trusted, "{settings:?}");
+        assert_eq!(
+            trust_given(&dir, &cloned, &extras),
+            serde_json::Value::Null,
+            "{settings:?}"
+        );
+    }
+    let before = std::fs::read_to_string(home.join(".gemini/antigravity-cli/settings.json"));
+    assert_eq!(before.unwrap(), other.to_string(), "the file is only read");
+}
+
+/// A folder the user trusts is trusted by the path it resolves to, reached
+/// through a link or listed through one, and a fresh worktree of a trusted
+/// project is given the project's trust.
+#[cfg(unix)]
+#[test]
+fn a_trusted_folder_and_a_trusted_project_s_fresh_worktree_are_trusted() {
+    let dir = stand_in("antigravity-trust");
+    let home = dir.join("home");
+    let vars = vars_with_path(&dir);
+
+    let real = dir.join("real");
+    std::fs::create_dir_all(&real).unwrap();
+    let link = dir.join("link");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    user_settings(
+        &home,
+        &serde_json::json!({ "trustedWorkspaces": [link] }).to_string(),
+    );
+    let extras = extras_for(&home, &link, &vars);
+    assert!(extras.antigravity().trusted);
+    assert_eq!(
+        trust_given(&dir, &link, &extras),
+        serde_json::json!([dunce::canonicalize(&real).unwrap()])
+    );
+
+    let project = dir.join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    let git = |args: &[&str]| {
+        let done = std::process::Command::new("git")
+            .args(args)
+            .current_dir(&project)
+            .output()
+            .unwrap();
+        assert!(done.status.success(), "git {args:?}: {done:?}");
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&[
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.com",
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "first",
+    ]);
+    let tree = PathBuf::from(crate::git::worktree_add(&project, "fix").unwrap());
+    assert!(!extras_for(&home, &tree, &vars).antigravity().trusted);
+
+    user_settings(
+        &home,
+        &serde_json::json!({ "trustedWorkspaces": [project] }).to_string(),
+    );
+    let extras = extras_for(&home, &tree, &vars);
+    assert!(extras.antigravity().trusted);
+    assert_eq!(
+        trust_given(&dir, &tree, &extras),
+        serde_json::json!([dunce::canonicalize(&tree).unwrap()])
+    );
+}
+
+#[test]
+fn a_start_without_agy_is_refused() {
     let dir = Scratch::new("antigravity-refused");
     let vars = vars_with_path(&dir);
     let error = Antigravity.launch(&ctx(&dir, &vars), "s-1").unwrap_err();
     assert!(error.starts_with("agy was not found"), "{error}");
-    crate::executable::write(dir.join("agy"), "#!/bin/sh\n").unwrap();
+}
+
+/// A session that follows a workflow: a new conversation is given the
+/// instructions by its `SessionStart` hook from the file named, a resumed
+/// one with its first prompt, and none starts where `agy` is not pointed
+/// at Chord's tool server.
+#[cfg(unix)]
+#[test]
+fn a_workflow_s_instructions_reach_a_new_and_a_resumed_conversation() {
+    let dir = stand_in("antigravity-workflow");
+    let vars = vars_with_path(&dir);
+    let told = "1. Direct the work.\n2. Say \"done\".";
+    let mut written = Vec::new();
+    let mut write = |extension: &str, text: &str| {
+        let file = dir.join(format!("start.{extension}"));
+        std::fs::write(&file, text).unwrap();
+        written.push(file.clone());
+        Ok(file)
+    };
+    let mut extras = Extras::None;
+    Antigravity
+        .terminal_extras(
+            &mut extras,
+            TerminalCtx {
+                instructions: Some(told),
+                server: None,
+                configured: Some(Path::new("/home/ada/.chord/bin/chord-remote")),
+                write: Some(&mut write),
+            },
+        )
+        .unwrap();
+    let file = extras.antigravity().start_file.clone().unwrap();
+    let printed: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(
+        printed,
+        serde_json::json!({"injectSteps": [{"systemMessage": {"systemMessage": told}}]})
+    );
+
     let ctx = LaunchCtx {
-        instructions: Some("1. Direct the work."),
+        instructions: Some(told),
         orchestrator: true,
+        prompt: Some("Begin."),
+        extras: &extras,
         ..ctx(&dir, &vars)
     };
+    let (args, env) = run(Antigravity.launch(&ctx, "").unwrap(), &dir);
+    assert_eq!(args.last().unwrap(), "--prompt-interactive=Begin.");
+    assert_eq!(env[START_VAR], file.to_string_lossy());
+
+    let (args, _) = run(Antigravity.resume(&ctx, "c-1").unwrap(), &dir);
+    let prompt = args[args.len() - 4..].join("\n");
+    assert_eq!(prompt, format!("--prompt-interactive={told}\n\nBegin."));
+    let alone = LaunchCtx {
+        prompt: None,
+        ..ctx
+    };
+    let (args, _) = run(Antigravity.resume(&alone, "c-1").unwrap(), &dir);
     assert_eq!(
-        Antigravity.launch(&ctx, "s-1").unwrap_err(),
-        ANTIGRAVITY_NO_WORKFLOW
+        args[args.len() - 2..].join("\n"),
+        format!("--prompt-interactive={told}")
     );
-    assert_eq!(
-        Antigravity.resume(&ctx, "c-1").unwrap_err(),
-        ANTIGRAVITY_NO_WORKFLOW
-    );
+
+    // Named on no command line, the server has to be in its configuration.
+    let mut refused = Extras::None;
+    let error = Antigravity
+        .terminal_extras(
+            &mut refused,
+            TerminalCtx {
+                instructions: Some(told),
+                server: Some(Path::new("/home/ada/.chord/bin/chord-remote")),
+                configured: None,
+                write: Some(&mut write),
+            },
+        )
+        .unwrap_err();
+    assert_eq!(error, ANTIGRAVITY_NO_TOOLS);
+    assert!(refused.antigravity().start_file.is_none());
+
+    // With no home to write the file in, the instructions could not reach
+    // a new conversation, so it does not start.
+    let mut unwritten = Extras::None;
+    let error = Antigravity
+        .terminal_extras(
+            &mut unwritten,
+            TerminalCtx {
+                instructions: Some(told),
+                server: None,
+                configured: Some(Path::new("/home/ada/.chord/bin/chord-remote")),
+                write: None,
+            },
+        )
+        .unwrap_err();
+    assert_eq!(error, ANTIGRAVITY_NO_TOOLS);
+
+    // The file is added to what the start knew of the folder's trust.
+    let mut trusted = Extras::Antigravity(AntigravityExtras {
+        trusted: true,
+        ..AntigravityExtras::default()
+    });
+    Antigravity
+        .terminal_extras(
+            &mut trusted,
+            TerminalCtx {
+                instructions: Some(told),
+                server: None,
+                configured: Some(Path::new("/home/ada/.chord/bin/chord-remote")),
+                write: Some(&mut write),
+            },
+        )
+        .unwrap();
+    assert!(trusted.antigravity().trusted);
+    assert!(trusted.antigravity().start_file.is_some());
 }

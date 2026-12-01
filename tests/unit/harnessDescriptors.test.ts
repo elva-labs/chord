@@ -90,7 +90,7 @@ describe("the harnesses the core describes", () => {
     expect(asksFirst(gemini.id, "default")).toBe(false);
     expect(modeName(gemini.id, "auto_edit")).toBe("auto_edit");
     expect(() => readWorkflow({ name: "W", orchestrator: { agent: "gemini", model: "flash" }, steps: [] })).toThrow(
-      "names a harness that is one of claude-code, codex.",
+      "names a harness that is one of claude-code, codex, antigravity.",
     );
 
     describeHarnesses([gemini]);
@@ -110,9 +110,9 @@ describe("the harnesses the core describes", () => {
   });
 
   it("leave a harness whose turns are not heard out of every workflow", () => {
-    expect(heardHarnesses()).toEqual(["claude-code", "codex"]);
+    expect(heardHarnesses()).toEqual(["claude-code", "codex", "antigravity"]);
     const reason =
-      "Chord cannot hear when a turn of Gemini CLI ends and gives it none of its tools, so no session can start it or wait on it, and a workflow cannot name it. Choose Claude Code or Codex.";
+      "Chord cannot hear when a turn of Gemini CLI ends and gives it none of its tools, so no session can start it or wait on it, and a workflow cannot name it. Choose Claude Code, Codex or Antigravity CLI.";
     expect(unheardReason(gemini.id)).toBe(reason);
     expect(() => readWorkflow({ name: "W", orchestrator: { agent: "gemini", model: "flash" }, steps: [] })).toThrow(
       `The orchestrator names Gemini CLI. ${reason}`,

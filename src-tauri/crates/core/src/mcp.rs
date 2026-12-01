@@ -3733,13 +3733,19 @@ mod tests {
         assert!(!wait(false).contains("Chord writes to you"));
         // The harness is named with harness; agent names an agent by its
         // title, so it takes any words.
-        assert_eq!(
-            start["inputSchema"]["properties"]["harness"]["enum"],
-            json!(["claude-code", "codex"])
-        );
+        // Antigravity CLI's turns are not heard on Windows.
+        let (heard, products) = if cfg!(windows) {
+            (json!(["claude-code", "codex"]), "Claude Code or Codex")
+        } else {
+            (
+                json!(["claude-code", "codex", "antigravity"]),
+                "Claude Code, Codex or Antigravity CLI",
+            )
+        };
+        assert_eq!(start["inputSchema"]["properties"]["harness"]["enum"], heard);
         assert_eq!(
             start["inputSchema"]["properties"]["harness"]["description"],
-            "Which harness to run the session in, Claude Code or Codex. Required with a model, since a model's name belongs to one harness. The one this project last used when left out otherwise."
+            format!("Which harness to run the session in, {products}. Required with a model, since a model's name belongs to one harness. The one this project last used when left out otherwise.")
         );
         assert!(start["inputSchema"]["properties"]["agent"]["enum"].is_null());
         assert!(start["inputSchema"]["properties"]["agent"]["description"]
@@ -5507,8 +5513,7 @@ mod tests {
             "Which harness to run the session in, Claude Code, Codex, Antigravity CLI or Gemini CLI."
         ));
 
-        // Antigravity CLI is described, but its turns are not heard, so
-        // neither a start nor a workflow names it.
+        // A start and a workflow name the harnesses whose turns are heard.
         assert_eq!(
             start_tool()["inputSchema"]["properties"]["harness"],
             harness_schema(&crate::adapter::heard_harnesses())
@@ -5516,7 +5521,11 @@ mod tests {
         assert_eq!(
             settings_change_tool()["inputSchema"]["properties"]["workflow"]["properties"]
                 ["orchestrator"]["properties"]["agent"]["enum"],
-            json!(["claude-code", "codex"])
+            json!(crate::adapter::heard_ids())
+        );
+        assert_eq!(
+            crate::adapter::heard_ids().contains(&"antigravity"),
+            !cfg!(windows)
         );
     }
 }

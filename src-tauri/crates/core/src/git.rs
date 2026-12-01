@@ -1249,6 +1249,21 @@ pub fn common_dir(dir: &Path) -> Option<PathBuf> {
     Some(dunce::canonicalize(common).unwrap_or_else(|_| common.to_path_buf()))
 }
 
+/// The main worktree of the repository the folder is a linked worktree
+/// of, as an absolute path; none for a folder that is no linked worktree,
+/// or whose repository is bare.
+pub fn main_worktree(dir: &Path) -> Option<PathBuf> {
+    let repo = open(dir).ok()?;
+    if !repo.is_worktree() {
+        return None;
+    }
+    let common = repo.commondir();
+    let common = dunce::canonicalize(common).unwrap_or_else(|_| common.to_path_buf());
+    let main = Repository::open(&common).ok()?;
+    main.workdir()
+        .map(|dir| dunce::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf()))
+}
+
 /// The branch the folder has checked out, by its name under
 /// `refs/heads/`; none for a commit checked out alone, a branch with no
 /// commit yet, or a folder that is not a repository.

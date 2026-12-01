@@ -10,17 +10,18 @@
 //! No start gives it a reasoning effort, so `--effort` is never sent and a
 //! session runs at the effort its model and the user's settings give it.
 //!
-//! Chord installs nothing into its configuration, reads none of its records
-//! and gives it no tool server, so its capabilities are those of a program
-//! run in a terminal, as [`ANTIGRAVITY_HARNESS`] says.
+//! Chord installs its hooks and its tool server into the user's own
+//! configuration and reads none of its records, so its capabilities are
+//! those [`ANTIGRAVITY_HARNESS`] says.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::adapter::{
-    name_session, plain_mode, prepare, program, AgentAdapter, Caps, Harness, LaunchCtx,
-    PermissionMode, Surface,
+    name_session, plain_mode, prepare, program, AgentAdapter, AntigravityExtras, Caps, Extras,
+    ExtrasCtx, Harness, LaunchCtx, PermissionMode, Surface, TerminalCtx, Watch, WatchCtx,
 };
+use crate::antigravity_install::{ANTIGRAVITY_INSTALLER, START_VAR};
 use crate::env::find_on_path;
 
 /// The folder under the home where Antigravity CLI keeps its settings, its
@@ -28,9 +29,10 @@ use crate::env::find_on_path;
 /// Antigravity app. No variable moves it; only the home does.
 pub const ANTIGRAVITY_DIR: &str = ".gemini";
 
-/// Why a session that follows a workflow does not start on Antigravity CLI:
-/// it is given none of Chord's tools, which a workflow is directed through.
-pub const ANTIGRAVITY_NO_WORKFLOW: &str = "Antigravity CLI is not given Chord's tools, so an Antigravity CLI session cannot follow a workflow. Choose Claude Code or Codex for the workflow's orchestrator, or pick Antigravity CLI to start it alone.";
+/// Why a session that follows a workflow does not start on Antigravity CLI
+/// where its configuration does not name Chord's tool server: `agy` takes
+/// a server only from its configuration, never from its command line.
+pub const ANTIGRAVITY_NO_TOOLS: &str = "Antigravity CLI reaches Chord's tools only through its own configuration, which does not name them yet, so this session cannot follow a workflow. Set Antigravity CLI up in the settings' Agents tab, or choose another agent for the workflow.";
 
 /// Antigravity CLI's modes, in the order its Shift+Tab goes through them.
 ///
@@ -78,26 +80,30 @@ const ANTIGRAVITY_MODES: &[PermissionMode] = &[
 /// an account names no directory for it: a session runs on the user's own
 /// login whatever account the project is on.
 ///
-/// Of the capabilities, only `mints_own_id` is true. Every other is false,
-/// or the side [`Caps::NONE`] takes:
+/// Of the capabilities, `mints_own_id`, `resumable` and `heard` are true,
+/// `heard` only off Windows, where Chord installs no hooks for it, as
+/// [`crate::antigravity_install`] says. Every other is false, or the side
+/// [`Caps::NONE`] takes:
 ///
-/// - It mints a fresh conversation's id, and nothing tells Chord the id: no
-///   hook of Chord's runs in it and none of its records are read. So a
-///   session Chord starts is never resumed, and `resumable` is false. A
-///   row is not kept across a restart, since it has no id; its conversation
-///   is left to `agy`'s own `--conversation` and `-c`. A resume given an id
-///   goes as `--conversation <id>`.
-/// - `turn_source` is hooks, and no hooks are installed for it, so none of
-///   its turns are heard, and `heard` is false.
+/// - It mints a fresh conversation's id. Chord's `SessionStart` hook tells
+///   it with the first prompt, and the terminal's watch hands it to the
+///   row, as [`crate::antigravity_pty`] says. A session is resumed with
+///   `--conversation <id>`, and its row is kept across a restart once it
+///   has an id. A row whose session was never prompted has none.
+/// - `turn_source` is hooks: the hooks Chord installs, as
+///   [`crate::antigravity_install`] sets out, hear a turn begin and end,
+///   and the terminal's own messages a permission and a cancelled turn. So
+///   `heard` is true.
 /// - No title, mode, model, usage or subagent is read of it, since none of
-///   its records are read and none of its hooks run.
+///   its records are read.
 /// - It runs only in a terminal: there is no integrated session, nothing
 ///   driven over ACP, no slash commands listed and no going back.
 /// - It names the terminal by its state, which is no name the user gave, so
 ///   `title_from_terminal` is false.
 /// - Chord lists none of its models, so a start names one only where the
 ///   caller gives it, and the user's own default runs otherwise.
-/// - It is given no instructions, so none are forgotten on a resume.
+/// - A resumed session is given a workflow's instructions again with its
+///   first prompt, so `forgets_instructions` is false.
 pub static ANTIGRAVITY_HARNESS: Harness = Harness {
     id: "antigravity",
     product: "Antigravity CLI",
@@ -108,6 +114,8 @@ pub static ANTIGRAVITY_HARNESS: Harness = Harness {
     sign_in: "agy",
     caps: Caps {
         mints_own_id: true,
+        resumable: true,
+        heard: !cfg!(windows),
         ..Caps::NONE
     },
     modes: ANTIGRAVITY_MODES,
@@ -118,6 +126,12 @@ pub struct Antigravity;
 /// The session's own settings, given as one `--settings`, which `agy` lays
 /// over the user's settings file for this session alone and never saves:
 ///
+/// - `trustedWorkspaces` holds the session's folder by its resolved path
+///   where the user already trusts it or the project it is a worktree of,
+///   as [`user_trusts`] says, so a fresh worktree of a trusted project
+///   opens without a question. Elsewhere it is not given, and `agy` asks in
+///   the terminal before it runs the folder's own hooks and servers, which
+///   it loads only once the folder is trusted.
 /// - `notifications` makes it write an OSC 9 message to the terminal when
 ///   it waits on a permission and when it is ready for input, which no
 ///   hook of its says.
@@ -125,27 +139,79 @@ pub struct Antigravity;
 ///   `--mode`.
 ///
 /// A list given here replaces the user's own for the session, where an
-/// object is merged key by key. So no `trustedWorkspaces` and no
-/// `permissions` are given: a list there would drop the user's own trust,
-/// or their own `allow`, `deny` or `ask`, for the session.
-fn session_settings(default: bool) -> String {
+/// object is merged key by key. So `trustedWorkspaces` holds only this
+/// folder, which is the only one the session asks about, and no
+/// `permissions` are given: a list of rules there would drop the user's
+/// own `allow`, `deny` or `ask` for the session.
+///
+/// Where `agy` is a script on Windows the line goes through the command
+/// interpreter, which reads `%`, `!`, `^`, `&`, `|`, `<` and `>` as its
+/// own wherever the quoting leaves them bare, so a folder whose path holds
+/// one is not given and is asked about instead.
+fn session_settings(ctx: &LaunchCtx, default: bool, through_cmd: bool) -> String {
     let mut settings = serde_json::json!({ "notifications": true });
+    if ctx.extras.antigravity().trusted {
+        let folder = dunce::canonicalize(ctx.project).unwrap_or_else(|_| ctx.project.to_path_buf());
+        let folder = folder.to_string_lossy();
+        if !through_cmd || crate::adapter::safe_through_cmd(&folder.replace('"', "")) {
+            settings["trustedWorkspaces"] = serde_json::json!([folder]);
+        }
+    }
     if default {
         settings["agentMode"] = serde_json::json!("");
     }
     format!("--settings={settings}")
 }
 
+/// Where the user's own settings for Antigravity CLI are under the home.
+fn user_settings_path(home: &Path) -> PathBuf {
+    home.join(ANTIGRAVITY_DIR)
+        .join("antigravity-cli")
+        .join("settings.json")
+}
+
+/// Whether the user's own settings already trust the folder, or the
+/// project the folder is a worktree of: their `trustedWorkspaces` lists it
+/// by its resolved path. The file is only read. One that is not there, is
+/// not JSON or holds the list in a shape not known here trusts nothing.
+pub fn user_trusts(home: &Path, folder: &Path) -> bool {
+    let Ok(text) = std::fs::read_to_string(user_settings_path(home)) else {
+        return false;
+    };
+    let Ok(settings) =
+        serde_json::from_str::<serde_json::Value>(text.strip_prefix('\u{feff}').unwrap_or(&text))
+    else {
+        return false;
+    };
+    let Some(listed) = settings
+        .get("trustedWorkspaces")
+        .and_then(serde_json::Value::as_array)
+    else {
+        return false;
+    };
+    let resolve = |path: &Path| dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut wanted = vec![resolve(folder)];
+    if let Some(project) = crate::git::main_worktree(folder) {
+        wanted.push(resolve(&project));
+    }
+    listed
+        .iter()
+        .filter_map(serde_json::Value::as_str)
+        .filter(|listed| !listed.trim().is_empty())
+        .any(|listed| wanted.contains(&resolve(Path::new(listed))))
+}
+
 /// The flags for the mode a session starts in: the session's own settings,
 /// and `--mode` for a mode that has a value of it. Default, which is also
 /// the mode a start that names none begins in, goes in the settings. Any
 /// other mode is refused.
-fn mode_flags(ctx: &LaunchCtx) -> Result<Vec<String>, String> {
+fn mode_flags(ctx: &LaunchCtx, through_cmd: bool) -> Result<Vec<String>, String> {
     match ctx.mode {
-        None | Some("default") => Ok(vec![session_settings(true)]),
-        Some(mode) if ANTIGRAVITY_HARNESS.starts_in(mode) => {
-            Ok(vec![session_settings(false), format!("--mode={mode}")])
-        }
+        None | Some("default") => Ok(vec![session_settings(ctx, true, through_cmd)]),
+        Some(mode) if ANTIGRAVITY_HARNESS.starts_in(mode) => Ok(vec![
+            session_settings(ctx, false, through_cmd),
+            format!("--mode={mode}"),
+        ]),
         Some(mode) => Err(format!("{mode:?} is not a mode Antigravity CLI starts in")),
     }
 }
@@ -153,20 +219,23 @@ fn mode_flags(ctx: &LaunchCtx) -> Result<Vec<String>, String> {
 impl Antigravity {
     /// The command for a start or a resume whose own flags are `args`: the
     /// mode, the model and the first prompt follow them.
-    fn command(&self, ctx: &LaunchCtx, mut args: Vec<String>) -> Result<Surface, String> {
-        if ctx.instructions.is_some() {
-            return Err(ANTIGRAVITY_NO_WORKFLOW.into());
-        }
+    fn command(
+        &self,
+        ctx: &LaunchCtx,
+        mut args: Vec<String>,
+        prompt: Option<&str>,
+    ) -> Result<Surface, String> {
         let binary = self.detect(ctx.env).ok_or_else(|| {
             "agy was not found on your PATH. Install Antigravity CLI, or check that it is on \
              the PATH your login shell sets up."
                 .to_string()
         })?;
-        args.extend(mode_flags(ctx)?);
+        let through_cmd = cfg!(windows) && crate::env::is_shell_script(&binary);
+        args.extend(mode_flags(ctx, through_cmd)?);
         if let Some(model) = ctx.model {
             args.push(format!("--model={model}"));
         }
-        if let Some(prompt) = ctx.prompt {
+        if let Some(prompt) = prompt {
             args.push(format!("--prompt-interactive={prompt}"));
         }
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -174,6 +243,9 @@ impl Antigravity {
         let mut command = program(binary, &args, ctx.env);
         prepare(&mut command, ctx.project, ctx.env);
         name_session(&mut command, ctx);
+        if let Some(file) = &ctx.extras.antigravity().start_file {
+            command.env(START_VAR, file);
+        }
         Ok(Surface::Pty(command))
     }
 }
@@ -187,12 +259,76 @@ impl AgentAdapter for Antigravity {
         find_on_path(vars, self.harness().binary)
     }
 
+    fn installer(&self) -> Option<&'static dyn crate::installer::Installer> {
+        Some(&ANTIGRAVITY_INSTALLER)
+    }
+
+    /// Whether the session's folder has the user's trust, as
+    /// [`user_trusts`] says.
+    fn extras(&self, ctx: &ExtrasCtx) -> Result<Extras, String> {
+        Ok(Extras::Antigravity(AntigravityExtras {
+            trusted: ctx.home.is_some_and(|home| user_trusts(home, ctx.project)),
+            ..AntigravityExtras::default()
+        }))
+    }
+
+    /// A new conversation is given a workflow's instructions by its
+    /// `SessionStart` hook, from a file of the session's own; a resumed one
+    /// with its first prompt, by [`first_prompt`].
     fn launch(&self, ctx: &LaunchCtx, _session: &str) -> Result<Surface, String> {
-        self.command(ctx, vec![])
+        self.command(ctx, vec![], ctx.prompt)
     }
 
     fn resume(&self, ctx: &LaunchCtx, session: &str) -> Result<Surface, String> {
-        self.command(ctx, vec![format!("--conversation={session}")])
+        let prompt = first_prompt(ctx.instructions, ctx.prompt);
+        self.command(
+            ctx,
+            vec![format!("--conversation={session}")],
+            prompt.as_deref(),
+        )
+    }
+
+    /// The file a new conversation's `SessionStart` hook prints, holding a
+    /// workflow's instructions as a system message. `agy` takes a tool
+    /// server only from its configuration, so a session that follows a
+    /// workflow is refused where that names none of Chord's, and where
+    /// there is no home to write its file in.
+    fn terminal_extras(&self, extras: &mut Extras, ctx: TerminalCtx) -> Result<(), String> {
+        let Some(text) = ctx.instructions else {
+            return Ok(());
+        };
+        let (None, Some(write)) = (ctx.server, ctx.write) else {
+            return Err(ANTIGRAVITY_NO_TOOLS.into());
+        };
+        let printed = serde_json::json!({
+            "injectSteps": [{ "systemMessage": { "systemMessage": text } }],
+        });
+        let start_file = Some(write("json", &printed.to_string())?);
+        match extras {
+            Extras::Antigravity(own) => own.start_file = start_file,
+            _ => {
+                *extras = Extras::Antigravity(AntigravityExtras {
+                    start_file,
+                    ..AntigravityExtras::default()
+                })
+            }
+        }
+        Ok(())
+    }
+
+    fn watch_terminal(&self, ctx: WatchCtx) -> Option<Watch> {
+        Some(crate::antigravity_pty::watch(ctx))
+    }
+}
+
+/// What a resumed conversation is first prompted with: a workflow's
+/// instructions before the prompt, since `SessionStart` runs only for a
+/// new conversation, or the instructions alone where there is no prompt.
+fn first_prompt(instructions: Option<&str>, prompt: Option<&str>) -> Option<String> {
+    match (instructions, prompt) {
+        (Some(told), Some(prompt)) => Some(format!("{told}\n\n{prompt}")),
+        (Some(told), None) => Some(told.to_string()),
+        (None, prompt) => prompt.map(str::to_string),
     }
 }
 

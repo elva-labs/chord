@@ -570,20 +570,20 @@ mod tests {
         assert!(check_model("a step", &claude).is_ok());
         assert_eq!(
             check_model("a step", &gemini),
-            Err(r#"a step names the harness "gemini", which is one of claude-code, codex"#.into())
+            Err(format!(
+                r#"a step names the harness "gemini", which is one of {}"#,
+                crate::adapter::heard_ids().join(", ")
+            ))
         );
-        // Antigravity CLI is driven, but its turns are not heard, so a
-        // workflow names it nowhere, and is told why.
+        // Antigravity CLI's turns are heard, so a workflow names it, but not
+        // on Windows, where its hooks are not installed.
         let antigravity = Model {
             agent: "antigravity".into(),
             model: "gemini-4-neon".into(),
         };
         assert_eq!(
-            check_model("the orchestrator of Build", &antigravity),
-            Err(format!(
-                "the orchestrator of Build names Antigravity CLI. {}",
-                crate::adapter::unheard(&crate::antigravity::ANTIGRAVITY_HARNESS)
-            ))
+            check_model("the orchestrator of Build", &antigravity).is_ok(),
+            !cfg!(windows)
         );
         let three = ["claude-code", "codex", "gemini"];
         assert!(check_harness(&three, "a step", "gemini").is_ok());

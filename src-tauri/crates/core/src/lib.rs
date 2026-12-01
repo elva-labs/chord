@@ -33,6 +33,7 @@ pub mod adapter;
 pub mod agents;
 pub mod antigravity;
 pub mod antigravity_install;
+pub mod antigravity_pty;
 pub mod api;
 pub mod browser;
 pub mod chats;

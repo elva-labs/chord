@@ -305,6 +305,7 @@ pub enum Extras {
     None,
     ClaudeCode(ClaudeCodeExtras),
     Codex(CodexExtras),
+    Antigravity(AntigravityExtras),
 }
 
 /// What a start gives Claude Code alone.
@@ -346,6 +347,23 @@ pub struct CodexExtras {
     pub configured: Option<PathBuf>,
 }
 
+/// What a start gives Antigravity CLI alone.
+#[derive(Debug, Default)]
+pub struct AntigravityExtras {
+    /// A terminal session's file of what its `SessionStart` hook prints,
+    /// which gives the model a workflow's instructions with the first
+    /// prompt of a new conversation.
+    pub start_file: Option<PathBuf>,
+    /// Whether the user's own settings trust the session's folder or the
+    /// project it is a worktree of, so the session is given that trust.
+    pub trusted: bool,
+}
+
+static NO_ANTIGRAVITY_EXTRAS: AntigravityExtras = AntigravityExtras {
+    start_file: None,
+    trusted: false,
+};
+
 static NO_CLAUDE_CODE_EXTRAS: ClaudeCodeExtras = ClaudeCodeExtras {
     afresh: false,
     compact_at: None,
@@ -374,6 +392,14 @@ impl Extras {
         match self {
             Extras::Codex(own) => own,
             _ => &NO_CODEX_EXTRAS,
+        }
+    }
+
+    /// Antigravity CLI's, or none where the start gave it nothing.
+    pub fn antigravity(&self) -> &AntigravityExtras {
+        match self {
+            Extras::Antigravity(own) => own,
+            _ => &NO_ANTIGRAVITY_EXTRAS,
         }
     }
 
@@ -439,6 +465,24 @@ pub struct TerminalCtx<'a> {
     /// is. None where there is no home to write it in.
     pub write: Option<&'a mut WriteFile<'a>>,
 }
+
+/// What a watch of a terminal session is started with, once its process
+/// is.
+pub struct WatchCtx {
+    pub sink: std::sync::Arc<dyn crate::events::Sink>,
+    /// Whether the session's process still runs.
+    pub alive: Box<dyn Fn() -> bool + Send>,
+    pub home: PathBuf,
+    pub pty_id: String,
+    /// The token the workbench chose for the session.
+    pub token: Option<String>,
+    /// The harness's id for the session, where it is known at the start.
+    pub session: Option<String>,
+}
+
+/// What a terminal session's bytes are handed to as they come, beside the
+/// window.
+pub type Watch = Box<dyn FnMut(&[u8]) + Send>;
 
 /// Writes a file of a session's own from its extension and text, and
 /// answers with where it is.
@@ -598,6 +642,13 @@ pub trait AgentAdapter: Send + Sync {
     /// Nothing, by default.
     fn terminal_extras(&self, _extras: &mut Extras, _ctx: TerminalCtx) -> Result<(), String> {
         Ok(())
+    }
+
+    /// Follows a terminal session from the core, for a harness whose
+    /// terminal says what its hooks do not, and gives back what the
+    /// terminal's bytes are handed to. None, by default.
+    fn watch_terminal(&self, _ctx: WatchCtx) -> Option<Watch> {
+        None
     }
 
     /// Whether the agent passes its tool server only the variables the
@@ -1802,14 +1853,20 @@ mod tests {
     fn each_harness_is_described_by_its_adapter() {
         assert_eq!(agent_ids(), vec!["claude-code", "codex", "antigravity"]);
         let described = serde_json::to_value(harnesses()).unwrap();
-        let fixed: Value = serde_json::from_str(DESCRIBED).unwrap();
+        let mut fixed: Value = serde_json::from_str(DESCRIBED).unwrap();
+        // Antigravity CLI's hooks are not installed on Windows, so its
+        // turns are not heard there.
+        if cfg!(windows) {
+            fixed[2]["caps"]["heard"] = Value::Bool(false);
+        }
         assert_eq!(described, fixed);
         for adapter in adapters() {
             assert_eq!(adapter.id(), adapter.harness().id);
             assert_eq!(adapter_for(adapter.id()).unwrap().id(), adapter.id());
+            let unheard_here = cfg!(windows) && adapter.id() == "antigravity";
             assert_eq!(
                 adapter.caps().heard,
-                adapter.installer().is_some(),
+                adapter.installer().is_some() && !unheard_here,
                 "{}",
                 adapter.id()
             );
@@ -1818,10 +1875,16 @@ mod tests {
 
     #[test]
     fn only_a_harness_whose_turns_are_heard_is_offered_to_another_session() {
-        assert_eq!(heard_ids(), vec!["claude-code", "codex"]);
+        if cfg!(windows) {
+            assert_eq!(heard_ids(), vec!["claude-code", "codex"]);
+            assert!(unheard(&crate::antigravity::ANTIGRAVITY_HARNESS)
+                .ends_with("Choose Claude Code or Codex."));
+            return;
+        }
+        assert_eq!(heard_ids(), vec!["claude-code", "codex", "antigravity"]);
         assert_eq!(
             unheard(&MADE_UP_HARNESS),
-            "Chord cannot hear when a turn of Gemini CLI ends and gives it none of its tools, so no session can start it or wait on it, and a workflow cannot name it. Choose Claude Code or Codex."
+            "Chord cannot hear when a turn of Gemini CLI ends and gives it none of its tools, so no session can start it or wait on it, and a workflow cannot name it. Choose Claude Code, Codex or Antigravity CLI."
         );
     }
 
