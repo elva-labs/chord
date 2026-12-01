@@ -2,13 +2,19 @@
 //! needs to know them. None is a harness of the workbench's on this alone:
 //! an agent's adapter names the protocol its integrated sessions take.
 
-use crate::acp::{Acp, Busy, Meta, Profile, Uses};
+use crate::acp::{Acp, Busy, Meta, Profile, ReadsOnly, Uses};
 
 /// Antigravity CLI, started as `agy acp`. A prompt sent while a turn runs
 /// steers that turn. It updates itself only when the user asks, so that a
 /// session's binary does not change under it.
 ///
-/// A tool that writes a file names it under `Path`.
+/// Its Plan mode never edits the project (it writes only its own plan,
+/// under its own folder), so reading only is held by it. It asks before a
+/// command in Default and in Accept edits, but for a command the user's own
+/// allow rules for `agy` let run; in Auto it runs one unasked unless its
+/// own review judges it irreversible. So a push the team's run holds is
+/// held only in the first two, and there only where no rule of the user's
+/// allows it. A tool that writes a file names it under `Path`.
 pub static ANTIGRAVITY: Profile = Profile {
     name: "antigravity",
     label: "Antigravity CLI",
@@ -25,6 +31,8 @@ pub static ANTIGRAVITY: Profile = Profile {
         system_prompt_append: Some(&["antigravity", "systemPrompt", "append"]),
     },
     modes: crate::antigravity::ANTIGRAVITY_MODES,
+    reads_only: ReadsOnly::Mode("plan"),
+    asks_commands: &["default", "accept-edits"],
     path_keys: &["Path"],
 };
 

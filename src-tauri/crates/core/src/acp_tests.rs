@@ -379,29 +379,96 @@ fn update_kinds_never_seen_are_logged_up_to_a_bound() {
     assert_eq!(driver.skipped_kinds.len(), SKIPPED_KINDS_KEEP);
 }
 
+fn run_held(label: &str) -> crate::scratch::Scratch {
+    let (home, _folder) =
+        crate::run::tests::started(label, crate::team::QUICK_FIX, &[("rev", "Reviewer", true)]);
+    home
+}
+
+fn said(driver: &mut AcpDriver) -> Reading {
+    update(
+        driver,
+        r#"{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Done."}}"#,
+    )
+}
+
 #[test]
-fn a_mode_the_agent_raises_itself_to_is_not_kept_and_one_it_lowers_to_is() {
+fn a_lead_whose_run_holds_its_stop_goes_on_once_in_the_same_turn() {
+    let home = run_held("acp-stop");
+    let mut driver = in_turn();
+    driver.run = Some((home.to_path_buf(), "lead".into()));
+    said(&mut driver);
+    let out = driver.read(r#"{"jsonrpc":"2.0","result":{"stopReason":"end_turn"},"id":3}"#);
+    assert!(!out
+        .events
+        .iter()
+        .any(|event| matches!(event, Event::TurnEnded { .. })));
+    let line: Value = serde_json::from_str(&out.writes[0]).unwrap();
+    assert_eq!(line["method"], "session/prompt");
+    assert_eq!(line["id"], 4);
+    let told = line["params"]["prompt"][0]["text"].as_str().unwrap();
+    assert!(told.contains("gates tool"), "{told}");
+    // The turn it went on in ends it, held again or not.
+    said(&mut driver);
+    let out = driver.read(r#"{"jsonrpc":"2.0","result":{"stopReason":"end_turn"},"id":4}"#);
+    assert!(out.writes.is_empty());
+    assert!(out.events.iter().any(|event| matches!(
+        event,
+        Event::TurnEnded {
+            outcome: Outcome::Done,
+            ..
+        }
+    )));
+}
+
+#[test]
+fn a_push_the_run_holds_is_refused_and_the_user_told_why() {
+    let home = run_held("acp-push");
+    let mut driver = in_turn();
+    driver.run = Some((home.to_path_buf(), "lead".into()));
+    let ask = |driver: &mut AcpDriver, id: u32, command: &str| {
+        driver.read(&format!(
+            r#"{{"jsonrpc":"2.0","method":"session/request_permission","params":{{"sessionId":"s","toolCall":{{"toolCallId":"c{id}","name":"run_command","args":{{"CommandLine":"{command}"}},"kind":"execute","title":"{command}"}},"options":[{{"optionId":"allow","kind":"allow_once"}},{{"optionId":"deny","kind":"reject_once"}}]}},"id":"{id}"}}"#
+        ))
+    };
+    let out = ask(&mut driver, 1, "git push origin main");
+    let line: Value = serde_json::from_str(&out.writes[0]).unwrap();
+    assert_eq!(
+        line["result"],
+        json!({"outcome": {"outcome": "selected", "optionId": "deny"}})
+    );
+    assert!(
+        matches!(&out.events[..], [Event::Notice { message, .. }] if message.starts_with("Handing over is held: ")),
+        "{:?}",
+        out.events
+    );
+    let out = ask(&mut driver, 2, "git status");
+    assert!(out.writes.is_empty());
+    assert!(matches!(&out.events[..], [Event::PermissionAsked { .. }]));
+}
+
+#[test]
+fn a_mode_that_runs_commands_unasked_while_the_run_holds_a_push_is_warned_of_once() {
+    let home = run_held("acp-unheld");
     let mut driver = driver();
     open(&mut driver);
     driver.config.options(&json!([
-        {"id": "mode", "category": "mode", "type": "select", "currentValue": "accept-edits",
-         "options": [{"value": "default"}, {"value": "accept-edits"}, {"value": "auto"}]}
+        {"id": "mode", "category": "mode", "type": "select", "currentValue": "auto",
+         "options": [{"value": "default"}, {"value": "auto"}]}
     ]));
-    driver.wanted_mode = Some("accept-edits".into());
-    let switched = |driver: &mut AcpDriver, mode: &str| {
-        update(
-            driver,
-            &format!(r#"{{"sessionUpdate":"current_mode_update","currentModeId":"{mode}"}}"#),
-        )
-        .events
-        .iter()
-        .filter(|event| matches!(event, Event::Notice { .. }))
-        .count()
+    driver.run = Some((home.to_path_buf(), "lead".into()));
+    let warned = |driver: &mut AcpDriver| {
+        let out = said(driver);
+        out.events
+            .iter()
+            .filter(|event| matches!(event, Event::Notice { message, .. } if message.contains("cannot hold a push back")))
+            .count()
     };
-    assert_eq!(switched(&mut driver, "auto"), 1);
-    assert_eq!(driver.wanted_mode.as_deref(), Some("accept-edits"));
-    // Told once.
-    assert_eq!(switched(&mut driver, "auto"), 0);
-    assert_eq!(switched(&mut driver, "default"), 0);
-    assert_eq!(driver.wanted_mode.as_deref(), Some("default"));
+    driver.message("m1", "hello", &[]).unwrap();
+    assert_eq!(warned(&mut driver), 1);
+    driver.read(r#"{"jsonrpc":"2.0","result":{"stopReason":"end_turn"},"id":3}"#);
+    // The run went on to hold its stop in the turn; the next is not warned.
+    driver.read(r#"{"jsonrpc":"2.0","result":{"stopReason":"end_turn"},"id":4}"#);
+    driver.message("m2", "again", &[]).unwrap();
+    assert_eq!(warned(&mut driver), 0);
 }

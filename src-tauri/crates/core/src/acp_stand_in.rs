@@ -1255,6 +1255,65 @@ fn a_resumed_session_is_set_again_to_what_chord_holds_before_its_first_prompt() 
     h.stop();
 }
 
+#[test]
+fn reading_only_holds_by_plan_mode_and_refuses_edits() {
+    let prompt = 4;
+    let scenario = [
+        opened(),
+        // Reading only puts the agent in Plan before it is ready.
+        configured("gemini-4-neon", "high", "plan"),
+        prompted(),
+        permission("1", WRITE_FILE, AGY_OPTIONS),
+        r#"expect "id":"1""#.to_string(),
+        permission("2", RUN_SLEEP, AGY_OPTIONS),
+        r#"expect "id":"2""#.to_string(),
+        // The agent leaves Plan of its own, and is put back.
+        update(r#"{"sessionUpdate":"current_mode_update","currentModeId":"default"}"#),
+        configured("gemini-4-neon", "high", "plan"),
+        stopped(prompt, "end_turn"),
+        // Reading only off: back to the mode the user chose.
+        configured("gemini-4-neon", "high", "accept-edits"),
+        closed(),
+    ]
+    .join("\n");
+    let h = start_on("reads-only", &ANTIGRAVITY_ACP, &scenario, |launch| {
+        launch.reads_only = true;
+        launch.mode = Some("accept-edits");
+    });
+    let ready = h.until_type("ready").pop().unwrap();
+    // The session's mode stays the one the user chose.
+    assert_eq!(ready["mode"], "accept-edits");
+    h.send("Tidy up");
+    let asked = h.asked("permissionAsked", "acp-ask-1");
+    assert_eq!(asked["readsOnly"], true);
+    h.answer("acp-ask-1", Choice::Deny);
+    let events = h.until_type("turnEnded");
+    assert_eq!(
+        h.answers()["1"]["result"],
+        json!({"outcome": {"outcome": "selected", "optionId": "deny"}})
+    );
+    let notices = of_type(&events, "notice");
+    assert!(notices[0]["message"]
+        .as_str()
+        .unwrap()
+        .contains("reads only"));
+    assert!(notices[1]["message"]
+        .as_str()
+        .unwrap()
+        .contains("puts it back"));
+    assert!(configured_events(&events).is_empty(), "{events:#?}");
+    let reply = control(&h.sessions, &h.id, &Control::SetReadsOnly(false)).unwrap();
+    assert_eq!(reply, json!({"readsOnly": false}));
+    h.until(|event| event["type"] == "readsOnly" && event["on"] == false);
+    let modes: Vec<Value> = h
+        .sent("session/set_config_option")
+        .into_iter()
+        .map(|line| line["params"]["value"].clone())
+        .collect();
+    assert_eq!(modes, [json!("plan"), json!("plan"), json!("accept-edits")]);
+    h.stop();
+}
+
 /// A session whose handshake or opening the agent answers with an error
 /// ends with that error said once.
 fn refused_start(name: &str, scenario: &str, resume: bool) -> (Value, Vec<Value>) {
@@ -1469,6 +1528,32 @@ fn a_mode_the_agent_does_not_take_ends_the_start_where_its_own_allows_more() {
 }
 
 #[test]
+fn reading_only_the_agent_does_not_take_ends_the_start() {
+    let scenario = [
+        opened_on("session/new", "default", ALL_MODES),
+        mode_refused(),
+        "drain".to_string(),
+    ]
+    .join("\n");
+    let h = start_on(
+        "reads-only-refused",
+        &ANTIGRAVITY_ACP,
+        &scenario,
+        |launch| {
+            launch.reads_only = true;
+            launch.mode = Some("accept-edits");
+        },
+    );
+    let message = ends_unready(&h);
+    assert!(
+        message.contains("could not be put in Plan mode")
+            && message.contains("mode switch failed")
+            && message.contains("It is in Default mode"),
+        "{message}"
+    );
+}
+
+#[test]
 fn a_mode_the_agent_does_not_offer_ends_the_start_where_its_own_allows_more() {
     // Auto is not offered, and Default allows less: the session goes on.
     let scenario = [
@@ -1516,6 +1601,140 @@ fn a_mode_the_agent_does_not_offer_ends_the_start_where_its_own_allows_more() {
         ends_unready(&h),
         "Antigravity CLI could not be put in Default mode, which Chord holds this session to, since it does not offer that mode. It is in \"yolo\" mode, which may allow more, so the session does not go on."
     );
+}
+
+#[test]
+fn reading_only_an_agent_with_no_mode_for_it_ends_the_start() {
+    let scenario = [
+        opened_on(
+            "session/new",
+            "default",
+            &["default", "accept-edits", "auto"],
+        ),
+        "drain".to_string(),
+    ]
+    .join("\n");
+    let h = start_on(
+        "reads-only-not-offered",
+        &ANTIGRAVITY_ACP,
+        &scenario,
+        |launch| {
+            launch.reads_only = true;
+        },
+    );
+    let message = ends_unready(&h);
+    assert!(
+        message.contains("could not be put in Plan mode")
+            && message.contains("does not offer that mode"),
+        "{message}"
+    );
+    assert!(h.sent("session/set_config_option").is_empty());
+}
+
+#[test]
+fn a_mode_the_agent_raises_itself_to_is_told_and_kept_only_where_the_user_allowed_it() {
+    let scenario = [
+        opened(),
+        prompted(),
+        update(r#"{"sessionUpdate":"current_mode_update","currentModeId":"auto"}"#),
+        stopped(PROMPT, "end_turn"),
+        // Reading only on and off.
+        configured("gemini-4-neon", "high", "plan"),
+        configured("gemini-4-neon", "high", "default"),
+        prompted(),
+        permission(
+            "1",
+            r#"{"toolCallId":"call_9","title":"Switch to Auto","kind":"switch_mode"}"#,
+            AGY_OPTIONS,
+        ),
+        r#"expect "id":"1""#.to_string(),
+        update(r#"{"sessionUpdate":"current_mode_update","currentModeId":"auto"}"#),
+        stopped(6, "end_turn"),
+        configured("gemini-4-neon", "high", "plan"),
+        configured("gemini-4-neon", "high", "auto"),
+        closed(),
+    ]
+    .join("\n");
+    let h = begin("mode-raised", &scenario);
+    h.until_type("ready");
+    h.send("Go");
+    let events = h.until_type("turnEnded");
+    let notices = of_type(&events, "notice");
+    assert_eq!(notices.len(), 1);
+    assert_eq!(
+        notices[0]["message"],
+        "Antigravity CLI switched itself to Auto mode, which allows more than Default mode, which Chord holds this session to. Chord keeps Default mode for when the session goes on."
+    );
+    // The window is told the mode the agent is in.
+    assert_eq!(configured_events(&events).last().unwrap()["mode"], "auto");
+    let flip = |h: &Harness| {
+        control(&h.sessions, &h.id, &Control::SetReadsOnly(true)).unwrap();
+        h.until(|event| event["type"] == "readsOnly" && event["on"] == true);
+        control(&h.sessions, &h.id, &Control::SetReadsOnly(false)).unwrap();
+        h.until(|event| event["type"] == "readsOnly" && event["on"] == false);
+    };
+    flip(&h);
+    h.send("Go on");
+    h.asked("permissionAsked", "acp-ask-1");
+    h.answer("acp-ask-1", Choice::Allow);
+    let events = h.until_type("turnEnded");
+    assert_eq!(of_type(&events, "notice").len(), 1, "{events:#?}");
+    flip(&h);
+    let modes: Vec<Value> = h
+        .sent("session/set_config_option")
+        .into_iter()
+        .map(|line| line["params"]["value"].clone())
+        .collect();
+    assert_eq!(
+        modes,
+        [
+            json!("plan"),
+            json!("default"),
+            json!("plan"),
+            json!("auto")
+        ]
+    );
+    h.stop();
+}
+
+#[test]
+fn reading_only_the_agent_cannot_be_put_back_in_stops_the_turn_and_holds_messages() {
+    let scenario = [
+        opened(),
+        configured("gemini-4-neon", "high", "plan"),
+        prompted(),
+        update(r#"{"sessionUpdate":"current_mode_update","currentModeId":"default"}"#),
+        mode_refused(),
+        r#"expect "method":"session/cancel""#.to_string(),
+        stopped(4, "cancelled"),
+        prompted(),
+        stopped(6, "end_turn"),
+        closed(),
+    ]
+    .join("\n");
+    let h = start_on("reads-only-unheld", &ANTIGRAVITY_ACP, &scenario, |launch| {
+        launch.reads_only = true;
+    });
+    h.until_type("ready");
+    h.send("Tidy up");
+    let events = h.until_type("turnEnded");
+    assert_eq!(events.last().unwrap()["outcome"], "interrupted");
+    assert!(of_type(&events, "notice")
+        .iter()
+        .any(|notice| notice["message"]
+            .as_str()
+            .unwrap()
+            .contains("could not be put back")));
+    let message = uuid::Uuid::new_v4().to_string();
+    let held = send(&h.sessions, &h.id, &message, "Again", &[]).unwrap_err();
+    assert!(held.contains("sends it nothing"), "{held}");
+    control(&h.sessions, &h.id, &Control::SetReadsOnly(false)).unwrap();
+    h.until(|event| event["type"] == "readsOnly" && event["on"] == false);
+    h.send("Now");
+    let ended = h.until_type("turnEnded").pop().unwrap();
+    assert_eq!(ended["outcome"], "done");
+    assert_eq!(h.sent("session/prompt").len(), 2);
+    h.stop();
 }
 
 #[test]
