@@ -214,11 +214,12 @@
   }
 
   // The harnesses whose models the editor offers: those installed that run
-  // as a conversation, since an agent applies only there, and the one the
-  // agent names so its model can be shown.
+  // as a conversation, since an agent applies only there, and that have a
+  // model to offer, which one Chord knows no list for has not; and the one
+  // the agent names so its model can be shown.
   const harnesses = $derived(
     offeredHarnesses(installed(), draft.model === null ? [] : [draft.model.harness]).filter(
-      (id) => capsOf(id).integrated || id === draft.model?.harness,
+      (id) => id === draft.model?.harness || (capsOf(id).integrated && modelsOf(id).length > 0),
     ),
   );
 
