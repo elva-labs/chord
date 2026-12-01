@@ -553,6 +553,10 @@ impl Clock {
     fn on(&self, seconds: u64) {
         self.0.fetch_add(seconds, Ordering::SeqCst);
     }
+    #[cfg(unix)]
+    fn back(&self, seconds: u64) {
+        self.0.fetch_sub(seconds, Ordering::SeqCst);
+    }
 }
 
 fn limits(clock: &Clock, file: Option<PathBuf>) -> Limits {
@@ -1117,6 +1121,11 @@ fn the_file_keeps_the_most_recently_read_accounts() {
     assert!(!dirs.contains(&"/home/ada/0".to_string()));
 }
 
+/// The turns the window of run `run` tells of, `ends` having ended in it.
+fn run_told(run: &str, ends: u64) -> Option<Turns> {
+    Turns::told(Some(run.to_string()), Some(ends))
+}
+
 /// The answers a stand-in `agy` gives: no login, and figures.
 #[cfg(unix)]
 const AGY_SIGNED_OUT: &str = r#"{"status":"ERROR","error":"authentication failed or timed out"}"#;
@@ -1140,14 +1149,14 @@ fn starts(dir: &Path) -> usize {
 }
 
 /// Polls an Antigravity CLI account's limits as the core does, through its
-/// reader and the stand-in, with the latest turn of the account ended at
-/// `turn_ended`.
+/// reader and the stand-in, with `turns` turns of the account told to have
+/// ended.
 #[cfg(unix)]
 fn poll_agy(
     limits: &Limits,
     dir: &Path,
     vars: &HashMap<String, String>,
-    turn_ended: Option<u64>,
+    turns: Option<Turns>,
 ) -> Option<Event> {
     let account = dir.join("home/.gemini");
     limits.poll_after(
@@ -1155,7 +1164,7 @@ fn poll_agy(
         &account,
         false,
         None,
-        Login::TurnEnded(turn_ended),
+        Login::TurnEnds(turns),
         || ANTIGRAVITY_LIMITS.read(vars, Some(&account), &work(dir), Instant::now() + READ_WAIT),
     )
 }
@@ -1174,7 +1183,7 @@ fn a_read_that_could_start_a_sign_in_waits_for_a_turn_to_end() {
     }
     assert_eq!(starts(&dir), 0);
     // A turn ended: the read is made, and the figures held.
-    assert!(poll_agy(&limits, &dir, &vars, Some(clock.now() - 5)).is_some());
+    assert!(poll_agy(&limits, &dir, &vars, run_told("a", 1)).is_some());
     assert_eq!(starts(&dir), 1);
     // Then it is read on the schedule, the turn already proven.
     clock.on(QUIET_FOR);
@@ -1189,18 +1198,21 @@ fn a_read_that_found_no_login_is_not_retried_until_a_turn_ends() {
     let limits = limits(&clock, None);
     let (dir, vars) = agy_stand_in();
     std::fs::write(dir.join("answer"), AGY_SIGNED_OUT).unwrap();
-    let turn = clock.now() - 5;
-    assert_eq!(poll_agy(&limits, &dir, &vars, Some(turn)), None);
+    let turn = 1;
+    assert_eq!(poll_agy(&limits, &dir, &vars, run_told("a", turn)), None);
     assert_eq!(starts(&dir), 1);
     // The clock passes every backoff, with the same turn as proof: no start.
     for _ in 0..(3 * 60) {
         clock.on(MINUTE);
-        assert_eq!(poll_agy(&limits, &dir, &vars, Some(turn)), None);
+        assert_eq!(poll_agy(&limits, &dir, &vars, run_told("a", turn)), None);
     }
     assert_eq!(starts(&dir), 1);
     // A turn that ended after the answer proves a login again.
     clock.on(retry_after(1));
-    assert_eq!(poll_agy(&limits, &dir, &vars, Some(clock.now())), None);
+    assert_eq!(
+        poll_agy(&limits, &dir, &vars, run_told("a", turn + 1)),
+        None
+    );
     assert_eq!(starts(&dir), 2);
     clock.on(3 * 60 * MINUTE);
     assert_eq!(poll_agy(&limits, &dir, &vars, None), None);
@@ -1208,21 +1220,18 @@ fn a_read_that_found_no_login_is_not_retried_until_a_turn_ends() {
 }
 
 /// Refreshes an Antigravity CLI account through its reader and the
-/// stand-in, with the latest turn of the account ended at `turn_ended`.
+/// stand-in, with `turns` turns of the account told to have ended.
 #[cfg(unix)]
 fn refresh_agy(
     limits: &Limits,
     dir: &Path,
     vars: &HashMap<String, String>,
-    turn_ended: Option<u64>,
+    turns: Option<Turns>,
 ) -> Refreshed {
     let account = dir.join("home/.gemini");
-    limits.refresh(
-        "antigravity",
-        &account,
-        Login::TurnEnded(turn_ended),
-        || ANTIGRAVITY_LIMITS.read(vars, Some(&account), &work(dir), Instant::now() + READ_WAIT),
-    )
+    limits.refresh("antigravity", &account, Login::TurnEnds(turns), || {
+        ANTIGRAVITY_LIMITS.read(vars, Some(&account), &work(dir), Instant::now() + READ_WAIT)
+    })
 }
 
 #[cfg(unix)]
@@ -1232,11 +1241,15 @@ fn a_refresh_after_a_sign_out_answer_keeps_the_hold_until_a_turn_ends() {
     let limits = limits(&clock, None);
     let (dir, vars) = agy_stand_in();
     std::fs::write(dir.join("answer"), AGY_SIGNED_OUT).unwrap();
-    let turn = clock.now() - 5;
-    poll_agy(&limits, &dir, &vars, Some(turn));
+    let turn = 1;
+    poll_agy(&limits, &dir, &vars, run_told("a", turn));
     assert_eq!(starts(&dir), 1);
     let account = dir.join("home/.gemini");
-    let state = limits.state_of("antigravity", &account, Login::TurnEnded(Some(turn)));
+    let state = limits.state_of(
+        "antigravity",
+        &account,
+        Login::TurnEnds(run_told("a", turn)),
+    );
     assert_eq!(state.waits, Some(Wait::Turn));
     assert_eq!(state.next_read_at, None, "no time ends the hold");
     assert_eq!(
@@ -1247,7 +1260,7 @@ fn a_refresh_after_a_sign_out_answer_keeps_the_hold_until_a_turn_ends() {
     for _ in 0..5 {
         clock.on(10 * MINUTE);
         assert_eq!(
-            refresh_agy(&limits, &dir, &vars, Some(turn)),
+            refresh_agy(&limits, &dir, &vars, run_told("a", turn)),
             Err(Refused::Turn)
         );
     }
@@ -1255,7 +1268,7 @@ fn a_refresh_after_a_sign_out_answer_keeps_the_hold_until_a_turn_ends() {
     // A turn that ended after the answer lets a refresh read.
     std::fs::write(dir.join("answer"), AGY_FIGURES).unwrap();
     assert!(matches!(
-        refresh_agy(&limits, &dir, &vars, Some(clock.now())),
+        refresh_agy(&limits, &dir, &vars, run_told("a", turn + 1)),
         Ok(Some(_))
     ));
     assert_eq!(starts(&dir), 2);
@@ -1269,7 +1282,7 @@ fn a_refresh_before_the_first_turn_of_the_run_starts_nothing() {
     let (dir, vars) = agy_stand_in();
     std::fs::write(dir.join("answer"), AGY_FIGURES).unwrap();
     let account = dir.join("home/.gemini");
-    let state = limits.state_of("antigravity", &account, Login::TurnEnded(None));
+    let state = limits.state_of("antigravity", &account, Login::TurnEnds(None));
     assert_eq!(state.waits, Some(Wait::Turn));
     assert_eq!(state.failure, None, "never read, nothing failed");
     for _ in 0..5 {
@@ -1289,10 +1302,10 @@ fn a_restart_keeps_figures_but_neither_hold_is_lifted() {
     {
         let limits = limits(&clock, Some(file.clone()));
         std::fs::write(dir.join("answer"), AGY_FIGURES).unwrap();
-        assert!(poll_agy(&limits, &dir, &vars, Some(clock.now() - 5)).is_some());
+        assert!(poll_agy(&limits, &dir, &vars, run_told("a", 1)).is_some());
         clock.on(QUIET_FOR);
         std::fs::write(dir.join("answer"), AGY_SIGNED_OUT).unwrap();
-        poll_agy(&limits, &dir, &vars, Some(clock.now() - 5));
+        poll_agy(&limits, &dir, &vars, run_told("a", 1));
         assert_eq!(starts(&dir), 2);
     }
     // The next run holds the figures, and no turn of it has ended: no read
@@ -1306,6 +1319,234 @@ fn a_restart_keeps_figures_but_neither_hold_is_lifted() {
         assert_eq!(refresh_agy(&limits, &dir, &vars, None), Err(Refused::Turn));
     }
     assert_eq!(starts(&dir), 2);
+}
+
+/// The clock of the machine an hour ahead or behind where the window's is
+/// makes no difference: the turns told are counts, and a turn counts as
+/// after the sign-out answer only where it was told after it.
+#[cfg(unix)]
+#[test]
+fn a_sign_out_hold_is_lifted_only_by_a_turn_told_after_it_whatever_the_clocks() {
+    for ahead in [true, false] {
+        let clock = Clock::new();
+        let limits = limits(&clock, None);
+        let (dir, vars) = agy_stand_in();
+        std::fs::write(dir.join("answer"), AGY_SIGNED_OUT).unwrap();
+        // The first turn is told, and the read that follows finds no login.
+        assert_eq!(poll_agy(&limits, &dir, &vars, run_told("a", 1)), None);
+        assert_eq!(starts(&dir), 1);
+        // The machine's clock is moved an hour from where it was, as it
+        // would be by a window an hour off, and the same turn is told again.
+        if ahead {
+            clock.on(60 * MINUTE);
+        } else {
+            clock.on(2 * 60 * MINUTE);
+            clock.back(60 * MINUTE);
+        }
+        clock.on(retry_after(1));
+        for _ in 0..5 {
+            assert_eq!(poll_agy(&limits, &dir, &vars, run_told("a", 1)), None);
+            clock.on(retry_after(1));
+        }
+        assert_eq!(starts(&dir), 1, "a turn before the answer lifts nothing");
+        // A turn told after the answer lifts it.
+        std::fs::write(dir.join("answer"), AGY_FIGURES).unwrap();
+        assert!(poll_agy(&limits, &dir, &vars, run_told("a", 2)).is_some());
+        assert_eq!(starts(&dir), 2, "a turn after the answer lifts the hold");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_refresh_is_lifted_only_by_a_turn_told_after_the_answer_whatever_the_clocks() {
+    for ahead in [true, false] {
+        let clock = Clock::new();
+        let limits = limits(&clock, None);
+        let (dir, vars) = agy_stand_in();
+        std::fs::write(dir.join("answer"), AGY_SIGNED_OUT).unwrap();
+        poll_agy(&limits, &dir, &vars, run_told("a", 1));
+        assert_eq!(starts(&dir), 1);
+        if ahead {
+            clock.on(60 * MINUTE);
+        } else {
+            clock.on(2 * 60 * MINUTE);
+            clock.back(60 * MINUTE);
+        }
+        assert_eq!(
+            refresh_agy(&limits, &dir, &vars, run_told("a", 1)),
+            Err(Refused::Turn)
+        );
+        assert_eq!(starts(&dir), 1);
+        std::fs::write(dir.join("answer"), AGY_FIGURES).unwrap();
+        assert!(matches!(
+            refresh_agy(&limits, &dir, &vars, run_told("a", 2)),
+            Ok(Some(_))
+        ));
+        assert_eq!(starts(&dir), 2);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_window_that_tells_no_turns_never_lifts_a_hold() {
+    let clock = Clock::new();
+    let limits = limits(&clock, None);
+    let (dir, vars) = agy_stand_in();
+    std::fs::write(dir.join("answer"), AGY_FIGURES).unwrap();
+    // Neither before a first read nor after a sign-out answer.
+    assert_eq!(poll_agy(&limits, &dir, &vars, None), None);
+    assert_eq!(refresh_agy(&limits, &dir, &vars, None), Err(Refused::Turn));
+    assert_eq!(starts(&dir), 0);
+    assert!(poll_agy(&limits, &dir, &vars, run_told("a", 1)).is_some());
+    clock.on(QUIET_FOR);
+    std::fs::write(dir.join("answer"), AGY_SIGNED_OUT).unwrap();
+    poll_agy(&limits, &dir, &vars, run_told("a", 1));
+    assert_eq!(starts(&dir), 2);
+    for _ in 0..5 {
+        clock.on(60 * MINUTE);
+        poll_agy(&limits, &dir, &vars, None);
+        assert_eq!(refresh_agy(&limits, &dir, &vars, None), Err(Refused::Turn));
+    }
+    assert_eq!(starts(&dir), 2);
+}
+
+/// Polls with each of `told` in turn, an hour apart, so the schedule never
+/// holds a read back, and says how many times the stand-in was started.
+#[cfg(unix)]
+fn poll_each(
+    clock: &Clock,
+    limits: &Limits,
+    dir: &Path,
+    vars: &HashMap<String, String>,
+    each: &[Option<Turns>],
+) -> usize {
+    for turns in each {
+        clock.on(60 * MINUTE);
+        poll_agy(limits, dir, vars, turns.clone());
+    }
+    starts(dir)
+}
+
+/// An account whose first turn, told by run `a` at one, was followed by a
+/// read that found no login.
+#[cfg(unix)]
+fn signed_out_after_a_turn() -> (Clock, Limits, Scratch, HashMap<String, String>) {
+    let clock = Clock::new();
+    let limits = limits(&clock, None);
+    let (dir, vars) = agy_stand_in();
+    std::fs::write(dir.join("answer"), AGY_SIGNED_OUT).unwrap();
+    poll_agy(&limits, &dir, &vars, run_told("a", 1));
+    assert_eq!(starts(&dir), 1);
+    std::fs::write(dir.join("answer"), AGY_FIGURES).unwrap();
+    (clock, limits, dir, vars)
+}
+
+#[cfg(unix)]
+#[test]
+fn two_windows_with_different_counts_alternating_lift_no_sign_out_hold() {
+    let (clock, limits, dir, vars) = signed_out_after_a_turn();
+    let each: Vec<_> = (0..10)
+        .flat_map(|_| [run_told("b", 5), run_told("a", 1), run_told("c", 3)])
+        .collect();
+    assert_eq!(poll_each(&clock, &limits, &dir, &vars, &each), 1);
+    // A known window's next turn lifts it.
+    assert_eq!(
+        poll_each(&clock, &limits, &dir, &vars, &[run_told("b", 6)]),
+        2
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_window_heard_of_for_the_first_time_lifts_nothing_until_its_count_rises() {
+    let (clock, limits, dir, vars) = signed_out_after_a_turn();
+    let each: Vec<_> = (0..5).map(|_| run_told("new", 9)).collect();
+    assert_eq!(poll_each(&clock, &limits, &dir, &vars, &each), 1);
+    assert_eq!(
+        poll_each(&clock, &limits, &dir, &vars, &[run_told("new", 10)]),
+        2
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_restarted_window_lifts_only_at_its_second_turn() {
+    let (clock, limits, dir, vars) = signed_out_after_a_turn();
+    // The restarted window is a new run, counting from one again; the old
+    // run's count is what it was.
+    let each = [run_told("again", 1), run_told("a", 1), run_told("again", 1)];
+    assert_eq!(poll_each(&clock, &limits, &dir, &vars, &each), 1);
+    assert_eq!(
+        poll_each(&clock, &limits, &dir, &vars, &[run_told("again", 2)]),
+        2
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_count_that_goes_down_is_a_baseline() {
+    let (clock, limits, dir, vars) = signed_out_after_a_turn();
+    // Run `a` told one; a count below what a run told is a baseline, so
+    // one back at what it was is no turn.
+    assert_eq!(
+        poll_each(&clock, &limits, &dir, &vars, &[run_told("a", 0)]),
+        1
+    );
+    assert_eq!(
+        poll_each(&clock, &limits, &dir, &vars, &[run_told("a", 0)]),
+        1
+    );
+    assert_eq!(
+        poll_each(&clock, &limits, &dir, &vars, &[run_told("a", 1)]),
+        2
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_run_dropped_for_want_of_room_is_new_again() {
+    let (clock, limits, dir, vars) = signed_out_after_a_turn();
+    let others: Vec<_> = (0..RUNS_KEPT)
+        .map(|n| run_told(&format!("other-{n}"), 1))
+        .collect();
+    assert_eq!(poll_each(&clock, &limits, &dir, &vars, &others), 1);
+    // `a` was the oldest and is gone: it is baselined at two, no turn.
+    assert_eq!(
+        poll_each(&clock, &limits, &dir, &vars, &[run_told("a", 2)]),
+        1
+    );
+    assert_eq!(
+        poll_each(&clock, &limits, &dir, &vars, &[run_told("a", 3)]),
+        2
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn no_read_is_made_before_a_window_tells_a_turn_of_the_run() {
+    let clock = Clock::new();
+    let limits = limits(&clock, None);
+    let (dir, vars) = agy_stand_in();
+    std::fs::write(dir.join("answer"), AGY_FIGURES).unwrap();
+    // No count, no id, and a count of none, from two windows.
+    let each = [
+        None,
+        run_told("a", 0),
+        run_told("b", 0),
+        Turns::told(None, Some(4)),
+        Turns::told(Some("c".into()), None),
+        Turns::told(Some(String::new()), Some(4)),
+    ];
+    assert_eq!(poll_each(&clock, &limits, &dir, &vars, &each), 0);
+    assert_eq!(
+        refresh_agy(&limits, &dir, &vars, run_told("a", 0)),
+        Err(Refused::Turn)
+    );
+    // Any run telling a turn lifts the first hold.
+    assert_eq!(
+        poll_each(&clock, &limits, &dir, &vars, &[run_told("b", 1)]),
+        1
+    );
 }
 
 // ---- where the reads stand, and reads by hand ----
@@ -1514,15 +1755,15 @@ fn a_read_that_waits_on_a_turn_says_so_and_a_refresh_keeps_it_waiting() {
     let limits = limits(&clock, None);
     let reads = AtomicUsize::new(0);
     let dir = Path::new("/home/ada/.gemini");
-    let refresh = |turn_ended| {
-        limits.refresh("antigravity", dir, Login::TurnEnded(turn_ended), || {
+    let refresh = |turns: Option<Turns>| {
+        limits.refresh("antigravity", dir, Login::TurnEnds(turns), || {
             reads.fetch_add(1, Ordering::SeqCst);
             Err(Unread::SignedOut)
         })
     };
-    let waits = |turn_ended| {
+    let waits = |turns: Option<Turns>| {
         limits
-            .state_of("antigravity", dir, Login::TurnEnded(turn_ended))
+            .state_of("antigravity", dir, Login::TurnEnds(turns))
             .waits
     };
     // Before the first turn of the run.
@@ -1530,16 +1771,16 @@ fn a_read_that_waits_on_a_turn_says_so_and_a_refresh_keeps_it_waiting() {
     assert_eq!(refresh(None), Err(Refused::Turn));
     assert_eq!(reads.load(Ordering::SeqCst), 0);
     // A turn ended: a refresh reads, and finds no login.
-    let turn = clock.now();
-    assert_eq!(waits(Some(turn)), None);
+    let turn = 1;
+    assert_eq!(waits(run_told("a", turn)), None);
     clock.on(1);
-    assert_eq!(refresh(Some(turn)), Ok(None));
+    assert_eq!(refresh(run_told("a", turn)), Ok(None));
     assert_eq!(reads.load(Ordering::SeqCst), 1);
     // The hold that answer set stands through every later refresh.
-    assert_eq!(waits(Some(turn)), Some(Wait::Turn));
+    assert_eq!(waits(run_told("a", turn)), Some(Wait::Turn));
     for _ in 0..5 {
         clock.on(60 * MINUTE);
-        assert_eq!(refresh(Some(turn)), Err(Refused::Turn));
+        assert_eq!(refresh(run_told("a", turn)), Err(Refused::Turn));
     }
     assert_eq!(reads.load(Ordering::SeqCst), 1);
 }

@@ -1039,10 +1039,15 @@ export interface AccountLimitsOptions {
       nothing of, as when a window has started over: they are read again
       where the newest is older. */
   since?: number;
-  /** When a turn of a session of the account last ended in this run, in
-      seconds since the epoch. A harness whose read would start a sign-in
-      where the account has none is read only once one has. */
-  turnEnded?: number;
+  /** How many turns of the account's sessions this run of the window has
+      seen end, never none, with `turnRun`, the id of the run. A count and
+      no time, so that no clock of the window's is compared on the machine.
+      A harness whose read would start a sign-in where the account has none
+      is read only once a turn has ended, and after a read found none only
+      once a known run tells a higher count. Neither is sent before a turn
+      has ended, and a machine told neither waits on a turn. */
+  turnEnds?: number;
+  turnRun?: string;
   /** Answer where the account's reads stand beside its figures, as
       `LimitsTold`. A machine whose core is older answers the figures
       alone. */
@@ -1098,7 +1103,8 @@ export interface RefreshLimitsOptions {
   project: string;
   agent: HarnessId;
   configDir?: string;
-  turnEnded?: number;
+  turnEnds?: number;
+  turnRun?: string;
 }
 
 /** A transition reported by an agent hook or session log, by session id:
