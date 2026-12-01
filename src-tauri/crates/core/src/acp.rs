@@ -2384,6 +2384,19 @@ fn tool_input(call: &Call, update: &Value, names: Option<NamesCall>) -> Value {
             .entry("locations")
             .or_insert_with(|| locations.clone());
     }
+    // A command the agent runs itself is under `command` for whatever reads
+    // the call, as a window and the plugins that hear commands do, wherever
+    // the agent keeps it. A call the profile renames is a tool's, not a
+    // command.
+    if call.kind.as_deref() == Some("execute")
+        && renamed(names, call).is_none()
+        && !input.get("command").is_some_and(Value::is_string)
+    {
+        let fields = Value::Object(input.clone());
+        if let Some(command) = command_of(&fields, None, None) {
+            input.insert("command".into(), json!(command));
+        }
+    }
     Value::Object(input)
 }
 

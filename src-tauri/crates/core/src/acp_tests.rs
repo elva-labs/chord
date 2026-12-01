@@ -1090,3 +1090,39 @@ fn a_request_whose_inputs_differ_is_refused_by_the_agent_s_own_name() {
         .iter()
         .any(|event| matches!(event, Event::PermissionAsked { .. })));
 }
+
+/// A command `agy` runs gives its command line as `CommandLine`, which the
+/// call's input also carries as `command`, where a window and the plugins
+/// that hear commands read it.
+#[test]
+fn a_command_agy_runs_is_told_under_command() {
+    let mut driver = in_turn();
+    let out = update(
+        &mut driver,
+        r#"{"sessionUpdate":"tool_call","toolCallId":"call_1413","name":"run_command","args":{"CommandLine":"sleep 12","toolSummary":"Sleep 12 seconds"},"status":"in_progress","kind":"execute","title":"sleep 12","rawInput":{"CommandLine":"sleep 12","toolSummary":"Sleep 12 seconds"}}"#,
+    );
+    let input = out
+        .events
+        .iter()
+        .find_map(|event| match event {
+            Event::ToolInput { input, .. } => input.clone(),
+            _ => None,
+        })
+        .expect("the call's input");
+    assert_eq!(input["command"], "sleep 12");
+    assert_eq!(input["CommandLine"], "sleep 12");
+    // A call that is not a command gains none.
+    let out = update(
+        &mut driver,
+        r#"{"sessionUpdate":"tool_call","toolCallId":"call_2","name":"write_file","status":"in_progress","kind":"edit","title":"File a","rawInput":{"Path":"/w/a","Content":"x"}}"#,
+    );
+    let input = out
+        .events
+        .iter()
+        .find_map(|event| match event {
+            Event::ToolInput { input, .. } => input.clone(),
+            _ => None,
+        })
+        .expect("the call's input");
+    assert!(input.get("command").is_none(), "{input}");
+}
