@@ -73,6 +73,7 @@
     { source: "claude", label: "From Claude Code" },
     { source: "project", label: "From this project" },
     { source: "codex", label: "From Codex" },
+    { source: "antigravity", label: "From Antigravity CLI" },
   ];
 
   const listed = $derived([...shippedAgents(), ...ownAgents()]);

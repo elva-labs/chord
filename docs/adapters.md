@@ -134,9 +134,9 @@ turns to the usage log; a reader leaves out what its harness does not keep.
 The installed agents a session can be started as are read the same way, by
 a reader of the harness's own agents that its adapter gives, harness by
 harness in the order harnesses are offered: Claude Code's own and the
-project's, then Codex's roles. The call that asks for them gives the
-account's directories by harness id; a harness the account names none for
-reads its own.
+project's, then Codex's roles, then Antigravity CLI's. The call that asks
+for them gives the account's directories by harness id; a harness the
+account names none for reads its own.
 
 ## Hooks and the tool server
 

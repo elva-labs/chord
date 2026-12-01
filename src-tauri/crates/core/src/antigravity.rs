@@ -145,6 +145,9 @@ pub(crate) const ANTIGRAVITY_MODES: &[PermissionMode] = &[
 ///   limits from its `/usage` command. The readable record also says how
 ///   large the context was and when it rested, so a cold and large
 ///   conversation goes on from its notes and `goes_on_from_notes` is true.
+/// - Its agents are read, as [`crate::agents::ANTIGRAVITY_AGENTS`] says:
+///   those of the project's `.agents/agents`, then its own under
+///   `config/agents` in its folder, for the user to pick one for a session.
 /// - In a terminal no mode, usage per turn or subagent is read of it,
 ///   since its hooks and its records say none of them.
 /// - It names the terminal by its state, which is no name the user gave, so
@@ -426,6 +429,10 @@ impl AgentAdapter for Antigravity {
 
     fn records(&self) -> Option<&'static dyn crate::records::Records> {
         Some(&crate::records::ANTIGRAVITY_RECORDS)
+    }
+
+    fn agents(&self) -> Option<&'static dyn crate::agents::Agents> {
+        Some(&crate::agents::ANTIGRAVITY_AGENTS)
     }
 
     fn limits(&self) -> Option<&'static dyn crate::limits::Reader> {

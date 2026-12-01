@@ -1826,10 +1826,11 @@ export interface OwnAgent {
 
 /** An agent the user installed for a harness, read where the harness keeps
     it and never written: Claude Code's under the account (`claude`) or in
-    the project (`project`), or one of Codex's roles (`codex`). `text` is
-    what a session is told, and `path` the file it came from. */
+    the project (`project`), one of Codex's roles (`codex`), or Antigravity
+    CLI's, in the project or its own folder (`antigravity`). `text` is what
+    a session is told, and `path` the file it came from. */
 export interface InstalledAgent {
-  source: "claude" | "project" | "codex";
+  source: "claude" | "project" | "codex" | "antigravity";
   name: string;
   description: string;
   model: string | null;

@@ -177,6 +177,7 @@ const harnessOf: Record<InstalledAgent["source"], HarnessId> = {
   claude: "claude-code",
   project: "claude-code",
   codex: "codex",
+  antigravity: "antigravity" as HarnessId,
 };
 
 function fromInstalled(agent: InstalledAgent): Agent {
