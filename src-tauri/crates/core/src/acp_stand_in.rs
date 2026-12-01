@@ -82,6 +82,7 @@ static ABORTING: Profile = Profile {
     meta: Meta {
         system_prompt_append: None,
     },
+    ..crate::acp_profiles::ANTIGRAVITY
 };
 
 static ABORTING_ACP: Acp = Acp::new(&ABORTING);
@@ -96,12 +97,40 @@ fn handshake(caps: &str) -> String {
     .join("\n")
 }
 
+/// The config options as `agy` gives them, its models cut down to two:
+/// Carbon takes no extra effort.
+fn config(model: &str, effort: &str, mode: &str) -> String {
+    let efforts = if model == "gemini-4-carbon" {
+        r#"{"value":"low","name":"Low"},{"value":"medium","name":"Medium"},{"value":"high","name":"High"}"#
+    } else {
+        r#"{"value":"low","name":"Low"},{"value":"medium","name":"Medium"},{"value":"high","name":"High"},{"value":"xhigh","name":"Extra"}"#
+    };
+    format!(
+        r#"[{{"id":"model","name":"Model","category":"model","type":"select","currentValue":"{model}","options":[{{"value":"gemini-4-neon","name":"Gemini 4 Neon"}},{{"value":"gemini-4-carbon","name":"Gemini 4 Carbon"}}]}},{{"id":"thought_level","name":"Thinking Level","category":"thought_level","type":"select","currentValue":"{effort}","options":[{efforts}]}},{{"id":"mode","name":"Mode","category":"mode","type":"select","currentValue":"{mode}","options":[{{"value":"default","name":"Default"}},{{"value":"accept-edits","name":"Accept edits"}},{{"value":"auto","name":"Auto"}},{{"value":"plan","name":"Plan"}}]}}]"#
+    )
+}
+
 /// The answer to `session/new`, `session/resume` or `session/load`, as
-/// `agy` gives it, its lists cut down.
+/// `agy` gives it, its lists cut down: a new or resumed session is on
+/// Neon, high and Default.
 fn session_result() -> String {
     format!(
-        r#"{{"sessionId":"{SESSION}","modes":{{"currentModeId":"default","availableModes":[{{"id":"default","name":"Default"}},{{"id":"plan","name":"Plan"}}]}},"configOptions":[{{"id":"model","name":"Model","category":"model","type":"select","currentValue":"gemini-4-neon","options":[{{"value":"gemini-4-neon","name":"Gemini 4 Neon"}}]}},{{"id":"thought_level","name":"Thinking Level","category":"thought_level","type":"select","currentValue":"high","options":[{{"value":"high","name":"High"}}]}}]}}"#
+        r#"{{"sessionId":"{SESSION}","modes":{{"currentModeId":"default","availableModes":[{{"id":"default","name":"Default"}},{{"id":"plan","name":"Plan"}}]}},"configOptions":{}}}"#,
+        config("gemini-4-neon", "high", "default")
     )
+}
+
+/// The answer to a change of a setting, as `agy` gives it: the options
+/// whole.
+fn configured(model: &str, effort: &str, mode: &str) -> String {
+    [
+        r#"expect "method":"session/set_config_option""#.to_string(),
+        format!(
+            r#"reply {{"jsonrpc":"2.0","result":{{"configOptions":{}}},"id":@ID@}}"#,
+            config(model, effort, mode)
+        ),
+    ]
+    .join("\n")
 }
 
 fn opened() -> String {
@@ -784,6 +813,182 @@ fn a_permission_request_is_refused_and_any_other_request_is_not_handled() {
     h.stop();
 }
 
+fn configured_events(events: &[Value]) -> Vec<&Value> {
+    of_type(events, "configured")
+}
+
+#[test]
+fn the_model_the_effort_and_the_mode_switch_from_chord() {
+    let scenario = [
+        opened(),
+        configured("gemini-4-carbon", "high", "default"),
+        configured("gemini-4-carbon", "low", "default"),
+        configured("gemini-4-carbon", "low", "auto"),
+        update(r#"{"sessionUpdate":"current_mode_update","currentModeId":"auto"}"#),
+        closed(),
+    ]
+    .join("\n");
+    let h = begin("switch-from-chord", &scenario);
+    let ready = h.until_type("ready").pop().unwrap();
+    assert_eq!(ready["mode"], "default");
+    let models = ready["models"].as_array().unwrap();
+    assert_eq!(models[0]["value"], "gemini-4-neon");
+    assert_eq!(
+        models[0]["efforts"],
+        json!(["low", "medium", "high", "xhigh"])
+    );
+    assert_eq!(models[1]["efforts"], json!([]), "not yet seen");
+    let modes: Vec<&str> = ready["modes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|mode| mode["value"].as_str().unwrap())
+        .collect();
+    assert_eq!(modes, ["default", "accept-edits", "auto", "plan"]);
+    assert!(control(&h.sessions, &h.id, &Control::SetModel("gemini-9".into())).is_err());
+    assert!(control(&h.sessions, &h.id, &Control::SetMode("yolo".into())).is_err());
+    let reply = control(
+        &h.sessions,
+        &h.id,
+        &Control::SetModel("gemini-4-carbon".into()),
+    )
+    .unwrap();
+    assert_eq!(reply, json!({"model": "gemini-4-carbon"}));
+    // The efforts are read again with the model.
+    let events = h.until_type("configured");
+    let last = configured_events(&events).pop().unwrap().clone();
+    assert_eq!(last["model"], "gemini-4-carbon");
+    assert_eq!(last["efforts"], json!(["low", "medium", "high"]));
+    assert!(control(&h.sessions, &h.id, &Control::SetEffort("xhigh".into())).is_err());
+    let reply = control(&h.sessions, &h.id, &Control::SetEffort("low".into())).unwrap();
+    assert_eq!(reply, json!({"effort": "low"}));
+    let reply = control(&h.sessions, &h.id, &Control::SetMode("auto".into())).unwrap();
+    assert_eq!(reply, json!({"mode": "auto"}));
+    let events = h.until(|event| event["type"] == "configured" && event["mode"] == "auto");
+    assert_eq!(
+        configured_events(&events).len(),
+        3,
+        "the mode's update tells nothing new"
+    );
+    let sets: Vec<Value> = h
+        .sent("session/set_config_option")
+        .into_iter()
+        .map(|line| line["params"].clone())
+        .collect();
+    assert_eq!(
+        sets,
+        [
+            json!({"sessionId": SESSION, "configId": "model", "value": "gemini-4-carbon"}),
+            json!({"sessionId": SESSION, "configId": "thought_level", "value": "low"}),
+            json!({"sessionId": SESSION, "configId": "mode", "value": "auto"}),
+        ]
+    );
+    h.stop();
+}
+
+#[test]
+fn a_switch_the_agent_reports_is_told_and_a_mode_outside_the_table_is_unknown() {
+    let scenario = [
+        opened(),
+        update(&format!(
+            r#"{{"sessionUpdate":"config_option_update","configOptions":{}}}"#,
+            config("gemini-4-carbon", "medium", "default")
+        )),
+        update(r#"{"sessionUpdate":"current_mode_update","currentModeId":"accept-edits"}"#),
+        update(r#"{"sessionUpdate":"current_mode_update","currentModeId":"yolo"}"#),
+        closed(),
+    ]
+    .join("\n");
+    let h = begin("switch-from-agent", &scenario);
+    h.until_type("ready");
+    let events = h.until(|event| event["type"] == "configured" && event["mode"].is_null());
+    let told: Vec<(Value, Value, Value)> = configured_events(&events)
+        .into_iter()
+        .map(|event| {
+            (
+                event["model"].clone(),
+                event["mode"].clone(),
+                event["effort"].clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        told,
+        [
+            (json!("gemini-4-carbon"), json!("default"), json!("medium")),
+            (
+                json!("gemini-4-carbon"),
+                json!("accept-edits"),
+                json!("medium")
+            ),
+            (json!("gemini-4-carbon"), Value::Null, json!("medium")),
+        ]
+    );
+    // A mode that allows more than the one Chord holds is told, not kept.
+    let notices = of_type(&events, "notice");
+    assert_eq!(notices.len(), 1);
+    assert!(notices[0]["message"]
+        .as_str()
+        .unwrap()
+        .contains("switched itself to Accept edits mode"));
+    // Chord never sets a mode it does not know.
+    assert!(h.sent("session/set_config_option").is_empty());
+    h.stop();
+}
+
+#[test]
+fn a_resumed_session_is_set_again_to_what_chord_holds_before_its_first_prompt() {
+    // `agy` resumes a session on Neon, high and Default whatever it was on.
+    let scenario = [
+        handshake(AGY_CAPS),
+        r#"expect "method":"session/resume""#.to_string(),
+        format!(
+            r#"reply {{"jsonrpc":"2.0","id":@ID@,"result":{}}}"#,
+            session_result()
+        ),
+        configured("gemini-4-carbon", "high", "default"),
+        configured("gemini-4-carbon", "low", "default"),
+        configured("gemini-4-carbon", "low", "accept-edits"),
+        prompted(),
+        stopped(6, "end_turn"),
+        closed(),
+    ]
+    .join("\n");
+    let h = start_on("resume-reset", &ANTIGRAVITY_ACP, &scenario, |launch| {
+        launch.resume = true;
+        launch.session = Some(SESSION);
+        launch.model = Some("gemini-4-carbon");
+        launch.effort = Some("low");
+        launch.mode = Some("accept-edits");
+    });
+    let events = h.until_type("ready");
+    assert!(configured_events(&events).is_empty());
+    let ready = events.last().unwrap();
+    assert_eq!(ready["model"], "gemini-4-carbon");
+    assert_eq!(ready["effort"], "low");
+    assert_eq!(ready["mode"], "accept-edits");
+    h.send("Go on");
+    h.until_type("turnEnded");
+    let order: Vec<Value> = h
+        .stdin()
+        .into_iter()
+        .filter(|line| {
+            line["method"] == "session/set_config_option" || line["method"] == "session/prompt"
+        })
+        .map(|line| line["params"]["configId"].clone())
+        .collect();
+    assert_eq!(
+        order,
+        [
+            json!("model"),
+            json!("thought_level"),
+            json!("mode"),
+            Value::Null
+        ]
+    );
+    h.stop();
+}
+
 /// A session whose handshake or opening the agent answers with an error
 /// ends with that error said once.
 fn refused_start(name: &str, scenario: &str, resume: bool) -> (Value, Vec<Value>) {
@@ -915,6 +1120,136 @@ fn an_error_answer_to_a_prompt_drops_the_message_or_fails_the_turn() {
     // An error answer to close changes nothing about the end.
     assert_eq!(h.stop()["clean"], true);
     assert_eq!(h.sent("session/close").len(), 1);
+}
+
+/// Every mode `agy` offers, as [`config`] lists them.
+const ALL_MODES: &[&str] = &["default", "accept-edits", "auto", "plan"];
+
+/// The opening of a conversation by `method`, the agent on `current` mode
+/// and offering only `modes`.
+fn opened_on(method: &str, current: &str, modes: &[&str]) -> String {
+    let all = r#"{"value":"default","name":"Default"},{"value":"accept-edits","name":"Accept edits"},{"value":"auto","name":"Auto"},{"value":"plan","name":"Plan"}"#;
+    let offered: Vec<String> = modes
+        .iter()
+        .map(|mode| format!(r#"{{"value":"{mode}","name":"{mode}"}}"#))
+        .collect();
+    let options = config("gemini-4-neon", "high", current).replace(all, &offered.join(","));
+    [
+        handshake(AGY_CAPS),
+        format!(r#"expect "method":"{method}""#),
+        format!(
+            r#"reply {{"jsonrpc":"2.0","id":@ID@,"result":{{"sessionId":"{SESSION}","configOptions":{options}}}}}"#
+        ),
+    ]
+    .join("\n")
+}
+
+/// A change of the mode the agent answers with an error.
+fn mode_refused() -> String {
+    [
+        r#"expect "method":"session/set_config_option""#.to_string(),
+        error_reply(-32603, "mode switch failed"),
+    ]
+    .join("\n")
+}
+
+/// A start that ends before it is ready, and the one error it said.
+fn ends_unready(h: &Harness) -> String {
+    let events = h.until_type("ended");
+    assert!(of_type(&events, "ready").is_empty(), "{events:#?}");
+    let errors = of_type(&events, "error");
+    assert_eq!(errors.len(), 1, "{events:#?}");
+    errors[0]["message"].as_str().unwrap().to_string()
+}
+
+#[test]
+fn a_mode_the_agent_does_not_take_ends_the_start_where_its_own_allows_more() {
+    // `agy` resumes in Default, and Chord holds Plan.
+    let scenario = [
+        opened_on("session/resume", "default", ALL_MODES),
+        mode_refused(),
+        "drain".to_string(),
+    ]
+    .join("\n");
+    let h = start_on("mode-refused", &ANTIGRAVITY_ACP, &scenario, |launch| {
+        launch.resume = true;
+        launch.session = Some(SESSION);
+        launch.mode = Some("plan");
+    });
+    assert_eq!(
+        ends_unready(&h),
+        "Antigravity CLI could not be put in Plan mode, which Chord holds this session to, since it did not take the change: mode switch failed. It is in Default mode, which may allow more, so the session does not go on."
+    );
+
+    // A mode that allows less goes on, with a notice.
+    let scenario = [
+        opened_on("session/new", "default", ALL_MODES),
+        mode_refused(),
+        closed(),
+    ]
+    .join("\n");
+    let h = start_on("mode-refused-less", &ANTIGRAVITY_ACP, &scenario, |launch| {
+        launch.mode = Some("auto");
+    });
+    let events = h.until_type("ready");
+    assert_eq!(events.last().unwrap()["mode"], "default");
+    let notices = of_type(&events, "notice");
+    assert_eq!(notices.len(), 1);
+    assert!(notices[0]["message"]
+        .as_str()
+        .unwrap()
+        .starts_with("Antigravity CLI is in Default mode, not in Auto mode"));
+    h.stop();
+}
+
+#[test]
+fn a_mode_the_agent_does_not_offer_ends_the_start_where_its_own_allows_more() {
+    // Auto is not offered, and Default allows less: the session goes on.
+    let scenario = [
+        opened_on(
+            "session/new",
+            "default",
+            &["default", "accept-edits", "plan"],
+        ),
+        closed(),
+    ]
+    .join("\n");
+    let h = start_on(
+        "mode-not-offered-less",
+        &ANTIGRAVITY_ACP,
+        &scenario,
+        |launch| {
+            launch.mode = Some("auto");
+        },
+    );
+    let events = h.until_type("ready");
+    assert_eq!(events.last().unwrap()["mode"], "default");
+    let notices = of_type(&events, "notice");
+    assert!(notices[0]["message"]
+        .as_str()
+        .unwrap()
+        .contains("since it does not offer that mode"));
+    h.stop();
+    assert!(h.sent("session/set_config_option").is_empty());
+
+    // A mode outside the table may allow anything.
+    let scenario = [
+        opened_on("session/new", "yolo", &["yolo", "plan"]),
+        "drain".to_string(),
+    ]
+    .join("\n");
+    let h = start_on(
+        "mode-not-offered-unknown",
+        &ANTIGRAVITY_ACP,
+        &scenario,
+        |launch| {
+            launch.mode = Some("default");
+        },
+    );
+    assert_eq!(
+        ends_unready(&h),
+        "Antigravity CLI could not be put in Default mode, which Chord holds this session to, since it does not offer that mode. It is in \"yolo\" mode, which may allow more, so the session does not go on."
+    );
 }
 
 /// One real turn of Antigravity CLI through the driver, run by hand with

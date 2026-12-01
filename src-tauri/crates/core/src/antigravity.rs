@@ -65,7 +65,7 @@ pub const ANTIGRAVITY_NO_WORKFLOW: &str = "Antigravity CLI is not given Chord's 
 /// - In a folder `agy` does not trust, such as a fresh worktree, a print
 ///   run was refused a write even in Auto. What Plan does there, and
 ///   whether it begins as Default instead, is not known.
-const ANTIGRAVITY_MODES: &[PermissionMode] = &[
+pub(crate) const ANTIGRAVITY_MODES: &[PermissionMode] = &[
     PermissionMode {
         asks_first: true,
         ..plain_mode("default", "Default", 1, true, true)

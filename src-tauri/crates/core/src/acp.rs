@@ -11,8 +11,8 @@
 //!
 //! What differs between agents that speak it is a [`Profile`]: the command
 //! that starts one, its environment, which of the optional methods to use,
-//! the `_meta` it understands (which nothing sends yet), and what it does
-//! with a prompt sent while a turn runs.
+//! the `_meta` it understands (which nothing sends yet), what it does with
+//! a prompt sent while a turn runs, and its modes.
 //!
 //! The client offers the agent no file system and no terminal: the agent
 //! reads and writes files and runs commands itself, in the folder it was
@@ -25,8 +25,17 @@
 //! request is refused with the agent's own option for a refusal, or
 //! cancelled where it offers none; it is never allowed. Anything else the
 //! client was not offered is told it is not handled.
+//!
+//! The model, the mode and the effort are the agent's config options (see
+//! [`config`]). The profile's mode table says which of the agent's modes
+//! Chord starts, switches to and keeps; a mode outside it is never set by
+//! Chord and is told as unknown. Agents reset the three on a resume, so
+//! the driver sets them again from what Chord holds before it says the
+//! session is ready, and with it before the first prompt. A session whose
+//! agent cannot be put on the mode it is to be on, and is on one that may
+//! allow more, does not begin.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -34,14 +43,23 @@ use serde_json::{json, Map, Value};
 
 use crate::acp_rpc::{self, Incoming, Rpc, RpcError, AUTH_REQUIRED, METHOD_NOT_FOUND, NOT_FOUND};
 use crate::adapter::{
-    prepare_process, process, CONVERSATION_VIEW, ORCHESTRATOR_ROLE, ROLE_VAR, SESSION_VAR, VIEW_VAR,
+    prepare_process, process, PermissionMode, CONVERSATION_VIEW, ORCHESTRATOR_ROLE, ROLE_VAR,
+    SESSION_VAR, VIEW_VAR,
 };
 use crate::env::find_on_path;
 use crate::integrated::{
     ChangeKind, Choice, CommandInfo, Control, Driver, ErrorKind, Event, FileChange, Hunk, Image,
-    Launch, MessageState, NoticeLevel, Outcome, PlanStep, Prepared, Protocol, Reading, Sending,
-    StepStatus, ToolKind, Usage, CONTENT_KEEP,
+    Launch, MessageState, ModeInfo, ModelInfo, NoticeLevel, Outcome, PlanStep, Prepared, Protocol,
+    Reading, Sending, StepStatus, ToolKind, Usage, CONTENT_KEEP,
 };
+
+#[path = "acp_config.rs"]
+mod config;
+
+use config::{Config, Setting};
+
+/// How much of the agent's words a notice shows.
+const NOTICE_KEEP: usize = 4096;
 
 /// The protocol version this side speaks.
 const PROTOCOL_VERSION: u64 = 1;
@@ -117,6 +135,9 @@ pub struct Profile {
     pub busy: Busy,
     pub uses: Uses,
     pub meta: Meta,
+    /// The harness's mode table: the agent's modes Chord knows, which of
+    /// them it starts and switches to, and in what words.
+    pub modes: &'static [PermissionMode],
 }
 
 /// An agent that speaks ACP, as its profile describes it.
@@ -194,13 +215,29 @@ impl Protocol for Acp {
     }
 }
 
+/// The model, the mode, the effort and the efforts the model takes, as
+/// the window is told them.
+type Told = (Option<String>, Option<String>, Option<String>, Vec<String>);
+
 /// A request this side sent, by what its answer means.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Sent {
     Initialize,
     Open(Opening),
     Prompt,
+    /// A change of the model, the mode or the effort to a value, and who
+    /// waits on it.
+    Set(Setting, Why, String),
     Close,
+}
+
+/// Why a setting is changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Why {
+    /// To what Chord holds, as the session opens.
+    Opening,
+    /// The user asked, and waits for the reply under the request's id.
+    Asked,
 }
 
 /// How the conversation is opened.
@@ -289,9 +326,27 @@ struct AcpDriver {
     /// The agent's id for the conversation, once it has one.
     session: Option<String>,
     ready: bool,
-    model: Option<String>,
-    mode: Option<String>,
-    effort: Option<String>,
+    /// The settings still to make before the session is ready.
+    opening: VecDeque<Setting>,
+    /// What the agent said when it did not take the mode it is to open
+    /// on.
+    mode_refused: Option<String>,
+    /// The model, the mode and the effort as the agent last said them.
+    config: Config,
+    /// What Chord holds the session to: the start's, then each change the
+    /// user or the agent made. Set again after the agent resets them.
+    /// The mode is one of the profile's table; the agent's own changes of
+    /// it are kept only where they allow no more, or the user allowed
+    /// them.
+    wanted_model: Option<String>,
+    wanted_mode: Option<String>,
+    wanted_effort: Option<String>,
+    /// The efforts each model takes, as the agent said them while on it.
+    efforts: HashMap<String, Vec<String>>,
+    /// The settings as last told to the window.
+    told: Option<Told>,
+    /// The mode the agent raised itself to, once the conversation was told.
+    raised: Option<String>,
     commands: Vec<CommandInfo>,
     title: Option<String>,
     context: (Option<u64>, Option<u64>),
@@ -329,9 +384,18 @@ impl AcpDriver {
             version: None,
             session: None,
             ready: false,
-            model: None,
-            mode: None,
-            effort: None,
+            opening: VecDeque::new(),
+            mode_refused: None,
+            config: Config::default(),
+            wanted_model: launch.model.map(str::to_string),
+            wanted_mode: launch
+                .mode
+                .filter(|mode| table(profile, mode).is_some_and(|mode| mode.startable))
+                .map(str::to_string),
+            wanted_effort: launch.effort.map(str::to_string),
+            efforts: HashMap::new(),
+            told: None,
+            raised: None,
             commands: vec![],
             title: None,
             context: (None, None),
@@ -416,29 +480,368 @@ impl AcpDriver {
             ));
             return;
         };
-        self.session = Some(session.clone());
-        self.mode = text(&result["modes"]["currentModeId"]);
-        for option in result["configOptions"].as_array().into_iter().flatten() {
-            let current = text(&option["currentValue"]);
-            match option["category"].as_str().or(option["id"].as_str()) {
-                Some("model") => self.model = current,
-                Some("thought_level") => self.effort = current,
-                _ => {}
+        self.session = Some(session);
+        self.config.options(&result["configOptions"]);
+        self.config.modes(&result["modes"]);
+        self.remember_efforts();
+        // The model first, since the efforts offered depend on it.
+        self.opening = VecDeque::from([Setting::Model, Setting::Effort, Setting::Mode]);
+        self.open_on(out);
+    }
+
+    /// Makes the next setting the session opens with that differs from
+    /// what the agent is on, or, once none is left, says it is ready.
+    fn open_on(&mut self, out: &mut Reading) {
+        while let Some(setting) = self.opening.pop_front() {
+            if let Some(value) = self.target(setting) {
+                if let Some((line, _)) = self.set(setting, &value, Why::Opening) {
+                    out.writes.push(line);
+                    return;
+                }
             }
         }
+        if !self.opened_mode(out) {
+            return;
+        }
+        // With no mode chosen, the one the agent opened on is held.
+        if self.wanted_mode.is_none() {
+            self.wanted_mode = self
+                .config
+                .current(Setting::Mode)
+                .filter(|mode| table(self.profile, mode).is_some());
+        }
         self.ready = true;
-        out.events.push(Event::Ready {
-            session_id: session,
-            model: self.model.clone(),
-            mode: self.mode.clone(),
-            effort: self.effort.clone(),
+        let ready = self.ready_event();
+        out.events.push(ready);
+        self.told = Some(self.settings());
+    }
+
+    /// The value a setting is to be put on as the session opens, where it
+    /// differs from what the agent is on and the agent offers it.
+    fn target(&self, setting: Setting) -> Option<String> {
+        let wanted = match setting {
+            Setting::Model => self.wanted_model.clone(),
+            Setting::Effort => self.wanted_effort.clone(),
+            Setting::Mode => self.wanted_mode.clone(),
+        }?;
+        let select = self.config.select(setting)?;
+        (select.offers(&wanted) && select.current.as_deref() != Some(&wanted)).then_some(wanted)
+    }
+
+    /// Whether the session may go on in the mode the agent opened on. One
+    /// other than the mode it is to be on goes on with a notice where it
+    /// allows less; one that allows more, or that the profile's table does
+    /// not hold, ends the start, naming both.
+    fn opened_mode(&mut self, out: &mut Reading) -> bool {
+        let refused = self.mode_refused.take();
+        let Some(wanted) = self.wanted_mode.clone() else {
+            return true;
+        };
+        let current = self.config.current(Setting::Mode);
+        if current.as_deref() == Some(wanted.as_str()) {
+            return true;
+        }
+        let label = self.profile.label;
+        let named = |id: &str| {
+            table(self.profile, id).map_or_else(|| format!("{id:?}"), |mode| mode.label.to_string())
+        };
+        let why = match &refused {
+            Some(error) => format!("it did not take the change: {}", cut_words(error)),
+            None => "it does not offer that mode".to_string(),
+        };
+        let holds = table(self.profile, &wanted).map(|mode| mode.standing);
+        let standing = current
+            .as_deref()
+            .and_then(|current| table(self.profile, current))
+            .map(|mode| mode.standing);
+        match (current, standing, holds) {
+            (Some(current), Some(standing), Some(holds)) if standing <= holds => {
+                out.events.push(Event::Notice {
+                    level: NoticeLevel::Warning,
+                    message: format!(
+                        "{label} is in {} mode, not in {} mode, which Chord holds this session to, since {why}. It allows less, so the session goes on in it.",
+                        named(&current),
+                        named(&wanted)
+                    ),
+                });
+                true
+            }
+            (current, ..) => {
+                let current = current.map_or_else(
+                    || "a mode it does not say".to_string(),
+                    |current| format!("{} mode", named(&current)),
+                );
+                out.fatal = Some((
+                    ErrorKind::Agent,
+                    format!(
+                        "{label} could not be put in {} mode, which Chord holds this session to, since {why}. It is in {current}, which may allow more, so the session does not go on.",
+                        named(&wanted)
+                    ),
+                ));
+                false
+            }
+        }
+    }
+
+    /// The line that changes a setting, remembered with why. None where
+    /// the agent gives no way to change it.
+    fn set(&mut self, setting: Setting, value: &str, why: Why) -> Option<(String, i64)> {
+        let session = self.session.clone()?;
+        let select = self.config.select(setting)?;
+        let (method, params) = if setting == Setting::Mode && self.config.modes_of_old {
+            (
+                "session/set_mode",
+                json!({ "sessionId": session, "modeId": value }),
+            )
+        } else {
+            (
+                "session/set_config_option",
+                json!({ "sessionId": session, "configId": select.id, "value": value }),
+            )
+        };
+        Some(
+            self.rpc
+                .request(method, params, Sent::Set(setting, why, value.to_string())),
+        )
+    }
+
+    /// The answer to a change of a setting.
+    fn set_answered(
+        &mut self,
+        id: i64,
+        (setting, why, value): (Setting, Why, String),
+        outcome: Result<Value, RpcError>,
+        out: &mut Reading,
+    ) {
+        let label = self.profile.label;
+        let error = match &outcome {
+            // An answer that does not list the options again, as
+            // `session/set_mode`'s does not, says the change was made.
+            Ok(result) if result["configOptions"].is_array() => {
+                self.config.options(&result["configOptions"]);
+                None
+            }
+            Ok(_) => {
+                self.config.reported(setting, &value);
+                None
+            }
+            Err(error) => Some(error.said()),
+        };
+        self.remember_efforts();
+        match why {
+            Why::Opening if setting == Setting::Mode => {
+                self.mode_refused = error;
+                self.open_on(out);
+            }
+            Why::Opening => {
+                if let Some(error) = error {
+                    out.events.push(Event::Notice {
+                        level: NoticeLevel::Warning,
+                        message: format!(
+                            "{label} did not take the {} Chord holds this session to: {}",
+                            setting.named(),
+                            cut_words(&error)
+                        ),
+                    });
+                }
+                self.open_on(out);
+            }
+            Why::Asked => {
+                if setting == Setting::Mode && error.is_none() {
+                    self.wanted_mode = Some(value);
+                }
+                let reply = match error {
+                    None => Ok(json!({ setting.named(): self.config.current(setting) })),
+                    Some(error) => Err(error),
+                };
+                out.replies.push((id.to_string(), reply));
+                self.reported(out);
+            }
+        }
+    }
+
+    /// Keeps the efforts of the model the agent is on, as it offers them
+    /// now.
+    fn remember_efforts(&mut self) {
+        let (Some(model), Some(effort)) = (&self.config.model, &self.config.effort) else {
+            return;
+        };
+        if let Some(current) = model.current.as_ref().filter(|m| model.offers(m)) {
+            self.efforts.insert(current.clone(), effort.values());
+        }
+    }
+
+    /// The mode as the window is told it: the agent's own, where it is one
+    /// of the table's; unknown otherwise.
+    fn told_mode(&self) -> Option<String> {
+        let current = self.config.current(Setting::Mode)?;
+        table(self.profile, &current).map(|mode| mode.id.to_string())
+    }
+
+    fn settings(&self) -> Told {
+        (
+            self.config.current(Setting::Model),
+            self.told_mode(),
+            self.config.current(Setting::Effort),
+            self.config
+                .effort
+                .as_ref()
+                .map(config::Select::values)
+                .unwrap_or_default(),
+        )
+    }
+
+    fn ready_event(&self) -> Event {
+        let (model, mode, effort, efforts) = self.settings();
+        let models = self
+            .config
+            .model
+            .iter()
+            .flat_map(|select| &select.values)
+            .map(|known| ModelInfo {
+                value: known.value.clone(),
+                name: known.name.clone(),
+                description: known.description.clone(),
+                efforts: self.efforts.get(&known.value).cloned().unwrap_or_default(),
+                effort_descriptions: Default::default(),
+                resolved: None,
+                is_default: false,
+            })
+            .collect();
+        let modes = self
+            .config
+            .mode
+            .iter()
+            .flat_map(|select| &select.values)
+            .filter_map(|known| table(self.profile, &known.value).filter(|mode| mode.startable))
+            .map(ModeInfo::from)
+            .collect();
+        Event::Ready {
+            session_id: self.session.clone().unwrap_or_default(),
+            model,
+            mode,
+            effort,
             version: self.version.clone(),
-            models: vec![],
-            modes: vec![],
-            efforts: vec![],
+            models,
+            modes,
+            efforts,
             commands: self.commands.clone(),
             default_model: None,
-        });
+        }
+    }
+
+    /// The agent said its settings again, of its own or for a change. What
+    /// it is on now is what Chord holds. The window is told what changed.
+    fn reported(&mut self, out: &mut Reading) {
+        self.remember_efforts();
+        if !self.ready {
+            return;
+        }
+        let current = self.config.current(Setting::Mode);
+        self.adopt_mode(current, out);
+        if let Some(model) = self.config.current(Setting::Model) {
+            self.wanted_model = Some(model);
+        }
+        if let Some(effort) = self.config.current(Setting::Effort) {
+            self.wanted_effort = Some(effort);
+        }
+        let now = self.settings();
+        if self.told.as_ref() != Some(&now) {
+            let (model, mode, effort, efforts) = now.clone();
+            self.told = Some(now);
+            out.events.push(Event::Configured {
+                model,
+                mode,
+                effort,
+                efforts,
+            });
+        }
+    }
+
+    /// A mode of the table the agent is on, of its own: kept as the one
+    /// Chord holds where it allows no more than that one, or where the user
+    /// asked for it. Otherwise the conversation is told,
+    /// once, and Chord keeps its own mode for when the session goes on.
+    fn adopt_mode(&mut self, current: Option<String>, out: &mut Reading) {
+        let Some(mode) = current
+            .as_deref()
+            .and_then(|current| table(self.profile, current))
+        else {
+            return;
+        };
+        let asked = self.rpc.waiting_for(
+            |sent| matches!(sent, Sent::Set(Setting::Mode, Why::Asked, value) if value == mode.id),
+        );
+        let raised = self
+            .wanted_mode
+            .as_deref()
+            .and_then(|wanted| table(self.profile, wanted))
+            .filter(|held| !asked && mode.standing > held.standing);
+        let Some(held) = raised else {
+            self.wanted_mode = Some(mode.id.to_string());
+            self.raised = None;
+            return;
+        };
+        if self.raised.as_deref() != Some(mode.id) {
+            self.raised = Some(mode.id.to_string());
+            out.events.push(Event::Notice {
+                level: NoticeLevel::Warning,
+                message: format!(
+                    "{} switched itself to {} mode, which allows more than {} mode, which Chord holds this session to. Chord keeps {} mode for when the session goes on.",
+                    self.profile.label, mode.label, held.label, held.label,
+                ),
+            });
+        }
+    }
+
+    /// A change the user asked for, sent where the agent offers the value
+    /// and is not on it already.
+    fn change(&mut self, setting: Setting, value: &str) -> Result<Sending, String> {
+        let label = self.profile.label;
+        let named = setting.named();
+        if !self.ready {
+            return Err(format!("{label} is not ready yet"));
+        }
+        let select = self
+            .config
+            .select(setting)
+            .ok_or_else(|| format!("{label} offers no {named} to change"))?;
+        if !select.offers(value) {
+            return Err(format!("{label} does not offer the {named} {value:?}"));
+        }
+        if select.current.as_deref() == Some(value) {
+            return Ok(Sending::Local {
+                reply: json!({ named: value }),
+                events: vec![],
+            });
+        }
+        let (line, id) = self
+            .set(setting, value, Why::Asked)
+            .ok_or_else(|| format!("{label} has no conversation yet"))?;
+        Ok(Sending::Request {
+            line,
+            key: id.to_string(),
+        })
+    }
+
+    /// A mode the user chose, one of the table's that Chord switches to.
+    fn change_mode(&mut self, value: &str) -> Result<Sending, String> {
+        let label = self.profile.label;
+        if !self.ready {
+            return Err(format!("{label} is not ready yet"));
+        }
+        if !table(self.profile, value).is_some_and(|mode| mode.startable) {
+            return Err(format!("{value:?} is not a mode Chord runs {label} in"));
+        }
+        if !self
+            .config
+            .mode
+            .as_ref()
+            .is_some_and(|mode| mode.offers(value))
+        {
+            return Err(format!("{label} does not offer the mode {value:?}"));
+        }
+        self.change(Setting::Mode, value)
     }
 
     /// The session cannot begin: the request that opens it failed.
@@ -681,6 +1084,18 @@ impl AcpDriver {
                 }
                 return;
             }
+            "config_option_update" => {
+                self.config.options(&update["configOptions"]);
+                self.reported(out);
+                return;
+            }
+            "current_mode_update" => {
+                if let Some(mode) = text(&update["currentModeId"]) {
+                    self.config.reported(Setting::Mode, &mode);
+                    self.reported(out);
+                }
+                return;
+            }
             "usage_update" => {
                 let context = (update["used"].as_u64(), update["size"].as_u64());
                 if context != self.context {
@@ -910,6 +1325,18 @@ fn refusal(options: &Value) -> Value {
         }),
         None => json!({ "outcome": { "outcome": "cancelled" } }),
     }
+}
+
+/// The mode of the profile's table of this id.
+fn table(profile: &Profile, id: &str) -> Option<&'static PermissionMode> {
+    profile.modes.iter().find(|mode| mode.id == id)
+}
+
+/// The agent's words, as long as a notice shows them.
+fn cut_words(words: &str) -> String {
+    let mut words = words.to_string();
+    crate::integrated::cut(&mut words, NOTICE_KEEP);
+    words
 }
 
 fn text(value: &Value) -> Option<String> {
@@ -1150,9 +1577,6 @@ impl Driver for AcpDriver {
             Incoming::Request { id, method, params } => self.asked(id, &method, &params, &mut out),
             Incoming::Notification { method, params } => match method.as_str() {
                 "session/update" => self.updated(&params, &mut out),
-                // Every request of the agent's is answered at once, so
-                // there is none for it to cancel.
-                "$/cancel_request" => {}
                 other => self.log(&format!("skipped a notification, {other:?}")),
             },
             Incoming::Answer { id, sent, outcome } => match (sent, outcome) {
@@ -1165,6 +1589,9 @@ impl Driver for AcpDriver {
                     self.refused(opening.doing(), &error, &mut out);
                 }
                 (Sent::Prompt, outcome) => self.prompt_answered(id, outcome, &mut out),
+                (Sent::Set(setting, why, value), outcome) => {
+                    self.set_answered(id, (setting, why, value), outcome, &mut out);
+                }
                 (Sent::Close, _) => {}
             },
         }
@@ -1256,9 +1683,9 @@ impl Driver for AcpDriver {
                 Err(format!("{label} has the message already"))
             }
             Control::Compact { .. } => Err(format!("Chord does not ask {label} to compact yet")),
-            Control::SetModel(_) | Control::SetMode(_) | Control::SetEffort(_) => Err(format!(
-                "Chord does not change the model, the mode or the effort of {label} yet"
-            )),
+            Control::SetModel(model) => self.change(Setting::Model, model.trim()),
+            Control::SetEffort(effort) => self.change(Setting::Effort, effort.trim()),
+            Control::SetMode(mode) => self.change_mode(mode.trim()),
             Control::SetReadsOnly(_) => Err(format!("Chord does not make {label} read only yet")),
             Control::RewindFiles { .. } | Control::Revert { .. } => {
                 Err(format!("{label} cannot go back through Chord"))
@@ -1333,6 +1760,9 @@ impl Driver for AcpDriver {
                     Sent::Initialize => self.refused("begin", &error, &mut out),
                     Sent::Open(opening) => self.refused(opening.doing(), &error, &mut out),
                     Sent::Prompt => self.prompt_answered(id, Err(error), &mut out),
+                    Sent::Set(setting, why, value) => {
+                        self.set_answered(id, (setting, why, value), Err(error), &mut out);
+                    }
                     Sent::Close => {}
                 }
             }

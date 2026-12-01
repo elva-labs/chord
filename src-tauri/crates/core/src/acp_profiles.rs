@@ -22,6 +22,7 @@ pub static ANTIGRAVITY: Profile = Profile {
     meta: Meta {
         system_prompt_append: Some(&["antigravity", "systemPrompt", "append"]),
     },
+    modes: crate::antigravity::ANTIGRAVITY_MODES,
 };
 
 pub static ANTIGRAVITY_ACP: Acp = Acp::new(&ANTIGRAVITY);
