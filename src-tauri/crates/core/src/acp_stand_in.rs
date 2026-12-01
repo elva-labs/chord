@@ -46,6 +46,13 @@ while IFS= read -r step || [ -n "$step" ]; do
       id=$(printf '%s' "$got" | sed -n 's/^{"id":\([0-9]*\),.*/\1/p') ;;
     "sleep "*) sleep "${step#sleep }" ;;
     "exit "*) exit "${step#exit }" ;;
+    "pad "*)
+      rest=${step#pad }
+      n=${rest%% *}
+      line=${rest#* }
+      printf '%s' "${line%%@PAD@*}"
+      head -c "$n" /dev/zero | tr '\0' x
+      printf '%s\n' "${line#*@PAD@}" ;;
     "die") kill -9 $$ ;;
     "err "*) printf '%s\n' "${step#err }" >&2 ;;
     "drain") while IFS= read -r got <&3; do printf '%s\n' "$got" >> "$dir/stdin"; done ;;
@@ -798,6 +805,174 @@ fn the_agent_dying_mid_turn_fails_the_turn_and_says_so() {
     assert!(said.contains("panic: runtime error"), "{said}");
     assert_eq!(events[n - 1]["clean"], false);
     assert!(!h.sessions.holds(&h.id));
+}
+
+/// A line of the agent's longer than the session reads, under test, with
+/// `@PAD@` in it put as that many letters.
+fn padded(line: &str) -> String {
+    let say = line.strip_prefix("say ").expect("a line the agent says");
+    format!("pad {} {say}", 1024 * 1024 + 16)
+}
+
+#[test]
+fn a_line_longer_than_the_bound_is_skipped_and_the_turn_goes_on() {
+    let scenario = [
+        opened(),
+        prompted(),
+        padded(&chunk("agent_message_chunk", "@PAD@")),
+        // agy writes a request's id last, after the part that is skipped.
+        padded(
+            &permission("7", RUN_SLEEP, AGY_OPTIONS)
+                .replace(r#""title":"sleep 12""#, r#""title":"@PAD@""#),
+        ),
+        r#"expect "id":"7""#.to_string(),
+        chunk("agent_message_chunk", "after"),
+        stopped(PROMPT, "end_turn"),
+        closed(),
+    ]
+    .join("\n");
+    let h = begin("too-long", &scenario);
+    h.until_type("ready");
+    h.send("Go");
+    let events = h.until_type("turnEnded");
+    assert_eq!(events.last().unwrap()["outcome"], "done", "{events:#?}");
+    let errors = of_type(&events, "error");
+    assert_eq!(errors.len(), 2, "{events:#?}");
+    for error in errors {
+        assert!(
+            error["message"]
+                .as_str()
+                .unwrap()
+                .contains("longer than 1 MiB"),
+            "{error}"
+        );
+    }
+    assert!(of_type(&events, "permissionAsked").is_empty());
+    assert_eq!(
+        h.answers()["7"]["result"],
+        json!({"outcome": {"outcome": "cancelled"}})
+    );
+    assert!(of_type(&events, "text")
+        .iter()
+        .any(|event| event["text"].as_str().unwrap().contains("after")));
+    assert!(h.sessions.holds(&h.id));
+    h.stop();
+}
+
+#[test]
+fn the_agent_exiting_mid_turn_or_mid_permission_ends_the_turn_and_the_session() {
+    for (name, code, asks) in [("exits-turn", 1, false), ("exits-asking", 0, true)] {
+        let mut scenario = vec![opened(), prompted(), chunk("agent_message_chunk", "half")];
+        if asks {
+            scenario.push(permission("1", RUN_SLEEP, AGY_OPTIONS));
+            scenario.push("sleep 1".to_string());
+        }
+        scenario.push(format!("exit {code}"));
+        let h = begin(name, &scenario.join("\n"));
+        h.until_type("ready");
+        h.send("Go");
+        if asks {
+            h.asked("permissionAsked", "acp-ask-1");
+        }
+        let events = h.until_type("ended");
+        let ended = of_type(&events, "turnEnded");
+        assert_eq!(ended.len(), 1, "{name}: {:?}", kinds(&events));
+        assert_eq!(ended[0]["outcome"], "failed", "{name}");
+        if asks {
+            let withdrawn = of_type(&events, "withdrawn");
+            assert_eq!(withdrawn.len(), 1, "{name}: {:?}", kinds(&events));
+            assert_eq!(withdrawn[0]["request"], "acp-ask-1");
+            assert!(crate::integrated::answer(
+                &h.sessions,
+                &h.id,
+                "acp-ask-1",
+                Choice::Allow,
+                None
+            )
+            .is_err());
+        }
+        // An exit with 0 is a clean one, which says nothing beyond the
+        // failed turn.
+        let errors = of_type(&events, "error");
+        assert_eq!(
+            errors.len(),
+            usize::from(code != 0),
+            "{name}: {:?}",
+            kinds(&events)
+        );
+        if code != 0 {
+            assert!(errors[0]["message"]
+                .as_str()
+                .unwrap()
+                .contains(&format!("ended with code {code}")));
+        }
+        assert_eq!(events.last().unwrap()["clean"], code == 0, "{name}");
+        assert!(!h.sessions.holds(&h.id));
+    }
+}
+
+#[test]
+fn an_interrupt_that_crosses_a_finished_turn_ends_it_once_and_the_next_turn_runs() {
+    let scenario = [
+        opened(),
+        prompted(),
+        chunk("agent_message_chunk", "Working"),
+        // The turn finishes as the cancel is on its way.
+        r#"expect "method":"session/cancel""#.to_string(),
+        stopped(PROMPT, "end_turn"),
+        prompted(),
+        chunk("agent_message_chunk", "Next"),
+        stopped(SECOND_PROMPT, "end_turn"),
+        closed(),
+    ]
+    .join("\n");
+    let h = begin("cancel-crosses", &scenario);
+    h.until_type("ready");
+    h.send("First");
+    h.until_type("text");
+    control(&h.sessions, &h.id, &Control::Interrupt).unwrap();
+    let events = h.until_type("turnEnded");
+    let ended = of_type(&events, "turnEnded");
+    assert_eq!(ended.len(), 1);
+    // The agent's word on how the turn ended stands.
+    assert_eq!(ended[0]["outcome"], "done");
+    // An interrupt with no turn running sends nothing.
+    let _ = control(&h.sessions, &h.id, &Control::Interrupt);
+    h.send("Second");
+    let events = h.until(|event| {
+        event["type"] == "turnEnded" && of_type(&h.events(), "turnEnded").len() == 2
+    });
+    let ended = of_type(&events, "turnEnded");
+    assert_eq!(ended.len(), 2, "{events:#?}");
+    assert_eq!(ended[1]["outcome"], "done");
+    assert_eq!(h.sent("session/cancel").len(), 1);
+    h.stop();
+}
+
+#[test]
+fn a_mode_the_user_asks_for_that_the_agent_refuses_is_refused_and_not_taken() {
+    let scenario = [
+        opened(),
+        mode_refused(),
+        prompted(),
+        stopped(SECOND_PROMPT, "end_turn"),
+        closed(),
+    ]
+    .join("\n");
+    let h = begin("mode-refused-later", &scenario);
+    h.until_type("ready");
+    let refused = control(&h.sessions, &h.id, &Control::SetMode("auto".into())).unwrap_err();
+    assert!(refused.contains("mode switch failed"), "{refused}");
+    h.send("Go");
+    let events = h.until_type("turnEnded");
+    assert_eq!(events.last().unwrap()["outcome"], "done");
+    assert!(
+        events
+            .iter()
+            .all(|event| event["mode"].is_null() || event["mode"] == "default"),
+        "{events:#?}"
+    );
+    h.stop();
 }
 
 /// A permission request as `agy` writes it: its id a string, written last.
