@@ -734,7 +734,7 @@
   function newsTitle(starter: Session, news: Session[]): string {
     const what = (kid: Session) =>
       !isLive(kid) ? "ended" : kid.needs === "permission" ? "is asking" : "stopped";
-    const told = starter.kind === "integrated" || isInstalled(starter.project);
+    const told = starter.kind === "integrated" || (capsOf(starter.agent).heard && isInstalled(starter.project));
     const hears = `It hears on its next wait${told ? ", or with your next message" : ""}.`;
     const held = wakeHeld(starter);
     const woken = wakesSpent(starter)

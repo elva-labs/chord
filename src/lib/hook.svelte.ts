@@ -2,6 +2,7 @@ import { dirsOf } from "$lib/accounts.svelte";
 import { core, type HookStatus, type Settings } from "$lib/core";
 import { persist } from "$lib/persist";
 import { hostOf } from "$lib/remote.svelte";
+import { capsOf } from "$lib/harness.svelte";
 
 /**
  * The agents' hooks: one answer for every project, and a word for the rare
@@ -158,6 +159,16 @@ export function wanted(project: string): boolean {
 
 export function isInstalled(project: string | null): boolean {
   return project !== null && hook.installed[project] === true;
+}
+
+/** Whether Chord hears a terminal session of `agent` in `project` end its
+    turns: from the harness's own log, or from the hooks installed in the
+    project for a harness Chord installs them for. A harness that is not
+    heard is heard in no project, whatever hooks the project has. */
+export function hearsTurns(agent: string, project: string | null): boolean {
+  const caps = capsOf(agent);
+  if (!caps.heard) return false;
+  return caps.turnSource === "log" || isInstalled(project);
 }
 
 export function isKnown(project: string | null): boolean {

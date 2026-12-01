@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetSwitches, switches } from "$lib/switches.svelte";
 import type { HarnessId, SpawnOptions, Transcript, Workflow } from "$lib/core";
 import { describeMadeUp } from "../madeUpHarness";
+import { hook } from "$lib/hook.svelte";
 import { applyDetect, resetHarnesses } from "$lib/harness.svelte";
 import { stash } from "$lib/exits";
 import { GOING_ON_WAIT, OUTCOME_ASK, OUTCOME_ASK_TERMINAL } from "$lib/instructions";
@@ -93,6 +94,7 @@ import {
   HISTORY_EVERY,
   followHistory,
   launch,
+  saidInTerminal,
   workflowFor,
   byToken,
   runningByToken,
@@ -3919,6 +3921,26 @@ describe("a harness the window knows by its description alone", () => {
     exact("logged-id", "stop", null, true);
     exact("logged-id", "stop");
     expect(two.turnEnd).toBe("cut");
+  });
+
+  it("counts a line typed into a terminal of a harness that is not heard as said, in a project with Chord's hooks too", () => {
+    hook.installed[A] = true;
+    try {
+      const claude = create(A, null, "claude-code");
+      started(claude.key, "pty-claude", "claude-id");
+      claude.engaged = true;
+      // Claude Code's hooks would have said a turn, so a line alone is not.
+      expect(saidInTerminal(claude)).toBe(false);
+      const unheard = create(A, null, describeMadeUp("unheard"));
+      started(unheard.key, "pty-unheard", "unheard-id");
+      expect(saidInTerminal(unheard)).toBe(false);
+      unheard.engaged = true;
+      // No hook of a harness that is not heard is installed, whatever the
+      // project has.
+      expect(saidInTerminal(unheard)).toBe(true);
+    } finally {
+      delete hook.installed[A];
+    }
   });
 
   it("takes a harness it has no description of at the hooks' word, as the safe side", () => {

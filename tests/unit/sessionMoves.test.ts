@@ -498,6 +498,20 @@ describe("switching how an agent's sessions run", () => {
     expect(holdOf(byKey(codex.key)!)).toBeNull();
   });
 
+  it("holds a terminal of a harness that is not heard in a project with Chord's hooks", () => {
+    // The project has the hooks, which Claude Code's turns are heard from.
+    expect(hook.installed[PROJECT]).toBe(true);
+    setKind("claude-code", "terminal");
+    const claude = terminal("conversation-1");
+    expect(holdOf(byKey(claude.key)!)).toBeNull();
+    // None are installed for a harness that is not heard, so its rest
+    // cannot be told.
+    const unheard = describeMadeUp("unheard");
+    const row = create(PROJECT, "unheard-1", unheard, null, null, null, null);
+    startedTerminal(row.key, "pty-unheard-1", "unheard-1");
+    expect(holdOf(byKey(row.key)!)).toEqual({ kind: "stays", why: "unknown", ends: [] });
+  });
+
   it("leaves a session started or reopened the other way by hand, until it is reopened back", async () => {
     setKind("claude-code", "terminal");
     const picked = create(PROJECT, null, "claude-code", null, null, null, null, undefined, "integrated");

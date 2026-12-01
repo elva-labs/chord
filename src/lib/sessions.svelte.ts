@@ -35,7 +35,7 @@ import { handOver, sessionClosed as closeShells } from "$lib/terminals.svelte";
 import { isReady } from "$lib/harness.svelte";
 import { claim, resetExits } from "$lib/exits";
 import { canIntegrate, kindFor, type SessionKind } from "$lib/sessionKind.svelte";
-import { isInstalled } from "$lib/hook.svelte";
+import { hearsTurns } from "$lib/hook.svelte";
 import { keepRun, ranOn } from "$lib/sessionModels";
 import { holdMode, modeOf, terminalEnded } from "$lib/sessionModes";
 import { chosenFor, modelToStart, narrowTo } from "$lib/lastChosen.svelte";
@@ -3047,9 +3047,9 @@ export function onSaid(handler: (session: Session) => boolean) {
     resumed, started with a prompt, or a turn of it was heard. Where no hook
     and no log of the agent's reports its turns, a line sent to it counts,
     since a short turn shows nothing in its output. */
-function saidInTerminal(row: Session): boolean {
+export function saidInTerminal(row: Session): boolean {
   if (row.resumedFrom !== null || row.prompt !== null || row.turns > 0) return true;
-  const reported = row.exact || capsOf(row.agent).turnSource === "log" || isInstalled(row.project);
+  const reported = row.exact || hearsTurns(row.agent, row.project);
   return row.engaged && !reported;
 }
 
