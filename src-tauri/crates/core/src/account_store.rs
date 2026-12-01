@@ -38,7 +38,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use zeroize::Zeroizing;
 
-pub use account::{Account, Profile, Tokens};
+pub use account::{Account, PendingKeys, Profile, Tokens};
 pub use keychain::{Keychain, KeychainError};
 
 use crate::account_crypto::wire::Id;

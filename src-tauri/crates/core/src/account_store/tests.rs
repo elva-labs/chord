@@ -716,3 +716,111 @@ fn the_system_keychain_keeps_an_account() {
     assert_eq!(loaded.unwrap().unwrap().highest_seen(), 2);
     assert!(system().load().unwrap().is_none());
 }
+
+fn pending() -> PendingKeys {
+    PendingKeys {
+        key: AccountKey::from_bytes(&mut [0x51; 16]),
+        epoch_key: EpochKey::from_bytes(1, &mut [0x52; 32]),
+        device_keys: DeviceKeys::from_secret_bytes(&[0x53; 32], [0x54; 32]),
+        device: id(55),
+    }
+}
+
+#[test]
+fn pending_keys_and_the_unshown_mark_come_back_after_a_restart() {
+    for limit in LIMITS {
+        let keychain = MemoryKeychain::with_limit(limit);
+        let store = open(keychain.clone());
+        store.enter(&id(1)).unwrap();
+        store
+            .update(&id(1), |a| {
+                a.set_pending_keys(pending());
+                a.set_key_unshown(true);
+                Ok(())
+            })
+            .unwrap();
+        let account = reopen(&keychain).unwrap().unwrap();
+        assert!(account.key_unshown());
+        let kept = account.pending_keys().unwrap();
+        assert_eq!(kept.key.as_bytes(), &[0x51; 16]);
+        assert_eq!(kept.epoch_key.epoch(), 1);
+        assert_eq!(kept.epoch_key.as_bytes(), &[0x52; 32]);
+        let (dsk, dxk) = kept.device_keys.secret_bytes();
+        assert_eq!((*dsk, *dxk), ([0x53; 32], [0x54; 32]));
+        assert_eq!(kept.device, id(55));
+
+        store
+            .update(&id(1), |a| {
+                a.take_pending_keys();
+                a.set_key_unshown(false);
+                Ok(())
+            })
+            .unwrap();
+        let account = reopen(&keychain).unwrap().unwrap();
+        assert!(!account.key_unshown());
+        assert!(account.pending_keys().is_none());
+        let items = keychain.items();
+        for value in items.values() {
+            assert!(!value.windows(16).any(|w| w == [0x51; 16]));
+        }
+    }
+}
+
+#[test]
+fn a_record_from_before_the_mark_reads_as_shown_with_nothing_pending() {
+    // Every field this version knows apart from the two below.
+    let (keychain, _) = filled(usize::MAX);
+    let account = reopen(&keychain).unwrap().unwrap();
+    assert!(account.key().is_some());
+    assert!(!account.key_unshown());
+    assert!(account.pending_keys().is_none());
+}
+
+#[test]
+fn the_mark_and_pending_keys_are_fields_an_earlier_build_keeps() {
+    let mut account = Account::empty(id(1));
+    account.set_pending_keys(pending());
+    account.set_key_unshown(true);
+    let bytes = state(&account);
+    // The version an earlier build reads, with the new fields as tags it
+    // does not know and so keeps as they are.
+    assert_eq!(bytes[4], record::VERSION);
+    let tags: Vec<u8> = record::fields(&bytes)
+        .into_iter()
+        .map(|(tag, _)| tag)
+        .collect();
+    assert!(tags.contains(&11) && tags.contains(&12), "{tags:?}");
+    assert!(tags.iter().all(|tag| *tag <= 12));
+}
+
+#[test]
+fn a_malformed_mark_or_pending_field_is_refused() {
+    let mut account = Account::empty(id(1));
+    account.set_pending_keys(pending());
+    let good = state(&account);
+    for cut in [1, 16, 100] {
+        let mut bytes = good.clone();
+        bytes.truncate(bytes.len() - cut);
+        let body = u32::try_from(bytes.len() - 9).unwrap();
+        bytes[5..9].copy_from_slice(&body.to_be_bytes());
+        assert!(record::decode_account(&id(1), &bytes).is_err(), "{cut}");
+    }
+    let mut bytes = state(&Account::empty(id(1)));
+    bytes.extend_from_slice(&[11, 0, 0, 0, 1, 0]);
+    let body = u32::try_from(bytes.len() - 9).unwrap();
+    bytes[5..9].copy_from_slice(&body.to_be_bytes());
+    assert!(record::decode_account(&id(1), &bytes).is_err());
+}
+
+#[test]
+fn debug_shows_no_pending_secret() {
+    let mut account = Account::empty(id(1));
+    account.set_pending_keys(pending());
+    let shown = format!("{account:?} {account:#?}");
+    for byte in [0x51u8, 0x52, 0x53] {
+        let listed = vec![byte.to_string(); 4].join(", ");
+        let hex = format!("{byte:02x}").repeat(8);
+        assert!(!shown.contains(&listed), "{byte}");
+        assert!(!shown.to_lowercase().contains(&hex), "{byte}");
+    }
+}

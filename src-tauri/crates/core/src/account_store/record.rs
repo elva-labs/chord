@@ -10,7 +10,7 @@
 use sha2::{Digest, Sha256};
 use zeroize::{Zeroize, Zeroizing};
 
-use super::account::{Account, Profile, Tokens};
+use super::account::{Account, PendingKeys, Profile, Tokens};
 use crate::account_crypto::device::DeviceKeys;
 use crate::account_crypto::key::AccountKey;
 use crate::account_crypto::keyring::{EpochKey, EpochKeys};
@@ -42,7 +42,16 @@ mod tag {
     pub const TOKENS: u8 = 9;
     /// The login and the picture, each length-prefixed, empty for none.
     pub const PROFILE: u8 = 10;
+    /// Present, and empty, while the account key waits to be shown.
+    pub const KEY_UNSHOWN: u8 = 11;
+    /// The account key, the epoch and key of the first epoch, the DSK seed,
+    /// the DXK and the device id, of keys made here and not yet known to be
+    /// the account's.
+    pub const PENDING_KEYS: u8 = 12;
 }
+
+/// The length of the pending keys' field.
+const PENDING_LENGTH: usize = 16 + 4 + 32 + 32 + 32 + 16;
 
 mod parts_tag {
     pub const SLOT: u8 = 1;
@@ -175,6 +184,12 @@ impl Index {
     }
 }
 
+/// The tags and values of an account's record, in the order written.
+#[cfg(test)]
+pub(super) fn fields(bytes: &[u8]) -> Vec<(u8, &[u8])> {
+    decode(ACCOUNT, bytes).expect("a record this version wrote")
+}
+
 pub(super) fn encode_account(account: &Account) -> Zeroizing<Vec<u8>> {
     let mut fields = Fields::new();
     fields.push((tag::ID, secret(account.id.as_bytes())));
@@ -232,6 +247,20 @@ pub(super) fn encode_account(account: &Account) -> Zeroizing<Vec<u8>> {
             value.extend_from_slice(part.as_bytes());
         }
         fields.push((tag::PROFILE, value));
+    }
+    if account.key_unshown {
+        fields.push((tag::KEY_UNSHOWN, Zeroizing::new(Vec::new())));
+    }
+    if let Some(pending) = &account.pending {
+        let (dsk, dxk) = pending.device_keys.secret_bytes();
+        let mut value = Zeroizing::new(Vec::with_capacity(PENDING_LENGTH));
+        value.extend_from_slice(pending.key.as_bytes());
+        value.extend_from_slice(&pending.epoch_key.epoch().to_be_bytes());
+        value.extend_from_slice(pending.epoch_key.as_bytes());
+        value.extend_from_slice(&*dsk);
+        value.extend_from_slice(&*dxk);
+        value.extend_from_slice(pending.device.as_bytes());
+        fields.push((tag::PENDING_KEYS, value));
     }
     for (tag, value) in &account.unknown {
         fields.push((*tag, secret(value)));
@@ -313,6 +342,33 @@ pub(super) fn decode_account(expected: &Id, bytes: &[u8]) -> Result<Account, Unr
                     return Err(Unreadable::Corrupt);
                 }
                 account.profile = Some(Profile { login, picture });
+            }
+            tag::KEY_UNSHOWN => {
+                if !value.is_empty() {
+                    return Err(Unreadable::Corrupt);
+                }
+                account.key_unshown = true;
+            }
+            tag::PENDING_KEYS => {
+                if value.len() != PENDING_LENGTH {
+                    return Err(Unreadable::Corrupt);
+                }
+                let mut rest = value;
+                let key = AccountKey::from_bytes(&mut array::<16>(take(&mut rest, 16)?)?);
+                let epoch = take_u32(&mut rest)?;
+                let epoch_key =
+                    EpochKey::from_bytes(epoch, &mut array::<32>(take(&mut rest, 32)?)?);
+                let dsk = Zeroizing::new(array::<32>(take(&mut rest, 32)?)?);
+                let mut dxk = array::<32>(take(&mut rest, 32)?)?;
+                let device_keys = DeviceKeys::from_secret_bytes(&dsk, dxk);
+                dxk.zeroize();
+                let device = id(rest)?;
+                account.pending = Some(PendingKeys {
+                    key,
+                    epoch_key,
+                    device_keys,
+                    device,
+                });
             }
             other => account.unknown.push((other, secret(value))),
         }
