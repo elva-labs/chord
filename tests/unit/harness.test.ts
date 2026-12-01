@@ -4,6 +4,7 @@ import {
   applyDetect,
   detectFailed,
   installed,
+  listedInSettings,
   isInstalled,
   isReady,
   resetHarnesses,
@@ -67,6 +68,15 @@ describe("detection", () => {
     applyDetect({ ...noCodex, fromLoginShell: false }, true);
     applyDetect({ ...noAntigravity, fromLoginShell: false }, true);
     expect(unavailableReason()).toContain("login shell could not be read");
+  });
+
+  it("lists in the settings, where none is found, only the harnesses that also run integrated", () => {
+    applyDetect(noClaude, true);
+    applyDetect(noCodex, true);
+    applyDetect(noAntigravity, true);
+    expect(listedInSettings()).toEqual(["claude-code", "codex"]);
+    applyDetect({ ...noAntigravity, path: "/opt/homebrew/bin/agy" }, true);
+    expect(listedInSettings()).toEqual(["antigravity"]);
   });
 
   it("names both agents when neither is there", () => {
