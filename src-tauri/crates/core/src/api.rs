@@ -2245,6 +2245,11 @@ impl Core {
         crate::usage::append(home, token, entry, crate::notes::now() as u64 * 1000)
     }
 
+    /// Copies a file to a path the user chose.
+    pub fn copy_file(&self, from: &Path, to: &Path) -> Result<(), String> {
+        crate::show::copy_file(from, to)
+    }
+
     pub fn read_media(&self, path: &Path) -> Result<crate::show::Media, String> {
         crate::show::read_media(path)
     }

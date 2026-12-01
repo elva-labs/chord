@@ -1,7 +1,7 @@
 import { dirFor } from "$lib/accounts.svelte";
 import { harnessLabel } from "$lib/harness.svelte";
-import { core, type HarnessId, type IntegratedHistory, type IntegratedSnapshot } from "$lib/core";
-import type { Conversation, Run } from "$lib/conversation.svelte";
+import { core, type HarnessId, type IntegratedSnapshot } from "$lib/core";
+import type { Conversation, Earlier, Run } from "$lib/conversation.svelte";
 import type { Session } from "$lib/sessions.svelte";
 import { workflowsKnown } from "$lib/workflows.svelte";
 import { lineageOf } from "$lib/goingOn.svelte";
@@ -51,7 +51,7 @@ export function layEarlier(
   const chain = id === null ? [] : lineageOf(id);
   conversation.earlier = "loading";
   const laid = (async () => {
-    let history: IntegratedHistory | null = null;
+    let history: Earlier | null = null;
     let why: string | null = null;
     try {
       // The account's directory comes from the settings, which the window
@@ -59,14 +59,17 @@ export function layEarlier(
       // them too; read before then, the agent's own directory would stand
       // in for the account's, and the session is not kept there.
       await workflowsKnown();
-      const read = (one: string) =>
-        core().integratedHistory({
-          agent: session.agent,
-          project: session.project,
-          cwd: session.startIn ?? undefined,
-          session: one,
-          configDir: dirFor(session.account, session.agent),
-        });
+      // Each item is laid with the conversation it was read from.
+      const read = (one: string): Promise<Earlier | null> =>
+        core()
+          .integratedHistory({
+            agent: session.agent,
+            project: session.project,
+            cwd: session.startIn ?? undefined,
+            session: one,
+            configDir: dirFor(session.account, session.agent),
+          })
+          .then((found) => found && { ...found, items: found.items.map((item) => ({ ...item, conversationId: one })) });
       if (id !== null) {
         // A conversation that went on from notes draws the ones it went on
         // from above its own, each read on its own; one that cannot be

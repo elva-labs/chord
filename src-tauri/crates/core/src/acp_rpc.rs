@@ -113,6 +113,11 @@ impl<S> Rpc<S> {
         self.waiting.contains_key(&id)
     }
 
+    /// Whether any request waits whose answer is for this.
+    pub fn waiting_for(&self, sent: impl Fn(&S) -> bool) -> bool {
+        self.waiting.values().any(sent)
+    }
+
     /// Gives up on the answer to a request; it is a stray if it comes.
     pub fn forget(&mut self, id: i64) -> Option<S> {
         self.waiting.remove(&id)

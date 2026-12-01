@@ -15,7 +15,7 @@ import {
   upHasMore,
   upHolds,
 } from "$lib/integrated.svelte";
-import { Conversation, type Message } from "$lib/conversation.svelte";
+import { Conversation, type Earlier, type Message } from "$lib/conversation.svelte";
 import { byKey, create, reset as resetSessions } from "$lib/sessions.svelte";
 import { FILES_BACK_HEAD, spoken } from "$lib/instructions";
 import {
@@ -491,6 +491,37 @@ describe("going back from the window", () => {
     expect(unrested(key)).toBe("a command waits");
     told("running");
     expect(unrested(key)).toBe("a command runs");
+  });
+
+  it("offers only the messages of the conversation the agent runs now, not one it went on from", async () => {
+    const key = await started();
+    const conversation = conversationOf(key);
+    expect(conversation.sessionId).not.toBeNull();
+    // What the conversation before its notes said, laid above as read.
+    const ended = { type: "turnEnded", outcome: "done", error: null, totalCostUsd: null, durationMs: 1, usage: null } as const;
+    conversation.lay(
+      {
+        items: (
+          [
+            { at: 1, event: { type: "message", message: "m-old", state: "sent", error: null, text: "Before.", images: [] } },
+            { at: 1, event: { type: "turnStarted", messages: ["m-old"] } },
+            { at: 2, event: ended },
+          ] satisfies Earlier["items"]
+        ).map((item) => ({ ...item, conversationId: "before-notes" })),
+        cut: false,
+      },
+      { at: 3, since: null },
+    );
+    const old = conversation.messages["m-old"];
+    expect(old.placed).toBe(true);
+    expect(conversation.runsNow(old)).toBe(false);
+    expect(canGoBack(key)).toBe(false);
+
+    const since = await said(key, "Since.");
+    expect(conversation.runsNow(conversation.messages[since])).toBe(true);
+    expect(canGoBack(key)).toBe(true);
+    expect(await openBack(key)).toBe(true);
+    expect(backOf(key).rows.map((row) => row.line)).toEqual(["Since."]);
   });
 
   it("does not open while the session works", async () => {

@@ -1,4 +1,5 @@
 import { tick } from "svelte";
+import type { Conversation, Message } from "$lib/conversation.svelte";
 import { core, type IntegratedPreview } from "$lib/core";
 import { goBack, joined, linkOf, shortNames, type BackWay } from "$lib/integrated.svelte";
 import { senderOf } from "$lib/senders.svelte";
@@ -116,13 +117,22 @@ export function unrested(key: string): string | null {
 }
 
 /** Whether a session's list can open: it is at rest, and its thread holds
-    a message of the user's own. */
+    a message of the user's own in the conversation the agent runs now. */
 export function canGoBack(key: string): boolean {
   const link = linkOf(key);
   if (link === null || unrested(key) !== null) return false;
-  return link.conversation.entries.some(
-    (entry) => entry.kind === "user" && senderOf({ id: entry.message }) === null,
-  );
+  const conversation = link.conversation;
+  return conversation.entries.some((entry) => {
+    if (entry.kind !== "user") return false;
+    const said = conversation.messages[entry.message];
+    return said !== undefined && backTo(conversation, said);
+  });
+}
+
+/** Whether "Go back to here" stands on a message: one of the user's own,
+    in the thread, in the conversation the agent runs now. */
+export function backTo(conversation: Conversation, said: Message): boolean {
+  return said.placed && senderOf(said) === null && conversation.runsNow(said);
 }
 
 /** The first line of a message's words, as the user wrote them. */
@@ -169,12 +179,26 @@ export async function openBack(key: string, at: string | null = null, choices = 
     if (said === undefined || senderOf(said) !== null) return [];
     return [{ ...point, line: lineOf(said.text), at: said.at }];
   });
-  if (back.rows.length === 0 && back.why === null) back.why = "There is no message of yours to go back to.";
+  if (back.rows.length === 0 && back.why === null) back.why = noneWhy(key);
   const found = at === null ? -1 : back.rows.findIndex((row) => row.message === at);
   back.marked = found >= 0 ? found : Math.max(0, back.rows.length - 1);
   if (choices && found >= 0) toChoices(key);
   void readPreviews(key, opening);
   return true;
+}
+
+/** Why the list holds no row where the core gave no reason: the thread
+    holds no message of the user's, or none the agent keeps a place to go
+    back to in the conversation it runs now. */
+function noneWhy(key: string): string {
+  const link = linkOf(key);
+  const mine =
+    link !== null &&
+    Object.values(link.conversation.messages).some((said) => said.placed && senderOf(said) === null);
+  if (!mine) return "There is no message of yours to go back to.";
+  const harness = byKey(key)?.agent;
+  const agent = harness === undefined ? "The agent" : harnessLabel(harness);
+  return `${agent} keeps no place to go back to before your messages here.`;
 }
 
 /** Reads, row by row from the newest, what putting each message's files

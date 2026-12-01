@@ -772,6 +772,32 @@ pub fn read_media(path: &Path) -> Result<Media, String> {
     })
 }
 
+/// Copies the file at `from` to `to`, a path the user chose: the folder it
+/// is in must exist, and a file already there is replaced. The same path
+/// for both is left alone.
+pub fn copy_file(from: &Path, to: &Path) -> Result<(), String> {
+    let metadata = std::fs::metadata(from).map_err(|e| {
+        if is_gone(&e) {
+            GONE.to_string()
+        } else {
+            format!("could not read {}: {e}", from.display())
+        }
+    })?;
+    if !metadata.is_file() {
+        return Err(format!("{} is not a file", from.display()));
+    }
+    let same = match (std::fs::canonicalize(from), std::fs::canonicalize(to)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    };
+    if same {
+        return Ok(());
+    }
+    std::fs::copy(from, to)
+        .map(|_| ())
+        .map_err(|e| format!("could not copy {} to {}: {e}", from.display(), to.display()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1167,6 +1193,38 @@ mod tests {
         std::fs::write(&text, "hello").unwrap();
         assert!(read_media(&text).unwrap_err().contains("not an image"));
         assert_eq!(read_media(&dir.join("missing.png")).unwrap_err(), GONE);
+    }
+
+    #[test]
+    fn a_file_is_copied_to_a_chosen_path_and_replaces_what_is_there() {
+        let scratch = Scratch::new("copy-file");
+        let dir = scratch.path();
+        let from = dir.join("a.png");
+        std::fs::write(&from, b"new").unwrap();
+        let to = dir.join("b.png");
+        std::fs::write(&to, b"old").unwrap();
+        copy_file(&from, &to).unwrap();
+        assert_eq!(std::fs::read(&to).unwrap(), b"new");
+        assert_eq!(std::fs::read(&from).unwrap(), b"new");
+        copy_file(&from, &from).unwrap();
+        assert_eq!(std::fs::read(&from).unwrap(), b"new");
+    }
+
+    #[test]
+    fn copying_a_file_that_is_gone_or_a_folder_fails_plainly() {
+        let scratch = Scratch::new("copy-file-bad");
+        let dir = scratch.path();
+        assert_eq!(
+            copy_file(&dir.join("none.png"), &dir.join("x.png")).unwrap_err(),
+            GONE
+        );
+        assert!(copy_file(dir, &dir.join("x.png"))
+            .unwrap_err()
+            .contains("not a file"));
+        let from = dir.join("a.png");
+        std::fs::write(&from, b"x").unwrap();
+        let err = copy_file(&from, &dir.join("no-such-folder").join("x.png")).unwrap_err();
+        assert!(err.starts_with("could not copy"));
     }
 
     #[test]

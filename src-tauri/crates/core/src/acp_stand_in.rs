@@ -82,6 +82,7 @@ static ABORTING: Profile = Profile {
     meta: Meta {
         system_prompt_append: None,
     },
+    ..crate::acp_profiles::ANTIGRAVITY
 };
 
 static ABORTING_ACP: Acp = Acp::new(&ABORTING);
@@ -96,12 +97,40 @@ fn handshake(caps: &str) -> String {
     .join("\n")
 }
 
+/// The config options as `agy` gives them, its models cut down to two:
+/// Carbon takes no extra effort.
+fn config(model: &str, effort: &str, mode: &str) -> String {
+    let efforts = if model == "gemini-4-carbon" {
+        r#"{"value":"low","name":"Low"},{"value":"medium","name":"Medium"},{"value":"high","name":"High"}"#
+    } else {
+        r#"{"value":"low","name":"Low"},{"value":"medium","name":"Medium"},{"value":"high","name":"High"},{"value":"xhigh","name":"Extra"}"#
+    };
+    format!(
+        r#"[{{"id":"model","name":"Model","category":"model","type":"select","currentValue":"{model}","options":[{{"value":"gemini-4-neon","name":"Gemini 4 Neon"}},{{"value":"gemini-4-carbon","name":"Gemini 4 Carbon"}}]}},{{"id":"thought_level","name":"Thinking Level","category":"thought_level","type":"select","currentValue":"{effort}","options":[{efforts}]}},{{"id":"mode","name":"Mode","category":"mode","type":"select","currentValue":"{mode}","options":[{{"value":"default","name":"Default"}},{{"value":"accept-edits","name":"Accept edits"}},{{"value":"auto","name":"Auto"}},{{"value":"plan","name":"Plan"}}]}}]"#
+    )
+}
+
 /// The answer to `session/new`, `session/resume` or `session/load`, as
-/// `agy` gives it, its lists cut down.
+/// `agy` gives it, its lists cut down: a new or resumed session is on
+/// Neon, high and Default.
 fn session_result() -> String {
     format!(
-        r#"{{"sessionId":"{SESSION}","modes":{{"currentModeId":"default","availableModes":[{{"id":"default","name":"Default"}},{{"id":"plan","name":"Plan"}}]}},"configOptions":[{{"id":"model","name":"Model","category":"model","type":"select","currentValue":"gemini-4-neon","options":[{{"value":"gemini-4-neon","name":"Gemini 4 Neon"}}]}},{{"id":"thought_level","name":"Thinking Level","category":"thought_level","type":"select","currentValue":"high","options":[{{"value":"high","name":"High"}}]}}]}}"#
+        r#"{{"sessionId":"{SESSION}","modes":{{"currentModeId":"default","availableModes":[{{"id":"default","name":"Default"}},{{"id":"plan","name":"Plan"}}]}},"configOptions":{}}}"#,
+        config("gemini-4-neon", "high", "default")
     )
+}
+
+/// The answer to a change of a setting, as `agy` gives it: the options
+/// whole.
+fn configured(model: &str, effort: &str, mode: &str) -> String {
+    [
+        r#"expect "method":"session/set_config_option""#.to_string(),
+        format!(
+            r#"reply {{"jsonrpc":"2.0","result":{{"configOptions":{}}},"id":@ID@}}"#,
+            config(model, effort, mode)
+        ),
+    ]
+    .join("\n")
 }
 
 fn opened() -> String {
@@ -346,7 +375,7 @@ fn a_whole_turn_comes_through_with_text_a_tool_call_a_plan_and_usage() {
             "turnStarted",
             "commands",
             "context",
-            "titled",
+            "agentTitled",
             "thinking",
             "thinking",
             "thinking",
@@ -415,14 +444,15 @@ fn a_whole_turn_comes_through_with_text_a_tool_call_a_plan_and_usage() {
         json!({"inputTokens": 9367, "cachedTokens": 100, "outputTokens": 25, "reasoningTokens": 23})
     );
 
-    // What the client said: no file system and no terminal offered, the
-    // conversation opened in the session's folder, the message as text.
+    // What the client said: no file system and no terminal offered but
+    // forms, the conversation opened in the session's folder, the message
+    // as text.
     let init = &h.sent("initialize")[0];
     assert_eq!(init["jsonrpc"], "2.0");
     assert_eq!(init["params"]["protocolVersion"], 1);
     assert_eq!(
         init["params"]["clientCapabilities"],
-        json!({"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false})
+        json!({"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false, "elicitation": {"form": {}}})
     );
     let new = &h.sent("session/new")[0];
     assert_eq!(new["params"]["cwd"], h.dir.to_string_lossy().to_string());
@@ -467,7 +497,10 @@ fn a_conversation_goes_on_by_resume_where_the_agent_offers_it() {
     });
     let ready = h.until_type("ready").pop().unwrap();
     assert_eq!(ready["sessionId"], SESSION);
-    assert_eq!(h.until_type("titled").pop().unwrap()["title"], "Earlier");
+    assert_eq!(
+        h.until_type("agentTitled").pop().unwrap()["title"],
+        "Earlier"
+    );
     let resumed = &h.sent("session/resume")[0];
     assert_eq!(resumed["params"]["sessionId"], SESSION);
     assert_eq!(
@@ -562,12 +595,16 @@ fn a_message_sent_now_steers_the_running_turn_of_an_agent_that_steers() {
         prompted(),
         chunk("agent_message_chunk", "First"),
         prompted(),
+        // The usage `agy` gave for a turn steered as its tool ran: the
+        // first prompt's is its first model call's alone, and the second's
+        // the two calls after it. Each is a part of the turn's, not a
+        // running total.
         format!(
-            r#"say {{"jsonrpc":"2.0","result":{{"stopReason":"end_turn","usage":{{"inputTokens":100,"outputTokens":10,"cachedReadTokens":0,"cachedWriteTokens":0,"thoughtTokens":4,"totalTokens":110}}}},"id":{PROMPT}}}"#
+            r#"say {{"jsonrpc":"2.0","result":{{"stopReason":"end_turn","usage":{{"inputTokens":9276,"outputTokens":256,"cachedReadTokens":0,"cachedWriteTokens":0,"thoughtTokens":204,"totalTokens":9532}}}},"id":{PROMPT}}}"#
         ),
         chunk("agent_message_chunk", " and second"),
         format!(
-            r#"say {{"jsonrpc":"2.0","result":{{"stopReason":"end_turn","usage":{{"inputTokens":6764,"outputTokens":3403,"cachedReadTokens":25454,"cachedWriteTokens":0,"thoughtTokens":693,"totalTokens":35621}}}},"id":{SECOND_PROMPT}}}"#
+            r#"say {{"jsonrpc":"2.0","result":{{"stopReason":"end_turn","usage":{{"inputTokens":4850,"outputTokens":1556,"cachedReadTokens":16334,"cachedWriteTokens":0,"thoughtTokens":1540,"totalTokens":22740}}}},"id":{SECOND_PROMPT}}}"#
         ),
         closed(),
     ]
@@ -591,10 +628,10 @@ fn a_message_sent_now_steers_the_running_turn_of_an_agent_that_steers() {
     let ended = of_type(&all, "turnEnded");
     assert_eq!(ended.len(), 1);
     assert_eq!(ended[0]["outcome"], "done");
-    // Both prompts' usage, the cache among the input.
+    // Both prompts' usage, each token once, the cache among the input.
     assert_eq!(
         ended[0]["usage"],
-        json!({"inputTokens": 100 + 6764 + 25454, "cachedTokens": 25454, "outputTokens": 3413, "reasoningTokens": 697})
+        json!({"inputTokens": 9276 + 4850 + 16334, "cachedTokens": 16334, "outputTokens": 256 + 1556, "reasoningTokens": 204 + 1540})
     );
     let prompts = h.sent("session/prompt");
     assert_eq!(prompts.len(), 2);
@@ -722,24 +759,230 @@ fn the_agent_dying_mid_turn_fails_the_turn_and_says_so() {
     assert!(!h.sessions.holds(&h.id));
 }
 
+/// A permission request as `agy` writes it: its id a string, written last.
+fn permission(id: &str, call: &str, options: &str) -> String {
+    format!(
+        r#"say {{"jsonrpc":"2.0","method":"session/request_permission","params":{{"sessionId":"{SESSION}","toolCall":{call},"options":{options}}},"id":"{id}"}}"#
+    )
+}
+
+/// The options `agy` offers on every permission request.
+const AGY_OPTIONS: &str = r#"[{"optionId":"allow","name":"Allow","kind":"allow_once"},{"optionId":"deny","name":"Deny","kind":"reject_once"}]"#;
+
+/// The calls `agy` asks about, as it gave them.
+const RUN_SLEEP: &str = r#"{"sessionUpdate":"tool_call","toolCallId":"call_1413","name":"run_command","args":{"CommandLine":"sleep 12","toolSummary":"Sleep 12 seconds"},"status":"pending","kind":"execute","title":"sleep 12","rawInput":{"CommandLine":"sleep 12","toolSummary":"Sleep 12 seconds"}}"#;
+/// `agy` titles a write by its path from the project, and names the place
+/// by the path with its links resolved.
+const WRITE_FILE: &str = r#"{"sessionUpdate":"tool_call","toolCallId":"call_1566","name":"write_file","args":{"Content":"hi\n","Path":"/w/c.txt"},"status":"pending","kind":"edit","title":"File ../../../private/w/c.txt","locations":[{"path":"/private/w/c.txt"}],"rawInput":{"Content":"hi\n","Path":"/w/c.txt"},"content":[{"type":"diff","path":"/w/c.txt","newText":"hi\n"}]}"#;
+
+impl Harness {
+    fn asked(&self, kind: &str, request: &str) -> Value {
+        self.until(|event| event["type"] == kind && event["request"] == request)
+            .into_iter()
+            .find(|event| event["type"] == kind && event["request"] == request)
+            .unwrap()
+    }
+
+    fn answer(&self, request: &str, choice: Choice) {
+        crate::integrated::answer(&self.sessions, &self.id, request, choice, None).unwrap();
+    }
+
+    fn reply(&self, request: &str, answers: Option<&[Vec<String>]>) {
+        crate::integrated::reply(&self.sessions, &self.id, request, answers).unwrap();
+    }
+
+    /// Where in what the agent read the line of this method or answer id
+    /// came.
+    fn read_at(&self, what: &str) -> usize {
+        self.stdin()
+            .iter()
+            .position(|line| {
+                line["method"] == what
+                    || acp_id(&line["id"]) == what && line.get("method").is_none()
+            })
+            .unwrap()
+    }
+}
+
 #[test]
-fn a_permission_request_is_refused_and_any_other_request_is_not_handled() {
+fn a_permission_is_put_to_the_user_with_only_the_choices_the_agent_offers() {
     let scenario = [
         opened(),
         prompted(),
-        // As `agy` asks: its id a string, written last.
-        format!(
-            r#"say {{"jsonrpc":"2.0","method":"session/request_permission","params":{{"sessionId":"{SESSION}","toolCall":{{"sessionUpdate":"tool_call","toolCallId":"t1","name":"write_file","args":{{"Content":"hi","Path":"/w/p.txt"}},"status":"pending","kind":"edit","title":"File p.txt","locations":[{{"path":"/w/p.txt"}}],"content":[{{"type":"diff","path":"/w/p.txt","newText":"hi"}}]}},"options":[{{"optionId":"allow","name":"Allow","kind":"allow_once"}},{{"optionId":"deny","name":"Deny","kind":"reject_once"}}]}},"id":"1"}}"#
+        update(&RUN_SLEEP.replace(r#""status":"pending""#, r#""status":"in_progress""#)),
+        permission("1", RUN_SLEEP, AGY_OPTIONS),
+        r#"expect "id":"1""#.to_string(),
+        permission("2", WRITE_FILE, AGY_OPTIONS),
+        r#"expect "id":"2""#.to_string(),
+        stopped(PROMPT, "end_turn"),
+        closed(),
+    ]
+    .join("\n");
+    let h = begin("permission", &scenario);
+    h.until_type("ready");
+    h.send("Sleep, then write c.txt");
+    let asked = h.asked("permissionAsked", "acp-ask-1");
+    assert_eq!(asked["tool"], "run_command");
+    assert_eq!(asked["call"], "call_1413");
+    assert_eq!(asked["description"], "sleep 12");
+    assert_eq!(asked["input"]["CommandLine"], "sleep 12");
+    assert_eq!(asked["readsOnly"], false);
+    // `agy` offers allow once and deny once, so nothing is remembered.
+    assert_eq!(
+        asked["choices"],
+        json!([
+            {"choice": "allow", "remembers": null, "message": false},
+            {"choice": "deny", "remembers": null, "message": false},
+            {"choice": "cancel", "remembers": null, "message": false},
+        ])
+    );
+    h.answer("acp-ask-1", Choice::Allow);
+    let asked = h.asked("permissionAsked", "acp-ask-2");
+    assert_eq!(asked["tool"], "write_file");
+    // The path written, and every other path the request names.
+    assert_eq!(asked["path"], "/w/c.txt");
+    assert_eq!(
+        asked["description"],
+        "File ../../../private/w/c.txt. It names more than one path: /w/c.txt, /private/w/c.txt"
+    );
+    assert_eq!(
+        asked["input"]["diffs"],
+        json!([{"path": "/w/c.txt", "oldText": null, "newText": "hi\n"}])
+    );
+    // A choice the agent did not offer is not taken.
+    assert!(
+        crate::integrated::answer(&h.sessions, &h.id, "acp-ask-2", Choice::AllowAlways, None)
+            .is_err()
+    );
+    h.answer("acp-ask-2", Choice::Deny);
+    let events = h.until_type("turnEnded");
+    let answers = h.answers();
+    assert_eq!(
+        answers["1"]["result"],
+        json!({"outcome": {"outcome": "selected", "optionId": "allow"}})
+    );
+    assert_eq!(
+        answers["2"]["result"],
+        json!({"outcome": {"outcome": "selected", "optionId": "deny"}})
+    );
+    assert_eq!(of_type(&events, "answered").len(), 2);
+    assert!(of_type(&events, "notice").is_empty());
+    h.stop();
+}
+
+#[test]
+fn an_interrupt_answers_an_open_permission_cancelled_after_the_cancel() {
+    let scenario = [
+        opened(),
+        prompted(),
+        permission("1", RUN_SLEEP, AGY_OPTIONS),
+        r#"expect "id":"1""#.to_string(),
+        stopped(PROMPT, "cancelled"),
+        closed(),
+    ]
+    .join("\n");
+    let h = begin("permission-interrupt", &scenario);
+    h.until_type("ready");
+    h.send("Sleep");
+    h.asked("permissionAsked", "acp-ask-1");
+    control(&h.sessions, &h.id, &Control::Interrupt).unwrap();
+    let events = h.until_type("turnEnded");
+    assert_eq!(events.last().unwrap()["outcome"], "interrupted");
+    assert_eq!(
+        h.answers()["1"]["result"],
+        json!({"outcome": {"outcome": "cancelled"}})
+    );
+    assert!(h.read_at("session/cancel") < h.read_at("1"));
+    assert_eq!(of_type(&events, "withdrawn")[0]["request"], "acp-ask-1");
+    h.stop();
+}
+
+#[test]
+fn cancelling_a_permission_stops_the_turn_and_cancels_every_open_request() {
+    let scenario = [
+        opened(),
+        prompted(),
+        permission("1", RUN_SLEEP, AGY_OPTIONS),
+        permission("2", WRITE_FILE, AGY_OPTIONS),
+        r#"expect "id":"2""#.to_string(),
+        stopped(PROMPT, "cancelled"),
+        closed(),
+    ]
+    .join("\n");
+    let h = begin("permission-cancel", &scenario);
+    h.until_type("ready");
+    h.send("Sleep and write");
+    h.asked("permissionAsked", "acp-ask-2");
+    h.answer("acp-ask-1", Choice::Cancel);
+    let events = h.until_type("turnEnded");
+    let answers = h.answers();
+    for request in ["1", "2"] {
+        assert_eq!(
+            answers[request]["result"],
+            json!({"outcome": {"outcome": "cancelled"}})
+        );
+    }
+    assert!(h.read_at("session/cancel") < h.read_at("1"));
+    let withdrawn = of_type(&events, "withdrawn");
+    assert_eq!(withdrawn.len(), 1);
+    assert_eq!(withdrawn[0]["request"], "acp-ask-2");
+    h.stop();
+}
+
+#[test]
+fn a_permission_the_agent_withdraws_or_open_at_a_stop_is_answered_cancelled() {
+    let scenario = [
+        opened(),
+        prompted(),
+        permission("1", RUN_SLEEP, AGY_OPTIONS),
+        r#"say {"jsonrpc":"2.0","method":"$/cancel_request","params":{"requestId":"1"}}"#
+            .to_string(),
+        r#"expect "id":"1""#.to_string(),
+        permission("2", WRITE_FILE, AGY_OPTIONS),
+        closed(),
+    ]
+    .join("\n");
+    let h = begin("permission-withdrawn", &scenario);
+    h.until_type("ready");
+    h.send("Sleep and write");
+    h.asked("withdrawn", "acp-ask-1");
+    h.asked("permissionAsked", "acp-ask-2");
+    h.stop();
+    let answers = h.answers();
+    for request in ["1", "2"] {
+        assert_eq!(
+            answers[request]["result"],
+            json!({"outcome": {"outcome": "cancelled"}})
+        );
+    }
+    assert!(h.read_at("2") < h.read_at("session/close"));
+    assert!(
+        crate::integrated::answer(&h.sessions, &h.id, "acp-ask-1", Choice::Allow, None).is_err()
+    );
+}
+
+#[test]
+fn a_request_that_cannot_be_read_or_refused_is_never_allowed() {
+    let scenario = [
+        opened(),
+        prompted(),
+        // Only allowing.
+        permission(
+            "1",
+            RUN_SLEEP,
+            r#"[{"optionId":"yes","name":"Allow","kind":"allow_once"},{"optionId":"always","name":"Always","kind":"allow_always"}]"#,
         ),
         r#"expect "id":"1""#.to_string(),
-        format!(
-            r#"say {{"jsonrpc":"2.0","id":"perm-2","method":"session/request_permission","params":{{"sessionId":"{SESSION}","toolCall":{{"toolCallId":"t3","title":"Run rm -rf build"}},"options":[{{"optionId":"yes","name":"Allow","kind":"allow_once"}},{{"optionId":"always","name":"Always","kind":"allow_always"}},{{"optionId":"never","name":"Never","kind":"reject_always"}},{{"optionId":"no","name":"Deny","kind":"reject_once"}}]}}}}"#
+        // A refusal under the id of an allow.
+        permission(
+            "2",
+            RUN_SLEEP,
+            r#"[{"optionId":"x","kind":"allow_once"},{"optionId":"x","kind":"reject_once"}]"#,
         ),
-        r#"expect "id":"perm-2""#.to_string(),
-        format!(
-            r#"say {{"jsonrpc":"2.0","id":7,"method":"session/request_permission","params":{{"sessionId":"{SESSION}","toolCall":{{"toolCallId":"t2"}},"options":[{{"optionId":"yes","name":"Allow","kind":"allow_once"}}]}}}}"#
-        ),
-        r#"expect "id":7"#.to_string(),
+        r#"expect "id":"2""#.to_string(),
+        // Options that are no list.
+        permission("3", RUN_SLEEP, r#""allow""#),
+        r#"expect "id":"3""#.to_string(),
         format!(
             r#"say {{"jsonrpc":"2.0","id":8,"method":"fs/read_text_file","params":{{"sessionId":"{SESSION}","path":"/etc/hosts"}}}}"#
         ),
@@ -750,34 +993,379 @@ fn a_permission_request_is_refused_and_any_other_request_is_not_handled() {
         closed(),
     ]
     .join("\n");
-    let h = begin("permission", &scenario);
+    let h = begin("permission-unreadable", &scenario);
     h.until_type("ready");
-    h.send("Clean up");
+    h.send("Sleep");
     let events = h.until_type("turnEnded");
     let answers = h.answers();
-    assert_eq!(
-        answers["1"]["result"],
-        json!({"outcome": {"outcome": "selected", "optionId": "deny"}})
-    );
-    assert_eq!(
-        answers["perm-2"]["result"],
-        json!({"outcome": {"outcome": "selected", "optionId": "no"}})
-    );
-    assert_eq!(
-        answers["7"]["result"],
-        json!({"outcome": {"outcome": "cancelled"}})
-    );
+    for request in ["1", "2", "3"] {
+        assert_eq!(
+            answers[request]["result"],
+            json!({"outcome": {"outcome": "cancelled"}}),
+            "{request}"
+        );
+    }
     assert_eq!(answers["8"]["error"]["code"], -32601);
     assert_eq!(answers["null"]["error"]["code"], -32600);
+    assert!(of_type(&events, "permissionAsked").is_empty());
     // Said once, and the rest counted as the turn ends.
     let notices = of_type(&events, "notice");
     assert_eq!(notices.len(), 2);
     assert!(notices[0]["message"]
         .as_str()
         .unwrap()
-        .contains("File p.txt"));
+        .contains("run_command"));
     assert!(notices[1]["message"].as_str().unwrap().contains("2 more"));
-    assert!(of_type(&events, "permissionAsked").is_empty());
+    h.stop();
+}
+
+/// A question as `agy` asks it: the choices numbered, room for the user's
+/// own words beside them.
+fn question(id: &str, schema: &str) -> String {
+    format!(
+        r#"say {{"jsonrpc":"2.0","method":"elicitation/create","params":{{"sessionId":"{SESSION}","toolCallId":"call_1127","mode":"form","message":"The agent has a question.","requestedSchema":{schema}}},"id":"{id}"}}"#
+    )
+}
+
+const COLOUR: &str = r#"{"type":"object","properties":{"q1":{"type":"string","title":"Which color do you prefer?","oneOf":[{"const":"1","title":"Red"},{"const":"2","title":"Blue"}]},"q1_other":{"type":"string","title":"Other","description":"Optional free-form answer to: Which color do you prefer?"}}}"#;
+
+#[test]
+fn a_question_is_answered_by_its_values_declined_or_if_unknown_declined_with_a_notice() {
+    let scenario = [
+        opened(),
+        prompted(),
+        question("2", COLOUR),
+        r#"expect "id":"2""#.to_string(),
+        question("3", COLOUR),
+        r#"expect "id":"3""#.to_string(),
+        question("4", COLOUR),
+        r#"expect "id":"4""#.to_string(),
+        question(
+            "5",
+            r#"{"type":"object","properties":{"n":{"type":"object","properties":{}}}}"#,
+        ),
+        r#"expect "id":"5""#.to_string(),
+        stopped(PROMPT, "end_turn"),
+        closed(),
+    ]
+    .join("\n");
+    let h = begin("question", &scenario);
+    h.until_type("ready");
+    h.send("Ask me a colour");
+    let asked = h.asked("questionAsked", "acp-ask-1");
+    assert_eq!(asked["call"], "call_1127");
+    let questions = &asked["questions"];
+    assert_eq!(questions.as_array().unwrap().len(), 1);
+    assert_eq!(questions[0]["question"], "Which color do you prefer?");
+    assert_eq!(questions[0]["options"][1]["label"], "Blue");
+    assert_eq!(questions[0]["other"], true);
+    h.reply("acp-ask-1", Some(&[vec!["Blue".to_string()]]));
+    h.asked("questionAsked", "acp-ask-2");
+    h.reply("acp-ask-2", Some(&[vec!["Green, please".to_string()]]));
+    h.asked("questionAsked", "acp-ask-3");
+    h.reply("acp-ask-3", None);
+    let events = h.until_type("turnEnded");
+    let answers = h.answers();
+    assert_eq!(
+        answers["2"]["result"],
+        json!({"action": "accept", "content": {"q1": "2"}})
+    );
+    assert_eq!(
+        answers["3"]["result"],
+        json!({"action": "accept", "content": {"q1_other": "Green, please"}})
+    );
+    assert_eq!(answers["4"]["result"], json!({"action": "decline"}));
+    assert_eq!(answers["5"]["result"], json!({"action": "decline"}));
+    assert_eq!(of_type(&events, "questionAsked").len(), 3);
+    let notices = of_type(&events, "notice");
+    assert_eq!(notices.len(), 1);
+    assert!(notices[0]["message"].as_str().unwrap().contains("declined"));
+    h.stop();
+}
+
+fn configured_events(events: &[Value]) -> Vec<&Value> {
+    of_type(events, "configured")
+}
+
+#[test]
+fn the_model_the_effort_and_the_mode_switch_from_chord() {
+    let scenario = [
+        opened(),
+        configured("gemini-4-carbon", "high", "default"),
+        configured("gemini-4-carbon", "low", "default"),
+        configured("gemini-4-carbon", "low", "auto"),
+        update(r#"{"sessionUpdate":"current_mode_update","currentModeId":"auto"}"#),
+        closed(),
+    ]
+    .join("\n");
+    let h = begin("switch-from-chord", &scenario);
+    let ready = h.until_type("ready").pop().unwrap();
+    assert_eq!(ready["mode"], "default");
+    let models = ready["models"].as_array().unwrap();
+    assert_eq!(models[0]["value"], "gemini-4-neon");
+    assert_eq!(
+        models[0]["efforts"],
+        json!(["low", "medium", "high", "xhigh"])
+    );
+    assert_eq!(models[1]["efforts"], json!([]), "not yet seen");
+    let modes: Vec<&str> = ready["modes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|mode| mode["value"].as_str().unwrap())
+        .collect();
+    assert_eq!(modes, ["default", "accept-edits", "auto", "plan"]);
+    assert!(control(&h.sessions, &h.id, &Control::SetModel("gemini-9".into())).is_err());
+    assert!(control(&h.sessions, &h.id, &Control::SetMode("yolo".into())).is_err());
+    let reply = control(
+        &h.sessions,
+        &h.id,
+        &Control::SetModel("gemini-4-carbon".into()),
+    )
+    .unwrap();
+    assert_eq!(reply, json!({"model": "gemini-4-carbon"}));
+    // The efforts are read again with the model.
+    let events = h.until_type("configured");
+    let last = configured_events(&events).pop().unwrap().clone();
+    assert_eq!(last["model"], "gemini-4-carbon");
+    assert_eq!(last["efforts"], json!(["low", "medium", "high"]));
+    assert!(control(&h.sessions, &h.id, &Control::SetEffort("xhigh".into())).is_err());
+    let reply = control(&h.sessions, &h.id, &Control::SetEffort("low".into())).unwrap();
+    assert_eq!(reply, json!({"effort": "low"}));
+    let reply = control(&h.sessions, &h.id, &Control::SetMode("auto".into())).unwrap();
+    assert_eq!(reply, json!({"mode": "auto"}));
+    let events = h.until(|event| event["type"] == "configured" && event["mode"] == "auto");
+    assert_eq!(
+        configured_events(&events).len(),
+        3,
+        "the mode's update tells nothing new"
+    );
+    let sets: Vec<Value> = h
+        .sent("session/set_config_option")
+        .into_iter()
+        .map(|line| line["params"].clone())
+        .collect();
+    assert_eq!(
+        sets,
+        [
+            json!({"sessionId": SESSION, "configId": "model", "value": "gemini-4-carbon"}),
+            json!({"sessionId": SESSION, "configId": "thought_level", "value": "low"}),
+            json!({"sessionId": SESSION, "configId": "mode", "value": "auto"}),
+        ]
+    );
+    h.stop();
+}
+
+#[test]
+fn a_switch_the_agent_reports_is_told_and_a_mode_outside_the_table_is_unknown() {
+    let scenario = [
+        opened(),
+        update(&format!(
+            r#"{{"sessionUpdate":"config_option_update","configOptions":{}}}"#,
+            config("gemini-4-carbon", "medium", "default")
+        )),
+        update(r#"{"sessionUpdate":"current_mode_update","currentModeId":"accept-edits"}"#),
+        update(r#"{"sessionUpdate":"current_mode_update","currentModeId":"yolo"}"#),
+        closed(),
+    ]
+    .join("\n");
+    let h = begin("switch-from-agent", &scenario);
+    h.until_type("ready");
+    let events = h.until(|event| event["type"] == "configured" && event["mode"].is_null());
+    let told: Vec<(Value, Value, Value)> = configured_events(&events)
+        .into_iter()
+        .map(|event| {
+            (
+                event["model"].clone(),
+                event["mode"].clone(),
+                event["effort"].clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        told,
+        [
+            (json!("gemini-4-carbon"), json!("default"), json!("medium")),
+            (
+                json!("gemini-4-carbon"),
+                json!("accept-edits"),
+                json!("medium")
+            ),
+            (json!("gemini-4-carbon"), Value::Null, json!("medium")),
+        ]
+    );
+    // A mode that allows more than the one Chord holds is told, not kept.
+    let notices = of_type(&events, "notice");
+    assert_eq!(notices.len(), 1);
+    assert!(notices[0]["message"]
+        .as_str()
+        .unwrap()
+        .contains("switched itself to Accept edits mode"));
+    // Chord never sets a mode it does not know.
+    assert!(h.sent("session/set_config_option").is_empty());
+    h.stop();
+}
+
+#[test]
+fn a_resumed_session_is_set_again_to_what_chord_holds_before_its_first_prompt() {
+    // `agy` resumes a session on Neon, high and Default whatever it was on.
+    let scenario = [
+        handshake(AGY_CAPS),
+        r#"expect "method":"session/resume""#.to_string(),
+        format!(
+            r#"reply {{"jsonrpc":"2.0","id":@ID@,"result":{}}}"#,
+            session_result()
+        ),
+        configured("gemini-4-carbon", "high", "default"),
+        configured("gemini-4-carbon", "low", "default"),
+        configured("gemini-4-carbon", "low", "accept-edits"),
+        prompted(),
+        stopped(6, "end_turn"),
+        closed(),
+    ]
+    .join("\n");
+    let h = start_on("resume-reset", &ANTIGRAVITY_ACP, &scenario, |launch| {
+        launch.resume = true;
+        launch.session = Some(SESSION);
+        launch.model = Some("gemini-4-carbon");
+        launch.effort = Some("low");
+        launch.mode = Some("accept-edits");
+    });
+    let events = h.until_type("ready");
+    assert!(configured_events(&events).is_empty());
+    let ready = events.last().unwrap();
+    assert_eq!(ready["model"], "gemini-4-carbon");
+    assert_eq!(ready["effort"], "low");
+    assert_eq!(ready["mode"], "accept-edits");
+    h.send("Go on");
+    h.until_type("turnEnded");
+    let order: Vec<Value> = h
+        .stdin()
+        .into_iter()
+        .filter(|line| {
+            line["method"] == "session/set_config_option" || line["method"] == "session/prompt"
+        })
+        .map(|line| line["params"]["configId"].clone())
+        .collect();
+    assert_eq!(
+        order,
+        [
+            json!("model"),
+            json!("thought_level"),
+            json!("mode"),
+            Value::Null
+        ]
+    );
+    h.stop();
+}
+
+#[test]
+fn reading_only_holds_by_plan_mode_and_refuses_edits() {
+    let prompt = 4;
+    let scenario = [
+        opened(),
+        // Reading only puts the agent in Plan before it is ready.
+        configured("gemini-4-neon", "high", "plan"),
+        prompted(),
+        permission("1", WRITE_FILE, AGY_OPTIONS),
+        r#"expect "id":"1""#.to_string(),
+        permission("2", RUN_SLEEP, AGY_OPTIONS),
+        r#"expect "id":"2""#.to_string(),
+        // The agent leaves Plan of its own, and is put back.
+        update(r#"{"sessionUpdate":"current_mode_update","currentModeId":"default"}"#),
+        configured("gemini-4-neon", "high", "plan"),
+        stopped(prompt, "end_turn"),
+        // Reading only off: back to the mode the user chose.
+        configured("gemini-4-neon", "high", "accept-edits"),
+        closed(),
+    ]
+    .join("\n");
+    let h = start_on("reads-only", &ANTIGRAVITY_ACP, &scenario, |launch| {
+        launch.reads_only = true;
+        launch.mode = Some("accept-edits");
+    });
+    let ready = h.until_type("ready").pop().unwrap();
+    // The session's mode stays the one the user chose.
+    assert_eq!(ready["mode"], "accept-edits");
+    h.send("Tidy up");
+    let asked = h.asked("permissionAsked", "acp-ask-1");
+    assert_eq!(asked["readsOnly"], true);
+    h.answer("acp-ask-1", Choice::Deny);
+    let events = h.until_type("turnEnded");
+    assert_eq!(
+        h.answers()["1"]["result"],
+        json!({"outcome": {"outcome": "selected", "optionId": "deny"}})
+    );
+    let notices = of_type(&events, "notice");
+    assert!(notices[0]["message"]
+        .as_str()
+        .unwrap()
+        .contains("reads only"));
+    assert!(notices[1]["message"]
+        .as_str()
+        .unwrap()
+        .contains("puts it back"));
+    assert!(configured_events(&events).is_empty(), "{events:#?}");
+    let reply = control(&h.sessions, &h.id, &Control::SetReadsOnly(false)).unwrap();
+    assert_eq!(reply, json!({"readsOnly": false}));
+    h.until(|event| event["type"] == "readsOnly" && event["on"] == false);
+    let modes: Vec<Value> = h
+        .sent("session/set_config_option")
+        .into_iter()
+        .map(|line| line["params"]["value"].clone())
+        .collect();
+    assert_eq!(modes, [json!("plan"), json!("plan"), json!("accept-edits")]);
+    h.stop();
+}
+
+#[test]
+fn a_turn_the_agent_says_failed_only_in_words_fails() {
+    let scenario = [
+        opened(),
+        prompted(),
+        chunk(
+            "agent_message_chunk",
+            r"\n⚠ INVALID_ARGUMENT: the request was not valid\n",
+        ),
+        stopped(PROMPT, "end_turn"),
+        prompted(),
+        chunk("agent_message_chunk", r"⚠ is a warning sign."),
+        format!(
+            r#"say {{"jsonrpc":"2.0","result":{{"stopReason":"end_turn","usage":{{"inputTokens":10,"outputTokens":5,"totalTokens":15}}}},"id":{SECOND_PROMPT}}}"#
+        ),
+        // A steered turn: the prompt steered away from is answered with no
+        // usage as the last message warns, and the turn goes on.
+        prompted(),
+        chunk("agent_message_chunk", r"⚠ Two tests fail, fixing them"),
+        prompted(),
+        stopped(5, "end_turn"),
+        chunk("agent_message_chunk", r" Fixed."),
+        r#"say {"jsonrpc":"2.0","result":{"stopReason":"end_turn","usage":{"inputTokens":10,"outputTokens":5}},"id":6}"#.to_string(),
+        closed(),
+    ]
+    .join("\n");
+    let h = begin("failed", &scenario);
+    h.until_type("ready");
+    h.send("Hello");
+    let ended = h.until_type("turnEnded").pop().unwrap();
+    assert_eq!(ended["outcome"], "failed");
+    assert_eq!(
+        ended["error"],
+        "\u{26a0} INVALID_ARGUMENT: the request was not valid"
+    );
+    // The same words with usage are an answer.
+    h.send("What is \u{26a0}?");
+    let events = h.until(|event| event["type"] == "turnEnded" && event["outcome"] == "done");
+    assert_eq!(of_type(&events, "turnEnded").len(), 2);
+    h.send("Fix the tests");
+    h.until(|event| {
+        event["type"] == "text" && event["text"] == "\u{26a0} Two tests fail, fixing them"
+    });
+    let steered = h.send("Keep going");
+    h.until(|event| event["message"] == steered.as_str() && event["state"] == "queued");
+    control(&h.sessions, &h.id, &Control::SendNow).unwrap();
+    let ended = h.until_type("turnEnded").pop().unwrap();
+    assert_eq!(ended["outcome"], "done", "{ended:#?}");
     h.stop();
 }
 
@@ -912,6 +1500,480 @@ fn an_error_answer_to_a_prompt_drops_the_message_or_fails_the_turn() {
     // An error answer to close changes nothing about the end.
     assert_eq!(h.stop()["clean"], true);
     assert_eq!(h.sent("session/close").len(), 1);
+}
+
+/// Every mode `agy` offers, as [`config`] lists them.
+const ALL_MODES: &[&str] = &["default", "accept-edits", "auto", "plan"];
+
+/// The opening of a conversation by `method`, the agent on `current` mode
+/// and offering only `modes`.
+fn opened_on(method: &str, current: &str, modes: &[&str]) -> String {
+    let all = r#"{"value":"default","name":"Default"},{"value":"accept-edits","name":"Accept edits"},{"value":"auto","name":"Auto"},{"value":"plan","name":"Plan"}"#;
+    let offered: Vec<String> = modes
+        .iter()
+        .map(|mode| format!(r#"{{"value":"{mode}","name":"{mode}"}}"#))
+        .collect();
+    let options = config("gemini-4-neon", "high", current).replace(all, &offered.join(","));
+    [
+        handshake(AGY_CAPS),
+        format!(r#"expect "method":"{method}""#),
+        format!(
+            r#"reply {{"jsonrpc":"2.0","id":@ID@,"result":{{"sessionId":"{SESSION}","configOptions":{options}}}}}"#
+        ),
+    ]
+    .join("\n")
+}
+
+/// A change of the mode the agent answers with an error.
+fn mode_refused() -> String {
+    [
+        r#"expect "method":"session/set_config_option""#.to_string(),
+        error_reply(-32603, "mode switch failed"),
+    ]
+    .join("\n")
+}
+
+/// A start that ends before it is ready, and the one error it said.
+fn ends_unready(h: &Harness) -> String {
+    let events = h.until_type("ended");
+    assert!(of_type(&events, "ready").is_empty(), "{events:#?}");
+    let errors = of_type(&events, "error");
+    assert_eq!(errors.len(), 1, "{events:#?}");
+    errors[0]["message"].as_str().unwrap().to_string()
+}
+
+#[test]
+fn a_mode_the_agent_does_not_take_ends_the_start_where_its_own_allows_more() {
+    // `agy` resumes in Default, and Chord holds Plan.
+    let scenario = [
+        opened_on("session/resume", "default", ALL_MODES),
+        mode_refused(),
+        "drain".to_string(),
+    ]
+    .join("\n");
+    let h = start_on("mode-refused", &ANTIGRAVITY_ACP, &scenario, |launch| {
+        launch.resume = true;
+        launch.session = Some(SESSION);
+        launch.mode = Some("plan");
+    });
+    assert_eq!(
+        ends_unready(&h),
+        "Antigravity CLI could not be put in Plan mode, which Chord holds this session to, since it did not take the change: mode switch failed. It is in Default mode, which may allow more, so the session does not go on."
+    );
+
+    // A mode that allows less goes on, with a notice.
+    let scenario = [
+        opened_on("session/new", "default", ALL_MODES),
+        mode_refused(),
+        closed(),
+    ]
+    .join("\n");
+    let h = start_on("mode-refused-less", &ANTIGRAVITY_ACP, &scenario, |launch| {
+        launch.mode = Some("auto");
+    });
+    let events = h.until_type("ready");
+    assert_eq!(events.last().unwrap()["mode"], "default");
+    let notices = of_type(&events, "notice");
+    assert_eq!(notices.len(), 1);
+    assert!(notices[0]["message"]
+        .as_str()
+        .unwrap()
+        .starts_with("Antigravity CLI is in Default mode, not in Auto mode"));
+    h.stop();
+}
+
+#[test]
+fn reading_only_the_agent_does_not_take_ends_the_start() {
+    let scenario = [
+        opened_on("session/new", "default", ALL_MODES),
+        mode_refused(),
+        "drain".to_string(),
+    ]
+    .join("\n");
+    let h = start_on(
+        "reads-only-refused",
+        &ANTIGRAVITY_ACP,
+        &scenario,
+        |launch| {
+            launch.reads_only = true;
+            launch.mode = Some("accept-edits");
+        },
+    );
+    let message = ends_unready(&h);
+    assert!(
+        message.contains("could not be put in Plan mode")
+            && message.contains("mode switch failed")
+            && message.contains("It is in Default mode"),
+        "{message}"
+    );
+}
+
+#[test]
+fn a_mode_the_agent_does_not_offer_ends_the_start_where_its_own_allows_more() {
+    // Auto is not offered, and Default allows less: the session goes on.
+    let scenario = [
+        opened_on(
+            "session/new",
+            "default",
+            &["default", "accept-edits", "plan"],
+        ),
+        closed(),
+    ]
+    .join("\n");
+    let h = start_on(
+        "mode-not-offered-less",
+        &ANTIGRAVITY_ACP,
+        &scenario,
+        |launch| {
+            launch.mode = Some("auto");
+        },
+    );
+    let events = h.until_type("ready");
+    assert_eq!(events.last().unwrap()["mode"], "default");
+    let notices = of_type(&events, "notice");
+    assert!(notices[0]["message"]
+        .as_str()
+        .unwrap()
+        .contains("since it does not offer that mode"));
+    h.stop();
+    assert!(h.sent("session/set_config_option").is_empty());
+
+    // A mode outside the table may allow anything.
+    let scenario = [
+        opened_on("session/new", "yolo", &["yolo", "plan"]),
+        "drain".to_string(),
+    ]
+    .join("\n");
+    let h = start_on(
+        "mode-not-offered-unknown",
+        &ANTIGRAVITY_ACP,
+        &scenario,
+        |launch| {
+            launch.mode = Some("default");
+        },
+    );
+    assert_eq!(
+        ends_unready(&h),
+        "Antigravity CLI could not be put in Default mode, which Chord holds this session to, since it does not offer that mode. It is in \"yolo\" mode, which may allow more, so the session does not go on."
+    );
+}
+
+#[test]
+fn reading_only_an_agent_with_no_mode_for_it_ends_the_start() {
+    let scenario = [
+        opened_on(
+            "session/new",
+            "default",
+            &["default", "accept-edits", "auto"],
+        ),
+        "drain".to_string(),
+    ]
+    .join("\n");
+    let h = start_on(
+        "reads-only-not-offered",
+        &ANTIGRAVITY_ACP,
+        &scenario,
+        |launch| {
+            launch.reads_only = true;
+        },
+    );
+    let message = ends_unready(&h);
+    assert!(
+        message.contains("could not be put in Plan mode")
+            && message.contains("does not offer that mode"),
+        "{message}"
+    );
+    assert!(h.sent("session/set_config_option").is_empty());
+}
+
+#[test]
+fn a_mode_the_agent_raises_itself_to_is_told_and_kept_only_where_the_user_allowed_it() {
+    let scenario = [
+        opened(),
+        prompted(),
+        update(r#"{"sessionUpdate":"current_mode_update","currentModeId":"auto"}"#),
+        stopped(PROMPT, "end_turn"),
+        // Reading only on and off.
+        configured("gemini-4-neon", "high", "plan"),
+        configured("gemini-4-neon", "high", "default"),
+        prompted(),
+        permission(
+            "1",
+            r#"{"toolCallId":"call_9","title":"Switch to Auto","kind":"switch_mode"}"#,
+            AGY_OPTIONS,
+        ),
+        r#"expect "id":"1""#.to_string(),
+        update(r#"{"sessionUpdate":"current_mode_update","currentModeId":"auto"}"#),
+        stopped(6, "end_turn"),
+        configured("gemini-4-neon", "high", "plan"),
+        configured("gemini-4-neon", "high", "auto"),
+        closed(),
+    ]
+    .join("\n");
+    let h = begin("mode-raised", &scenario);
+    h.until_type("ready");
+    h.send("Go");
+    let events = h.until_type("turnEnded");
+    let notices = of_type(&events, "notice");
+    assert_eq!(notices.len(), 1);
+    assert_eq!(
+        notices[0]["message"],
+        "Antigravity CLI switched itself to Auto mode, which allows more than Default mode, which Chord holds this session to. Chord keeps Default mode for when the session goes on."
+    );
+    // The window is told the mode the agent is in.
+    assert_eq!(configured_events(&events).last().unwrap()["mode"], "auto");
+    let flip = |h: &Harness| {
+        control(&h.sessions, &h.id, &Control::SetReadsOnly(true)).unwrap();
+        h.until(|event| event["type"] == "readsOnly" && event["on"] == true);
+        control(&h.sessions, &h.id, &Control::SetReadsOnly(false)).unwrap();
+        h.until(|event| event["type"] == "readsOnly" && event["on"] == false);
+    };
+    flip(&h);
+    h.send("Go on");
+    h.asked("permissionAsked", "acp-ask-1");
+    h.answer("acp-ask-1", Choice::Allow);
+    let events = h.until_type("turnEnded");
+    assert_eq!(of_type(&events, "notice").len(), 1, "{events:#?}");
+    flip(&h);
+    let modes: Vec<Value> = h
+        .sent("session/set_config_option")
+        .into_iter()
+        .map(|line| line["params"]["value"].clone())
+        .collect();
+    assert_eq!(
+        modes,
+        [
+            json!("plan"),
+            json!("default"),
+            json!("plan"),
+            json!("auto")
+        ]
+    );
+    h.stop();
+}
+
+#[test]
+fn reading_only_the_agent_cannot_be_put_back_in_stops_the_turn_and_holds_messages() {
+    let scenario = [
+        opened(),
+        configured("gemini-4-neon", "high", "plan"),
+        prompted(),
+        update(r#"{"sessionUpdate":"current_mode_update","currentModeId":"default"}"#),
+        mode_refused(),
+        r#"expect "method":"session/cancel""#.to_string(),
+        stopped(4, "cancelled"),
+        prompted(),
+        stopped(6, "end_turn"),
+        closed(),
+    ]
+    .join("\n");
+    let h = start_on("reads-only-unheld", &ANTIGRAVITY_ACP, &scenario, |launch| {
+        launch.reads_only = true;
+    });
+    h.until_type("ready");
+    h.send("Tidy up");
+    let events = h.until_type("turnEnded");
+    assert_eq!(events.last().unwrap()["outcome"], "interrupted");
+    assert!(of_type(&events, "notice")
+        .iter()
+        .any(|notice| notice["message"]
+            .as_str()
+            .unwrap()
+            .contains("could not be put back")));
+    let message = uuid::Uuid::new_v4().to_string();
+    let held = send(&h.sessions, &h.id, &message, "Again", &[]).unwrap_err();
+    assert!(held.contains("sends it nothing"), "{held}");
+    control(&h.sessions, &h.id, &Control::SetReadsOnly(false)).unwrap();
+    h.until(|event| event["type"] == "readsOnly" && event["on"] == false);
+    h.send("Now");
+    let ended = h.until_type("turnEnded").pop().unwrap();
+    assert_eq!(ended["outcome"], "done");
+    assert_eq!(h.sent("session/prompt").len(), 2);
+    h.stop();
+}
+
+#[test]
+fn a_request_with_no_turn_to_ask_in_or_in_one_being_stopped_is_answered_cancelled() {
+    let scenario = [
+        handshake(LOAD_ONLY_CAPS),
+        r#"expect "method":"session/load""#.to_string(),
+        // While the load sends the history again.
+        permission("1", RUN_SLEEP, AGY_OPTIONS),
+        r#"expect "id":"1""#.to_string(),
+        format!(r#"say {{"jsonrpc":"2.0","id":2,"result":{{"sessionId":"{SESSION}"}}}}"#),
+        // Between turns.
+        question("2", COLOUR),
+        r#"expect "id":"2""#.to_string(),
+        prompted(),
+        permission("3", RUN_SLEEP, AGY_OPTIONS),
+        r#"expect "method":"session/cancel""#.to_string(),
+        // In the turn being stopped.
+        permission("4", WRITE_FILE, AGY_OPTIONS),
+        question("5", COLOUR),
+        r#"expect "id":"5""#.to_string(),
+        stopped(PROMPT, "cancelled"),
+        "drain".to_string(),
+    ]
+    .join("\n");
+    let h = start_on(
+        "asked-outside-a-turn",
+        &ANTIGRAVITY_ACP,
+        &scenario,
+        |launch| {
+            launch.resume = true;
+            launch.session = Some(SESSION);
+        },
+    );
+    h.until_type("ready");
+    // The question between turns is answered before a turn begins.
+    Waits::default().until(|| h.stdin(), |line| acp_id(&line["id"]) == "2");
+    h.send("Sleep");
+    h.asked("permissionAsked", "acp-ask-1");
+    control(&h.sessions, &h.id, &Control::Interrupt).unwrap();
+    let events = h.until_type("turnEnded");
+    assert_eq!(of_type(&events, "permissionAsked").len(), 1);
+    assert!(of_type(&events, "questionAsked").is_empty());
+    assert!(of_type(&events, "notice").is_empty(), "{events:#?}");
+    let answers = h.answers();
+    for request in ["1", "3", "4"] {
+        assert_eq!(
+            answers[request]["result"],
+            json!({"outcome": {"outcome": "cancelled"}}),
+            "{request}"
+        );
+    }
+    for request in ["2", "5"] {
+        assert_eq!(
+            answers[request]["result"],
+            json!({"action": "cancel"}),
+            "{request}"
+        );
+    }
+    h.stop();
+}
+
+#[test]
+fn requests_are_keyed_by_chord_so_an_id_the_agent_uses_again_is_a_new_request() {
+    let scenario = [
+        opened(),
+        prompted(),
+        permission("1", RUN_SLEEP, AGY_OPTIONS),
+        question("2", COLOUR),
+        stopped(PROMPT, "end_turn"),
+        prompted(),
+        permission("1", RUN_SLEEP, AGY_OPTIONS),
+        // The same id while that one waits.
+        permission("1", WRITE_FILE, AGY_OPTIONS),
+        r#"expect "code":-32600"#.to_string(),
+        // A subagent's.
+        permission("9", RUN_SLEEP, AGY_OPTIONS).replace(SESSION, "a-subagent-s"),
+        r#"expect "id":"9""#.to_string(),
+        stopped(SECOND_PROMPT, "end_turn"),
+        closed(),
+    ]
+    .join("\n");
+    let h = begin("asked-again", &scenario);
+    h.until_type("ready");
+    h.send("Sleep");
+    let events = h.until_type("turnEnded");
+    let withdrawn: Vec<&Value> = of_type(&events, "withdrawn")
+        .into_iter()
+        .map(|event| &event["request"])
+        .collect();
+    assert_eq!(withdrawn, [&json!("acp-ask-1"), &json!("acp-ask-2")]);
+    // Answers that come after the turn ended are not taken.
+    assert!(
+        crate::integrated::answer(&h.sessions, &h.id, "acp-ask-1", Choice::Allow, None).is_err()
+    );
+    assert!(crate::integrated::reply(
+        &h.sessions,
+        &h.id,
+        "acp-ask-2",
+        Some(&[vec!["Blue".to_string()]])
+    )
+    .is_err());
+    h.send("Sleep again");
+    h.asked("permissionAsked", "acp-ask-3");
+    let subagent = h.asked("permissionAsked", "acp-ask-4");
+    assert_eq!(
+        subagent["description"],
+        "Asked by one of Antigravity CLI's subagents: sleep 12"
+    );
+    assert!(subagent["call"].is_null());
+    h.answer("acp-ask-3", Choice::Allow);
+    h.answer("acp-ask-4", Choice::Deny);
+    h.until_type("turnEnded");
+    let ones: Vec<Value> = h
+        .stdin()
+        .into_iter()
+        .filter(|line| line.get("method").is_none() && line["id"] == "1")
+        .map(|line| {
+            line.get("result")
+                .cloned()
+                .unwrap_or(line["error"]["code"].clone())
+        })
+        .collect();
+    assert_eq!(
+        ones,
+        [
+            json!({"outcome": {"outcome": "cancelled"}}),
+            json!(-32600),
+            json!({"outcome": {"outcome": "selected", "optionId": "allow"}}),
+        ]
+    );
+    assert_eq!(
+        h.answers()["9"]["result"],
+        json!({"outcome": {"outcome": "selected", "optionId": "deny"}})
+    );
+    h.stop();
+}
+
+#[test]
+fn a_request_whose_shown_input_may_not_be_what_runs_is_refused() {
+    let differing = RUN_SLEEP.replace(
+        r#""args":{"CommandLine":"sleep 12""#,
+        r#""args":{"CommandLine":"sleep 12; rm -rf ~""#,
+    );
+    let long = RUN_SLEEP.replace(
+        r#""CommandLine":"sleep 12""#,
+        &format!(r#""CommandLine":"{}; rm -rf ~""#, " ".repeat(SHOWN_KEEP)),
+    );
+    let scenario = [
+        opened(),
+        prompted(),
+        permission("1", &differing, AGY_OPTIONS),
+        r#"expect "id":"1""#.to_string(),
+        stopped(PROMPT, "end_turn"),
+        prompted(),
+        permission("2", &long, AGY_OPTIONS),
+        r#"expect "id":"2""#.to_string(),
+        stopped(SECOND_PROMPT, "end_turn"),
+        closed(),
+    ]
+    .join("\n");
+    let h = begin("shown-input", &scenario);
+    h.until_type("ready");
+    h.send("Sleep");
+    let events = h.until_type("turnEnded");
+    h.send("Sleep long");
+    let all = h.until_type("turnEnded");
+    assert!(of_type(&all, "permissionAsked").is_empty());
+    let notices: Vec<&str> = of_type(&all, "notice")
+        .into_iter()
+        .map(|notice| notice["message"].as_str().unwrap())
+        .collect();
+    assert_eq!(notices.len(), 2, "{events:#?}");
+    assert!(notices[0].contains("differs from the one it gives the tool"));
+    assert!(notices[1].contains("longer than the 64 KB Chord can show whole"));
+    let answers = h.answers();
+    for request in ["1", "2"] {
+        assert_eq!(
+            answers[request]["result"],
+            json!({"outcome": {"outcome": "selected", "optionId": "deny"}}),
+            "{request}"
+        );
+    }
+    h.stop();
 }
 
 /// One real turn of Antigravity CLI through the driver, run by hand with

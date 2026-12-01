@@ -11,8 +11,9 @@
 //!
 //! What differs between agents that speak it is a [`Profile`]: the command
 //! that starts one, its environment, which of the optional methods to use,
-//! the `_meta` it understands (which nothing sends yet), and what it does
-//! with a prompt sent while a turn runs.
+//! the `_meta` it understands (which nothing sends yet), what it does with
+//! a prompt sent while a turn runs, its modes, how it is held to reading
+//! only, and how it says a turn failed where the protocol does not.
 //!
 //! The client offers the agent no file system and no terminal: the agent
 //! reads and writes files and runs commands itself, in the folder it was
@@ -21,12 +22,27 @@
 //! each command would run in the same folder with the same rights, so
 //! either would only move the agent's own work through this side.
 //!
-//! The agent's requests of the client are answered at once. A permission
-//! request is refused with the agent's own option for a refusal, or
-//! cancelled where it offers none; it is never allowed. Anything else the
-//! client was not offered is told it is not handled.
+//! The agent's permission requests and question forms are put to the user
+//! (see [`asks`]), but for those the session holds back itself: an edit
+//! while it reads only, a command that hands the work over while a gate of
+//! its team's run holds it, and a request the driver cannot read or map
+//! to a refusal, or whose shown input may not be what runs. Those are
+//! refused, or cancelled, at once; no path allows what the user did not.
+//! A request that comes with no turn running, or in one being stopped, is
+//! answered `cancelled` without asking, as is one still open when its
+//! turn stops, when the session stops, or when the agent withdraws it.
+//! Anything else the client was not offered is told it is not handled.
+//!
+//! The model, the mode and the effort are the agent's config options (see
+//! [`config`]). The profile's mode table says which of the agent's modes
+//! Chord starts, switches to and keeps; a mode outside it is never set by
+//! Chord and is told as unknown. Agents reset the three on a resume, so
+//! the driver sets them again from what Chord holds before it says the
+//! session is ready, and with it before the first prompt. A session whose
+//! agent cannot be put on the mode it is to be on, and is on one that may
+//! allow more, does not begin.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -34,14 +50,37 @@ use serde_json::{json, Map, Value};
 
 use crate::acp_rpc::{self, Incoming, Rpc, RpcError, AUTH_REQUIRED, METHOD_NOT_FOUND, NOT_FOUND};
 use crate::adapter::{
-    prepare_process, process, CONVERSATION_VIEW, ORCHESTRATOR_ROLE, ROLE_VAR, SESSION_VAR, VIEW_VAR,
+    prepare_process, process, PermissionMode, CONVERSATION_VIEW, ORCHESTRATOR_ROLE, ROLE_VAR,
+    SESSION_VAR, VIEW_VAR,
 };
 use crate::env::find_on_path;
 use crate::integrated::{
     ChangeKind, Choice, CommandInfo, Control, Driver, ErrorKind, Event, FileChange, Hunk, Image,
-    Launch, MessageState, NoticeLevel, Outcome, PlanStep, Prepared, Protocol, Reading, Sending,
-    StepStatus, ToolKind, Usage, CONTENT_KEEP,
+    Launch, MessageState, ModeInfo, ModelInfo, NoticeLevel, Outcome, PlanStep, Prepared, Protocol,
+    Question, Reading, Sending, StepStatus, ToolKind, Usage, CONTENT_KEEP,
 };
+
+#[path = "acp_asks.rs"]
+mod asks;
+#[path = "acp_config.rs"]
+mod config;
+
+use config::{Config, Setting};
+
+/// The most permission requests and questions that wait for the user at
+/// once; one past it is refused or declined.
+const ASKED_KEEP: usize = 32;
+
+/// The longest command a permission request may run to be put to the user:
+/// as much of each string of a tool's input as the window is given.
+const SHOWN_KEEP: usize = crate::integrated::OUTPUT_KEEP;
+
+/// How much of the agent's last message of a turn is kept, to read a
+/// failure the agent says only in words.
+const SAID_KEEP: usize = 4096;
+
+/// How much of the agent's words a notice shows.
+const NOTICE_KEEP: usize = 4096;
 
 /// The protocol version this side speaks.
 const PROTOCOL_VERSION: u64 = 1;
@@ -96,6 +135,20 @@ pub struct Meta {
     pub system_prompt_append: Option<&'static [&'static str]>,
 }
 
+/// How an agent is held to reading only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadsOnly {
+    /// By a mode of its own that never edits the project, which the
+    /// session is switched to while it reads only and back after. The
+    /// mode the user chose stays the session's mode meanwhile. An edit
+    /// the agent asks about is refused as well.
+    Mode(&'static str),
+    /// By refusing every edit the agent asks about. It holds only in a
+    /// mode in which the agent asks before each edit, and nothing checks
+    /// that the agent is in one; no profile is held this way.
+    RefusingEdits,
+}
+
 /// What differs between agents that speak ACP.
 ///
 /// The core gives up on a message the agent has not named within its
@@ -117,6 +170,25 @@ pub struct Profile {
     pub busy: Busy,
     pub uses: Uses,
     pub meta: Meta,
+    /// The harness's mode table: the agent's modes Chord knows, which of
+    /// them it starts and switches to, and in what words.
+    pub modes: &'static [PermissionMode],
+    pub reads_only: ReadsOnly,
+    /// The modes in which the agent asks before it runs a command, so that
+    /// a push a gate of the team's run holds reaches the permission path.
+    /// In any other the agent may push without asking. Even in these, a
+    /// command the user's own rules for the agent allow runs unasked.
+    pub asks_commands: &'static [&'static str],
+    /// The keys of a tool's input that name the file it writes, where the
+    /// agent has such keys. The path the user is shown is taken from the
+    /// call's diffs, else from these, before the places the call names.
+    pub path_keys: &'static [&'static str],
+    /// How the agent says a turn failed where it answers the prompt as an
+    /// ordinary end: a message beginning with this, and no usage on the
+    /// answer. No part of the protocol says so, so a check of the agent's
+    /// contract must watch it. None where the agent fails a turn only by
+    /// an error answer.
+    pub failed_text: Option<&'static str>,
 }
 
 /// An agent that speaks ACP, as its profile describes it.
@@ -194,13 +266,67 @@ impl Protocol for Acp {
     }
 }
 
+/// The model, the mode, the effort and the efforts the model takes, as
+/// the window is told them.
+type Told = (Option<String>, Option<String>, Option<String>, Vec<String>);
+
 /// A request this side sent, by what its answer means.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Sent {
     Initialize,
     Open(Opening),
     Prompt,
+    /// A change of the model, the mode or the effort to a value, and who
+    /// waits on it.
+    Set(Setting, Why, String),
     Close,
+}
+
+/// Why a setting is changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Why {
+    /// To what Chord holds, as the session opens.
+    Opening,
+    /// The user asked, and waits for the reply under the request's id.
+    Asked,
+    /// Reading only was turned on or off; the reply waits likewise.
+    ReadsOnly(bool),
+    /// The agent left the mode that holds reading only, and is put back.
+    HeldBack,
+}
+
+/// A request of the agent's that waits for the user, under the agent's
+/// own id for it.
+#[derive(Debug)]
+struct Asked {
+    id: Value,
+    asking: Asking,
+}
+
+#[derive(Debug)]
+enum Asking {
+    /// What the request offers, and whether it asks to switch the mode.
+    Permission {
+        options: asks::Options,
+        switches: bool,
+    },
+    Question {
+        form: asks::Form,
+        questions: Vec<Question>,
+    },
+}
+
+impl Asked {
+    /// The answer for when nobody will answer: the request cancelled.
+    fn cancelled(&self) -> String {
+        acp_rpc::answer(
+            &self.id,
+            match self.asking {
+                Asking::Permission { .. } => asks::cancelled(),
+                Asking::Question { .. } => asks::dismissed(),
+            },
+        )
+    }
 }
 
 /// How the conversation is opened.
@@ -254,6 +380,19 @@ struct Turn {
     error: Option<String>,
     usage: Option<Usage>,
     since: Instant,
+    /// The agent's last message in it, as far as it is kept.
+    said: String,
+    /// The prompt the turn went on in when the team's run held its stop,
+    /// once it did.
+    held: Option<i64>,
+    /// Whether the turn is being stopped: `session/cancel` went, and the
+    /// agent has not answered its prompts yet.
+    cancelling: bool,
+    /// Whether the user allowed the agent to switch its mode in it.
+    switch_allowed: bool,
+    /// Whether `error` is a failure the agent said only in words, which a
+    /// later answer with usage shows the turn went on past.
+    failed_in_words: bool,
 }
 
 /// Text or thinking streaming in one block.
@@ -289,9 +428,47 @@ struct AcpDriver {
     /// The agent's id for the conversation, once it has one.
     session: Option<String>,
     ready: bool,
-    model: Option<String>,
-    mode: Option<String>,
-    effort: Option<String>,
+    /// The settings still to make before the session is ready.
+    opening: VecDeque<Setting>,
+    /// What the agent said when it did not take the mode it is to open
+    /// on.
+    mode_refused: Option<String>,
+    /// The model, the mode and the effort as the agent last said them.
+    config: Config,
+    /// What Chord holds the session to: the start's, then each change the
+    /// user or the agent made. Set again after the agent resets them.
+    /// The mode is one of the profile's table; the agent's own changes of
+    /// it are kept only where they allow no more, or the user allowed
+    /// them.
+    wanted_model: Option<String>,
+    wanted_mode: Option<String>,
+    wanted_effort: Option<String>,
+    /// The efforts each model takes, as the agent said them while on it.
+    efforts: HashMap<String, Vec<String>>,
+    /// The settings as last told to the window.
+    told: Option<Told>,
+    /// The mode the agent raised itself to, once the conversation was told.
+    raised: Option<String>,
+    reads_only: bool,
+    /// Whether the agent left the mode that holds reading only and could
+    /// not be put back: nothing is sent to it until it is back.
+    unheld: bool,
+    /// The core's home and the session's token, where a team's run it
+    /// leads or is in may hold its stop or a push.
+    run: Option<(PathBuf, String)>,
+    /// Whether the conversation was told that a push may go unasked in
+    /// the agent's mode while the run holds handing over, since it last
+    /// was not so.
+    unheld_told: bool,
+    /// The agent's requests that wait for the user, by the key the window
+    /// answers them under: the driver's own, never used again, since the
+    /// agent may use an id again once its request is answered.
+    asked: BTreeMap<String, Asked>,
+    /// How many requests were put to the user.
+    asks: u64,
+    /// Requests answered `cancelled` as a turn was stopped, still to be
+    /// told as withdrawn.
+    withdrawn: Vec<String>,
     commands: Vec<CommandInfo>,
     title: Option<String>,
     context: (Option<u64>, Option<u64>),
@@ -307,7 +484,8 @@ struct AcpDriver {
     /// those that have.
     calls: HashMap<String, Call>,
     finished: HashSet<String>,
-    /// The permission requests refused in the running turn.
+    /// The agent's requests turned down without asking in the running
+    /// turn.
     refusals: u64,
     skipped_head: Vec<u8>,
     skipped_tail: Vec<u8>,
@@ -329,9 +507,28 @@ impl AcpDriver {
             version: None,
             session: None,
             ready: false,
-            model: None,
-            mode: None,
-            effort: None,
+            opening: VecDeque::new(),
+            mode_refused: None,
+            config: Config::default(),
+            wanted_model: launch.model.map(str::to_string),
+            wanted_mode: launch
+                .mode
+                .filter(|mode| table(profile, mode).is_some_and(|mode| mode.startable))
+                .map(str::to_string),
+            wanted_effort: launch.effort.map(str::to_string),
+            efforts: HashMap::new(),
+            told: None,
+            raised: None,
+            reads_only: launch.reads_only,
+            unheld: false,
+            run: launch
+                .home
+                .zip(launch.token)
+                .map(|(home, token)| (home.to_path_buf(), token.to_string())),
+            unheld_told: false,
+            asked: BTreeMap::new(),
+            asks: 0,
+            withdrawn: vec![],
             commands: vec![],
             title: None,
             context: (None, None),
@@ -416,29 +613,532 @@ impl AcpDriver {
             ));
             return;
         };
-        self.session = Some(session.clone());
-        self.mode = text(&result["modes"]["currentModeId"]);
-        for option in result["configOptions"].as_array().into_iter().flatten() {
-            let current = text(&option["currentValue"]);
-            match option["category"].as_str().or(option["id"].as_str()) {
-                Some("model") => self.model = current,
-                Some("thought_level") => self.effort = current,
-                _ => {}
+        self.session = Some(session);
+        self.config.options(&result["configOptions"]);
+        self.config.modes(&result["modes"]);
+        self.remember_efforts();
+        // The model first, since the efforts offered depend on it.
+        self.opening = VecDeque::from([Setting::Model, Setting::Effort, Setting::Mode]);
+        self.open_on(out);
+    }
+
+    /// Makes the next setting the session opens with that differs from
+    /// what the agent is on, or, once none is left, says it is ready.
+    fn open_on(&mut self, out: &mut Reading) {
+        while let Some(setting) = self.opening.pop_front() {
+            if let Some(value) = self.target(setting) {
+                if let Some((line, _)) = self.set(setting, &value, Why::Opening) {
+                    out.writes.push(line);
+                    return;
+                }
             }
         }
+        if !self.opened_mode(out) {
+            return;
+        }
+        // With no mode chosen, the one the agent opened on is held, but
+        // for the mode that holds reading only.
+        if self.wanted_mode.is_none() && self.held_by_mode().is_none() {
+            self.wanted_mode = self
+                .config
+                .current(Setting::Mode)
+                .filter(|mode| table(self.profile, mode).is_some());
+        }
         self.ready = true;
-        out.events.push(Event::Ready {
-            session_id: session,
-            model: self.model.clone(),
-            mode: self.mode.clone(),
-            effort: self.effort.clone(),
+        let ready = self.ready_event();
+        out.events.push(ready);
+        self.told = Some(self.settings());
+    }
+
+    /// The value a setting is to be put on as the session opens, where it
+    /// differs from what the agent is on and the agent offers it.
+    fn target(&self, setting: Setting) -> Option<String> {
+        let wanted = match setting {
+            Setting::Model => self.wanted_model.clone(),
+            Setting::Effort => self.wanted_effort.clone(),
+            Setting::Mode => self.mode_for_agent(),
+        }?;
+        let select = self.config.select(setting)?;
+        (select.offers(&wanted) && select.current.as_deref() != Some(&wanted)).then_some(wanted)
+    }
+
+    /// Whether the session may go on in the mode the agent opened on. One
+    /// other than the mode it is to be on goes on with a notice where it
+    /// allows less; one that allows more, or that the profile's table does
+    /// not hold, ends the start, naming both.
+    fn opened_mode(&mut self, out: &mut Reading) -> bool {
+        let refused = self.mode_refused.take();
+        let Some(wanted) = self.mode_for_agent() else {
+            return true;
+        };
+        let current = self.config.current(Setting::Mode);
+        if current.as_deref() == Some(wanted.as_str()) {
+            return true;
+        }
+        let label = self.profile.label;
+        let named = |id: &str| {
+            table(self.profile, id).map_or_else(|| format!("{id:?}"), |mode| mode.label.to_string())
+        };
+        let why = match &refused {
+            Some(error) => format!("it did not take the change: {}", cut_words(error)),
+            None => "it does not offer that mode".to_string(),
+        };
+        let holds = table(self.profile, &wanted).map(|mode| mode.standing);
+        let standing = current
+            .as_deref()
+            .and_then(|current| table(self.profile, current))
+            .map(|mode| mode.standing);
+        match (current, standing, holds) {
+            (Some(current), Some(standing), Some(holds)) if standing <= holds => {
+                out.events.push(Event::Notice {
+                    level: NoticeLevel::Warning,
+                    message: format!(
+                        "{label} is in {} mode, not in {} mode, which Chord holds this session to, since {why}. It allows less, so the session goes on in it.",
+                        named(&current),
+                        named(&wanted)
+                    ),
+                });
+                true
+            }
+            (current, ..) => {
+                let current = current.map_or_else(
+                    || "a mode it does not say".to_string(),
+                    |current| format!("{} mode", named(&current)),
+                );
+                out.fatal = Some((
+                    ErrorKind::Agent,
+                    format!(
+                        "{label} could not be put in {} mode, which Chord holds this session to, since {why}. It is in {current}, which may allow more, so the session does not go on.",
+                        named(&wanted)
+                    ),
+                ));
+                false
+            }
+        }
+    }
+
+    /// The mode the agent is to be on: the one that holds reading only
+    /// while the session reads only and the profile holds it by a mode,
+    /// else the one Chord holds.
+    fn mode_for_agent(&self) -> Option<String> {
+        match (self.reads_only, self.profile.reads_only) {
+            (true, ReadsOnly::Mode(mode)) => Some(mode.to_string()),
+            _ => self.wanted_mode.clone(),
+        }
+    }
+
+    /// Whether the session reads only by the agent's own mode for it.
+    fn held_by_mode(&self) -> Option<&'static str> {
+        match (self.reads_only, self.profile.reads_only) {
+            (true, ReadsOnly::Mode(mode)) => Some(mode),
+            _ => None,
+        }
+    }
+
+    /// The line that changes a setting, remembered with why. None where
+    /// the agent gives no way to change it.
+    fn set(&mut self, setting: Setting, value: &str, why: Why) -> Option<(String, i64)> {
+        let session = self.session.clone()?;
+        let select = self.config.select(setting)?;
+        let (method, params) = if setting == Setting::Mode && self.config.modes_of_old {
+            (
+                "session/set_mode",
+                json!({ "sessionId": session, "modeId": value }),
+            )
+        } else {
+            (
+                "session/set_config_option",
+                json!({ "sessionId": session, "configId": select.id, "value": value }),
+            )
+        };
+        Some(
+            self.rpc
+                .request(method, params, Sent::Set(setting, why, value.to_string())),
+        )
+    }
+
+    /// The answer to a change of a setting.
+    fn set_answered(
+        &mut self,
+        id: i64,
+        (setting, why, value): (Setting, Why, String),
+        outcome: Result<Value, RpcError>,
+        out: &mut Reading,
+    ) {
+        let label = self.profile.label;
+        let error = match &outcome {
+            // An answer that does not list the options again, as
+            // `session/set_mode`'s does not, says the change was made.
+            Ok(result) if result["configOptions"].is_array() => {
+                self.config.options(&result["configOptions"]);
+                None
+            }
+            Ok(_) => {
+                self.config.reported(setting, &value);
+                None
+            }
+            Err(error) => Some(error.said()),
+        };
+        self.remember_efforts();
+        match why {
+            Why::Opening if setting == Setting::Mode => {
+                self.mode_refused = error;
+                self.open_on(out);
+            }
+            Why::Opening => {
+                if let Some(error) = error {
+                    out.events.push(Event::Notice {
+                        level: NoticeLevel::Warning,
+                        message: format!(
+                            "{label} did not take the {} Chord holds this session to: {}",
+                            setting.named(),
+                            cut_words(&error)
+                        ),
+                    });
+                }
+                self.open_on(out);
+            }
+            Why::Asked => {
+                if setting == Setting::Mode && error.is_none() {
+                    self.wanted_mode = Some(value);
+                }
+                let reply = match error {
+                    None => Ok(json!({ setting.named(): self.config.current(setting) })),
+                    Some(error) => Err(error),
+                };
+                out.replies.push((id.to_string(), reply));
+                self.reported(out);
+            }
+            Why::ReadsOnly(on) => {
+                let reply = match error {
+                    None => {
+                        out.events.push(Event::ReadsOnly { on });
+                        Ok(json!({ "readsOnly": on }))
+                    }
+                    Some(error) => {
+                        self.reads_only = !on;
+                        Err(error)
+                    }
+                };
+                out.replies.push((id.to_string(), reply));
+                self.reported(out);
+            }
+            Why::HeldBack => {
+                if let Some(error) = error {
+                    self.unheld = true;
+                    out.events.push(Event::Notice {
+                        level: NoticeLevel::Warning,
+                        message: format!(
+                            "{label} could not be put back in the mode that keeps this session reading only: {}. Chord stopped the turn, and sends {label} nothing until reading only is turned off or it is back in that mode.",
+                            cut_words(&error)
+                        ),
+                    });
+                    out.writes.extend(self.interrupt());
+                    for request in std::mem::take(&mut self.withdrawn) {
+                        out.events.push(Event::Withdrawn { request });
+                    }
+                }
+                self.reported(out);
+            }
+        }
+    }
+
+    /// Keeps the efforts of the model the agent is on, as it offers them
+    /// now.
+    fn remember_efforts(&mut self) {
+        let (Some(model), Some(effort)) = (&self.config.model, &self.config.effort) else {
+            return;
+        };
+        if let Some(current) = model.current.as_ref().filter(|m| model.offers(m)) {
+            self.efforts.insert(current.clone(), effort.values());
+        }
+    }
+
+    /// The mode as the window is told it: the one Chord holds while the
+    /// session reads only by a mode of the agent's, which the agent is in
+    /// or is put back in; else the agent's own, where it is one of the
+    /// table's; unknown otherwise.
+    fn told_mode(&self) -> Option<String> {
+        let current = self.config.current(Setting::Mode)?;
+        if self.held_by_mode().is_some() {
+            return self.wanted_mode.clone();
+        }
+        table(self.profile, &current).map(|mode| mode.id.to_string())
+    }
+
+    fn settings(&self) -> Told {
+        (
+            self.config.current(Setting::Model),
+            self.told_mode(),
+            self.config.current(Setting::Effort),
+            self.config
+                .effort
+                .as_ref()
+                .map(config::Select::values)
+                .unwrap_or_default(),
+        )
+    }
+
+    fn ready_event(&self) -> Event {
+        let (model, mode, effort, efforts) = self.settings();
+        let models = self
+            .config
+            .model
+            .iter()
+            .flat_map(|select| &select.values)
+            .map(|known| ModelInfo {
+                value: known.value.clone(),
+                name: known.name.clone(),
+                description: known.description.clone(),
+                efforts: self.efforts.get(&known.value).cloned().unwrap_or_default(),
+                effort_descriptions: Default::default(),
+                resolved: None,
+                is_default: false,
+            })
+            .collect();
+        let modes = self
+            .config
+            .mode
+            .iter()
+            .flat_map(|select| &select.values)
+            .filter_map(|known| table(self.profile, &known.value).filter(|mode| mode.startable))
+            .map(ModeInfo::from)
+            .collect();
+        Event::Ready {
+            session_id: self.session.clone().unwrap_or_default(),
+            model,
+            mode,
+            effort,
             version: self.version.clone(),
-            models: vec![],
-            modes: vec![],
-            efforts: vec![],
+            models,
+            modes,
+            efforts,
             commands: self.commands.clone(),
             default_model: None,
+        }
+    }
+
+    /// The agent said its settings again, of its own or for a change. What
+    /// it is on now is what Chord holds; a mode left while the session
+    /// reads only by a mode is set back. The window is told what changed.
+    fn reported(&mut self, out: &mut Reading) {
+        self.remember_efforts();
+        if !self.ready {
+            return;
+        }
+        let current = self.config.current(Setting::Mode);
+        match self.held_by_mode() {
+            Some(held) if current.as_deref() == Some(held) => self.unheld = false,
+            Some(held) if current.is_some() => {
+                // Not again once it could not be: reading only turned on
+                // again tries again.
+                let setting_back = self.rpc_waits_on_mode() || self.unheld;
+                if !setting_back {
+                    if let Some((line, _)) = self.set(Setting::Mode, held, Why::HeldBack) {
+                        out.writes.push(line);
+                        out.events.push(Event::Notice {
+                            level: NoticeLevel::Warning,
+                            message: format!(
+                                "{} left the mode that keeps this session reading only, so Chord puts it back.",
+                                self.profile.label
+                            ),
+                        });
+                    }
+                }
+            }
+            Some(_) => {}
+            None => self.adopt_mode(current, out),
+        }
+        if let Some(model) = self.config.current(Setting::Model) {
+            self.wanted_model = Some(model);
+        }
+        if let Some(effort) = self.config.current(Setting::Effort) {
+            self.wanted_effort = Some(effort);
+        }
+        if self.turn.as_ref().is_some_and(|turn| turn.started) {
+            self.tell_unheld(out);
+        }
+        let now = self.settings();
+        if self.told.as_ref() != Some(&now) {
+            let (model, mode, effort, efforts) = now.clone();
+            self.told = Some(now);
+            out.events.push(Event::Configured {
+                model,
+                mode,
+                effort,
+                efforts,
+            });
+        }
+    }
+
+    /// A mode of the table the agent is on, of its own: kept as the one
+    /// Chord holds where it allows no more than that one, or where the user
+    /// allowed a switch in this turn. Otherwise the conversation is told,
+    /// once, and Chord keeps its own mode for when the session goes on.
+    fn adopt_mode(&mut self, current: Option<String>, out: &mut Reading) {
+        let Some(mode) = current
+            .as_deref()
+            .and_then(|current| table(self.profile, current))
+        else {
+            return;
+        };
+        let asked = self.rpc.waiting_for(
+            |sent| matches!(sent, Sent::Set(Setting::Mode, Why::Asked, value) if value == mode.id),
+        );
+        let allowed = asked || self.turn.as_ref().is_some_and(|turn| turn.switch_allowed);
+        let raised = self
+            .wanted_mode
+            .as_deref()
+            .and_then(|wanted| table(self.profile, wanted))
+            .filter(|held| !allowed && mode.standing > held.standing);
+        let Some(held) = raised else {
+            self.wanted_mode = Some(mode.id.to_string());
+            self.raised = None;
+            return;
+        };
+        if self.raised.as_deref() != Some(mode.id) {
+            self.raised = Some(mode.id.to_string());
+            out.events.push(Event::Notice {
+                level: NoticeLevel::Warning,
+                message: format!(
+                    "{} switched itself to {} mode, which allows more than {} mode, which Chord holds this session to. Chord keeps {} mode for when the session goes on.",
+                    self.profile.label, mode.label, held.label, held.label,
+                ),
+            });
+        }
+    }
+
+    /// A change the user asked for, sent where the agent offers the value
+    /// and is not on it already.
+    fn change(&mut self, setting: Setting, value: &str) -> Result<Sending, String> {
+        let label = self.profile.label;
+        let named = setting.named();
+        if !self.ready {
+            return Err(format!("{label} is not ready yet"));
+        }
+        let select = self
+            .config
+            .select(setting)
+            .ok_or_else(|| format!("{label} offers no {named} to change"))?;
+        if !select.offers(value) {
+            return Err(format!("{label} does not offer the {named} {value:?}"));
+        }
+        if select.current.as_deref() == Some(value) {
+            return Ok(Sending::Local {
+                reply: json!({ named: value }),
+                events: vec![],
+            });
+        }
+        let (line, id) = self
+            .set(setting, value, Why::Asked)
+            .ok_or_else(|| format!("{label} has no conversation yet"))?;
+        Ok(Sending::Request {
+            line,
+            key: id.to_string(),
+        })
+    }
+
+    /// A mode the user chose, one of the table's that Chord switches to.
+    /// While the session reads only by a mode of the agent's, it is held
+    /// and set once reading only is off.
+    fn change_mode(&mut self, value: &str) -> Result<Sending, String> {
+        let label = self.profile.label;
+        if !self.ready {
+            return Err(format!("{label} is not ready yet"));
+        }
+        if !table(self.profile, value).is_some_and(|mode| mode.startable) {
+            return Err(format!("{value:?} is not a mode Chord runs {label} in"));
+        }
+        if !self
+            .config
+            .mode
+            .as_ref()
+            .is_some_and(|mode| mode.offers(value))
+        {
+            return Err(format!("{label} does not offer the mode {value:?}"));
+        }
+        if self.held_by_mode().is_some() {
+            self.wanted_mode = Some(value.to_string());
+            let mut out = Reading::default();
+            self.reported(&mut out);
+            return Ok(Sending::Local {
+                reply: json!({ "mode": value }),
+                events: out.events,
+            });
+        }
+        self.change(Setting::Mode, value)
+    }
+
+    /// Reading only on or off. Edits the agent asks to make are refused
+    /// while it is on; where the profile holds it by a mode, the agent is
+    /// switched to that mode and back to the one Chord holds.
+    fn change_reads_only(&mut self, on: bool) -> Sending {
+        let label = self.profile.label;
+        let was = self.reads_only;
+        self.reads_only = on;
+        if !on {
+            self.unheld = false;
+        }
+        let local = |events: Vec<Event>| Sending::Local {
+            reply: json!({ "readsOnly": on }),
+            events,
+        };
+        let ReadsOnly::Mode(mode) = self.profile.reads_only else {
+            return local(vec![Event::ReadsOnly { on }]);
+        };
+        // Before the session is ready, the opening sets the mode. Turned
+        // on again, it puts back an agent that could not be put back.
+        if !self.ready || (was == on && !(on && self.unheld)) {
+            return local(vec![Event::ReadsOnly { on }]);
+        }
+        let target = if on {
+            Some(mode.to_string())
+        } else {
+            self.wanted_mode.clone().or_else(|| {
+                self.profile
+                    .modes
+                    .iter()
+                    .find(|mode| mode.asks_first)
+                    .map(|mode| mode.id.to_string())
+            })
+        };
+        let offered = target.filter(|target| {
+            self.config
+                .mode
+                .as_ref()
+                .is_some_and(|select| select.offers(target))
         });
+        let Some(target) = offered else {
+            let mut events = vec![Event::ReadsOnly { on }];
+            if on {
+                events.push(Event::Notice {
+                    level: NoticeLevel::Warning,
+                    message: format!(
+                        "{label} offers no {mode:?} mode, so reading only holds only by refusing the edits it asks to make."
+                    ),
+                });
+            }
+            return local(events);
+        };
+        if self.config.current(Setting::Mode).as_deref() == Some(target.as_str()) {
+            let mut out = Reading::default();
+            self.reported(&mut out);
+            out.events.insert(0, Event::ReadsOnly { on });
+            return local(out.events);
+        }
+        match self.set(Setting::Mode, &target, Why::ReadsOnly(on)) {
+            Some((line, id)) => Sending::Request {
+                line,
+                key: id.to_string(),
+            },
+            None => local(vec![Event::ReadsOnly { on }]),
+        }
+    }
+
+    /// Whether a change of the mode is on its way to the agent.
+    fn rpc_waits_on_mode(&self) -> bool {
+        self.rpc
+            .waiting_for(|sent| matches!(sent, Sent::Set(Setting::Mode, ..)))
     }
 
     /// The session cannot begin: the request that opens it failed.
@@ -473,6 +1173,7 @@ impl AcpDriver {
             out.events.push(Event::TurnStarted {
                 messages: turn.messages.clone(),
             });
+            self.tell_unheld(out);
         }
     }
 
@@ -515,8 +1216,29 @@ impl AcpDriver {
                 }
                 return;
             }
-            Err(error) => turn.error = Some(error.said()),
+            // The turn went on for the team's run, and ended before that
+            // as done.
+            Err(_) if turn.held == Some(id) => {}
+            Err(error) => {
+                turn.error = Some(error.said());
+                turn.failed_in_words = false;
+            }
             Ok(result) => {
+                // An agent that says a turn failed only in words ends it
+                // as usual, but without usage.
+                let failed = self.profile.failed_text.filter(|failed| {
+                    result["stopReason"] == "end_turn"
+                        && !result["usage"].is_object()
+                        && turn.said.trim_start().starts_with(failed)
+                });
+                if failed.is_some() {
+                    turn.error = Some(turn.said.trim().to_string());
+                    turn.failed_in_words = true;
+                } else if turn.failed_in_words && result["usage"].is_object() {
+                    // A later answer with usage: the turn went on.
+                    turn.error = None;
+                    turn.failed_in_words = false;
+                }
                 let (taken, waiting) = std::mem::take(&mut turn.steered)
                     .into_iter()
                     .partition(|(sent, _)| *sent >= id);
@@ -542,12 +1264,80 @@ impl AcpDriver {
         }
     }
 
+    /// Keeps a turn that ended done going, once, while the team's run holds
+    /// the session's stop: the agent is told what holds it in a prompt of
+    /// the same turn. Whether it did.
+    fn hold(&mut self, out: &mut Reading) -> bool {
+        let Some(turn) = self.turn.as_ref() else {
+            return false;
+        };
+        let done = turn.error.is_none() && matches!(turn.stop.as_deref(), Some("end_turn") | None);
+        if !done || turn.held.is_some() {
+            return false;
+        }
+        let Some(held) = self
+            .run
+            .as_ref()
+            .and_then(|(home, token)| crate::run::stop_held(home, token))
+        else {
+            return false;
+        };
+        let Some(session) = self.session.clone() else {
+            return false;
+        };
+        let (line, id) = self.rpc.request(
+            "session/prompt",
+            json!({ "sessionId": session, "prompt": [{ "type": "text", "text": held }] }),
+            Sent::Prompt,
+        );
+        let turn = self.turn.as_mut().expect("the turn");
+        turn.open.insert(id);
+        turn.held = Some(id);
+        turn.stop = None;
+        out.writes.push(line);
+        true
+    }
+
+    /// Says once, at a turn's start, that the team's run holds handing the
+    /// work over while the agent is in a mode in which it runs commands
+    /// without asking, so a push may go past the hold.
+    fn tell_unheld(&mut self, out: &mut Reading) {
+        let unasked = self
+            .config
+            .current(Setting::Mode)
+            .is_some_and(|mode| !self.profile.asks_commands.contains(&mode.as_str()));
+        let held = unasked
+            && self
+                .run
+                .as_ref()
+                .and_then(|(home, token)| crate::run::hand_over_held(home, token))
+                .is_some();
+        if held && !self.unheld_told {
+            out.events.push(Event::Notice {
+                level: NoticeLevel::Warning,
+                message: format!(
+                    "The team's run holds handing the work over, and in this mode {} runs commands without asking, so Chord cannot hold a push back. Switch to a mode that asks first to have it held.",
+                    self.profile.label
+                ),
+            });
+        }
+        self.unheld_told = held;
+    }
+
     fn end_turn(&mut self, out: &mut Reading) {
         self.begin(out);
         self.close_block(out);
+        if self.hold(out) {
+            return;
+        }
         let Some(turn) = self.turn.take() else {
             return;
         };
+        // Nothing answers what the agent still asks once its turn is over.
+        for (request, asked) in std::mem::take(&mut self.asked) {
+            out.writes.push(asked.cancelled());
+            out.events.push(Event::Withdrawn { request });
+        }
         let (outcome, said) = match (&turn.error, turn.stop.as_deref()) {
             (Some(error), _) => (Outcome::Failed, Some(error.clone())),
             (None, Some("end_turn") | None) => (Outcome::Done, None),
@@ -573,7 +1363,7 @@ impl AcpDriver {
             out.events.push(Event::Notice {
                 level: NoticeLevel::Warning,
                 message: format!(
-                    "Chord refused {} more permission requests of {}'s in this turn.",
+                    "Chord turned down {} more requests of {}'s in this turn.",
                     self.refusals - 1,
                     self.profile.label
                 ),
@@ -613,6 +1403,11 @@ impl AcpDriver {
             error: None,
             usage: None,
             since: Instant::now(),
+            said: String::new(),
+            held: None,
+            cancelling: false,
+            switch_allowed: false,
+            failed_in_words: false,
         });
         Some(line)
     }
@@ -677,7 +1472,19 @@ impl AcpDriver {
                     .filter(|title| !title.is_empty());
                 if let Some(title) = title.filter(|title| self.title.as_ref() != Some(title)) {
                     self.title = Some(title.clone());
-                    out.events.push(Event::Titled { title });
+                    out.events.push(Event::AgentTitled { title });
+                }
+                return;
+            }
+            "config_option_update" => {
+                self.config.options(&update["configOptions"]);
+                self.reported(out);
+                return;
+            }
+            "current_mode_update" => {
+                if let Some(mode) = text(&update["currentModeId"]) {
+                    self.config.reported(Setting::Mode, &mode);
+                    self.reported(out);
                 }
                 return;
             }
@@ -749,6 +1556,17 @@ impl AcpDriver {
                 message,
                 text: String::new(),
             });
+        }
+        if !thinking {
+            if let Some(turn) = self.turn.as_mut() {
+                if !same {
+                    turn.said.clear();
+                }
+                if turn.said.len() < SAID_KEEP {
+                    turn.said.push_str(piece);
+                    crate::integrated::cut(&mut turn.said, SAID_KEEP);
+                }
+            }
         }
         let block = self.block.as_mut().expect("a block");
         block.text.push_str(piece);
@@ -861,55 +1679,357 @@ impl AcpDriver {
     // The agent's requests of the client.
 
     fn asked(&mut self, id: Value, method: &str, params: &Value, out: &mut Reading) {
-        let line = match method {
-            "session/request_permission" => {
-                // Said once a turn: an agent that asks again and again
-                // would fill the conversation. The rest are counted at the
-                // turn's end.
-                if self.refusals == 0 {
-                    let tool = text(&params["toolCall"]["title"])
-                        .or_else(|| text(&params["toolCall"]["name"]))
-                        .map(|tool| crate::transcripts::tidy(&tool))
-                        .unwrap_or_else(|| "a tool".to_string());
-                    out.events.push(Event::Notice {
-                        level: NoticeLevel::Warning,
-                        message: format!(
-                            "{} asked to use {tool}, which Chord refused: it does not put the agent's permission requests to you in this session.",
-                            self.profile.label
-                        ),
-                    });
-                }
-                self.refusals += 1;
-                acp_rpc::answer(&id, refusal(&params["options"]))
+        if self.asked.values().any(|asked| asked.id == id) {
+            out.writes.push(acp_rpc::refuse(
+                &id,
+                acp_rpc::INVALID_REQUEST,
+                "a request of this id waits for its answer already",
+            ));
+            return;
+        }
+        // Nobody is to answer a request outside a turn, or in one being
+        // stopped: the protocol has those answered cancelled.
+        let live = self.ready && self.turn.as_ref().is_some_and(|turn| !turn.cancelling);
+        match method {
+            "session/request_permission" if !live => {
+                self.log("cancelled a permission request that came with no turn to ask in");
+                out.writes.push(acp_rpc::answer(&id, asks::cancelled()));
             }
+            "elicitation/create" if !live => {
+                self.log("cancelled a question that came with no turn to ask in");
+                out.writes.push(acp_rpc::answer(&id, asks::dismissed()));
+            }
+            "session/request_permission" => self.permission(id, params, out),
+            "elicitation/create" => self.question(id, params, out),
             _ => {
                 self.log(&format!("refused a request it was not offered, {method:?}"));
-                acp_rpc::refuse(&id, METHOD_NOT_FOUND, "not handled by Chord")
+                out.writes.push(acp_rpc::refuse(
+                    &id,
+                    METHOD_NOT_FOUND,
+                    "not handled by Chord",
+                ));
+            }
+        }
+    }
+
+    /// A new key for a request put to the user.
+    fn ask_key(&mut self) -> String {
+        self.asks += 1;
+        format!("acp-ask-{}", self.asks)
+    }
+
+    /// Whether a request is of a conversation other than this one's: a
+    /// subagent's, which the agent forwards.
+    fn foreign(&self, params: &Value) -> bool {
+        let ours = self.session.as_deref().or(self.resume.as_deref());
+        params["sessionId"]
+            .as_str()
+            .is_some_and(|of| Some(of) != ours)
+    }
+
+    /// Answers a request without asking, and says why: once a turn, since
+    /// an agent that asks again and again would fill the conversation. The
+    /// rest are counted at the turn's end.
+    fn turn_down(&mut self, line: String, why: String, out: &mut Reading) {
+        out.writes.push(line);
+        if self.refusals == 0 {
+            out.events.push(Event::Notice {
+                level: NoticeLevel::Warning,
+                message: why,
+            });
+        }
+        self.refusals += 1;
+    }
+
+    fn permission(&mut self, id: Value, params: &Value, out: &mut Reading) {
+        let label = self.profile.label;
+        let call = &params["toolCall"];
+        let call_id = text(&call["toolCallId"]);
+        let foreign = self.foreign(params);
+        let open = call_id
+            .as_ref()
+            .filter(|_| !foreign)
+            .and_then(|id| self.calls.get(id));
+        let kind = text(&call["kind"]).or_else(|| open.and_then(|open| open.kind.clone()));
+        let title = text(&call["title"]).map(|title| crate::transcripts::tidy(&title));
+        let tool = text(&call["name"])
+            .or_else(|| title.clone())
+            .map(|tool| crate::transcripts::tidy(&tool))
+            .unwrap_or_else(|| "a tool".to_string());
+        let options = match asks::options(&params["options"], label) {
+            Ok(options) => options,
+            Err(why) => {
+                let why = format!("{label} asked to use {tool}, which Chord turned down: {why}.");
+                self.turn_down(acp_rpc::answer(&id, asks::cancelled()), why, out);
+                return;
             }
         };
-        out.writes.push(line);
+        let refuse =
+            |why: &str| format!("{label} asked to use {tool}, which Chord refused: {why}.");
+        let edits = matches!(kind.as_deref(), Some("edit" | "delete" | "move"));
+        if self.reads_only && edits {
+            let why = refuse("this session reads only");
+            self.turn_down(acp_rpc::answer(&id, options.refusal()), why, out);
+            return;
+        }
+        let input = match permission_input(call, open) {
+            Ok(input) => input,
+            Err(why) => {
+                let why = refuse(why);
+                self.turn_down(acp_rpc::answer(&id, options.refusal()), why, out);
+                return;
+            }
+        };
+        let command = command_of(&input, kind.as_deref(), title.as_deref());
+        let held = command
+            .as_ref()
+            .zip(self.run.as_ref())
+            .and_then(|(command, (home, token))| crate::run::command_held(home, token, command));
+        if let Some(held) = held {
+            self.turn_down(acp_rpc::answer(&id, options.refusal()), held, out);
+            return;
+        }
+        if command.is_some_and(|command| command.len() > SHOWN_KEEP) {
+            let why = refuse(&format!(
+                "the command is longer than the {} KB Chord can show whole, and a part not shown could do anything",
+                SHOWN_KEEP / 1024
+            ));
+            self.turn_down(acp_rpc::answer(&id, options.refusal()), why, out);
+            return;
+        }
+        if self.asked.len() >= ASKED_KEEP {
+            let why = format!(
+                "{label} asked to use {tool} while {ASKED_KEEP} of its requests wait for you, so Chord refused it."
+            );
+            self.turn_down(acp_rpc::answer(&id, options.refusal()), why, out);
+            return;
+        }
+        let paths = paths_of(&input, self.profile.path_keys);
+        let mut description = match (foreign, title) {
+            (true, title) => Some(format!(
+                "Asked by one of {label}'s subagents: {}",
+                title.as_deref().unwrap_or(&tool)
+            )),
+            (false, title) => title,
+        };
+        if paths.len() > 1 {
+            let named = format!("It names more than one path: {}", paths.join(", "));
+            description = Some(match description {
+                Some(description) => format!("{description}. {named}"),
+                None => named,
+            });
+        }
+        let key = self.ask_key();
+        out.events.push(Event::PermissionAsked {
+            request: key.clone(),
+            call: call_id.filter(|_| !foreign),
+            parent: None,
+            tool,
+            input,
+            truncated: false,
+            description,
+            path: paths.into_iter().next(),
+            reads_only: self.reads_only,
+            choices: options.offers.clone(),
+        });
+        self.asked.insert(
+            key,
+            Asked {
+                id,
+                asking: Asking::Permission {
+                    options,
+                    switches: kind.as_deref() == Some("switch_mode"),
+                },
+            },
+        );
+    }
+
+    fn question(&mut self, id: Value, params: &Value, out: &mut Reading) {
+        let label = self.profile.label;
+        let read = asks::form(params).and_then(|read| {
+            if self.asked.len() >= ASKED_KEEP {
+                Err(format!("{ASKED_KEEP} of its requests wait for you"))
+            } else {
+                Ok(read)
+            }
+        });
+        let (questions, form) = match read {
+            Ok(read) => read,
+            Err(why) => {
+                let why = format!(
+                    "{label} asked something Chord cannot show, so it was declined: {why}."
+                );
+                self.turn_down(acp_rpc::answer(&id, asks::declined()), why, out);
+                return;
+            }
+        };
+        let call = text(&params["toolCallId"]).filter(|_| !self.foreign(params));
+        let key = self.ask_key();
+        out.events.push(Event::QuestionAsked {
+            request: key.clone(),
+            call,
+            parent: None,
+            questions: questions.clone(),
+        });
+        self.asked.insert(
+            key,
+            Asked {
+                id,
+                asking: Asking::Question { form, questions },
+            },
+        );
+    }
+
+    /// The agent withdrew a request of its own: it is answered cancelled, as
+    /// the protocol asks, and the window stops asking.
+    fn withdrawn(&mut self, params: &Value, out: &mut Reading) {
+        let id = &params["requestId"];
+        let found = self
+            .asked
+            .iter()
+            .find(|(_, asked)| asked.id == *id)
+            .map(|(key, _)| key.clone());
+        if let Some(asked) = found.as_ref().and_then(|key| self.asked.remove(key)) {
+            out.writes.push(asked.cancelled());
+            out.events.push(Event::Withdrawn {
+                request: found.expect("the key"),
+            });
+        }
+    }
+
+    /// Stops the running turn: `session/cancel`, then every request that
+    /// waits for the user answered cancelled, as the protocol has it. The
+    /// turn ends once the agent answers its prompts.
+    fn interrupt(&mut self) -> Vec<String> {
+        let Some(session) = self.session.clone() else {
+            return vec![];
+        };
+        let Some(turn) = self.turn.as_mut() else {
+            return vec![];
+        };
+        turn.cancelling = true;
+        let mut lines = vec![acp_rpc::notification(
+            "session/cancel",
+            json!({ "sessionId": session }),
+        )];
+        lines.extend(self.cancel_asked());
+        lines
+    }
+
+    /// Answers every request that waits for the user as cancelled; the
+    /// window is told at the next line read.
+    fn cancel_asked(&mut self) -> Vec<String> {
+        let asked = std::mem::take(&mut self.asked);
+        asked
+            .into_iter()
+            .map(|(request, asked)| {
+                self.withdrawn.push(request);
+                asked.cancelled()
+            })
+            .collect()
     }
 }
 
-/// The answer that refuses a permission request: the agent's own option
-/// for refusing this once, or else the request cancelled. Neither allows,
-/// and neither keeps a rule for later. An option id the agent gave to
-/// another kind of option as well is not picked, since it may mean allow.
-fn refusal(options: &Value) -> Value {
-    let options: Vec<&Value> = options.as_array().into_iter().flatten().collect();
-    let once = options.iter().find(|option| {
-        option["kind"] == "reject_once"
-            && option["optionId"].as_str().is_some()
-            && options.iter().all(|other| {
-                other["optionId"] != option["optionId"] || other["kind"] == "reject_once"
-            })
-    });
-    match once {
-        Some(option) => json!({
-            "outcome": { "outcome": "selected", "optionId": option["optionId"] },
-        }),
-        None => json!({ "outcome": { "outcome": "cancelled" } }),
+/// What a permission request is for, as the window is given it: the tool's
+/// input, the places it touches and the diffs it would make. A request
+/// whose `rawInput` and `args` both hold an input, and differ, is not
+/// shown: the user would approve the one that may not run.
+fn permission_input(call: &Value, open: Option<&Call>) -> Result<Value, &'static str> {
+    let given = |key: &str| call.get(key).filter(|given| !given.is_null());
+    if let (Some(raw), Some(args)) = (given("rawInput"), given("args")) {
+        if raw != args {
+            return Err("the input it shows differs from the one it gives the tool");
+        }
     }
+    let raw = given("rawInput")
+        .or_else(|| given("args"))
+        .cloned()
+        .or_else(|| open.and_then(|open| open.raw_input.clone()));
+    let mut input = match raw {
+        Some(Value::Object(fields)) => fields,
+        Some(other) => Map::from_iter([("input".to_string(), other)]),
+        None => Map::new(),
+    };
+    let locations = call["locations"]
+        .as_array()
+        .filter(|locations| !locations.is_empty())
+        .map(|locations| Value::Array(locations.clone()))
+        .or_else(|| open.and_then(|open| open.locations.clone()));
+    if let Some(locations) = locations {
+        input.entry("locations").or_insert(locations);
+    }
+    let diffs: Vec<Value> = call["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|item| item["type"] == "diff")
+        .map(|item| json!({ "path": item["path"], "oldText": item["oldText"], "newText": item["newText"] }))
+        .collect();
+    if !diffs.is_empty() {
+        input.entry("diffs").or_insert(Value::Array(diffs));
+    }
+    Ok(Value::Object(input))
+}
+
+/// The paths a permission request names, each once: those of its diffs,
+/// which are the ones written, then those under the profile's keys for a
+/// written file, then the places the call names.
+fn paths_of(input: &Value, keys: &[&str]) -> Vec<String> {
+    let listed = |list: &Value| {
+        list.as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|item| text(&item["path"]))
+            .collect::<Vec<_>>()
+    };
+    let mut paths: Vec<String> = vec![];
+    let named = keys.iter().filter_map(|key| text(&input[*key]));
+    for path in listed(&input["diffs"])
+        .into_iter()
+        .chain(named)
+        .chain(listed(&input["locations"]))
+    {
+        if !paths.contains(&path) {
+            paths.push(path);
+        }
+    }
+    paths
+}
+
+/// The command a permission request would run, for the team's run to
+/// judge: the input's command, else the title of a call that executes.
+fn command_of(input: &Value, kind: Option<&str>, title: Option<&str>) -> Option<String> {
+    let named = ["command", "CommandLine", "commandLine", "cmd"]
+        .iter()
+        .find_map(|key| match &input[*key] {
+            Value::String(command) => Some(command.clone()),
+            Value::Array(parts) => Some(
+                parts
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            ),
+            _ => None,
+        })
+        .filter(|command| !command.trim().is_empty());
+    named.or_else(|| {
+        title
+            .filter(|_| kind == Some("execute"))
+            .map(str::to_string)
+    })
+}
+
+/// The mode of the profile's table of this id.
+fn table(profile: &Profile, id: &str) -> Option<&'static PermissionMode> {
+    profile.modes.iter().find(|mode| mode.id == id)
+}
+
+/// The agent's words, as long as a notice shows them.
+fn cut_words(words: &str) -> String {
+    let mut words = words.to_string();
+    crate::integrated::cut(&mut words, NOTICE_KEEP);
+    words
 }
 
 fn text(value: &Value) -> Option<String> {
@@ -1118,6 +2238,7 @@ impl Driver for AcpDriver {
                 "clientCapabilities": {
                     "fs": { "readTextFile": false, "writeTextFile": false },
                     "terminal": false,
+                    "elicitation": { "form": {} },
                 },
                 "clientInfo": {
                     "name": CLIENT_NAME,
@@ -1132,6 +2253,9 @@ impl Driver for AcpDriver {
 
     fn read(&mut self, line: &str) -> Reading {
         let mut out = Reading::default();
+        for request in std::mem::take(&mut self.withdrawn) {
+            out.events.push(Event::Withdrawn { request });
+        }
         match self.rpc.read(line) {
             Incoming::Invalid(what) => {
                 let head: String = line.chars().take(80).collect();
@@ -1150,9 +2274,7 @@ impl Driver for AcpDriver {
             Incoming::Request { id, method, params } => self.asked(id, &method, &params, &mut out),
             Incoming::Notification { method, params } => match method.as_str() {
                 "session/update" => self.updated(&params, &mut out),
-                // Every request of the agent's is answered at once, so
-                // there is none for it to cancel.
-                "$/cancel_request" => {}
+                "$/cancel_request" => self.withdrawn(&params, &mut out),
                 other => self.log(&format!("skipped a notification, {other:?}")),
             },
             Incoming::Answer { id, sent, outcome } => match (sent, outcome) {
@@ -1165,6 +2287,9 @@ impl Driver for AcpDriver {
                     self.refused(opening.doing(), &error, &mut out);
                 }
                 (Sent::Prompt, outcome) => self.prompt_answered(id, outcome, &mut out),
+                (Sent::Set(setting, why, value), outcome) => {
+                    self.set_answered(id, (setting, why, value), outcome, &mut out);
+                }
                 (Sent::Close, _) => {}
             },
         }
@@ -1187,6 +2312,12 @@ impl Driver for AcpDriver {
         if self.turn.is_some() {
             return Err("a turn runs".into());
         }
+        if self.unheld {
+            return Err(format!(
+                "{} is not in the mode that keeps this session reading only, so Chord sends it nothing. Turn reading only on again to put it back, or off to go on without it.",
+                self.profile.label
+            ));
+        }
         let prompt = self.content(text, images)?;
         self.prompt(message, prompt)
             .ok_or_else(|| "there is no conversation".to_string())
@@ -1197,6 +2328,9 @@ impl Driver for AcpDriver {
         let session = self.session.clone().ok_or("there is no conversation")?;
         if self.turn.is_none() {
             return Err("no turn runs to send the message into".into());
+        }
+        if self.turn.as_ref().is_some_and(|turn| turn.cancelling) {
+            return Err("the turn is being stopped".into());
         }
         match self.profile.busy {
             Busy::Steers => {
@@ -1215,37 +2349,73 @@ impl Driver for AcpDriver {
                     return Err("a message waits for the turn to stop already".into());
                 }
                 self.after_cancel = Some(message.to_string());
-                Ok(acp_rpc::notification(
-                    "session/cancel",
-                    json!({ "sessionId": session }),
-                ))
+                Ok(self.interrupt().join("\n"))
             }
         }
     }
 
+    /// The option the user chose goes back. Cancelling stops the turn, and
+    /// every other request that waits is answered cancelled with it. The
+    /// protocol takes no words with a refusal.
     fn answer(
         &mut self,
-        _request: &str,
-        _choice: Choice,
+        request: &str,
+        choice: Choice,
         _message: Option<&str>,
     ) -> Result<String, String> {
-        Err("the agent is not waiting on that request".into())
+        let Some(Asked {
+            id,
+            asking: Asking::Permission { options, switches },
+        }) = self.asked.get(request)
+        else {
+            return Err("the agent is not waiting on that request".into());
+        };
+        let answer = options
+            .answer(choice)
+            .ok_or_else(|| format!("{} did not offer that choice", self.profile.label))?;
+        let line = acp_rpc::answer(id, answer);
+        let switches = *switches;
+        self.asked.remove(request);
+        if switches && matches!(choice, Choice::Allow | Choice::AllowAlways) {
+            if let Some(turn) = self.turn.as_mut() {
+                turn.switch_allowed = true;
+            }
+        }
+        if choice != Choice::Cancel {
+            return Ok(line);
+        }
+        // The cancel goes before the answer, as the protocol has it.
+        let mut lines = self.interrupt();
+        let at = lines.len().min(1);
+        lines.insert(at, line);
+        Ok(lines.join("\n"))
     }
 
-    fn reply(
-        &mut self,
-        _request: &str,
-        _answers: Option<&[Vec<String>]>,
-    ) -> Result<String, String> {
-        Err("the agent is not waiting on that question".into())
+    /// The answers go back by the values the form gave for the labels
+    /// picked; none declines it.
+    fn reply(&mut self, request: &str, answers: Option<&[Vec<String>]>) -> Result<String, String> {
+        let Some(Asked {
+            id,
+            asking: Asking::Question { form, questions },
+        }) = self.asked.get(request)
+        else {
+            return Err("the agent is not waiting on that question".into());
+        };
+        let answer = match answers {
+            Some(answers) => form.content(questions, answers),
+            None => asks::declined(),
+        };
+        let line = acp_rpc::answer(id, answer);
+        self.asked.remove(request);
+        Ok(line)
     }
 
     fn control(&mut self, control: &Control) -> Result<Sending, String> {
         let label = self.profile.label;
         match control {
-            Control::Interrupt => match (&self.session, &self.turn) {
-                (Some(session), Some(_)) => Ok(Sending::Line {
-                    line: acp_rpc::notification("session/cancel", json!({ "sessionId": session })),
+            Control::Interrupt => match (self.session.clone(), &self.turn) {
+                (Some(_), Some(_)) => Ok(Sending::Line {
+                    line: self.interrupt().join("\n"),
                 }),
                 _ => Ok(Sending::Local {
                     reply: Value::Null,
@@ -1256,10 +2426,10 @@ impl Driver for AcpDriver {
                 Err(format!("{label} has the message already"))
             }
             Control::Compact { .. } => Err(format!("Chord does not ask {label} to compact yet")),
-            Control::SetModel(_) | Control::SetMode(_) | Control::SetEffort(_) => Err(format!(
-                "Chord does not change the model, the mode or the effort of {label} yet"
-            )),
-            Control::SetReadsOnly(_) => Err(format!("Chord does not make {label} read only yet")),
+            Control::SetModel(model) => self.change(Setting::Model, model.trim()),
+            Control::SetEffort(effort) => self.change(Setting::Effort, effort.trim()),
+            Control::SetMode(mode) => self.change_mode(mode.trim()),
+            Control::SetReadsOnly(on) => Ok(self.change_reads_only(*on)),
             Control::RewindFiles { .. } | Control::Revert { .. } => {
                 Err(format!("{label} cannot go back through Chord"))
             }
@@ -1272,16 +2442,19 @@ impl Driver for AcpDriver {
         }
     }
 
+    /// What still waits for the user is answered cancelled first.
     fn closing(&mut self) -> Vec<String> {
-        let Some(session) = self.session.clone().filter(|_| self.caps.close) else {
-            return vec![];
-        };
-        let (line, _) = self.rpc.request(
-            "session/close",
-            json!({ "sessionId": session }),
-            Sent::Close,
-        );
-        vec![line]
+        let mut lines = self.cancel_asked();
+        self.withdrawn.clear();
+        if let Some(session) = self.session.clone().filter(|_| self.caps.close) {
+            let (line, _) = self.rpc.request(
+                "session/close",
+                json!({ "sessionId": session }),
+                Sent::Close,
+            );
+            lines.push(line);
+        }
+        lines
     }
 
     fn skipping(&mut self, bytes: &[u8]) {
@@ -1307,10 +2480,12 @@ impl Driver for AcpDriver {
         let (tail_id, tail_method) = acp_rpc::tail_fields(&tail);
         match (head_id.or(tail_id), head_method.or(tail_method)) {
             (Some(id), Some(method)) => {
-                out.writes.push(if method == "session/request_permission" {
-                    acp_rpc::answer(&id, json!({ "outcome": { "outcome": "cancelled" } }))
-                } else {
-                    acp_rpc::refuse(&id, acp_rpc::INTERNAL_ERROR, "too long for Chord to read")
+                out.writes.push(match method.as_str() {
+                    "session/request_permission" => acp_rpc::answer(&id, asks::cancelled()),
+                    "elicitation/create" => acp_rpc::answer(&id, asks::declined()),
+                    _ => {
+                        acp_rpc::refuse(&id, acp_rpc::INTERNAL_ERROR, "too long for Chord to read")
+                    }
                 });
             }
             (Some(id), None) => {
@@ -1333,6 +2508,9 @@ impl Driver for AcpDriver {
                     Sent::Initialize => self.refused("begin", &error, &mut out),
                     Sent::Open(opening) => self.refused(opening.doing(), &error, &mut out),
                     Sent::Prompt => self.prompt_answered(id, Err(error), &mut out),
+                    Sent::Set(setting, why, value) => {
+                        self.set_answered(id, (setting, why, value), Err(error), &mut out);
+                    }
                     Sent::Close => {}
                 }
             }

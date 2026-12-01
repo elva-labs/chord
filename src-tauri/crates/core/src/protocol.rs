@@ -650,6 +650,12 @@ struct FileWriteParams {
 }
 
 #[derive(Deserialize)]
+struct CopyFileParams {
+    from: PathBuf,
+    to: PathBuf,
+}
+
+#[derive(Deserialize)]
 struct RenameParams {
     root: PathBuf,
     from: String,
@@ -1160,6 +1166,11 @@ pub fn dispatch(
         "media_gone" => {
             let p: MediaFilesParams = parse(params)?;
             value(core.media_gone(&p.files))
+        }
+        "copy_file" => {
+            let p: CopyFileParams = parse(params)?;
+            core.copy_file(&p.from, &p.to)?;
+            Ok(Value::Null)
         }
         "read_media" => {
             let p: PathParams = parse(params)?;

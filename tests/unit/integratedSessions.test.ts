@@ -1705,6 +1705,16 @@ describe("an integrated session behind its row", () => {
     expect(label(session)).toBe("Container ephemerals");
   });
 
+  it("takes a title the agent gives of its own unless the user named the session", async () => {
+    const { session, handle } = await started();
+    fake.emit(handle, { type: "agentTitled", title: "Fix the flaky test" });
+    expect(label(session)).toBe("Fix the flaky test");
+    expect(session.ownTitle).toBeFalsy();
+    fake.emit(handle, { type: "titled", title: "My own name" });
+    fake.emit(handle, { type: "agentTitled", title: "Another title" });
+    expect(label(session)).toBe("My own name");
+  });
+
   it("marks a message the core refused as not sent", async () => {
     const { session } = await started();
     const id = send(session.key, "   ");

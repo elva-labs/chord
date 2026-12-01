@@ -23,6 +23,7 @@
   import ChatsNotice from "$lib/components/ChatsNotice.svelte";
   import SettingsAsk from "$lib/components/SettingsAsk.svelte";
   import UserStyles from "$lib/components/UserStyles.svelte";
+  import ImageMenu from "$lib/components/ImageMenu.svelte";
   import StatusBar from "$lib/components/StatusBar.svelte";
   import CompactEdge from "$lib/components/CompactEdge.svelte";
   import { compact } from "$lib/compact.svelte";
@@ -1356,6 +1357,7 @@
 <RefusalBanner />
 <ChatsNotice />
 <UserStyles />
+<ImageMenu />
 
 <style>
   /* The window's ground, with the look's padding around the panes: in the
