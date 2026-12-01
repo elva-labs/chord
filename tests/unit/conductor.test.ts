@@ -6455,7 +6455,7 @@ describe("an agent Chord did not start", () => {
     expect(ask).toHaveTextContent("An unnamed agent wants to start a session");
     expect(ask).not.toHaveTextContent("did not start");
     expect(card.getByTestId("conduct-outside")).toHaveTextContent(
-      `It runs in ${A} and does not say which session it is: Claude Code or Codex run outside Chord, or a session that left its name out. Each new session it asks for is put to you.`,
+      `It runs in ${A} and does not say which session it is: an agent run outside Chord, or a session that left its name out. Each new session it asks for is put to you.`,
     );
     expect(ask).toHaveTextContent(`In ${B}.`);
     expect(ask).toHaveAccessibleName("An unnamed agent wants to start a session");

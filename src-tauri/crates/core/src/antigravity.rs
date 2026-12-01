@@ -149,9 +149,9 @@ pub(crate) const ANTIGRAVITY_MODES: &[PermissionMode] = &[
 ///   since its hooks and its records say none of them.
 /// - It names the terminal by its state, which is no name the user gave, so
 ///   `title_from_terminal` is false.
-/// - Chord knows none of its models before one of its conversations lists
-///   them, so a start names one only where the caller gives it, and the
-///   user's own default runs otherwise.
+/// - Its models are listed by a conversation when it is ready, and by
+///   `agy models` where none has, so a start names one only where the
+///   caller gives it, and the user's own default runs otherwise.
 /// - A resumed session is given a workflow's instructions again with its
 ///   first prompt, so `forgets_instructions` is false.
 pub static ANTIGRAVITY_HARNESS: Harness = Harness {

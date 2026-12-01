@@ -1882,7 +1882,7 @@ test.describe("when things are missing", () => {
   test("explains a missing binary and starts nothing", async ({ page }) => {
     await open(page, { open: [ONE], binary: null });
     await expect(page.getByTestId("agent-status")).toContainText(
-      "Neither claude nor codex was found on your PATH",
+      "None of claude, codex or agy was found on your PATH",
     );
     expect(await spawnCount(page)).toBe(0);
   });

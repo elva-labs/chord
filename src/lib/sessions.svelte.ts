@@ -1677,7 +1677,7 @@ export function givenName(session: Session): string | null {
 }
 
 /** Whether a name reads as an agent's own, as the window names an agent
-    that speaks or asks: Claude, Claude Code or Codex. A session never
+    that speaks or asks: an agent's short name or its product. A session never
     takes one, so no request of a session another started can read as the
     request of the agent on screen. */
 export function readsAsAgent(name: string): boolean {

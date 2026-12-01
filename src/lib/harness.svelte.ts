@@ -241,20 +241,30 @@ export function listedInSettings(): HarnessId[] {
   return integrated.length > 0 ? integrated : HARNESSES;
 }
 
+/** Names in a sentence: "a", "a or b", "a, b or c". */
+function either(names: string[]): string {
+  return names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} or ${names[names.length - 1]}`;
+}
+
+/** The programs looked for, named as a list. */
+function programs(): string {
+  return either(HARNESSES.map((id) => harnessDescriptor(id)?.binary ?? id));
+}
+
 /** Why no harness can be started, or null when one can. */
 export function unavailableReason(): string | null {
   if (HARNESSES.length === 0) return harnessLoad.error ?? "No agents are described by Chord's core.";
   switch (harnesses.availability) {
     case "unknown":
-      return "Looking for Claude Code and Codex…";
+      return `Looking for ${either(HARNESSES.map((id) => harnessProfile(id).product))}…`;
     case "detached":
       return "Not connected to Chord's core.";
     case "missing":
       return (
         harnesses.error ??
         (harnesses.fromLoginShell
-          ? "Neither claude nor codex was found on your PATH. Install Claude Code or Codex CLI, or check that it is on the PATH your login shell sets up."
-          : "Neither claude nor codex was found, and your login shell could not be read, so the PATH searched may be incomplete.")
+          ? `None of ${programs()} was found on your PATH. Install ${either(HARNESSES.map((id) => harnessProfile(id).product))}, or check that it is on the PATH your login shell sets up.`
+          : `None of ${programs()} was found, and your login shell could not be read, so the PATH searched may be incomplete.`)
       );
     case "ready":
       return null;

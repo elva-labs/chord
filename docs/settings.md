@@ -38,7 +38,7 @@ Let sessions talk to Chord, in the Sessions tab. Off, the app learns what a sess
 
 ## Sessions
 
-- **Run**, for each harness, Claude Code or Codex: In Chord, a conversation the window draws, or In a terminal, the harness's own interface. In a terminal to begin with. [Sessions](sessions.md#sessions-in-chord) says what the difference is.
+- **Run**, for each harness, Claude Code, Codex or Antigravity CLI: In Chord, a conversation the window draws, or In a terminal, the harness's own interface. In a terminal to begin with. [Sessions](sessions.md#sessions-in-chord) says what the difference is.
 - **Start on**, for each harness: the model, effort and mode you last chose for it. Use defaults puts back the harness's own.
 - **Ask before a session starts another**: Outside its project to begin with, so a session may start one in its own project without asking. Every time puts every start to you.
 - **Keep listed**: how long past sessions stay listed, forever, 30 days, 7 days or 1 day. Older ones are still there to resume behind the project's Earlier line.
@@ -65,7 +65,7 @@ A team names the agents a lead may call and the gates their work passes: which a
 
 ## Setup
 
-What Chord found on the machine: Claude Code and Codex, one of which it needs, and git, each looked for on the login shell's PATH with its version, and whether each agent is signed in. What is missing shows how to install it, and Check again reads the shell afresh, so a program installed meanwhile is found. A session that cannot start for want of its agent links here. The same checks open in the welcome at the first launch, and at a later one that finds no agent; Show welcome opens it again, and About opens from the app menu, or the menu button on Windows and Linux. Nothing the checks do spends usage or reaches the network. See [setup](reference/settings.md#setup).
+What Chord found on the machine: Claude Code, Codex and Antigravity CLI, one of which it needs, and git, each looked for on the login shell's PATH with its version, and whether each agent is signed in. An Antigravity CLI too old for Chord's conversations says so. What is missing shows how to install it, and Check again reads the shell afresh, so a program installed meanwhile is found. A session that cannot start for want of its agent links here. The same checks open in the welcome at the first launch, and at a later one that finds no agent; Show welcome opens it again, and About opens from the app menu, or the menu button on Windows and Linux. Nothing the checks do spends usage or reaches the network. See [setup](reference/settings.md#setup).
 
 ## Accounts
 

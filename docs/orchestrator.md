@@ -206,7 +206,7 @@ answer use it whenever the harness's own title for the session names nothing,
 as when a session resumed in a terminal has not titled itself yet, and a
 resumed conversation is not renamed by its next message. A title of the
 harness's own takes its place while there is one.
-A worktree it starts in is trusted where its project is, with either harness,
+A worktree it starts in is trusted where its project is, with any harness,
 so nothing asks on the way in. It has the project's hooks when the project
 has them on, so `sessions` and `wait` follow the harness's own word for what
 it is doing there as they do in the project, except for a project that is
@@ -217,7 +217,7 @@ starter's list and no news to the starter. A worktree that holds changes
 stays, and the starter's list keeps it. A start whose agent gives no
 session id at once, as Codex does, is waited for until the id arrives, and
 is not taken back while it runs. A start can name
-its harness, Claude Code or Codex, with `harness`; one that names none runs
+its harness, Claude Code, Codex or Antigravity CLI, with `harness`; one that names none runs
 on the harness of the agent it names, else on the one the project last used.
 A start can name an [agent](reference/settings.md#agents) to work as with
 `agent`, by its title among the agents in the settings and those installed
@@ -360,7 +360,7 @@ that row, as a start naming it does.
 Every session Chord starts is given a token as it starts, chosen by
 Chord, in its environment as `CHORD_SESSION`. The agent passes
 its environment on to the tool server and its hooks, so every call they
-make carries the token, for Claude Code and Codex alike, in a terminal or
+make carries the token, for every harness, in a terminal or
 in Chord, here or on another machine. A Codex session carries it from its
 first call, before Codex has told Chord its own id. The starter is
 the session whose token the call carries, and two sessions in one directory
@@ -657,8 +657,8 @@ allow is refused with the ones it does; one that names neither runs on the
 step's default model, and one that names only the harness on that
 harness's default. A session started for a step stays on the model it was
 given: `send` gives it no command but `/compact`, since commands such as `/model`
-and `/fast` change the model and either harness completes a command from the
-start of its name, and a start or a resume for a step does not begin with
+and `/fast` change the model and Claude Code and Codex complete a command from
+the start of its name, and a start or a resume for a step does not begin with
 one either. It begins in its orchestrator's mode, as every started session
 does (see [what the user is asked](#what-the-user-is-asked)), so the
 workers of an orchestrator in Plan plan too and each asks before it leaves
@@ -845,17 +845,18 @@ chooses from its settings, as one the user starts does. A starter whose
 mode Chord knows but cannot place, by a name it does not know, is
 asked about, and its session begins as its settings say.
 
-The modes stand on one scale for both harnesses: Claude Code's Plan first,
-then Default and Don't ask together, since Don't ask refuses what Default
-would ask about, with Codex's Read only beside them, then Accept edits,
+The modes stand on one scale for every harness: Plan first, Claude Code's and
+Antigravity CLI's, then Default and Don't ask together, since Don't ask refuses
+what Default would ask about, with Codex's Read only and Antigravity CLI's
+Default beside them, then Accept edits, Claude Code's and Antigravity CLI's,
 Codex's Auto, which runs commands without asking only inside its sandbox,
-Claude Code's Auto with Codex's Auto review beside it, since each has a
-reviewer of the harness's own answer what it would ask, and last Bypass
+Claude Code's Auto with Codex's Auto review and Antigravity CLI's Auto beside
+it, since each has a reviewer of the harness's own answer what it would ask, and last Bypass
 permissions with Codex's Full access. A Codex session started from Claude
 Code's Auto begins in Auto review, and a Claude Code session started from
 Auto review in Auto.
 A session on the starter's harness begins in the starter's own mode. One on
-the other harness, which is always asked about, begins in the widest of its
+another harness, which is always asked about, begins in the widest of its
 harness's modes that goes no further than the starter's, or in the narrowest
 it has where none is that narrow, as Read only for a Codex session
 started from Plan.

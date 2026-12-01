@@ -8,10 +8,10 @@ and instructions all apply as they do in its terminal interface, and the
 transcript it writes is the same one: a session started in Chord resumes
 in a terminal, and the other way round.
 
-Claude Code and Codex are the harnesses driven this way. The commands and
-events below are not particular to either: only the code that speaks an
-harness's own protocol is, and each harness's is kept apart from the rest and
-from the other's.
+Claude Code, Codex and Antigravity CLI are the harnesses driven this way.
+The commands and events below are not particular to any of them: only the
+code that speaks a harness's own protocol is, and each harness's is kept
+apart from the rest and from the others'.
 
 ## How Claude Code is started
 
@@ -183,6 +183,105 @@ seconds and then ends as failed, saying why. A Codex older than the oldest
 version Chord speaks to, one that refuses the introduction, and a
 thread that cannot start or resume each end the session with an error that
 says which.
+
+## How Antigravity CLI is started
+
+Antigravity CLI runs as `agy acp`, which speaks the Agent Client Protocol:
+JSON-RPC in lines on stdio, for as long as its stdin is open.
+
+```
+agy acp
+```
+
+Everything else is said in messages. Chord opens the conversation with
+`session/new`, or resumes one with `session/resume` and, where `agy` offers
+no resume, `session/load`, and closes it with `session/close` where it
+offers that. A load replays the conversation's history before it answers,
+which Chord reads and does not draw, since the window has it from [the
+history](#history). The conversation's folder is the session's own,
+resolved, and no servers are given with it: Chord's tools come from `agy`'s
+own configuration, as below. Where the session follows a workflow, its
+instructions go in the `_meta` of the opening message, which `agy` appends
+to its system prompt. A conversation resumed or loaded starts afresh in the
+mode, model and reasoning effort `agy` keeps by default, so Chord puts the
+session's own back as configuration options once it has opened, and the
+session is ready only after that. A start that names no mode stays in the
+mode `agy` opened on. A message sent while a turn runs steers that turn.
+
+The environment is the one a terminal session gets. Chord adds the session's
+token, the role where the session directs others, and a view that says the
+session is drawn as a conversation, which is how Chord's hooks, installed
+for `agy`'s terminal, know to leave the conversation alone. It also sets
+`AGY_CLI_DISABLE_AUTO_UPDATE`, so that the binary does not replace itself
+under a session that is running. Chord adds no credentials.
+
+Chord's tool server is not given in the messages. A server given there cannot
+carry a time limit, and `agy` gives up on its calls after three minutes,
+where Chord's waiting tools wait up to half an hour. The server is the
+`chord` entry Chord keeps in `agy`'s global configuration, and it inherits
+the environment of the `agy acp` process, so it knows its session. `agy`
+asks before each call of a server's tool in every mode, so Chord allows a
+call of its own tools that run without asking, by the rule its hooks apply
+in a terminal, and puts every other request to the user. A session under a
+workflow starts only where that entry is in place; another starts without
+Chord's tools and says so.
+
+`agy` does not ask whether a folder is trusted when it runs over ACP, and it
+runs the folder's own hooks and servers all the same. So a session starts
+only in a folder the user's own `agy` settings already trust, or whose
+project they do. [Trust](#trust) says how the user is asked, and trusting a
+folder from Chord adds it to that list, as `agy`'s own question does in a
+terminal.
+
+### What Chord does in `~/.gemini`
+
+Antigravity CLI keeps its settings, its records and its configuration in
+`~/.gemini`, a folder it shares with the Antigravity app and IDE. Chord
+writes three things there, each as text edited in place, so that every
+other key and entry stays byte for byte as it was:
+
+- the hook set named `chord` in `config/hooks.json`, and the entry named
+  `chord` in `config/mcp_config.json`, which [the hooks](hooks.md) describe;
+- a folder in `trustedWorkspaces` in `antigravity-cli/settings.json`, only
+  when the user trusts that folder from Chord.
+
+It reads the index of conversations, opened read-only, to list the past
+conversations, and each conversation's transcript, to draw its history and to
+judge whether it is large and cold enough to go on from its notes. It reads
+the Markdown agents in `config/agents` and in each `.agents/agents` folder
+from the project's up to the repository's root, which [the settings'
+Agents tab](reference/settings.md#agents) lists. It runs `agy models` to read
+the models and efforts it offers, which reaches no model and spends no quota.
+It never writes the sign-in, the rest of the settings, the Antigravity app's
+own folder, or a folder's `.agents`, which a team commits. It never runs `agy`
+under another home: that would move the home of every command the agent runs,
+so its git identity, SSH keys and `gh` login would change with it.
+
+### One login
+
+All projects run on the one login of the user's own home, whatever account a
+project is on. Nothing but `HOME` moves `agy`'s folder, and a second sign-in
+is one keychain item under a fixed name, which a second sign-in may
+overwrite. [Accounts](reference/settings.md#accounts) says what the settings
+show for it. The user signs in by running `agy` in a terminal; Chord never
+drives a sign-in, and a session that finds none says so as an error.
+
+### Versions
+
+Chord's conversations need Antigravity CLI 1.5.20 or newer, the oldest that
+the terminal sessions, records, limits and protocol driver were verified on.
+Where the version cannot be read, nothing is held against `agy`. An older
+`agy` shows that on its row of [the setup](reference/settings.md#setup) with
+a line to update it, and a conversation on one does not start, saying so.
+Chord sets `AGY_CLI_DISABLE_AUTO_UPDATE` for conversations only, so the user
+updates `agy` by hand. A terminal session starts as before. The protocol's
+shapes, and the things of `agy`'s own that Chord depends on without the
+protocol saying so, are held by [a check a maintainer runs after
+upgrading](testing.md#after-an-antigravity-cli-upgrade).
+
+An Antigravity CLI conversation cannot take part in a team: a push it runs in
+Auto would go past the team's gate, which [the hooks](hooks.md) keep only in a
+terminal. [Teams](teams.md) says what each harness holds.
 
 ## The mode a session starts in
 
@@ -415,6 +514,14 @@ its own that leads to it. That folder is the root. Any other checkout with
 a `.git` file, a submodule or one whose git directory is kept elsewhere,
 has no root, and only its own record counts. The trust command writes the
 folder's own record, leaving the rest of the file as the user wrote it.
+
+Antigravity CLI keeps it in `trustedWorkspaces` in its own settings file
+under its folder in the home, a list of folders by their resolved paths. A
+start in a conversation is a yes where the list names the folder or the
+project the folder is a worktree of, and otherwise fails as for Claude Code,
+asking the user, whose yes adds the folder to the list. The file is read
+without being changed otherwise, and the trust command leaves the rest of it
+as the user wrote it.
 
 Running harnesses, the user's own terminal sessions among them, read and
 rewrite the same state file. Chord reads it right before it
@@ -1057,7 +1164,7 @@ length is left out, and of two of one length the primary is kept. Codex
 gives no reading of how near its end a limit window is.
 
 The usage request Claude Code answers is not a documented interface, and
-either harness may refuse a read or answer in a shape Chord does not
+any harness may refuse a read or answer in a shape Chord does not
 know. The session then goes on with no figures, or with the last ones it
 had. A read that fails is told to the window as a kind, never as words:
 not signed in, no plan limits, no folder for the account, the harness not

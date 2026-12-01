@@ -382,7 +382,9 @@ in the [settings](settings.md#notifications). A session an orchestrator
 started goes unread only when it needs a permission, which no agent can
 grant for it: its stopping, ending, ringing or leaving a line is the
 orchestrator's to hear, and marks nothing for you. Attention comes through the pty for
-both harnesses, as the bell or a terminal notification, with nothing installed.
+every harness, as the bell or a terminal notification, which Antigravity CLI
+sends as the messages its `notifications` setting turns on, with nothing
+installed.
 With hooks on, a row also carries a line under its name from the turn
 that just ended: the first line of what the agent last said, as plain
 words, so the row says how the turn ended for someone who was elsewhere.
@@ -418,8 +420,9 @@ open to wait for the user, and opening it starts it again. A mark comes
 back after a restart, as [after a restart](#after-a-restart) describes.
 
 With the project's hooks on (Live updates, in the settings) the transitions
-are reported by the harness. Both harnesses' prompt, stop and permission hooks
-append to a log the core tails, and from the first line a session's row follows the
+are reported by the harness. The harnesses' hooks append to a log the core
+tails (Antigravity CLI's permission requests fire none and are read from
+its terminal's own messages), and from the first line a session's row follows the
 hooks: working from the prompt, needs permission while the agent asks,
 with a hollow ring on the dot, waiting for you from the stop. A stop that
 leaves the agent's own subagents running in the background is not one: the
@@ -634,8 +637,8 @@ addresses on one line, and a path in quotes or with spaces, plain or
 escaped as Finder pastes it, all count as only a place; a line with any
 other word does not.
 
-Neither harness titles a session drawn as a conversation by itself, so the
-agent names it. It is told, in a conversation only, to call Chord's
+Claude Code and Codex do not title a session drawn as a conversation by
+themselves, so the agent names it. It is told, in a conversation only, to call Chord's
 `name` tool once per conversation, in its first turn: alongside the first
 other call it makes, or on its own before it answers when that turn makes
 no other call. Only the conversation's own agent calls it, never a
@@ -653,8 +656,10 @@ kept from before and a title the harness set all stay, and a name that
 reads as another live session's, the user's, Chord's or an agent's
 is not taken, the first words staying. The first words stay the agent's to
 replace across a restart and across closing the conversation and resuming
-it, until the agent's name arrives. Both Claude Code and Codex make the
-call; a session in a terminal is not told to and is named as before.
+it, until the agent's name arrives. A conversation of any harness that has
+Chord's tools makes the call, and a title Antigravity CLI gives its own
+conversation stays like any other the harness set; a session in a terminal is
+not told to and is named as before.
 
 ## Following the session
 
@@ -756,7 +761,8 @@ started is named by the name its start gave, cut to 60 characters, or by
 the first line of its prompt; a name that reads as You or Chord, in any
 case or with anything unseen around it, is never taken, since the thread
 says You for the user alone and Chord for Chord's own
-messages, and nor is a harness's own name, Claude, Claude Code or Codex,
+messages, and nor is a harness's own name, Claude, Claude Code, Codex, Antigravity or
+Antigravity CLI,
 whatever marks stand between its words, since the dock names an agent's
 own requests by it, nor a name another live session has, ignoring case,
 spaces, accents, anything unseen and letters of other scripts that look

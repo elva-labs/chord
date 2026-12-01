@@ -35,7 +35,7 @@ export interface SetupRow {
   open: boolean;
 }
 
-export const BLOCKED = "Install Claude Code or Codex, then check again.";
+export const BLOCKED = "Install Claude Code, Codex or Antigravity CLI, then check again.";
 
 /** Whether an agent was found, which is what Continue waits on. */
 export function agentFound(setup: Setup): boolean {

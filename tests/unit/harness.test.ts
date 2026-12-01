@@ -79,11 +79,11 @@ describe("detection", () => {
     expect(listedInSettings()).toEqual(["antigravity"]);
   });
 
-  it("names both agents when neither is there", () => {
+  it("names every agent when none is there", () => {
     applyDetect(noClaude, true);
     applyDetect(noCodex, true);
     applyDetect(noAntigravity, true);
-    expect(unavailableReason()).toContain("Neither claude nor codex was found on your PATH");
+    expect(unavailableReason()).toContain("None of claude, codex or agy was found on your PATH");
     expect(unavailableReason()).not.toContain("could not be read");
   });
 
