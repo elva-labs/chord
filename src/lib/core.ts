@@ -24,12 +24,53 @@ import { playChime } from "$lib/chime";
 export type HarnessId = "claude-code" | "codex";
 
 /** What a harness can do, as the core says. */
+/** What a harness can do, as its own code in the core knows it. The window
+    decides by these, never by a harness's id. */
 export interface HarnessCaps {
   resumable: boolean;
   titles: boolean;
   acp: boolean;
   /** Can run as an integrated session, drawn by the window. */
   integrated: boolean;
+  /** It mints a new session's id itself, which the window learns afterwards. */
+  mintsOwnId: boolean;
+  /** Where a terminal session's turns are heard from: the hooks Chord
+      installs, where heard, or a log of the harness's own that the core reads. */
+  turnSource: "hooks" | "log";
+  /** Its hooks say the permission mode a terminal session runs in. */
+  reportsMode: boolean;
+  /** Going back in a conversation can put its files back as they were. */
+  filesBack: boolean;
+  /** A conversation goes back, and goes on after a limit, by starting its
+      run again from its record, and is held at the point until it does. */
+  restartsOnGoingBack: boolean;
+  /** A conversation a usage limit cut short can go on by itself. */
+  goesOnAfterLimit: boolean;
+  /** A session can run under one of the named profiles in its configuration. */
+  hasProfiles: boolean;
+  /** It lists its models at run time, and they go by that list's names. */
+  listsModels: boolean;
+  /** The one model Chord names for it is `default`, its own configured one,
+      so a start names no model and its rows name the model it says it runs on. */
+  defaultModelOnly: boolean;
+  /** Its conversations say what their subagents are doing. */
+  knowsSubagents: boolean;
+  /** It names a terminal session in the terminal's title, so a title in its
+      records is one the user gave. */
+  titleFromTerminal: boolean;
+  /** A conversation takes slash commands, which it lists once ready. */
+  commands: boolean;
+  /** Its record of a conversation names the model each turn ran on. */
+  turnModels: boolean;
+  /** What sending waiting messages now does: interrupt the turn, after
+      which the harness takes them all at once, or add them to the turn
+      without stopping it. */
+  sendNow: "interrupts" | "steers";
+  /** Its records give a terminal turn's tokens and context for the usage log. */
+  turnUsage: boolean;
+  /** Resumed afresh, it lets go of the instructions its conversation was
+      first given. */
+  forgetsInstructions: boolean;
 }
 
 /** A harness as the core describes it: every list and label naming a
@@ -46,6 +87,8 @@ export interface HarnessDescriptor {
   dirVar: string;
   /** Its configuration directory under the home when that variable is not set. */
   defaultDir: string;
+  /** The command that signs in to it in a terminal. */
+  signIn: string;
   caps: HarnessCaps;
   /** Its permission modes, in the order its menus offer them. */
   modes: HarnessMode[];
@@ -78,7 +121,9 @@ export interface HarnessMode {
 export interface DetectReport {
   id: string;
   path: string | null;
-  caps: HarnessCaps | null;
+  /** What the core says of the harness as it is found. The window reads
+      only whether it runs integrated here; its descriptor holds the rest. */
+  caps: Pick<HarnessCaps, "resumable" | "titles" | "acp" | "integrated"> | null;
   /** False when the login shell could not be read, which changes what a
       missing binary means. */
   fromLoginShell: boolean;

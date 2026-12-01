@@ -25,7 +25,7 @@ import {
   lastPicked,
   pickAccount,
 } from "$lib/accounts.svelte";
-import { harnessLabel, installed, isReady } from "$lib/harness.svelte";
+import { capsOf, harnessLabel, installed, isReady } from "$lib/harness.svelte";
 import {
   pickedBefore,
   pickProfile,
@@ -702,7 +702,7 @@ export function nextStep(steps: Step[]): StepKind | null {
     project !== null &&
     !has("profile") &&
     !has("workflow") &&
-    harnessOfSteps(steps, project) === "codex" &&
+    capsOf(harnessOfSteps(steps, project)).hasProfiles &&
     profilesOf(project, accountOfSteps(steps, project)).length > 0
   )
     return "profile";
@@ -1256,9 +1256,9 @@ let holds = 0;
     session asks no profile, or its account's list is known. */
 function onceProfilesHeard(steps: Step[], again: () => Outcome): Outcome | null {
   const project = projectOfSteps(steps);
-  if (project === null || !startable(project) || !installed().includes("codex")) return null;
+  if (project === null || !startable(project) || !installed().some((id) => capsOf(id).hasProfiles)) return null;
   if (steps.some((step) => step.kind === "profile" || step.kind === "workflow")) return null;
-  if (harnessOfSteps(steps, project) !== "codex") return null;
+  if (!capsOf(harnessOfSteps(steps, project)).hasProfiles) return null;
   const account = accountOfSteps(steps, project);
   if (profilesKnown(project, account)) return null;
   const hold = ++holds;
@@ -1286,7 +1286,7 @@ function onceProfilesHeard(steps: Step[], again: () => Outcome): Outcome | null 
     to the defaults' line instead. */
 function answer(steps: Step[]): Outcome {
   const project = projectOfSteps(steps);
-  if (project !== null && startable(project) && installed().includes("codex"))
+  if (project !== null && startable(project) && installed().some((id) => capsOf(id).hasProfiles))
     void readProfiles(project, accountOfSteps(steps, project));
   if (project !== null && startable(project)) readAgents(project);
   return goOn(steps);
@@ -1497,7 +1497,7 @@ export function pickItem(item: PaletteItem, alone = false): Outcome {
           return {
             type: "close",
             then: async () => {
-              const profile = agent === "codex" ? await profileToStartHeard(here, account) : null;
+              const profile = capsOf(agent).hasProfiles ? await profileToStartHeard(here, account) : null;
               startSession(here, agent, account, null, kind, profile);
             },
           };

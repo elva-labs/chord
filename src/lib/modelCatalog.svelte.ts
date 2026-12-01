@@ -1,5 +1,5 @@
 import { core, type HarnessId } from "$lib/core";
-import { harnessProfile } from "$lib/harness.svelte";
+import { capsOf } from "$lib/harness.svelte";
 import { accountOf, dirFor } from "$lib/accounts.svelte";
 
 /**
@@ -54,7 +54,7 @@ export function heardCatalog(
     models.flatMap((model) => (model.resolved ? [[model.value, model.resolved]] : [])),
   );
   if (Object.keys(resolved).length > 0) catalogs.resolved[keyOf(agent, host, account)] = resolved;
-  if (!harnessProfile(agent).catalogNames || models.length === 0) return;
+  if (!capsOf(agent).listsModels || models.length === 0) return;
   catalogs.byKey[keyOf(agent, host, account)] = models.map(({ value, name }) => ({ value, name }));
 }
 
@@ -99,7 +99,7 @@ export function catalogName(
   account: string | null = null,
   host: string | null = null,
 ): string | null {
-  if (!harnessProfile(agent).catalogNames) return null;
+  if (!capsOf(agent).listsModels) return null;
   const named = (list: CatalogModel[] | null) => {
     const name = list?.find((known) => known.value === model)?.name ?? null;
     const bare = name?.replace(/\s*\(.*\)\s*$/, "").trim() ?? "";

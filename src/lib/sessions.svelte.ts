@@ -13,7 +13,7 @@ import { SvelteSet } from "svelte/reactivity";
 import { accountToStart, dirFor, loadPicked, names } from "$lib/accounts.svelte";
 import { loadPickedProfiles } from "$lib/codexProfiles.svelte";
 import { loadPickedAgents } from "$lib/sessionAgents.svelte";
-import { CODEX_DEFAULT } from "$lib/models";
+import { HARNESS_DEFAULT } from "$lib/models";
 import { catalogName, resolvedModel } from "$lib/modelCatalog.svelte";
 import { orchestratorPrompt } from "$lib/workflowInstructions";
 import {
@@ -26,7 +26,7 @@ import {
 import { persist } from "$lib/persist";
 import { compactFigure } from "$lib/compactAt.svelte";
 import { identifiedZoom } from "$lib/zoom.svelte";
-import { HARNESSES, harnessLabel, harnessProfile, installed, isStoredHarness } from "$lib/harness.svelte";
+import { HARNESSES, capsOf, harnessLabel, harnessProfile, installed, isStoredHarness } from "$lib/harness.svelte";
 import { attention } from "$lib/attention.svelte";
 import { isChat } from "$lib/chats.svelte";
 import { hostOf } from "$lib/remote.svelte";
@@ -169,11 +169,10 @@ export interface Session {
       whose kept copy no longer reads: the user says whether it goes on
       without one. Null otherwise. */
   workflowLost: string | null;
-  /** What the user is told of a Codex session resumed under other
-      instructions than it began with: Codex keeps what a thread began
-      with, so neither the instructions nor its own subagent tools are what
-      the workflow says now. Said over the session until put away. Null
-      otherwise. */
+  /** What the user is told of a session resumed under other instructions
+      than it began with, where its harness keeps what a session began
+      with, so the instructions are not what the workflow says now. Said
+      over the session until put away. Null otherwise. */
   keptFromStart: string | null;
   /** The repository root of `cwd`: the worktree the session is in, which
       is the project's own unless the agent has moved. */
@@ -988,10 +987,10 @@ export function onMoved(handler: ((id: string, token: string) => void) | null) {
 }
 
 /** The model a workflow's orchestrator runs on, as the agent's command
-    line takes it: none for Codex's own default. */
+    line takes it: none for a harness's own default. */
 function orchestratorModel(workflow: Workflow): string | null {
   const { agent, model } = workflow.orchestrator;
-  return agent === "codex" && model === CODEX_DEFAULT ? null : model;
+  return capsOf(agent).defaultModelOnly && model === HARNESS_DEFAULT ? null : model;
 }
 
 /**
@@ -1860,15 +1859,15 @@ export function followCwd(): () => void {
       .ptyCwd(ptyId)
       .then((cwd) => located(key, cwd))
       .catch(() => {});
-    // Codex keeps what it calls a session in an index of its own, and
-    // Claude Code the name the user gave it in its transcript.
+    // A harness that names a session in its terminal's title keeps in its
+    // records the name the user gave it; any other keeps its own name.
     if (id !== null) {
       core()
         .sessionTitle(agent, id, dirFor(account, agent))
         .then((title) => {
           if (title === null) return;
-          if (agent === "codex") named(key, title);
-          else renamed(key, title);
+          if (capsOf(agent).titleFromTerminal) renamed(key, title);
+          else named(key, title);
         })
         .catch(() => {});
     }
@@ -2055,10 +2054,10 @@ export async function toldAtStart(key: string): Promise<Told | null> {
 export function toldFor(session: Session): Told {
   // Resumed with other instructions than its conversation was first given,
   // or with none where it was given some, the agent lets go of the ones it
-  // recorded. Codex cannot, and the user is told.
+  // recorded. A harness that cannot keeps them, and the user is told.
   const afresh =
     session.resumedFrom !== null && toldAfresh(session.resumedFrom, session.workflow);
-  session.keptFromStart = afresh && session.agent === "codex" ? keptBy(session.workflow) : null;
+  session.keptFromStart = afresh && !capsOf(session.agent).forgetsInstructions ? keptBy(session.agent, session.workflow) : null;
   return {
     ...(session.workflow === null
       ? {}
@@ -2173,16 +2172,19 @@ export function leaveRun(session: Session) {
   }
 }
 
-/** What a Codex session resumed under other instructions than it began
-    with does: it goes on with those it began with, and with its own
-    subagent tools as they were then. */
-function keptBy(workflow: Workflow | null): string {
+/** What a session of a harness that keeps its instructions does, resumed
+    under other instructions than it began with: it goes on with those it
+    began with. Codex also keeps its own subagent tools as they were then,
+    since the settings that take them away under a workflow are given as
+    its session starts; no other harness is known to set them so. */
+function keptBy(agent: HarnessId, workflow: Workflow | null): string {
+  const kept = `${harnessLabel(agent)} goes on with the instructions${agent === "codex" ? " and the subagent tools" : ""}`;
   return workflow === null
-    ? "Codex goes on with the instructions and the subagent tools this session began with under its workflow. Start a new session to work without one."
-    : `Codex goes on with the instructions and the subagent tools this session began with, not those of "${workflow.name}" as it is now. Start a new session for those.`;
+    ? `${kept} this session began with under its workflow. Start a new session to work without one.`
+    : `${kept} this session began with, not those of "${workflow.name}" as it is now. Start a new session for those.`;
 }
 
-/** Puts away what is said over a session of what Codex kept. */
+/** Puts away what is said over a session of what its harness kept. */
 export function dismissKept(key: string) {
   const session = byKey(key);
   if (session !== null) session.keptFromStart = null;
@@ -3047,7 +3049,7 @@ export function onSaid(handler: (session: Session) => boolean) {
     since a short turn shows nothing in its output. */
 function saidInTerminal(row: Session): boolean {
   if (row.resumedFrom !== null || row.prompt !== null || row.turns > 0) return true;
-  const reported = row.exact || row.agent === "codex" || isInstalled(row.project);
+  const reported = row.exact || capsOf(row.agent).turnSource === "log" || isInstalled(row.project);
   return row.engaged && !reported;
 }
 
@@ -3223,7 +3225,7 @@ export function statusLabel(session: Session | null): string {
         ? "working"
         : session.unread
           ? "waiting for you"
-          : session.kind === "integrated" || (session.exact && session.agent !== "codex")
+          : session.kind === "integrated" || (session.exact && capsOf(session.agent).turnSource === "hooks")
             ? "idle"
             : "running";
     case "exited":
@@ -3417,7 +3419,7 @@ export function typed(ptyId: string, data: string) {
     if (session.needs === null && (worded.has(session.key) || /\S/u.test(data))) touched(session);
   }
   pressed.set(session.key, Date.now());
-  const hooked = session.exact && session.agent !== "codex";
+  const hooked = session.exact && capsOf(session.agent).turnSource === "hooks";
   if (hooked && session.needs === "permission") {
     if (data === "\x1b") interrupts.add(session.key);
     else answered.add(session.key);
@@ -3495,9 +3497,10 @@ export function keysStillIn(key: string, quiet: number, now = Date.now()): numbe
 export function output(key: string, bytes: number, now = Date.now(), said = false) {
   const session = byKey(key);
   if (session === null) return;
-  // Codex reports turn boundaries in its rollout. Output is only needed
-  // to notice activity after a permission request.
-  if (session.agent === "codex" && session.needs === null) return;
+  // A harness whose turns are read from its own log reports their
+  // boundaries there. Output is only needed to notice activity after a
+  // permission request.
+  if (capsOf(session.agent).turnSource === "log" && session.needs === null) return;
   if (!session.exact && !session.engaged) {
     if (session.startedAt === null || now - session.startedAt < GRACE_MS)
       return;
@@ -3930,7 +3933,7 @@ export function exact(
   }
   // The model a terminal session's own picker or configuration left it on,
   // which its row and pane name in place of the one it was started with.
-  if (typeof more.model === "string" && more.model !== "" && harnessProfile(session.agent).namesRunningModel)
+  if (typeof more.model === "string" && more.model !== "" && capsOf(session.agent).defaultModelOnly)
     session.runsOn = more.model;
   answered.delete(session.key);
   // The line a run that a reopen stops leaves on its way out is not left
@@ -3962,11 +3965,12 @@ export function exact(
       session.working = false;
       session.needs = null;
       session.delegated = false;
-      // A turn Codex said the user cut short stays so, though its stop hook
-      // calls the end a stop as well. Claude Code's stop after the screen
-      // went still on an Escape is the agent's own end of the turn.
+      // A turn a harness's log said the user cut short stays so, though its
+      // stop hook calls the end a stop as well. Where the turns are heard
+      // from the hooks, a stop after the screen went still on an Escape is
+      // the agent's own end of the turn.
       session.turnEnd =
-        cut || (session.turnEnd === "cut" && session.agent === "codex") ? "cut" : "done";
+        cut || (session.turnEnd === "cut" && capsOf(session.agent).turnSource === "log") ? "cut" : "done";
       session.failure = null;
       session.background = (more.background ?? []).map(shown);
       changed(session);

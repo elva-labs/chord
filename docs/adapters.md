@@ -59,6 +59,48 @@ which has one entry for each mode described.
 | Workflow      | `--append-system-prompt-file`, `--disallowedTools`                 | `-c developer_instructions=…`, `-c features.multi_agent=false`, `-c features.multi_agent_v2.disable_native_tools=true`; in Chord, the same in the thread's start |
 | Mode          | `--permission-mode <mode>`                                         | `--ask-for-approval <policy> --sandbox <sandbox>`, with `-c approvals_reviewer="auto_review"` for Auto review |
 
+## What a harness can do
+
+A description says what the harness can do as a set of capabilities, each
+what the harness's own code in the core knows to be true of it. The window
+decides by these, never by a harness's id, how it treats a session. Each
+capability, with what the window does with it:
+
+| Capability | What it means | What the window does with it | Claude Code | Codex |
+| --- | --- | --- | --- | --- |
+| `mintsOwnId` | It mints a new session's id itself. | Takes a terminal session's tool calls at its token's word until the id is learned, and carries what was started from its folder over to it once it is. The core asks no id of it. | no | yes |
+| `turnSource` | Where a terminal session's turns are heard from: the hooks, or a log of its own the core reads. | With the hooks, a session at rest is idle only once they are heard, its output marks activity, and quitting one whose hooks are not heard may stay. With a log, output counts only after a permission request, and a turn the log said was cut stays cut. | hooks | log |
+| `reportsMode` | Its hooks say a terminal session's mode. | Holds a start from the terminal to the mode the hooks last said, rather than the one the session started in. | yes | no |
+| `filesBack` | Going back can put files back. | Offers putting files back and shows what would change, or says the files stay and going back cannot be undone. | yes | no |
+| `restartsOnGoingBack` | A conversation goes back, and goes on after a limit, by starting its run again, and is held at the point until it does. | Asks whether a conversation is held, says the run is starting again, and starts a run at rest again for a new compaction figure or after a limit. | yes | no |
+| `goesOnAfterLimit` | A conversation a usage limit cut short can go on by itself. | Offers going on by itself once the limit resets, where the harness also has `restartsOnGoingBack`, since the conversation goes on by starting its run at rest again. | yes | no |
+| `hasProfiles` | A session can run under a named profile of its configuration. | Asks which profile when a session starts, and hands a starter's profile to a session it starts on the same harness and account. | no | yes |
+| `listsModels` | It lists its models at run time, under names of its own. | Reads its list and shows its models by the list's names. | no | yes |
+| `defaultModelOnly` | The one model Chord names for it is `default`, its own configured one. | Starts a session on `default` with no model, and names on a row the model the harness says it runs on. | no | yes |
+| `knowsSubagents` | Its conversations say what their subagents do. | Lists a conversation's subagents under its row. | yes | no |
+| `titleFromTerminal` | It names a terminal session in the terminal's title. | Names the row from the terminal's title, and takes a title in its records as one the user gave. | yes | no |
+| `commands` | A conversation takes slash commands, listed once ready. | Offers them in the composer and sends one as a command. | yes | no |
+| `turnModels` | Its record of a conversation names each turn's model. | Shows each turn under its model rather than the harness's name. | yes | no |
+| `sendNow` | What sending waiting messages now does: interrupts the turn or steers it. | Says so on the button that sends them. | interrupts | steers |
+| `turnUsage` | Its records give a terminal turn's tokens and context. | Asks the core to read them into the usage log at each turn's end. | yes | no |
+| `forgetsInstructions` | Resumed afresh, it lets go of the instructions it was first given. | Tells the user where a resumed session keeps the instructions of its start. | yes | no |
+
+A harness's installed agents are read per harness in the core and shown in
+groups that hide when empty, so no capability decides them.
+
+A session whose harness the window has no description of is taken at the
+safe side of each: no id of its own, turns from the hooks, nothing offered
+that it might not have, no title claimed as the user's, sending now said to
+interrupt, and no mode known of its terminal, so a start from it is asked
+about.
+
+A few details stay with the one harness they belong to: Claude Code's model
+families when one session starts another, the Ctrl-C that quits its
+terminal, its compaction figure and the bullet that marks its turns, a
+message answering its questions, and that Codex asks before a session
+starts another in each of its modes but full access. The core reads profiles
+and lists models for Codex alone, so the window asks those of Codex by name.
+
 ## Past sessions and history
 
 Each harness's adapter can give the core a reader of the harness's own

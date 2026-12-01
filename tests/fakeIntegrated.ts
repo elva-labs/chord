@@ -1,5 +1,7 @@
 import type {
   HarnessDescriptor,
+  HarnessCaps,
+  HarnessId,
   HarnessMode,
   IntegratedCommand,
   IntegratedEvent,
@@ -73,6 +75,10 @@ export type IntegratedCall =
     does for such an agent. `mints`: it makes its own conversation ids, so
     a fresh start says none and `ready` says the agent's. */
 export interface FakeIntegratedOptions {
+  /** Harnesses the core describes beside Claude Code and Codex. A session
+      of one behaves by what its description says it can do, and otherwise
+      speaks as Claude Code does. */
+  harnesses?: HarnessDescriptor[];
   holding?: boolean;
   /** The user's own Claude Code figure to compact at wins over any start
       gives, as the core finds where it is set. */
@@ -421,7 +427,10 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
   type Held = { message: string; text: string; images: IntegratedImage[] };
   type Ran = Extract<IntegratedEventBody, { type: "command" }>;
   type Session = {
-    codex: boolean;
+    /** The harness it runs on, and what that harness can do as the core
+        describes it. */
+    agent: string;
+    caps: HarnessCaps;
     /** How it was started, for a start again. */
     started: IntegratedStartOptions;
     sessionId: string | null;
@@ -471,6 +480,45 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
   const OUTPUT_KEEP = 64 * 1024;
   const CONTENT_KEEP = 256 * 1024;
   const CAPS = { resumable: true, titles: true, acp: false, integrated: true };
+  /** What each harness can do, as the core describes it. */
+  const CLAUDE_CODE_CAPS: HarnessCaps = {
+    ...CAPS,
+    mintsOwnId: false,
+    turnSource: "hooks",
+    reportsMode: true,
+    filesBack: true,
+    restartsOnGoingBack: true,
+    goesOnAfterLimit: true,
+    hasProfiles: false,
+    listsModels: false,
+    defaultModelOnly: false,
+    knowsSubagents: true,
+    titleFromTerminal: true,
+    commands: true,
+    turnModels: true,
+    sendNow: "interrupts",
+    turnUsage: true,
+    forgetsInstructions: true,
+  };
+  const CODEX_CAPS: HarnessCaps = {
+    ...CAPS,
+    mintsOwnId: true,
+    turnSource: "log",
+    reportsMode: false,
+    filesBack: false,
+    restartsOnGoingBack: false,
+    goesOnAfterLimit: false,
+    hasProfiles: true,
+    listsModels: true,
+    defaultModelOnly: true,
+    knowsSubagents: false,
+    titleFromTerminal: false,
+    commands: false,
+    turnModels: false,
+    sendNow: "steers",
+    turnUsage: false,
+    forgetsInstructions: false,
+  };
 
   /** A permission mode as the core describes it, kept under its own id. */
   const described = (
@@ -500,7 +548,8 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
       binary: "claude",
       dirVar: "CLAUDE_CONFIG_DIR",
       defaultDir: ".claude",
-      caps: CAPS,
+      signIn: "claude",
+      caps: CLAUDE_CODE_CAPS,
       modes: [
         described("default", "Default", 1, { asksFirst: true }),
         described("acceptEdits", "Accept edits", 2),
@@ -517,7 +566,8 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
       binary: "codex",
       dirVar: "CODEX_HOME",
       defaultDir: ".codex",
-      caps: CAPS,
+      signIn: "codex login",
+      caps: CODEX_CAPS,
       modes: [
         described("read-only", "Read only", 1, {
           asksFirst: true,
@@ -539,7 +589,10 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
     harness.modes
       .filter((mode) => mode.startable)
       .map((mode) => ({ value: mode.id, name: mode.label, description: mode.description }));
-  const MODES = menu(HARNESSES[0]);
+  const DESCRIBED = [...HARNESSES, ...(options.harnesses ?? [])];
+  /** The description of a harness a start names; a start that names none
+      the core describes runs as Claude Code. */
+  const harnessOf = (agent: string) => DESCRIBED.find((harness) => harness.id === agent) ?? HARNESSES[0];
   const MODELS = [
     {
       value: "default",
@@ -569,7 +622,6 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
     command("code-review", "Review the current diff for bugs", "[level]", "user", true),
     command("run", "Launch the app to see a change working", null, "project", true),
   ];
-  const CODEX_MODES = menu(HARNESSES[1]);
   const CODEX_MODELS = [
     { value: "gpt-5-codex", name: "GPT-5-Codex", description: null, efforts: ["low", "medium", "high"] },
   ];
@@ -673,7 +725,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
   };
 
   const fake: FakeIntegrated = {
-    harnesses: () => structuredClone(HARNESSES),
+    harnesses: () => structuredClone(DESCRIBED),
     calls: [],
     events: [],
     untrusted: new Set(),
@@ -726,7 +778,8 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
       };
       session.told.set(message, told);
       fake.emit(id, told);
-      if (!options.holding && !session.codex)
+      // A message settles a question Claude Code asked.
+      if (!options.holding && session.agent === "claude-code")
         for (const request of answering)
           if (session.asked.get(request)?.kind === "question")
             fake.emit(id, {
@@ -769,7 +822,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
                 : null;
       if (why !== null) throw new Error(why);
       fake.calls.push({ method: "sendNow", id });
-      if (options.holding || session.codex) {
+      if (options.holding || session.caps.sendNow === "steers") {
         // Steered into the running turn, in the order sent, and taken once
         // the agent answers.
         const steered = options.holding ? session.held.splice(0).map((held) => held.message) : [...session.pending];
@@ -855,7 +908,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
     compact(id, instructions) {
       const session = live(id);
       const words = instructions?.trim() ? instructions.trim() : null;
-      if (session.codex && words !== null) throw new Error("Codex compacts without instructions");
+      if (session.agent === "codex" && words !== null) throw new Error("Codex compacts without instructions");
       if (fake.compactRefusal !== null) throw new Error(fake.compactRefusal);
       fake.calls.push({ method: "compact", id, instructions: words });
       session.compactAsked = true;
@@ -1017,7 +1070,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
     rewindPreview(id, message) {
       const session = live(id);
       fake.calls.push({ method: "rewindPreview", id, message });
-      if (session.codex) throw new Error(NO_FILES);
+      if (!session.caps.filesBack) throw new Error(NO_FILES);
       const preview = fake.files.get(message);
       if (!preview) throw new Error("No file checkpoint found for this message.");
       return { ...preview, files: [...preview.files] };
@@ -1030,7 +1083,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
       if (!what.conversation && what.files === null)
         throw new Error("neither the conversation nor the files were asked to go back");
       const conversation = conversationOf(session)!;
-      if (session.codex && what.files !== null) throw new Error(NO_FILES);
+      if (!session.caps.filesBack && what.files !== null) throw new Error(NO_FILES);
       const points = pointsOf(session);
       if (points.why !== null) throw new Error(points.why);
       const point = points.points.find((point) => point.message === message);
@@ -1051,7 +1104,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
       const files = what.files !== null ? [...(fake.files.get(message)?.files ?? [])] : [];
       const rewound = (on: string, back: boolean) =>
         fake.emit(on, { type: "rewound", message, conversation: back, files });
-      if (!what.conversation || session.codex) {
+      if (!what.conversation || !session.caps.restartsOnGoingBack) {
         if (what.conversation) cutAt(conversation, message);
         rewound(id, what.conversation);
         return { id, sessionId: conversation, files, fallback: null, error: null };
@@ -1211,7 +1264,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
         case "turnEnded": {
           if (!session.turn) fake.emit(id, { type: "turnStarted", messages: [] });
           // Codex withdraws what the turn asked when it ends, with no answer.
-          if (session.codex)
+          if (session.agent === "codex")
             for (const request of [...session.asked.keys()]) fake.emit(id, { type: "withdrawn", request });
           const working = new Set(session.subagents.values());
           close(id, (parent) => parent === null || !working.has(parent));
@@ -1439,7 +1492,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
       const takenAt = limitOptions.takenAt ?? Math.floor(Date.now() / 1000);
       fake.emit(id, {
         type: "limits",
-        agent: session.codex ? "codex" : "claude-code",
+        agent: session.agent as HarnessId,
         plan: limitOptions.plan ?? null,
         windows: windows.map((window) => ({
           model: null,
@@ -1516,16 +1569,18 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
       `announce`. */
   function open(startOptions: IntegratedStartOptions): IntegratedStarted {
     const id = `int-${++count}`;
-    const codex = startOptions.agent === "codex";
+    const harness = harnessOf(startOptions.agent);
+    const codex = harness.id === "codex";
     const sessionId =
-      startOptions.session ?? (options.mints || codex ? null : `integrated-session-${count}`);
+      startOptions.session ?? (options.mints || harness.caps.mintsOwnId ? null : `integrated-session-${count}`);
     const settings = {
       model: startOptions.model ?? (codex ? "gpt-5-codex" : RESOLVED),
       mode: options.ownMode ?? startOptions.mode ?? options.defaultMode ?? (codex ? "untrusted, workspace-write" : "default"),
       effort: startOptions.effort ?? null,
     };
     sessions.set(id, {
-      codex,
+      agent: harness.id,
+      caps: harness.caps,
       sessionId,
       settings,
       // A team's lead reads only when the team starts only, as the core
@@ -1565,10 +1620,10 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
       sessionId: sessionId ?? `agent-thread-${count}`,
       ...settings,
       version: "0.0.0-fake",
-      models: codex ? CODEX_MODELS : MODELS,
-      modes: codex ? CODEX_MODES : MODES,
+      models: harness.caps.listsModels ? CODEX_MODELS : MODELS,
+      modes: menu(harness),
       efforts: efforts(settings.model),
-      commands: codex ? [] : COMMANDS,
+      commands: harness.caps.commands ? COMMANDS : [],
     };
     sessions.get(id)!.heldReady = ready;
     return { id, sessionId, ...compactionOf(startOptions) };
@@ -1610,7 +1665,8 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
   function pointsOf(session: Session): IntegratedPoints {
     const conversation = conversationOf(session);
     if (conversation === null) return { points: [], why: null };
-    if (session.codex && fake.older.has(conversation)) return { points: [], why: OLDER };
+    const codex = session.agent === "codex";
+    if (codex && fake.older.has(conversation)) return { points: [], why: OLDER };
     const written = transcripts.get(conversation) ?? [];
     let compacted = -1;
     written.forEach((item, at) => {
@@ -1620,14 +1676,14 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
     written.forEach((item, at) => {
       const event = item.event;
       if (event.type !== "message" || points.some((point) => point.message === event.message)) return;
-      const goes = session.codex
+      const goes = codex
         ? event.state !== "taken"
         : points.length === 0 || at > compacted;
       points.push({
         message: event.message,
         conversation: goes,
-        files: !session.codex && fake.files.has(event.message),
-        why: goes ? null : session.codex ? TAKEN_INTO : COMPACTED,
+        files: session.caps.filesBack && fake.files.has(event.message),
+        why: goes ? null : codex ? TAKEN_INTO : COMPACTED,
       });
     });
     return { points, why: null };
@@ -1650,7 +1706,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
       a mode it offers, ready before the answer. */
   function again(id: string, session: Session, conversation: string | undefined) {
     const mode = session.settings.mode;
-    const offered = (session.codex ? CODEX_MODES : MODES).some((known) => known.value === mode);
+    const offered = menu(harnessOf(session.agent)).some((known) => known.value === mode);
     fake.end(id, true);
     const started = open({
       ...session.started,
@@ -1684,7 +1740,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
       written = [];
       transcripts.set(conversation, written);
     }
-    if (session.codex) threads.add(conversation);
+    if (session.agent === "codex") threads.add(conversation);
     const write = (event: IntegratedEventBody, model?: string | null) =>
       written.push({ at: Date.now(), event, ...(model ? { model } : {}) });
     const said = (message: string) => told.get(message);
@@ -1701,7 +1757,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
             text: said(message)?.text ?? null,
             images: said(message)?.images ?? [],
           });
-        write(body, session.codex ? null : session.settings.model);
+        write(body, session.caps.turnModels ? session.settings.model : null);
         break;
       case "message":
         if (body.state === "taken")
@@ -1715,7 +1771,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
         if (body.delta === null) write(body);
         break;
       case "plan":
-        if (!session.codex || body.text !== null) write(body);
+        if (session.agent !== "codex" || body.text !== null) write(body);
         break;
       case "toolStarted":
       case "toolFinished":
@@ -1792,7 +1848,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
   /** Whether a command sent now waits: behind one that waits or runs, or
       in a session of Codex behind a running turn. */
   function commandWaits(session: Session): boolean {
-    return session.ran.size > 0 || (session.codex && session.turn);
+    return session.ran.size > 0 || (session.agent === "codex" && session.turn);
   }
 
   /** Runs the first command that waits, once nothing holds it. */
@@ -1800,7 +1856,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
     const session = sessions.get(id);
     if (!session || session.ended) return;
     if ([...session.ran.values()].some((ran) => ran.state === "running")) return;
-    if (session.codex && session.turn) return;
+    if (session.agent === "codex" && session.turn) return;
     const next = [...session.ran.values()].find((ran) => ran.state === "queued");
     if (next) fake.emit(id, { ...next, state: "running" });
   }

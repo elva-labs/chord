@@ -1,4 +1,5 @@
 import { tick } from "svelte";
+import { describeMadeUp } from "../madeUpHarness";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { attention } from "$lib/attention.svelte";
 import { chordFor, describe as spell, resetKeys } from "$lib/keys.svelte";
@@ -1554,6 +1555,19 @@ describe("a Codex session's profile", () => {
     expect(sessions.all[0]).toMatchObject({ project: A, agent: "codex", kind: "integrated", profile: "fast" });
   });
 
+  it("starts Claude Code the other way under no profile", async () => {
+    harnesses.installed = ["claude-code"];
+    harnesses.integrable = ["claude-code"];
+    listed.profiles = [fast];
+    pickProfile(A, "fast");
+    workspace.active = A;
+    openCommands();
+    const outcome = choose("New session in Chord in one");
+    expect(outcome.type).toBe("close");
+    if (outcome.type === "close") await outcome.then();
+    expect(sessions.all[0]).toMatchObject({ project: A, agent: "claude-code", kind: "integrated", profile: null });
+  });
+
   it("says one setting left out of a profile in the singular", async () => {
     harnesses.installed = ["codex"];
     listed.profiles = [{ ...fast, leftOut: ["skills"] }];
@@ -1762,5 +1776,19 @@ describe("the agent a new session works as", () => {
     start();
     expect(agentOfRow(sessions.all[0].key, null)).toBeNull();
     expect(agentPickedIn(A)).toBe("chord:Reviewer");
+  });
+});
+
+describe("a harness the window knows by its description alone", () => {
+  it("is asked a profile only where the harness says it has profiles", async () => {
+    const plain = describeMadeUp("plain");
+    const profiled = describeMadeUp("profiled", { hasProfiles: true });
+    harnesses.installed = ["claude-code", "codex", plain, profiled];
+    listed.profiles = [{ name: "fast", model: "gpt-6.1-terra", effort: "low", provider: null }];
+    await readProfiles(A, null);
+    const project = { kind: "project", path: A } as const;
+    const personal = { kind: "account", account: null } as const;
+    expect(nextStep([project, personal, { kind: "agent", agent: plain }])).toBeNull();
+    expect(nextStep([project, personal, { kind: "agent", agent: profiled }])).toBe("profile");
   });
 });

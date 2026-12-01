@@ -29,6 +29,7 @@ import {
   toldAtStart,
 } from "$lib/sessions.svelte";
 import { orchestratorPrompt } from "$lib/workflowInstructions";
+import { describeMadeUp } from "../madeUpHarness";
 import { reopen } from "$lib/reopen.svelte";
 import { applyDetect, resetHarnesses } from "$lib/harness.svelte";
 import { reset as resetWorkspace, workspace } from "$lib/workspace.svelte";
@@ -371,6 +372,21 @@ describe("a session under a workflow", () => {
     const claude = create(PROJECT, "claude-changed", "claude-code");
     expect(await toldAtStart(claude.key)).toMatchObject({ afresh: true });
     expect(byKey(claude.key)!.keptFromStart).toBeNull();
+  });
+
+  it("resumed on another harness that keeps its instructions, names it and says nothing of subagent tools", async () => {
+    followed();
+    const keeper = describeMadeUp("keeper");
+    sessions.workflows["keeper-changed"] = {
+      workflow: defaultWorkflow(),
+      told: "1. Direct the work as it was.",
+      project: PROJECT,
+    };
+    const changed = create(PROJECT, "keeper-changed", keeper);
+    expect(await toldAtStart(changed.key)).toMatchObject({ afresh: true });
+    expect(byKey(changed.key)!.keptFromStart).toBe(
+      'keeper CLI goes on with the instructions this session began with, not those of "Build and review" as it is now. Start a new session for those.',
+    );
   });
 
   it("makes the other way from New session the other kind, alone", () => {

@@ -50,6 +50,7 @@
 
 import { dirFor } from "$lib/accounts.svelte";
 import { core, type Settings } from "$lib/core";
+import { capsOf } from "$lib/harness.svelte";
 import { clock, heardLimits, limitsOf, toneOf } from "$lib/limits.svelte";
 import { persist } from "$lib/persist";
 import { hostOf } from "$lib/remote.svelte";
@@ -163,10 +164,12 @@ export function followed(session: Session): Session | null {
   return other.key === session.key ? null : other;
 }
 
-/** Whether the conversation can go on by itself at all: a Claude Code
-    conversation whose account's figures hold a session window. */
+/** Whether the conversation can go on by itself at all: a conversation of
+    a harness that goes on after a limit by starting a run at rest again,
+    whose account's figures hold a session window. */
 export function offered(session: Session): boolean {
-  if (session.kind !== "integrated" || session.agent !== "claude-code") return false;
+  const caps = capsOf(session.agent);
+  if (session.kind !== "integrated" || !caps.goesOnAfterLimit || !caps.restartsOnGoingBack) return false;
   const report = limitsOf(hostOf(session.project), session.agent, session.account);
   return report !== null && report.windows.some((window) => window.kind === "session");
 }

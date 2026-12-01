@@ -1,4 +1,5 @@
 import { Conversation, type Part } from "$lib/conversation.svelte";
+import { madeUp } from "../madeUpHarness";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   answer,
@@ -97,7 +98,7 @@ import { choose } from "$lib/settingChoices";
 import { create as createShell, forOwner, reset as resetShells } from "$lib/terminals.svelte";
 import { conductor, resetConductor, startedFor } from "$lib/conductor.svelte";
 import { attention, resetAttention } from "$lib/attention.svelte";
-import { applyDetect, resetHarnesses } from "$lib/harness.svelte";
+import { applyDetect, describeHarnesses, resetHarnesses } from "$lib/harness.svelte";
 import { adoptWorkflows, defaultWorkflow, reset as resetWorkflows, unknowWorkflows } from "$lib/workflows.svelte";
 import { adoptAccounts, reset as resetAccounts } from "$lib/accounts.svelte";
 import { orchestratorPrompt } from "$lib/workflowInstructions";
@@ -566,6 +567,17 @@ describe("a row at rest whose conversation went cold and large", () => {
     const sent = fake.calls.filter((call) => call.method === "send").at(-1) as { text: string };
     expect(sent.text).toBe("BRIEFING\n\n/rename ARM64 Containers");
     expect(wentOn(row.key)).toMatchObject({ briefing: null, spoken: true });
+  });
+
+  it("starts no Codex run at rest again when a limit resets", async () => {
+    const row = create(PROJECT, null, "codex", null, null, null, null, undefined, "integrated");
+    await launch(row.key);
+    const handle = handleOf(row.key)!;
+    send(row.key, "Go");
+    fake.turn(handle, "Done.");
+    await settled();
+    expect(await goOnAfterLimit(row.key, Date.now())).toBe(false);
+    expect(handleOf(row.key)).toBe(handle);
   });
 
   it("goes on with a Codex row as with a Claude Code one", async () => {
@@ -2808,6 +2820,23 @@ describe("a session reopened the other way", () => {
     expect(sessions.all.filter((one) => one.id === "conversation-1")).toHaveLength(1);
   });
 
+  it("goes on from a terminal row only typed into on its conversation for Claude Code unheard, and afresh for Codex", async () => {
+    for (const [agent, id, pty, from] of [
+      ["claude-code", "conversation-c", "pty-c", "conversation-c"],
+      ["codex", "conversation-x", "pty-x", null],
+    ] as const) {
+      const row = create(PROJECT, id, agent, null, null, null, null, undefined, "terminal");
+      startedTerminal(row.key, pty, id);
+      byKey(row.key)!.resumedFrom = null;
+      byKey(row.key)!.engaged = true;
+      const reopening = reopenOtherWay(row.key);
+      await settled();
+      endedTerminal({ id: pty, code: 0, clean: true });
+      await reopening;
+      expect(byKey(row.key)!.resumedFrom).toBe(from);
+    }
+  });
+
   it("goes on with a conversation in a terminal once its agent has ended, in the same row", async () => {
     const { session, key } = await spoken();
     const id = session.id!;
@@ -4458,5 +4487,21 @@ describe("a running Claude Code session whose figure to compact at changed", () 
       expect(starts()).toHaveLength(before);
       expect(sends().at(-1)!.text).toContain("BRIEFING");
     });
+  });
+});
+
+describe("a harness the window knows by its description alone", () => {
+  it("names on a row the model the harness says it runs on only where default is the one model it takes", async () => {
+    const plain = madeUp("plain", { integrated: true });
+    const own = madeUp("own", { integrated: true, defaultModelOnly: true });
+    describeHarnesses([plain, own]);
+    await install({ harnesses: [plain, own] });
+    const one = create(PROJECT, null, plain.id, null, null, null, null, undefined, "integrated");
+    await launch(one.key);
+    expect(byKey(one.key)!.runsOn).toBeNull();
+    const two = create(PROJECT, null, own.id, null, null, null, null, undefined, "integrated");
+    await launch(two.key);
+    expect(byKey(two.key)!.model).toBeNull();
+    expect(byKey(two.key)!.runsOn).toBe("claude-sonnet-5-5");
   });
 });

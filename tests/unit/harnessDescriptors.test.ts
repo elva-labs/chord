@@ -17,6 +17,7 @@ import { carriedOver, fitMode, modeName, narrowerOf, nextNarrower } from "$lib/m
 import { adoptLastChosen, asksFirst, chosenFor, lastChosenSettings, resetLastChosen } from "$lib/lastChosen.svelte";
 import { fakeIntegrated } from "../fakeIntegrated";
 import described from "../fixtures/harnesses.json";
+import { NO_CAPS } from "../madeUpHarness";
 
 // A harness the window has never heard of, as the core might describe it. The
 // window's own type knows two harnesses; the id is cast as a third would be.
@@ -27,7 +28,8 @@ const gemini = {
   binary: "gemini",
   dirVar: "GEMINI_CLI_HOME",
   defaultDir: ".gemini",
-  caps: { resumable: true, titles: false, acp: true, integrated: false },
+  signIn: "gemini",
+  caps: { ...NO_CAPS, resumable: true, acp: true },
   modes: [
     mode("default", "Default", 1, { kept: true, asksFirst: true }),
     mode("auto_edit", "Auto edit", 2, { kept: true }),

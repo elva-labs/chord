@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { describeMadeUp } from "../madeUpHarness";
 import type { Session } from "$lib/sessions.svelte";
 
 const logged: unknown[][] = [];
@@ -49,6 +50,12 @@ describe("the usage log", () => {
     ]);
   });
 
+  it("names no conversation for the core to read of a terminal Codex turn", () => {
+    logUsage(row({ agent: "codex", account: "work" }), "turn");
+    expect(logged).toHaveLength(1);
+    expect(logged[0][3]).toBeUndefined();
+  });
+
   it("names the model the agent says the session runs on, where it said one", () => {
     logUsage(row({ agent: "codex", kind: "integrated", model: null, runsOn: "gpt-6.1-sol" }), "start");
     expect(logged[0][2]).toMatchObject({ agent: "codex", model: "gpt-6.1-sol" });
@@ -91,5 +98,16 @@ describe("the usage log", () => {
         undefined,
       ],
     ]);
+  });
+});
+
+describe("a harness the window knows by its description alone", () => {
+  it("names a terminal turn's conversation only where its records give a turn's usage", () => {
+    const plain = describeMadeUp("plain");
+    const counted = describeMadeUp("counted", { turnUsage: true });
+    logUsage(row({ agent: plain }), "turn");
+    logUsage(row({ agent: counted }), "turn");
+    expect(logged[0][3]).toBeUndefined();
+    expect(logged[1][3]).toMatchObject({ session: "sid-1", agent: "counted" });
   });
 });

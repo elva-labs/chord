@@ -20,8 +20,10 @@ export interface ModelOption {
   label: string;
 }
 
-/** The name that means whatever model Codex runs by default. */
-export const CODEX_DEFAULT = "default";
+/** The name a harness's own default model goes by: a harness that runs
+    only its default model, as Codex here, is given this name for it, and
+    a session on it named so names no model. */
+export const HARNESS_DEFAULT = "default";
 
 const MODELS: Record<HarnessId, ModelOption[]> = {
   "claude-code": [
@@ -30,7 +32,7 @@ const MODELS: Record<HarnessId, ModelOption[]> = {
     { agent: "claude-code", model: "sonnet", label: "Sonnet" },
     { agent: "claude-code", model: "haiku", label: "Haiku" },
   ],
-  codex: [{ agent: "codex", model: CODEX_DEFAULT, label: "Codex" }],
+  codex: [{ agent: "codex", model: HARNESS_DEFAULT, label: "Codex" }],
 };
 
 /** The names an agent always takes, most capable first. */

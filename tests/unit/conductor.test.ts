@@ -1,8 +1,9 @@
 import { isStartedFolded, resetStartedFolds, setStartedFolded } from "$lib/startedFolds.svelte";
+import { describeMadeUp, madeUp } from "../madeUpHarness";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { flushSync } from "svelte";
 import { pluginStarted, pluginStartOf, resetPluginStarts } from "$lib/pluginStarts.svelte";
-import type { ConductRequest } from "$lib/core";
+import type { ConductRequest, HarnessId } from "$lib/core";
 import { byKey as shellByKey, create as createShell, reset as resetShells } from "$lib/terminals.svelte";
 import {
   CAP,
@@ -130,11 +131,11 @@ import { BOUNDED, BOUNDED_TYPED, FORGED } from "../forgedName";
 import type { Workflow } from "$lib/core";
 import { pickResume, resume } from "$lib/resume.svelte";
 import { AGENT_READS_ONLY, agentNote, OUTCOME_ASK, UNANSWERED_END, UNANSWERED_HEAD } from "$lib/instructions";
-import { harnessDescriptor, harnesses } from "$lib/harness.svelte";
+import { describeHarnesses, harnessDescriptor, harnesses } from "$lib/harness.svelte";
 import { resetSessionKinds, sessionKinds } from "$lib/sessionKind.svelte";
 import { agentOfRow, agentStartsAt, forgetAgentRow, ownStartsAt } from "$lib/sessionAgents.svelte";
 import { agents } from "$lib/agents.svelte";
-import { CODEX_DEFAULT } from "$lib/models";
+import { HARNESS_DEFAULT } from "$lib/models";
 
 const A = "/home/ada/dev/one";
 const B = "/home/ada/dev/two";
@@ -1874,6 +1875,27 @@ describe("a start in the caller's own project, held to what the caller may do", 
     heard("caller-1", "plan");
     expect((await unasked({ project: A }, "sid-1")).modeGiven).toBe("plan");
     expect(last().content).toContain("It begins in Plan mode.");
+  });
+
+  it("asks for a terminal caller of a harness whose hooks do not say its mode, whatever mode it was started in", async () => {
+    // Two made-up harnesses with Claude Code's modes, whose hooks say a
+    // mode or do not.
+    const modes = harnessDescriptor("claude-code")!.modes;
+    describeHarnesses([
+      { ...madeUp("quiet"), modes },
+      { ...madeUp("telling", { reportsMode: true }), modes },
+    ]);
+    const quiet = create(A, null, "quiet" as HarnessId, null);
+    started(quiet.key, "pty-quiet", "caller-quiet");
+    quiet.modeNamed = "acceptEdits";
+    heard("caller-quiet", "acceptEdits");
+    expect(await asks({ project: A, harness: "quiet" }, "caller-quiet")).toBe(true);
+    const telling = create(A, null, "telling" as HarnessId, null);
+    started(telling.key, "pty-telling", "caller-telling");
+    telling.modeNamed = "acceptEdits";
+    expect(await asks({ project: A, harness: "telling" }, "caller-telling")).toBe(true);
+    heard("caller-telling", "acceptEdits");
+    expect(await asks({ project: A, harness: "telling" }, "caller-telling")).toBe(false);
   });
 
   it("gives the narrower of the caller's mode when the start was asked about and when its session is made", async () => {
@@ -4368,7 +4390,7 @@ describe("starting in a workflow's shape", () => {
     ];
     try {
       const workflow = defaultWorkflow();
-      workflow.steps[0].models = [{ agent: "codex", model: CODEX_DEFAULT }];
+      workflow.steps[0].models = [{ agent: "codex", model: HARNESS_DEFAULT }];
       orchestrating(workflow);
       const row = await begun({ step: "Work", agent: "Porter" }, "w1");
       expect(row.agent).toBe("codex");
@@ -6152,6 +6174,16 @@ describe("sessions told apart by their tokens", () => {
     expect(conductor.woken[second.key]).toBeUndefined();
   });
 
+  it("carries nothing kept under a folder to the one Claude Code session open there", () => {
+    const entry = (id: string) => ({ id, project: A, worktree: null, agent: "claude-code", name: null });
+    localStorage.setItem("chord.started", JSON.stringify({ [A]: [entry("kid-a")] }));
+    restartedWithTokens();
+    carryOver([{ project: A, id: "claude-a", agent: "claude-code", startIn: null }]);
+    const kept = JSON.parse(localStorage.getItem("chord.started")!) as Record<string, { id: string }[]>;
+    expect(kept["claude-a"]).toBeUndefined();
+    expect(kept[A].map((known) => known.id)).toEqual(["kid-a"]);
+  });
+
   it("carries what an earlier version kept under a folder to the one Codex session open there", async () => {
     const entry = (id: string) => ({ id, project: B, worktree: null, agent: "codex", name: null });
     localStorage.setItem("chord.started", JSON.stringify({ [A]: [entry("kid-a")], [B]: [entry("kid-b")] }));
@@ -7865,5 +7897,23 @@ describe("a start that names an agent to work as", () => {
     await handle(call("start", { project: A, prompt: "Fix it", agent: "Reviewer" }, { session: "caller-1" }));
     expect(last().error).toContain("is never told an agent's description");
     expect(forProject(A)).toHaveLength(0);
+  });
+});
+
+describe("a harness the window knows by its description alone", () => {
+  it("carries a folder's started rows to the one session there of a harness that mints its own id, and to no other", () => {
+    const minter = describeMadeUp("minter", { mintsOwnId: true });
+    const plain = describeMadeUp("plain");
+    const entry = (id: string, project: string) => ({ id, project, worktree: null, agent: "codex", name: null });
+    localStorage.setItem("chord.started", JSON.stringify({ [A]: [entry("kid-a", A)], [B]: [entry("kid-b", B)] }));
+    restarted();
+    loadRemembered();
+    carryOver([
+      { project: A, id: "minted-a", agent: minter, startIn: null },
+      { project: B, id: "plain-b", agent: plain, startIn: null },
+    ]);
+    const kept = JSON.parse(localStorage.getItem("chord.started")!) as Record<string, { id: string }[]>;
+    expect(kept["minted-a"].map((known) => known.id)).toEqual(["kid-a"]);
+    expect(kept["plain-b"]).toBeUndefined();
   });
 });

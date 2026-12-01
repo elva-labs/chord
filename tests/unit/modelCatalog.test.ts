@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { describeMadeUp } from "../madeUpHarness";
 import { adoptAccounts, reset as resetAccounts } from "$lib/accounts.svelte";
 import { askCodexCatalog, catalogName, catalogOf, heardCatalog, resetCatalogs, resolvedModel } from "$lib/modelCatalog.svelte";
 import { modelLabel } from "$lib/models";
@@ -142,5 +143,18 @@ describe("what a Claude Code alias is called in full", () => {
     expect(sessionModelName(session)).toBe("Fable 5.2");
     expect(fullModelName("claude-code", "haiku", null, "/w")).toBe("Haiku");
     expect(fullModelName("claude-code", "fable", "work", "/w")).toBe("Fable");
+  });
+});
+
+describe("a harness the window knows by its description alone", () => {
+  it("goes by its list's names only where it says it lists its models", () => {
+    const plain = describeMadeUp("plain");
+    const listing = describeMadeUp("listing", { listsModels: true });
+    heardCatalog(plain, null, null, [SOL]);
+    heardCatalog(listing, null, null, [SOL]);
+    expect(catalogName(plain, "gpt-6.2-sol")).toBeNull();
+    expect(modelLabel(plain, "gpt-6.2-sol")).toBe("gpt-6.2-sol");
+    expect(catalogName(listing, "gpt-6.2-sol")).toBe("GPT-6.2-Sol");
+    expect(modelLabel(listing, "gpt-6.2-sol")).toBe("GPT-6.2-Sol");
   });
 });

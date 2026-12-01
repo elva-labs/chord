@@ -1,4 +1,4 @@
-import { core, type HarnessId, type DetectReport, type HarnessDescriptor } from "$lib/core";
+import { core, type HarnessId, type DetectReport, type HarnessCaps, type HarnessDescriptor } from "$lib/core";
 
 /**
  * Which harnesses there are to run at all, as the core describes them.
@@ -63,62 +63,57 @@ export function harnessDescriptor(id: HarnessId): HarnessDescriptor | undefined 
 
 /** What the window says of a harness, in one place: what it is called as a
     product and as the one speaking in a conversation, how the user signs
-    in to it in a terminal, the variable that names its account's
-    directory, whether it lists slash commands once ready, and whether its
-    record of a conversation names the model each turn ran on. A run of a
-    harness whose record does not goes under the harness's name, live or read
-    back, so that a reload draws it under the same name. The names and the
-    variable are the core's description. */
+    in to it in a terminal, and the variable that names its account's
+    directory. All of it is the core's description. */
 export interface HarnessProfile {
   product: string;
   name: string;
   signIn: string;
   configVar: string;
-  commands: boolean;
-  turnModels: boolean;
-  /** Its models are shown by the names its own list gives them at run
-      time, its ids being no names to read. */
-  catalogNames: boolean;
-  /** A session's row, its card, the status bar and the usage log name
-      the model the harness says the session runs on: the one its own
-      configuration names where none was chosen. A harness that does not
-      has them name the model chosen for the session. */
-  namesRunningModel: boolean;
-  /** What sending waiting messages now does: interrupt the turn, after
-      which the harness takes them all at once, or add them to the turn
-      that runs without stopping it. */
-  sendNow: "interrupts" | "steers";
 }
 
-type Behaviour = Omit<HarnessProfile, "product" | "name" | "configVar">;
-
-const BEHAVIOUR: Record<HarnessId, Behaviour> = {
-  "claude-code": {
-    signIn: "claude",
-    commands: true,
-    turnModels: true,
-    catalogNames: false,
-    namesRunningModel: false,
-    sendNow: "interrupts",
-  },
-  codex: {
-    signIn: "codex login",
-    commands: false,
-    turnModels: false,
-    catalogNames: true,
-    namesRunningModel: true,
-    sendNow: "steers",
-  },
-};
-
 export function harnessProfile(id: HarnessId): HarnessProfile {
-  const harness = described[id];
+  const harness = harnessDescriptor(id);
   return {
-    ...BEHAVIOUR[id],
     product: harness?.product ?? id,
     name: harness?.name ?? id,
+    signIn: harness?.signIn ?? id,
     configVar: harness?.dirVar ?? "",
   };
+}
+
+/** What the window takes a harness the core has not described to do: the
+    safe side of each capability. It is driven by nothing it would need to
+    know of the harness, offers nothing it might not have, claims no title
+    as the user's own, and knows no mode of its terminal, so a start from
+    it is asked about. */
+const UNDESCRIBED: HarnessCaps = {
+  resumable: false,
+  titles: false,
+  acp: false,
+  integrated: false,
+  mintsOwnId: false,
+  turnSource: "hooks",
+  reportsMode: false,
+  filesBack: false,
+  restartsOnGoingBack: false,
+  goesOnAfterLimit: false,
+  hasProfiles: false,
+  listsModels: false,
+  defaultModelOnly: false,
+  knowsSubagents: false,
+  titleFromTerminal: false,
+  commands: false,
+  turnModels: false,
+  sendNow: "interrupts",
+  turnUsage: false,
+  forgetsInstructions: false,
+};
+
+/** What a harness can do, as the core describes it, which is what the
+    window decides a session's behaviour by. */
+export function capsOf(id: string): HarnessCaps {
+  return Object.hasOwn(described, id) ? described[id].caps : UNDESCRIBED;
 }
 
 /** A harness's name as a product, such as Claude Code. */

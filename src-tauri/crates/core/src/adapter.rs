@@ -19,7 +19,12 @@ use crate::env::{find_on_path, is_shell_script};
 
 /// What an agent can and cannot do. Be honest here: a pane greys itself out
 /// rather than failing when it asks for something the agent has no notion of.
+///
+/// The window decides by these, never by a harness's id, what it does with
+/// a harness's sessions. Each is what the harness's own code in the core
+/// knows to be true of it.
 #[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Caps {
     /// Sessions can be reopened by id.
     pub resumable: bool,
@@ -30,6 +35,95 @@ pub struct Caps {
     /// Can run as an integrated session: a process the core talks to in
     /// messages, with the conversation drawn by the window.
     pub integrated: bool,
+    /// It mints a new session's id itself, which Chord learns afterwards,
+    /// rather than taking the one Chord chooses.
+    pub mints_own_id: bool,
+    /// Where a terminal session's turns are heard from.
+    pub turn_source: TurnSource,
+    /// Its hooks say the permission mode a terminal session runs in.
+    pub reports_mode: bool,
+    /// Going back in a conversation can put its files back as they were.
+    pub files_back: bool,
+    /// A conversation goes back, and goes on after a limit, by starting its
+    /// run again from its record, and is held at the point until it does.
+    pub restarts_on_going_back: bool,
+    /// A conversation a usage limit cut short can go on by itself once the
+    /// limit resets.
+    pub goes_on_after_limit: bool,
+    /// A session can run under one of the named profiles in its
+    /// configuration.
+    pub has_profiles: bool,
+    /// It lists the models it offers at run time, and its models go by the
+    /// names that list gives them.
+    pub lists_models: bool,
+    /// The one model Chord names for it is `default`, its own configured
+    /// one, so a start names no model and its rows name the model it says
+    /// it runs on.
+    pub default_model_only: bool,
+    /// Its conversations say what their subagents are doing.
+    pub knows_subagents: bool,
+    /// It names a terminal session in the terminal's title, so a title in
+    /// its records is one the user gave.
+    pub title_from_terminal: bool,
+    /// A conversation takes slash commands, which it lists once ready.
+    pub commands: bool,
+    /// Its record of a conversation names the model each turn ran on.
+    pub turn_models: bool,
+    /// What sending waiting messages now does to a running turn.
+    pub send_now: SendNow,
+    /// Its records give a terminal turn's tokens and context for the usage
+    /// log.
+    pub turn_usage: bool,
+    /// Resumed afresh, it lets go of the instructions its conversation was
+    /// first given.
+    pub forgets_instructions: bool,
+}
+
+impl Caps {
+    /// A harness that can do none of these, which a description starts
+    /// from.
+    pub const NONE: Caps = Caps {
+        resumable: false,
+        titles: false,
+        acp: false,
+        integrated: false,
+        mints_own_id: false,
+        turn_source: TurnSource::Hooks,
+        reports_mode: false,
+        files_back: false,
+        restarts_on_going_back: false,
+        goes_on_after_limit: false,
+        has_profiles: false,
+        lists_models: false,
+        default_model_only: false,
+        knows_subagents: false,
+        title_from_terminal: false,
+        commands: false,
+        turn_models: false,
+        send_now: SendNow::Interrupts,
+        turn_usage: false,
+        forgets_instructions: false,
+    };
+}
+
+/// Where Chord hears a terminal session's turns begin and end: from the
+/// hooks Chord installs, where they are heard, or from a log the harness
+/// writes, which the core reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TurnSource {
+    Hooks,
+    Log,
+}
+
+/// What sending waiting messages now does: interrupt the running turn,
+/// after which the harness takes them all at once, or add them to the turn
+/// without stopping it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SendNow {
+    Interrupts,
+    Steers,
 }
 
 /// What a harness is, as plain data: what it is called, the program that
@@ -52,6 +146,8 @@ pub struct Harness {
     /// Its configuration directory when that variable is not set, under the
     /// home.
     pub default_dir: &'static str,
+    /// The command that signs in to it in a terminal.
+    pub sign_in: &'static str,
     pub caps: Caps,
     /// Its permission modes, in the order its menus offer them.
     pub modes: &'static [PermissionMode],
@@ -466,7 +562,7 @@ pub trait AgentAdapter: Send + Sync {
     /// which then chooses it. When it does not, the agent mints one and the
     /// workbench has to find it afterwards.
     fn takes_id(&self) -> bool {
-        true
+        !self.harness().caps.mints_own_id
     }
 
     /// What a start gives this harness alone, made from what the core knows
@@ -1119,11 +1215,28 @@ pub static CLAUDE_CODE_HARNESS: Harness = Harness {
     binary: "claude",
     dir_var: CLAUDE_CONFIG_VAR,
     default_dir: ".claude",
+    sign_in: "claude",
     caps: Caps {
         resumable: true,
         titles: true,
         acp: false,
         integrated: true,
+        mints_own_id: false,
+        turn_source: TurnSource::Hooks,
+        reports_mode: true,
+        files_back: true,
+        restarts_on_going_back: true,
+        goes_on_after_limit: true,
+        has_profiles: false,
+        lists_models: false,
+        default_model_only: false,
+        knows_subagents: true,
+        title_from_terminal: true,
+        commands: true,
+        turn_models: true,
+        send_now: SendNow::Interrupts,
+        turn_usage: true,
+        forgets_instructions: true,
     },
     modes: CLAUDE_CODE_MODES,
 };
@@ -1331,11 +1444,28 @@ pub static CODEX_HARNESS: Harness = Harness {
     binary: "codex",
     dir_var: CODEX_HOME_VAR,
     default_dir: ".codex",
+    sign_in: "codex login",
     caps: Caps {
         resumable: true,
         titles: true,
         acp: false,
         integrated: true,
+        mints_own_id: true,
+        turn_source: TurnSource::Log,
+        reports_mode: false,
+        files_back: false,
+        restarts_on_going_back: false,
+        goes_on_after_limit: false,
+        has_profiles: true,
+        lists_models: true,
+        default_model_only: true,
+        knows_subagents: false,
+        title_from_terminal: false,
+        commands: false,
+        turn_models: false,
+        send_now: SendNow::Steers,
+        turn_usage: false,
+        forgets_instructions: false,
     },
     modes: CODEX_MODES,
 };
@@ -1431,10 +1561,6 @@ impl AgentAdapter for Codex {
         Some(&crate::limits::CODEX_LIMITS)
     }
 
-    fn takes_id(&self) -> bool {
-        false
-    }
-
     fn names_server_vars(&self) -> bool {
         true
     }
@@ -1477,11 +1603,11 @@ pub(crate) static MADE_UP_HARNESS: Harness = Harness {
     binary: "gemini",
     dir_var: "GEMINI_CLI_HOME",
     default_dir: ".gemini",
+    sign_in: "gemini",
     caps: Caps {
         resumable: true,
-        titles: false,
         acp: true,
-        integrated: false,
+        ..Caps::NONE
     },
     modes: &[
         PermissionMode {

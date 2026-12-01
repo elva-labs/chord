@@ -35,6 +35,9 @@ import {
   toChoices,
 } from "$lib/rewind.svelte";
 import { fakeIntegrated, type FakeIntegrated, type FakeIntegratedOptions } from "../fakeIntegrated";
+import { madeUp } from "../madeUpHarness";
+import { describeHarnesses } from "$lib/harness.svelte";
+import type { HarnessId } from "$lib/core";
 
 const PROJECT = "/home/ada/dev/demo";
 let fake: FakeIntegrated;
@@ -70,7 +73,7 @@ async function install(options: FakeIntegratedOptions = {}) {
 const settled = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 /** An integrated row of the agent given, started. */
-async function started(agent: "claude-code" | "codex" = "claude-code") {
+async function started(agent: HarnessId = "claude-code") {
   const session = create(PROJECT, null, agent, null, null, null, null, undefined, "integrated");
   await launch(session.key);
   return session.key;
@@ -498,5 +501,80 @@ describe("going back from the window", () => {
     fake.startTurn(handleOf(key)!);
     expect(canGoBack(key)).toBe(false);
     expect(await openBack(key)).toBe(false);
+  });
+});
+
+describe("a harness the window knows by its description alone", () => {
+  it("goes back in the same session, keeping the files, where it says nothing of either", async () => {
+    const plain = madeUp("plain", { integrated: true });
+    describeHarnesses([plain]);
+    await install({ mints: true, harnesses: [plain] });
+    const key = await started(plain.id);
+    await said(key, "One.");
+    const second = await said(key, "Two.");
+    const handle = handleOf(key);
+    expect(backCostOf(key)).toBe("plain CLI cannot put files back: they stay as they are now. Going back cannot be undone.");
+    expect(await openBack(key, second)).toBe(true);
+    expect(choicesOf(key).map((choice) => choice.way)).toEqual(["conversation"]);
+    expect(await pickBack(key, 0)).toBeNull();
+    expect(handleOf(key)).toBe(handle);
+    expect(conversationOf(key).entries.at(-1)).toMatchObject({ kind: "rewound", undo: false });
+  });
+
+  it("goes back by starting again, with the files, where it says it does", async () => {
+    const both = madeUp("both", { integrated: true, filesBack: true, restartsOnGoingBack: true });
+    describeHarnesses([both]);
+    await install({ harnesses: [both] });
+    const key = await started(both.id);
+    await said(key, "One.");
+    const second = await said(key, "Two.");
+    expect(backCostOf(key)).toBe("both CLI starts again for this.");
+    const before = handleOf(key);
+    expect(await goBack(key, second, "conversation", [])).toBeNull();
+    expect(handleOf(key)).not.toBe(before);
+    expect(conversationOf(key).entries.at(-1)).toMatchObject({ kind: "rewound", undo: true });
+  });
+
+  it("says going back can be undone, and offers Undo, where it starts again but keeps the files", async () => {
+    const restarts = madeUp("restarts", { integrated: true, restartsOnGoingBack: true });
+    describeHarnesses([restarts]);
+    await install({ harnesses: [restarts] });
+    const key = await started(restarts.id);
+    await said(key, "One.");
+    const second = await said(key, "Two.");
+    expect(backCostOf(key)).toBe(
+      "restarts CLI cannot put files back: they stay as they are now. restarts CLI starts again for this.",
+    );
+    expect(await openBack(key, second, true)).toBe(true);
+    await settled();
+    expect(choicesOf(key).map((choice) => [choice.way, choice.detail, choice.undoable])).toEqual([
+      ["conversation", "Your message comes back to edit.", true],
+    ]);
+    expect(await pickBack(key, 0)).toBeNull();
+    expect(conversationOf(key).entries.at(-1)).toMatchObject({ kind: "rewound", undo: true });
+  });
+
+  it("says going back cannot be undone, and offers no Undo, where it puts files back without starting again", async () => {
+    const files = madeUp("files", { integrated: true, filesBack: true });
+    describeHarnesses([files]);
+    await install({ mints: true, harnesses: [files] });
+    const key = await started(files.id);
+    const first = await said(key, "One.");
+    await said(key, "Two.");
+    fake.files.set(first, { files: ["/w/a.ts"], insertions: 1, deletions: 2 });
+    expect(backCostOf(key)).toBe("Going back cannot be undone.");
+    expect(await openBack(key, first, true)).toBe(true);
+    await settled();
+    expect(choicesOf(key).map((choice) => [choice.way, choice.detail, choice.undoable])).toEqual([
+      ["conversation", "Your message comes back to edit. Files stay as they are.", false],
+      ["both", "Also puts a.ts back as it was, +1\u00a0−2. What commands changed stays. It cannot be undone.", false],
+      [
+        "files",
+        "Puts a.ts back as it was, +1\u00a0−2. The conversation stays as it is, and files CLI is told of it. It cannot be undone.",
+        false,
+      ],
+    ]);
+    expect(await pickBack(key, 0)).toBeNull();
+    expect(conversationOf(key).entries.at(-1)).toMatchObject({ kind: "rewound", undo: false });
   });
 });

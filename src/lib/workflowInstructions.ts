@@ -1,5 +1,6 @@
 import type { Workflow, WorkflowModel, WorkflowStep } from "$lib/core";
-import { CODEX_DEFAULT } from "$lib/models";
+import { capsOf } from "$lib/harness.svelte";
+import { HARNESS_DEFAULT } from "$lib/models";
 
 /** Whether a workflow's orchestrator delegates only through the start
     tool, its own ways to hand work out taken away. On unless the workflow
@@ -20,7 +21,7 @@ export function startsOnly(workflow: Workflow): boolean {
 
 /** A model as the `start` tool is given it. */
 export function modelText(model: WorkflowModel): string {
-  if (model.agent === "codex" && model.model === CODEX_DEFAULT) return "codex with no model";
+  if (capsOf(model.agent).defaultModelOnly && model.model === HARNESS_DEFAULT) return `${model.agent} with no model`;
   return `${model.agent} with the model ${model.model}`;
 }
 
