@@ -53,8 +53,8 @@ pub const ANTIGRAVITY_NO_WORKFLOW: &str = "Antigravity CLI is not given Chord's 
 /// is Auto where Auto is available unless the user chose another. Default
 /// has no value of `--mode`, which warns of the unknown value and goes on
 /// in that same setting. So Chord names a mode on every start, and Default
-/// through the session's own settings, `--settings {"agentMode":""}`, the
-/// value the setting holds for it.
+/// through the session's own settings, as `agentMode` `""`, the value the
+/// setting holds for it.
 ///
 /// What is not known of `agy` 1.5.20:
 ///
@@ -62,9 +62,6 @@ pub const ANTIGRAVITY_NO_WORKFLOW: &str = "Antigravity CLI is not given Chord's 
 ///   comes, `request-review`. Whether `always-proceed` lets a mode go
 ///   further than its standing, so that Default would ask nothing, is not
 ///   known.
-/// - In a folder `agy` does not trust, such as a fresh worktree, a print
-///   run was refused a write even in Auto. What Plan does there, and
-///   whether it begins as Default instead, is not known.
 const ANTIGRAVITY_MODES: &[PermissionMode] = &[
     PermissionMode {
         asks_first: true,
@@ -118,18 +115,37 @@ pub static ANTIGRAVITY_HARNESS: Harness = Harness {
 
 pub struct Antigravity;
 
-/// The flag for the mode a session starts in: `--mode` for a mode that has
-/// a value of it, and the session's own settings for Default, which is also
-/// the mode a start that names none begins in. Any other mode is refused.
+/// The session's own settings, given as one `--settings`, which `agy` lays
+/// over the user's settings file for this session alone and never saves:
 ///
-/// `agy` reads the settings given and starts in Default under them. Whether
-/// it lays them over the user's own settings file or reads them in its
-/// place, so that the user's `modelProvider`, `permissions` and trusted
-/// folders would not apply, is not known.
-fn mode_flag(ctx: &LaunchCtx) -> Result<String, String> {
+/// - `notifications` makes it write an OSC 9 message to the terminal when
+///   it waits on a permission and when it is ready for input, which no
+///   hook of its says.
+/// - `agentMode` is the empty string for Default, which has no value of
+///   `--mode`.
+///
+/// A list given here replaces the user's own for the session, where an
+/// object is merged key by key. So no `trustedWorkspaces` and no
+/// `permissions` are given: a list there would drop the user's own trust,
+/// or their own `allow`, `deny` or `ask`, for the session.
+fn session_settings(default: bool) -> String {
+    let mut settings = serde_json::json!({ "notifications": true });
+    if default {
+        settings["agentMode"] = serde_json::json!("");
+    }
+    format!("--settings={settings}")
+}
+
+/// The flags for the mode a session starts in: the session's own settings,
+/// and `--mode` for a mode that has a value of it. Default, which is also
+/// the mode a start that names none begins in, goes in the settings. Any
+/// other mode is refused.
+fn mode_flags(ctx: &LaunchCtx) -> Result<Vec<String>, String> {
     match ctx.mode {
-        None | Some("default") => Ok(r#"--settings={"agentMode":""}"#.to_string()),
-        Some(mode) if ANTIGRAVITY_HARNESS.starts_in(mode) => Ok(format!("--mode={mode}")),
+        None | Some("default") => Ok(vec![session_settings(true)]),
+        Some(mode) if ANTIGRAVITY_HARNESS.starts_in(mode) => {
+            Ok(vec![session_settings(false), format!("--mode={mode}")])
+        }
         Some(mode) => Err(format!("{mode:?} is not a mode Antigravity CLI starts in")),
     }
 }
@@ -146,7 +162,7 @@ impl Antigravity {
              the PATH your login shell sets up."
                 .to_string()
         })?;
-        args.push(mode_flag(ctx)?);
+        args.extend(mode_flags(ctx)?);
         if let Some(model) = ctx.model {
             args.push(format!("--model={model}"));
         }

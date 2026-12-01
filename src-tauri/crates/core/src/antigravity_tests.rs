@@ -96,8 +96,12 @@ fn run(surface: Surface, dir: &Path) -> (Vec<String>, HashMap<String, String>) {
     (args, env)
 }
 
-/// The flag that starts a session in Default.
-const DEFAULT: &str = r#"--settings={"agentMode":""}"#;
+/// The session's own settings, with Default's mode where `default` says.
+#[cfg(unix)]
+fn settings(default: bool) -> String {
+    let mode = if default { r#""agentMode":"","# } else { "" };
+    format!(r#"--settings={{{mode}"notifications":true}}"#)
+}
 
 #[test]
 fn it_is_described_and_found_by_its_id() {
@@ -137,12 +141,15 @@ fn a_start_names_default_and_a_resume_names_the_conversation() {
     let ctx = ctx(&dir, &vars);
     // The id a start is handed is none of its own: agy mints one.
     let (args, env) = run(Antigravity.launch(&ctx, "unused").unwrap(), &dir);
-    assert_eq!(args, [DEFAULT]);
+    assert_eq!(args, [settings(true)]);
     assert_eq!(env.get("KEEP_ME").map(String::as_str), Some("yes"));
     assert_eq!(env.get("TERM").map(String::as_str), Some("xterm-256color"));
 
     let (args, _) = run(Antigravity.resume(&ctx, "0f9e-77ab").unwrap(), &dir);
-    assert_eq!(args, ["--conversation=0f9e-77ab", DEFAULT]);
+    assert_eq!(
+        args,
+        ["--conversation=0f9e-77ab".to_string(), settings(true)]
+    );
 }
 
 #[cfg(unix)]
@@ -150,20 +157,24 @@ fn a_start_names_default_and_a_resume_names_the_conversation() {
 fn each_mode_goes_as_its_flag_and_any_other_is_refused() {
     let dir = stand_in("antigravity-modes");
     let vars = vars_with_path(&dir);
-    for (mode, flag) in [
-        ("default", DEFAULT),
-        ("accept-edits", "--mode=accept-edits"),
-        ("auto", "--mode=auto"),
-        ("plan", "--mode=plan"),
+    for (mode, flags) in [
+        ("default", vec![settings(true)]),
+        (
+            "accept-edits",
+            vec![settings(false), "--mode=accept-edits".into()],
+        ),
+        ("auto", vec![settings(false), "--mode=auto".into()]),
+        ("plan", vec![settings(false), "--mode=plan".into()]),
     ] {
         let ctx = LaunchCtx {
             mode: Some(mode),
             ..ctx(&dir, &vars)
         };
         let (args, _) = run(Antigravity.launch(&ctx, "s-1").unwrap(), &dir);
-        assert_eq!(args, [flag], "{mode}");
+        assert_eq!(args, flags, "{mode}");
         let (args, _) = run(Antigravity.resume(&ctx, "c-1").unwrap(), &dir);
-        assert_eq!(args, ["--conversation=c-1", flag], "{mode}");
+        assert_eq!(args[0], "--conversation=c-1", "{mode}");
+        assert_eq!(args[1..], flags[..], "{mode}");
     }
     for mode in [
         "acceptEdits",
@@ -196,7 +207,7 @@ fn a_model_goes_as_its_flag_and_no_effort_is_sent() {
             mode: Some("plan"),
             ..ctx(&dir, &vars)
         };
-        run(Antigravity.launch(&ctx, "s-1").unwrap(), &dir).0
+        run(Antigravity.launch(&ctx, "s-1").unwrap(), &dir).0[1..].to_vec()
     };
     assert_eq!(
         launched(Some("gemini-4-neon")),
@@ -221,8 +232,9 @@ fn the_first_prompt_follows_and_cannot_be_a_flag() {
         ..ctx(&dir, &vars)
     };
     let (args, _) = run(Antigravity.launch(&ctx, "s-1").unwrap(), &dir);
+    assert_eq!(args[0], settings(false));
     assert_eq!(
-        args,
+        args[1..],
         [
             "--mode=accept-edits",
             "--model=gemini-4-neon-high",
@@ -247,7 +259,7 @@ fn an_account_s_directory_moves_nothing_and_the_session_is_named() {
         ..ctx(&dir, &vars)
     };
     let (args, env) = run(Antigravity.launch(&ctx, "s-1").unwrap(), &dir);
-    assert_eq!(args, [DEFAULT]);
+    assert_eq!(args, [settings(true)]);
     assert_eq!(
         env.get(crate::adapter::SESSION_VAR).map(String::as_str),
         Some("the-token")
