@@ -227,6 +227,60 @@ fn insert(text: &str, open: usize, key: &str, value: &Value) -> String {
     }
 }
 
+/// The items of the list that opens at `open`, each by where it begins
+/// and ends, and where the list closes.
+fn items(text: &str, open: usize) -> (Vec<(usize, usize)>, usize) {
+    let bytes = text.as_bytes();
+    let mut found = Vec::new();
+    let mut at = skip_space(bytes, open + 1);
+    while at < bytes.len() && bytes[at] != b']' {
+        let end = value_end(bytes, at);
+        found.push((at, end));
+        at = skip_space(bytes, end);
+        if bytes.get(at) == Some(&b',') {
+            at = skip_space(bytes, at + 1);
+        }
+    }
+    (found, at)
+}
+
+/// The object text with `value` added last to the list `key` names in the
+/// object at the path of keys `path`, spaced as the item before it, so
+/// that every other byte stays as it was. The list is made, as [`set`]
+/// makes a member, where `key` is missing. An error where `key` names
+/// something other than a list.
+pub(crate) fn push(text: &str, path: &[&str], key: &str, value: &Value) -> Result<String, String> {
+    let member = open_at(text, path).and_then(|open| {
+        members(text, open)
+            .0
+            .into_iter()
+            .find(|member| member.key == key)
+    });
+    let Some(member) = member else {
+        return set(text, path, key, &Value::Array(vec![value.clone()]));
+    };
+    let open = member.value.0;
+    if text.as_bytes().get(open) != Some(&b'[') {
+        return Err(format!("its {key:?} is not a list"));
+    }
+    let (found, close) = items(text, open);
+    Ok(match found.last() {
+        None => format!("{}{value}{}", &text[..open + 1], &text[close..]),
+        Some(&(start, end)) => {
+            let before = found
+                .len()
+                .checked_sub(2)
+                .map_or(open + 1, |previous| found[previous].1 + 1);
+            let spacing = &text[before.min(start)..start];
+            let spacing = match spacing.rfind('\n') {
+                Some(line) => &spacing[line..],
+                None => " ",
+            };
+            format!("{},{spacing}{value}{}", &text[..end], &text[end..])
+        }
+    })
+}
+
 /// The object text without `key` in the object at the path of keys
 /// `path`, and whether it was there.
 pub(crate) fn remove(text: &str, path: &[&str], key: &str) -> (String, bool) {
@@ -279,6 +333,33 @@ mod tests {
             "{\n  \"b\": [1, 2],\n    \"a\" :{\"x\":1},\n    \"chord\": 2\n}\n"
         );
         assert_eq!(remove(&replaced, &[], "chord"), (text.to_string(), true));
+    }
+
+    #[test]
+    fn an_item_is_added_last_to_a_list_as_its_items_are_spaced() {
+        let text = "{\n  \"a\": 1,\n  \"l\": [\n    \"x\",\n    \"y\"\n  ]\n}\n";
+        assert_eq!(
+            push(text, &[], "l", &json!("z")).unwrap(),
+            "{\n  \"a\": 1,\n  \"l\": [\n    \"x\",\n    \"y\",\n    \"z\"\n  ]\n}\n"
+        );
+        let one = "{\"l\": [\n  \"x\"\n]}";
+        assert_eq!(
+            push(one, &[], "l", &json!("z")).unwrap(),
+            "{\"l\": [\n  \"x\",\n  \"z\"\n]}"
+        );
+        assert_eq!(
+            push(r#"{"l":["x",{"k":[1]}]}"#, &[], "l", &json!(2)).unwrap(),
+            r#"{"l":["x",{"k":[1]}, 2]}"#
+        );
+        assert_eq!(
+            push(r#"{"l": [ ]}"#, &[], "l", &json!(1)).unwrap(),
+            r#"{"l": [1]}"#
+        );
+        assert_eq!(
+            push(r#"{"a": 1}"#, &[], "l", &json!(1)).unwrap(),
+            r#"{"a": 1, "l": [1]}"#
+        );
+        assert!(push(r#"{"l": "x"}"#, &[], "l", &json!(1)).is_err());
     }
 
     #[test]

@@ -543,3 +543,64 @@ fn a_workflow_s_instructions_reach_a_new_and_a_resumed_conversation() {
     assert!(trusted.antigravity().trusted);
     assert!(trusted.antigravity().start_file.is_some());
 }
+
+#[cfg(unix)]
+#[test]
+fn trusting_a_folder_adds_it_resolved_and_leaves_the_rest_as_it_was() {
+    let home = Scratch::new("antigravity-trust-folder");
+    let folder = home.join("project");
+    std::fs::create_dir_all(&folder).unwrap();
+    let resolved = dunce::canonicalize(&folder).unwrap();
+    assert!(!user_trusts(&home, &folder));
+    trust_folder(&home, &folder).unwrap();
+    assert!(user_trusts(&home, &folder));
+
+    let before =
+        "{\n  \"theme\":   \"dark\",\n  \"trustedWorkspaces\": [\n    \"/elsewhere\"\n  ]\n}\n";
+    user_settings(&home, before);
+    trust_folder(&home, &folder).unwrap();
+    let after = std::fs::read_to_string(user_settings_path(&home)).unwrap();
+    // The folder goes last in the list, spaced as the entry before it.
+    assert_eq!(
+        after,
+        format!(
+            "{{\n  \"theme\":   \"dark\",\n  \"trustedWorkspaces\": [\n    \"/elsewhere\",\n    {}\n  ]\n}}\n",
+            serde_json::Value::String(resolved.to_string_lossy().to_string())
+        )
+    );
+    assert!(user_trusts(&home, &folder));
+    // Trusted already, the file is not written again.
+    trust_folder(&home, &folder).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(user_settings_path(&home)).unwrap(),
+        after
+    );
+
+    // A path the file cannot name is refused, and nothing is written.
+    let unnamed =
+        home.join(<std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(b"caf\xe9"));
+    let error = trust_folder(&home, &unnamed).unwrap_err();
+    assert!(error.contains("not valid Unicode"), "{error}");
+    assert_eq!(
+        std::fs::read_to_string(user_settings_path(&home)).unwrap(),
+        after
+    );
+
+    for (text, why) in [
+        ("[1]", "not an object"),
+        (r#"{"trustedWorkspaces": "/w"}"#, "not a list"),
+        (
+            r#"{"trustedWorkspaces": [], "trustedWorkspaces": []}"#,
+            "twice",
+        ),
+    ] {
+        user_settings(&home, text);
+        let error = trust_folder(&home, &folder).unwrap_err();
+        assert!(error.contains("left as it is"), "{why}: {error}");
+        assert_eq!(
+            std::fs::read_to_string(user_settings_path(&home)).unwrap(),
+            text,
+            "{why}"
+        );
+    }
+}

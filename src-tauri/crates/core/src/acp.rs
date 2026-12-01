@@ -13,7 +13,8 @@
 //! that starts one, its environment, which of the optional methods to use,
 //! the `_meta` it understands, what it does with a prompt sent while a turn
 //! runs, its modes, how it is held to reading only, how it says a turn
-//! failed where the protocol does not, and how it reaches Chord's tools.
+//! failed where the protocol does not, how it reaches Chord's tools and
+//! which folders it trusts.
 //!
 //! A session's instructions go through the profile's `_meta` as the
 //! conversation opens, a resumed one included, or else with its first
@@ -199,19 +200,39 @@ pub struct Profile {
     /// Chord's tools, for an agent that reaches them only through a server
     /// its own configuration names. None for an agent given none.
     pub own_tools: Option<OwnTools>,
+    /// How the agent's own record of the folders the user trusts is read
+    /// and written, for an agent that runs a folder's own hooks or servers
+    /// without asking in ACP. None where every folder starts unasked.
+    pub trust: Option<Trust>,
 }
 
-/// Chord's tools as an agent reaches them through its own configuration.
+/// Chord's tools as an agent reaches them through its own configuration,
+/// which the core reads to give a session the tool server or not.
 #[derive(Debug, Clone, Copy)]
 pub struct OwnTools {
+    /// Why a session that follows a workflow, which hands out its work
+    /// with Chord's tools, is not started where the configuration does not
+    /// name Chord's server.
+    pub missing: &'static str,
     /// What a session started without them is told, once.
     pub without: &'static str,
+    /// Why a session is not started in a team's run: the agent's hooks,
+    /// which keep the run's holds, leave a conversation to its driver.
+    pub in_run: &'static str,
     /// Whether a permission request's tool call, of a session that runs
     /// in the resolved folder given under the core's home given, is for
     /// one of Chord's tools that runs unasked, by the rule the agent's
     /// hooks apply in a terminal. Such a request is allowed once by the
     /// driver; every other is put to the user.
     pub approves: fn(&Path, &Value, &Path) -> bool,
+}
+
+/// An agent's record of the folders the user trusts, under the core's
+/// home.
+#[derive(Debug, Clone, Copy)]
+pub struct Trust {
+    pub trusted: fn(&Path, &Path) -> bool,
+    pub trust: fn(&Path, &Path) -> Result<(), String>,
 }
 
 /// An agent that speaks ACP, as its profile describes it.
@@ -268,26 +289,39 @@ impl Protocol for Acp {
         Box::new(AcpDriver::new(self.profile, launch))
     }
 
-    /// No profile keeps a record of trusted folders yet, so every folder
-    /// starts without asking.
+    /// By the profile's record, where it keeps one; every folder starts
+    /// without asking otherwise.
     fn trusted(
         &self,
-        _home: &Path,
+        home: &Path,
         _config_dir: Option<&Path>,
         _env: &HashMap<String, String>,
-        _folder: &Path,
+        folder: &Path,
     ) -> bool {
-        true
+        self.profile
+            .trust
+            .is_none_or(|trust| (trust.trusted)(home, folder))
     }
 
     fn trust(
         &self,
-        _home: &Path,
+        home: &Path,
         _config_dir: Option<&Path>,
         _env: &HashMap<String, String>,
-        _folder: &Path,
+        folder: &Path,
     ) -> Result<(), String> {
-        Ok(())
+        match self.profile.trust {
+            Some(trust) => (trust.trust)(home, folder),
+            None => Ok(()),
+        }
+    }
+
+    fn tools_configured(&self) -> Option<&'static str> {
+        self.profile.own_tools.map(|tools| tools.missing)
+    }
+
+    fn keeps_no_runs(&self) -> Option<&'static str> {
+        self.profile.own_tools.map(|tools| tools.in_run)
     }
 }
 

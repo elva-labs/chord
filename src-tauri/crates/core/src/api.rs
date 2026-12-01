@@ -1120,18 +1120,52 @@ impl Core {
             profile: run.profile.as_deref(),
             afresh: resume && afresh,
         })?;
+        // An agent whose hooks keep a team's holds only in a terminal is
+        // not started in a team's run as a conversation: not as a lead with
+        // a team, nor to join one, nor under a token a run already has as
+        // its lead or a member, whether or not agents are switched on.
+        if let Some(why) = protocol.keeps_no_runs() {
+            let in_a_run = || {
+                let token = token.map(str::trim).filter(|token| !token.is_empty());
+                self.home
+                    .as_deref()
+                    .zip(token)
+                    .is_some_and(|(home, token)| {
+                        crate::run::lead_of(home, token).ok().flatten().is_some()
+                    })
+            };
+            if run.team.is_some() || run.joining.is_some() || in_a_run() {
+                return Err(why.into());
+            }
+        }
         let expanded =
             config_dir.and_then(|dir| self.home.as_deref().map(|home| account::expand(home, dir)));
-        let tool_server = self
+        let daemon = self
             .home
             .as_deref()
             .map(hook::daemon_path)
             .filter(|path| path.is_file());
+        // An agent that reaches the tool server only through its own
+        // configuration has it only where that names this home's.
+        let configured = protocol.tools_configured();
+        let tool_server = daemon.clone().filter(|_| {
+            configured.is_none()
+                || self.home.as_deref().is_some_and(|home| {
+                    matches!(
+                        hook::tool_server(home, project, agent, config_dir, &environment.vars),
+                        hook::ToolServer::Configured
+                    )
+                })
+        });
         // A session that follows a workflow hands its work out with the
         // workbench's start tool, which only the tool server gives it,
         // so it is not started, nor its folder asked about, without one.
         if instructions.is_some() && tool_server.is_none() {
-            return Err(NO_TOOLS.into());
+            return Err(match (&daemon, configured) {
+                (Some(_), Some(missing)) => missing,
+                _ => NO_TOOLS,
+            }
+            .into());
         }
         let trusted = self.home.as_deref().is_some_and(|home| {
             protocol.trusted(home, expanded.as_deref(), &environment.vars, project)
@@ -1141,7 +1175,7 @@ impl Core {
                 "{}: {} has not been trusted in {} yet",
                 crate::integrated::UNTRUSTED,
                 project.display(),
-                protocol.name()
+                adapter.harness().product
             ));
         }
         if let Some(dir) = &expanded {
