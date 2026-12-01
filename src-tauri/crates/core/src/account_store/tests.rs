@@ -1010,3 +1010,58 @@ fn a_fresh_sign_in_can_set_up_after_the_user_clears_a_reset_accounts_keys() {
     assert_eq!(world.record().tokens().unwrap().refresh(), refresh.as_str());
     assert_eq!(world.record().highest_seen(), 1);
 }
+
+/// A record noting one pairing started here, device 3's id standing in for
+/// its pairing id, at 0x1000, its seal opened.
+const STARTED_PAIRINGS_RECORD: &str = "43484143010000004101000000100101010101010101010101010101010106000000040000000007000000000e0000001903030303030303030303030303030303000000000000100001";
+
+#[test]
+fn started_pairings_read_in_the_build_before_and_survive_its_write() {
+    let bytes = hex::decode(STARTED_PAIRINGS_RECORD).unwrap();
+    let record = record::decode_account(&id(1), &bytes).unwrap();
+    assert_eq!(record.started_pairings().opened(), vec![id(3)]);
+    assert_eq!(state(&record), bytes);
+    // The build before knows tags up to 13 and keeps the rest as it read them.
+    let fields = record::fields(&bytes);
+    let (known, new): (Vec<_>, Vec<_>) = fields.iter().partition(|(tag, _)| *tag <= 13);
+    let mut previous = record::decode_account(&id(1), &framed(&known)).unwrap();
+    assert!(previous.started_pairings().is_empty());
+    previous.unknown = new
+        .iter()
+        .map(|(tag, value)| (*tag, Zeroizing::new(value.to_vec())))
+        .collect();
+    assert_eq!(state(&previous), bytes);
+    let mut read = record::decode_account(&id(1), &state(&previous)).unwrap();
+    read.drop_session();
+    assert_eq!(read.started_pairings().opened(), vec![id(3)]);
+}
+
+#[test]
+fn a_malformed_started_pairing_is_refused() {
+    for value in [&[0u8; 24][..], &[[0u8; 24].as_slice(), &[2]].concat()] {
+        let bytes = framed(&[(1, id(1).as_bytes()), (6, &[0; 4]), (14, value)]);
+        assert!(record::decode_account(&id(1), &bytes).is_err());
+    }
+}
+
+#[test]
+fn three_pairings_that_did_not_join_stop_the_next_for_an_hour() {
+    use super::pairings::{StartedPairings, WINDOW};
+    let mut notes = StartedPairings::default();
+    notes.start(id(3), 100);
+    notes.start(id(4), 200);
+    assert_eq!(notes.blocked_until(300), None);
+    notes.start(id(5), 300);
+    notes.forget(&id(5));
+    assert_eq!(notes.blocked_until(300), None);
+    notes.start(id(6), 400);
+    notes.open(&id(6));
+    assert_eq!(notes.blocked_until(400), None);
+    notes.start(id(7), 500);
+    assert_eq!(notes.blocked_until(500), Some(100 + WINDOW));
+    assert_eq!(notes.blocked_until(100 + WINDOW - 1), Some(100 + WINDOW));
+    assert_eq!(notes.blocked_until(100 + WINDOW), None);
+    notes.start(id(8), 100 + WINDOW);
+    assert_eq!(notes.blocked_until(100 + WINDOW), Some(200 + WINDOW));
+    assert_eq!(notes.opened(), vec![id(6)]);
+}

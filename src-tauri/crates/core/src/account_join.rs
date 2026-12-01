@@ -31,12 +31,19 @@
 //! tells it `mismatch`. Each call is told the time, which judges the
 //! pairing's ten minutes from when it started here.
 //!
+//! Every pairing started here counts until it ends `joined`, and three in
+//! an hour stop the next; see [`crate::account_store::pairings`] and
+//! [`pairing_blocked_until`]. The count is noted and saved under the
+//! store's lock before the pairing is posted.
+//!
 //! The SPAKE2 state lives only in the [`Joining`], in memory, and a restart
 //! ends the pairing: the user is shown a new code. The `spake2` crate gives
 //! no way to save its state, and keeping the code and the generator's draws
 //! in the keychain instead would put a secret at rest that guards a guess
 //! at the account key, for a pairing that lives ten minutes. The pairing
-//! left behind expires on the server.
+//! left behind expires on the server, and counts. A pairing whose seal
+//! opened is marked so with the key it gave, in one save; after a restart
+//! [`finish_opened`] registers and tells the server `joined`.
 //!
 //! Nothing here starts a loop or a timer. A build against musl, which is
 //! the daemon's, has none of this.
@@ -84,6 +91,12 @@ pub enum Error {
     Reset,
     /// The pairing has ended; a new one has a new code.
     PairingOver,
+    /// Three pairings started here in the last hour did not join. Until
+    /// this time, in seconds since the Unix epoch, only typing the account
+    /// key is offered.
+    TooManyPairings {
+        until: u64,
+    },
 }
 
 impl fmt::Display for Error {
@@ -100,6 +113,9 @@ impl fmt::Display for Error {
                  it may have been reset on another machine",
             ),
             Error::PairingOver => f.write_str("the pairing is over"),
+            Error::TooManyPairings { .. } => {
+                f.write_str("too many pairings did not go through; type the account key instead")
+            }
         }
     }
 }
@@ -149,7 +165,7 @@ pub fn join_with_key(
 ) -> Result<(), Error> {
     let key = AccountKey::parse(typed).map_err(Error::Malformed)?;
     let (record, _, _) = client.account_snapshot()?;
-    take_key(client.store(), record.id(), key, keys)?;
+    take_key(client.store(), record.id(), key, keys, |_| {})?;
     register(client, name, platform)
 }
 
@@ -243,13 +259,37 @@ pub fn start_pairing(
         pairing: new_pairing_id(),
         joiner: this,
     };
+    client.store().update_waiting(&account, |record| {
+        let notes = record.started_pairings_mut();
+        if let Some(until) = notes.blocked_until(now) {
+            return Err(Error::TooManyPairings { until });
+        }
+        notes.start(ids.pairing, now);
+        Ok(Change::Save(()))
+    })?;
     let (joiner, code, msg_a) = Joiner::start(ids);
-    let pairing = api.start_pairing(&StartPairing {
+    let started = api.start_pairing(&StartPairing {
         pairing_id: ids.pairing,
         msg_a: Bytes::from(msg_a),
         platform,
         chord_version: CHORD_VERSION.to_string(),
-    })?;
+    });
+    let pairing = match started {
+        Ok(pairing) => pairing,
+        // A start that may have reached the server counts. A refusal means
+        // it never started. An answer that could not be read may follow one
+        // the server took, but the SPAKE2 state goes with this call, so no
+        // answer to that pairing can be taken, and it is not counted either.
+        Err(
+            error @ (account_api::Error::Unreachable(_)
+            | account_api::Error::Server(_)
+            | account_api::Error::Status(_)),
+        ) => return Err(error.into()),
+        Err(error) => {
+            forget_started(client.store(), &account, &ids.pairing)?;
+            return Err(error.into());
+        }
+    };
     if pairing.id != ids.pairing || pairing.joiner_device_id != this {
         return Err(account_api::Error::Invalid("a pairing other than the one started").into());
     }
@@ -346,35 +386,96 @@ fn finish_joined(
     if let Stage::Opened(slot) = &mut joining.stage {
         if let Some(key) = slot.take() {
             let copy = AccountKey::from_bytes(&mut key.as_bytes().clone());
-            if let Err(error) = take_key(client.store(), &joining.ids.account, key, &joining.keys) {
+            let pairing = joining.ids.pairing;
+            let opened = take_key(
+                client.store(),
+                &joining.ids.account,
+                key,
+                &joining.keys,
+                |record| record.started_pairings_mut().open(&pairing),
+            );
+            if let Err(error) = opened {
                 *slot = Some(copy);
                 return Err(error);
             }
         }
     }
+    tell_joined(
+        client,
+        &joining.ids.account,
+        &joining.ids.pairing,
+        name,
+        platform,
+    )?;
+    joining.stage = Stage::Over;
+    Ok(Status::Joined)
+}
+
+/// Registers with the key the record holds, tells the server the pairing
+/// `joined`, and forgets it from the count.
+fn tell_joined(
+    client: &Client,
+    account: &Id,
+    pairing: &Id,
+    name: &str,
+    platform: Platform,
+) -> Result<(), Error> {
     register(client, name, platform)?;
     let (_, api, _) = client.account_snapshot()?;
     let joined = FinishPairing {
         outcome: PairingOutcome::Joined,
     };
-    match api.finish_pairing(&joining.ids.pairing, &joined) {
+    match api.finish_pairing(pairing, &joined) {
         // A pairing that ran out meanwhile still leaves this machine joined.
         Ok(_) | Err(account_api::Error::PairingClosed) => {}
         Err(error) => return Err(error.into()),
     }
-    joining.stage = Stage::Over;
-    Ok(Status::Joined)
+    forget_started(client.store(), account, pairing)
+}
+
+fn forget_started(store: &AccountStore, account: &Id, pairing: &Id) -> Result<(), Error> {
+    store.update(account, |record| {
+        record.started_pairings_mut().forget(pairing);
+        Ok(())
+    })?;
+    Ok(())
+}
+
+/// When this machine may start a pairing again; `None` when it may now.
+/// While it may not, only typing the account key is offered.
+pub fn pairing_blocked_until(client: &Client, now: u64) -> Result<Option<u64>, Error> {
+    let record = client
+        .store()
+        .load()?
+        .ok_or(account_api::Error::NotSignedIn)?;
+    Ok(record.started_pairings().blocked_until(now))
+}
+
+/// Finishes the pairings whose seal opened here before a restart: the key
+/// is kept, so this registers and tells the server `joined`. Answers
+/// whether there were any.
+pub fn finish_opened(client: &Client, name: &str, platform: Platform) -> Result<bool, Error> {
+    let record = client
+        .store()
+        .load()?
+        .ok_or(account_api::Error::NotSignedIn)?;
+    let opened = record.started_pairings().opened();
+    for pairing in &opened {
+        tell_joined(client, record.id(), pairing, name, platform)?;
+    }
+    Ok(!opened.is_empty())
 }
 
 /// Keeps `key` as the account's when it derives the ASPK of `keys` and that
 /// ASPK is one this machine may trust, with the chain end and the epoch
-/// keys it opens. A record that already holds a key deriving that ASPK is
-/// left as it is.
+/// keys it opens, and `also` changes the record in the same save. A record
+/// that already holds a key deriving that ASPK keeps it, with `also`.
 pub(crate) fn take_key(
     store: &AccountStore,
     account: &Id,
     key: AccountKey,
     keys: &AccountKeys,
+    also: impl FnOnce(&mut Account),
 ) -> Result<(), Error> {
     let secrets = key
         .check(account, &keys.aspk)
@@ -384,7 +485,8 @@ pub(crate) fn take_key(
             .key()
             .is_some_and(|held| held.check(account, &keys.aspk).is_ok());
         if held && record.trusted().is_some_and(|end| end.aspk == keys.aspk) {
-            return Ok(Change::Leave(()));
+            also(record);
+            return Ok(Change::Save(()));
         }
         let end = trusted_end(record, account, keys)?;
         let epochs = keyring::open(&secrets.kek, account, &keys.keyring, record.highest_seen())?;
@@ -392,6 +494,7 @@ pub(crate) fn take_key(
         record.set_key(key);
         record.set_key_unshown(false);
         record.set_chain(end, epochs)?;
+        also(record);
         Ok::<_, Error>(Change::Save(()))
     })?;
     Ok(())

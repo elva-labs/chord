@@ -21,6 +21,9 @@ use crate::account_signin::http::Method;
 /// How long a pairing lives, in seconds.
 pub(crate) const PAIRING_LIFETIME: u64 = 600;
 
+/// Runs before a request is answered, outside the server's lock, so that
+/// it may wait on a gate.
+pub(crate) type Hook = Arc<dyn Fn(&Sent) + Send + Sync>;
 /// Changes a pairing as the joining machine reads it.
 pub(crate) type Tamper = Box<dyn FnMut(&mut Pairing) + Send>;
 
@@ -44,6 +47,7 @@ pub(crate) struct State {
 #[derive(Clone, Default)]
 pub(crate) struct Server {
     pub state: Arc<Mutex<State>>,
+    hook: Arc<Mutex<Option<Hook>>>,
 }
 
 fn json(status: u16, body: &impl Serialize) -> Scripted {
@@ -74,7 +78,16 @@ impl Server {
         self.state.lock().unwrap()
     }
 
+    /// Runs `hook` before each request is answered.
+    pub(crate) fn hook(&self, hook: impl Fn(&Sent) + Send + Sync + 'static) {
+        *self.hook.lock().unwrap() = Some(Arc::new(hook));
+    }
+
     fn answer(&self, sent: &Sent) -> Scripted {
+        let hook = self.hook.lock().unwrap().clone();
+        if let Some(hook) = hook {
+            hook(sent);
+        }
         let mut state = self.state();
         let path = sent
             .path()

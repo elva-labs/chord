@@ -12,6 +12,8 @@ use crate::account_crypto::keyring::{EpochKey, EpochKeys};
 use crate::account_crypto::rotation::{ChainEnd, RemovedDevices};
 use crate::account_crypto::wire::Id;
 
+use super::pairings::StartedPairings;
+
 /// The tokens of a signed-in device. The two are saved together.
 #[derive(Clone)]
 pub struct Tokens {
@@ -102,6 +104,7 @@ pub struct Account {
     pub(super) pending: Option<PendingKeys>,
     pub(super) key_unshown: bool,
     pub(crate) pending_device: Option<PendingDevice>,
+    pub(super) started_pairings: StartedPairings,
     /// Fields a later version wrote, saved again as they were read.
     pub(super) unknown: Vec<(u8, Zeroizing<Vec<u8>>)>,
 }
@@ -123,6 +126,7 @@ impl Account {
             key_unshown: false,
             unknown: Vec::new(),
             pending_device: None,
+            started_pairings: StartedPairings::default(),
         }
     }
 
@@ -194,6 +198,16 @@ impl Account {
     /// to be shown, or keys made here are pending and may be the account's.
     pub fn key_only_here(&self) -> bool {
         self.key_unshown || self.pending.is_some()
+    }
+
+    /// The pairings this machine started to join the account, which the
+    /// limit on failed pairings counts. A dropped session keeps them.
+    pub fn started_pairings(&self) -> &StartedPairings {
+        &self.started_pairings
+    }
+
+    pub fn started_pairings_mut(&mut self) -> &mut StartedPairings {
+        &mut self.started_pairings
     }
 
     pub fn set_key(&mut self, key: AccountKey) {
@@ -288,6 +302,7 @@ impl fmt::Debug for Account {
             .field("profile", &self.profile)
             .field("pending", &self.pending)
             .field("key_unshown", &self.key_unshown)
+            .field("started_pairings", &self.started_pairings)
             .finish_non_exhaustive()
     }
 }

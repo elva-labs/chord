@@ -27,6 +27,7 @@
 //!   save that stops partway leaves the record as it was.
 
 pub mod keychain;
+pub mod pairings;
 
 mod account;
 mod record;

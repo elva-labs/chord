@@ -7,6 +7,7 @@ use crate::account_crypto::envelope::seal_label;
 use crate::account_crypto::keyring::EpochKeys;
 use crate::account_crypto::pairing::{PairingCode, PairingIds};
 use crate::account_crypto::wire::{Bytes, Device};
+use crate::account_signin::http::Method;
 use crate::account_store::keychain::MemoryKeychain;
 use crate::scratch::Scratch;
 
@@ -44,7 +45,8 @@ impl Keyed {
 
 /// One machine: its keychain, store and sign-in, signed in as device `n`.
 struct Machine {
-    _home: Scratch,
+    home: Scratch,
+    chain: MemoryKeychain,
     store: AccountStore,
     client: Client,
     n: u8,
@@ -65,7 +67,8 @@ impl Machine {
             .unwrap();
         let client = Client::new(BASE, fake.clone(), store.clone()).unwrap();
         Machine {
-            _home: home,
+            home,
+            chain,
             store,
             client,
             n,
@@ -120,6 +123,13 @@ impl Machine {
 
     fn record(&self) -> Account {
         self.store.account(&account()).unwrap().unwrap()
+    }
+
+    /// The same keychain through a new store and sign-in, as after a
+    /// restart or in another process.
+    fn restarted(&self, fake: &Fake) -> Client {
+        let store = AccountStore::new(self.chain.clone(), self.home.path());
+        Client::new(BASE, fake.clone(), store).unwrap()
     }
 }
 
@@ -440,12 +450,13 @@ fn an_answer_for_another_pairing_or_device_is_not_taken() {
     assert_nothing_kept(&first);
 
     // A pairing that names another joiner, or is another pairing.
-    for tamper in [
+    for (n, tamper) in [10, 11].into_iter().zip([
         Box::new(|pairing: &mut crate::account_crypto::wire::Pairing| {
             pairing.joiner_device_id = id(9)
         }) as Box<dyn FnMut(&mut _) + Send>,
         Box::new(|pairing: &mut crate::account_crypto::wire::Pairing| pairing.id = id(9)),
-    ] {
+    ]) {
+        let first = Machine::joiner(n, &fake);
         let mut joining = start_pairing(&first.client, &keyed.keys, Platform::Macos, NOW).unwrap();
         server.state().tamper = None;
         answer_with(&holder, joining.pairing(), &joining.code());
@@ -458,6 +469,7 @@ fn an_answer_for_another_pairing_or_device_is_not_taken() {
     }
 
     // An answer that says it came from another approver.
+    let first = Machine::joiner(12, &fake);
     let mut joining = start_pairing(&first.client, &keyed.keys, Platform::Macos, NOW).unwrap();
     server.state().tamper = None;
     answer_with(&holder, joining.pairing(), &joining.code());
@@ -469,4 +481,197 @@ fn an_answer_for_another_pairing_or_device_is_not_taken() {
         Ok(Status::Mismatch)
     );
     assert_nothing_kept(&first);
+}
+
+/// Starts a pairing as `joiner` and lets it run out.
+fn fail_one(joiner: &Machine, keyed: &Keyed, now: u64) {
+    let mut joining = start_pairing(&joiner.client, &keyed.keys, Platform::Macos, now).unwrap();
+    assert_eq!(
+        poll_pairing(
+            &joiner.client,
+            &mut joining,
+            NAME,
+            Platform::Macos,
+            now + 600
+        ),
+        Ok(Status::Expired)
+    );
+}
+
+fn pairings_posted(server: &Server) -> usize {
+    server
+        .state()
+        .calls
+        .iter()
+        .filter(|(method, path)| *method == Method::Post && path == "pairings")
+        .count()
+}
+
+#[test]
+fn three_failed_pairings_in_an_hour_leave_only_typing_until_it_passes() {
+    let (fake, server, keyed) = world();
+    let holder = Machine::holder(2, &fake, &server, &keyed);
+    let joiner = Machine::joiner(5, &fake);
+    // A mismatch, a decline after which the machine signs in again, and an
+    // expiry.
+    let mut joining = start_pairing(&joiner.client, &keyed.keys, Platform::Macos, NOW).unwrap();
+    answer_with(&holder, joining.pairing(), &other_code(&joining.code()));
+    assert_eq!(
+        poll_pairing(&joiner.client, &mut joining, NAME, Platform::Macos, NOW),
+        Ok(Status::Mismatch)
+    );
+    let mut joining =
+        start_pairing(&joiner.client, &keyed.keys, Platform::Macos, NOW + 100).unwrap();
+    let (_, api, _) = holder.client.account_snapshot().unwrap();
+    api.decline_pairing(joining.pairing()).unwrap();
+    assert_eq!(
+        poll_pairing(
+            &joiner.client,
+            &mut joining,
+            NAME,
+            Platform::Macos,
+            NOW + 100
+        ),
+        Ok(Status::Declined)
+    );
+    assert!(
+        joiner.record().tokens().is_none(),
+        "the session was dropped"
+    );
+    joiner
+        .store
+        .update(&account(), |r| {
+            r.set_tokens(tokens(6));
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(pairing_blocked_until(&joiner.client, NOW + 200), Ok(None));
+    fail_one(&joiner, &keyed, NOW + 200);
+
+    let until = NOW + 3600;
+    assert_eq!(
+        pairing_blocked_until(&joiner.client, NOW + 900),
+        Ok(Some(until))
+    );
+    let posted = pairings_posted(&server);
+    assert_eq!(
+        start_pairing(&joiner.client, &keyed.keys, Platform::Macos, NOW + 900).unwrap_err(),
+        Error::TooManyPairings { until }
+    );
+    assert_eq!(pairings_posted(&server), posted);
+    // Typing the key is still offered.
+    join_with_key(
+        &joiner.client,
+        &keyed.key.to_text(),
+        &keyed.keys,
+        NAME,
+        Platform::Macos,
+    )
+    .unwrap();
+    assert_eq!(
+        pairing_blocked_until(&joiner.client, until - 1),
+        Ok(Some(until))
+    );
+    assert_eq!(pairing_blocked_until(&joiner.client, until), Ok(None));
+}
+
+#[test]
+fn the_count_goes_with_a_wipe_and_not_with_a_joined_pairing() {
+    let (fake, server, keyed) = world();
+    let holder = Machine::holder(2, &fake, &server, &keyed);
+    let joiner = Machine::joiner(5, &fake);
+    fail_one(&joiner, &keyed, NOW);
+    fail_one(&joiner, &keyed, NOW);
+    let mut joining = start_pairing(&joiner.client, &keyed.keys, Platform::Macos, NOW).unwrap();
+    assert_eq!(
+        pairing_blocked_until(&joiner.client, NOW),
+        Ok(Some(NOW + 3600))
+    );
+    answer_with(&holder, joining.pairing(), &joining.code());
+    assert_eq!(
+        poll_pairing(&joiner.client, &mut joining, NAME, Platform::Macos, NOW),
+        Ok(Status::Joined)
+    );
+    assert_eq!(pairing_blocked_until(&joiner.client, NOW), Ok(None));
+
+    joiner.store.wipe().unwrap();
+    joiner.store.enter(&account()).unwrap();
+    assert!(joiner.record().started_pairings().is_empty());
+}
+
+#[test]
+fn a_refused_start_is_not_counted_and_a_lost_one_is() {
+    let (fake, server, keyed) = world();
+    let joiner = Machine::joiner(5, &fake);
+    fake.answer(
+        429,
+        &serde_json::json!({"error": "rate_limited", "retry_after": 60}),
+    );
+    assert!(matches!(
+        start_pairing(&joiner.client, &keyed.keys, Platform::Macos, NOW),
+        Err(Error::Api(account_api::Error::RateLimited { .. }))
+    ));
+    assert!(joiner.record().started_pairings().is_empty());
+    server.state().lose.insert("pairings".into());
+    assert!(start_pairing(&joiner.client, &keyed.keys, Platform::Macos, NOW).is_err());
+    assert!(!joiner.record().started_pairings().is_empty());
+}
+
+#[test]
+fn a_restart_after_the_seal_opened_finishes_the_join() {
+    let (fake, server, keyed) = world();
+    let holder = Machine::holder(2, &fake, &server, &keyed);
+    let joiner = Machine::joiner(5, &fake);
+    let mut joining = start_pairing(&joiner.client, &keyed.keys, Platform::Macos, NOW).unwrap();
+    answer_with(&holder, joining.pairing(), &joining.code());
+    // The registration's answer is lost, and the process stops.
+    server.state().lose.insert("devices".into());
+    assert!(poll_pairing(&joiner.client, &mut joining, NAME, Platform::Macos, NOW).is_err());
+    let pairing = *joining.pairing();
+    drop(joining);
+    assert_eq!(joiner.record().started_pairings().opened(), vec![pairing]);
+    assert_eq!(pairing_blocked_until(&joiner.client, NOW), Ok(None));
+
+    let client = joiner.restarted(&fake);
+    assert_eq!(finish_opened(&client, NAME, Platform::Macos), Ok(true));
+    assert_joined(&joiner, &server, &keyed);
+    assert_eq!(
+        server.state().pairings[&pairing].state,
+        PairingState::Joined
+    );
+    assert!(joiner.record().started_pairings().is_empty());
+    assert_eq!(finish_opened(&client, NAME, Platform::Macos), Ok(false));
+}
+
+#[test]
+fn two_starts_at_once_cannot_both_pass_the_count() {
+    let (fake, server, keyed) = world();
+    let joiner = Machine::joiner(5, &fake);
+    fail_one(&joiner, &keyed, NOW);
+    fail_one(&joiner, &keyed, NOW);
+    let (posted, first_posted) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let released = std::sync::Mutex::new(released);
+    server.hook(move |sent| {
+        if sent.method == Method::Post && sent.path() == "/v1/pairings" {
+            posted.send(()).unwrap();
+            released.lock().unwrap().recv().unwrap();
+        }
+    });
+    std::thread::scope(|scope| {
+        let first_client = joiner.restarted(&fake);
+        let keys = keyed.keys.clone();
+        let first = scope
+            .spawn(move || start_pairing(&first_client, &keys, Platform::Macos, NOW).map(|_| ()));
+        // The first start has passed the count and is on the wire.
+        first_posted.recv().unwrap();
+        let second = start_pairing(&joiner.restarted(&fake), &keyed.keys, Platform::Macos, NOW);
+        assert_eq!(
+            second.unwrap_err(),
+            Error::TooManyPairings { until: NOW + 3600 }
+        );
+        release.send(()).unwrap();
+        first.join().unwrap().unwrap();
+    });
+    assert_eq!(pairings_posted(&server), 3);
 }
