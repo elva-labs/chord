@@ -76,3 +76,6 @@ zbus-secret-service-keyring-store = { version = "1.0.1", features = ["crypto-rus
 [dev-dependencies]
 chord-core = { path = ".", features = ["test-support"] }
 hex = "0.4.3"
+# Checks the ACP driver against the protocol's published schema, which the
+# tests read from a file: nothing is fetched, so no default features.
+jsonschema = { version = "0.64.0", default-features = false }
