@@ -34,9 +34,9 @@ use crate::transcripts::{mangle, FOLDER_MOST};
 
 /// A line longer than this is passed over.
 #[cfg(not(test))]
-const LINE_KEEP: usize = 32 * 1024 * 1024;
+pub(crate) const LINE_KEEP: usize = 32 * 1024 * 1024;
 #[cfg(test)]
-const LINE_KEEP: usize = 64 * 1024;
+pub(crate) const LINE_KEEP: usize = 64 * 1024;
 /// The most of a transcript read: of a longer one, its end.
 #[cfg(not(test))]
 const FILE_KEEP: u64 = 512 * 1024 * 1024;
@@ -1657,7 +1657,7 @@ fn unescape(text: &str) -> String {
 /// Leaves out the first turns of a history longer than it may hold, so
 /// that what is left starts where a turn does. The last turn is kept
 /// whatever its size, each of its items being cut down already.
-fn keep_within(history: &mut History) {
+pub(crate) fn keep_within(history: &mut History) {
     // How much the items before each one take.
     let mut before = Vec::with_capacity(history.items.len() + 1);
     let mut total = 0;

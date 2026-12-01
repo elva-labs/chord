@@ -517,6 +517,48 @@ impl Records for CodexRecords {
     }
 }
 
+/// Antigravity CLI's records: its index of conversations, and the
+/// readable record it writes of each, under its folder in the home.
+pub struct AntigravityRecords;
+
+pub static ANTIGRAVITY_RECORDS: AntigravityRecords = AntigravityRecords;
+
+impl Records for AntigravityRecords {
+    fn list(&self, ctx: &RecordsCtx, project: &Path) -> Vec<Transcript> {
+        crate::antigravity_index::list(&ctx.dir, project)
+    }
+
+    fn list_many(&self, ctx: &RecordsCtx, projects: &[PathBuf]) -> Vec<Vec<Transcript>> {
+        crate::antigravity_index::list_many(&ctx.dir, projects)
+    }
+
+    /// The title the index keeps for the conversation, else its first
+    /// prompt.
+    fn title(&self, ctx: &RecordsCtx, session: &str) -> Option<String> {
+        crate::antigravity_index::title_of(&ctx.dir, session)
+    }
+
+    /// Read from the conversation's readable record, which is kept by id
+    /// wherever the conversation ran.
+    fn history(
+        &self,
+        ctx: &RecordsCtx,
+        _project: &Path,
+        _cwd: Option<&Path>,
+        session: &str,
+    ) -> Result<History, String> {
+        let path = crate::antigravity_index::transcript_path(&ctx.dir, session)
+            .filter(|path| path.is_file())
+            .ok_or_else(|| {
+                format!(
+                    "Antigravity CLI has no record of it in {}",
+                    crate::account::shown(ctx.home, &ctx.dir)
+                )
+            })?;
+        Ok(crate::antigravity_history::read(&path))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -641,5 +683,70 @@ mod tests {
             );
             assert!(codex_home_seen(None, None, points).is_empty());
         }
+    }
+
+    /// Antigravity CLI's records are read under its folder in the home,
+    /// whatever account directory the call names, since nothing moves it.
+    #[test]
+    fn antigravity_records_list_title_and_read_a_conversation_under_its_folder() {
+        use crate::antigravity::ANTIGRAVITY_HARNESS;
+        let home = Scratch::new("records-antigravity");
+        let project = home.join("project");
+        let cli = home.join(".gemini/antigravity-cli");
+        std::fs::create_dir_all(&cli).unwrap();
+        let db = rusqlite::Connection::open(cli.join("conversation_summaries.db")).unwrap();
+        db.execute_batch(
+            "CREATE TABLE conversation_summaries (conversation_id text, title text, preview text, \
+             step_count integer, last_modified_time datetime, workspace_uris text);",
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO conversation_summaries VALUES ('c1', 'A title', 'asked', 2, \
+             '2026-12-01 09:00:00+00:00', ?1)",
+            [
+                serde_json::json!([url::Url::from_file_path(&project).unwrap().to_string()])
+                    .to_string(),
+            ],
+        )
+        .unwrap();
+        drop(db);
+        let logs = cli.join("brain/c1/.system_generated/logs");
+        std::fs::create_dir_all(&logs).unwrap();
+        std::fs::write(
+            logs.join("transcript.jsonl"),
+            "{\"step_index\":0,\"type\":\"USER_INPUT\",\"created_at\":\"2026-12-01T09:00:00Z\",\"content\":\"<USER_REQUEST>hi</USER_REQUEST>\"}\n",
+        )
+        .unwrap();
+
+        let held = Held::new(None);
+        let vars = HashMap::new();
+        let ctx = RecordsCtx::new(
+            &ANTIGRAVITY_HARNESS,
+            &home,
+            Some("~/elsewhere"),
+            &vars,
+            &held,
+        );
+        let listed = ANTIGRAVITY_RECORDS.list(&ctx, &project);
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].title.as_deref(), Some("A title"));
+        assert_eq!(
+            ANTIGRAVITY_RECORDS.title(&ctx, "c1").as_deref(),
+            Some("A title")
+        );
+        let history = ANTIGRAVITY_RECORDS
+            .history(&ctx, &project, None, "c1")
+            .unwrap();
+        assert!(matches!(
+            &history.items[0].event,
+            crate::integrated::Event::Message { text: Some(text), .. } if text == "hi"
+        ));
+        let missing = ANTIGRAVITY_RECORDS
+            .history(&ctx, &project, None, "c2")
+            .unwrap_err();
+        assert_eq!(missing, "Antigravity CLI has no record of it in ~/.gemini");
+        assert!(ANTIGRAVITY_RECORDS
+            .history(&ctx, &project, None, "../c1")
+            .is_err());
     }
 }

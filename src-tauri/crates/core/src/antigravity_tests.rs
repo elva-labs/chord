@@ -156,7 +156,7 @@ fn it_is_described_and_found_by_its_id() {
     assert_eq!(adapter.harness().binary, "agy");
     assert!(!adapter.takes_id());
     assert!(adapter.integrated().is_none());
-    assert!(adapter.records().is_none());
+    assert!(adapter.records().is_some());
     assert!(adapter.installer().is_some());
     assert!(adapter.limits().is_none());
     assert!(adapter.agents().is_none());

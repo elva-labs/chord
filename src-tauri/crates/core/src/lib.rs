@@ -40,6 +40,7 @@ pub mod activity;
 pub mod adapter;
 pub mod agents;
 pub mod antigravity;
+pub mod antigravity_history;
 pub mod antigravity_index;
 pub mod antigravity_install;
 pub mod antigravity_pty;

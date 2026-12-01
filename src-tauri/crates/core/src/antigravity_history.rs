@@ -1,0 +1,451 @@
+//! What an Antigravity CLI conversation said and did before, read from the
+//! readable record it keeps beside its own.
+//!
+//! Antigravity CLI keeps each conversation's state in a database of steps
+//! as protobuf, which is not for Chord to read, and writes beside it a
+//! readable record, `transcript.jsonl`, one JSON line per step: its
+//! `step_index`, `source`, `type`, `status` and `created_at`, its `content`,
+//! and on the model's steps the `model`, its `thinking` and the
+//! `tool_calls` it made, each a `name` and `args`. The user's words are
+//! wrapped in a `<USER_REQUEST>` element among others the CLI adds. A step
+//! of the model's of type `GENERIC` is the result of a call, and results
+//! come in the order the calls were made, which is how each is matched to
+//! its call: no step names the call it answers. A result whose status is
+//! `RUNNING` is of a call still under way, which stays open. A step whose
+//! `truncated_fields` names its `content` holds only the head of it, and
+//! the whole is read from the same step in `transcript_full.jsonl` beside
+//! it; where that cannot be found, a result says it was cut short.
+//!
+//! The format is the CLI's own and not promised, so it is read as the other
+//! records are: a step of a kind not known here is passed over, a line too
+//! long is passed over without being held, only the end of a very long
+//! record is read, and nothing past the file's length when it was opened
+//! is read, so a record that grows meanwhile never holds the reader. A line
+//! that does not read as JSON is skipped and counted, and the history then
+//! begins with a notice of how many; the last line of a record still being
+//! written, which has no end yet, is not counted.
+
+use std::collections::{HashMap, VecDeque};
+use std::io::{Read, Seek, SeekFrom};
+use std::path::Path;
+
+use serde_json::Value;
+
+use crate::claude_history::{keep_within, lines, millis};
+use crate::integrated::{Event, History, MessageState, NoticeLevel, Outcome, Said, ToolKind};
+
+/// The record beside the readable one that holds every step's content
+/// whole.
+const FULL: &str = "transcript_full.jsonl";
+/// The element the CLI wraps the user's own words in.
+const REQUEST_OPEN: &str = "<USER_REQUEST>";
+const REQUEST_CLOSE: &str = "</USER_REQUEST>";
+/// The lines the CLI puts at the head of a call's result to say when it
+/// ran, which are not the call's output.
+const RESULT_HEADS: [&str; 2] = ["Created At:", "Completed At:"];
+
+/// What sort of tool a call of Antigravity CLI's is, by its name.
+pub(crate) fn tool_kind(name: &str) -> ToolKind {
+    match name {
+        "run_command" | "send_command_input" | "read_terminal" => ToolKind::Command,
+        "write_file"
+        | "write_to_file"
+        | "edit_file"
+        | "replace_file_content"
+        | "multi_replace_file_content"
+        | "delete_file" => ToolKind::Edit,
+        "read_file" | "view_file" | "view_file_outline" | "view_code_item" => ToolKind::Read,
+        "grep_search" | "find_by_name" | "list_dir" | "codebase_search" => ToolKind::Search,
+        "read_url_content" | "search_web" | "view_web_document_content_chunk" => ToolKind::Web,
+        "invoke_subagent" => ToolKind::Agent,
+        "call_mcp_tool" => ToolKind::Mcp,
+        name if name.starts_with("mcp_") => ToolKind::Mcp,
+        _ => ToolKind::Other,
+    }
+}
+
+/// The user's words in a prompt: what the request element holds, else the
+/// whole of it.
+fn request(content: &str) -> String {
+    let inner = content
+        .find(REQUEST_OPEN)
+        .map(|at| &content[at + REQUEST_OPEN.len()..])
+        .map(|rest| rest.find(REQUEST_CLOSE).map_or(rest, |end| &rest[..end]))
+        .unwrap_or(content);
+    inner.trim().to_string()
+}
+
+/// A call's result without the lines the CLI heads it with.
+fn result(content: &str) -> String {
+    let mut rest = content;
+    while let Some(line) = rest.lines().next() {
+        if !RESULT_HEADS
+            .iter()
+            .any(|head| line.trim_start().starts_with(head))
+        {
+            break;
+        }
+        rest = rest[line.len()..].trim_start_matches(['\r', '\n']);
+    }
+    rest.to_string()
+}
+
+/// The turn being read.
+struct Turn {
+    /// The item of its start.
+    start: usize,
+    /// Whether a model has been named on its start.
+    model: bool,
+    /// Its calls with no result yet, oldest first.
+    open: VecDeque<String>,
+    /// Its last step ended it: the model answered with no call to wait on,
+    /// or it failed.
+    over: bool,
+    /// Why it failed, where it did.
+    failed: Option<String>,
+}
+
+struct Reader {
+    items: Vec<Said>,
+    /// When the step being read happened.
+    at: u64,
+    turn: Option<Turn>,
+    /// How many lines did not read as JSON.
+    broken: u64,
+    /// Whether the last line read did not.
+    last_broken: bool,
+    /// The index of the step being read where its content was cut short.
+    cut_step: Option<u64>,
+    /// Each item made from content cut short, by its step's index.
+    cut: Vec<(u64, usize)>,
+}
+
+impl Reader {
+    fn new() -> Self {
+        Reader {
+            items: Vec::new(),
+            at: 0,
+            turn: None,
+            broken: 0,
+            last_broken: false,
+            cut_step: None,
+            cut: Vec::new(),
+        }
+    }
+
+    /// Pushes the item the step's content became, marked where the content
+    /// was cut short.
+    fn push_content(&mut self, event: Event) {
+        if let Some(step) = self.cut_step {
+            self.cut.push((step, self.items.len()));
+        }
+        self.push(event);
+    }
+
+    fn push(&mut self, event: Event) {
+        self.items.push(Said {
+            at: self.at,
+            model: None,
+            event: History::kept(event),
+        });
+    }
+
+    fn begin(&mut self, messages: Vec<String>) {
+        self.end();
+        let start = self.items.len();
+        self.push(Event::TurnStarted { messages });
+        self.turn = Some(Turn {
+            start,
+            model: false,
+            open: VecDeque::new(),
+            over: false,
+            failed: None,
+        });
+    }
+
+    /// Ends the turn being read: a call it left with no result failed.
+    fn end(&mut self) {
+        let Some(turn) = self.turn.take() else {
+            return;
+        };
+        for call in turn.open {
+            self.push(Event::ToolFinished {
+                call,
+                parent: None,
+                output: String::new(),
+                error: true,
+                truncated: false,
+                changes: vec![],
+            });
+        }
+        self.push(Event::TurnEnded {
+            outcome: if turn.failed.is_some() {
+                Outcome::Failed
+            } else {
+                Outcome::Done
+            },
+            error: turn.failed,
+            total_cost_usd: None,
+            duration_ms: None,
+            usage: None,
+        });
+    }
+
+    fn line(&mut self, line: &[u8]) {
+        let Ok(step) = serde_json::from_slice::<Value>(line) else {
+            self.broken += 1;
+            self.last_broken = true;
+            return;
+        };
+        self.last_broken = false;
+        if let Some(at) = step["created_at"].as_str().and_then(millis) {
+            self.at = at;
+        }
+        let index = step["step_index"]
+            .as_u64()
+            .map_or_else(|| format!("at-{}", self.items.len()), |i| i.to_string());
+        let content = step["content"].as_str().unwrap_or_default();
+        self.cut_step = step["truncated_fields"]
+            .as_array()
+            .is_some_and(|fields| fields.iter().any(|field| field == "content"))
+            .then(|| step["step_index"].as_u64())
+            .flatten();
+        let error = step["status"] == "ERROR" || step["error"].is_string();
+        match step["type"].as_str() {
+            Some("USER_INPUT") => self.prompt(&index, content),
+            Some("PLANNER_RESPONSE") => self.response(&step, &index, content, error),
+            Some("GENERIC") if step["status"] == "RUNNING" => {}
+            Some("GENERIC") => self.finished(content, error),
+            Some("ERROR_MESSAGE") => {
+                let why = step["error"].as_str().unwrap_or(content).trim().to_string();
+                if let Some(turn) = &mut self.turn {
+                    turn.failed = Some(why);
+                    turn.over = true;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// A prompt of the user's begins a turn.
+    fn prompt(&mut self, index: &str, content: &str) {
+        let text = request(content);
+        if text.is_empty() {
+            self.begin(Vec::new());
+            return;
+        }
+        let id = format!("step-{index}");
+        self.end();
+        self.push_content(Event::Message {
+            message: id.clone(),
+            state: MessageState::Sent,
+            error: None,
+            text: Some(text),
+            images: vec![],
+        });
+        self.begin(vec![id]);
+    }
+
+    /// What the model said, thought and called in one step.
+    fn response(&mut self, step: &Value, index: &str, content: &str, error: bool) {
+        if self.turn.is_none() {
+            self.begin(Vec::new());
+        }
+        let model = step["model"].as_str().filter(|model| !model.is_empty());
+        if let (Some(turn), Some(model)) = (&mut self.turn, model) {
+            if !turn.model {
+                turn.model = true;
+                self.items[turn.start].model = Some(model.to_string());
+            }
+        }
+        if let Some(thinking) = step["thinking"].as_str().filter(|t| !t.trim().is_empty()) {
+            self.push(Event::Thinking {
+                block: format!("step-{index}#thinking"),
+                parent: None,
+                text: thinking.to_string(),
+                done: true,
+            });
+        }
+        if !content.trim().is_empty() {
+            self.push_content(Event::Text {
+                block: format!("step-{index}#text"),
+                parent: None,
+                text: content.to_string(),
+                done: true,
+            });
+        }
+        let mut called = Vec::new();
+        for (at, call) in step["tool_calls"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .enumerate()
+        {
+            let Some(name) = call["name"].as_str().filter(|name| !name.is_empty()) else {
+                continue;
+            };
+            let id = format!("step-{index}#{at}");
+            self.push(Event::ToolStarted {
+                call: id.clone(),
+                parent: None,
+                name: name.to_string(),
+                kind: tool_kind(name),
+            });
+            self.push(Event::ToolInput {
+                call: id.clone(),
+                parent: None,
+                delta: None,
+                input: Some(call["args"].clone()),
+                truncated: false,
+            });
+            called.push(id);
+        }
+        if let Some(turn) = &mut self.turn {
+            turn.over = called.is_empty() || error;
+            turn.open.extend(called);
+            if error {
+                let why = step["error"].as_str().unwrap_or(content).trim().to_string();
+                turn.failed = Some(why);
+            }
+        }
+    }
+
+    /// The result of the oldest call of the turn still waiting on one.
+    fn finished(&mut self, content: &str, error: bool) {
+        let Some(call) = self.turn.as_mut().and_then(|turn| turn.open.pop_front()) else {
+            return;
+        };
+        let truncated = self.cut_step.is_some();
+        self.push_content(Event::ToolFinished {
+            call,
+            parent: None,
+            output: result(content),
+            error,
+            truncated,
+            changes: vec![],
+        });
+    }
+
+    /// Puts the whole content of each step that was cut short, from the
+    /// record at `full`, in the item it became. One not found there stays
+    /// as it was.
+    fn fill(&mut self, full: &Path) {
+        if self.cut.is_empty() {
+            return;
+        }
+        let mut whole: HashMap<u64, String> = HashMap::new();
+        lines(full, None, |line| {
+            let Ok(step) = serde_json::from_slice::<Value>(line) else {
+                return;
+            };
+            let Some(index) = step["step_index"].as_u64() else {
+                return;
+            };
+            if self.cut.iter().any(|(cut, _)| *cut == index) {
+                if let Some(content) = step["content"].as_str() {
+                    whole.insert(index, content.to_string());
+                }
+            }
+        });
+        for (index, at) in std::mem::take(&mut self.cut) {
+            let Some(content) = whole.get(&index) else {
+                continue;
+            };
+            let said = &mut self.items[at];
+            match &mut said.event {
+                Event::Message {
+                    text: Some(text), ..
+                } => *text = request(content),
+                Event::Text { text, .. } => *text = content.clone(),
+                Event::ToolFinished {
+                    output, truncated, ..
+                } => {
+                    *output = result(content);
+                    *truncated = false;
+                }
+                _ => continue,
+            }
+            said.event = History::kept(said.event.clone());
+        }
+    }
+
+    /// The history: the last turn left open unless its last step ended
+    /// it, a time for each item, no more than it may hold, and a notice
+    /// first of the lines that could not be read.
+    fn finish(mut self, fallback: u64, cut: bool) -> History {
+        if self.turn.as_ref().is_some_and(|turn| turn.over) {
+            self.end();
+        }
+        let first = self
+            .items
+            .iter()
+            .map(|said| said.at)
+            .find(|at| *at > 0)
+            .unwrap_or(fallback);
+        for said in &mut self.items {
+            if said.at == 0 {
+                said.at = first;
+            }
+        }
+        let mut history = History {
+            items: self.items,
+            cut,
+        };
+        keep_within(&mut history);
+        if self.broken > 0 {
+            let lines = if self.broken == 1 { "line" } else { "lines" };
+            history.items.insert(
+                0,
+                Said {
+                    at: history.items.first().map_or(first, |said| said.at),
+                    model: None,
+                    event: Event::Notice {
+                        level: NoticeLevel::Warning,
+                        message: format!(
+                            "{} {lines} of Antigravity CLI's record of this conversation could not be read and {} left out.",
+                            self.broken,
+                            if self.broken == 1 { "is" } else { "are" }
+                        ),
+                    },
+                },
+            );
+        }
+        history
+    }
+}
+
+/// Whether the byte before `end` in the file is the end of a line.
+fn ends_a_line(path: &Path, end: u64) -> bool {
+    let Some(last) = end.checked_sub(1) else {
+        return true;
+    };
+    let mut byte = [0u8];
+    std::fs::File::open(path)
+        .and_then(|mut file| {
+            file.seek(SeekFrom::Start(last))?;
+            file.read_exact(&mut byte)
+        })
+        .is_ok_and(|()| byte[0] == b'\n')
+}
+
+/// What one record says was said and done. Empty where it cannot be read.
+pub fn read(path: &Path) -> History {
+    let mut reader = Reader::new();
+    let Some(span) = lines(path, None, |line| reader.line(line)) else {
+        return History::default();
+    };
+    if reader.last_broken && !ends_a_line(path, span.end) {
+        reader.broken -= 1;
+    }
+    reader.fill(&path.with_file_name(FULL));
+    let fallback = std::fs::metadata(path)
+        .and_then(|meta| meta.modified())
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |since| since.as_millis() as u64);
+    reader.finish(fallback, span.start > 0)
+}
+
+#[cfg(test)]
+#[path = "antigravity_history_tests.rs"]
+mod tests;

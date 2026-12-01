@@ -319,6 +319,10 @@ impl AgentAdapter for Antigravity {
     fn watch_terminal(&self, ctx: WatchCtx) -> Option<Watch> {
         Some(crate::antigravity_pty::watch(ctx))
     }
+
+    fn records(&self) -> Option<&'static dyn crate::records::Records> {
+        Some(&crate::records::ANTIGRAVITY_RECORDS)
+    }
 }
 
 /// What a resumed conversation is first prompted with: a workflow's
