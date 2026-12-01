@@ -13,7 +13,7 @@ import { SvelteSet } from "svelte/reactivity";
 import { accountToStart, dirFor, loadPicked, names } from "$lib/accounts.svelte";
 import { loadPickedProfiles } from "$lib/codexProfiles.svelte";
 import { loadPickedAgents } from "$lib/sessionAgents.svelte";
-import { CODEX_DEFAULT } from "$lib/models";
+import { HARNESS_DEFAULT } from "$lib/models";
 import { catalogName, resolvedModel } from "$lib/modelCatalog.svelte";
 import { orchestratorPrompt } from "$lib/workflowInstructions";
 import {
@@ -990,7 +990,7 @@ export function onMoved(handler: ((id: string, token: string) => void) | null) {
     line takes it: none for a harness's own default. */
 function orchestratorModel(workflow: Workflow): string | null {
   const { agent, model } = workflow.orchestrator;
-  return capsOf(agent).defaultModelOnly && model === CODEX_DEFAULT ? null : model;
+  return capsOf(agent).defaultModelOnly && model === HARNESS_DEFAULT ? null : model;
 }
 
 /**

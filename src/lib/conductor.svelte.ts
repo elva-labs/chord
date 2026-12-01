@@ -95,7 +95,7 @@ import {
 } from "$lib/sessions.svelte";
 import type { HarnessId, ReviewStep, Workflow, WorkflowStep, WorkStep } from "$lib/core";
 import type { Command } from "$lib/conversation.svelte";
-import { CODEX_DEFAULT } from "$lib/models";
+import { HARNESS_DEFAULT } from "$lib/models";
 import { hostOf } from "$lib/remote.svelte";
 import { forgetNotes } from "$lib/notes";
 import { moveStartedFold } from "$lib/startedFolds.svelte";
@@ -3535,7 +3535,7 @@ function modelFor(
   return {
     agent: first.agent,
     model:
-      capsOf(first.agent).defaultModelOnly && first.model === CODEX_DEFAULT
+      capsOf(first.agent).defaultModelOnly && first.model === HARNESS_DEFAULT
         ? null
         : first.model,
     anyModel: false,

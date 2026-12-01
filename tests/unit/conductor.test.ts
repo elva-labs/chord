@@ -135,7 +135,7 @@ import { describeHarnesses, harnessDescriptor, harnesses } from "$lib/harness.sv
 import { resetSessionKinds, sessionKinds } from "$lib/sessionKind.svelte";
 import { agentOfRow, agentStartsAt, forgetAgentRow, ownStartsAt } from "$lib/sessionAgents.svelte";
 import { agents } from "$lib/agents.svelte";
-import { CODEX_DEFAULT } from "$lib/models";
+import { HARNESS_DEFAULT } from "$lib/models";
 
 const A = "/home/ada/dev/one";
 const B = "/home/ada/dev/two";
@@ -4390,7 +4390,7 @@ describe("starting in a workflow's shape", () => {
     ];
     try {
       const workflow = defaultWorkflow();
-      workflow.steps[0].models = [{ agent: "codex", model: CODEX_DEFAULT }];
+      workflow.steps[0].models = [{ agent: "codex", model: HARNESS_DEFAULT }];
       orchestrating(workflow);
       const row = await begun({ step: "Work", agent: "Porter" }, "w1");
       expect(row.agent).toBe("codex");
