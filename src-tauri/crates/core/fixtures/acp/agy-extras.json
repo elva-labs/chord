@@ -1,0 +1,34 @@
+{
+  "agent": "agy acp 1.5.20, captured 2026-11 by the Antigravity spike",
+  "sent": {
+    "systemPrompt.append": {
+      "path": ["antigravity", "systemPrompt", "append"],
+      "on": ["session/new", "session/resume", "session/load"],
+      "shape": {"antigravity": {"systemPrompt": {"append": "Answer in one line."}}}
+    }
+  },
+  "received": {
+    "initialize": {
+      "path": ["agentCapabilities", "_meta"],
+      "shape": {"antigravity": {"tier": true, "systemPrompt": {"append": true}}}
+    },
+    "session/new": {
+      "path": ["_meta"],
+      "shape": {"antigravity": {"tier": {"name": "string", "id": "string", "upgradeUri": "string"}}}
+    },
+    "session/resume": {
+      "path": ["_meta"],
+      "shape": {"antigravity": {"tier": {"name": "string", "id": "string", "upgradeUri": "string"}}}
+    },
+    "session/load": {
+      "path": ["_meta"],
+      "shape": {"antigravity": {"tier": {"name": "string", "id": "string", "upgradeUri": "string"}}}
+    }
+  },
+  "read": [
+    {"def": "PromptResponse", "member": "usage"},
+    {"def": "LoadSessionResponse", "member": "sessionId"},
+    {"def": "ResumeSessionResponse", "member": "sessionId"},
+    {"def": "ToolCallUpdate", "member": "args"}
+  ]
+}

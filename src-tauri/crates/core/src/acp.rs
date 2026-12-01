@@ -2739,6 +2739,10 @@ impl Driver for AcpDriver {
 #[path = "acp_tests.rs"]
 mod tests;
 
+#[cfg(test)]
+#[path = "acp_contract.rs"]
+mod contract;
+
 #[cfg(all(test, unix))]
 #[path = "acp_stand_in.rs"]
 mod stand_in;
