@@ -525,7 +525,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
       conversation's id, which Chord's hooks tell it. */
   const ANTIGRAVITY_CAPS: HarnessCaps = {
     resumable: true,
-    titles: false,
+    titles: true,
     acp: false,
     integrated: false,
     mintsOwnId: true,
@@ -541,7 +541,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
     knowsSubagents: false,
     titleFromTerminal: false,
     commands: false,
-    turnModels: false,
+    turnModels: true,
     sendNow: "interrupts",
     turnUsage: false,
     forgetsInstructions: false,

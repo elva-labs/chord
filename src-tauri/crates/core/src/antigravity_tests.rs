@@ -166,7 +166,8 @@ fn it_is_described_and_found_by_its_id() {
     // No hooks are installed for it on Windows, so its turns are not heard.
     assert_eq!(caps.heard, !cfg!(windows));
     assert!(!caps.forgets_instructions && !caps.reports_mode);
-    assert!(!caps.integrated && !caps.acp && !caps.titles && !caps.title_from_terminal);
+    assert!(caps.titles && caps.turn_models);
+    assert!(!caps.integrated && !caps.acp && !caps.title_from_terminal);
     assert!(!adapter.harness().takes_account_dir());
 }
 

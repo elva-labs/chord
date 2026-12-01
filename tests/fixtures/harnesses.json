@@ -180,7 +180,7 @@
     "signIn": "agy",
     "caps": {
       "resumable": true,
-      "titles": false,
+      "titles": true,
       "acp": false,
       "integrated": false,
       "mintsOwnId": true,
@@ -196,7 +196,7 @@
       "knowsSubagents": false,
       "titleFromTerminal": false,
       "commands": false,
-      "turnModels": false,
+      "turnModels": true,
       "sendNow": "interrupts",
       "turnUsage": false,
       "forgetsInstructions": false
