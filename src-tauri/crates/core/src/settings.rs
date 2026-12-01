@@ -390,13 +390,12 @@ fn last_chosen_among(
 /// own, by harness id. A harness with none runs on its own directory under
 /// the home.
 ///
-/// The file holds the directories by harness id and, for each harness whose
-/// adapter names a key of its own for the earlier versions, the directory
-/// under that key too, so those versions read the same account. Read back,
-/// a directory under that key wins over the one by id, since an earlier
-/// version changes the key and drops the rest of the account when it writes
-/// the file. A key holding none leaves the one by id. Entries for a harness
-/// this version does not know are kept as they are.
+/// In the file, an account's `directories` table alone holds its
+/// directories. An account without one is read from the keys the earlier
+/// versions read, which is what those versions leave when they save the
+/// file. Written, each account also holds those keys beside the table, as
+/// copies of its entries, so the earlier versions read the same account.
+/// Entries for a harness this version does not know are kept as they are.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
 pub struct Account {
     pub directories: Dirs,
@@ -410,8 +409,10 @@ impl<'de> Deserialize<'de> for Account {
 }
 
 /// An account as the file or the window gives it, by the rule [`Account`]
-/// describes. Read `strict`, a value that is not an object or a directory
-/// that is not text does not read; otherwise each is passed over.
+/// describes. Read `strict`, a value that is not an object, a `directories`
+/// that is not a table or a directory that is not text does not read;
+/// otherwise the account reads with no directories, or the entry is passed
+/// over.
 fn stored_account(value: &Value, strict: bool) -> Result<Account, String> {
     let mut directories = BTreeMap::new();
     let Some(fields) = value.as_object() else {
@@ -435,13 +436,14 @@ fn stored_account(value: &Value, strict: bool) -> Result<Account, String> {
                 take(harness, dir)?;
             }
         }
-        None | Some(Value::Null) => {}
         Some(_) if strict => return Err("directories is a table by harness".into()),
-        Some(_) => {}
-    }
-    for adapter in crate::adapter::adapters() {
-        if let Some(dir) = adapter.settings_key().and_then(|key| fields.get(key)) {
-            take(adapter.id(), dir)?;
+        Some(_) => return Ok(Account::default()),
+        None => {
+            for adapter in crate::adapter::adapters() {
+                if let Some(dir) = adapter.settings_key().and_then(|key| fields.get(key)) {
+                    take(adapter.id(), dir)?;
+                }
+            }
         }
     }
     Ok(Account {
@@ -5154,65 +5156,167 @@ mod tests {
         assert_eq!(next.accounts, read.accounts);
     }
 
-    /// Where an account's key of a harness's own and its directory by id
-    /// disagree, the key wins, since an earlier version changed it last; a
-    /// key holding none leaves the directory by id. A downgrade that
-    /// changes a directory, and the upgrade after it, keep that change.
-    #[test]
-    fn a_harness_s_own_key_wins_over_its_directory_by_id() {
-        let read = parse(
-            r#"{ "accounts": { "list": { "Work": {
-                "claude": "~/.claude-new",
-                "codex": null,
-                "directories": {
-                    "claude-code": "~/.claude-old",
-                    "codex": "~/.codex-kept",
-                    "gemini": "~/.gemini-work"
-                }
-            } } } }"#,
-        )
-        .unwrap();
-        assert!(read.unread_entries.is_empty(), "{:?}", read.unread_entries);
-        assert_eq!(
-            read.accounts.list["Work"].directories,
-            Dirs::each(&[
-                ("claude-code", "~/.claude-new"),
-                ("codex", "~/.codex-kept"),
-                ("gemini", "~/.gemini-work"),
-            ])
-        );
-        let written: Value = serde_json::from_str(&render(&read)).unwrap();
-        assert_eq!(
-            written["accounts"]["list"]["Work"]["claude"],
-            "~/.claude-new"
-        );
-        assert_eq!(
-            written["accounts"]["list"]["Work"]["codex"],
-            "~/.codex-kept"
-        );
+    /// The lines of a settings file that hold its accounts, as written.
+    fn accounts_part(text: &str) -> String {
+        let mut lines = text.lines().skip_while(|line| *line != "  \"accounts\": {");
+        let mut part = String::new();
+        for line in lines.by_ref() {
+            part.push_str(line);
+            part.push('\n');
+            if line == "  }," {
+                break;
+            }
+        }
+        part
+    }
 
-        // Beta 14 changes Claude Code's directory, clears Codex's and writes
-        // the accounts back as it holds them; read here again, the
-        // account is what beta 14 left.
-        let home = home("accounts-downgrade");
+    /// What a store reads from a file: each account's directories by
+    /// harness id, and each account set aside with its reason.
+    fn accounts_loaded(settings: &Settings) -> String {
+        let mut out = String::new();
+        for (name, account) in &settings.accounts.list {
+            out.push_str(&format!("{name} {:?}\n", account.directories.0));
+        }
+        for entry in &settings.unread_entries {
+            out.push_str(&format!(
+                "set aside {}: {} ({})\n",
+                entry.name, entry.entry, entry.reason
+            ));
+        }
+        out
+    }
+
+    /// A file with the accounts given, as read by a store, and its accounts
+    /// as the store writes them after a change to something else.
+    fn read_and_written(case: &str, accounts: &str) -> String {
+        let home = home("accounts-read-and-written");
         let store = Store::new(&home, Arc::new(Recorder::default()));
-        store
-            .set(&json!({ "accounts": { "list": { "Work": { "directories": {
-                "claude-code": "~/.claude-work", "codex": "~/.codex-work"
-            } } } } }))
-            .unwrap();
-        let mut file: Value =
-            serde_json::from_str(&std::fs::read_to_string(store.path()).unwrap()).unwrap();
-        let mut accounts = beta_14_reads(&file.to_string());
-        let work = accounts.get_mut("Work").unwrap();
-        work.claude = Some("~/.claude-moved".into());
-        work.codex = None;
-        file["accounts"]["list"] = serde_json::to_value(&accounts).unwrap();
-        std::fs::write(store.path(), file.to_string()).unwrap();
-        assert_eq!(
-            store.load().settings.accounts.list["Work"].directories,
-            Dirs::each(&[("claude-code", "~/.claude-moved")])
-        );
+        std::fs::create_dir_all(store.path().parent().unwrap()).unwrap();
+        let text = format!("{{\n  \"accounts\": {{ \"list\": {{ {accounts} }} }}\n}}\n");
+        std::fs::write(store.path(), &text).unwrap();
+        let read = store.load().settings;
+        store.set(&json!({ "palette": "amber" })).unwrap();
+        let written = std::fs::read_to_string(store.path()).unwrap();
+        format!(
+            "== {case}\n{text}-- read\n{}-- written\n{}",
+            accounts_loaded(&read),
+            accounts_part(&written)
+        )
+    }
+
+    /// An account's `directories` table alone holds its directories, so a
+    /// hand edit of the table counts and the keys the earlier versions read
+    /// are written back to match it. An entry that is none is no
+    /// directory, one that is empty or not text sets the account aside, and
+    /// one for a harness not known here is kept.
+    #[test]
+    fn an_account_edited_by_hand_reads_and_writes_as_pinned() {
+        let cases = [
+            (
+                "a directory changed in the table",
+                r#""Work": { "claude": "~/.a", "codex": null, "directories": { "claude-code": "~/.b" } }"#,
+            ),
+            (
+                "a directory removed from the table",
+                r#""Work": { "claude": "~/.a", "codex": "~/.c", "directories": { "codex": "~/.c" } }"#,
+            ),
+            (
+                "the table emptied",
+                r#""Work": { "claude": "~/.a", "codex": "~/.c", "directories": {} }"#,
+            ),
+            (
+                "the earlier key cleared, the table left",
+                r#""Work": { "claude": null, "codex": null, "directories": { "claude-code": "~/.a" } }"#,
+            ),
+            (
+                "an entry that is none",
+                r#""Work": { "directories": { "claude-code": null, "codex": "~/.c" } }"#,
+            ),
+            (
+                "an entry that is empty",
+                r#""Work": { "claude": "~/.a", "directories": { "claude-code": "" } }"#,
+            ),
+            (
+                "an entry that is not text",
+                r#""Work": { "claude": "~/.a", "directories": { "codex": 3 } }"#,
+            ),
+            (
+                "an entry for a harness not known here",
+                r#""Work": { "directories": { "claude-code": "~/.a", "gemini": "~/.g" } }"#,
+            ),
+            (
+                "a table that is none",
+                r#""Work": { "claude": "~/.a", "codex": null, "directories": null }"#,
+            ),
+            (
+                "a table that is text",
+                r#""Work": { "claude": "~/.a", "codex": null, "directories": "~/.b" }"#,
+            ),
+            (
+                "a table that is a list",
+                r#""Work": { "claude": "~/.a", "codex": null, "directories": ["~/.b"] }"#,
+            ),
+        ];
+        let out: String = cases
+            .iter()
+            .map(|(case, accounts)| read_and_written(case, accounts))
+            .collect();
+        assert_eq!(out, include_str!("../fixtures/accounts/hand-edits.txt"));
+    }
+
+    /// The accounts this version writes, saved by beta 14 after it changes,
+    /// clears or adds a directory, read here again: each is what beta 14
+    /// left, and a directory for any other harness is gone.
+    #[test]
+    fn a_file_beta_14_saved_over_reads_as_pinned() {
+        type Edit = fn(&mut BTreeMap<String, Beta14Account>);
+        let cases: [(&str, Edit); 3] = [
+            ("a directory changed", |accounts| {
+                accounts.get_mut("Work").unwrap().claude = Some("~/.claude-moved".into());
+            }),
+            ("a directory cleared", |accounts| {
+                accounts.get_mut("Work").unwrap().codex = None;
+            }),
+            ("a directory added", |accounts| {
+                accounts.insert(
+                    "Lab".into(),
+                    Beta14Account {
+                        claude: None,
+                        codex: Some("~/.codex-lab".into()),
+                    },
+                );
+            }),
+        ];
+        let mut out = String::new();
+        for (case, edit) in cases {
+            let home = home("accounts-beta-14-saved");
+            let store = Store::new(&home, Arc::new(Recorder::default()));
+            store
+                .set(&json!({ "accounts": { "list": { "Work": { "directories": {
+                    "claude-code": "~/.claude-work",
+                    "codex": "~/.codex-work",
+                    "gemini": "~/.gemini-work"
+                } } } } }))
+                .unwrap();
+            let ours = std::fs::read_to_string(store.path()).unwrap();
+            let mut file: Value = serde_json::from_str(&ours).unwrap();
+            let mut accounts = beta_14_reads(&ours);
+            edit(&mut accounts);
+            file["accounts"]["list"] = serde_json::to_value(&accounts).unwrap();
+            let theirs = format!("{}\n", serde_json::to_string_pretty(&file).unwrap());
+            std::fs::write(store.path(), &theirs).unwrap();
+            let read = store.load().settings;
+            store.set(&json!({ "palette": "amber" })).unwrap();
+            let written = std::fs::read_to_string(store.path()).unwrap();
+            out.push_str(&format!(
+                "== {case}\n-- written here\n{}-- saved by beta 14\n{}-- read\n{}-- written\n{}",
+                accounts_part(&ours),
+                accounts_part(&theirs),
+                accounts_loaded(&read),
+                accounts_part(&written)
+            ));
+        }
+        assert_eq!(out, include_str!("../fixtures/accounts/beta-14-saved.txt"));
     }
 
     /// The words for an account that does not read name each harness the

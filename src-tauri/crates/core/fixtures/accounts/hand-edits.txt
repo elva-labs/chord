@@ -1,0 +1,213 @@
+== a directory changed in the table
+{
+  "accounts": { "list": { "Work": { "claude": "~/.a", "codex": null, "directories": { "claude-code": "~/.b" } } } }
+}
+-- read
+Work {"claude-code": "~/.b"}
+-- written
+  "accounts": {
+    "everywhere": null,
+    "list": {
+      "Work": {
+        "claude": "~/.b",
+        "codex": null,
+        "directories": {
+          "claude-code": "~/.b"
+        }
+      }
+    },
+    "overrides": {}
+  },
+== a directory removed from the table
+{
+  "accounts": { "list": { "Work": { "claude": "~/.a", "codex": "~/.c", "directories": { "codex": "~/.c" } } } }
+}
+-- read
+Work {"codex": "~/.c"}
+-- written
+  "accounts": {
+    "everywhere": null,
+    "list": {
+      "Work": {
+        "claude": null,
+        "codex": "~/.c",
+        "directories": {
+          "codex": "~/.c"
+        }
+      }
+    },
+    "overrides": {}
+  },
+== the table emptied
+{
+  "accounts": { "list": { "Work": { "claude": "~/.a", "codex": "~/.c", "directories": {} } } }
+}
+-- read
+Work {}
+-- written
+  "accounts": {
+    "everywhere": null,
+    "list": {
+      "Work": {
+        "claude": null,
+        "codex": null,
+        "directories": {}
+      }
+    },
+    "overrides": {}
+  },
+== the earlier key cleared, the table left
+{
+  "accounts": { "list": { "Work": { "claude": null, "codex": null, "directories": { "claude-code": "~/.a" } } } }
+}
+-- read
+Work {"claude-code": "~/.a"}
+-- written
+  "accounts": {
+    "everywhere": null,
+    "list": {
+      "Work": {
+        "claude": "~/.a",
+        "codex": null,
+        "directories": {
+          "claude-code": "~/.a"
+        }
+      }
+    },
+    "overrides": {}
+  },
+== an entry that is none
+{
+  "accounts": { "list": { "Work": { "directories": { "claude-code": null, "codex": "~/.c" } } } }
+}
+-- read
+Work {"codex": "~/.c"}
+-- written
+  "accounts": {
+    "everywhere": null,
+    "list": {
+      "Work": {
+        "claude": null,
+        "codex": "~/.c",
+        "directories": {
+          "codex": "~/.c"
+        }
+      }
+    },
+    "overrides": {}
+  },
+== an entry that is empty
+{
+  "accounts": { "list": { "Work": { "claude": "~/.a", "directories": { "claude-code": "" } } } }
+}
+-- read
+set aside Work: {"claude":"~/.a","directories":{"claude-code":""}} (a directory of Work is a path, not "")
+-- written
+  "accounts": {
+    "everywhere": null,
+    "list": {
+      "Work": {
+        "claude": "~/.a",
+        "directories": {
+          "claude-code": ""
+        }
+      }
+    },
+    "overrides": {}
+  },
+== an entry that is not text
+{
+  "accounts": { "list": { "Work": { "claude": "~/.a", "directories": { "codex": 3 } } } }
+}
+-- read
+set aside Work: {"claude":"~/.a","directories":{"codex":3}} (Work is a directory for Claude Code and one for Codex)
+-- written
+  "accounts": {
+    "everywhere": null,
+    "list": {
+      "Work": {
+        "claude": "~/.a",
+        "directories": {
+          "codex": 3
+        }
+      }
+    },
+    "overrides": {}
+  },
+== an entry for a harness not known here
+{
+  "accounts": { "list": { "Work": { "directories": { "claude-code": "~/.a", "gemini": "~/.g" } } } }
+}
+-- read
+Work {"claude-code": "~/.a", "gemini": "~/.g"}
+-- written
+  "accounts": {
+    "everywhere": null,
+    "list": {
+      "Work": {
+        "claude": "~/.a",
+        "codex": null,
+        "directories": {
+          "claude-code": "~/.a",
+          "gemini": "~/.g"
+        }
+      }
+    },
+    "overrides": {}
+  },
+== a table that is none
+{
+  "accounts": { "list": { "Work": { "claude": "~/.a", "codex": null, "directories": null } } }
+}
+-- read
+set aside Work: {"claude":"~/.a","codex":null,"directories":null} (Work is a directory for Claude Code and one for Codex)
+-- written
+  "accounts": {
+    "everywhere": null,
+    "list": {
+      "Work": {
+        "claude": "~/.a",
+        "codex": null,
+        "directories": null
+      }
+    },
+    "overrides": {}
+  },
+== a table that is text
+{
+  "accounts": { "list": { "Work": { "claude": "~/.a", "codex": null, "directories": "~/.b" } } }
+}
+-- read
+set aside Work: {"claude":"~/.a","codex":null,"directories":"~/.b"} (Work is a directory for Claude Code and one for Codex)
+-- written
+  "accounts": {
+    "everywhere": null,
+    "list": {
+      "Work": {
+        "claude": "~/.a",
+        "codex": null,
+        "directories": "~/.b"
+      }
+    },
+    "overrides": {}
+  },
+== a table that is a list
+{
+  "accounts": { "list": { "Work": { "claude": "~/.a", "codex": null, "directories": ["~/.b"] } } }
+}
+-- read
+set aside Work: {"claude":"~/.a","codex":null,"directories":["~/.b"]} (Work is a directory for Claude Code and one for Codex)
+-- written
+  "accounts": {
+    "everywhere": null,
+    "list": {
+      "Work": {
+        "claude": "~/.a",
+        "codex": null,
+        "directories": [
+          "~/.b"
+        ]
+      }
+    },
+    "overrides": {}
+  },
