@@ -7,6 +7,7 @@ import {
   accountsSettings,
   addAccount,
   accountHarnesses,
+  ownLoginHarnesses,
   adoptAccounts,
   dirFor,
   dirsOf,
@@ -313,6 +314,7 @@ describe("a harness the window learns of from the core", () => {
     expect(dirFor("Work", "antigravity" as HarnessId)).toBeUndefined();
     expect(dirFor("Work", "claude-code")).toBe("~/.claude-work");
     expect(accountHarnesses()).toEqual(["claude-code", "codex"]);
+    expect(ownLoginHarnesses()).toEqual(["antigravity"]);
     expect(suggest("Lab")).toEqual({ "claude-code": "~/.claude-lab", codex: "~/.codex-lab" });
   });
 
