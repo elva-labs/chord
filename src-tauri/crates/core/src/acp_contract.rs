@@ -330,6 +330,8 @@ impl Checked {
             (None, None) => return,
         };
         // An extension of the agent's own, by the protocol's rule for them.
+        // Its notifications are passed over above; its requests only here,
+        // once kept among those asked, so the driver's answer has one.
         if message["method"]
             .as_str()
             .is_some_and(|m| m.starts_with('_'))
@@ -1011,28 +1013,35 @@ fn every_line_the_driver_writes_is_the_schema_s() {
     // One the agent withdraws, and a subagent's.
     drive.read(json!({"method": "$/cancel_request", "params": {"requestId": "p3"}}));
     drive.read(permission("p4", "a-subagent"));
-    // Every setting, and reading only, while the turn runs.
-    for control in [
-        Control::SetModel("gemini-4-neon".into()),
-        Control::SetEffort("high".into()),
-        Control::SetMode("default".into()),
-        Control::SetReadsOnly(true),
+    // Every setting, and reading only, while the turn runs: a change asks
+    // the agent, and a setting it holds already is settled here.
+    for (control, asks) in [
+        (Control::SetModel("gemini-4-neon".into()), Some("model")),
+        (Control::SetEffort("high".into()), None),
+        (Control::SetMode("default".into()), None),
+        (Control::SetReadsOnly(true), Some("mode")),
     ] {
-        if let Ok(Sending::Request { line, .. }) = drive.driver.control(&control) {
-            let set: Value = serde_json::from_str(&line).unwrap();
-            let value = set["params"]["value"].as_str().unwrap();
-            let current = |id: &str, default: &str| {
-                if set["params"]["configId"] == id {
-                    value.to_string()
-                } else {
-                    default.to_string()
-                }
-            };
-            drive.answer(
-                &line,
-                json!({"configOptions": options(&current("model", "gemini-4-neon"), &current("thought_level", "high"), &current("mode", "default"))}),
-            );
+        let sending = drive.driver.control(&control);
+        if let (Ok(Sending::Local { .. }), None) = (&sending, asks) {
+            continue;
         }
+        let Ok(Sending::Request { line, .. }) = sending else {
+            panic!("{control:?} gave {sending:?}");
+        };
+        let set: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(set["params"]["configId"].as_str(), asks, "{line}");
+        let value = set["params"]["value"].as_str().unwrap();
+        let current = |id: &str, default: &str| {
+            if set["params"]["configId"] == id {
+                value.to_string()
+            } else {
+                default.to_string()
+            }
+        };
+        drive.answer(
+            &line,
+            json!({"configOptions": options(&current("model", "gemini-4-neon"), &current("thought_level", "high"), &current("mode", "default"))}),
+        );
     }
     drive.driver.control(&Control::Interrupt).unwrap();
     for prompt in [&first, &steered] {

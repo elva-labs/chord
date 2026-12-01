@@ -4,8 +4,8 @@ The ACP driver's contract tests (`src/acp_contract.rs`) read these files, so
 they need no network.
 
 `schema-v1.json` is the Agent Client Protocol's published v1 schema, the
-`schema.json` asset of release `schema-v1.35.0` (2026-11-23, tag commit
-113475040e7bd277517bfb6807b60a1eb2dad139), unchanged:
+`schema.json` asset of release `schema-v1.35.0` (2026-11-23, at commit
+065b57951b6b2a91ac5eddd249e145d1f6d54545), unchanged:
 https://github.com/agentclientprotocol/agent-client-protocol/releases/download/schema-v1.35.0/schema.json
 (sha256 d3ddaefbee593abf74beeda91bdf57b58ef99bf90219dc1cb4ae90be3ba18518),
 fetched 2026-12-01. It is the work of the Agent Client Protocol's authors under

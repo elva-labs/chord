@@ -874,7 +874,6 @@ fn the_agent_exiting_mid_turn_or_mid_permission_ends_the_turn_and_the_session() 
         let mut scenario = vec![opened(), prompted(), chunk("agent_message_chunk", "half")];
         if asks {
             scenario.push(permission("1", RUN_SLEEP, AGY_OPTIONS));
-            scenario.push("sleep 1".to_string());
         }
         scenario.push(format!("exit {code}"));
         let h = begin(name, &scenario.join("\n"));
@@ -926,7 +925,7 @@ fn an_interrupt_that_crosses_a_finished_turn_ends_it_once_and_the_next_turn_runs
         opened(),
         prompted(),
         chunk("agent_message_chunk", "Working"),
-        // The turn finishes as the cancel is on its way.
+        // The agent ends the turn its own way after the cancel.
         r#"expect "method":"session/cancel""#.to_string(),
         stopped(PROMPT, "end_turn"),
         prompted(),
