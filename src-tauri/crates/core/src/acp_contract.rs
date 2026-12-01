@@ -8,6 +8,11 @@
 //! params by its method, an answer's result by the method of the request
 //! it answers, an error by the protocol's error.
 //!
+//! What the driver writes is held to the schema with its open variants
+//! taken out, those that take any value a later version may give, so that
+//! an answer the protocol does not name yet is turned down; what an agent
+//! writes, to the schema as published.
+//!
 //! What the driver writes: a [`Checked`] driver checks every line as it
 //! goes, so every session the stand-in plays is checked, and one test
 //! drives each path that writes a line and fails for a method named in the
@@ -63,7 +68,10 @@ enum Part {
 }
 
 pub(super) struct Schema {
+    /// The schema as published, for what an agent writes.
     validators: ValidatorMap,
+    /// The schema without its open variants, for what the client writes.
+    closed: ValidatorMap,
     /// The definition of each part of each method.
     defs: BTreeMap<(Part, String), String>,
     whole: Value,
@@ -75,6 +83,8 @@ pub(super) fn schema() -> &'static Schema {
     SCHEMA_READ.get_or_init(|| {
         let whole: Value = serde_json::from_str(SCHEMA).expect("the schema is JSON");
         let validators = jsonschema::validator_map_for(&whole).expect("the schema compiles");
+        let closed = jsonschema::validator_map_for(&closed(whole.clone()))
+            .expect("the closed schema compiles");
         let mut defs = BTreeMap::new();
         for (name, def) in whole["$defs"].as_object().expect("the schema's $defs") {
             let (Some(method), Some(side)) = (def["x-method"].as_str(), def["x-side"].as_str())
@@ -106,17 +116,53 @@ pub(super) fn schema() -> &'static Schema {
         }
         Schema {
             validators,
+            closed,
             defs,
             whole,
         }
     })
 }
 
+/// The schema with each open variant taken out: the `anyOf` branches
+/// titled `other`, which take any value a later version or an extension
+/// may give, and the `value_id` branch of a setting's value, which takes
+/// any `type` but `boolean`. A receiver must take these; a writer that
+/// writes one today is wrong.
+fn closed(mut value: Value) -> Value {
+    fn close(value: &mut Value) {
+        match value {
+            Value::Object(object) => {
+                if let Some(Value::Array(branches)) = object.get_mut("anyOf") {
+                    branches.retain(|branch| branch["title"] != "other");
+                    for branch in branches.iter_mut() {
+                        if branch["title"] == "value_id" {
+                            branch["not"] = json!({ "required": ["type"] });
+                        }
+                    }
+                }
+                object.values_mut().for_each(close);
+            }
+            Value::Array(items) => items.iter_mut().for_each(close),
+            _ => {}
+        }
+    }
+    close(&mut value);
+    value
+}
+
 impl Schema {
-    /// Why a value is not of a definition, if it is not.
+    /// Why a value an agent writes is not of a definition, if it is not.
     pub(super) fn of(&self, def: &str, value: &Value) -> Result<(), String> {
-        let validator = self
-            .validators
+        self.of_side(Side::Agent, def, value)
+    }
+
+    /// Why a value one side writes is not of a definition, if it is not.
+    fn of_side(&self, side: Side, def: &str, value: &Value) -> Result<(), String> {
+        let validators = match side {
+            Side::Agent => &self.validators,
+            Side::Client => &self.closed,
+        };
+        let validator = validators
             .get(&format!("#/$defs/{def}"))
             .unwrap_or_else(|| panic!("the schema has no {def}"));
         let errors: Vec<String> = validator
@@ -198,10 +244,10 @@ impl Schema {
             (Some(_), None) => ("Notification", Part::Notification(side)),
             (None, _) => ("Response", Part::Result(side)),
         };
-        self.of(&format!("{writer}{envelope}"), &message)?;
+        self.of_side(side, &format!("{writer}{envelope}"), &message)?;
         let Some(method) = method else {
             if message.get("error").is_some() {
-                self.of("Error", &message["error"])?;
+                self.of_side(side, "Error", &message["error"])?;
                 return Ok("error".to_string());
             }
             let Some(answering) = answering else {
@@ -211,13 +257,13 @@ impl Schema {
                 .defs
                 .get(&(part, answering.to_string()))
                 .ok_or_else(|| format!("the schema has no answer to {answering}"))?;
-            self.of(def, &message["result"])?;
+            self.of_side(side, def, &message["result"])?;
             return Ok(format!("result {answering}"));
         };
         let def = self.defs.get(&(part, method.to_string())).ok_or_else(|| {
             format!("{method} is no {envelope} the schema lets the {writer} send")
         })?;
-        self.of(def, &message["params"])?;
+        self.of_side(side, def, &message["params"])?;
         Ok(format!("{} {method}", envelope.to_lowercase()))
     }
 }
@@ -572,6 +618,19 @@ fn the_check_turns_down_what_is_not_the_schema_s() {
             r#"{"jsonrpc":"2.0","id":"p1","result":{"outcome":{"outcome":"maybe"}}}"#,
             Some("session/request_permission"),
         ),
+        // A question answered, and a setting set, in a form the schema
+        // keeps open for later versions and extensions, which a client
+        // writing today has no business with.
+        (
+            Side::Client,
+            r#"{"jsonrpc":"2.0","id":"e1","result":{"action":"accepted"}}"#,
+            Some("elicitation/create"),
+        ),
+        (
+            Side::Client,
+            r#"{"jsonrpc":"2.0","id":5,"method":"session/set_config_option","params":{"sessionId":"s","configId":"mode","type":"select","value":"plan"}}"#,
+            None,
+        ),
         // An error with no code, and a line that is no JSON-RPC.
         (
             Side::Client,
@@ -610,6 +669,18 @@ fn the_check_turns_down_what_is_not_the_schema_s() {
         ),
         Ok("request session/prompt".to_string())
     );
+    // What the client may not write, an agent may, and the driver takes.
+    assert_eq!(
+        schema.of("CreateElicitationResponse", &json!({"action": "accepted"})),
+        Ok(())
+    );
+    assert!(schema
+        .check(
+            Side::Client,
+            r#"{"jsonrpc":"2.0","id":5,"method":"session/set_config_option","params":{"sessionId":"s","configId":"mode","value":"plan"}}"#,
+            None
+        )
+        .is_ok());
 }
 
 // Driving the driver by hand.
