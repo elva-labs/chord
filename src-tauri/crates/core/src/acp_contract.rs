@@ -1398,14 +1398,83 @@ fn the_least_answer_the_schema_allows_to_each_request_opens_and_runs_a_session()
             .driver
             .control(&Control::SetModel("x".into()))
             .is_err());
-        least("session/set_config_option", json!({"configOptions": []}));
-        least("session/set_mode", json!({}));
-        least("session/resume", json!({}));
         let closed = least("session/close", json!({}));
         let out = drive.read(json!({"id": 99, "result": closed}));
         assert!(out.events.is_empty() && out.writes.is_empty());
         drive.assert_clean();
     }
+
+    // A turn runs after each of the rest.
+    let runs = |drive: &mut Drive| {
+        let line = drive.driver.message("m2", "again", &[]).unwrap();
+        let out = drive.answer(
+            &line,
+            least("session/prompt", json!({"stopReason": "end_turn"})),
+        );
+        assert!(out.fatal.is_none(), "{:?}", out.fatal);
+        assert!(out.events.iter().any(|event| matches!(
+            event,
+            Event::TurnEnded {
+                outcome: Outcome::Done,
+                ..
+            }
+        )));
+        drive.assert_clean();
+    };
+
+    // A resume, on an agent that offers one.
+    let mut drive = Drive::new(&ANTIGRAVITY_ACP, |launch| {
+        launch.session = Some(SESSION);
+        launch.resume = true;
+    });
+    let opening = drive.driver.opening();
+    let out = drive.answer(
+        &opening[0],
+        json!({"protocolVersion": 1, "agentCapabilities": {"sessionCapabilities": {"resume": {}}}}),
+    );
+    let resume = line_of(&out.writes, "session/resume").to_string();
+    let out = drive.answer(&resume, least("session/resume", json!({})));
+    assert!(out.fatal.is_none(), "{:?}", out.fatal);
+    assert!(out
+        .events
+        .iter()
+        .any(|event| matches!(event, Event::Ready { session_id, .. } if session_id == SESSION)));
+    runs(&mut drive);
+
+    // A setting, on an agent that offers it.
+    let mut drive = Drive::new(&ANTIGRAVITY_ACP, |_| {});
+    drive.open(agy_caps());
+    let Ok(Sending::Request { line, .. }) = drive
+        .driver
+        .control(&Control::SetModel("gemini-4-carbon".into()))
+    else {
+        panic!("no request to change the model");
+    };
+    let out = drive.answer(
+        &line,
+        least("session/set_config_option", json!({"configOptions": []})),
+    );
+    assert!(out.fatal.is_none(), "{:?}", out.fatal);
+    runs(&mut drive);
+
+    // A mode, on an agent that gives its modes the older way.
+    let mut drive = Drive::new(&PLAIN_ACP, |launch| {
+        launch.mode = Some("accept-edits");
+    });
+    let opening = drive.driver.opening();
+    let out = drive.answer(
+        &opening[0],
+        json!({"protocolVersion": 1, "agentCapabilities": {}}),
+    );
+    let out = drive.answer(
+        &out.writes[0],
+        json!({"sessionId": SESSION, "modes": {"currentModeId": "default", "availableModes": [
+            {"id": "default", "name": "Default"}, {"id": "accept-edits", "name": "Accept edits"}]}}),
+    );
+    let set = line_of(&out.writes, "session/set_mode").to_string();
+    let out = drive.answer(&set, least("session/set_mode", json!({})));
+    assert!(out.fatal.is_none(), "{:?}", out.fatal);
+    runs(&mut drive);
 }
 
 // What `agy` sent.
