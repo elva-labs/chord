@@ -225,6 +225,12 @@ impl From<signin::Error> for Error {
     }
 }
 
+impl From<crate::account_store::Error> for Error {
+    fn from(error: crate::account_store::Error) -> Self {
+        Error::SignIn(signin::Error::Store(error))
+    }
+}
+
 /// The record a `version_conflict` carries, as it is now. Its `Debug`
 /// names the record and its version, and leaves the body out.
 #[derive(Clone, PartialEq, Eq)]
@@ -280,31 +286,34 @@ impl<T: TokenSource + ?Sized> TokenSource for Arc<T> {
     }
 }
 
+/// An API client whose token source is owned for the client's lifetime.
+pub type Api = ApiClient<'static>;
+
 /// The sync API's client. The calls block, on the network and, for a
 /// token, on the keychain, so they are made off any thread that must stay
 /// responsive.
-pub struct Api {
+pub struct ApiClient<'a> {
     /// The origin, without a trailing slash.
     base: String,
     http: Arc<dyn Http>,
-    tokens: Arc<dyn TokenSource>,
+    tokens: Arc<dyn TokenSource + 'a>,
     version: String,
     pause: Arc<dyn Fn(Duration) + Send + Sync>,
 }
 
-impl Api {
+impl<'a> ApiClient<'a> {
     /// A client of the API at the origin of `address`, which must be https,
     /// or plain http on a loopback address.
     pub fn new(
         address: &str,
         http: impl Http + 'static,
-        tokens: impl TokenSource + 'static,
+        tokens: impl TokenSource + 'a,
     ) -> Result<Self, Error> {
         let url = check_issuer(address).map_err(|error| match error {
             signin::Error::Address(why) => Error::Address(why),
             other => Error::Address(other.to_string()),
         })?;
-        Ok(Api {
+        Ok(ApiClient {
             base: url.origin().ascii_serialization(),
             http: Arc::new(http),
             tokens: Arc::new(tokens),
@@ -414,7 +423,7 @@ impl Api {
     }
 }
 
-impl fmt::Debug for Api {
+impl fmt::Debug for ApiClient<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "Api({}, ..)", self.base)
     }
