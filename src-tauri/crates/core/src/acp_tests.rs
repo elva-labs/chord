@@ -211,6 +211,98 @@ fn taken(out: &Reading) -> usize {
         .count()
 }
 
+/// What a conversation is told of each call: its name and kind, and the
+/// input it is given once known.
+fn calls(out: &Reading) -> Vec<String> {
+    out.events
+        .iter()
+        .filter_map(|event| match event {
+            Event::ToolStarted { name, kind, .. } => Some(format!("call {name} {kind:?}")),
+            Event::ToolInput { input, .. } => Some(format!("input {}", input.as_ref()?)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_call_of_chord_s_tool_is_told_by_its_own_name_and_arguments() {
+    let mut driver = in_turn();
+    // As `agy` calls a tool of a server of its configuration.
+    let through = update(
+        &mut driver,
+        r#"{"sessionUpdate":"tool_call","toolCallId":"call_1","name":"call_mcp_tool","args":{"Arguments":{"path":"a.txt"},"ServerName":"chord","ToolName":"show"},"status":"pending","kind":"execute","title":"MCP Tool show","rawInput":{"Arguments":{"path":"a.txt"},"ServerName":"chord","ToolName":"show"}}"#,
+    );
+    assert_eq!(
+        calls(&through),
+        ["call mcp__chord__show Mcp", r#"input {"path":"a.txt"}"#]
+    );
+    // As it calls a tool of a server given to the conversation.
+    let given = update(
+        &mut driver,
+        r#"{"sessionUpdate":"tool_call","toolCallId":"call_2","name":"mcp_chord_diff","args":{"path":"b.txt"},"status":"pending","kind":"execute","title":"diff","rawInput":{"path":"b.txt"}}"#,
+    );
+    assert_eq!(
+        calls(&given),
+        ["call mcp__chord__diff Mcp", r#"input {"path":"b.txt"}"#]
+    );
+    // Reading the schema stays a read.
+    let read = update(
+        &mut driver,
+        r#"{"sessionUpdate":"tool_call","toolCallId":"call_3","name":"read_file","args":{"Path":"/home/ada/.gemini/antigravity-cli/mcp/chord/show.json"},"status":"pending","kind":"read","title":"show.json","rawInput":{"Path":"/home/ada/.gemini/antigravity-cli/mcp/chord/show.json"}}"#,
+    );
+    assert_eq!(
+        calls(&read),
+        [
+            "call read_file Read",
+            r#"input {"Path":"/home/ada/.gemini/antigravity-cli/mcp/chord/show.json"}"#
+        ]
+    );
+}
+
+#[test]
+fn a_call_whose_input_comes_later_is_told_once_it_comes() {
+    let mut driver = in_turn();
+    let named = update(
+        &mut driver,
+        r#"{"sessionUpdate":"tool_call","toolCallId":"call_1","name":"call_mcp_tool","status":"pending","kind":"execute","title":"MCP Tool show"}"#,
+    );
+    assert!(calls(&named).is_empty(), "{:?}", calls(&named));
+    let given = update(
+        &mut driver,
+        r#"{"sessionUpdate":"tool_call_update","toolCallId":"call_1","rawInput":{"Arguments":{"path":"a.txt"},"ServerName":"chord","ToolName":"show"}}"#,
+    );
+    assert_eq!(
+        calls(&given),
+        ["call mcp__chord__show Mcp", r#"input {"path":"a.txt"}"#]
+    );
+    // A call that ends with no input is told as it ends, by the agent's
+    // own name.
+    update(
+        &mut driver,
+        r#"{"sessionUpdate":"tool_call","toolCallId":"call_2","name":"call_mcp_tool","status":"pending","kind":"execute"}"#,
+    );
+    let ended = update(
+        &mut driver,
+        r#"{"sessionUpdate":"tool_call_update","toolCallId":"call_2","status":"failed"}"#,
+    );
+    assert_eq!(calls(&ended), ["call call_mcp_tool Command"]);
+    assert!(
+        matches!(
+            ended.events.last(),
+            Some(Event::ToolFinished { error: true, .. })
+        ),
+        "{:?}",
+        ended.events
+    );
+    // Nor is one lost where the turn ends first.
+    update(
+        &mut driver,
+        r#"{"sessionUpdate":"tool_call","toolCallId":"call_3","name":"call_mcp_tool","status":"pending","kind":"execute"}"#,
+    );
+    let out = driver.read(r#"{"jsonrpc":"2.0","result":{"stopReason":"end_turn"},"id":3}"#);
+    assert_eq!(calls(&out), ["call call_mcp_tool Command"]);
+}
+
 #[test]
 fn a_steered_message_is_taken_only_once_the_agent_answers_for_it() {
     let mut driver = in_turn();

@@ -3,6 +3,11 @@ use serde_json::json;
 use super::*;
 use crate::scratch::Scratch;
 
+/// A conversation's readable record as `agy` writes it: a turn that reads
+/// the schema of Chord's `show`, calls it through `call_mcp_tool` beside a
+/// command and answers, and a turn the service fails.
+const RECORD: &str = include_str!("../fixtures/antigravity/transcript.jsonl");
+
 fn user(index: u64, at: &str, said: &str) -> Value {
     json!({
         "step_index": index, "source": "USER_EXPLICIT", "type": "USER_INPUT", "status": "DONE",
@@ -128,8 +133,8 @@ fn a_conversation_reads_as_the_events_of_a_session() {
             "thinking Look first.",
             "call step-2#0 run_command Command",
             r#"input step-2#0 {"CommandLine":"ls","toolSummary":"list"}"#,
-            "call step-2#1 call_mcp_tool Mcp",
-            r#"input step-2#1 {"Arguments":{},"ServerName":"chord","ToolName":"show"}"#,
+            "call step-2#1 mcp__chord__show Mcp",
+            "input step-2#1 {}",
             "result step-2#0 false a.txt\nb.txt",
             "result step-2#1 true Encountered error in step execution",
             "text Two files.",
@@ -438,4 +443,91 @@ fn a_line_too_long_to_hold_is_passed_over() {
             "end Done -",
         ]
     );
+}
+
+#[test]
+fn a_call_of_chord_s_tool_reads_as_its_own_and_the_schema_read_does_not() {
+    let (_dir, path) = record("agy-history-fixture", &[], RECORD);
+    let told = told(&read(&path));
+    assert_eq!(
+        told,
+        [
+            "message step-1 Show me the readme.",
+            "turn step-1 gemini-4-neon-high",
+            "thinking Read the tool's schema first.",
+            "call step-2#0 read_file Read",
+            r#"input step-2#0 {"Path":"/home/ada/.gemini/antigravity-cli/mcp/chord/show.json"}"#,
+            r#"result step-2#0 false {"name":"show"}"#,
+            "call step-4#0 mcp__chord__show Mcp",
+            r#"input step-4#0 {"line":3,"path":"README.md"}"#,
+            "call step-4#1 run_command Command",
+            r#"input step-4#1 {"CommandLine":"ls","WaitMsBeforeAsync":5000,"toolSummary":"List the files"}"#,
+            "result step-4#0 false Shown.",
+            "result step-4#1 false README.md",
+            "text It is open beside you.",
+            "end Done -",
+            "message step-8 Describe the image.",
+            "turn step-8 gemini-4-neon-high",
+            "end Failed generating and executing: transport error (InvalidArgument, HTTP 400): Unable to process input image.",
+        ]
+    );
+}
+
+#[test]
+fn only_a_call_of_a_server_s_tool_is_named_as_one() {
+    let call = |server: &str, tool: &str| json!({"ServerName": server, "ToolName": tool, "Arguments": {"path": "a.txt"}});
+    assert_eq!(
+        mcp_call("call_mcp_tool", &call("chord", "diff")),
+        Some(("mcp__chord__diff".into(), json!({"path": "a.txt"})))
+    );
+    assert_eq!(
+        mcp_call("call_mcp_tool", &call("github", "create_issue")),
+        Some(("mcp__github__create_issue".into(), json!({"path": "a.txt"})))
+    );
+    assert_eq!(
+        mcp_call(
+            "call_mcp_tool",
+            &json!({"ServerName": "chord", "ToolName": "notes"})
+        ),
+        Some(("mcp__chord__notes".into(), json!({})))
+    );
+    // Arguments a model writes as text are read where they hold an object,
+    // and any other value is the tool's input under `input`.
+    let with = |arguments: Value| {
+        mcp_call(
+            "call_mcp_tool",
+            &json!({"ServerName": "chord", "ToolName": "show", "Arguments": arguments}),
+        )
+        .map(|(_, arguments)| arguments)
+    };
+    assert_eq!(
+        with(json!(r#"{"path": "a.txt"}"#)),
+        Some(json!({"path": "a.txt"}))
+    );
+    assert_eq!(with(json!("a.txt")), Some(json!({"input": "a.txt"})));
+    assert_eq!(with(json!("[1]")), Some(json!({"input": "[1]"})));
+    assert_eq!(with(json!([1])), Some(json!({"input": [1]})));
+    // A call that names no server or no tool says nothing of whose it is.
+    assert_eq!(mcp_call("call_mcp_tool", &call("", "show")), None);
+    assert_eq!(
+        mcp_call("call_mcp_tool", &json!({"ToolName": "show"})),
+        None
+    );
+    // A server given to a conversation: its tool by its own name, read as
+    // Chord's only where Chord's server has that tool.
+    let given = json!({"path": "a.txt"});
+    assert_eq!(
+        mcp_call("mcp_chord_present", &given),
+        Some(("mcp__chord__present".into(), given.clone()))
+    );
+    assert_eq!(
+        mcp_call("mcp_chord_browser_open", &given),
+        Some(("mcp__chord__browser_open".into(), given.clone()))
+    );
+    assert_eq!(mcp_call("mcp_chord_plugin_tool", &given), None);
+    assert_eq!(mcp_call("mcp_acpspike_spike_sleep", &given), None);
+    // Reading a tool's schema, or any other built-in, is no call of it.
+    for name in ["read_file", "run_command", "show"] {
+        assert_eq!(mcp_call(name, &call("chord", "show")), None, "{name}");
+    }
 }

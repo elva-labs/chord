@@ -57,6 +57,7 @@ pub static ANTIGRAVITY: Profile = Profile {
         without: crate::antigravity::ANTIGRAVITY_TOOLLESS,
         in_run: crate::antigravity::ANTIGRAVITY_NO_RUNS,
         approves: crate::antigravity_install::approves_in_conversation,
+        names_call: Some(crate::antigravity_history::mcp_call),
     }),
     trust: Some(Trust {
         trusted: crate::antigravity::user_trusts,
