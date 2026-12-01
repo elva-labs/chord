@@ -134,6 +134,10 @@ pub struct Account {
     pub(super) approvals: Approvals,
     /// Keys set aside for resets the user confirmed, oldest first.
     pub(super) retired: Vec<RetiredKeys>,
+    /// Device ids of pending registrations a later one replaced. Each may
+    /// have registered with its answer lost, so each is deleted once the
+    /// device that replaced it is registered.
+    pub(crate) superseded: Vec<Id>,
     /// Fields a later version wrote, saved again as they were read.
     pub(super) unknown: Vec<(u8, Zeroizing<Vec<u8>>)>,
 }
@@ -158,6 +162,7 @@ impl Account {
             started_pairings: StartedPairings::default(),
             approvals: Approvals::default(),
             retired: Vec::new(),
+            superseded: Vec::new(),
         }
     }
 
@@ -340,7 +345,21 @@ impl Account {
             highest_seen: std::mem::take(&mut self.highest_seen),
         });
         self.device_keys = None;
-        self.pending_device = None;
+        self.supersede_pending();
+    }
+
+    /// Drops a pending registration, which may have succeeded with its
+    /// answer lost: its id is remembered as removed, and kept to be deleted
+    /// once a device is registered.
+    pub(crate) fn supersede_pending(&mut self) {
+        if let Some(pending) = self.pending_device.take() {
+            let mut removed = crate::account_crypto::rotation::RemovedDevices::default();
+            removed.insert(pending.device);
+            self.remember_removed(&removed);
+            if !self.superseded.contains(&pending.device) {
+                self.superseded.push(pending.device);
+            }
+        }
     }
 
     /// What a machine does on finding itself removed or signed out: the
@@ -348,7 +367,7 @@ impl Account {
     /// included so that the next sign-in can remove it, and the profile so
     /// that the user can be told whose account to sign in to again.
     pub fn drop_session(&mut self) {
-        self.pending_device = None;
+        self.supersede_pending();
         self.tokens = None;
         self.device_keys = None;
     }
@@ -372,6 +391,7 @@ impl fmt::Debug for Account {
             .field("started_pairings", &self.started_pairings)
             .field("approvals", &self.approvals)
             .field("retired", &self.retired)
+            .field("superseded", &self.superseded)
             .finish_non_exhaustive()
     }
 }

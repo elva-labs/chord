@@ -62,6 +62,9 @@ mod tag {
     /// seen, and a count of epoch keys followed by each epoch and key.
     /// Absent for none.
     pub const RETIRED: u8 = 16;
+    /// The device ids of pending registrations a later one replaced, still
+    /// to be deleted. Absent for none.
+    pub const SUPERSEDED: u8 = 17;
 }
 
 /// The length of a retired entry before its epoch keys.
@@ -299,6 +302,14 @@ pub(super) fn encode_account(account: &Account) -> Zeroizing<Vec<u8>> {
     if !account.retired.is_empty() {
         fields.push((tag::RETIRED, encode_retired(&account.retired)));
     }
+    if !account.superseded.is_empty() {
+        let ids: Vec<u8> = account
+            .superseded
+            .iter()
+            .flat_map(|id| id.as_bytes().to_vec())
+            .collect();
+        fields.push((tag::SUPERSEDED, Zeroizing::new(ids)));
+    }
     for (tag, value) in &account.unknown {
         fields.push((*tag, secret(value)));
     }
@@ -425,6 +436,13 @@ pub(super) fn decode_account(expected: &Id, bytes: &[u8]) -> Result<Account, Unr
                 account.approvals = Approvals::from_bytes(value).ok_or(Unreadable::Corrupt)?;
             }
             tag::RETIRED => account.retired = decode_retired(value)?,
+            tag::SUPERSEDED => {
+                let (ids, rest) = value.as_chunks::<16>();
+                if !rest.is_empty() {
+                    return Err(Unreadable::Corrupt);
+                }
+                account.superseded = ids.iter().map(|id| Id::from(*id)).collect();
+            }
             other => account.unknown.push((other, secret(value))),
         }
     }

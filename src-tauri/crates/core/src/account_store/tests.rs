@@ -1132,3 +1132,40 @@ fn retired_keys_read_in_the_build_before_and_survive_its_write() {
         assert!(record::decode_account(&id(1), &bad).is_err());
     }
 }
+
+/// A record with one replaced registration still to delete: device 3.
+const SUPERSEDED_RECORD: &str = "4348414301000000380100000010010101010101010101010101010101010600000004000000070700000000110000001003030303030303030303030303030303";
+
+#[test]
+fn superseded_registrations_read_in_the_build_before_and_survive_its_write() {
+    let bytes = hex::decode(SUPERSEDED_RECORD).unwrap();
+    let record = record::decode_account(&id(1), &bytes).unwrap();
+    assert_eq!(record.superseded, vec![id(3)]);
+    assert_eq!(state(&record), bytes);
+    let fields = record::fields(&bytes);
+    let (known, new): (Vec<_>, Vec<_>) = fields.iter().partition(|(tag, _)| *tag <= 13);
+    let mut previous = record::decode_account(&id(1), &framed(&known)).unwrap();
+    assert!(previous.superseded.is_empty());
+    previous.unknown = new
+        .iter()
+        .map(|(tag, value)| (*tag, Zeroizing::new(value.to_vec())))
+        .collect();
+    assert_eq!(state(&previous), bytes);
+    let bad = framed(&[(1, id(1).as_bytes()), (6, &[0; 4]), (17, &[0; 17])]);
+    assert!(record::decode_account(&id(1), &bad).is_err());
+}
+
+#[test]
+fn retiring_keys_keeps_a_pending_registration_to_remove() {
+    let mut account = Account::empty(id(1));
+    set_epoch(&mut account, 1).unwrap();
+    account.pending_device = Some(PendingDevice {
+        device: id(3),
+        keys: DeviceKeys::generate(),
+    });
+    account.retire_keys();
+    assert!(account.pending_device.is_none());
+    assert_eq!(account.superseded, vec![id(3)]);
+    assert!(account.removed().contains(&id(3)));
+    assert_eq!(account.retired().len(), 1);
+}
