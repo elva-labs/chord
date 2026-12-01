@@ -3,7 +3,7 @@ import { untrack } from "svelte";
 import { core, type HarnessId, type ProjectInfo, type Workflow } from "$lib/core";
 import { closeOwner } from "$lib/browser.svelte";
 import { lastSegment } from "$lib/paths";
-import { harnessLoad } from "$lib/harness.svelte";
+import { capsOf, harnessLoad } from "$lib/harness.svelte";
 import { accountToStart } from "$lib/accounts.svelte";
 import { focusPane } from "$lib/layout.svelte";
 import {
@@ -319,7 +319,7 @@ export function startSession(
     workflow !== undefined ? workflow : agent === undefined ? undefined : null,
     kind,
   );
-  if (profile !== null && live.agent === "codex" && live.workflow === null) {
+  if (profile !== null && capsOf(live.agent).hasProfiles && live.workflow === null) {
     live.profile = profile;
     live.model = null;
   }

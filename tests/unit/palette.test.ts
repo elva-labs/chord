@@ -1,4 +1,5 @@
 import { tick } from "svelte";
+import { describeMadeUp } from "../madeUpHarness";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { attention } from "$lib/attention.svelte";
 import { chordFor, describe as spell, resetKeys } from "$lib/keys.svelte";
@@ -1775,5 +1776,19 @@ describe("the agent a new session works as", () => {
     start();
     expect(agentOfRow(sessions.all[0].key, null)).toBeNull();
     expect(agentPickedIn(A)).toBe("chord:Reviewer");
+  });
+});
+
+describe("a harness the window knows by its description alone", () => {
+  it("is asked a profile only where the harness says it has profiles", async () => {
+    const plain = describeMadeUp("plain");
+    const profiled = describeMadeUp("profiled", { hasProfiles: true });
+    harnesses.installed = ["claude-code", "codex", plain, profiled];
+    listed.profiles = [{ name: "fast", model: "gpt-6.1-terra", effort: "low", provider: null }];
+    await readProfiles(A, null);
+    const project = { kind: "project", path: A } as const;
+    const personal = { kind: "account", account: null } as const;
+    expect(nextStep([project, personal, { kind: "agent", agent: plain }])).toBeNull();
+    expect(nextStep([project, personal, { kind: "agent", agent: profiled }])).toBe("profile");
   });
 });
