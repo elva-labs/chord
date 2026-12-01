@@ -15,10 +15,11 @@
 //! seen to send them.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};
 
+use super::contract::{CheckedAcp, Log};
 use super::*;
 use crate::acp_profiles::ANTIGRAVITY_ACP;
 use crate::events::testing::{Recorder, Waits};
@@ -183,6 +184,29 @@ struct Harness {
     recorder: Arc<Recorder>,
     id: String,
     waits: Waits,
+    /// Every line each side wrote, held to ACP's schema.
+    log: Arc<Mutex<Log>>,
+    /// Whether the scenario writes what is not ACP's on purpose.
+    off_protocol: bool,
+}
+
+impl Drop for Harness {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            return;
+        }
+        let log = self.log.lock().unwrap();
+        assert!(
+            log.broken.is_empty(),
+            "lines the driver wrote that are not ACP's:\n{}",
+            log.broken.join("\n")
+        );
+        assert!(
+            self.off_protocol || log.heard_broken.is_empty(),
+            "lines the stand-in wrote that are not ACP's:\n{}",
+            log.heard_broken.join("\n")
+        );
+    }
 }
 
 fn start_on(
@@ -228,10 +252,15 @@ fn start_on(
         extras: &crate::adapter::NO_EXTRAS,
     };
     adjust(&mut launch);
+    let log = Arc::new(Mutex::new(Log::default()));
+    let checked = CheckedAcp {
+        acp: protocol,
+        log: Arc::clone(&log),
+    };
     let started = start(
         recorder.clone(),
         Arc::clone(&sessions),
-        protocol,
+        &checked,
         &launch,
         Box::new(|_| {}),
         Box::new(|_| {}),
@@ -243,6 +272,8 @@ fn start_on(
         recorder,
         id: started.id,
         waits: Waits::default(),
+        log,
+        off_protocol: false,
     }
 }
 
@@ -717,7 +748,9 @@ fn an_unknown_update_kind_and_a_line_that_is_no_message_leave_the_turn_going() {
         closed(),
     ]
     .join("\n");
-    let h = begin("unknown", &scenario);
+    let mut h = begin("unknown", &scenario);
+    // An update kind the schema does not have is not ACP's.
+    h.off_protocol = true;
     h.until_type("ready");
     h.send("Go");
     let events = h.until_type("turnEnded");
@@ -1001,7 +1034,9 @@ fn a_request_that_cannot_be_read_or_refused_is_never_allowed() {
         closed(),
     ]
     .join("\n");
-    let h = begin("permission-unreadable", &scenario);
+    let mut h = begin("permission-unreadable", &scenario);
+    // Requests with no id, or one that is no id, are not ACP's.
+    h.off_protocol = true;
     h.until_type("ready");
     h.send("Sleep");
     let events = h.until_type("turnEnded");
@@ -2305,10 +2340,15 @@ fn real_agy_takes_a_turn_and_closes() {
         home: None,
         extras: &crate::adapter::NO_EXTRAS,
     };
+    let log = Arc::new(Mutex::new(Log::default()));
+    let checked = CheckedAcp {
+        acp: &ANTIGRAVITY_ACP,
+        log: Arc::clone(&log),
+    };
     let started = start(
         recorder.clone(),
         Arc::clone(&sessions),
-        &ANTIGRAVITY_ACP,
+        &checked,
         &launch,
         Box::new(|_| {}),
         Box::new(|_| {}),
@@ -2320,6 +2360,8 @@ fn real_agy_takes_a_turn_and_closes() {
         recorder,
         id: started.id,
         waits: Waits::default(),
+        log,
+        off_protocol: false,
     };
     let ready = h.until_type("ready").pop().unwrap();
     eprintln!("ready: {ready}");
