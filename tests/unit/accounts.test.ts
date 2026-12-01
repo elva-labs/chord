@@ -302,4 +302,24 @@ describe("a harness the window learns of from the core", () => {
     expect(dirFor("Work", "unknown" as HarnessId)).toBe("~/.unknown");
     expect(accountsSettings().list.Work).toEqual({ directories: { "claude-code": "~/.claude-work", unknown: "~/.unknown" } });
   });
+
+  it("keeps an entry under any key through a read and a save, __proto__ among them", () => {
+    const given = JSON.parse(
+      '{ "list": { "Work": { "directories": { "claude-code": "~/.claude-work", "__proto__": "~/.proto", "constructor": "~/.constructor", "": "~/.empty" } } }, "everywhere": null, "overrides": {} }',
+    );
+    adoptAccounts(given);
+    setEverywhere("Work");
+    const saved = (sent.at(-1) as { accounts: { list: Record<string, { directories: object }> } }).accounts;
+    const entries = Object.entries(saved.list.Work.directories).sort();
+    expect(entries).toEqual([
+      ["", "~/.empty"],
+      ["__proto__", "~/.proto"],
+      ["claude-code", "~/.claude-work"],
+      ["constructor", "~/.constructor"],
+    ]);
+    expect(Object.getPrototypeOf(saved.list.Work.directories)).toBe(Object.prototype);
+    expect(JSON.parse(JSON.stringify(saved)).list.Work.directories).toEqual(
+      JSON.parse(JSON.stringify(given.list.Work.directories)),
+    );
+  });
 });

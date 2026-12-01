@@ -64,15 +64,14 @@ export function accountsSettings(): Settings["accounts"] {
 /** An account's directories as the core gives them, each harness's that
     is text; none when the account is not an account at all. Entries for a
     harness the window does not know are kept, so they go back as they
-    came. */
+    came, under any key, `__proto__` among them. */
 function dirsIn(value: unknown): AccountDirs | null {
   if (typeof value !== "object" || value === null) return null;
   const given: unknown = (value as Record<string, unknown>).directories;
   if (typeof given !== "object" || given === null) return null;
-  const dirs: AccountDirs = {};
-  for (const [harness, dir] of Object.entries(given))
-    if (typeof dir === "string") dirs[harness as HarnessId] = dir;
-  return dirs;
+  return Object.fromEntries(
+    Object.entries(given).filter(([, dir]) => typeof dir === "string"),
+  ) as AccountDirs;
 }
 
 /** Takes the core's word for the accounts, which is the machine's. A name
