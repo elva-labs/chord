@@ -90,7 +90,8 @@
         drawn as a draft under a line, and what would leave with it faded. */
     marked?: string | null;
     /** Opens the choices to go back to before a message of the user's
-        own, while the session can go back. */
+        own, while the session can go back: on each one in the
+        conversation the agent runs now. */
     onGoBack?: ((message: Message) => void) | null;
     /** Undoes going back, from the line that marks it. */
     onUndo?: () => void;
@@ -1422,7 +1423,7 @@
             >Go to it</button
           >{/if}
       {/if}
-      {#if from === null && said.placed && onGoBack !== null}
+      {#if from === null && said.placed && onGoBack !== null && conversation.runsNow(said)}
         <button
           class="goback"
           tabindex="-1"
