@@ -85,6 +85,9 @@ capability, with what the window does with it:
 | `turnUsage` | Its records give a terminal turn's tokens and context. | Asks the core to read them into the usage log at each turn's end. | yes | no |
 | `forgetsInstructions` | Resumed afresh, it lets go of the instructions it was first given. | Tells the user where a resumed session keeps the instructions of its start. | yes | no |
 
+A harness's installed agents are read per harness in the core and shown in
+groups that hide when empty, so no capability decides them.
+
 A session whose harness the window has no description of is taken at the
 safe side of each: no id of its own, turns from the hooks, nothing offered
 that it might not have, no title claimed as the user's, sending now said to
