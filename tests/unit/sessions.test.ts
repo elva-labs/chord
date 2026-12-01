@@ -683,7 +683,7 @@ describe("history", () => {
   // the account, and a row resumed from it runs under that account.
   it("lists the sessions of every account, each under its own", async () => {
     adoptAccounts({
-      list: { Work: { claude: "~/.claude-work", codex: null } },
+      list: { Work: { directories: { "claude-code": "~/.claude-work" } } },
       everywhere: null,
       overrides: {},
     });
@@ -842,7 +842,7 @@ describe("history", () => {
       { id: "work", title: "work", modified: 2000, size: 1 },
     ];
     adoptAccounts({
-      list: { Work: { claude: "~/.claude-work", codex: null } },
+      list: { Work: { directories: { "claude-code": "~/.claude-work" } } },
       everywhere: null,
       overrides: {},
     });
@@ -856,8 +856,8 @@ describe("history", () => {
   it("lists a session id held by two accounts once, as the newest copy", async () => {
     adoptAccounts({
       list: {
-        Work: { claude: "~/.claude-work", codex: null },
-        Play: { claude: "~/.claude-play", codex: null },
+        Work: { directories: { "claude-code": "~/.claude-work" } },
+        Play: { directories: { "claude-code": "~/.claude-play" } },
       },
       everywhere: null,
       overrides: {},
@@ -894,7 +894,7 @@ describe("history", () => {
 
   it("does not let a read from before an account was removed land after one from after", async () => {
     adoptAccounts({
-      list: { Work: { claude: "~/.claude-work", codex: null } },
+      list: { Work: { directories: { "claude-code": "~/.claude-work" } } },
       everywhere: null,
       overrides: {},
     });

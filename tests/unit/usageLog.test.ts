@@ -44,7 +44,7 @@ describe("the usage log", () => {
         "/p",
         "token-1",
         { kind: "turn", id: "sid-1", agent: "claude-code", surface: "terminal", model: "opus", fiveHour: null },
-        { session: "sid-1", cwd: "/p/.worktrees/x", configDir: "/dirs/work" },
+        { session: "sid-1", agent: "claude-code", cwd: "/p/.worktrees/x", configDir: "/dirs/work" },
       ],
     ]);
   });

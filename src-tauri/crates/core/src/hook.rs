@@ -35,8 +35,8 @@ use serde_json::{json, Map, Value};
 
 use crate::account::{self, Dirs};
 use crate::adapter::{
-    CODEX_APPROVAL_SETTING, CODEX_APPROVE, CODEX_SERVER_KEY, CODEX_TOOLS, CODEX_TOOL_APPROVAL,
-    SERVER_NAME,
+    CODEX_APPROVAL_SETTING, CODEX_APPROVE, CODEX_HARNESS, CODEX_SERVER_KEY, CODEX_TOOLS,
+    CODEX_TOOL_APPROVAL, SERVER_NAME,
 };
 use crate::installer::{InstallCtx, Installer, Part};
 use crate::mcp::RUN_UNASKED;
@@ -741,7 +741,7 @@ pub(crate) fn claude_trust_like(ctx: &InstallCtx, from: &str, to: &str) -> Resul
 /// Gives the folder `to` Codex's trust where `from` has it, in each
 /// account's config.
 pub(crate) fn codex_trust_like(ctx: &InstallCtx, from: &str, to: &str) -> Result<(), String> {
-    for codex in account::codex_homes(ctx.home, ctx.accounts, ctx.env) {
+    for codex in account::harness_dirs(&CODEX_HARNESS, ctx.home, ctx.accounts, ctx.env) {
         trust_codex(&codex.join("config.toml"), from, to)?;
     }
     Ok(())
@@ -2574,9 +2574,11 @@ mod tests {
         // missing Codex config is left missing.
         trust_like(&home, &project, &worktree, &[], &HashMap::new()).unwrap();
         assert!(!claude_json_path(&home).exists());
-        assert!(!account::codex_home(&home, None, &HashMap::new())
-            .join("config.toml")
-            .exists());
+        assert!(
+            !account::harness_dir(&CODEX_HARNESS, &home, None, &HashMap::new())
+                .join("config.toml")
+                .exists()
+        );
 
         // The project is trusted with both: the worktree is too, and the
         // rest of each file stands.
@@ -2589,7 +2591,8 @@ mod tests {
             .unwrap(),
         )
         .unwrap();
-        let codex = account::codex_home(&home, None, &HashMap::new()).join("config.toml");
+        let codex =
+            account::harness_dir(&CODEX_HARNESS, &home, None, &HashMap::new()).join("config.toml");
         std::fs::create_dir_all(codex.parent().unwrap()).unwrap();
         std::fs::write(
             &codex,
@@ -3796,10 +3799,7 @@ mod tests {
                 PathBuf::from(crate::git::worktree_add(&project, &format!("tree-{at}")).unwrap())
             })
             .collect();
-        let accounts = [Dirs {
-            claude: Some("~/.claude-work".into()),
-            codex: None,
-        }];
+        let accounts = [Dirs::each(&[("claude-code", "~/.claude-work")])];
 
         assert_eq!(
             changes_during(|| {
@@ -3847,10 +3847,7 @@ mod tests {
     }
 
     fn work_account() -> Vec<Dirs> {
-        vec![Dirs {
-            claude: Some("~/.claude-work".into()),
-            codex: None,
-        }]
+        vec![Dirs::each(&[("claude-code", "~/.claude-work")])]
     }
 
     fn reads_during(run: impl FnOnce()) -> usize {
@@ -4050,10 +4047,7 @@ mod tests {
     /// account beside the default.
     #[cfg(unix)]
     fn pinned_accounts() -> [Dirs; 1] {
-        [Dirs {
-            claude: Some("~/work".into()),
-            codex: None,
-        }]
+        [Dirs::each(&[("claude-code", "~/work")])]
     }
 
     #[cfg(unix)]
@@ -4258,14 +4252,8 @@ mod tests {
         std::fs::create_dir_all(&tree).unwrap();
         let (from, to) = (state_key(&project), state_key(&tree));
         let accounts = [
-            Dirs {
-                claude: Some("~/work".into()),
-                codex: Some("~/codex-work".into()),
-            },
-            Dirs {
-                claude: Some("~/never".into()),
-                codex: Some("~/codex-never".into()),
-            },
+            Dirs::each(&[("claude-code", "~/work"), ("codex", "~/codex-work")]),
+            Dirs::each(&[("claude-code", "~/never"), ("codex", "~/codex-never")]),
         ];
         let none = HashMap::new();
         let claude_work = account::claude_json(&home, Some("~/work"), &none);
@@ -4653,10 +4641,7 @@ mod tests {
         crate::adapter::added::add(&STAGED);
         git2::Repository::init(&project).unwrap();
         let none = HashMap::new();
-        let accounts = [Dirs {
-            claude: Some("~/.claude-work".into()),
-            codex: None,
-        }];
+        let accounts = [Dirs::each(&[("claude-code", "~/.claude-work")])];
 
         // Nothing of its own is in place before the install.
         assert!(!hears_turns(&home, &project, "staged"));

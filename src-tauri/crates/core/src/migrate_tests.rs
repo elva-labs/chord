@@ -660,3 +660,38 @@ fn a_file_two_installers_name_is_edited_and_noted_once() {
         assert_eq!(note.matches(&line).count(), 1, "{line}\n{note}");
     }
 }
+
+/// The directory an account the migration reads names for a harness.
+fn given<'a>(dirs: &'a Dirs, harness: &str) -> Option<&'a str> {
+    dirs.of(harness)
+}
+
+/// The accounts the migration reads from a settings file beta 14 wrote,
+/// each with the directory it names for each harness, in the file's order.
+#[test]
+fn the_accounts_a_migration_reads_are_as_pinned() {
+    let scratch = Scratch::new("migrate-accounts-pin");
+    let file = crate::home::dir(&scratch).join("settings.json");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, include_str!("../fixtures/accounts/beta-14.json")).unwrap();
+    let read: Vec<String> = accounts(&scratch)
+        .iter()
+        .map(|dirs| {
+            crate::adapter::harnesses()
+                .iter()
+                .map(|harness| format!("{}={:?}", harness.id, given(dirs, harness.id)))
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .collect();
+    assert_eq!(
+        read,
+        [
+            r#"claude-code=Some("~/.claude-work") codex=Some("~/.codex-work")"#,
+            r#"claude-code=Some("~/.claude-solo") codex=None"#,
+            r#"claude-code=None codex=Some("~/.codex-solo")"#,
+            r#"claude-code=Some("~") codex=Some("~/.codex-home")"#,
+            r#"claude-code=Some("C:\\Users\\ada\\.claude-win") codex=Some("D:\\codex")"#,
+        ]
+    );
+}

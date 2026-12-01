@@ -39,6 +39,7 @@ export function logUsage(session: Session, kind: UsageKind, extra: Record<string
   const read =
     kind === "turn" && session.kind === "terminal" && session.agent === "claude-code" && session.id !== null
       ? {
+          agent: session.agent,
           session: session.id,
           ...(session.startIn === null ? {} : { cwd: session.startIn }),
           ...(configDir === undefined ? {} : { configDir }),

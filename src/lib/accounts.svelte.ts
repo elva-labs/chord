@@ -1,12 +1,13 @@
 import type { AccountDirs, HarnessId, Settings } from "$lib/core";
+import { HARNESSES, harnessDescriptor } from "$lib/harness.svelte";
 import { persist } from "$lib/persist";
 
 /**
  * The agents' logins kept apart.
  *
- * An account is a name for a Claude Code configuration directory and a
- * Codex home of their own, each holding that agent's login, its settings
- * and its past sessions. Every project runs under one account: the one
+ * An account is a name for a directory of its own for each harness, kept
+ * by harness id, each holding that harness's login, its settings and its
+ * past sessions. Every project runs under one account: the one
  * chosen for every project, unless the project has a word of its own; and
  * a session can be started under another. The agents' own directories are
  * an account without a name, which every setup has, so a setup with no
@@ -18,7 +19,8 @@ import { persist } from "$lib/persist";
  */
 
 export const accounts = $state({
-  /** The user's own accounts, by name. */
+  /** The user's own accounts, by name, each its directories by harness
+      id. */
   list: {} as Record<string, AccountDirs>,
   /** The account every project runs under; null is the agents' own. */
   everywhere: null as string | null,
@@ -50,28 +52,35 @@ const MOST_ACCOUNTS = 16;
 
 /** The accounts' part of the settings. */
 export function accountsSettings(): Settings["accounts"] {
+  const list: Settings["accounts"]["list"] = {};
+  for (const [name, dirs] of Object.entries(accounts.list)) list[name] = { directories: { ...dirs } };
   return {
-    list: { ...accounts.list },
+    list,
     everywhere: accounts.everywhere,
     overrides: { ...accounts.overrides },
   };
 }
 
-function isDirs(value: unknown): value is AccountDirs {
-  if (typeof value !== "object" || value === null) return false;
-  const { claude, codex } = value as Record<string, unknown>;
-  return (
-    (claude === null || typeof claude === "string") &&
-    (codex === null || typeof codex === "string")
-  );
+/** An account's directories as the core gives them, each harness's that
+    is text; none when the account is not an account at all. Entries for a
+    harness the window does not know are kept, so they go back as they
+    came, under any key, `__proto__` among them. */
+function dirsIn(value: unknown): AccountDirs | null {
+  if (typeof value !== "object" || value === null) return null;
+  const given: unknown = (value as Record<string, unknown>).directories;
+  if (typeof given !== "object" || given === null) return null;
+  return Object.fromEntries(
+    Object.entries(given).filter(([, dir]) => typeof dir === "string"),
+  ) as AccountDirs;
 }
 
 /** Takes the core's word for the accounts, which is the machine's. A name
     the list does not hold is dropped from the choices. */
 export function adoptAccounts(settings: Settings["accounts"] | undefined) {
   const list: Record<string, AccountDirs> = {};
-  for (const [name, dirs] of Object.entries(settings?.list ?? {})) {
-    if (isDirs(dirs)) list[name] = { claude: dirs.claude, codex: dirs.codex };
+  for (const [name, account] of Object.entries(settings?.list ?? {})) {
+    const dirs = dirsIn(account);
+    if (dirs !== null) list[name] = dirs;
   }
   const everywhere =
     typeof settings?.everywhere === "string" && settings.everywhere in list
@@ -171,17 +180,33 @@ export function known(account: string | null): boolean {
   return account === null || account in accounts.list;
 }
 
-/** Where an agent keeps its configuration under an account, or nothing
-    for the agent's own directory. */
+/** Where a harness keeps its configuration under an account, or nothing
+    for the harness's own directory. */
 export function dirFor(
   account: string | null,
   agent: HarnessId,
 ): string | undefined {
   if (account === null) return undefined;
   const dirs = accounts.list[account];
-  if (dirs === undefined) return undefined;
-  const dir = agent === "codex" ? dirs.codex : dirs.claude;
-  return dir === null || dir.trim() === "" ? undefined : dir;
+  if (dirs === undefined || !Object.hasOwn(dirs, agent)) return undefined;
+  const dir = dirs[agent];
+  return dir === undefined || dir.trim() === "" ? undefined : dir;
+}
+
+/** An account's directories by harness id; none for the harnesses' own. */
+export function dirsFor(account: string | null): AccountDirs {
+  return account === null ? {} : { ...(accounts.list[account] ?? {}) };
+}
+
+/** The harnesses an account names a directory for, in the order they are
+    offered: each the core describes with a directory of its own. */
+export function accountHarnesses(): HarnessId[] {
+  return HARNESSES.filter((harness) => (harnessDescriptor(harness)?.defaultDir ?? "") !== "");
+}
+
+/** A harness's own directory under the home, as the user would write it. */
+export function ownDir(harness: HarnessId): string {
+  return `~/${harnessDescriptor(harness)?.defaultDir ?? ""}`;
 }
 
 /** Every account's directories, for what is written into each account's
@@ -200,16 +225,13 @@ export function slug(name: string): string {
   return slug === "" ? "account" : slug;
 }
 
-/** The directories a name suggests: beside the agents' own, under the
+/** The directories a name suggests: beside each harness's own, under the
     home, named after the account. */
 export function suggest(name: string): AccountDirs {
   const tail = slug(name);
-  return { claude: `~/.claude-${tail}`, codex: `~/.codex-${tail}` };
-}
-
-function tidy(dir: string | null): string | null {
-  const text = dir?.trim() ?? "";
-  return text === "" ? null : text;
+  const dirs: AccountDirs = {};
+  for (const harness of accountHarnesses()) dirs[harness] = `${ownDir(harness)}-${tail}`;
+  return dirs;
 }
 
 /** Why a name will not do, or null when it will. */
@@ -232,11 +254,14 @@ export function nameProblem(name: string): string | null {
 export function addAccount(name: string, dirs: AccountDirs): string | null {
   const problem = nameProblem(name);
   if (problem !== null) return problem;
-  const claude = tidy(dirs.claude);
-  const codex = tidy(dirs.codex);
-  if (claude === null && codex === null)
+  const tidied: AccountDirs = {};
+  for (const [harness, dir] of Object.entries(dirs)) {
+    const text = dir?.trim() ?? "";
+    if (text !== "") tidied[harness as HarnessId] = text;
+  }
+  if (Object.keys(tidied).length === 0)
     return "An account needs a directory for at least one harness.";
-  accounts.list[name.trim()] = { claude, codex };
+  accounts.list[name.trim()] = tidied;
   save();
   return null;
 }

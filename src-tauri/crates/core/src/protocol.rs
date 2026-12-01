@@ -242,9 +242,7 @@ struct CodexProfilesParams {
 struct InstalledAgentsParams {
     project: PathBuf,
     #[serde(default)]
-    claude_dir: Option<String>,
-    #[serde(default)]
-    codex_home: Option<String>,
+    account: Dirs,
 }
 
 #[derive(Deserialize)]
@@ -281,6 +279,7 @@ struct UsageLogParams {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct UsageTranscriptParams {
+    agent: String,
     project: PathBuf,
     #[serde(default)]
     cwd: Option<PathBuf>,
@@ -871,11 +870,7 @@ pub fn dispatch(
         }
         "installed_agents" => {
             let p: InstalledAgentsParams = parse(params)?;
-            value(core.installed_agents(
-                &p.project,
-                p.claude_dir.as_deref(),
-                p.codex_home.as_deref(),
-            ))
+            value(core.installed_agents(&p.project, &p.account))
         }
         "integrated_rewind_points" => {
             let p: IdParams = parse(params)?;
@@ -1136,6 +1131,7 @@ pub fn dispatch(
         "usage_log" => {
             let p: UsageLogParams = parse(params)?;
             let transcript = p.transcript.as_ref().map(|of| crate::api::UsageTranscript {
+                agent: &of.agent,
                 project: &of.project,
                 cwd: of.cwd.as_deref(),
                 session: &of.session,

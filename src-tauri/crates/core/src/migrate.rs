@@ -533,18 +533,7 @@ fn accounts(home: &Path) -> Vec<Dirs> {
     else {
         return Vec::new();
     };
-    let text = |account: &Value, agent: &str| {
-        account
-            .get(agent)
-            .and_then(Value::as_str)
-            .map(str::to_string)
-    };
-    list.values()
-        .map(|account| Dirs {
-            claude: text(account, "claude"),
-            codex: text(account, "codex"),
-        })
-        .collect()
+    list.values().map(crate::settings::account_dirs).collect()
 }
 
 /// The keys Claude Code may file a folder under: as resolved, and with

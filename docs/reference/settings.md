@@ -756,11 +756,11 @@ can name the harnesses' own login by it (see
 
 The tab lists the accounts, Default first, each with where it keeps each
 harness. With none of your own yet, the card says so. Add account, the
-card's last row, opens a form in its place: a name, and under it the two
-directories the name suggests, `~/.claude-work` and `~/.codex-work` for an
-account called Work, shown as they will be. A pencil beside either opens
-it for editing, and a directory opened that way keeps what is typed into
-it while the other goes on following the name. A directory left blank
+card's last row, opens a form in its place: a name, and under it a
+directory for each harness that the name suggests, `~/.claude-work` and
+`~/.codex-work` for an account called Work, shown as they will be. A pencil
+beside each opens it for editing, and a directory opened that way keeps
+what is typed into it while the others go on following the name. A directory left blank
 means the harness's own, so an account can be for one harness alone. Nothing
 exists until Add. Remove takes an account away; the projects that named
 it follow the rest again.
@@ -788,6 +788,32 @@ shows, and how one session can go another way, is in
 On a remote project the directories are on the remote machine, spelled
 with `~` for its home; the accounts themselves are kept with the settings
 of the machine the window runs on.
+
+In the settings file an account keeps its directories under `directories`,
+by the id of the harness. Chord also writes Claude Code's and Codex's
+directories under `claude` and `codex` beside it, as copies for earlier
+versions of Chord, which read those two keys and nothing else. A copy holds
+`null` where `directories` has no entry for its harness:
+
+```json
+"Work": {
+  "claude": "~/.claude-work",
+  "codex": null,
+  "directories": { "claude-code": "~/.claude-work" }
+}
+```
+
+To change or clear a directory by hand, edit `directories`: change the
+entry, or remove it or set it to `null`. Where an account has `directories`,
+`claude` and `codex` are not read, so editing them there changes nothing,
+and they are written again to match `directories` the next time Chord saves
+the file. They are read only from an account that has no `directories`,
+which is how earlier versions leave every account when they save the file.
+An earlier version that saves the file keeps only `claude` and `codex`, so a
+directory for any other harness is lost then. An account whose
+`directories` is not a table, `null` included, does not read, and is not
+used and kept as written like any entry that does not read. A directory
+under an id Chord does not know is kept as written.
 
 ## Plugins
 

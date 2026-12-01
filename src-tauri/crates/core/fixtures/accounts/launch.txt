@@ -1,0 +1,11 @@
+== Default
+== Both
+claude-code env CLAUDE_CONFIG_DIR=HOME/.claude-work
+codex env CODEX_HOME=HOME/.codex-work
+== Claude alone
+claude-code env CLAUDE_CONFIG_DIR=HOME/.claude-solo
+== Codex alone
+codex env CODEX_HOME=HOME/.codex-solo
+== Home
+claude-code env CLAUDE_CONFIG_DIR=HOME
+codex env CODEX_HOME=HOME/.codex-home

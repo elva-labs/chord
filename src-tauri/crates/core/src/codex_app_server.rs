@@ -417,7 +417,8 @@ impl Protocol for CodexAppServer {
 /// `CODEX_HOME` in that environment names, else `.codex` in the user's home.
 fn config_file(home: &Path, config_dir: Option<&Path>, env: &HashMap<String, String>) -> PathBuf {
     let dir = config_dir.map(|dir| dir.to_string_lossy().to_string());
-    crate::account::codex_home(home, dir.as_deref(), env).join("config.toml")
+    crate::account::harness_dir(&crate::adapter::CODEX_HARNESS, home, dir.as_deref(), env)
+        .join("config.toml")
 }
 
 const NOT_LOGGED_IN: &str =

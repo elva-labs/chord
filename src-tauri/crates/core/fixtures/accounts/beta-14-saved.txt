@@ -1,0 +1,146 @@
+== a directory changed
+-- written here
+  "accounts": {
+    "everywhere": null,
+    "list": {
+      "Work": {
+        "claude": "~/.claude-work",
+        "codex": "~/.codex-work",
+        "directories": {
+          "claude-code": "~/.claude-work",
+          "codex": "~/.codex-work",
+          "gemini": "~/.gemini-work"
+        }
+      }
+    },
+    "overrides": {}
+  },
+-- saved by beta 14
+  "accounts": {
+    "everywhere": null,
+    "list": {
+      "Work": {
+        "claude": "~/.claude-moved",
+        "codex": "~/.codex-work"
+      }
+    },
+    "overrides": {}
+  },
+-- read
+Work {"claude-code": "~/.claude-moved", "codex": "~/.codex-work"}
+-- written
+  "accounts": {
+    "everywhere": null,
+    "list": {
+      "Work": {
+        "claude": "~/.claude-moved",
+        "codex": "~/.codex-work",
+        "directories": {
+          "claude-code": "~/.claude-moved",
+          "codex": "~/.codex-work"
+        }
+      }
+    },
+    "overrides": {}
+  },
+== a directory cleared
+-- written here
+  "accounts": {
+    "everywhere": null,
+    "list": {
+      "Work": {
+        "claude": "~/.claude-work",
+        "codex": "~/.codex-work",
+        "directories": {
+          "claude-code": "~/.claude-work",
+          "codex": "~/.codex-work",
+          "gemini": "~/.gemini-work"
+        }
+      }
+    },
+    "overrides": {}
+  },
+-- saved by beta 14
+  "accounts": {
+    "everywhere": null,
+    "list": {
+      "Work": {
+        "claude": "~/.claude-work",
+        "codex": null
+      }
+    },
+    "overrides": {}
+  },
+-- read
+Work {"claude-code": "~/.claude-work"}
+-- written
+  "accounts": {
+    "everywhere": null,
+    "list": {
+      "Work": {
+        "claude": "~/.claude-work",
+        "codex": null,
+        "directories": {
+          "claude-code": "~/.claude-work"
+        }
+      }
+    },
+    "overrides": {}
+  },
+== a directory added
+-- written here
+  "accounts": {
+    "everywhere": null,
+    "list": {
+      "Work": {
+        "claude": "~/.claude-work",
+        "codex": "~/.codex-work",
+        "directories": {
+          "claude-code": "~/.claude-work",
+          "codex": "~/.codex-work",
+          "gemini": "~/.gemini-work"
+        }
+      }
+    },
+    "overrides": {}
+  },
+-- saved by beta 14
+  "accounts": {
+    "everywhere": null,
+    "list": {
+      "Lab": {
+        "claude": null,
+        "codex": "~/.codex-lab"
+      },
+      "Work": {
+        "claude": "~/.claude-work",
+        "codex": "~/.codex-work"
+      }
+    },
+    "overrides": {}
+  },
+-- read
+Lab {"codex": "~/.codex-lab"}
+Work {"claude-code": "~/.claude-work", "codex": "~/.codex-work"}
+-- written
+  "accounts": {
+    "everywhere": null,
+    "list": {
+      "Lab": {
+        "claude": null,
+        "codex": "~/.codex-lab",
+        "directories": {
+          "codex": "~/.codex-lab"
+        }
+      },
+      "Work": {
+        "claude": "~/.claude-work",
+        "codex": "~/.codex-work",
+        "directories": {
+          "claude-code": "~/.claude-work",
+          "codex": "~/.codex-work"
+        }
+      }
+    },
+    "overrides": {}
+  },

@@ -89,9 +89,9 @@ turns to the usage log; a reader leaves out what its harness does not keep.
 The installed agents a session can be started as are read the same way, by
 a reader of the harness's own agents that its adapter gives, harness by
 harness in the order harnesses are offered: Claude Code's own and the
-project's, then Codex's roles. The call that asks for them names an
-account's directory for Claude Code and for Codex; any other harness reads
-its own.
+project's, then Codex's roles. The call that asks for them gives the
+account's directories by harness id; a harness the account names none for
+reads its own.
 
 ## Hooks and the tool server
 
@@ -158,6 +158,20 @@ account with no directory for the harness leaves the variable as it is, and
 the harness uses its own. The past sessions a project lists are read from
 the same directory. The core is given directories rather than names, so a
 session on a remote machine runs under directories on that machine.
+
+An account holds its directories by harness id, in the core, in the
+settings, on the way to and from the window and in the window, so a harness
+added to the core needs no field of its own to have one, and nothing picks a
+directory by a harness's name. In the settings file each account keeps them
+under `directories`, and only that table is read for an account that has
+it. Claude Code's and Codex's are also written under `claude` and `codex`
+beside it, as copies for earlier versions of Chord, which read those keys
+alone. They are read only from an account without `directories`, which is
+what an earlier version leaves when it saves the file. That save keeps only
+those two keys, so a directory for any other harness is lost then. An entry
+for a harness this version does not know is kept as written. The
+[settings reference](reference/settings.md#accounts) says which key to edit
+by hand.
 
 ## Codex profiles
 

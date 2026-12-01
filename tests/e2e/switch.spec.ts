@@ -236,7 +236,7 @@ test("moves a terminal row left from the last quit as it wakes, reading what it 
     open: [PROJECT],
     settings: {
       integrated: ["claude-code"],
-      accounts: { list: { Work: { claude: "~/.claude-work", codex: null } }, everywhere: "Work", overrides: {} },
+      accounts: { list: { Work: { directories: { "claude-code": "~/.claude-work" } } }, everywhere: "Work", overrides: {} },
     },
     transcripts: [{ id: ID, modified: Math.floor(Date.now() / 1000) - 3600, size: 100, title: "Run the tests" }],
   });

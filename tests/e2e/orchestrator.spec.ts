@@ -1031,7 +1031,7 @@ for (const width of [300, 240, 180]) {
       open: [PROJECT, OTHER, LEAD],
       settings: {
         accounts: {
-          list: { Work: { claude: "~/.claude-work", codex: null } },
+          list: { Work: { directories: { "claude-code": "~/.claude-work" } } },
           everywhere: null,
           overrides: {},
         },

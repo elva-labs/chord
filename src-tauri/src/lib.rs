@@ -642,23 +642,16 @@ async fn installed_agents(
     core: State<'_, Arc<Core>>,
     remotes: State<'_, Arc<Remotes>>,
     project: String,
-    claude_dir: Option<String>,
-    codex_home: Option<String>,
+    account: chord_core::account::Dirs,
 ) -> Result<Value, String> {
-    let for_local = (claude_dir.clone(), codex_home.clone());
+    let for_local = account.clone();
     routed(
         Arc::clone(&core),
         Arc::clone(&remotes),
         route(&project),
         "installed_agents",
-        move |rest| json!({ "project": rest, "claudeDir": claude_dir, "codexHome": codex_home }),
-        move |core, project| {
-            Ok(core.installed_agents(
-                Path::new(project),
-                for_local.0.as_deref(),
-                for_local.1.as_deref(),
-            ))
-        },
+        move |rest| json!({ "project": rest, "account": account }),
+        move |core, project| Ok(core.installed_agents(Path::new(project), &for_local)),
     )
     .await
 }
@@ -1722,13 +1715,14 @@ async fn usage_log(
         move |rest| {
             let (token, entry, transcript) = sent;
             let transcript = transcript.map(|of| {
-                json!({ "project": rest, "cwd": of.cwd, "session": of.session, "configDir": of.config_dir })
+                json!({ "agent": of.agent, "project": rest, "cwd": of.cwd, "session": of.session, "configDir": of.config_dir })
             });
             json!({ "token": token, "entry": entry, "transcript": transcript })
         },
         move |core, rest| {
             let project = PathBuf::from(rest);
             let read = transcript.as_ref().map(|of| chord_core::api::UsageTranscript {
+                agent: &of.agent,
                 project: &project,
                 cwd: of.cwd.as_deref().map(Path::new),
                 session: &of.session,
@@ -1744,6 +1738,7 @@ async fn usage_log(
 #[derive(Clone, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct UsageTranscript {
+    agent: String,
     cwd: Option<String>,
     session: String,
     config_dir: Option<String>,

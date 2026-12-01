@@ -1,0 +1,89 @@
+== Default
+claude-code records HOME/.claude given none
+claude-code limits HOME/.claude
+codex records HOME/.codex given none
+codex limits HOME/.codex
+agent claude HOME/.claude/agents/agent.md
+agent codex HOME/.codex/config.toml
+claude-code state HOME/.claude.json
+claude-code settings HOME/.claude/settings.json
+claude-code settings HOME/.claude/settings.local.json
+claude-code moved HOME/.claude/projects
+codex state HOME/.codex/config.toml
+== Both
+claude-code records HOME/.claude-work given HOME/.claude-work
+claude-code limits HOME/.claude-work
+codex records HOME/.codex-work given HOME/.codex-work
+codex limits HOME/.codex-work
+agent claude-work HOME/.claude-work/agents/agent.md
+agent codex-work HOME/.codex-work/config.toml
+claude-code state HOME/.claude.json
+claude-code state HOME/.claude-work/.claude.json
+claude-code settings HOME/.claude/settings.json
+claude-code settings HOME/.claude/settings.local.json
+claude-code settings HOME/.claude-work/settings.json
+claude-code settings HOME/.claude-work/settings.local.json
+claude-code moved HOME/.claude/projects
+claude-code moved HOME/.claude-work/projects
+codex state HOME/.codex/config.toml
+codex state HOME/.codex-work/config.toml
+== Claude alone
+claude-code records HOME/.claude-solo given HOME/.claude-solo
+claude-code limits HOME/.claude-solo
+codex records HOME/.codex given none
+codex limits HOME/.codex
+agent claude-solo HOME/.claude-solo/agents/agent.md
+agent codex HOME/.codex/config.toml
+claude-code state HOME/.claude.json
+claude-code state HOME/.claude-solo/.claude.json
+claude-code settings HOME/.claude/settings.json
+claude-code settings HOME/.claude/settings.local.json
+claude-code settings HOME/.claude-solo/settings.json
+claude-code settings HOME/.claude-solo/settings.local.json
+claude-code moved HOME/.claude/projects
+claude-code moved HOME/.claude-solo/projects
+codex state HOME/.codex/config.toml
+== Codex alone
+claude-code records HOME/.claude given none
+claude-code limits HOME/.claude
+codex records HOME/.codex-solo given HOME/.codex-solo
+codex limits HOME/.codex-solo
+agent claude HOME/.claude/agents/agent.md
+agent codex-solo HOME/.codex-solo/config.toml
+claude-code state HOME/.claude.json
+claude-code settings HOME/.claude/settings.json
+claude-code settings HOME/.claude/settings.local.json
+claude-code moved HOME/.claude/projects
+codex state HOME/.codex/config.toml
+codex state HOME/.codex-solo/config.toml
+== Home
+claude-code records HOME given HOME
+claude-code limits HOME
+codex records HOME/.codex-home given HOME/.codex-home
+codex limits HOME/.codex-home
+agent home HOME/agents/agent.md
+agent codex-home HOME/.codex-home/config.toml
+claude-code state HOME/.claude.json
+claude-code settings HOME/.claude/settings.json
+claude-code settings HOME/.claude/settings.local.json
+claude-code settings HOME/settings.json
+claude-code settings HOME/settings.local.json
+claude-code moved HOME/.claude/projects
+claude-code moved HOME/projects
+codex state HOME/.codex/config.toml
+codex state HOME/.codex-home/config.toml
+== Windows
+claude-code records C:/Users/ada/.claude-win given C:/Users/ada/.claude-win
+claude-code limits C:/Users/ada/.claude-win
+codex records D:/codex given D:/codex
+codex limits D:/codex
+claude-code state HOME/.claude.json
+claude-code state C:/Users/ada/.claude-win/.claude.json
+claude-code settings HOME/.claude/settings.json
+claude-code settings HOME/.claude/settings.local.json
+claude-code settings C:/Users/ada/.claude-win/settings.json
+claude-code settings C:/Users/ada/.claude-win/settings.local.json
+claude-code moved HOME/.claude/projects
+claude-code moved C:/Users/ada/.claude-win/projects
+codex state HOME/.codex/config.toml
+codex state D:/codex/config.toml

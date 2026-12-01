@@ -1,6 +1,6 @@
 import type { HarnessId, InstalledAgent, OwnAgent, Settings } from "$lib/core";
 import { core } from "$lib/core";
-import { accountOf, dirFor } from "$lib/accounts.svelte";
+import { accountOf, dirsFor } from "$lib/accounts.svelte";
 import { hidden } from "$lib/bang";
 import { modelLabel } from "$lib/models";
 import { persist } from "$lib/persist";
@@ -247,11 +247,7 @@ export function agentByTitle(title: string, project: string | null): Agent | und
 export async function loadInstalled(project: string): Promise<void> {
   const account = accountOf(project);
   try {
-    const found = await core().installedAgents(
-      project,
-      dirFor(account, "claude-code"),
-      dirFor(account, "codex"),
-    );
+    const found = await core().installedAgents(project, dirsFor(account));
     agents.installed[project] = found;
   } catch {
     agents.installed[project] = [];

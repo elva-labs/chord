@@ -18,7 +18,7 @@ const spawns = (page: Page) =>
   );
 
 const WORK = {
-  list: { Work: { claude: "~/.claude-work", codex: null } },
+  list: { Work: { directories: { "claude-code": "~/.claude-work" } } },
   everywhere: null,
   overrides: { [PROJECT]: "Work" },
 };
@@ -60,7 +60,7 @@ test.describe("the accounts tab", () => {
     await expect
       .poll(async () => (await file(page)).accounts)
       .toEqual({
-        list: { Elva: { claude: "~/.claude-elva", codex: "~/.codex-elva" } },
+        list: { Elva: { directories: { "claude-code": "~/.claude-elva", codex: "~/.codex-elva" } } },
         everywhere: null,
         overrides: {},
       });

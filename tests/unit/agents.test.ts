@@ -26,8 +26,8 @@ vi.mock("$lib/core", () => ({
 
 vi.mock("$lib/accounts.svelte", () => ({
   accountOf: (project: string) => (project === "/work" ? "work" : null),
-  dirFor: (account: string | null, harness: string) =>
-    account === null ? undefined : `/home/${account}/${harness}`,
+  dirsFor: (account: string | null) =>
+    account === null ? {} : { "claude-code": `/home/${account}/claude-code`, codex: `/home/${account}/codex` },
 }));
 
 import {
@@ -251,7 +251,7 @@ describe("the installed agents", () => {
     installed = found;
     adoptAgents([mine("Mine")]);
     await loadInstalled("/work");
-    expect(asked).toEqual([["/work", "/home/work/claude-code", "/home/work/codex"]]);
+    expect(asked).toEqual([["/work", { "claude-code": "/home/work/claude-code", codex: "/home/work/codex" }]]);
     expect(allAgents("/work").map((agent) => agent.key)).toEqual([
       ...SHIPPED.map((agent) => `chord:${agent.title}`),
       "own:Mine",
@@ -268,7 +268,7 @@ describe("the installed agents", () => {
 
   it("are read under the harnesses' own login where the project has no account", async () => {
     await loadInstalled("/home");
-    expect(asked).toEqual([["/home", undefined, undefined]]);
+    expect(asked).toEqual([["/home", {}]]);
     expect(agents.installed["/home"]).toEqual([]);
   });
 });
