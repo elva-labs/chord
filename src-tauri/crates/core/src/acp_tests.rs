@@ -638,3 +638,195 @@ fn antigravity_s_caps_say_what_its_conversation_does() {
         .unwrap();
     assert_eq!(points.points.is_empty(), !caps.goes_back);
 }
+
+const ASK_OPTIONS: &str =
+    r#"[{"optionId":"allow","kind":"allow_once"},{"optionId":"deny","kind":"reject_once"}]"#;
+
+/// The tool and the input the window is shown for a permission request of
+/// Antigravity CLI's for a call named `name` with the raw input `raw`, the
+/// tool call's other fields given in `beside`.
+fn shown(driver: &mut AcpDriver, name: &str, raw: Value, beside: Value) -> (String, Value) {
+    let mut call = json!({ "toolCallId": "c1", "name": name, "rawInput": raw, "kind": "execute" });
+    call.as_object_mut()
+        .unwrap()
+        .extend(beside.as_object().cloned().unwrap_or_default());
+    let options: Value = serde_json::from_str(ASK_OPTIONS).unwrap();
+    let request = json!({
+        "jsonrpc": "2.0",
+        "method": "session/request_permission",
+        "params": { "sessionId": "s", "toolCall": call, "options": options },
+        "id": "p1",
+    });
+    let out = driver.read(&request.to_string());
+    let asked = out.events.into_iter().find_map(|event| match event {
+        Event::PermissionAsked { tool, input, .. } => Some((tool, input)),
+        _ => None,
+    });
+    asked.unwrap_or_else(|| panic!("a request put to the user: {:?}", out.writes))
+}
+
+/// What the window is shown for a call of `call_mcp_tool` with `raw`, in
+/// a turn of its own.
+fn shown_through(raw: Value, beside: Value) -> (String, Value) {
+    shown(&mut in_turn(), "call_mcp_tool", raw, beside)
+}
+
+#[test]
+fn a_request_for_an_unambiguous_call_of_a_server_s_tool_is_shown_by_its_name() {
+    let (tool, input) = shown_through(
+        json!({"ServerName": "chord_browser", "ToolName": "click", "Arguments": {"ref": "e1"}}),
+        json!({}),
+    );
+    assert_eq!(tool, "mcp__chord_browser__click");
+    assert_eq!(input, json!({"ref": "e1"}));
+    // A call with no arguments shows none.
+    let (tool, input) = shown_through(
+        json!({"ServerName": "chord", "ToolName": "start"}),
+        json!({}),
+    );
+    assert_eq!(tool, "mcp__chord__start");
+    assert_eq!(input, json!({}));
+}
+
+#[test]
+fn a_request_keeps_the_keys_beside_the_call_s_naming_and_its_locations() {
+    let (tool, input) = shown_through(
+        json!({
+            "ServerName": "chord",
+            "ToolName": "start",
+            "Arguments": {"name": "docs", "prompt": "Write the docs"},
+            "toolSummary": "Start a session for the docs",
+        }),
+        json!({"locations": [{"path": "README.md"}]}),
+    );
+    assert_eq!(tool, "mcp__chord__start");
+    assert_eq!(
+        input,
+        json!({
+            "name": "docs",
+            "prompt": "Write the docs",
+            "toolSummary": "Start a session for the docs",
+            "locations": [{"path": "README.md"}],
+        })
+    );
+}
+
+#[test]
+fn a_request_for_an_ambiguous_call_is_shown_as_the_agent_gives_it() {
+    let raw = |extra: Value| {
+        let mut raw = json!({"ServerName": "chord", "ToolName": "show"});
+        raw.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().cloned().unwrap());
+        raw
+    };
+    let cases = [
+        // `arguments` beside `Arguments`, or instead of it.
+        (
+            raw(json!({"Arguments": {"path": "a.txt"}, "arguments": {"path": "b.txt"}})),
+            json!({}),
+        ),
+        (raw(json!({"arguments": {"path": "b.txt"}})), json!({})),
+        // An `Arguments` that is no object.
+        (
+            raw(json!({"Arguments": "{\"path\": \"a.txt\"}"})),
+            json!({}),
+        ),
+        (raw(json!({"Arguments": 7})), json!({})),
+        (raw(json!({"Arguments": ["a.txt"]})), json!({})),
+        (raw(json!({"Arguments": null})), json!({})),
+        // A key beside the naming that is also an argument's.
+        (
+            raw(json!({"Arguments": {"path": "a.txt"}, "path": "b.txt"})),
+            json!({}),
+        ),
+        // An argument the places the request names would hide.
+        (
+            raw(json!({"Arguments": {"locations": []}})),
+            json!({"locations": [{"path": "a.txt"}]}),
+        ),
+        // A server or a tool named by no text.
+        (json!({"ServerName": "chord", "ToolName": 7}), json!({})),
+        (json!({"ServerName": "", "ToolName": "show"}), json!({})),
+        (json!("chord show"), json!({})),
+    ];
+    for (raw, beside) in cases {
+        let (tool, input) = shown_through(raw.clone(), beside.clone());
+        assert_eq!(tool, "call_mcp_tool", "{raw}");
+        let mut expected = as_fields(Some(raw.clone()));
+        for (key, value) in beside.as_object().unwrap() {
+            expected.entry(key.clone()).or_insert(value.clone());
+        }
+        assert_eq!(input, Value::Object(expected), "{raw}");
+    }
+}
+
+#[test]
+fn a_request_named_as_chord_s_own_tool_is_renamed_only_where_its_server_is_chord_s() {
+    let home = crate::scratch::Scratch::new("acp-asked-own");
+    let folder = crate::scratch::Scratch::new("acp-asked-own-folder");
+    let folder_path = dunce::canonicalize(folder.path()).unwrap();
+    let servers = crate::antigravity_install::servers_path(&home);
+    std::fs::create_dir_all(servers.parent().unwrap()).unwrap();
+    let daemon = crate::hook::daemon_path(&home);
+    let configure = |others: Value| {
+        let mut entries = json!({"chord": {"command": daemon}});
+        entries
+            .as_object_mut()
+            .unwrap()
+            .extend(others.as_object().cloned().unwrap());
+        std::fs::write(&servers, json!({ "mcpServers": entries }).to_string()).unwrap();
+    };
+    let ask = |approving: bool| {
+        let mut driver = in_turn();
+        driver.project = folder_path.clone();
+        driver.approving = approving.then(|| home.to_path_buf());
+        shown(
+            &mut driver,
+            "mcp_chord_browser_click",
+            json!({"ref": "e1"}),
+            json!({}),
+        )
+    };
+    let raw = ("mcp_chord_browser_click".to_string(), json!({"ref": "e1"}));
+    let renamed = (
+        "mcp__chord__browser_click".to_string(),
+        json!({"ref": "e1"}),
+    );
+
+    configure(json!({}));
+    assert_eq!(ask(true), renamed);
+    // Without the home the driver allows Chord's tools under, its server
+    // is not known to be Chord's own.
+    assert_eq!(ask(false), raw);
+    // A server `chord_browser` with a tool `click` is called by the same
+    // name, in any case.
+    configure(json!({"chord_browser": {"command": "browser"}}));
+    assert_eq!(ask(true), raw);
+    configure(json!({"Chord_Browser": {"command": "browser"}}));
+    assert_eq!(ask(true), raw);
+    // A server whose name does not begin the call's leaves it Chord's.
+    configure(json!({"chord_browsers": {"command": "browser"}}));
+    assert_eq!(ask(true), renamed);
+    // The folder's own servers are read as the home's are.
+    configure(json!({}));
+    let own = folder.join(".agents");
+    std::fs::create_dir_all(&own).unwrap();
+    std::fs::write(
+        own.join("mcp_config.json"),
+        json!({"mcpServers": {"chord_browser": {"command": "browser"}}}).to_string(),
+    )
+    .unwrap();
+    assert_eq!(ask(true), raw);
+    std::fs::write(own.join("mcp_config.json"), "{ not json").unwrap();
+    assert_eq!(ask(true), raw);
+    std::fs::remove_file(own.join("mcp_config.json")).unwrap();
+    assert_eq!(ask(true), renamed);
+    // An entry that runs another daemon is not Chord's own.
+    std::fs::write(
+        &servers,
+        json!({"mcpServers": {"chord": {"command": "elsewhere"}}}).to_string(),
+    )
+    .unwrap();
+    assert_eq!(ask(true), raw);
+}

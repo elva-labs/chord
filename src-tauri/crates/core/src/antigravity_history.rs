@@ -82,6 +82,62 @@ pub(crate) fn mcp_call(name: &str, args: &Value) -> Option<(String, Value)> {
     }
 }
 
+/// A call of an MCP server's tool as a permission request shows it, by the
+/// name [`mcp_call`] gives it, where the call is unambiguous; None where it
+/// is shown as `agy` gives it. `home` is the core's home where it allows
+/// Chord's own tools, and `folder` the resolved folder the session runs
+/// in.
+///
+/// A call of `call_mcp_tool` is renamed where its input names the server
+/// and the tool as text, holds the tool's own arguments under `Arguments`
+/// as an object or not at all, and has no other key that is one of those
+/// three in another case. What is shown is the tool's arguments and every
+/// other key of the input beside them, unless one of those keys is also an
+/// argument's, which the window could not tell apart.
+///
+/// A call named `mcp_chord_<tool>` is renamed only where that name can be
+/// of Chord's own server alone, as
+/// [`crate::antigravity_install::own_server_tool`] says, and `<tool>` is
+/// one of Chord's.
+pub(crate) fn asked_call(
+    home: Option<&Path>,
+    name: &str,
+    args: &Value,
+    folder: &Path,
+) -> Option<(String, Value)> {
+    if name != crate::antigravity_install::CALL_TOOL {
+        let tool = crate::antigravity_install::own_server_tool(home?, name, folder)?;
+        let server = crate::adapter::SERVER_NAME;
+        return own_tool(tool).then(|| (format!("mcp__{server}__{tool}"), args.clone()));
+    }
+    const NAMING: [&str; 3] = ["ServerName", "ToolName", "Arguments"];
+    let input = args.as_object()?;
+    let server = input
+        .get("ServerName")?
+        .as_str()
+        .filter(|name| !name.is_empty())?;
+    let tool = input
+        .get("ToolName")?
+        .as_str()
+        .filter(|name| !name.is_empty())?;
+    let mut shown = match input.get("Arguments") {
+        None => serde_json::Map::new(),
+        Some(Value::Object(arguments)) => arguments.clone(),
+        Some(_) => return None,
+    };
+    for (key, value) in input {
+        if NAMING.contains(&key.as_str()) {
+            continue;
+        }
+        if NAMING.iter().any(|naming| naming.eq_ignore_ascii_case(key))
+            || shown.insert(key.clone(), value.clone()).is_some()
+        {
+            return None;
+        }
+    }
+    Some((format!("mcp__{server}__{tool}"), Value::Object(shown)))
+}
+
 /// A call of `call_mcp_tool`, whose arguments name the server and the tool
 /// and hold the tool's own under `Arguments`: an object, else text that
 /// holds one, as a model may write it. Any other value is the tool's input
