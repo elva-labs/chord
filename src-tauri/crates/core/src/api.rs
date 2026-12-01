@@ -168,8 +168,10 @@ struct Joined {
     reads_only: bool,
 }
 
-/// Where a Claude Code conversation's transcript is, for the usage log.
+/// Where a conversation's transcript is, for the usage log.
 pub struct UsageTranscript<'a> {
+    /// The harness whose conversation it is.
+    pub agent: &'a str,
     pub project: &'a Path,
     pub cwd: Option<&'a Path>,
     pub session: &'a str,
@@ -710,7 +712,12 @@ impl Core {
         let codex_activity = (agent == "codex")
             .then(|| {
                 self.home.as_ref().map(|home| {
-                    let home = account::codex_home(home, config_dir, &env::environment().vars);
+                    let home = account::harness_dir(
+                        &adapter::CODEX_HARNESS,
+                        home,
+                        config_dir,
+                        &env::environment().vars,
+                    );
                     let activity = codex::Activity::new(&home, session_id.clone());
                     (home, activity)
                 })
@@ -1481,19 +1488,22 @@ impl Core {
             return vec![];
         };
         let vars = &env::environment().vars;
-        crate::codex_profiles::list(&account::codex_home(home, config_dir, vars))
+        crate::codex_profiles::list(&account::harness_dir(
+            &adapter::CODEX_HARNESS,
+            home,
+            config_dir,
+            vars,
+        ))
     }
 
     /// The agents installed for each harness, harness by harness in the
-    /// order they are offered, each as its adapter reads them: Claude
-    /// Code's under the account whose configuration directory is given, or
-    /// its own, then the project's, then Codex's roles under the account's
-    /// home, or its own.
+    /// order they are offered, each as its adapter reads them under the
+    /// harness's directory for the account, or its own: Claude Code's own,
+    /// then the project's, then Codex's roles.
     pub fn installed_agents(
         &self,
         project: &Path,
-        claude_dir: Option<&str>,
-        codex_home: Option<&str>,
+        account: &account::Dirs,
     ) -> Vec<crate::agents::InstalledAgent> {
         let Some(home) = self.home.as_deref() else {
             return Vec::new();
@@ -1502,13 +1512,7 @@ impl Core {
         adapter::adapters()
             .filter_map(|adapter| {
                 let agents = adapter.agents()?;
-                // The call names an account's directory for Claude Code and
-                // for Codex alone; any other harness reads its own.
-                let given = match adapter.id() {
-                    crate::claude_stream::AGENT => claude_dir,
-                    crate::codex_app_server::AGENT => codex_home,
-                    _ => None,
-                };
+                let given = account.of(adapter.id());
                 let dir = account::harness_dir(adapter.harness(), home, given, vars);
                 Some(agents.installed(home, project, &dir))
             })
@@ -2160,9 +2164,10 @@ impl Core {
         crate::notes::forget(self.notes_home()?, tokens)
     }
 
-    /// Adds an entry to a session's usage log. For a turn of a Claude Code
-    /// session in a terminal, `transcript` names the conversation, and the
-    /// turn's tokens and the context are read from it.
+    /// Adds an entry to a session's usage log. For a turn of a session in a
+    /// terminal whose harness's records read a turn's usage, `transcript`
+    /// names the conversation, and the turn's tokens and the context are
+    /// read from it.
     pub fn usage_log(
         &self,
         token: &str,
@@ -2175,10 +2180,8 @@ impl Core {
             .ok_or_else(|| "this core keeps no usage log: it has no home".to_string())?;
         let mut entry = entry;
         if let Some(of) = transcript {
-            // The window names a conversation for the turns of Claude Code's
-            // terminal sessions alone, and the call does not say whose it is.
             let read = self
-                .records(crate::claude_stream::AGENT, of.config_dir)
+                .records(of.agent, of.config_dir)
                 .and_then(|(records, ctx)| records.last_turn(&ctx, of.project, of.cwd, of.session));
             if let Some(serde_json::Value::Object(read)) = read {
                 entry.extend(read);
@@ -2346,12 +2349,10 @@ impl Core {
         if cwd == project {
             return;
         }
-        // The session's account, in the form its harness's installer takes
-        // it; none for its own directory or a harness with no installer.
+        // The session's account, which names its directory for the
+        // session's harness alone; none for the harness's own directory.
         let account = config_dir
-            .filter(|dir| !dir.trim().is_empty())
-            .zip(adapter_for(agent).and_then(|adapter| adapter.installer()))
-            .map(|(dir, installer)| installer.account(dir.to_string()))
+            .map(|dir| account::Dirs::one(agent, dir))
             .unwrap_or_default();
         let accounts = [account];
         if let Err(error) = hook::share(home, project, cwd, &accounts, &env::environment().vars) {
@@ -4843,18 +4844,21 @@ mod tests {
         .unwrap();
         let core = core_at(&home);
         let project = home.join("project");
-        let before = core.installed_agents(&project, None, None);
+        let before = core.installed_agents(&project, &account::Dirs::default());
         assert_eq!(before.len(), 1);
 
         adapter::added::add(&UNRECORDED);
         adapter::added::add(&FIXED);
-        let after = core.installed_agents(&project, None, None);
+        let after = core.installed_agents(&project, &account::Dirs::default());
         assert_eq!(after.len(), 2);
         assert_eq!(after[0], before[0]);
         assert_eq!(after[1].name, "Fixed agent");
         assert_eq!(after[1].path, home.join(".fixed").join("agent"));
 
-        let named = core.installed_agents(&project, Some("~/c"), Some("~/x"));
+        let named = core.installed_agents(
+            &project,
+            &account::Dirs::each(&[("claude-code", "~/c"), ("codex", "~/x")]),
+        );
         assert_eq!(named[named.len() - 1].name, "Fixed agent");
         assert_eq!(
             named[named.len() - 1].path,
@@ -5379,19 +5383,12 @@ mod tests {
     /// The directory an account names for a harness, as the window hands
     /// it to the core.
     fn given<'a>(account: &'a crate::settings::Account, harness: &str) -> Option<&'a str> {
-        match harness {
-            "claude-code" => account.claude.as_deref(),
-            "codex" => account.codex.as_deref(),
-            _ => None,
-        }
+        account.directories.of(harness)
     }
 
     /// An account as the window hands it to the installs.
     fn dirs_of(account: &crate::settings::Account) -> account::Dirs {
-        account::Dirs {
-            claude: account.claude.clone(),
-            codex: account.codex.clone(),
-        }
+        account.directories.clone()
     }
 
     /// The agents installed under an account, as the window asks for them.
@@ -5400,8 +5397,7 @@ mod tests {
         project: &Path,
         account: Option<&crate::settings::Account>,
     ) -> Vec<crate::agents::InstalledAgent> {
-        let dir = |harness| account.and_then(|account| given(account, harness));
-        core.installed_agents(project, dir("claude-code"), dir("codex"))
+        core.installed_agents(project, &account.map(dirs_of).unwrap_or_default())
     }
 
     /// A path as the pins write it: the home as HOME, and forward slashes,
@@ -5547,5 +5543,144 @@ mod tests {
             }
         }
         assert_eq!(out, include_str!("../fixtures/accounts/launch.txt"));
+    }
+
+    /// A third harness, made up, whose adapter reads records, agents and
+    /// limits and starts in a terminal, each under the directory it is
+    /// given for the account, and which no code that reads accounts names.
+    struct Third;
+    static THIRD_HARNESS: adapter::Harness = adapter::Harness {
+        id: "third",
+        product: "Third",
+        name: "Third",
+        binary: "third",
+        dir_var: "THIRD_HOME",
+        default_dir: ".third",
+        ..FIXED_HARNESS
+    };
+    static THIRD: Third = Third;
+
+    impl adapter::AgentAdapter for Third {
+        fn harness(&self) -> &'static adapter::Harness {
+            &THIRD_HARNESS
+        }
+        fn detect(&self, _vars: &HashMap<String, String>) -> Option<PathBuf> {
+            None
+        }
+        fn launch(&self, ctx: &LaunchCtx, _session: &str) -> Result<Surface, String> {
+            let mut command = portable_pty::CommandBuilder::new("third");
+            if let Some(dir) = ctx.config_dir {
+                command.env(THIRD_HARNESS.dir_var, dir);
+            }
+            Ok(Surface::Pty(command))
+        }
+        fn resume(&self, ctx: &LaunchCtx, session: &str) -> Result<Surface, String> {
+            self.launch(ctx, session)
+        }
+        fn records(&self) -> Option<&'static dyn crate::records::Records> {
+            Some(&THIRD)
+        }
+        fn agents(&self) -> Option<&'static dyn crate::agents::Agents> {
+            Some(&FIXED)
+        }
+        fn limits(&self) -> Option<&'static dyn crate::limits::Reader> {
+            Some(&METERED)
+        }
+    }
+
+    impl crate::records::Records for Third {
+        fn list_many(
+            &self,
+            _ctx: &crate::records::RecordsCtx,
+            projects: &[PathBuf],
+        ) -> Vec<Vec<transcripts::Transcript>> {
+            projects.iter().map(|_| Vec::new()).collect()
+        }
+        fn title(&self, _ctx: &crate::records::RecordsCtx, _session: &str) -> Option<String> {
+            None
+        }
+        fn history(
+            &self,
+            _ctx: &crate::records::RecordsCtx,
+            _project: &Path,
+            _cwd: Option<&Path>,
+            _session: &str,
+        ) -> Result<crate::integrated::History, String> {
+            Err("no history".into())
+        }
+    }
+
+    /// A third harness's directory for an account is stored in the
+    /// settings file, kept through a write of something else, and resolved
+    /// by the records, the limits, the agents installed, the installers'
+    /// list of each account's directories and a start, with no edit to
+    /// the code that reads accounts.
+    #[test]
+    fn a_third_harness_s_account_directory_is_stored_kept_and_resolved() {
+        adapter::added::add(&THIRD);
+        let home = Scratch::new("api-third-account");
+        let project = home.join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let store = crate::settings::Store::new(
+            &home,
+            Arc::new(crate::events::testing::Recorder::default()),
+        );
+        store
+            .set(
+                &serde_json::json!({ "accounts": { "list": { "Work": { "directories": {
+                "claude-code": "~/.claude-work", "third": "~/.third-work"
+            } } } } }),
+            )
+            .unwrap();
+        store
+            .set(&serde_json::json!({ "palette": "amber" }))
+            .unwrap();
+        let file: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(store.path()).unwrap()).unwrap();
+        assert_eq!(
+            file["accounts"]["list"]["Work"],
+            serde_json::json!({
+                "claude": "~/.claude-work",
+                "codex": null,
+                "directories": { "claude-code": "~/.claude-work", "third": "~/.third-work" }
+            })
+        );
+        let account = store.load().settings.accounts.list["Work"]
+            .directories
+            .clone();
+        let given = account.of("third");
+        assert_eq!(given, Some("~/.third-work"));
+        let work = home.join(".third-work");
+
+        let core = core_at(&home);
+        let vars = HashMap::new();
+        let (_, ctx) = core.records("third", given).unwrap();
+        assert_eq!((ctx.dir, ctx.given), (work.clone(), Some(work.clone())));
+        assert_eq!(core.limits_dir("third", given, &vars), Some(work.clone()));
+        let agents = core.installed_agents(&project, &account);
+        assert_eq!(agents.last().unwrap().path, work.join("agent"));
+        assert_eq!(
+            account::harness_dirs(&THIRD_HARNESS, &home, std::slice::from_ref(&account), &vars),
+            vec![home.join(".third"), work.clone()]
+        );
+        let prepared = core
+            .prepare(
+                "third", &project, None, None, None, None, None, None, given, None, None, false,
+                false, None, None, false, &vars,
+            )
+            .unwrap();
+        let named: Vec<(String, String)> = prepared
+            .command
+            .iter_full_env_as_str()
+            .filter(|(key, _)| *key == THIRD_HARNESS.dir_var)
+            .map(|(key, value)| (key.to_string(), value.to_string()))
+            .collect();
+        assert_eq!(
+            named,
+            [(
+                THIRD_HARNESS.dir_var.to_string(),
+                work.to_string_lossy().to_string()
+            )]
+        );
     }
 }

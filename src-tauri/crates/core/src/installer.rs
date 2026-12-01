@@ -27,6 +27,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use crate::account::{self, Dirs};
+use crate::adapter::{CLAUDE_CODE_HARNESS, CODEX_HARNESS};
 use crate::hook;
 
 /// What an install, a status or a share is made with, for one call.
@@ -62,13 +63,6 @@ pub trait Installer: Send + Sync {
 
     /// The file in a folder the harness keeps its hooks in.
     fn settings(&self, folder: &Path) -> PathBuf;
-
-    /// The account whose directory for this harness is `dir`, in the form
-    /// the installs take accounts in. None of the directories, by default,
-    /// for a harness whose accounts the installs do not take.
-    fn account(&self, _dir: String) -> Dirs {
-        Dirs::default()
-    }
 
     /// Adds the hooks to the harness's files in `folder`, but to those
     /// named in `leave`, which are not read or written. What else is in
@@ -267,13 +261,6 @@ impl Installer for ClaudeCodeInstaller {
         hook::settings_path(folder)
     }
 
-    fn account(&self, dir: String) -> Dirs {
-        Dirs {
-            claude: Some(dir),
-            codex: None,
-        }
-    }
-
     /// With the failed-turn hook only where the Claude Code the environment
     /// finds knows it.
     fn add_hooks(&self, ctx: &InstallCtx, folder: &Path, leave: &[&str]) -> Result<(), String> {
@@ -354,7 +341,7 @@ impl Installer for ClaudeCodeInstaller {
 
     /// Each account's shared and local settings.
     fn account_settings(&self, ctx: &InstallCtx) -> Vec<(PathBuf, Edit)> {
-        account::claude_dirs(ctx.home, ctx.accounts, ctx.env)
+        account::harness_dirs(&CLAUDE_CODE_HARNESS, ctx.home, ctx.accounts, ctx.env)
             .iter()
             .flat_map(|dir| {
                 ["settings.json", "settings.local.json"].map(|file| (dir.join(file), Edit::Json))
@@ -369,7 +356,7 @@ impl Installer for ClaudeCodeInstaller {
             crate::transcripts::mangle(from),
             crate::transcripts::mangle(to),
         );
-        account::claude_dirs(ctx.home, ctx.accounts, ctx.env)
+        account::harness_dirs(&CLAUDE_CODE_HARNESS, ctx.home, ctx.accounts, ctx.env)
             .into_iter()
             .map(|dir| (dir.join("projects"), from.clone(), to.clone()))
             .collect()
@@ -410,13 +397,6 @@ impl Installer for CodexInstaller {
 
     fn settings(&self, folder: &Path) -> PathBuf {
         hook::codex_hooks_path(folder)
-    }
-
-    fn account(&self, dir: String) -> Dirs {
-        Dirs {
-            claude: None,
-            codex: Some(dir),
-        }
     }
 
     fn add_hooks(&self, ctx: &InstallCtx, folder: &Path, leave: &[&str]) -> Result<(), String> {
@@ -498,7 +478,7 @@ impl Installer for CodexInstaller {
     /// Each account's config, which keeps the servers and the folders'
     /// trust.
     fn account_states(&self, ctx: &InstallCtx) -> Vec<(PathBuf, Edit)> {
-        account::codex_homes(ctx.home, ctx.accounts, ctx.env)
+        account::harness_dirs(&CODEX_HARNESS, ctx.home, ctx.accounts, ctx.env)
             .into_iter()
             .map(|codex| (codex.join("config.toml"), Edit::Toml))
             .collect()

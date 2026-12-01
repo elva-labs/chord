@@ -320,7 +320,7 @@ fn claude_signed_in(
     }) {
         return true;
     }
-    if account::claude_dir(home, None, vars)
+    if account::harness_dir(&adapter::CLAUDE_CODE_HARNESS, home, None, vars)
         .join(".credentials.json")
         .is_file()
     {
@@ -364,7 +364,7 @@ fn keychain_holds_claude() -> bool {
 /// set to keep them in the system's keyring instead, which is not looked
 /// into, so with any store but the file it cannot be told and is None.
 fn codex_signed_in(home: &Path, vars: &HashMap<String, String>) -> Option<bool> {
-    let codex_home = account::codex_home(home, None, vars);
+    let codex_home = account::harness_dir(&adapter::CODEX_HARNESS, home, None, vars);
     if codex_home.join("auth.json").is_file() {
         return Some(true);
     }

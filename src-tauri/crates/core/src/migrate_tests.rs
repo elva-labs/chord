@@ -663,11 +663,7 @@ fn a_file_two_installers_name_is_edited_and_noted_once() {
 
 /// The directory an account the migration reads names for a harness.
 fn given<'a>(dirs: &'a Dirs, harness: &str) -> Option<&'a str> {
-    match harness {
-        "claude-code" => dirs.claude.as_deref(),
-        "codex" => dirs.codex.as_deref(),
-        _ => None,
-    }
+    dirs.of(harness)
 }
 
 /// The accounts the migration reads from a settings file beta 14 wrote,

@@ -99,23 +99,41 @@ everywhere=None overrides={}
     "list": {
       "Both": {
         "claude": "~/.claude-work",
-        "codex": "~/.codex-work"
+        "codex": "~/.codex-work",
+        "directories": {
+          "claude-code": "~/.claude-work",
+          "codex": "~/.codex-work"
+        }
       },
       "Claude alone": {
         "claude": "~/.claude-solo",
-        "codex": null
+        "codex": null,
+        "directories": {
+          "claude-code": "~/.claude-solo"
+        }
       },
       "Codex alone": {
         "claude": null,
-        "codex": "~/.codex-solo"
+        "codex": "~/.codex-solo",
+        "directories": {
+          "codex": "~/.codex-solo"
+        }
       },
       "Home": {
         "claude": "~",
-        "codex": "~/.codex-home"
+        "codex": "~/.codex-home",
+        "directories": {
+          "claude-code": "~",
+          "codex": "~/.codex-home"
+        }
       },
       "Windows": {
         "claude": "C:\\Users\\ada\\.claude-win",
-        "codex": "D:\\codex"
+        "codex": "D:\\codex",
+        "directories": {
+          "claude-code": "C:\\Users\\ada\\.claude-win",
+          "codex": "D:\\codex"
+        }
       }
     },
     "overrides": {

@@ -1,32 +1,56 @@
 //! The account a session runs under.
 //!
-//! An account is a login kept apart from the others: Claude Code's in a
-//! configuration directory of its own, named to it as `CLAUDE_CONFIG_DIR`,
-//! and Codex's in a home of its own, named as `CODEX_HOME`. Each directory
-//! holds that agent's login, its settings and its record of past sessions,
-//! so the sessions an account has had are read from the same place the
-//! agent is pointed at.
+//! An account is a login kept apart from the others: for each harness, a
+//! directory of its own, which the harness is pointed at through its
+//! directory variable (`CLAUDE_CONFIG_DIR` for Claude Code, `CODEX_HOME` for
+//! Codex). Each directory holds that harness's login, its settings and its
+//! record of past sessions, so the sessions an account has had are read from
+//! the same place the harness is pointed at.
 //!
 //! The window keeps the accounts, by name, in the settings of the machine
 //! it runs on, and gives the core directories rather than names: a session
 //! on a remote machine runs under directories on that machine, spelled with
-//! `~` for its home. A directory left out is the agent's own, `.claude`
-//! and `.codex` under the home.
+//! `~` for its home. A harness the account names no directory for runs on
+//! its own, its default directory under the home.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::adapter::{Harness, CLAUDE_CODE_HARNESS, CLAUDE_CONFIG_VAR, CODEX_HARNESS};
+use crate::adapter::{Harness, CLAUDE_CODE_HARNESS, CLAUDE_CONFIG_VAR};
 
-/// The directories of one account, as the window gives them.
+/// The directories of one account, by harness id, each as the window gives
+/// it. A harness with no entry runs on its own directory.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Dirs {
-    #[serde(default)]
-    pub claude: Option<String>,
-    #[serde(default)]
-    pub codex: Option<String>,
+#[serde(transparent)]
+pub struct Dirs(pub BTreeMap<String, String>);
+
+impl Dirs {
+    /// An account that names a directory for one harness alone.
+    pub fn one(harness: &str, dir: &str) -> Self {
+        Self(BTreeMap::from([(harness.to_string(), dir.to_string())]))
+    }
+
+    /// An account with a directory for each harness given.
+    #[cfg(test)]
+    pub(crate) fn each(given: &[(&str, &str)]) -> Self {
+        Self(
+            given
+                .iter()
+                .map(|(harness, dir)| (harness.to_string(), dir.to_string()))
+                .collect(),
+        )
+    }
+
+    /// The directory the account names for a harness, or none for its own.
+    /// One left blank is none.
+    pub fn of(&self, harness: &str) -> Option<&str> {
+        self.0
+            .get(harness)
+            .map(String::as_str)
+            .filter(|dir| !dir.trim().is_empty())
+    }
 }
 
 /// A directory as the user wrote it, with `~` standing for the home.
@@ -83,13 +107,6 @@ fn launch_dir(home: &Path, env: &HashMap<String, String>, var: &str) -> Option<P
         .filter(|dir| dir.is_absolute())
 }
 
-/// Where Claude Code keeps its configuration: the account's directory, else
-/// the one a process started with `env` runs with, else `.claude` under the
-/// home.
-pub fn claude_dir(home: &Path, dir: Option<&str>, env: &HashMap<String, String>) -> PathBuf {
-    harness_dir(&CLAUDE_CODE_HARNESS, home, dir, env)
-}
-
 /// Where a harness keeps its configuration and its records: the account's
 /// directory, else the one a process started with `env` runs with, as the
 /// harness's directory variable names it, else its default directory under
@@ -124,19 +141,13 @@ pub fn claude_json(home: &Path, dir: Option<&str>, env: &HashMap<String, String>
 
 const CLAUDE_STATE: &str = ".claude.json";
 
-/// Where Codex keeps its state: the account's home, else the one a process
-/// started with `env` runs with, else `.codex` under the home.
-pub fn codex_home(home: &Path, dir: Option<&str>, env: &HashMap<String, String>) -> PathBuf {
-    harness_dir(&CODEX_HARNESS, home, dir, env)
-}
-
-/// Claude Code's state file for the agent's own account and for each
-/// account given, each once. What is written for a project goes into every
-/// one, so a session under any account finds it.
+/// Claude Code's state file for its own account and for each account
+/// given, each once. What is written for a project goes into every one, so
+/// a session under any account finds it.
 pub fn claude_jsons(home: &Path, accounts: &[Dirs], env: &HashMap<String, String>) -> Vec<PathBuf> {
     let mut paths = vec![claude_json(home, None, env)];
     for account in accounts {
-        let path = claude_json(home, account.claude.as_deref(), env);
+        let path = claude_json(home, account.of(CLAUDE_CODE_HARNESS.id), env);
         if !paths.contains(&path) {
             paths.push(path);
         }
@@ -144,12 +155,17 @@ pub fn claude_jsons(home: &Path, accounts: &[Dirs], env: &HashMap<String, String
     paths
 }
 
-/// Claude Code's configuration directory for the agent's own account and
-/// for each account given, each once.
-pub fn claude_dirs(home: &Path, accounts: &[Dirs], env: &HashMap<String, String>) -> Vec<PathBuf> {
-    let mut dirs = vec![claude_dir(home, None, env)];
+/// A harness's directory for its own account and for each account given,
+/// each once.
+pub fn harness_dirs(
+    harness: &Harness,
+    home: &Path,
+    accounts: &[Dirs],
+    env: &HashMap<String, String>,
+) -> Vec<PathBuf> {
+    let mut dirs = vec![harness_dir(harness, home, None, env)];
     for account in accounts {
-        let dir = claude_dir(home, account.claude.as_deref(), env);
+        let dir = harness_dir(harness, home, account.of(harness.id), env);
         if !dirs.contains(&dir) {
             dirs.push(dir);
         }
@@ -157,23 +173,22 @@ pub fn claude_dirs(home: &Path, accounts: &[Dirs], env: &HashMap<String, String>
     dirs
 }
 
-/// Codex's home for the agent's own account and for each account given,
-/// each once.
-pub fn codex_homes(home: &Path, accounts: &[Dirs], env: &HashMap<String, String>) -> Vec<PathBuf> {
-    let mut paths = vec![codex_home(home, None, env)];
-    for account in accounts {
-        let path = codex_home(home, account.codex.as_deref(), env);
-        if !paths.contains(&path) {
-            paths.push(path);
-        }
-    }
-    paths
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::adapter::CODEX_HOME_VAR;
+    use crate::adapter::{CODEX_HARNESS, CODEX_HOME_VAR};
+
+    fn claude_dir(home: &Path, dir: Option<&str>, env: &HashMap<String, String>) -> PathBuf {
+        harness_dir(&CLAUDE_CODE_HARNESS, home, dir, env)
+    }
+
+    fn codex_home(home: &Path, dir: Option<&str>, env: &HashMap<String, String>) -> PathBuf {
+        harness_dir(&CODEX_HARNESS, home, dir, env)
+    }
+
+    fn codex_homes(home: &Path, accounts: &[Dirs], env: &HashMap<String, String>) -> Vec<PathBuf> {
+        harness_dirs(&CODEX_HARNESS, home, accounts, env)
+    }
 
     #[test]
     fn a_tilde_stands_for_the_home() {
@@ -228,14 +243,11 @@ mod tests {
         let home = Path::new("/home/ada");
         let none = HashMap::new();
         let accounts = [
-            Dirs {
-                claude: Some("~/.claude-work".into()),
-                codex: None,
-            },
-            Dirs {
-                claude: Some("~/.claude-work".into()),
-                codex: Some("~/.codex-work".into()),
-            },
+            Dirs::each(&[("claude-code", "~/.claude-work")]),
+            Dirs::each(&[
+                ("claude-code", "~/.claude-work"),
+                ("codex", "~/.codex-work"),
+            ]),
             Dirs::default(),
         ];
         assert_eq!(
@@ -275,10 +287,7 @@ mod tests {
             claude_json(home, Some("~/.claude-work"), &env),
             home.join(".claude-work").join(".claude.json")
         );
-        let accounts = [Dirs {
-            claude: Some("~/.claude-work".into()),
-            codex: None,
-        }];
+        let accounts = [Dirs::each(&[("claude-code", "~/.claude-work")])];
         assert_eq!(
             claude_jsons(home, &accounts, &env),
             vec![
@@ -310,13 +319,25 @@ mod tests {
             codex_home(home, Some("~/.codex-work"), &env),
             home.join(".codex-work")
         );
-        let accounts = [Dirs {
-            claude: None,
-            codex: Some("~/.codex-work".into()),
-        }];
+        let accounts = [Dirs::each(&[("codex", "~/.codex-work")])];
         assert_eq!(
             codex_homes(home, &accounts, &env),
             vec![shell, home.join(".codex-work")]
         );
+    }
+
+    /// An account names a directory for a harness by its id; one it names
+    /// none for, or a blank one, is the harness's own. On the wire it is
+    /// the map by id alone.
+    #[test]
+    fn an_account_names_a_directory_by_harness_id() {
+        let account = Dirs::each(&[("claude-code", "~/.claude-work"), ("third", "  ")]);
+        assert_eq!(account.of("claude-code"), Some("~/.claude-work"));
+        assert_eq!(account.of("third"), None);
+        assert_eq!(account.of("codex"), None);
+        assert_eq!(Dirs::one("codex", "~/x"), Dirs::each(&[("codex", "~/x")]));
+        let wire = serde_json::json!({ "claude-code": "~/.claude-work", "third": "  " });
+        assert_eq!(serde_json::to_value(&account).unwrap(), wire);
+        assert_eq!(serde_json::from_value::<Dirs>(wire).unwrap(), account);
     }
 }

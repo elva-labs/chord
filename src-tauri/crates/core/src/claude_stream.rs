@@ -332,7 +332,9 @@ impl Protocol for ClaudeStream {
     ) -> Option<String> {
         let dir = match config_dir {
             Some(dir) => dir.to_path_buf(),
-            None => crate::account::claude_dir(home, None, env),
+            None => {
+                crate::account::harness_dir(&crate::adapter::CLAUDE_CODE_HARNESS, home, None, env)
+            }
         };
         let transcript = crate::claude_history::find(&dir, folder, None, session)?;
         crate::claude_history::last_mode(&transcript).filter(|mode| offers_mode(mode))
