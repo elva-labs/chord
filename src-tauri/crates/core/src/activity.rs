@@ -140,15 +140,17 @@ pub fn command_of(line: &str) -> Option<CommandRan> {
 }
 
 /// One line of the log, as an event, if it is one the rows care about. The
-/// line does not say which harness's hook wrote it, so its event is asked
-/// of each harness's installer in the order the harnesses are offered, and
-/// the first that knows it gives its kind. A stop with subagents still
+/// line does not say which harness's hook wrote it, so each harness's
+/// installer, in the order the harnesses are offered, is asked for the
+/// session and the event its hooks would name in it, and the first that
+/// knows the event gives its kind. A stop with subagents still
 /// running is a delegation.
 pub fn classify(line: &str) -> Option<SessionEvent> {
     let value: serde_json::Value = serde_json::from_str(line).ok()?;
-    let session_id = value.get("session_id")?.as_str()?.to_string();
-    let event = value.get("hook_event_name")?.as_str()?;
-    let kind = crate::hook::installers().find_map(|installer| installer.log_kind(event, &value))?;
+    let (session_id, kind) = crate::hook::installers().find_map(|installer| {
+        let (session, event) = installer.log_ids(&value)?;
+        Some((session.to_string(), installer.log_kind(event, &value)?))
+    })?;
     let kind = match kind {
         LogKind::Stop if subagents_running(&value) => "delegated",
         kind => kind.name(),

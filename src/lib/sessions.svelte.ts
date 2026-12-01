@@ -26,7 +26,15 @@ import {
 import { persist } from "$lib/persist";
 import { compactFigure } from "$lib/compactAt.svelte";
 import { identifiedZoom } from "$lib/zoom.svelte";
-import { HARNESSES, capsOf, harnessLabel, harnessProfile, installed, isStoredHarness } from "$lib/harness.svelte";
+import {
+  HARNESSES,
+  capsOf,
+  harnessLabel,
+  harnessProfile,
+  idComesWithPrompt,
+  installed,
+  isStoredHarness,
+} from "$lib/harness.svelte";
 import { attention } from "$lib/attention.svelte";
 import { isChat } from "$lib/chats.svelte";
 import { hostOf } from "$lib/remote.svelte";
@@ -2304,7 +2312,9 @@ function nothingToPick(): boolean {
  */
 export function reopened(
   project: string,
-  id: string,
+  /** None for a session never prompted, whose harness has given it no id:
+      the row starts a new conversation. */
+  id: string | null,
   agent: HarnessId,
   startIn: string | null,
   model: string | null,
@@ -2322,7 +2332,7 @@ export function reopened(
     row(project, id, agent, startIn, null, model, account, "dormant", workflow, kind, running),
   );
   live.ownWay = ownWay;
-  if (resolve) pending.add(live.key);
+  if (resolve && id !== null) pending.add(live.key);
   return live;
 }
 
@@ -3189,13 +3199,17 @@ export function closeProject(project: string) {
 export function statusMessage(session: Session): string {
   switch (session.status) {
     case "dormant":
-      return "Starts when selected.";
+      return unprompted(session)
+        ? "It was never prompted, so it has no conversation to resume: a new one starts when selected."
+        : "Starts when selected.";
     case "starting":
       return "Starting…";
     case "running":
       return "Running.";
     case "exited":
-      return "The session ended.";
+      return unprompted(session)
+        ? "The session ended before its first prompt, so it has no conversation to resume."
+        : "The session ended.";
     case "crashed":
       return session.exitCode === null
         ? "The session was stopped."
@@ -3203,6 +3217,12 @@ export function statusMessage(session: Session): string {
     case "failed":
       return session.error ?? "The session could not be started.";
   }
+}
+
+/** Whether a terminal row has no id because it was never prompted, as a
+    harness whose id comes with the first prompt leaves it. */
+export function unprompted(session: Session): boolean {
+  return session.id === null && session.kind === "terminal" && idComesWithPrompt(session.agent);
 }
 
 /** The word shown in the pane header. */

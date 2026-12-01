@@ -93,6 +93,11 @@ impl fmt::Debug for PairingCode {
     }
 }
 
+/// A new pairing id from the operating system's generator.
+pub fn new_pairing_id() -> Id {
+    Id::from(rng::bytes::<16>(&mut rng::os()))
+}
+
 /// The ids a pairing binds both sides to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PairingIds {

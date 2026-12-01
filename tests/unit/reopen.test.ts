@@ -1,5 +1,5 @@
 import { flushSync } from "svelte";
-import type { SpawnOptions } from "$lib/core";
+import type { HarnessId, SpawnOptions } from "$lib/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { conductor, PUT_AWAY_AFTER, resetConductor, startedFor, unheard, watchStops } from "$lib/conductor.svelte";
 import { childrenOf } from "$lib/orchestrator.svelte";
@@ -7,10 +7,12 @@ import { pluginStarted, pluginStartOf, resetPluginStarts } from "$lib/pluginStar
 import { reopen, settleWhen, startup } from "$lib/reopen.svelte";
 import {
   activeSession,
+  byKey,
   close,
   create,
   ended,
   forProject,
+  identified,
   isLive,
   reset as resetSessions,
   select,
@@ -20,6 +22,7 @@ import {
   loadRemembered,
   started,
   statusLabel,
+  statusMessage,
   wake,
 } from "$lib/sessions.svelte";
 import {
@@ -834,5 +837,72 @@ describe("a project on another machine", () => {
     flushSync();
     expect(sessions.all.map((session) => session.id)).toEqual(["here"]);
     expect(record().open.map((item) => item.id)).toEqual(["here"]);
+  });
+});
+
+describe("an Antigravity CLI session, which has an id only once prompted", () => {
+  const AGY = "antigravity" as HarnessId;
+
+  it("starts with no id, takes the one its hooks find, and is kept with it", async () => {
+    stop = reopen();
+    const row = create(A, null, AGY);
+    started(row.key, "pty-agy", null);
+    flushSync();
+    // Never prompted, it is on record to come back as a new conversation.
+    expect(record().open).toEqual([expect.objectContaining({ id: null, agent: AGY })]);
+    expect(statusMessage(row)).toBe("Running.");
+    identified("pty-agy", "c-1", null);
+    flushSync();
+    expect(record().open).toEqual([expect.objectContaining({ id: "c-1", agent: AGY })]);
+    ended({ id: "pty-agy", code: 0, clean: true });
+    expect(statusMessage(byKey(row.key)!)).toBe("The session ended.");
+  });
+
+  it("says plainly that one ended before its first prompt has nothing to resume", () => {
+    const row = create(A, null, AGY);
+    started(row.key, "pty-agy", null);
+    ended({ id: "pty-agy", code: 0, clean: true });
+    expect(statusMessage(byKey(row.key)!)).toBe(
+      "The session ended before its first prompt, so it has no conversation to resume.",
+    );
+  });
+
+  it("comes back after a restart resuming its conversation, or starting a new one where it had none", async () => {
+    localStorage.setItem(
+      KEY,
+      JSON.stringify({
+        open: [
+          { project: A, id: "c-1", agent: AGY, startIn: null, model: null },
+          { project: A, id: null, agent: AGY, startIn: null, model: null },
+        ],
+        active: null,
+      }),
+    );
+    stop = reopen();
+    const [kept, fresh] = forProject(A);
+    expect(kept.id).toBe("c-1");
+    expect(statusMessage(kept)).toBe("Starts when selected.");
+    expect(fresh.id).toBeNull();
+    expect(fresh.status).toBe("dormant");
+    expect(statusMessage(fresh)).toBe(
+      "It was never prompted, so it has no conversation to resume: a new one starts when selected.",
+    );
+    spawned.length = 0;
+    wake(kept.key);
+    await launch(kept.key, 80, 24, () => {});
+    wake(fresh.key);
+    await launch(fresh.key, 80, 24, () => {});
+    expect(spawned.map((options) => [options.agent, options.session])).toEqual([
+      [AGY, "c-1"],
+      [AGY, undefined],
+    ]);
+  });
+
+  it("leaves a Codex session not yet identified off the record, as before", () => {
+    stop = reopen();
+    const row = create(A, null, "codex");
+    started(row.key, "pty-codex", null);
+    flushSync();
+    expect(record().open).toEqual([]);
   });
 });

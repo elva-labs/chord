@@ -953,7 +953,7 @@ fn pending_registration_reads_in_the_build_before_and_survives_its_write() {
     not(target_env = "musl")
 ))]
 #[test]
-fn a_fresh_sign_in_can_set_up_after_the_user_clears_a_reset_accounts_keys() {
+fn a_fresh_sign_in_can_set_up_after_the_user_retires_a_reset_accounts_keys() {
     use crate::account_api::fake::machine::World;
     use crate::account_crypto::wire::{CreateKeys, Device, Platform};
     use crate::account_keys::{ask, set_up, Keys, ThisDevice};
@@ -964,16 +964,12 @@ fn a_fresh_sign_in_can_set_up_after_the_user_clears_a_reset_accounts_keys() {
         .fake
         .answer(404, &serde_json::json!({"error":"no_keys"}));
     assert_eq!(ask(&api, &world.store, &account).unwrap(), Keys::Gone);
-    let mut record = world.record();
+    let record = world.record();
     let refresh = Zeroizing::new(record.tokens().unwrap().refresh().to_string());
-    // The reset confirmation's owner clears the retained key and epochs.
-    // Writing its resulting record directly keeps that separate operation
-    // outside this test's first-machine setup path.
-    record.key = None;
-    record.trusted = None;
-    record.epoch_keys = None;
-    record.highest_seen = 0;
-    write_account(&world.chain, &record).unwrap();
+    world
+        .store
+        .retire_keys(&account, record.trusted().unwrap())
+        .unwrap();
     world.fake.serve(|sent| {
         if sent.method == crate::account_signin::http::Method::Get {
             Ok((
@@ -1009,4 +1005,167 @@ fn a_fresh_sign_in_can_set_up_after_the_user_clears_a_reset_accounts_keys() {
     );
     assert_eq!(world.record().tokens().unwrap().refresh(), refresh.as_str());
     assert_eq!(world.record().highest_seen(), 1);
+}
+
+/// A record noting one pairing started here, device 3's id standing in for
+/// its pairing id, at 0x1000, its seal opened.
+const STARTED_PAIRINGS_RECORD: &str = "43484143010000004101000000100101010101010101010101010101010106000000040000000007000000000e0000001903030303030303030303030303030303000000000000100001";
+
+#[test]
+fn started_pairings_read_in_the_build_before_and_survive_its_write() {
+    let bytes = hex::decode(STARTED_PAIRINGS_RECORD).unwrap();
+    let record = record::decode_account(&id(1), &bytes).unwrap();
+    assert_eq!(record.started_pairings().opened(), vec![id(3)]);
+    assert_eq!(state(&record), bytes);
+    // The build before knows tags up to 13 and keeps the rest as it read them.
+    let fields = record::fields(&bytes);
+    let (known, new): (Vec<_>, Vec<_>) = fields.iter().partition(|(tag, _)| *tag <= 13);
+    let mut previous = record::decode_account(&id(1), &framed(&known)).unwrap();
+    assert!(previous.started_pairings().is_empty());
+    previous.unknown = new
+        .iter()
+        .map(|(tag, value)| (*tag, Zeroizing::new(value.to_vec())))
+        .collect();
+    assert_eq!(state(&previous), bytes);
+    let mut read = record::decode_account(&id(1), &state(&previous)).unwrap();
+    read.drop_session();
+    assert_eq!(read.started_pairings().opened(), vec![id(3)]);
+}
+
+#[test]
+fn a_malformed_started_pairing_is_refused() {
+    for value in [&[0u8; 24][..], &[[0u8; 24].as_slice(), &[2]].concat()] {
+        let bytes = framed(&[(1, id(1).as_bytes()), (6, &[0; 4]), (14, value)]);
+        assert!(record::decode_account(&id(1), &bytes).is_err());
+    }
+}
+
+#[test]
+fn three_pairings_that_did_not_join_stop_the_next_for_an_hour() {
+    use super::pairings::{StartedPairings, WINDOW};
+    let mut notes = StartedPairings::default();
+    notes.start(id(3), 100);
+    notes.start(id(4), 200);
+    assert_eq!(notes.blocked_until(300), None);
+    notes.start(id(5), 300);
+    notes.forget(&id(5));
+    assert_eq!(notes.blocked_until(300), None);
+    notes.start(id(6), 400);
+    notes.open(&id(6));
+    assert_eq!(notes.blocked_until(400), None);
+    notes.start(id(7), 500);
+    assert_eq!(notes.blocked_until(500), Some(100 + WINDOW));
+    assert_eq!(notes.blocked_until(100 + WINDOW - 1), Some(100 + WINDOW));
+    assert_eq!(notes.blocked_until(100 + WINDOW), None);
+    notes.start(id(8), 100 + WINDOW);
+    assert_eq!(notes.blocked_until(100 + WINDOW), Some(200 + WINDOW));
+    assert_eq!(notes.opened(), vec![id(6)]);
+}
+
+/// A record noting one pairing answered here and not seen to end: pairing
+/// 3, joining device 5, answered at 0x2000.
+const APPROVALS_RECORD: &str = "43484143010000005101000000100101010101010101010101010101010106000000040000000007000000000f000000290303030303030303030303030303030305050505050505050505050505050505000000000000200000";
+
+#[test]
+fn approvals_read_in_the_build_before_and_survive_its_write() {
+    let bytes = hex::decode(APPROVALS_RECORD).unwrap();
+    let record = record::decode_account(&id(1), &bytes).unwrap();
+    let approval = record.approvals().get(&id(3)).unwrap();
+    assert_eq!((approval.joiner, approval.answered), (id(5), 0x2000));
+    assert_eq!(state(&record), bytes);
+    let fields = record::fields(&bytes);
+    let (known, new): (Vec<_>, Vec<_>) = fields.iter().partition(|(tag, _)| *tag <= 13);
+    let mut previous = record::decode_account(&id(1), &framed(&known)).unwrap();
+    assert!(previous.approvals().is_empty());
+    previous.unknown = new
+        .iter()
+        .map(|(tag, value)| (*tag, Zeroizing::new(value.to_vec())))
+        .collect();
+    assert_eq!(state(&previous), bytes);
+    let bad = framed(&[(1, id(1).as_bytes()), (6, &[0; 4]), (15, &[0; 40])]);
+    assert!(record::decode_account(&id(1), &bad).is_err());
+    let mut flag = [0; 41];
+    flag[40] = 2;
+    let bad = framed(&[(1, id(1).as_bytes()), (6, &[0; 4]), (15, &flag)]);
+    assert!(record::decode_account(&id(1), &bad).is_err());
+}
+
+/// A record holding nothing live, with one set of keys retired for a reset:
+/// key 0x0a.., unshown, trusted at epoch 1 under ASPK 0x0b.., highest epoch
+/// 1, and the key of epoch 1, 0x0c...
+const RETIRED_RECORD: &str = "43484143010000008901000000100101010101010101010101010101010106000000040000000007000000001000000061030a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a000000010b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0000000100000001000000010c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c";
+
+#[test]
+fn retired_keys_read_in_the_build_before_and_survive_its_write() {
+    let bytes = hex::decode(RETIRED_RECORD).unwrap();
+    let record = record::decode_account(&id(1), &bytes).unwrap();
+    assert!(record.key().is_none() && record.trusted().is_none());
+    assert_eq!(record.highest_seen(), 0);
+    let [retired] = record.retired() else {
+        panic!("one set of keys retired");
+    };
+    assert_eq!(retired.key.as_ref().unwrap().as_bytes(), &[0x0a; 16]);
+    assert!(retired.unshown);
+    assert_eq!(retired.trusted, chain(1, 0x0b));
+    assert_eq!(retired.highest_seen, 1);
+    let epochs = retired.epoch_keys.as_ref().unwrap();
+    assert_eq!(epochs.latest().epoch(), 1);
+    assert_eq!(epochs.latest().as_bytes(), &[0x0c; 32]);
+    assert!(!format!("{record:?}").contains("0a, 0a"));
+    assert_eq!(state(&record), bytes);
+    let fields = record::fields(&bytes);
+    let (known, new): (Vec<_>, Vec<_>) = fields.iter().partition(|(tag, _)| *tag <= 13);
+    let mut previous = record::decode_account(&id(1), &framed(&known)).unwrap();
+    assert!(previous.retired().is_empty());
+    previous.unknown = new
+        .iter()
+        .map(|(tag, value)| (*tag, Zeroizing::new(value.to_vec())))
+        .collect();
+    assert_eq!(state(&previous), bytes);
+    let entry = &fields.iter().find(|(tag, _)| *tag == 16).unwrap().1;
+    let mut flags = entry.to_vec();
+    flags[0] = 4;
+    let mut short = entry.to_vec();
+    short.pop();
+    for bad in [flags, short] {
+        let bad = framed(&[(1, id(1).as_bytes()), (6, &[0; 4]), (16, &bad)]);
+        assert!(record::decode_account(&id(1), &bad).is_err());
+    }
+}
+
+/// A record with one replaced registration still to delete: device 3.
+const SUPERSEDED_RECORD: &str = "4348414301000000380100000010010101010101010101010101010101010600000004000000070700000000110000001003030303030303030303030303030303";
+
+#[test]
+fn superseded_registrations_read_in_the_build_before_and_survive_its_write() {
+    let bytes = hex::decode(SUPERSEDED_RECORD).unwrap();
+    let record = record::decode_account(&id(1), &bytes).unwrap();
+    assert_eq!(record.superseded, vec![id(3)]);
+    assert_eq!(state(&record), bytes);
+    let fields = record::fields(&bytes);
+    let (known, new): (Vec<_>, Vec<_>) = fields.iter().partition(|(tag, _)| *tag <= 13);
+    let mut previous = record::decode_account(&id(1), &framed(&known)).unwrap();
+    assert!(previous.superseded.is_empty());
+    previous.unknown = new
+        .iter()
+        .map(|(tag, value)| (*tag, Zeroizing::new(value.to_vec())))
+        .collect();
+    assert_eq!(state(&previous), bytes);
+    let bad = framed(&[(1, id(1).as_bytes()), (6, &[0; 4]), (17, &[0; 17])]);
+    assert!(record::decode_account(&id(1), &bad).is_err());
+}
+
+#[test]
+fn retiring_keys_keeps_a_pending_registration_to_remove() {
+    let mut account = Account::empty(id(1));
+    set_epoch(&mut account, 1).unwrap();
+    account.pending_device = Some(PendingDevice {
+        device: id(3),
+        keys: DeviceKeys::generate(),
+    });
+    account.retire_keys();
+    assert!(account.pending_device.is_none());
+    assert_eq!(account.superseded, vec![id(3)]);
+    assert!(account.removed().contains(&id(3)));
+    assert_eq!(account.retired().len(), 1);
 }

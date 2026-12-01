@@ -724,6 +724,43 @@ impl Core {
             })
             .flatten();
         let started = now_secs();
+        // A harness whose terminal says what its hooks do not is handed the
+        // terminal's bytes too, as they go to the window.
+        let watched = adapter_for(agent).zip(self.home.clone());
+        let output = |pty_id: &str| -> Output {
+            let mut window = output(pty_id);
+            let sessions = Arc::clone(&self.sessions);
+            let owned = pty_id.to_string();
+            // The session is listed just after this is made, so it counts
+            // as running until it first is, for a few seconds at most.
+            let seen = std::sync::atomic::AtomicBool::new(false);
+            let made = std::time::Instant::now();
+            let alive = move || {
+                use std::sync::atomic::Ordering;
+                if sessions.holds(&owned) {
+                    seen.store(true, Ordering::Relaxed);
+                    return true;
+                }
+                !seen.load(Ordering::Relaxed) && made.elapsed() < std::time::Duration::from_secs(5)
+            };
+            let watch = watched.and_then(|(adapter, home)| {
+                adapter.watch_terminal(adapter::WatchCtx {
+                    sink: Arc::clone(&self.sink),
+                    alive: Box::new(alive),
+                    home,
+                    pty_id: pty_id.to_string(),
+                    token: token.map(str::to_string),
+                    session: session_id.clone(),
+                })
+            });
+            match watch {
+                None => window,
+                Some(mut watch) => Box::new(move |bytes: &[u8]| {
+                    watch(bytes);
+                    window(bytes)
+                }),
+            }
+        };
         let pty_id = pty::spawn(
             Arc::clone(&self.sink),
             Arc::clone(&self.sessions),

@@ -21,6 +21,11 @@ pub mod account_devices;
     any(target_os = "macos", target_os = "windows", target_os = "linux"),
     not(target_env = "musl")
 ))]
+pub mod account_join;
+#[cfg(all(
+    any(target_os = "macos", target_os = "windows", target_os = "linux"),
+    not(target_env = "musl")
+))]
 pub mod account_keys;
 #[cfg(all(
     any(target_os = "macos", target_os = "windows", target_os = "linux"),
@@ -35,6 +40,8 @@ pub mod activity;
 pub mod adapter;
 pub mod agents;
 pub mod antigravity;
+pub mod antigravity_install;
+pub mod antigravity_pty;
 pub mod api;
 pub mod browser;
 pub mod chats;
@@ -59,6 +66,7 @@ pub mod home;
 pub mod hook;
 pub mod installer;
 pub mod integrated;
+pub(crate) mod json_text;
 pub mod known;
 pub mod limits;
 pub mod mcp;

@@ -27,6 +27,7 @@
 //!   save that stops partway leaves the record as it was.
 
 pub mod keychain;
+pub mod pairings;
 
 mod account;
 mod record;
@@ -39,9 +40,10 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use zeroize::Zeroizing;
 
 pub(crate) use account::PendingDevice;
-pub use account::{Account, PendingKeys, Profile, Tokens};
+pub use account::{Account, PendingKeys, Profile, RetiredKeys, Tokens};
 pub use keychain::{Keychain, KeychainError};
 
+use crate::account_crypto::rotation::ChainEnd;
 use crate::account_crypto::wire::Id;
 use crate::home;
 use record::{Index, Parts, Unreadable};
@@ -351,6 +353,35 @@ impl AccountStore {
         }
         write_account(keychain, &account)?;
         Ok((value, account))
+    }
+
+    /// Sets the account's keys aside for an account the user confirmed was
+    /// reset on another machine: the account key, the trusted chain end,
+    /// the epoch keys and the highest epoch seen move to the record's
+    /// [`RetiredKeys`], the one change that may lower the live
+    /// highest epoch. Nothing is destroyed but the device keys the retired
+    /// key certified. `confirmed` is the chain end the user was told of; a
+    /// record that trusts another one keeps its keys and answers
+    /// [`Error::OtherKey`], and one that trusts none and holds no key is
+    /// left as it is.
+    pub fn retire_keys(&self, id: &Id, confirmed: &ChainEnd) -> Result<(), Error> {
+        let held = self.lock()?;
+        let keychain = &**held.keychain;
+        if !read_index(keychain)?.accounts.contains(id) {
+            return Err(Error::UnknownAccount);
+        }
+        let mut account = read_account(keychain, id)?;
+        match account.trusted() {
+            Some(trusted) if trusted == confirmed => {}
+            None if account.key().is_none() => return Ok(()),
+            _ => {
+                return Err(Error::OtherKey {
+                    epoch: confirmed.epoch,
+                })
+            }
+        }
+        account.retire_keys();
+        write_account(keychain, &account)
     }
 
     /// Deletes everything kept for every account, for signing the machine

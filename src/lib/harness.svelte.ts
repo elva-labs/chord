@@ -117,6 +117,15 @@ export function capsOf(id: string): HarnessCaps {
   return Object.hasOwn(described, id) ? described[id].caps : UNDESCRIBED;
 }
 
+/** Whether a terminal session of `id` has no id until its first prompt:
+    the harness mints its own, and only its hooks tell it, which fire first
+    with that prompt. Such a session never prompted has no conversation to
+    resume. */
+export function idComesWithPrompt(id: string): boolean {
+  const caps = capsOf(id);
+  return caps.mintsOwnId && caps.turnSource === "hooks";
+}
+
 /** The harnesses whose turns Chord can hear, in the order they are
     offered: the ones another session starts and a workflow names. */
 export function heardHarnesses(): HarnessId[] {
@@ -215,6 +224,16 @@ export function isInstalled(id: HarnessId): boolean {
 /** The harnesses that can be started, in the order they are offered. */
 export function installed(): HarnessId[] {
   return harnesses.installed;
+}
+
+/** The harnesses the settings list: the installed ones, or where none is
+    found, those Chord also runs integrated, so a harness that runs only in
+    a terminal shows only where it is installed. Every one described where
+    none runs integrated. */
+export function listedInSettings(): HarnessId[] {
+  if (harnesses.installed.length > 0) return harnesses.installed;
+  const integrated = HARNESSES.filter((id) => capsOf(id).integrated);
+  return integrated.length > 0 ? integrated : HARNESSES;
 }
 
 /** Why no harness can be started, or null when one can. */
