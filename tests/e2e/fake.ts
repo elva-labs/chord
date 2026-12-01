@@ -2019,8 +2019,11 @@ export async function installFakeCore(
           agent: string,
           configDir?: string,
         ) => {
-          const w = window as unknown as { __historyReads?: string[][] };
+          // A test holds the answer back with a promise in `__historyHeld`,
+          // as a core slow to list a folder's transcripts does.
+          const w = window as unknown as { __historyReads?: string[][]; __historyHeld?: Promise<void> };
           (w.__historyReads ??= []).push(projects);
+          await w.__historyHeld;
           return projects.map((project) =>
             pastIn(project).filter(
               (transcript) => transcript.configDir === configDir && (transcript.agent ?? "claude-code") === agent,

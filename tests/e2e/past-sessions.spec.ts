@@ -361,3 +361,52 @@ test("keeps an unread quiet row out of the fold until it is read", async ({ page
   await expect.poll(names).toEqual(["in-front", "left-1", "left-2"]);
   await expect(fold).toHaveText("Earlier · 2");
 });
+
+// A quiet row left from the last quit whose record keeps no time has none
+// until its project's history is read. It is not drawn before then, so no
+// row stands as New session, now, and then folds once its time is known.
+test("draws a quiet row left from the last quit once its history gives it a time", async ({ page }) => {
+  const now = Math.floor(Date.now() / 1000);
+  const HOUR = 60 * 60;
+  const own = ["in-front", "left-1", "left-2", "left-3", "left-4"];
+  await installFakeCore(page, {
+    open: [PROJECT],
+    transcripts: own.map((id, hours) => ({ id, modified: now - hours * HOUR, size: 100, title: id })),
+  });
+  await page.addInitScript(
+    ({ project, ids }) => {
+      const w = window as unknown as { __historyHeld?: Promise<void>; __listHistory?: () => void };
+      w.__historyHeld = new Promise((resolve) => (w.__listHistory = resolve));
+      if (localStorage.getItem("chord.open") !== null) return;
+      localStorage.setItem("chord.mine", JSON.stringify({ [project]: ids }));
+      localStorage.setItem(
+        "chord.open",
+        JSON.stringify({
+          open: ids.map((id: string) => ({ project, id, agent: "claude-code", startIn: null, model: null })),
+          active: "in-front",
+          waiting: true,
+        }),
+      );
+      localStorage.setItem(
+        "chord.waiting",
+        JSON.stringify({ "left-4": { unread: true, note: null, notice: null, at: Date.now() - 9 * 24 * 3600 * 1000 } }),
+      );
+    },
+    { project: PROJECT, ids: own },
+  );
+  await page.goto("/");
+  await expect(page.getByTestId("status-bar")).toHaveAttribute("data-state", "running");
+  await expect
+    .poll(() => page.evaluate(() => (window as unknown as { __historyReads?: string[][] }).__historyReads?.flat() ?? []))
+    .toContain(PROJECT);
+
+  // The running row and the unread one stand; the read ones wait for a time.
+  const rows = page.locator("[data-row^='session:']");
+  await expect(rows).toHaveCount(2);
+  await expect(page.getByTestId("earlier-fold")).toHaveCount(0);
+
+  await page.evaluate(() => (window as unknown as { __listHistory: () => void }).__listHistory());
+  const names = () => rows.locator(".label").allTextContents().then((all) => all.map((name) => name.trim()));
+  await expect.poll(names).toEqual(["in-front", "left-1", "left-4"]);
+  await expect(page.getByTestId("earlier-fold")).toHaveText("Earlier · 2");
+});
