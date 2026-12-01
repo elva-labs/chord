@@ -41,6 +41,11 @@
 //! gives, the `did` of the tokens that send them, which is saved with them
 //! before each request.
 //!
+//! Only settling drops pending keys, when the account is seen to hold
+//! others. A key typed or opened from a pairing while they are pending is
+//! refused, see [`crate::account_join`], so the record never holds a key
+//! and pending keys at once.
+//!
 //! When the keys are taken as made here the record is marked so that the
 //! account key is shown once; see [`show`].
 //!

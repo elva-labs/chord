@@ -17,6 +17,13 @@
 //! epoch keys it opens are saved together under the store's lock, judged
 //! against the record as it is then, with no network call in between.
 //!
+//! No key is taken in while the record holds pending keys, the keys this
+//! machine made and may have sent as the first machine or after a reset:
+//! that is [`Error::KeysPending`]. Only settling them against the
+//! account's keys drops them, so keys the account holds always have their
+//! account key on some machine. It mirrors a reset, which is refused while
+//! this machine holds or is making a key.
+//!
 //! After the key is kept, this machine registers under the `did` of its
 //! tokens through [`crate::account_devices::register_again`], which can be
 //! called again after a registration whose answer was lost.
@@ -92,6 +99,11 @@ pub enum Error {
     /// The account's ASPK does not follow from the one this machine
     /// trusts. Nothing was kept.
     Reset,
+    /// This machine has made keys for the account, as the first machine
+    /// or after a reset, and has not yet seen whether the account holds
+    /// them. No key is taken in while they are pending; asking for the
+    /// account's keys again settles them. Nothing was kept.
+    KeysPending,
     /// The pairing has ended; a new one has a new code.
     PairingOver,
     /// Three pairings started here in the last hour did not join. Until
@@ -129,6 +141,7 @@ impl fmt::Display for Error {
                 "the account's keys are not the ones this machine trusts: \
                  it may have been reset on another machine",
             ),
+            Error::KeysPending => f.write_str("this machine is setting up the account's keys"),
             Error::PairingOver => f.write_str("the pairing is over"),
             Error::BadCode => f.write_str("a pairing code is six digits"),
             Error::Removed => f.write_str("that machine was removed from the account"),
@@ -493,7 +506,9 @@ pub fn finish_opened(client: &Client, name: &str, platform: Platform) -> Result<
 /// Keeps `key` as the account's when it derives the ASPK of `keys` and that
 /// ASPK is one this machine may trust, with the chain end and the epoch
 /// keys it opens, and `also` changes the record in the same save. A record
-/// that already holds a key deriving that ASPK keeps it, with `also`.
+/// that already holds a key deriving that ASPK keeps it, with `also`. A
+/// record with pending keys is refused with [`Error::KeysPending`], so that
+/// keys this machine may have sent never lose their account key.
 pub(crate) fn take_key(
     store: &AccountStore,
     account: &Id,
@@ -505,6 +520,9 @@ pub(crate) fn take_key(
         .check(account, &keys.aspk)
         .map_err(|_| Error::WrongKey)?;
     store.update_waiting(account, |record| {
+        if record.pending_keys().is_some() {
+            return Err(Error::KeysPending);
+        }
         let held = record
             .key()
             .is_some_and(|held| held.check(account, &keys.aspk).is_ok());
@@ -514,7 +532,6 @@ pub(crate) fn take_key(
         }
         let end = trusted_end(record, account, keys)?;
         let epochs = keyring::open(&secrets.kek, account, &keys.keyring, record.highest_seen())?;
-        record.take_pending_keys();
         record.set_key(key);
         record.set_key_unshown(false);
         record.set_chain(end, epochs)?;
