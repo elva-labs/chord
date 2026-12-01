@@ -176,6 +176,12 @@ impl Account {
         self.key_unshown
     }
 
+    /// Whether the account key may exist nowhere but this record: it waits
+    /// to be shown, or keys made here are pending and may be the account's.
+    pub fn key_only_here(&self) -> bool {
+        self.key_unshown || self.pending.is_some()
+    }
+
     pub fn set_key(&mut self, key: AccountKey) {
         self.key = Some(key);
     }

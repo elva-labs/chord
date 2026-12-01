@@ -246,6 +246,12 @@ impl AccountStore {
         read_account(keychain, id).map(Some)
     }
 
+    /// The ids of every account with a record here.
+    pub fn accounts(&self) -> Result<Vec<Id>, Error> {
+        let held = self.lock()?;
+        Ok(read_index(&**held.keychain)?.accounts)
+    }
+
     /// Puts the machine in an account, with whatever is already kept for it.
     /// What is kept for other accounts stays. Items for an account the list
     /// does not name are left over, and are deleted.

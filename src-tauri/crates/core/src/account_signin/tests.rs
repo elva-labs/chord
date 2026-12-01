@@ -20,7 +20,7 @@ use crate::account_crypto::keyring::{EpochKey, EpochKeys};
 use crate::account_crypto::rotation::ChainEnd;
 use crate::account_crypto::wire::Key;
 use crate::account_store::keychain::MemoryKeychain;
-use crate::account_store::{Account, Keychain, KeychainError};
+use crate::account_store::{Account, Keychain, KeychainError, PendingKeys};
 use crate::scratch::Scratch;
 
 fn account() -> Id {
@@ -1212,7 +1212,10 @@ fn signing_out_revokes_the_refresh_token_and_wipes_the_keychain() {
     machine.signed_in(&client);
     let (_, refresh, _) = tokens_of(&machine.kept().unwrap());
 
-    assert_eq!(client.sign_out().unwrap(), SignedOut { revoked: true });
+    assert_eq!(
+        client.sign_out(UnkeptKey::Refuse).unwrap(),
+        SignedOut { revoked: true }
+    );
 
     assert_eq!(machine.fake.seen(|seen| seen.revoked.clone()), [refresh]);
     assert!(machine.keychain.items().is_empty());
@@ -1230,7 +1233,10 @@ fn signing_out_offline_still_wipes_the_keychain() {
             .then(|| Err(Failure("connection refused".into())))
     }));
 
-    assert_eq!(client.sign_out().unwrap(), SignedOut { revoked: false });
+    assert_eq!(
+        client.sign_out(UnkeptKey::Refuse).unwrap(),
+        SignedOut { revoked: false }
+    );
 
     assert!(machine.fake.seen(|seen| seen.revoked.is_empty()));
     assert!(machine.keychain.items().is_empty());
@@ -1258,11 +1264,77 @@ fn signing_out_wipes_the_keychain_when_the_record_cannot_be_read() {
         .tamper(&head, Some(b"not a record".to_vec()));
     assert!(machine.store().load().is_err());
 
-    assert_eq!(client.sign_out().unwrap(), SignedOut { revoked: false });
+    assert_eq!(
+        client.sign_out(UnkeptKey::Refuse).unwrap(),
+        SignedOut { revoked: false }
+    );
 
     assert!(machine.keychain.items().is_empty());
     assert!(machine.fake.seen(|seen| seen.revoked.is_empty()));
     assert_eq!(client.access_token().unwrap_err(), Error::NotSignedIn);
+}
+
+#[test]
+fn signing_out_is_refused_while_the_account_key_may_be_the_only_copy() {
+    let unshown = |kept: &mut Account| {
+        kept.set_key(AccountKey::from_bytes(&mut [3; 16]));
+        kept.set_key_unshown(true);
+    };
+    let pending = |kept: &mut Account| {
+        kept.set_pending_keys(PendingKeys {
+            key: AccountKey::from_bytes(&mut [4; 16]),
+            epoch_key: EpochKey::from_bytes(1, &mut [5; 32]),
+            device_keys: DeviceKeys::from_secret_bytes(&[6; 32], [7; 32]),
+            device: Id::from([8; 16]),
+        });
+    };
+    for state in [&unshown as &dyn Fn(&mut Account), &pending] {
+        let machine = Machine::new();
+        let client = machine.client();
+        machine.signed_in(&client);
+        machine
+            .store()
+            .update(&account(), |kept| {
+                state(kept);
+                Ok(())
+            })
+            .unwrap();
+        let before = machine.keychain.items();
+
+        assert_eq!(
+            client.sign_out(UnkeptKey::Refuse).unwrap_err(),
+            Error::KeyNotKept
+        );
+        assert_eq!(machine.keychain.items(), before);
+        assert!(machine.fake.seen(|seen| seen.revoked.is_empty()));
+        assert!(client.access_token().is_ok());
+
+        assert_eq!(
+            client.sign_out(UnkeptKey::Delete).unwrap(),
+            SignedOut { revoked: true }
+        );
+        assert!(machine.keychain.items().is_empty());
+    }
+}
+
+#[test]
+fn signing_out_goes_ahead_once_the_key_is_kept() {
+    let machine = Machine::new();
+    let client = machine.client();
+    machine.signed_in(&client);
+    machine
+        .store()
+        .update(&account(), |kept| {
+            kept.set_key(AccountKey::from_bytes(&mut [3; 16]));
+            kept.set_key_unshown(false);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(
+        client.sign_out(UnkeptKey::Refuse).unwrap(),
+        SignedOut { revoked: true }
+    );
+    assert!(machine.keychain.items().is_empty());
 }
 
 #[test]
