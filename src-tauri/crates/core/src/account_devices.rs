@@ -30,6 +30,10 @@ pub enum Error {
     KeysNotHeld,
     /// Removing the current token's device is signing out.
     ThisMachine,
+    /// The registration's keys were no longer pending once it was answered:
+    /// a dropped session, retired keys or a newer registration took them,
+    /// and kept the device id for the next registration to delete.
+    Overtaken,
 }
 
 impl fmt::Display for Error {
@@ -40,6 +44,7 @@ impl fmt::Display for Error {
             Self::Crypto(e) => e.fmt(f),
             Self::KeysNotHeld => f.write_str("this machine does not hold the account's keys"),
             Self::ThisMachine => f.write_str("sign out to remove this machine"),
+            Self::Overtaken => f.write_str("this machine's registration was overtaken"),
         }
     }
 }
@@ -147,6 +152,10 @@ pub fn remove(client: &Client, device: &Id) -> Result<(), Error> {
 /// the next call when this id is registered already. A later call can also
 /// restore device keys dropped with a refused refresh. Names are never kept
 /// here.
+///
+/// The record decides whether the answered registration stands: it does
+/// only while its keys are still the pending ones, and otherwise the
+/// answer is [`Error::Overtaken`] and the record stays as it was left.
 /// `answer` must be the result of `ask` for this sign-in, `Held` or `Made`.
 pub fn register_again(
     client: &Client,
@@ -177,27 +186,19 @@ pub fn register_again(
             if secrets.aspk() != trusted.aspk {
                 return Err(Error::KeysNotHeld);
             }
-            if record
-                .pending_device
-                .as_ref()
-                .is_none_or(|p| p.device != this)
-            {
-                record.supersede_pending();
-                let keys = match record.device_keys() {
-                    Some(keys) => {
-                        let (dsk, dxk) = keys.secret_bytes();
-                        DeviceKeys::from_secret_bytes(&dsk, *dxk)
-                    }
-                    None => DeviceKeys::generate(),
-                };
-                record.pending_device = Some(account_store::PendingDevice { device: this, keys });
-                save(record)?;
-            }
-            let keys = &record
-                .pending_device
-                .as_ref()
-                .expect("registration keys saved")
-                .keys;
+            let keys = match &record.pending_device {
+                Some(pending) if pending.device == this => copy(&pending.keys),
+                _ => {
+                    record.supersede_pending();
+                    let keys = record.device_keys().map_or_else(DeviceKeys::generate, copy);
+                    record.pending_device = Some(account_store::PendingDevice {
+                        device: this,
+                        keys: copy(&keys),
+                    });
+                    save(record)?;
+                    keys
+                }
+            };
             let epochs = record.epoch_keys().ok_or(Error::KeysNotHeld)?;
             let registration = RegisterDevice {
                 certificate: certify(
@@ -252,16 +253,23 @@ pub fn register_again(
             Ok::<_, Error>(old)
         })?;
         remove(old)?;
-        session.with_record(|record, _| {
-            let pending = record
-                .pending_device
-                .take()
-                .expect("registration keys saved");
-            record.set_device(this, pending.keys);
-            record.superseded.clear();
-        });
-        Ok(())
+        session.with_record(|record, _| match record.pending_device.take() {
+            Some(pending) if pending.device == this => {
+                record.set_device(this, pending.keys);
+                record.superseded.clear();
+                Ok(())
+            }
+            other => {
+                record.pending_device = other;
+                Err(Error::Overtaken)
+            }
+        })
     })
+}
+
+fn copy(keys: &DeviceKeys) -> DeviceKeys {
+    let (dsk, dxk) = keys.secret_bytes();
+    DeviceKeys::from_secret_bytes(&dsk, *dxk)
 }
 
 #[cfg(test)]
