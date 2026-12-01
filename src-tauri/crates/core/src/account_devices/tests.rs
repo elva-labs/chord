@@ -3,14 +3,16 @@ use crate::account_api::{
     self,
     fake::{
         machine::{id, tokens, World},
+        server::{Gate, Server},
         BASE,
     },
 };
 use crate::account_crypto::{
     device::verify_certificate,
-    wire::{Device, DeviceList, Platform, RegisterDevice},
+    keyring,
+    wire::{AccountKeys, Device, DeviceList, Platform, RegisterDevice},
 };
-use crate::account_signin::{http::Method, Client};
+use crate::account_signin::{http::Method, Client, UnkeptKey};
 use crate::account_store::AccountStore;
 use serde_json::json;
 use std::sync::{Arc, Mutex};
@@ -481,4 +483,154 @@ fn replaced_registrations_left_by_a_registered_machine_are_deleted() {
     let r = w.record();
     assert!(r.superseded.is_empty());
     assert_eq!(r.device(), Some(&id(2)));
+}
+
+/// Serves the account `w` holds keys for, with this machine registered as
+/// device 2 and signed in again as device 3.
+fn signed_in_again(w: &World) -> Server {
+    let server = Server::default();
+    server.serve(&w.fake);
+    let r = w.record();
+    let secrets = r.key().unwrap().derive(&id(1));
+    let listed = w.device(2, "machine");
+    let mut state = server.state();
+    state.keys = Some(AccountKeys {
+        aspk: secrets.aspk(),
+        keyring: keyring::seal(&secrets.kek, &id(1), r.epoch_keys().unwrap()),
+        rotations: Vec::new(),
+    });
+    state.devices.insert(id(2), listed);
+    drop(state);
+    w.store
+        .update(&id(1), |r| {
+            r.set_tokens(tokens(3));
+            Ok(())
+        })
+        .unwrap();
+    server
+}
+
+fn register(client: &Client) -> Result<(), Error> {
+    register_again(
+        client,
+        &crate::account_keys::Keys::Held,
+        "label",
+        Platform::Linux,
+    )
+}
+
+/// Another store and sign-in over the same keychain, as in another
+/// process.
+fn other_client(w: &World) -> Client {
+    Client::new(
+        BASE,
+        w.fake.clone(),
+        AccountStore::new(w.chain.clone(), w.home.path()),
+    )
+    .unwrap()
+}
+
+fn registering(sent: &account_api::fake::Sent) -> bool {
+    sent.method == Method::Post && sent.path() == "/v1/devices"
+}
+
+#[test]
+fn a_machine_removed_while_it_registers_is_signed_out_and_both_ids_go_later() {
+    // Held at the registration, and at the deletion of the preceding id
+    // after the registration went through.
+    let points = [
+        (Method::Post, "/v1/devices".to_string()),
+        (Method::Delete, format!("/v1/devices/{}", id(2))),
+    ];
+    for (method, path) in points {
+        let w = World::new();
+        let server = signed_in_again(&w);
+        let gate = Gate::on(&server, move |sent| {
+            sent.method == method && sent.path() == path
+        });
+        std::thread::scope(|scope| {
+            let client = w.client.clone();
+            let registration = scope.spawn(move || register(&client));
+            gate.reached();
+            // Another machine removes this one.
+            server.state().devices.remove(&id(3));
+            server.state().removed.insert(id(3));
+            gate.release();
+            assert_eq!(
+                registration.join().unwrap(),
+                Err(Error::Api(account_api::Error::DeviceRemoved))
+            );
+        });
+        let r = w.record();
+        assert!(r.tokens().is_none() && r.device_keys().is_none());
+        assert!(r.pending_device.is_none());
+        assert_eq!(r.device(), Some(&id(2)));
+        assert!(r.removed().contains(&id(3)));
+        assert_eq!(r.superseded, vec![id(3)]);
+        // The next sign-in registers its own id and deletes both others.
+        w.store
+            .update(&id(1), |r| {
+                r.set_tokens(tokens(4));
+                Ok(())
+            })
+            .unwrap();
+        register(&w.client).unwrap();
+        let r = w.record();
+        assert_eq!(r.device(), Some(&id(4)));
+        assert!(r.superseded.is_empty());
+        assert!(r.removed().contains(&id(2)) && r.removed().contains(&id(3)));
+        let state = server.state();
+        assert_eq!(state.devices.keys().collect::<Vec<_>>(), vec![&id(4)]);
+        assert_eq!(
+            state.devices[&id(4)].certificate.dsk,
+            r.device_keys().unwrap().dsk_public()
+        );
+    }
+}
+
+#[test]
+fn a_sign_out_while_a_registration_is_out_waits_and_removes_it() {
+    let w = World::new();
+    let server = signed_in_again(&w);
+    let gate = Gate::on(&server, registering);
+    std::thread::scope(|scope| {
+        let client = w.client.clone();
+        let registration = scope.spawn(move || register(&client));
+        gate.reached();
+        let other = other_client(&w);
+        let signing_out = scope.spawn(move || other.sign_out(UnkeptKey::Delete));
+        gate.release();
+        assert_eq!(registration.join().unwrap(), Ok(()));
+        assert!(signing_out.join().unwrap().unwrap().removed);
+    });
+    assert!(w.store.load().unwrap().is_none());
+    let state = server.state();
+    assert!(state.devices.is_empty());
+    assert!(state.removed.contains(&id(2)) && state.removed.contains(&id(3)));
+}
+
+#[test]
+fn keys_retired_while_a_registration_is_out_wait_for_it() {
+    let w = World::new();
+    let server = signed_in_again(&w);
+    let trusted = *w.record().trusted().unwrap();
+    let gate = Gate::on(&server, registering);
+    std::thread::scope(|scope| {
+        let client = w.client.clone();
+        let registration = scope.spawn(move || register(&client));
+        gate.reached();
+        let store = AccountStore::new(w.chain.clone(), w.home.path());
+        let retiring = scope.spawn(move || store.retire_keys(&id(1), &trusted));
+        gate.release();
+        assert_eq!(registration.join().unwrap(), Ok(()));
+        assert_eq!(retiring.join().unwrap(), Ok(()));
+    });
+    // The registration finished first, and the retired keys took its
+    // device keys with them; the id stays, to register again under.
+    let r = w.record();
+    assert!(r.key().is_none() && r.device_keys().is_none());
+    assert!(r.pending_device.is_none() && r.superseded.is_empty());
+    assert_eq!(r.device(), Some(&id(3)));
+    assert_eq!(r.retired().len(), 1);
+    assert!(server.state().devices.contains_key(&id(3)));
 }
