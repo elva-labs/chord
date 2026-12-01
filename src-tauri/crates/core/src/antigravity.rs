@@ -34,6 +34,14 @@ pub const ANTIGRAVITY_DIR: &str = ".gemini";
 /// a server only from its configuration, never from its command line.
 pub const ANTIGRAVITY_NO_TOOLS: &str = "Antigravity CLI reaches Chord's tools only through its own configuration, which does not name them yet, so this session cannot follow a workflow. Set Antigravity CLI up in the settings' Agents tab, or choose another agent for the workflow.";
 
+/// What a conversation of Antigravity CLI started without Chord's tools is
+/// told: its configuration does not name Chord's tool server, which it
+/// reaches only through there.
+#[cfg(not(windows))]
+pub const ANTIGRAVITY_TOOLLESS: &str = "This session runs without Chord's tools: Antigravity CLI reaches them only through its own configuration, which does not name them here. Set Antigravity CLI up in the settings' Agents tab to give its sessions Chord's tools.";
+#[cfg(windows)]
+pub const ANTIGRAVITY_TOOLLESS: &str = "This session runs without Chord's tools, which are not yet available to Antigravity CLI on Windows.";
+
 /// Antigravity CLI's modes, in the order its Shift+Tab goes through them.
 ///
 /// - Default asks before each edit and each command.

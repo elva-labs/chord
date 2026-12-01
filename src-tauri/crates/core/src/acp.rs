@@ -13,7 +13,7 @@
 //! that starts one, its environment, which of the optional methods to use,
 //! the `_meta` it understands, what it does with a prompt sent while a turn
 //! runs, its modes, how it is held to reading only, how it says a turn
-//! failed where the protocol does not.
+//! failed where the protocol does not, and how it reaches Chord's tools.
 //!
 //! A session's instructions go through the profile's `_meta` as the
 //! conversation opens, a resumed one included, or else with its first
@@ -31,7 +31,11 @@
 //! while it reads only, a command that hands the work over while a gate of
 //! its team's run holds it, and a request the driver cannot read or map
 //! to a refusal, or whose shown input may not be what runs. Those are
-//! refused, or cancelled, at once; no path allows what the user did not.
+//! refused, or cancelled, at once. The one request allowed without asking
+//! is a call of one of Chord's own tools that run unasked, from the
+//! conversation itself, where the profile's rule for its tools says so;
+//! it is allowed once, never always. No other path allows what the user
+//! did not.
 //! A request that comes with no turn running, or in one being stopped, is
 //! answered `cancelled` without asking, as is one still open when its
 //! turn stops, when the session stops, or when the agent withdraws it.
@@ -192,6 +196,22 @@ pub struct Profile {
     /// contract must watch it. None where the agent fails a turn only by
     /// an error answer.
     pub failed_text: Option<&'static str>,
+    /// Chord's tools, for an agent that reaches them only through a server
+    /// its own configuration names. None for an agent given none.
+    pub own_tools: Option<OwnTools>,
+}
+
+/// Chord's tools as an agent reaches them through its own configuration.
+#[derive(Debug, Clone, Copy)]
+pub struct OwnTools {
+    /// What a session started without them is told, once.
+    pub without: &'static str,
+    /// Whether a permission request's tool call, of a session that runs
+    /// in the resolved folder given under the core's home given, is for
+    /// one of Chord's tools that runs unasked, by the rule the agent's
+    /// hooks apply in a terminal. Such a request is allowed once by the
+    /// driver; every other is put to the user.
+    pub approves: fn(&Path, &Value, &Path) -> bool,
 }
 
 /// An agent that speaks ACP, as its profile describes it.
@@ -432,6 +452,13 @@ struct AcpDriver {
     /// through the profile's `_meta` as the conversation opens, or else
     /// with its first prompt, where it is taken from until sent.
     instructions: Option<String>,
+    /// The core's home, where calls of Chord's own tools that run unasked
+    /// are allowed by the driver: a session of an agent that reaches them
+    /// through its configuration, given the tool server, under a token.
+    approving: Option<PathBuf>,
+    /// Whether the session was started without Chord's tools, which its
+    /// agent reaches only through a configuration that does not name them.
+    toolless: bool,
     /// The conversation to go on with, where the start resumes one.
     resume: Option<String>,
     rpc: Rpc<Sent>,
@@ -507,6 +534,8 @@ struct AcpDriver {
 
 impl AcpDriver {
     fn new(profile: &'static Profile, launch: &Launch) -> Self {
+        let own_tools = profile.own_tools.is_some();
+        let given_tools = launch.tool_server.is_some();
         Self {
             profile,
             project: dunce::canonicalize(launch.project)
@@ -515,6 +544,12 @@ impl AcpDriver {
                 .instructions
                 .filter(|text| !text.trim().is_empty())
                 .map(str::to_string),
+            approving: launch
+                .home
+                .filter(|_| own_tools && given_tools)
+                .filter(|_| launch.token.is_some_and(|token| !token.trim().is_empty()))
+                .map(Path::to_path_buf),
+            toolless: own_tools && !given_tools,
             resume: launch
                 .resume
                 .then(|| launch.session.map(str::to_string))
@@ -670,6 +705,12 @@ impl AcpDriver {
         let ready = self.ready_event();
         out.events.push(ready);
         self.told = Some(self.settings());
+        if let Some(tools) = self.profile.own_tools.filter(|_| self.toolless) {
+            out.events.push(Event::Notice {
+                level: NoticeLevel::Warning,
+                message: tools.without.to_string(),
+            });
+        }
     }
 
     /// The value a setting is to be put on as the session opens, where it
@@ -1819,6 +1860,10 @@ impl AcpDriver {
             self.turn_down(acp_rpc::answer(&id, options.refusal()), why, out);
             return;
         }
+        if let Some(allow) = self.approved(call, foreign, &options) {
+            out.writes.push(acp_rpc::answer(&id, allow));
+            return;
+        }
         if self.asked.len() >= ASKED_KEEP {
             let why = format!(
                 "{label} asked to use {tool} while {ASKED_KEEP} of its requests wait for you, so Chord refused it."
@@ -1864,6 +1909,20 @@ impl AcpDriver {
                 },
             },
         );
+    }
+
+    /// The answer that allows a request once without asking, for a call of
+    /// one of Chord's own tools that runs unasked, as the profile's rule
+    /// says, from the conversation itself and not a subagent's. None where
+    /// the request is put to the user, or where it offers no way to allow
+    /// it once: one that would allow always is never chosen for the user.
+    fn approved(&self, call: &Value, foreign: bool, options: &asks::Options) -> Option<Value> {
+        let tools = self.profile.own_tools?;
+        let home = self.approving.as_deref().filter(|_| !foreign)?;
+        if !(tools.approves)(home, call, &self.project) {
+            return None;
+        }
+        options.answer(Choice::Allow)
     }
 
     fn question(&mut self, id: Value, params: &Value, out: &mut Reading) {
