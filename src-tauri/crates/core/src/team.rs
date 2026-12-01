@@ -203,7 +203,7 @@ fn is_word(text: &str) -> bool {
 }
 
 fn check_model(owner: &str, model: &Model) -> Result<(), String> {
-    workflow::check_harness(&crate::adapter::agent_ids(), owner, &model.harness)?;
+    workflow::check_harness(&crate::adapter::heard_ids(), owner, &model.harness)?;
     if !is_word(&model.model) {
         return Err(format!(
             "{owner} names a model that is one word, {LONGEST_WORD} characters at most, not {:?}",
@@ -940,7 +940,19 @@ mod tests {
         assert!(with(
             |v| v[1]["members"][0]["models"] = json!([{ "harness": "gpt", "model": "x" }])
         )
-        .is_err());
+        .unwrap_err()
+        .contains(&format!(
+            "which is one of {}",
+            crate::adapter::heard_ids().join(", ")
+        )));
+        // A member runs on a harness whose turns are heard, as a workflow's
+        // steps do, which Antigravity CLI's are off Windows.
+        assert_eq!(
+            with(|v| v[1]["members"][0]["models"] =
+                json!([{ "harness": "antigravity", "model": "gemini-4-neon" }]))
+            .is_ok(),
+            !cfg!(windows)
+        );
         assert!(with(|v| v[1]["gates"]
             .as_array_mut()
             .unwrap()
