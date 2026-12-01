@@ -733,7 +733,7 @@
       answer: said, and sent only on a second Enter. */
   let digit = $state<string | null>(null);
   /** A message sent now would settle a question the agent waits on. */
-  let closesQuestion = $derived(harness === "claude-code" && questionsAMessageAnswers(link).length > 0);
+  let closesQuestion = $derived(capsOf(harness).messageClosesQuestions && questionsAMessageAnswers(link).length > 0);
 
   $effect(() => {
     if (reading === 0 && held && !link.restarting && link.goingBack === null) {

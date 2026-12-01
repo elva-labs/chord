@@ -1658,6 +1658,7 @@ function newFigure(key: string): { said: string } | null {
   const found = atRest(key);
   if (found === null || found.link.restarting) return null;
   const { session, link } = found;
+  if (!capsOf(session.agent).compactsAtFigure) return null;
   if (link.conversation.tasks.some((task) => task.status === "running" && !task.ambient)) return null;
   if (wakeUpPending(link.conversation)) return null;
   // A run that went on from notes and has not been briefed yet takes its

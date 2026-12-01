@@ -4037,6 +4037,22 @@ describe("a running Claude Code session whose figure to compact at changed", () 
     expect(stops()).toHaveLength(0);
   });
 
+  it("gives no figure to a harness that does not compact at one, nor starts it again when the figure changes", async () => {
+    compactAt.own = 400_000;
+    const session = create(PROJECT, null, "antigravity" as HarnessId, null, null, null, null, undefined, "integrated");
+    await launch(session.key);
+    const handle = handleOf(session.key)!;
+    expect(starts()[0].options.compactAt).toBeUndefined();
+    send(session.key, "first");
+    fake.turn(handle, "done");
+    await settled();
+    compactAt.own = 300_000;
+    send(session.key, "next");
+    await settled();
+    expect(starts()).toHaveLength(1);
+    expect(sends().at(-1)).toMatchObject({ id: handle, text: "next" });
+  });
+
   it("starts the run again as a resume with the new figure before the next message, which goes to the new run", async () => {
     const { key, handle, session } = await resting();
     expect(starts()[0].options.compactAt).toBeUndefined();
