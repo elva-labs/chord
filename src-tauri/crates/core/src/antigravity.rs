@@ -323,6 +323,10 @@ impl AgentAdapter for Antigravity {
     fn records(&self) -> Option<&'static dyn crate::records::Records> {
         Some(&crate::records::ANTIGRAVITY_RECORDS)
     }
+
+    fn limits(&self) -> Option<&'static dyn crate::limits::Reader> {
+        Some(&crate::limits::ANTIGRAVITY_LIMITS)
+    }
 }
 
 /// What a resumed conversation is first prompted with: a workflow's

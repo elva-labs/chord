@@ -43,6 +43,7 @@ pub mod antigravity;
 pub mod antigravity_history;
 pub mod antigravity_index;
 pub mod antigravity_install;
+pub mod antigravity_limits;
 pub mod antigravity_pty;
 pub mod api;
 pub mod browser;

@@ -204,6 +204,28 @@ describe("asking for the figures", () => {
     expect(worked().at(-1)).toBe(false);
   });
 
+  it("says when a turn of the account last ended in this run, and nothing before one has", async () => {
+    sessions.all = [session("a", { account: "Work", working: false })];
+    lookAtWork(sessions.all);
+    const ended = () => asked.filter((options) => options.read).map((options) => options.turnEnded);
+    stop = followLimits();
+    await settle();
+    // Never at work: no turn has ended.
+    expect(ended()).toEqual([undefined]);
+    sessions.all[0].working = true;
+    lookAtWork(sessions.all);
+    window.dispatchEvent(new Event("pointermove"));
+    await vi.advanceTimersByTimeAsync(ASK_EVERY);
+    // At work: the turn has not ended yet.
+    expect(ended().at(-1)).toBeUndefined();
+    sessions.all[0].working = false;
+    lookAtWork(sessions.all);
+    const stoppedAt = Math.floor(Date.now() / 1000);
+    window.dispatchEvent(new Event("pointermove"));
+    await vi.advanceTimersByTimeAsync(ASK_EVERY);
+    expect(ended().at(-1)).toBe(stoppedAt);
+  });
+
   it("asks for nothing once the window has been left alone a long while, and at once when it is used again", async () => {
     sessions.all = [session("a", { account: "Work" })];
     stop = followLimits();

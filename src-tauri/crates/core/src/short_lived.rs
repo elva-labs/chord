@@ -4,11 +4,12 @@
 //! Some of what the workbench reads needs no session of the agent's
 //! running: a Codex thread's history, an account's limits. For each read
 //! the agent's binary is started on its own, in a process group of its
-//! own, with its errors dropped. Its output is read a line at a time on a
-//! thread of its own, and every wait on it is held to one deadline for the
-//! whole read. Once it is dropped, its input is closed, which ends it, and
-//! whatever is left in its group is killed a little later, Codex or Claude
-//! Code too if it has not ended by then, without anyone waiting for that.
+//! own, with its errors dropped unless they are asked for. Its output is
+//! read a line at a time on a thread of its own, and every wait on it is
+//! held to one deadline for the whole read. Once it is dropped, its input
+//! is closed, which ends it, and whatever is left in its group is killed a
+//! little later, Codex or Claude Code too if it has not ended by then,
+//! without anyone waiting for that.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -59,14 +60,34 @@ impl ShortLived {
     /// ends by `deadline`. `answered` names the request a line too long to
     /// read answers, from the start of that line.
     pub(crate) fn start(
+        command: Command,
+        deadline: Instant,
+        answered: fn(&[u8]) -> Option<i64>,
+    ) -> Result<Self, String> {
+        Self::spawn(command, deadline, answered, false)
+    }
+
+    /// As [`ShortLived::start`], with the lines of its errors read as well,
+    /// among those of its output, for a process that says only there what
+    /// keeps it from answering.
+    pub(crate) fn start_with_errors(command: Command, deadline: Instant) -> Result<Self, String> {
+        Self::spawn(command, deadline, |_| None, true)
+    }
+
+    fn spawn(
         mut command: Command,
         deadline: Instant,
         answered: fn(&[u8]) -> Option<i64>,
+        errors: bool,
     ) -> Result<Self, String> {
         command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null());
+            .stderr(if errors {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            });
         #[cfg(unix)]
         {
             use std::os::unix::process::CommandExt;
@@ -82,6 +103,10 @@ impl ShortLived {
             }
         };
         let (sender, lines) = mpsc::channel();
+        if let Some(stderr) = child.stderr.take() {
+            let sender = sender.clone();
+            std::thread::spawn(move || read_lines(stderr, &sender, answered));
+        }
         std::thread::spawn(move || read_lines(stdout, &sender, answered));
         Ok(Self {
             child: Some(child),
@@ -99,6 +124,12 @@ impl ShortLived {
             .and_then(|_| stdin.write_all(b"\n"))
             .and_then(|_| stdin.flush())
             .map_err(|e| e.to_string())
+    }
+
+    /// Closes the process's input, for a process that reads it to its end
+    /// before it answers.
+    pub(crate) fn close_input(&mut self) {
+        self.stdin.take();
     }
 
     /// The next line of the process's output, waiting for it no later than

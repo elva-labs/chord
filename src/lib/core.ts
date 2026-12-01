@@ -1034,6 +1034,10 @@ export interface AccountLimitsOptions {
       nothing of, as when a window has started over: they are read again
       where the newest is older. */
   since?: number;
+  /** When a turn of a session of the account last ended in this run, in
+      seconds since the epoch. A harness whose read would start a sign-in
+      where the account has none is read only once one has. */
+  turnEnded?: number;
 }
 
 /** A transition reported by an agent hook or session log, by session id:
