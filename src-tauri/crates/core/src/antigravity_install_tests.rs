@@ -1,4 +1,6 @@
+#[cfg(unix)]
 use std::collections::HashMap;
+#[cfg(unix)]
 use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
@@ -23,6 +25,7 @@ fn payload(event: &str, pick: impl Fn(&Value) -> bool) -> Value {
 
 /// A scratch home with `agy` on the PATH the install is given, and a
 /// project folder in it.
+#[cfg(unix)]
 fn fixture(label: &str) -> (Scratch, PathBuf, HashMap<String, String>) {
     let home = Scratch::new(label);
     let bin = home.join("bin");
@@ -36,6 +39,7 @@ fn fixture(label: &str) -> (Scratch, PathBuf, HashMap<String, String>) {
 
 /// The daemon here: a stand-in that says what it was asked and what it
 /// read, so a command is seen to reach it.
+#[cfg(unix)]
 fn with_daemon(home: &Path) {
     let daemon = daemon_path(home);
     std::fs::create_dir_all(daemon.parent().unwrap()).unwrap();
@@ -46,6 +50,7 @@ fn with_daemon(home: &Path) {
     .unwrap();
 }
 
+#[cfg(unix)]
 fn install(home: &Path, folder: &Path, env: &HashMap<String, String>) {
     let ctx = InstallCtx {
         home,
@@ -58,6 +63,7 @@ fn install(home: &Path, folder: &Path, env: &HashMap<String, String>) {
         .unwrap();
 }
 
+#[cfg(unix)]
 fn installed(home: &Path, folder: &Path, env: &HashMap<String, String>) -> bool {
     let ctx = InstallCtx {
         home,

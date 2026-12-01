@@ -1,12 +1,19 @@
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(unix)]
+use std::path::PathBuf;
+#[cfg(unix)]
 use std::time::{Duration, Instant};
 
+#[cfg(unix)]
 use portable_pty::{native_pty_system, PtySize};
 
 use super::*;
+#[cfg(unix)]
 use crate::adapter::ExtrasCtx;
-use crate::adapter::{adapter_for, Surface, NO_EXTRAS};
+#[cfg(unix)]
+use crate::adapter::Surface;
+use crate::adapter::{adapter_for, NO_EXTRAS};
 use crate::scratch::Scratch;
 
 /// A stand-in for `agy` that writes its arguments, one a line, and its
