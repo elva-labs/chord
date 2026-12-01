@@ -94,6 +94,7 @@ const UNDESCRIBED: HarnessCaps = {
   integrated: false,
   mintsOwnId: false,
   turnSource: "hooks",
+  heard: false,
   reportsMode: false,
   filesBack: false,
   restartsOnGoingBack: false,

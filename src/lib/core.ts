@@ -37,6 +37,10 @@ export interface HarnessCaps {
   /** Where a terminal session's turns are heard from: the hooks Chord
       installs, where heard, or a log of the harness's own that the core reads. */
   turnSource: "hooks" | "log";
+  /** Chord installs into a project what lets it hear a terminal session's
+      turns end there and reach Chord's tools. Only a harness that is heard
+      is started by another session or named by a workflow. */
+  heard: boolean;
   /** Its hooks say the permission mode a terminal session runs in. */
   reportsMode: boolean;
   /** Going back in a conversation can put its files back as they were. */

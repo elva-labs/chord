@@ -903,7 +903,7 @@ pub fn settings_change_tool() -> Value {
                     "description": "A whole workflow that replaces the one of its name or adds one: a name, the orchestrator's model, and steps in order. The settings tool says what a step holds and what each field takes.",
                     "properties": {
                         "name": { "type": "string" },
-                        "orchestrator": { "type": "object", "properties": { "agent": { "type": "string", "enum": crate::adapter::agent_ids() }, "model": { "type": "string" } }, "required": ["agent", "model"] },
+                        "orchestrator": { "type": "object", "properties": { "agent": { "type": "string", "enum": crate::adapter::heard_ids() }, "model": { "type": "string" } }, "required": ["agent", "model"] },
                         "steps": { "type": "array", "items": { "type": "object" } }
                     },
                     "required": ["name", "orchestrator", "steps"]
@@ -1071,7 +1071,7 @@ pub fn start_tool() -> Value {
                 "project": { "type": "string", "description": "The project's path, as the projects tool gives it." },
                 "prompt": { "type": "string", "description": "What the session is to do, whole: it knows nothing of this conversation. Never a placeholder to fill in with send afterwards, and nothing of your own housekeeping: no session links, attribution lines or footers, since every session reads the user's instruction files as you do. Every session is asked to end with a short report, so the prompt need not ask for one." },
                 "name": { "type": "string", "description": "A few words naming the work, the way a commit subject reads: the session's row and its worktree take the name." },
-                "harness": harness_schema(&crate::adapter::harnesses()),
+                "harness": harness_schema(&crate::adapter::heard_harnesses()),
                 "agent": { "type": "string", "description": "An agent of the user's for the session to work as, by its title, such as Reviewer: the session is told the agent's description ahead of the prompt, reads only where the agent does, and runs on the agent's model and effort unless the start or its step names another harness or model. Only for a harness that runs as a conversation in Chord; a title there is no agent of is refused with the ones there are. Left out, the session works as none. A harness's name, claude-code or codex, is still read as harness for one more release." },
                 "model": { "type": "string", "description": "The model to run the session on, by the name the harness takes on its command line: an alias such as sonnet or opus, or a model's full name. The harness is named with it, since a model's name belongs to one harness. Chosen here, before the session's first turn, rather than sent to it afterwards. The harness's own default when left out." },
                 "effort": { "type": "string", "description": "The effort to run the session at, by the name the harness takes, such as low, high or xhigh, from its first turn. Needs the harness, like model; the nearest lower one where the model takes none such, which the answer says. The agent's own, else the account's, when left out." },
@@ -5492,7 +5492,7 @@ mod tests {
     }
 
     #[test]
-    fn the_harnesses_a_start_and_a_workflow_name_are_the_ones_described() {
+    fn the_harnesses_a_start_and_a_workflow_name_are_the_ones_heard() {
         let mut harnesses = crate::adapter::harnesses();
         harnesses.push(crate::adapter::Harness {
             caps: crate::adapter::CODEX_HARNESS.caps,
@@ -5505,14 +5505,15 @@ mod tests {
             .unwrap()
             .starts_with("Which harness to run the session in, Claude Code, Codex or Gemini CLI."));
 
+        // Only the heard harnesses are named by a start or a workflow.
         assert_eq!(
             start_tool()["inputSchema"]["properties"]["harness"],
-            harness_schema(&crate::adapter::harnesses())
+            harness_schema(&crate::adapter::heard_harnesses())
         );
         assert_eq!(
             settings_change_tool()["inputSchema"]["properties"]["workflow"]["properties"]
                 ["orchestrator"]["properties"]["agent"]["enum"],
-            json!(crate::adapter::agent_ids())
+            json!(["claude-code", "codex"])
         );
     }
 }

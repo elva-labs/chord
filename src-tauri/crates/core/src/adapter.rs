@@ -40,6 +40,17 @@ pub struct Caps {
     pub mints_own_id: bool,
     /// Where a terminal session's turns are heard from.
     pub turn_source: TurnSource,
+    /// Chord installs into a project what lets it hear a terminal session's
+    /// turns end there and lets the session reach Chord's tools: the hooks
+    /// for a harness whose turns are heard from them, and the tool server.
+    /// Only a harness that is heard is started by another session or named
+    /// by a workflow, since the starter waits on its turns and is answered
+    /// through those tools.
+    ///
+    /// It is said in the description, not read from whether the harness
+    /// has an installer, because the window decides by the description
+    /// alone; a test holds the two to each other.
+    pub heard: bool,
     /// Its hooks say the permission mode a terminal session runs in.
     pub reports_mode: bool,
     /// Going back in a conversation can put its files back as they were.
@@ -89,6 +100,7 @@ impl Caps {
         integrated: false,
         mints_own_id: false,
         turn_source: TurnSource::Hooks,
+        heard: false,
         reports_mode: false,
         files_back: false,
         restarts_on_going_back: false,
@@ -1223,6 +1235,7 @@ pub static CLAUDE_CODE_HARNESS: Harness = Harness {
         integrated: true,
         mints_own_id: false,
         turn_source: TurnSource::Hooks,
+        heard: true,
         reports_mode: true,
         files_back: true,
         restarts_on_going_back: true,
@@ -1452,6 +1465,7 @@ pub static CODEX_HARNESS: Harness = Harness {
         integrated: true,
         mints_own_id: true,
         turn_source: TurnSource::Log,
+        heard: true,
         reports_mode: false,
         files_back: false,
         restarts_on_going_back: false,
@@ -1645,6 +1659,41 @@ pub fn agent_ids() -> Vec<&'static str> {
     adapters().map(|adapter| adapter.id()).collect()
 }
 
+/// The harnesses whose turns Chord can hear, described, in the order they
+/// are offered: the ones another session starts and a workflow names.
+pub fn heard_harnesses() -> Vec<Harness> {
+    harnesses()
+        .into_iter()
+        .filter(|harness| harness.caps.heard)
+        .collect()
+}
+
+/// The ids of [`heard_harnesses`].
+pub fn heard_ids() -> Vec<&'static str> {
+    heard_harnesses()
+        .into_iter()
+        .map(|harness| harness.id)
+        .collect()
+}
+
+/// Why a session of `harness`, whose turns Chord cannot hear, is not
+/// started by another session nor named by a workflow.
+pub fn unheard(harness: &Harness) -> String {
+    let heard: Vec<&str> = heard_harnesses()
+        .iter()
+        .map(|harness| harness.product)
+        .collect();
+    let choose = match heard.split_last() {
+        None => String::new(),
+        Some((last, [])) => format!(" Choose {last}."),
+        Some((last, rest)) => format!(" Choose {} or {last}.", rest.join(", ")),
+    };
+    format!(
+        "Chord cannot hear when a turn of {} ends and gives it none of its tools, so no session can start it or wait on it, and a workflow cannot name it.{choose}",
+        harness.product
+    )
+}
+
 /// The agents whose sessions can run integrated: the ones whose adapter
 /// drives them in messages. Asked here alone, so the settings, the window
 /// and every start agree.
@@ -1744,7 +1793,22 @@ mod tests {
         for adapter in adapters() {
             assert_eq!(adapter.id(), adapter.harness().id);
             assert_eq!(adapter_for(adapter.id()).unwrap().id(), adapter.id());
+            assert_eq!(
+                adapter.caps().heard,
+                adapter.installer().is_some(),
+                "{}",
+                adapter.id()
+            );
         }
+    }
+
+    #[test]
+    fn only_a_harness_whose_turns_are_heard_is_offered_to_another_session() {
+        assert_eq!(heard_ids(), vec!["claude-code", "codex"]);
+        assert_eq!(
+            unheard(&MADE_UP_HARNESS),
+            "Chord cannot hear when a turn of Gemini CLI ends and gives it none of its tools, so no session can start it or wait on it, and a workflow cannot name it. Choose Claude Code or Codex."
+        );
     }
 
     #[test]
