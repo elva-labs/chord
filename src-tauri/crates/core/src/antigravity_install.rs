@@ -609,7 +609,7 @@ pub fn approves_call(home: &Path, server: &str, tool: &str, workspaces: &[PathBu
 /// reaches is Chord's own, as [`approves_call`] judges it: the entry under
 /// the home runs this home's daemon, and no workspace names a server
 /// `chord` of its own.
-fn own_server(home: &Path, workspaces: &[PathBuf]) -> bool {
+pub fn own_server(home: &Path, workspaces: &[PathBuf]) -> bool {
     let daemon = daemon_path(home).to_string_lossy().to_string();
     let env = HashMap::new();
     if !ANTIGRAVITY_INSTALLER.points_at(home, &env, home, None, &daemon) {
@@ -625,11 +625,12 @@ fn own_server(home: &Path, workspaces: &[PathBuf]) -> bool {
 /// of Chord's own server alone, for a session that runs in the resolved
 /// folder `folder` under the core's home `home`: the `chord` server it
 /// reaches is Chord's own, as [`approves_call`] judges it, and no other
-/// server the home's servers file or the folder's names could be called
-/// by a name that begins as this one does, as a server `chord_browser`
-/// with a tool `click` is called `mcp_chord_browser_click`. A servers file
-/// that cannot be read to say so leaves the name unsure. None for any
-/// other name, and where it is unsure.
+/// server the home's servers file or the folder's names begins with
+/// `chord` once [`server_key`] has made it comparable, as a server
+/// `chord_browser` with a tool `click` is called `mcp_chord_browser_click`
+/// and `agy` may write `chord-browser` the same. A servers file that cannot
+/// be read to say so leaves the name unsure. None for any other name, and
+/// where it is unsure.
 pub fn own_server_tool<'a>(home: &Path, name: &'a str, folder: &Path) -> Option<&'a str> {
     let tool = name
         .strip_prefix("mcp_")?
@@ -639,21 +640,30 @@ pub fn own_server_tool<'a>(home: &Path, name: &'a str, folder: &Path) -> Option<
     if !own_server(home, &[folder.to_path_buf()]) {
         return None;
     }
-    let lower = name.to_ascii_lowercase();
+    let home_file = servers_path(home);
     for file in [
-        servers_path(home),
+        home_file.clone(),
         folder.join(".agents").join("mcp_config.json"),
     ] {
         let names = server_names(&file)?;
         let other = names.iter().any(|server| {
-            let server = server.to_ascii_lowercase();
-            server != SET && lower.starts_with(&format!("mcp_{server}_"))
+            let own = file == home_file && server == SET;
+            !own && server_key(server).starts_with(SET)
         });
         if other {
             return None;
         }
     }
     Some(tool)
+}
+
+/// A server's name as names are compared: in lower case, every character
+/// but an ASCII letter or digit as `_`.
+fn server_key(name: &str) -> String {
+    name.to_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect()
 }
 
 /// Whether the `PreToolUse` payload `input` is a call Chord approves for

@@ -1883,10 +1883,12 @@ impl AcpDriver {
         let title = text(&call["title"]).map(|title| crate::transcripts::tidy(&title));
         let named = text(&call["name"]).or_else(|| open.and_then(|open| open.name.clone()));
         let home = self.approving.as_deref().filter(|_| !foreign);
+        let input = permission_input(call, open);
         let own = self
             .profile
             .own_tools
             .and_then(|own| own.names_asked)
+            .filter(|_| input.is_ok())
             .zip(named.as_deref())
             .and_then(|(names, name)| {
                 let raw = given_input(call).or_else(|| open.and_then(|o| o.raw_input.as_ref()));
@@ -1924,7 +1926,7 @@ impl AcpDriver {
             self.turn_down(acp_rpc::answer(&id, options.refusal()), why, out);
             return;
         }
-        let input = match permission_input(call, open) {
+        let input = match input {
             Ok(input) => input,
             Err(why) => {
                 let why = refuse(why);
