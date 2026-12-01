@@ -1,6 +1,6 @@
 use super::*;
 use crate::account_api::fake::machine::{id, tokens};
-use crate::account_api::fake::server::Server;
+use crate::account_api::fake::server::{Gate, Server};
 use crate::account_api::fake::{Fake, BASE};
 use crate::account_crypto::device::{certify, verify_certificate, DeviceKeys};
 use crate::account_crypto::envelope::seal_label;
@@ -981,42 +981,6 @@ fn a_pairing_is_answered_once_whatever_the_server_says_of_it() {
         Err(Error::AlreadyAnswered)
     );
     assert_eq!(answers(), 1);
-}
-
-/// Holds the first request `matches` picks until released, with no lock
-/// held, so that another thread can go on meanwhile.
-struct Gate {
-    reached: std::sync::mpsc::Receiver<()>,
-    release: std::sync::mpsc::Sender<()>,
-}
-
-impl Gate {
-    fn on(
-        server: &Server,
-        matches: impl Fn(&crate::account_api::fake::Sent) -> bool + Send + Sync + 'static,
-    ) -> Gate {
-        let (reach, reached) = std::sync::mpsc::channel();
-        let (release, released) = std::sync::mpsc::channel::<()>();
-        let held = std::sync::Mutex::new(Some((reach, released)));
-        server.hook(move |sent| {
-            if matches(sent) {
-                let taken = held.lock().unwrap().take();
-                if let Some((reach, released)) = taken {
-                    reach.send(()).unwrap();
-                    released.recv().unwrap();
-                }
-            }
-        });
-        Gate { reached, release }
-    }
-
-    fn reached(&self) {
-        self.reached.recv().unwrap();
-    }
-
-    fn release(&self) {
-        self.release.send(()).unwrap();
-    }
 }
 
 fn api_of(machine: &Machine, fake: &Fake) -> crate::account_api::Api {
