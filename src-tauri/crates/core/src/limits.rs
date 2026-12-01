@@ -29,8 +29,7 @@
 //! as Antigravity CLI's does, is read only once a session of the account
 //! has ended a turn in this run, which it could not have done without a
 //! login, and never before. A read that finds no login holds back every
-//! later one until another turn of the account ends, or the user asks for
-//! the figures again.
+//! later one until another turn of the account ends.
 //!
 //! A read that fails says why as a kind, which the window words: no login,
 //! a login with no plan limits, no directory for the account, no binary,
@@ -39,6 +38,12 @@
 //! of each account is kept in memory, not in the file, beside when the
 //! failures hold the next read back to and what it waits on, until a read
 //! works.
+//!
+//! The user may ask for one read of an account now. It skips the hold of
+//! failed reads and the figures' freshness, and nothing else: it is refused
+//! while a read of the account is under way, within a minute of the newest
+//! read's end, and wherever a read waits on a turn, so it never starts a
+//! sign-in the schedule would not.
 //!
 //! What an integrated session's agent reports reaches the same figures on
 //! the way to the window, so the figures of an account a session reads as
@@ -211,13 +216,32 @@ pub struct ReadState {
     pub waits: Option<Wait>,
 }
 
+/// Why a read by hand was not made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Refused {
+    /// A read of the account is under way.
+    Reading,
+    /// The newest read ended under a minute ago.
+    Soon,
+    /// The read waits for a turn of the account to end.
+    Turn,
+}
+
+/// What a read by hand comes to: the figures then held, or why none was
+/// made.
+pub type Refreshed = Result<Option<Event>, Refused>;
+
 /// The figures held for an account and where its reads stand, as the
-/// window is told them.
+/// window is told them, with why a read by hand was not made where it was
+/// asked for and refused.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Told {
     pub limits: Option<Event>,
     pub state: ReadState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refused: Option<Refused>,
 }
 
 /// What a read of an account's limits waits on before it is made.
@@ -896,14 +920,52 @@ impl Limits {
         self.held(agent, dir)
     }
 
-    /// Lets the next read of the account be made at once, as when the user
-    /// asks for its figures: what held it back after failed reads, or one
-    /// that found no login, no longer does. A read that waits on a turn
-    /// still waits for one.
-    pub fn refresh(&self, agent: &str, dir: &Path) {
-        if let Some(account) = self.state().accounts.get_mut(&key(agent, dir)) {
-            account.failures = 0;
-            account.signed_out_at = None;
+    /// Reads the account's limits now, as when the user asks for them: past
+    /// what holds the next read back after failed ones, and however fresh
+    /// the figures held are. It is refused while a read of the account is
+    /// under way, within [`REFRESH_AFTER`] of the newest read's end, and
+    /// where `login` does not let a read be made: a read that waits on a
+    /// turn waits for one all the same, and one that found no login is not
+    /// made again until a turn ends. A read by hand that fails is one more
+    /// failure, as a read the poll made would be.
+    pub fn refresh(
+        &self,
+        agent: &str,
+        dir: &Path,
+        login: Login,
+        read: impl FnOnce() -> Result<Event, Unread>,
+    ) -> Refreshed {
+        let key = key(agent, dir);
+        let refused = |account: &Account, now: u64| {
+            if account.reading {
+                Some(Refused::Reading)
+            } else if !account.signed_in(login) {
+                Some(Refused::Turn)
+            } else if account.refresh_at().is_some_and(|at| now < at) {
+                Some(Refused::Soon)
+            } else {
+                None
+            }
+        };
+        {
+            let mut state = self.state();
+            let now = (self.clock)();
+            let account = state.accounts.entry(key.clone()).or_default();
+            account.note(login);
+            if let Some(why) = refused(account, now) {
+                return Err(why);
+            }
+            account.reading = true;
+        }
+        // The account is marked as being read, which the second look is
+        // not to count.
+        let ready = |account: &Account, now: u64| {
+            account.signed_in(login) && account.refresh_at().is_none_or(|at| now >= at)
+        };
+        if self.made(&key, ready, read) {
+            Ok(self.held(agent, dir))
+        } else {
+            Err(Refused::Soon)
         }
     }
 

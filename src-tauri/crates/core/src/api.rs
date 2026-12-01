@@ -1964,6 +1964,35 @@ impl Core {
         Some(crate::limits::Told {
             limits,
             state: self.limits.state_of(agent, &account.dir, account.login),
+            refused: None,
+        })
+    }
+
+    /// Reads an agent's account's limits on this machine now, as the user
+    /// asks, within the bounds the limits module sets a read by hand: the
+    /// figures then held and where the reads stand, with why no read was
+    /// made where none was. A read that would start a sign-in is never made
+    /// by hand where the scheduled one would not be. None for an agent
+    /// whose limits are not read here.
+    pub fn refresh_limits(
+        &self,
+        agent: &str,
+        config_dir: Option<&str>,
+        turn_ended: Option<u64>,
+    ) -> Option<crate::limits::Told> {
+        let environment = env::environment();
+        let account = self.limits_account(agent, config_dir, turn_ended, &environment.vars)?;
+        let refreshed = self.limits.refresh(agent, &account.dir, account.login, || {
+            self.read_limits(agent, &account, &environment.vars)
+        });
+        let (limits, refused) = match refreshed {
+            Ok(limits) => (limits, None),
+            Err(refused) => (self.limits.held(agent, &account.dir), Some(refused)),
+        };
+        Some(crate::limits::Told {
+            limits,
+            state: self.limits.state_of(agent, &account.dir, account.login),
+            refused,
         })
     }
 
@@ -5518,8 +5547,8 @@ mod tests {
     }
 
     /// A harness whose read would start a sign-in is read only once a turn
-    /// of the account has ended, and is given the account's directory
-    /// though the account names none.
+    /// of the account has ended, by hand as on the schedule, and is given
+    /// the account's directory though the account names none.
     #[test]
     fn a_read_that_could_start_a_sign_in_waits_for_a_turn_and_is_given_the_directory() {
         adapter::added::add(&FIXED);
@@ -5533,6 +5562,12 @@ mod tests {
             core.account_limits("signing", None, true, true, None, None),
             None
         );
+        assert_eq!(reads(), 0);
+        // Nor by hand: the refresh is refused, and says what it waits on.
+        let told = core.refresh_limits("signing", None, None).unwrap();
+        assert_eq!(told.refused, Some(crate::limits::Refused::Turn));
+        assert_eq!(told.state.waits, Some(crate::limits::Wait::Turn));
+        assert_eq!(told.limits, None);
         assert_eq!(reads(), 0);
         let read = core.account_limits("signing", None, true, true, None, Some(1));
         assert_eq!(reads(), 1);

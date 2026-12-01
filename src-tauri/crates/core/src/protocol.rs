@@ -217,6 +217,16 @@ struct AccountLimitsParams {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct RefreshLimitsParams {
+    agent: String,
+    #[serde(default)]
+    config_dir: Option<String>,
+    #[serde(default)]
+    turn_ended: Option<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct IntegratedHistoryParams {
     agent: String,
     project: PathBuf,
@@ -931,6 +941,10 @@ pub fn dispatch(
                 ))
             }
         }
+        "refresh_limits" => {
+            let p: RefreshLimitsParams = parse(params)?;
+            value(core.refresh_limits(&p.agent, p.config_dir.as_deref(), p.turn_ended))
+        }
         "integrated_stop" => {
             let p: IdParams = parse(params)?;
             core.integrated_stop(&p.id)?;
@@ -1407,6 +1421,15 @@ mod tests {
             asked(json!({ "agent": "nobody", "state": true })),
             Value::Null
         );
+        // A read by hand of an agent with no limits answers nothing.
+        let refreshed = dispatch(
+            &core,
+            "refresh_limits",
+            json!({ "agent": "nobody" }),
+            no_output,
+        )
+        .unwrap();
+        assert_eq!(refreshed, Value::Null);
     }
 
     #[test]

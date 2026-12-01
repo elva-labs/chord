@@ -612,6 +612,36 @@ async fn account_limits(
     .await
 }
 
+/// Reads an account's usage limits on the machine the project is on now,
+/// as the user asks: once a minute at most, never beside a read under way,
+/// and never where a read would start a sign-in. The figures and where the
+/// account's reads stand, with why no read was made where none was. Null
+/// where the agent's limits are not read.
+#[tauri::command]
+async fn refresh_limits(
+    core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    project: String,
+    agent: String,
+    config_dir: Option<String>,
+    turn_ended: Option<u64>,
+) -> Result<Value, String> {
+    let core = Arc::clone(&core);
+    let remotes = Arc::clone(&remotes);
+    blocking(move || match route(&project) {
+        Route::Local(_) => value(core.refresh_limits(&agent, config_dir.as_deref(), turn_ended)),
+        Route::Remote { host, .. } => remotes.connection(&host)?.call(
+            "refresh_limits",
+            json!({
+                "agent": agent,
+                "configDir": config_dir,
+                "turnEnded": turn_ended,
+            }),
+        ),
+    })
+    .await
+}
+
 /// The models Codex offers the account whose configuration directory is
 /// given, read on the machine the project is on.
 #[tauri::command]
@@ -2940,6 +2970,7 @@ pub fn run() {
             codex_models,
             codex_profiles,
             account_limits,
+            refresh_limits,
             integrated_rewind_points,
             integrated_rewind_preview,
             integrated_rewind,

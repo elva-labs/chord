@@ -1207,11 +1207,127 @@ fn a_read_that_found_no_login_is_not_retried_until_a_turn_ends() {
     assert_eq!(starts(&dir), 2);
 }
 
-// ---- where the reads stand ----
+/// Refreshes an Antigravity CLI account through its reader and the
+/// stand-in, with the latest turn of the account ended at `turn_ended`.
+#[cfg(unix)]
+fn refresh_agy(
+    limits: &Limits,
+    dir: &Path,
+    vars: &HashMap<String, String>,
+    turn_ended: Option<u64>,
+) -> Refreshed {
+    let account = dir.join("home/.gemini");
+    limits.refresh(
+        "antigravity",
+        &account,
+        Login::TurnEnded(turn_ended),
+        || ANTIGRAVITY_LIMITS.read(vars, Some(&account), &work(dir), Instant::now() + READ_WAIT),
+    )
+}
+
+#[cfg(unix)]
+#[test]
+fn a_refresh_after_a_sign_out_answer_keeps_the_hold_until_a_turn_ends() {
+    let clock = Clock::new();
+    let limits = limits(&clock, None);
+    let (dir, vars) = agy_stand_in();
+    std::fs::write(dir.join("answer"), AGY_SIGNED_OUT).unwrap();
+    let turn = clock.now() - 5;
+    poll_agy(&limits, &dir, &vars, Some(turn));
+    assert_eq!(starts(&dir), 1);
+    let account = dir.join("home/.gemini");
+    let state = limits.state_of("antigravity", &account, Login::TurnEnded(Some(turn)));
+    assert_eq!(state.waits, Some(Wait::Turn));
+    assert_eq!(state.next_read_at, None, "no time ends the hold");
+    assert_eq!(
+        state.failure.map(|failure| failure.unread),
+        Some(Unread::SignedOut)
+    );
+    // However long after, and however often, a refresh starts nothing.
+    for _ in 0..5 {
+        clock.on(10 * MINUTE);
+        assert_eq!(
+            refresh_agy(&limits, &dir, &vars, Some(turn)),
+            Err(Refused::Turn)
+        );
+    }
+    assert_eq!(starts(&dir), 1);
+    // A turn that ended after the answer lets a refresh read.
+    std::fs::write(dir.join("answer"), AGY_FIGURES).unwrap();
+    assert!(matches!(
+        refresh_agy(&limits, &dir, &vars, Some(clock.now())),
+        Ok(Some(_))
+    ));
+    assert_eq!(starts(&dir), 2);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_refresh_before_the_first_turn_of_the_run_starts_nothing() {
+    let clock = Clock::new();
+    let limits = limits(&clock, None);
+    let (dir, vars) = agy_stand_in();
+    std::fs::write(dir.join("answer"), AGY_FIGURES).unwrap();
+    let account = dir.join("home/.gemini");
+    let state = limits.state_of("antigravity", &account, Login::TurnEnded(None));
+    assert_eq!(state.waits, Some(Wait::Turn));
+    assert_eq!(state.failure, None, "never read, nothing failed");
+    for _ in 0..5 {
+        assert_eq!(refresh_agy(&limits, &dir, &vars, None), Err(Refused::Turn));
+        clock.on(10 * MINUTE);
+    }
+    assert_eq!(starts(&dir), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_restart_keeps_figures_but_neither_hold_is_lifted() {
+    let clock = Clock::new();
+    let (dir, vars) = agy_stand_in();
+    let file = dir.join("limits.json");
+    let account = dir.join("home/.gemini");
+    {
+        let limits = limits(&clock, Some(file.clone()));
+        std::fs::write(dir.join("answer"), AGY_FIGURES).unwrap();
+        assert!(poll_agy(&limits, &dir, &vars, Some(clock.now() - 5)).is_some());
+        clock.on(QUIET_FOR);
+        std::fs::write(dir.join("answer"), AGY_SIGNED_OUT).unwrap();
+        poll_agy(&limits, &dir, &vars, Some(clock.now() - 5));
+        assert_eq!(starts(&dir), 2);
+    }
+    // The next run holds the figures, and no turn of it has ended: no read
+    // is made, by the poll or by hand, however long it runs.
+    std::fs::write(dir.join("answer"), AGY_FIGURES).unwrap();
+    let limits = limits(&clock, Some(file));
+    assert!(limits.held("antigravity", &account).is_some());
+    for _ in 0..(3 * 60) {
+        clock.on(MINUTE);
+        poll_agy(&limits, &dir, &vars, None);
+        assert_eq!(refresh_agy(&limits, &dir, &vars, None), Err(Refused::Turn));
+    }
+    assert_eq!(starts(&dir), 2);
+}
+
+// ---- where the reads stand, and reads by hand ----
 
 /// Where the reads of the test's account stand, with no turn asked for.
 fn state(limits: &Limits) -> ReadState {
     limits.state_of("claude-code", Path::new(DIR), Login::Unasked)
+}
+
+/// Refreshes the account at the clock's time, counting the reads made, the
+/// read answering with `answer`.
+fn refresh(
+    limits: &Limits,
+    clock: &Clock,
+    reads: &AtomicUsize,
+    answer: Result<f64, Unread>,
+) -> Refreshed {
+    let at = clock.now();
+    limits.refresh("claude-code", Path::new(DIR), Login::Unasked, || {
+        reads.fetch_add(1, Ordering::SeqCst);
+        answer.map(|percent| read_at(at, percent))
+    })
 }
 
 #[test]
@@ -1284,4 +1400,146 @@ fn a_failure_older_than_figures_a_session_reported_is_not_told() {
     let heard = serde_json::to_value(read_at(clock.now(), 40.0)).unwrap();
     limits.heard("claude-code", Path::new(DIR), &heard);
     assert_eq!(state(&limits).failure, None);
+}
+
+#[test]
+fn a_refresh_reads_past_the_back_off_and_however_fresh_the_figures() {
+    let clock = Clock::new();
+    let limits = limits(&clock, None);
+    let reads = AtomicUsize::new(0);
+    poll(&limits, &clock, &reads, 10.0);
+    assert_eq!(reads.load(Ordering::SeqCst), 1);
+    // Fresh figures, a minute on: the poll would not read; a refresh does.
+    clock.on(MINUTE);
+    assert_eq!(
+        percent(refresh(&limits, &clock, &reads, Ok(20.0)).unwrap()),
+        Some(20.0)
+    );
+    assert_eq!(reads.load(Ordering::SeqCst), 2);
+    // Failures that hold the poll back for an hour do not hold it back.
+    for _ in 0..8 {
+        clock.on(2 * 60 * MINUTE);
+        limits.poll("claude-code", Path::new(DIR), true, || Err(Unread::Late));
+    }
+    clock.on(2 * MINUTE);
+    let held = refresh(&limits, &clock, &reads, Err(Unread::Late));
+    assert_eq!(percent(held.unwrap()), Some(20.0), "the figures held stay");
+    assert_eq!(reads.load(Ordering::SeqCst), 3);
+    // One that fails counts as one more failure, its wait from its end.
+    assert_eq!(state(&limits).next_read_at, Some(clock.now() + 60 * MINUTE));
+}
+
+#[test]
+fn a_refresh_that_fails_is_one_more_failure() {
+    let clock = Clock::new();
+    let limits = limits(&clock, None);
+    let reads = AtomicUsize::new(0);
+    limits.poll("claude-code", Path::new(DIR), true, || Err(Unread::Late));
+    assert_eq!(state(&limits).next_read_at, Some(clock.now() + MINUTE));
+    clock.on(MINUTE);
+    assert!(refresh(&limits, &clock, &reads, Err(Unread::Late)).is_ok());
+    assert_eq!(state(&limits).next_read_at, Some(clock.now() + 2 * MINUTE));
+}
+
+#[test]
+fn a_refresh_is_refused_within_a_minute_of_a_read_ending() {
+    let clock = Clock::new();
+    let limits = limits(&clock, None);
+    let reads = AtomicUsize::new(0);
+    // Never read: it reads at once.
+    assert!(refresh(&limits, &clock, &reads, Ok(10.0)).is_ok());
+    assert_eq!(reads.load(Ordering::SeqCst), 1);
+    for _ in 0..(REFRESH_AFTER - 1) {
+        clock.on(1);
+        assert_eq!(
+            refresh(&limits, &clock, &reads, Ok(20.0)),
+            Err(Refused::Soon)
+        );
+    }
+    assert_eq!(reads.load(Ordering::SeqCst), 1);
+    clock.on(1);
+    assert!(refresh(&limits, &clock, &reads, Ok(20.0)).is_ok());
+    assert_eq!(reads.load(Ordering::SeqCst), 2);
+    // A failed read counts as a read that ended, and so do figures a
+    // session reported.
+    clock.on(MINUTE);
+    assert!(refresh(&limits, &clock, &reads, Err(Unread::Late)).is_ok());
+    clock.on(MINUTE - 1);
+    assert_eq!(
+        refresh(&limits, &clock, &reads, Ok(20.0)),
+        Err(Refused::Soon)
+    );
+    clock.on(MINUTE);
+    let heard = serde_json::to_value(read_at(clock.now(), 40.0)).unwrap();
+    limits.heard("claude-code", Path::new(DIR), &heard);
+    assert_eq!(
+        refresh(&limits, &clock, &reads, Ok(20.0)),
+        Err(Refused::Soon)
+    );
+    assert_eq!(reads.load(Ordering::SeqCst), 3);
+}
+
+#[test]
+fn a_refresh_is_refused_while_a_read_of_the_account_runs() {
+    let clock = Clock::new();
+    let limits = Arc::new(limits(&clock, None));
+    let (entered, entered_seen) = mpsc::channel();
+    let (release, released) = mpsc::channel::<()>();
+    let polling = {
+        let limits = Arc::clone(&limits);
+        std::thread::spawn(move || {
+            limits.poll("claude-code", Path::new(DIR), true, move || {
+                entered.send(()).unwrap();
+                released.recv().unwrap();
+                Ok(read_at(T0, 10.0))
+            })
+        })
+    };
+    entered_seen.recv().unwrap();
+    assert!(state(&limits).reading);
+    let reads = AtomicUsize::new(0);
+    assert_eq!(
+        refresh(&limits, &clock, &reads, Ok(20.0)),
+        Err(Refused::Reading)
+    );
+    assert_eq!(reads.load(Ordering::SeqCst), 0);
+    release.send(()).unwrap();
+    assert_eq!(percent(polling.join().unwrap()), Some(10.0));
+    assert!(!state(&limits).reading);
+}
+
+#[test]
+fn a_read_that_waits_on_a_turn_says_so_and_a_refresh_keeps_it_waiting() {
+    let clock = Clock::new();
+    let limits = limits(&clock, None);
+    let reads = AtomicUsize::new(0);
+    let dir = Path::new("/home/ada/.gemini");
+    let refresh = |turn_ended| {
+        limits.refresh("antigravity", dir, Login::TurnEnded(turn_ended), || {
+            reads.fetch_add(1, Ordering::SeqCst);
+            Err(Unread::SignedOut)
+        })
+    };
+    let waits = |turn_ended| {
+        limits
+            .state_of("antigravity", dir, Login::TurnEnded(turn_ended))
+            .waits
+    };
+    // Before the first turn of the run.
+    assert_eq!(waits(None), Some(Wait::Turn));
+    assert_eq!(refresh(None), Err(Refused::Turn));
+    assert_eq!(reads.load(Ordering::SeqCst), 0);
+    // A turn ended: a refresh reads, and finds no login.
+    let turn = clock.now();
+    assert_eq!(waits(Some(turn)), None);
+    clock.on(1);
+    assert_eq!(refresh(Some(turn)), Ok(None));
+    assert_eq!(reads.load(Ordering::SeqCst), 1);
+    // The hold that answer set stands through every later refresh.
+    assert_eq!(waits(Some(turn)), Some(Wait::Turn));
+    for _ in 0..5 {
+        clock.on(60 * MINUTE);
+        assert_eq!(refresh(Some(turn)), Err(Refused::Turn));
+    }
+    assert_eq!(reads.load(Ordering::SeqCst), 1);
 }
