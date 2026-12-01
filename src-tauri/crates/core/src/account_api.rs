@@ -83,6 +83,8 @@ pub enum Error {
     Address(String),
     /// The machine is in no account, or holds no tokens for it.
     NotSignedIn,
+    /// The answer concerns a session replaced while the call was in flight.
+    SessionChanged,
     /// The issuer refused the refresh token, so the sign-in has dropped this
     /// machine's tokens and device keys.
     SignedOut,
@@ -164,6 +166,7 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Error::Address(why) => write!(f, "the account's address is not usable: {why}"),
+            Error::SessionChanged => f.write_str("the account session changed during the call"),
             Error::NotSignedIn => f.write_str("this machine is not signed in to an account"),
             Error::SignedOut => f.write_str("this machine was signed out of the account"),
             Error::SignIn(error) => error.fmt(f),
@@ -217,6 +220,7 @@ impl std::error::Error for Error {}
 impl From<signin::Error> for Error {
     fn from(error: signin::Error) -> Self {
         match error {
+            signin::Error::SessionChanged => Error::SessionChanged,
             signin::Error::NotSignedIn => Error::NotSignedIn,
             signin::Error::SignedOut => Error::SignedOut,
             signin::Error::Network(why) => Error::Unreachable(why),
@@ -262,11 +266,20 @@ impl fmt::Debug for Current {
 pub trait TokenSource: Send + Sync {
     /// An access token good for at least a minute.
     fn access_token(&self) -> Result<Zeroizing<String>, signin::Error>;
+    /// Drops only the session that sent `token`. False means it has been
+    /// replaced, so the refusal says nothing about the current session.
+    fn refused_session(&self, _token: &str) -> Result<bool, signin::Error> {
+        Ok(true)
+    }
     /// A token in place of `stale`, which the API refused.
     fn renew_access_token(&self, stale: &str) -> Result<Zeroizing<String>, signin::Error>;
 }
 
 impl TokenSource for signin::Client {
+    fn refused_session(&self, token: &str) -> Result<bool, signin::Error> {
+        signin::Client::refused_session(self, token)
+    }
+
     fn access_token(&self) -> Result<Zeroizing<String>, signin::Error> {
         signin::Client::access_token(self)
     }
@@ -277,6 +290,10 @@ impl TokenSource for signin::Client {
 }
 
 impl<T: TokenSource + ?Sized> TokenSource for Arc<T> {
+    fn refused_session(&self, token: &str) -> Result<bool, signin::Error> {
+        (**self).refused_session(token)
+    }
+
     fn access_token(&self) -> Result<Zeroizing<String>, signin::Error> {
         (**self).access_token()
     }
@@ -383,6 +400,11 @@ impl<'a> ApiClient<'a> {
                 token = self.tokens.renew_access_token(&token)?;
                 renewed = true;
                 continue;
+            }
+            if matches!(refusal, Error::DeviceRemoved | Error::SignedOutEverywhere)
+                && !self.tokens.refused_session(&token)?
+            {
+                return Err(Error::SessionChanged);
             }
             return Err(refusal);
         }

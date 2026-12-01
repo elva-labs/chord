@@ -185,32 +185,32 @@ pub fn this_platform() -> Platform {
 /// made here and sent before are settled on the way: taken as the
 /// account's when it holds them, dropped when it holds others.
 pub fn ask(api: &Api, store: &AccountStore, account: &Id) -> Result<Keys, Error> {
-    match api.account_keys(None) {
-        Ok(keys) => settle(store, account, keys),
-        Err(api::Error::NoKeys) => {
-            if !holds_key(store, account)? {
-                return Ok(Keys::None);
+    for _ in 0..3 {
+        let before = store
+            .account(account)?
+            .ok_or(store::Error::UnknownAccount)?;
+        let revision = before.revision();
+        match api.account_keys(None) {
+            Ok(keys) => return settle(store, account, keys),
+            Err(api::Error::NoKeys) => {
+                let (answer, _) = store.update_waiting(account, |record| {
+                    if record.revision() != revision {
+                        return Ok::<_, Error>(Change::Leave(None));
+                    }
+                    if record.key().is_some() {
+                        Ok(Change::Leave(Some(Keys::Gone)))
+                    } else {
+                        Ok(Change::Leave(Some(Keys::None)))
+                    }
+                })?;
+                if let Some(answer) = answer {
+                    return Ok(answer);
+                }
             }
-            // A key is in the record only once the account was seen to hold
-            // its keys, so another run on this machine may have made them
-            // between the read above and this one. The account is read again,
-            // and has lost its keys only if it still answers that it has none.
-            match api.account_keys(None) {
-                Ok(keys) => settle(store, account, keys),
-                Err(api::Error::NoKeys) => Ok(Keys::Gone),
-                Err(error) => Err(error.into()),
-            }
+            Err(error) => return Err(error.into()),
         }
-        Err(error) => Err(error.into()),
     }
-}
-
-/// Whether the record holds an account key.
-fn holds_key(store: &AccountStore, account: &Id) -> Result<bool, Error> {
-    let record = store
-        .account(account)?
-        .ok_or(store::Error::UnknownAccount)?;
-    Ok(record.key().is_some())
+    Err(api::Error::SessionChanged.into())
 }
 
 /// Asks for the account's keys and, when it has none, makes them and sends

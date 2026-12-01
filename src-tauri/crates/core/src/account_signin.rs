@@ -114,6 +114,8 @@ pub enum Error {
     Expired,
     /// The machine is in no account, or holds no tokens for it.
     NotSignedIn,
+    /// A snapshot belongs to a session replaced during a call.
+    SessionChanged,
     /// The issuer refused the refresh token, so this machine is signed out:
     /// its tokens and device keys have been dropped, and the account key
     /// and what it trusts are kept.
@@ -140,6 +142,7 @@ impl fmt::Display for Error {
             }
             Error::Cancelled => f.write_str("the sign-in was cancelled"),
             Error::Expired => f.write_str("the sign-in link expired before the browser came back"),
+            Error::SessionChanged => f.write_str("the account session changed during the call"),
             Error::NotSignedIn => f.write_str("this machine is not signed in to an account"),
             Error::SignedOut => f.write_str("this machine was signed out of the account"),
             Error::Store(error) => error.fmt(f),
@@ -489,6 +492,25 @@ impl Client {
             Ok::<_, E>(Change::Save(answer))
         })?;
         answer
+    }
+
+    /// Drops tokens and device keys only if `token` still belongs to the
+    /// current session. Keys, trust, epochs and local data stay.
+    pub(crate) fn refused_session(&self, token: &str) -> Result<bool, Error> {
+        match self.store.update_current_waiting(|record, _| {
+            if record
+                .tokens()
+                .is_none_or(|tokens| tokens.access() != token)
+            {
+                return Ok::<_, Error>(Change::Leave(false));
+            }
+            record.drop_session();
+            Ok(Change::Save(true))
+        }) {
+            Ok((changed, _)) => Ok(changed),
+            Err(Error::Store(account_store::Error::UnknownAccount)) => Ok(false),
+            Err(error) => Err(error),
+        }
     }
 
     /// Removes this device, revokes its refresh token, then wipes every

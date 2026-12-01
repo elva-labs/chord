@@ -126,6 +126,12 @@ impl Account {
         }
     }
 
+    /// A comparison stamp for an answer read without holding the store lock.
+    /// It is never persisted or exposed outside the core.
+    pub(crate) fn revision(&self) -> [u8; 32] {
+        super::record::Parts::digest_of(&super::record::encode_account(self))
+    }
+
     pub fn id(&self) -> &Id {
         &self.id
     }

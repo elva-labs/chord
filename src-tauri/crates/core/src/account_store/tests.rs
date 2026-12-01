@@ -947,3 +947,66 @@ fn pending_registration_reads_in_the_build_before_and_survives_its_write() {
     read.drop_session();
     assert!(read.pending_device.is_none());
 }
+
+#[cfg(all(
+    any(target_os = "macos", target_os = "windows", target_os = "linux"),
+    not(target_env = "musl")
+))]
+#[test]
+fn a_fresh_sign_in_can_set_up_after_the_user_clears_a_reset_accounts_keys() {
+    use crate::account_api::fake::machine::World;
+    use crate::account_crypto::wire::{CreateKeys, Device, Platform};
+    use crate::account_keys::{ask, set_up, Keys, ThisDevice};
+    let world = World::new();
+    let account = *world.record().id();
+    let api = world.api();
+    world
+        .fake
+        .answer(404, &serde_json::json!({"error":"no_keys"}));
+    assert_eq!(ask(&api, &world.store, &account).unwrap(), Keys::Gone);
+    let mut record = world.record();
+    let refresh = Zeroizing::new(record.tokens().unwrap().refresh().to_string());
+    // The reset confirmation's owner clears the retained key and epochs.
+    // Writing its resulting record directly keeps that separate operation
+    // outside this test's first-machine setup path.
+    record.key = None;
+    record.trusted = None;
+    record.epoch_keys = None;
+    record.highest_seen = 0;
+    write_account(&world.chain, &record).unwrap();
+    world.fake.serve(|sent| {
+        if sent.method == crate::account_signin::http::Method::Get {
+            Ok((
+                404,
+                serde_json::to_vec(&serde_json::json!({"error":"no_keys"})).unwrap(),
+            ))
+        } else {
+            let request: CreateKeys = serde_json::from_slice(sent.body.as_ref().unwrap()).unwrap();
+            Ok((
+                201,
+                serde_json::to_vec(&Device {
+                    id: request.device.certificate.device_id,
+                    certificate: request.device.certificate,
+                    platform: request.device.platform,
+                    chord_version: request.device.chord_version,
+                    label: request.device.label,
+                    registered: 1,
+                    last_seen: 1,
+                    current: true,
+                })
+                .unwrap(),
+            ))
+        }
+    });
+    let device = ThisDevice {
+        id: crate::account_api::fake::machine::id(2),
+        name: "machine",
+        platform: Platform::Macos,
+    };
+    assert_eq!(
+        set_up(&api, &world.store, &account, &device).unwrap(),
+        Keys::Made
+    );
+    assert_eq!(world.record().tokens().unwrap().refresh(), refresh.as_str());
+    assert_eq!(world.record().highest_seen(), 1);
+}

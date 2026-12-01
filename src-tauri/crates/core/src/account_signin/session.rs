@@ -81,7 +81,19 @@ impl TokenSource for Session<'_> {
         self.token(Some(stale))
     }
 
+    fn refused_session(&self, token: &str) -> Result<bool, Error> {
+        self.with_record(|record, save| {
+            if record.tokens().is_none_or(|t| t.access() != token) {
+                return Ok(false);
+            }
+            record.drop_session();
+            save(record)?;
+            Ok(true)
+        })
+    }
 }
 
+#[cfg(test)]
+mod removed_tests;
 #[cfg(test)]
 mod signout_tests;
