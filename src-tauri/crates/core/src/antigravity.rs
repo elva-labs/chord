@@ -31,6 +31,17 @@ use crate::env::find_on_path;
 /// Antigravity app. No variable moves it; only the home does.
 pub const ANTIGRAVITY_DIR: &str = ".gemini";
 
+/// The oldest Antigravity CLI that Chord's conversations need: the oldest
+/// that its terminal sessions, its records, its limits and its protocol
+/// driver were verified on. A conversation will not start on an older one.
+pub const ANTIGRAVITY_OLDEST: (u64, u64, u64) = (1, 5, 20);
+
+/// Whether `version`, as `agy --version` or its protocol gives it, is older
+/// than [`ANTIGRAVITY_OLDEST`]. A version that cannot be read is not.
+pub fn older_than_oldest(version: &str) -> bool {
+    crate::version::older_than(version, ANTIGRAVITY_OLDEST)
+}
+
 /// Why a session that follows a workflow does not start on Antigravity CLI
 /// where its configuration does not name Chord's tool server: `agy` takes
 /// a server only from its configuration, never from its command line. On

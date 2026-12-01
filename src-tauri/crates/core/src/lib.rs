@@ -100,6 +100,7 @@ pub mod team;
 pub mod transcripts;
 pub mod usage;
 pub mod user_command;
+pub(crate) mod version;
 pub mod watch;
 pub mod workflow;
 

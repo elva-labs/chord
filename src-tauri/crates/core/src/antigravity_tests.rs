@@ -16,6 +16,20 @@ use crate::adapter::Surface;
 use crate::adapter::{adapter_for, NO_EXTRAS};
 use crate::scratch::Scratch;
 
+#[test]
+fn the_oldest_version_run_against_is_the_floor() {
+    assert!(older_than_oldest("1.5.19"));
+    assert!(older_than_oldest("0.9.9"));
+    assert!(older_than_oldest("1.4.99"));
+    assert!(!older_than_oldest("1.5.20"));
+    assert!(!older_than_oldest("1.5.21"));
+    assert!(!older_than_oldest("1.6.0"));
+    assert!(!older_than_oldest("2.0.0"));
+    // What cannot be read as a version is not older.
+    assert!(!older_than_oldest(""));
+    assert!(!older_than_oldest("dev"));
+}
+
 /// A stand-in for `agy` that writes its arguments, one a line, and its
 /// environment beside itself, then exits.
 #[cfg(unix)]

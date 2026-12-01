@@ -55,6 +55,23 @@ describe("setup rows", () => {
     });
   });
 
+  it("says in the extra slot that a found agent is older than Chord's conversations need", () => {
+    const old = groups(machine(check("antigravity", "agy", true, { version: "1.5.19", olderThan: "1.5.20" })));
+    expect(old.agents[0]).toMatchObject({
+      icon: "ok",
+      version: "1.5.19",
+      extra: { text: "Chord's conversations need 1.5.20 or newer", tone: "warn" },
+      say: `Update ${old.agents[0].name}.`,
+    });
+    // Signed out is the more pressing thing to say, and it carries the
+    // update too. A core that does not say anything is taken as not older.
+    const out = groups(machine(check("antigravity", "agy", true, { olderThan: "1.5.20", signedIn: false })));
+    expect(out.agents[0].extra).toEqual({ text: "Not signed in", tone: "warn" });
+    expect(out.agents[0].say).toContain(`also need 1.5.20 or newer, so update ${out.agents[0].name}`);
+    const same = groups(machine(check("antigravity", "agy", true, { olderThan: null })));
+    expect(same.agents[0].extra).toEqual({ text: "Signed in", tone: "plain" });
+  });
+
   it("says Found for a program that gave no version, and Signed in for a signed-in agent", () => {
     const { agents } = groups(machine(check("claude-code", "claude", true, { version: null })));
     expect(agents[0]).toMatchObject({ icon: "ok", status: "Found", extra: { text: "Signed in", tone: "plain" } });

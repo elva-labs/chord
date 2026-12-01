@@ -4,7 +4,9 @@
  * An agent is found when its program is on the PATH; one is enough to go
  * on. A missing agent is quiet while another is found, and asks to be
  * installed when none is. A found agent that is not signed in asks to be
- * run once. git missing asks to be installed but never holds the app back.
+ * run once. A found agent older than the oldest version Chord's
+ * conversations need says so in the same place a sign-in is said. git
+ * missing asks to be installed but never holds the app back.
  *
  * Only an agent known to be missing holds the app back. When the login
  * shell could not be read, or the checks could not be made, a program that
@@ -92,8 +94,19 @@ export function row(check: SetupCheck, setup: Setup): SetupRow {
       status,
       extra: { text: "Not signed in", tone: "warn" },
       command: check.binary,
-      say: "Run it once in a terminal and sign in.",
+      say: check.olderThan
+        ? `Run it once in a terminal and sign in. Chord's conversations also need ${check.olderThan} or newer, so update ${base.name}.`
+        : "Run it once in a terminal and sign in.",
       open: true,
+    };
+  }
+  if (check.olderThan) {
+    return {
+      ...base,
+      icon: "ok",
+      status,
+      extra: { text: `Chord's conversations need ${check.olderThan} or newer`, tone: "warn" },
+      say: `Update ${base.name}.`,
     };
   }
   return {

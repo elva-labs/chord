@@ -1088,7 +1088,7 @@ fn codex_version(
     String::from_utf8_lossy(&output.stdout)
         .split_whitespace()
         .rev()
-        .find_map(crate::codex_app_server::numbers)
+        .find_map(crate::version::numbers)
 }
 
 /// What Codex is given as developer instructions for a session with the

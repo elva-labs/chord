@@ -167,6 +167,9 @@ export interface SetupCheck {
   /** For a found agent, whether the credentials of a sign-in are there;
       null for git and for an agent that was not found. */
   signedIn: boolean | null;
+  /** The oldest version Chord's conversations need, when the version found is
+      older than it. Absent from a core that does not say. */
+  olderThan?: string | null;
   /** The command that installs it on this platform, when there is one, and
       the page that says more. */
   install: { command: string | null; link: string };

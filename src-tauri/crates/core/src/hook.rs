@@ -133,7 +133,7 @@ fn claude_knows_failed_turns(home: &Path, env: &HashMap<String, String>) -> bool
         .and_then(|output| {
             String::from_utf8_lossy(&output.stdout)
                 .split_whitespace()
-                .find_map(crate::codex_app_server::numbers)
+                .find_map(crate::version::numbers)
         })
         .is_some_and(|version| version >= FAILED_TURN_SINCE);
     known.retain(|(path, _, _)| path != &binary);

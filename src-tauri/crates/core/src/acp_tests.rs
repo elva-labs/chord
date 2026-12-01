@@ -47,6 +47,54 @@ fn open(driver: &mut AcpDriver) {
     assert!(matches!(out.events[..], [Event::Ready { .. }]));
 }
 
+fn handshake_of(version: Option<&str>) -> String {
+    let info = version.map_or(String::new(), |version| {
+        format!(r#","agentInfo":{{"name":"Antigravity ACP Server","version":"{version}"}}"#)
+    });
+    format!(
+        r#"{{"jsonrpc":"2.0","id":1,"result":{{"protocolVersion":1,"agentCapabilities":{{"loadSession":true}}{info}}}}}"#
+    )
+}
+
+#[test]
+fn an_agent_older_than_the_oldest_run_against_does_not_start_a_conversation() {
+    for version in ["1.5.19", "v1.5.19", "1.4.0", "0.9.9"] {
+        let mut driver = driver();
+        driver.opening();
+        let out = driver.read(&handshake_of(Some(version)));
+        assert!(out.writes.is_empty(), "{version}");
+        let (kind, message) = out.fatal.expect(version);
+        assert_eq!(kind, ErrorKind::Protocol);
+        assert_eq!(
+            message,
+            format!(
+                "Antigravity CLI {version} is older than 1.5.20, which Chord's conversations \
+                 need. Update Antigravity CLI."
+            )
+        );
+    }
+}
+
+#[test]
+fn an_agent_as_old_as_the_oldest_or_of_no_known_version_starts_a_conversation() {
+    for version in [
+        Some("1.5.20"),
+        Some("1.6.0"),
+        Some("2.0.0"),
+        Some("v1.5.20"),
+        Some("1.5.21rc1"),
+        Some("1.5.x"),
+        Some("dev"),
+        None,
+    ] {
+        let mut driver = driver();
+        driver.opening();
+        let out = driver.read(&handshake_of(version));
+        assert!(out.fatal.is_none(), "{version:?}");
+        assert_eq!(out.writes.len(), 1, "{version:?}");
+    }
+}
+
 /// A driver with a conversation open and a turn running, its prompt the
 /// third request.
 fn in_turn() -> AcpDriver {

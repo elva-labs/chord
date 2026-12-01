@@ -42,6 +42,7 @@ use crate::integrated::{
     LimitWindow, MessageState, ModeInfo, ModelInfo, NoticeLevel, Offer, Outcome, PlanStep,
     Prepared, Protocol, Question, QuestionOption, Reading, Sending, StepStatus, ToolKind, Usage,
 };
+use crate::version::numbers;
 
 pub struct CodexAppServer;
 
@@ -1163,17 +1164,6 @@ fn version_of(agent: &str) -> Option<String> {
     let (_, rest) = agent.split_once('/')?;
     let version = rest.split_whitespace().next()?;
     (!version.is_empty()).then(|| version.to_string())
-}
-
-/// A version's three numbers, with anything after a dash left out.
-pub(crate) fn numbers(version: &str) -> Option<(u64, u64, u64)> {
-    let core = version.split(['-', '+']).next()?;
-    let mut parts = core.split('.').map(|part| part.parse::<u64>().ok());
-    Some((
-        parts.next()??,
-        parts.next()??,
-        parts.next().flatten().unwrap_or(0),
-    ))
 }
 
 /// The attempt and the attempts in a retry's message, which says them as
