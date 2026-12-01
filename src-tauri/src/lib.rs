@@ -558,8 +558,8 @@ async fn integrated_snapshot(
 /// there first where `read` asks and a read is due, sooner where `worked`
 /// says a session of the account worked since the last, and where the
 /// newest was taken before `since`. A harness whose read would start a
-/// sign-in is read only once `turn_ended` says a turn of the account's
-/// sessions ended in this run. With `state`, where the account's reads
+/// sign-in is read only once `turn_ends`, the count of turns of the account's
+/// sessions the window saw end, says one did in this run. With `state`, where the account's reads
 /// stand comes beside the figures. Null where there are none.
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
@@ -572,7 +572,8 @@ async fn account_limits(
     read: bool,
     worked: Option<bool>,
     since: Option<u64>,
-    turn_ended: Option<u64>,
+    turn_ends: Option<u64>,
+    turn_run: Option<String>,
     state: Option<bool>,
 ) -> Result<Value, String> {
     let core = Arc::clone(&core);
@@ -586,7 +587,7 @@ async fn account_limits(
             read,
             worked,
             since,
-            turn_ended,
+            chord_core::limits::Turns::told(turn_run, turn_ends),
         )),
         Route::Local(_) => value(core.account_limits(
             &agent,
@@ -594,7 +595,7 @@ async fn account_limits(
             read,
             worked,
             since,
-            turn_ended,
+            chord_core::limits::Turns::told(turn_run, turn_ends),
         )),
         Route::Remote { host, .. } => remotes.connection(&host)?.call(
             "account_limits",
@@ -604,7 +605,8 @@ async fn account_limits(
                 "read": read,
                 "worked": worked,
                 "since": since,
-                "turnEnded": turn_ended,
+                "turnEnds": turn_ends,
+                "turnRun": turn_run,
                 "state": state,
             }),
         ),
@@ -624,18 +626,24 @@ async fn refresh_limits(
     project: String,
     agent: String,
     config_dir: Option<String>,
-    turn_ended: Option<u64>,
+    turn_ends: Option<u64>,
+    turn_run: Option<String>,
 ) -> Result<Value, String> {
     let core = Arc::clone(&core);
     let remotes = Arc::clone(&remotes);
     blocking(move || match route(&project) {
-        Route::Local(_) => value(core.refresh_limits(&agent, config_dir.as_deref(), turn_ended)),
+        Route::Local(_) => value(core.refresh_limits(
+            &agent,
+            config_dir.as_deref(),
+            chord_core::limits::Turns::told(turn_run, turn_ends),
+        )),
         Route::Remote { host, .. } => remotes.connection(&host)?.call(
             "refresh_limits",
             json!({
                 "agent": agent,
                 "configDir": config_dir,
-                "turnEnded": turn_ended,
+                "turnEnds": turn_ends,
+                "turnRun": turn_run,
             }),
         ),
     })

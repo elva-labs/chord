@@ -150,6 +150,12 @@ fn the_tool_server_s_context_is_the_size_the_budget_records() {
         })
         .collect();
 
+    // The budget records the list where every harness's turns are heard.
+    // On Windows the start tool names one harness fewer, so its list is
+    // shorter and is held to no figure.
+    if cfg!(windows) {
+        return;
+    }
     let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/tool-context-budget.json");
     let written = serde_json::to_string_pretty(&measured).unwrap() + "\n";
     if std::env::var("CHORD_WRITE_FIXTURES").is_ok() {

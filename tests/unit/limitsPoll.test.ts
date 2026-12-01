@@ -224,10 +224,10 @@ describe("asking for the figures", () => {
     expect(worked().at(-1)).toBe(false);
   });
 
-  it("says when a turn of the account last ended in this run, and nothing before one has", async () => {
+  it("counts the turns of the account that ended in this run, and says nothing before one has", async () => {
     sessions.all = [session("a", { account: "Work", working: false, exact: true })];
     lookAtWork(sessions.all);
-    const ended = () => asked.filter((options) => options.read).map((options) => options.turnEnded);
+    const ended = () => asked.filter((options) => options.read).map((options) => options.turnEnds);
     stop = followLimits();
     await settle();
     // Never at work: no turn has ended.
@@ -240,10 +240,22 @@ describe("asking for the figures", () => {
     expect(ended().at(-1)).toBeUndefined();
     sessions.all[0].working = false;
     lookAtWork(sessions.all);
-    const stoppedAt = Math.floor(Date.now() / 1000);
     window.dispatchEvent(new Event("pointermove"));
     await vi.advanceTimersByTimeAsync(ASK_EVERY);
-    expect(ended().at(-1)).toBe(stoppedAt);
+    expect(ended().at(-1)).toBe(1);
+    // Another turn is another count, whatever the clock says.
+    sessions.all[0].working = true;
+    lookAtWork(sessions.all);
+    sessions.all[0].working = false;
+    lookAtWork(sessions.all, Date.now() - 3_600_000);
+    window.dispatchEvent(new Event("pointermove"));
+    await vi.advanceTimersByTimeAsync(ASK_EVERY);
+    expect(ended().at(-1)).toBe(2);
+    // The run's id comes with every count, and is the same each time.
+    const runs = new Set(asked.filter((options) => options.turnEnds !== undefined).map((options) => options.turnRun));
+    expect(runs.size).toBe(1);
+    expect([...runs][0]).toEqual(expect.any(String));
+    expect(asked.find((options) => options.turnEnds === undefined)?.turnRun).toBeUndefined();
   });
 
   // Antigravity CLI's limits are read only once a turn of the account has
@@ -254,7 +266,7 @@ describe("asking for the figures", () => {
     sessions.all = [session("a", { agent: AGY, working: false, exact: false })];
     lookAtWork(sessions.all);
     const ended = () =>
-      asked.filter((options) => options.read && options.agent === AGY).map((options) => options.turnEnded);
+      asked.filter((options) => options.read && options.agent === AGY).map((options) => options.turnEnds);
     stop = followLimits();
     await settle();
     expect(ended()).toEqual([undefined]);
@@ -272,10 +284,17 @@ describe("asking for the figures", () => {
     lookAtWork(sessions.all);
     sessions.all[0].working = false;
     lookAtWork(sessions.all);
-    const stoppedAt = Math.floor(Date.now() / 1000);
     window.dispatchEvent(new Event("pointermove"));
     await vi.advanceTimersByTimeAsync(ASK_EVERY);
-    expect(ended().at(-1)).toBe(stoppedAt);
+    expect(ended().at(-1)).toBe(1);
+    // Another turn is another count, whatever the clock says.
+    sessions.all[0].working = true;
+    lookAtWork(sessions.all);
+    sessions.all[0].working = false;
+    lookAtWork(sessions.all, Date.now() - 3_600_000);
+    window.dispatchEvent(new Event("pointermove"));
+    await vi.advanceTimersByTimeAsync(ASK_EVERY);
+    expect(ended().at(-1)).toBe(2);
   });
 
   it("asks for nothing once the window has been left alone a long while, and at once when it is used again", async () => {
@@ -445,7 +464,7 @@ describe("where the reads stand, and a read by hand", () => {
     const one = session("a", { agent: "codex", account: "Work" });
     const out = refreshFor(one);
     await settle();
-    expect(refreshAsked).toEqual([{ project: LOCAL, agent: "codex", configDir: "~/.codex-work", turnEnded: undefined }]);
+    expect(refreshAsked).toEqual([{ project: LOCAL, agent: "codex", configDir: "~/.codex-work", turnEnds: undefined }]);
     expect(isReadingByHand(null, "codex", "Work")).toBe(true);
     release();
     await out;
@@ -476,16 +495,16 @@ describe("where the reads stand, and a read by hand", () => {
     expect(refreshAsked).toHaveLength(1);
   });
 
-  it("tells the machine when a turn of the account last ended, so it keeps a read that waits on one waiting", async () => {
+  it("tells the machine how many turns of the account ended, so it keeps a read that waits on one waiting", async () => {
     const agy = session("a", { agent: AGY, account: null, exact: true, working: true } as Partial<Session>);
     sessions.all = [agy];
     lookAtWork(sessions.all, Date.now());
     await refreshFor(agy);
-    expect(refreshAsked.at(-1)?.turnEnded).toBeUndefined();
+    expect(refreshAsked.at(-1)?.turnEnds).toBeUndefined();
     const rested = { ...agy, working: false } as Session;
     lookAtWork([rested], Date.now());
     await refreshFor(rested);
-    expect(refreshAsked.at(-1)?.turnEnded).toBe(Math.floor(Date.now() / 1000));
+    expect(refreshAsked.at(-1)?.turnEnds).toBe(1);
   });
 
   it("is quiet where the machine has no read by hand, and the figures stay", async () => {

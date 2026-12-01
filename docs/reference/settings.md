@@ -498,8 +498,11 @@ New agent opens a form: the title, the description, and the line of what
 it runs on, which opens to choose the model, the effort, and Reads only or
 Changes files. A new agent starts on Sonnet on Claude Code, at high
 effort, reading only. The models are those each harness offers, as
-[workflows](#workflows) lists them. Save keeps the agent, Cancel goes back without it, and
-Remove, on an agent already kept, asks once and takes it away. Opening one
+[workflows](#workflows) lists them. The efforts are Claude Code's or
+Codex's own, and on Antigravity CLI those its list says the model takes,
+with none before a list is heard; an effort the agent already names stays
+offered. Save keeps the agent, Cancel goes back without it, and Remove, on
+an agent already kept, asks once and takes it away. Opening one
 of the user's own opens the same form with what it holds. Opening a
 shipped agent opens the same form too: a shipped agent the user saved
 changed is kept in the settings among the user's own, naming the agent it
@@ -561,8 +564,11 @@ for the account of each open project while the [agents](#agents) tab is
 open: a Codex of Chord's own is started on the project's machine under the
 account's home and asked for its models, once for each account on each
 machine while the window is open, and again when the tab is next opened
-where it could not say or listed none. A model that no list offers is shown
-by its id.
+where it could not say or listed none. Antigravity CLI offers the models
+one of its conversations listed when it was ready, by the names it gave
+them, and none before any of its conversations has, so the agent form
+shows no group for it until then. A model that no list offers is shown by
+its id.
 
 A step has a name, a kind and the models it may use. The models are any, or
 a chosen set across the harnesses, and the first one chosen is the default, the one

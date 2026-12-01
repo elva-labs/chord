@@ -53,6 +53,8 @@ pub struct Caps {
     pub heard: bool,
     /// Its hooks say the permission mode a terminal session runs in.
     pub reports_mode: bool,
+    /// A conversation can go back to before a message of the user's.
+    pub goes_back: bool,
     /// Going back in a conversation can put its files back as they were.
     pub files_back: bool,
     /// A conversation goes back, and goes on after a limit, by starting its
@@ -61,6 +63,10 @@ pub struct Caps {
     /// A conversation a usage limit cut short can go on by itself once the
     /// limit resets.
     pub goes_on_after_limit: bool,
+    /// Its records judge whether a conversation that rested cold and large
+    /// goes on from its notes, so the window asks before the next message.
+    /// One whose records cannot is always taken up whole.
+    pub goes_on_from_notes: bool,
     /// A session can run under one of the named profiles in its
     /// configuration.
     pub has_profiles: bool,
@@ -78,6 +84,16 @@ pub struct Caps {
     pub title_from_terminal: bool,
     /// A conversation takes slash commands, which it lists once ready.
     pub commands: bool,
+    /// Chord can ask a conversation to compact, with what the summary
+    /// should keep. One that cannot compacts on its own, or through a
+    /// command of its own where it lists one.
+    pub compacts_when_asked: bool,
+    /// A run compacts at the context figure Chord gives it, and keeps its
+    /// cache for as long as Chord says.
+    pub compacts_at_figure: bool,
+    /// A message the user sends while a conversation waits on a question
+    /// of its own settles the question, and is read in that turn.
+    pub message_closes_questions: bool,
     /// Its record of a conversation names the model each turn ran on.
     pub turn_models: bool,
     /// What sending waiting messages now does to a running turn.
@@ -102,15 +118,20 @@ impl Caps {
         turn_source: TurnSource::Hooks,
         heard: false,
         reports_mode: false,
+        goes_back: false,
         files_back: false,
         restarts_on_going_back: false,
         goes_on_after_limit: false,
+        goes_on_from_notes: false,
         has_profiles: false,
         lists_models: false,
         default_model_only: false,
         knows_subagents: false,
         title_from_terminal: false,
         commands: false,
+        compacts_when_asked: false,
+        compacts_at_figure: false,
+        message_closes_questions: false,
         turn_models: false,
         send_now: SendNow::Interrupts,
         turn_usage: false,
@@ -1301,15 +1322,20 @@ pub static CLAUDE_CODE_HARNESS: Harness = Harness {
         turn_source: TurnSource::Hooks,
         heard: true,
         reports_mode: true,
+        goes_back: true,
         files_back: true,
         restarts_on_going_back: true,
         goes_on_after_limit: true,
+        goes_on_from_notes: true,
         has_profiles: false,
         lists_models: false,
         default_model_only: false,
         knows_subagents: true,
         title_from_terminal: true,
         commands: true,
+        compacts_when_asked: true,
+        compacts_at_figure: true,
+        message_closes_questions: true,
         turn_models: true,
         send_now: SendNow::Interrupts,
         turn_usage: true,
@@ -1531,15 +1557,20 @@ pub static CODEX_HARNESS: Harness = Harness {
         turn_source: TurnSource::Log,
         heard: true,
         reports_mode: false,
+        goes_back: true,
         files_back: false,
         restarts_on_going_back: false,
         goes_on_after_limit: false,
+        goes_on_from_notes: true,
         has_profiles: true,
         lists_models: true,
         default_model_only: true,
         knows_subagents: false,
         title_from_terminal: false,
         commands: false,
+        compacts_when_asked: true,
+        compacts_at_figure: false,
+        message_closes_questions: false,
         turn_models: false,
         send_now: SendNow::Steers,
         turn_usage: false,

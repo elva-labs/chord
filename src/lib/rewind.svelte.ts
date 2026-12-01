@@ -20,9 +20,11 @@ import { spoken } from "$lib/instructions";
  * conversation alone, the conversation and the files, or only the files,
  * each where the agent can. Picking one goes back through the core.
  *
- * The list opens only while the session is at rest: no turn, compaction
- * or subagent at work, nothing waiting for a turn or for the user, and
- * the session not starting again. It closes once that is no longer so.
+ * None of it is offered for an agent that cannot go back, as its
+ * harness describes it. The list opens only while the session is at rest:
+ * no turn, compaction or subagent at work, nothing waiting for a turn or
+ * for the user, and the session not starting again. It closes once that
+ * is no longer so.
  */
 
 /** A message of the user's own the list offers, with what going back to
@@ -116,9 +118,12 @@ export function unrested(key: string): string | null {
   return null;
 }
 
-/** Whether a session's list can open: it is at rest, and its thread holds
-    a message of the user's own in the conversation the agent runs now. */
+/** Whether a session's list can open: its agent goes back, it is at rest,
+    and its thread holds a message of the user's own in the conversation the
+    agent runs now. */
 export function canGoBack(key: string): boolean {
+  const session = byKey(key);
+  if (session === null || !capsOf(session.agent).goesBack) return false;
   const link = linkOf(key);
   if (link === null || unrested(key) !== null) return false;
   const conversation = link.conversation;

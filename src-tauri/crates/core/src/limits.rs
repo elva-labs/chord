@@ -244,15 +244,40 @@ pub struct Told {
     pub refused: Option<Refused>,
 }
 
+/// What a window tells of the turns of an account's sessions that ended in
+/// its run of the window: an id of the run, made once when the run starts,
+/// and how many turns ended in it, never none. A count is the window's own
+/// and is compared only with the last count the same run told, so no clock
+/// of the window's is compared with one of this machine's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Turns {
+    run: String,
+    ends: u64,
+}
+
+/// The longest id of a run that is taken.
+const RUN_ID_LONGEST: usize = 64;
+
+impl Turns {
+    /// The turns a window told, where it told both the id and the count
+    /// and the id is one that is taken; none otherwise, as an older window
+    /// tells none.
+    pub fn told(run: Option<String>, ends: Option<u64>) -> Option<Self> {
+        let run = run.filter(|run| !run.is_empty() && run.len() <= RUN_ID_LONGEST)?;
+        Some(Self { run, ends: ends? })
+    }
+}
+
 /// What a read of an account's limits waits on before it is made.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Login {
     /// Nothing: the harness's read cannot start a sign-in.
     Unasked,
     /// A turn of a session of the account having ended in this run, since
-    /// the read would start a sign-in without a login: when the latest
-    /// ended, in seconds since the epoch, or None where none has.
-    TurnEnded(Option<u64>),
+    /// the read would start a sign-in without a login, and after a read
+    /// found none, a turn that ended after it. What the window tells of
+    /// them, or None where it tells nothing, which holds every read.
+    TurnEnds(Option<Turns>),
 }
 
 /// The account's limits, read by the agent's binary on the PATH of `env`
@@ -652,11 +677,14 @@ struct Account {
     /// the last of them ended, in seconds since the epoch.
     failures: u32,
     failed_at: u64,
-    /// When the latest turn of a session of the account ended in this
-    /// run, as far as anyone said, in seconds since the epoch.
-    turn_ended: Option<u64>,
-    /// When a read last found no login, where none has found one since.
-    signed_out_at: Option<u64>,
+    /// The last count of turn ends each run of a window told of the
+    /// account, the one heard from longest ago first, at most [`RUNS_KEPT`].
+    runs: Vec<(String, u64)>,
+    /// A turn of the account has ended in this run, as a window said.
+    turn_heard: bool,
+    /// The last read found no login, and no turn has been heard of since
+    /// that is certain to have ended after it.
+    signed_out: bool,
     /// The last failed read, where none has worked since.
     failure: Option<Failure>,
     /// When the newest read made here ended, in seconds since the epoch.
@@ -664,11 +692,37 @@ struct Account {
 }
 
 impl Account {
-    /// Takes the end of the turn `login` names, where it is later than any
-    /// heard of.
-    fn note(&mut self, login: Login) {
-        if let Login::TurnEnded(Some(ended)) = login {
-            self.turn_ended = self.turn_ended.max(Some(ended));
+    /// Takes what `login` tells of the turns of the account. Any run telling
+    /// a count above none says a turn has ended in this run. A sign-out
+    /// hold is lifted only by a run this machine knew before the answer or
+    /// has baselined since, telling a count above its last: a run heard of
+    /// for the first time is baselined at what it tells and lifts nothing,
+    /// and a count that goes down is a baseline again. So a window that
+    /// starts, restarts or reconnects can keep a hold a turn longer and
+    /// never lift it early, and no time is compared.
+    fn note(&mut self, login: &Login) {
+        let Login::TurnEnds(Some(turns)) = login else {
+            return;
+        };
+        let rose = match self.runs.iter().position(|(run, _)| *run == turns.run) {
+            Some(at) => {
+                let (run, last) = self.runs.remove(at);
+                self.runs.push((run, turns.ends));
+                turns.ends > last
+            }
+            None => {
+                if self.runs.len() >= RUNS_KEPT {
+                    self.runs.remove(0);
+                }
+                self.runs.push((turns.run.clone(), turns.ends));
+                false
+            }
+        };
+        if turns.ends > 0 {
+            self.turn_heard = true;
+        }
+        if rose {
+            self.signed_out = false;
         }
     }
 
@@ -681,7 +735,7 @@ impl Account {
     }
 
     /// Where the reads stand, with `login` as the window asks.
-    fn state(&self, login: Login) -> ReadState {
+    fn state(&self, login: &Login) -> ReadState {
         let waits = (!self.signed_in(login)).then_some(Wait::Turn);
         // A failure older than the newest read, a session's own among them,
         // says nothing of the figures held.
@@ -708,7 +762,7 @@ impl Account {
         let unread = match outcome.map(|event| Figures::of_event(&event)) {
             Ok(Some(figures)) => {
                 self.failures = 0;
-                self.signed_out_at = None;
+                self.signed_out = false;
                 self.failure = None;
                 return self.take(figures);
             }
@@ -718,21 +772,19 @@ impl Account {
         self.failures = self.failures.saturating_add(1);
         self.failed_at = now;
         if unread == Unread::SignedOut {
-            self.signed_out_at = Some(now);
+            self.signed_out = true;
         }
         self.failure = Some(Failure { unread, at: now });
         false
     }
 
     /// Whether `login` lets a read be made: always where none is asked
-    /// for, and otherwise once a turn has ended, and since the last read
-    /// found no login where one did.
-    fn signed_in(&self, login: Login) -> bool {
+    /// for, and otherwise once a turn has been heard of, and since the last
+    /// read found no login a turn heard of after it, where one did.
+    fn signed_in(&self, login: &Login) -> bool {
         match login {
             Login::Unasked => true,
-            Login::TurnEnded(_) => self
-                .turn_ended
-                .is_some_and(|ended| self.signed_out_at.is_none_or(|out| ended > out)),
+            Login::TurnEnds(_) => self.turn_heard && !self.signed_out,
         }
     }
 
@@ -765,6 +817,11 @@ impl Account {
         read_newer
     }
 }
+
+/// How many runs of a window are kept for an account, the one heard from
+/// longest ago dropped first: a run dropped is heard of for the first time
+/// when it tells again.
+const RUNS_KEPT: usize = 16;
 
 /// How long `failures` failed reads in a row hold back the next, in
 /// seconds: a minute after the first, twice as long after each since, and
@@ -904,13 +961,13 @@ impl Limits {
         let key = key(agent, dir);
         let fresh_for = if worked { FRESH_FOR } else { QUIET_FOR };
         let ready = |account: &Account, now: u64| {
-            account.signed_in(login) && account.due(now, fresh_for, since)
+            account.signed_in(&login) && account.due(now, fresh_for, since)
         };
         {
             let mut state = self.state();
             let now = (self.clock)();
             let account = state.accounts.entry(key.clone()).or_default();
-            account.note(login);
+            account.note(&login);
             if account.reading || !ready(account, now) {
                 return account.figures.as_ref().map(|figures| figures.event(agent));
             }
@@ -939,7 +996,7 @@ impl Limits {
         let refused = |account: &Account, now: u64| {
             if account.reading {
                 Some(Refused::Reading)
-            } else if !account.signed_in(login) {
+            } else if !account.signed_in(&login) {
                 Some(Refused::Turn)
             } else if account.refresh_at().is_some_and(|at| now < at) {
                 Some(Refused::Soon)
@@ -951,7 +1008,7 @@ impl Limits {
             let mut state = self.state();
             let now = (self.clock)();
             let account = state.accounts.entry(key.clone()).or_default();
-            account.note(login);
+            account.note(&login);
             if let Some(why) = refused(account, now) {
                 return Err(why);
             }
@@ -960,7 +1017,7 @@ impl Limits {
         // The account is marked as being read, which the second look is
         // not to count.
         let ready = |account: &Account, now: u64| {
-            account.signed_in(login) && account.refresh_at().is_none_or(|at| now >= at)
+            account.signed_in(&login) && account.refresh_at().is_none_or(|at| now >= at)
         };
         if self.made(&key, ready, read) {
             Ok(self.held(agent, dir))
@@ -1013,8 +1070,8 @@ impl Limits {
     pub fn state_of(&self, agent: &str, dir: &Path, login: Login) -> ReadState {
         let mut state = self.state();
         let account = state.accounts.entry(key(agent, dir)).or_default();
-        account.note(login);
-        account.state(login)
+        account.note(&login);
+        account.state(&login)
     }
 
     /// Takes the figures of a limits event an integrated session of the

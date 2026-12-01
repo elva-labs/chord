@@ -567,6 +567,13 @@ mod tests {
 
     const HOME: &str = "/home/u";
 
+    /// A directory that is absolute where the tests run.
+    const ELSEWHERE: &str = if cfg!(windows) {
+        r"C:\elsewhere\dir"
+    } else {
+        "/elsewhere/dir"
+    };
+
     fn vars(harness: &'static Harness, value: Option<&str>) -> HashMap<String, String> {
         value
             .map(|value| (harness.dir_var.to_string(), value.to_string()))
@@ -587,9 +594,9 @@ mod tests {
     fn with_no_account_an_absolute_variable_is_the_directory_and_nothing_is_given() {
         let held = Held::new(None);
         for harness in [&CLAUDE_CODE_HARNESS, &CODEX_HARNESS] {
-            let vars = vars(harness, Some("/elsewhere/dir"));
+            let vars = vars(harness, Some(ELSEWHERE));
             let ctx = context(harness, None, &vars, &held);
-            assert_eq!(ctx.dir, PathBuf::from("/elsewhere/dir"));
+            assert_eq!(ctx.dir, PathBuf::from(ELSEWHERE));
             assert_eq!(ctx.given, None);
         }
     }
@@ -629,6 +636,16 @@ mod tests {
         }
     }
 
+    /// A `codex` that writes its environment beside itself and exits.
+    #[cfg(unix)]
+    const CODEX_WRITING_ITS_ENV: (&str, &str) = (
+        "codex",
+        "#!/bin/sh\nenv > \"$(dirname \"$0\")/env\"\nexit 1\n",
+    );
+    #[cfg(windows)]
+    const CODEX_WRITING_ITS_ENV: (&str, &str) =
+        ("codex.cmd", "@set > \"%~dp0env\"\r\n@exit /b 1\r\n");
+
     /// The `CODEX_HOME` a Codex started by `CodexRecords::history`, or by
     /// `CodexRecords::points` where `points` is set, runs with, seen by a
     /// `codex` on the PATH that writes its environment and exits.
@@ -638,13 +655,11 @@ mod tests {
         points: bool,
     ) -> Vec<String> {
         let dir = Scratch::new("records-codex-home");
-        crate::executable::write(
-            dir.join("codex"),
-            "#!/bin/sh\nenv > \"$(dirname \"$0\")/env\"\nexit 1\n",
-        )
-        .unwrap();
+        let (name, script) = CODEX_WRITING_ITS_ENV;
+        crate::executable::write(dir.join(name), script).unwrap();
         let mut vars = vars(&CODEX_HARNESS, variable);
-        vars.insert("PATH".into(), format!("{}:/usr/bin:/bin", dir.display()));
+        let path = std::env::join_paths([&*dir, Path::new("/usr/bin"), Path::new("/bin")]).unwrap();
+        vars.insert("PATH".into(), path.to_string_lossy().into_owned());
         let held = Held::new(None);
         let ctx = context(&CODEX_HARNESS, config_dir, &vars, &held);
         let project = dir.join("project");
@@ -667,7 +682,10 @@ mod tests {
         for points in [false, true] {
             assert_eq!(
                 codex_home_seen(Some("~/a"), None, points),
-                ["CODEX_HOME=/home/u/a".to_string()]
+                [format!(
+                    "CODEX_HOME={}",
+                    Path::new(HOME).join("a").display()
+                )]
             );
         }
     }
@@ -744,7 +762,13 @@ mod tests {
         let missing = ANTIGRAVITY_RECORDS
             .history(&ctx, &project, None, "c2")
             .unwrap_err();
-        assert_eq!(missing, "Antigravity CLI has no record of it in ~/.gemini");
+        assert_eq!(
+            missing,
+            format!(
+                "Antigravity CLI has no record of it in ~{}.gemini",
+                std::path::MAIN_SEPARATOR
+            )
+        );
         assert!(ANTIGRAVITY_RECORDS
             .history(&ctx, &project, None, "../c1")
             .is_err());

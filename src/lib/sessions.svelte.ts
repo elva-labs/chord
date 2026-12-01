@@ -2099,19 +2099,19 @@ export function toldFor(session: Session): Told {
           startOnly: startsOnly(session.workflow),
         }),
     ...(afresh ? { afresh: true } : {}),
-    ...(session.agent === "claude-code" ? spending(session) : {}),
+    ...(capsOf(session.agent).compactsAtFigure ? spending(session) : {}),
   };
 }
 
-/** Where a Claude Code session compacts by the settings now: the figure
-    for started sessions where another session started it, else the one
-    for the user's own, or null for Claude Code's own limit. */
+/** Where a session compacts by the settings now: the figure for started
+    sessions where another session started it, else the one for the user's
+    own, or null for the agent's own limit. */
 export function compactsAt(session: Session): number | null {
   return compactFigure(starterOf(session.key) !== null ? "started" : "own");
 }
 
-/** Where a Claude Code session compacts and how long it keeps its cache:
-    where the settings say, and the short cache for a started one. */
+/** Where a session compacts and how long it keeps its cache: where the
+    settings say, and the short cache for a started one. */
 function spending(session: Session): Told {
   const started = starterOf(session.key) !== null;
   const tokens = compactsAt(session);

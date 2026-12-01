@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type { IntegratedCommand } from "$lib/core";
 import { pieces, rank } from "$lib/completion";
-import { complete, goesAsCommand, named, slashGroups, slashWord, sourceOf, waitingHint } from "$lib/slash";
+import { asksToCompact, complete, goesAsCommand, named, slashGroups, slashWord, sourceOf, waitingHint } from "$lib/slash";
+import { describeHarnesses } from "$lib/harness.svelte";
+import { madeUp } from "../madeUpHarness";
 
 function command(name: string, options: Partial<IntegratedCommand> = {}): IntegratedCommand {
   return { name, description: null, hint: null, skill: false, builtin: true, source: null, ...options };
@@ -141,5 +143,18 @@ describe("slash commands", () => {
     expect(sourceOf(COMMANDS[0])).toBe("built in");
     expect(sourceOf(COMMANDS[2])).toBe("project");
     expect(sourceOf(command("x", { builtin: false }))).toBe("");
+  });
+});
+
+describe("the compact command", () => {
+  it("asks Chord's compaction of an agent Chord can ask, and goes to any other as its own command", () => {
+    describeHarnesses([madeUp("asked", { integrated: true, compactsWhenAsked: true }), madeUp("own", { integrated: true })]);
+    expect(asksToCompact("compact", "claude-code")).toBe(true);
+    expect(asksToCompact("compact", "codex")).toBe(true);
+    expect(asksToCompact("compact", "asked")).toBe(true);
+    expect(asksToCompact("compact", "antigravity")).toBe(false);
+    expect(asksToCompact("compact", "own")).toBe(false);
+    expect(asksToCompact("review", "claude-code")).toBe(false);
+    expect(asksToCompact(undefined, "claude-code")).toBe(false);
   });
 });

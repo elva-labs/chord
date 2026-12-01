@@ -27,6 +27,9 @@ export interface CatalogModel {
   name: string | null;
   /** The model an alias stands for, where the agent says. */
   resolved?: string;
+  /** The efforts it takes, from the least to the most, where the agent
+      lists them; none for a model that takes no effort. */
+  efforts?: readonly string[];
 }
 
 const catalogs = $state<{ byKey: Record<string, CatalogModel[]>; resolved: Record<string, Record<string, string>> }>({
@@ -55,7 +58,11 @@ export function heardCatalog(
   );
   if (Object.keys(resolved).length > 0) catalogs.resolved[keyOf(agent, host, account)] = resolved;
   if (!capsOf(agent).listsModels || models.length === 0) return;
-  catalogs.byKey[keyOf(agent, host, account)] = models.map(({ value, name }) => ({ value, name }));
+  catalogs.byKey[keyOf(agent, host, account)] = models.map(({ value, name, efforts }) => ({
+    value,
+    name,
+    ...(efforts === undefined ? {} : { efforts: [...efforts] }),
+  }));
 }
 
 /** The model an alias the agent offered the account on the machine stands
@@ -85,6 +92,19 @@ export function catalogsOf(agent: HarnessId): CatalogModel[] {
     for (const model of models) if (!all.some((known) => known.value === model.value)) all.push(model);
   }
   return all;
+}
+
+/** The efforts a model of the agent takes, as the first list heard that
+    names it with efforts says, for an agent whose models go by their
+    list's names. Null where no list has said. */
+export function catalogEfforts(agent: HarnessId, model: string): string[] | null {
+  if (!capsOf(agent).listsModels) return null;
+  for (const [key, models] of Object.entries(catalogs.byKey)) {
+    if (!key.startsWith(`${agent}\n`)) continue;
+    const efforts = models.find((known) => known.value === model)?.efforts;
+    if (efforts !== undefined) return [...efforts];
+  }
+  return null;
 }
 
 /** What a model of the agent is called where it is shown, for an agent

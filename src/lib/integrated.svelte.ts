@@ -1658,6 +1658,7 @@ function newFigure(key: string): { said: string } | null {
   const found = atRest(key);
   if (found === null || found.link.restarting) return null;
   const { session, link } = found;
+  if (!capsOf(session.agent).compactsAtFigure) return null;
   if (link.conversation.tasks.some((task) => task.status === "running" && !task.ambient)) return null;
   if (wakeUpPending(link.conversation)) return null;
   // A run that went on from notes and has not been briefed yet takes its
@@ -1908,6 +1909,8 @@ function restingLarge(key: string, now: number): { session: Session; link: Link 
   const link = links.get(key);
   if (session === null || link === undefined || session.kind !== "integrated") return null;
   if (session.id === null || session.status !== "running") return null;
+  // A harness whose records never go on from notes is taken up whole.
+  if (!capsOf(session.agent).goesOnFromNotes) return null;
   if (link.busy || link.handle === null || session.working || link.sendingNow || link.goingBack !== null) return null;
   // A message on its way, the user's or another session's, goes to the run
   // it was sent to.
