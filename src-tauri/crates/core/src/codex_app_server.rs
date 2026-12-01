@@ -2206,7 +2206,7 @@ impl AppServer {
                 Ok(_) => out
                     .events
                     .push(Event::message(&message, MessageState::Taken, None)),
-                Err(error) => out.unsteered.push((message, error)),
+                Err(error) => out.unsteered.push((message, Some(error))),
             },
             Sent::Interrupt => out.replies.push((id.to_string(), reply)),
             Sent::LateInterrupt | Sent::ShellInterrupt => {}

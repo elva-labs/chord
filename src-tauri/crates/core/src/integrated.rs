@@ -124,7 +124,7 @@ const OUTPUT_KEEP: usize = 64 * 1024;
 
 /// The most of a changed file, a turn's diff, or a tool call's streamed
 /// input or output, passed on to the window.
-const CONTENT_KEEP: usize = 256 * 1024;
+pub(crate) const CONTENT_KEEP: usize = 256 * 1024;
 
 /// The most of a command's output kept for the window.
 #[cfg(not(test))]
@@ -1126,9 +1126,12 @@ pub struct Reading {
     pub replies: Vec<(String, Result<Value, String>)>,
     /// Lines to write back at once.
     pub writes: Vec<String>,
-    /// Messages steered into the running turn that the agent would not
-    /// take, with its words for why: they wait for a turn again.
-    pub unsteered: Vec<(String, String)>,
+    /// Messages steered into the running turn that the agent did not take
+    /// into it: they wait for a turn again, unless the core gave up on them
+    /// meanwhile. Each has the agent's words for why it would not take it,
+    /// or none where the agent stopped the turn for it, so that it is the
+    /// next turn's as it should be and nothing is said.
+    pub unsteered: Vec<(String, Option<String>)>,
     /// The session cannot go on, such as when the agent refused to begin
     /// or speaks a version the driver cannot: it is ended, with this said
     /// once as an error after the events.
@@ -1165,8 +1168,9 @@ pub trait Driver: Send {
 
     /// For an agent that takes no message while a turn runs, the line that
     /// steers a held message into the running turn, under the window's id.
-    /// The driver names it as taken once the agent answers, or in
-    /// [`Reading::unsteered`] when the agent will not take it.
+    /// The driver names it as taken once the agent answers, or gives it
+    /// back in [`Reading::unsteered`] when the agent will not take it or
+    /// stops the turn for it.
     fn steer(&mut self, _message: &str, _text: &str, _images: &[Image]) -> Result<String, String> {
         Err("the agent takes no message into a running turn".into())
     }
@@ -1217,6 +1221,12 @@ pub trait Driver: Send {
 
     /// A control request whose reply the core no longer waits for.
     fn forget(&mut self, _key: &str) {}
+
+    /// Lines to write when the session is stopped, before the agent's
+    /// stdin closes: what the agent is told to end the conversation by.
+    fn closing(&mut self) -> Vec<String> {
+        Vec::new()
+    }
 
     /// The next bytes of a line too long to read, as they pass: what a
     /// driver can still learn from them without the whole.
@@ -2559,12 +2569,12 @@ impl Live {
         went.ok_or_else(|| "no message waits".to_string())
     }
 
-    /// Holds again the steered messages the agent would not take, ahead of
-    /// those held since, and says so once.
+    /// Holds again the steered messages the agent did not take, ahead of
+    /// those held since, and says once why the agent would not.
     fn unsteer(
         &self,
         machine: &mut Machine,
-        unsteered: Vec<(String, String)>,
+        unsteered: Vec<(String, Option<String>)>,
         out: &mut Vec<Event>,
     ) {
         let mut why = None;
@@ -2581,7 +2591,9 @@ impl Live {
                         out,
                     );
                     machine.held.push_front(held);
-                    why.get_or_insert(said);
+                    if let Some(said) = said {
+                        why.get_or_insert(said);
+                    }
                 }
             }
         }
@@ -4610,6 +4622,13 @@ pub fn stop(sessions: &Arc<Sessions>, id: &str) -> Result<(), String> {
         if let Some(command) = running {
             let _ = live.halt(&mut machine, &command, CommandState::Stopped);
         }
+        if !machine.ended {
+            for line in machine.driver.closing() {
+                // Written ahead of the end of stdin; one that cannot be is
+                // of a session already on its way out.
+                let _ = live.enqueue(line);
+            }
+        }
     }
     if live.writer.lock().expect("writer lock").take().is_none() {
         // Stopped already, and on its way out.
@@ -5168,6 +5187,7 @@ pub(crate) mod tests {
     /// `end` ends it, `ack` is a reply that means nothing, `drop <id>`
     /// says a message will not be answered, `took <id>` that a message
     /// steered into the turn was taken, `unsteer <id>` that it was not,
+    /// `yield <id>` that the turn was stopped for it,
     /// `ready` that it is ready, as the conversation the id after it names
     /// where one does, `answer <key>` answers a
     /// request, `fatal` ends the turn and says the session cannot go on.
@@ -5252,7 +5272,13 @@ pub(crate) mod tests {
                 }
                 (Some("unsteer"), Some(message)) => {
                     return Reading {
-                        unsteered: vec![(message.to_string(), "the turn is ending".into())],
+                        unsteered: vec![(message.to_string(), Some("the turn is ending".into()))],
+                        ..Reading::default()
+                    }
+                }
+                (Some("yield"), Some(message)) => {
+                    return Reading {
+                        unsteered: vec![(message.to_string(), None)],
                         ..Reading::default()
                     }
                 }
@@ -5654,6 +5680,47 @@ pub(crate) mod tests {
             .unwrap()
             .messages
             .is_empty());
+    }
+
+    #[test]
+    fn a_message_the_agent_stopped_the_turn_for_goes_next_without_a_word() {
+        let bench = two_held();
+        control(&bench.sessions, "int-bench", &Control::SendNow).unwrap();
+        assert!(bench.next().is_some());
+        assert!(bench.next().is_some());
+        bench.live.take(&format!("yield {M2}"));
+        bench.live.take(&format!("yield {M3}"));
+        bench.live.take("end");
+        assert_eq!(
+            bench.next().as_deref(),
+            Some(format!("send {M2} two on haiku").as_str())
+        );
+        assert_eq!(bench.next(), None, "one at a time");
+        bench.live.take(&format!("start {M2}"));
+        bench.live.take("end");
+        assert_eq!(
+            bench.next().as_deref(),
+            Some(format!("send {M3} three on haiku").as_str())
+        );
+        let events = bench.events();
+        assert!(!events.iter().any(|e| e["type"] == "notice"), "{events:?}");
+    }
+
+    #[test]
+    fn a_message_given_up_on_before_the_agent_gives_it_back_is_not_sent() {
+        let bench = two_held();
+        control(&bench.sessions, "int-bench", &Control::SendNow).unwrap();
+        assert!(bench.next().is_some());
+        assert!(bench.next().is_some());
+        // M2's handover deadline passes before the stopped turn ends.
+        bench.live.overdue(M2);
+        bench.live.take(&format!("took {M3}"));
+        bench.live.take(&format!("yield {M2}"));
+        bench.live.take("end");
+        assert_eq!(bench.next(), None);
+        let events = bench.events();
+        assert_eq!(last_state(&events, M2).as_deref(), Some("dropped"));
+        assert_eq!(last_state(&events, M3).as_deref(), Some("taken"));
     }
 
     #[test]

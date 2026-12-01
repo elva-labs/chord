@@ -1,0 +1,1351 @@
+//! The Agent Client Protocol, spoken to any agent that serves it.
+//!
+//! An ACP agent is started as a child and spoken to in JSON-RPC over its
+//! stdio (see [`crate::acp_rpc`]). This side is the client: it asks the
+//! agent to `initialize`, opens a conversation with `session/new`, or goes
+//! on with one by `session/resume` or `session/load`, whichever the agent
+//! advertises, and sends each message as a `session/prompt`, whose answer
+//! is the end of the turn. What happens in a turn comes as `session/update`
+//! notifications, which leave here as the agent-neutral events of the
+//! integrated sessions. Nothing ACP-shaped goes past this file.
+//!
+//! What differs between agents that speak it is a [`Profile`]: the command
+//! that starts one, its environment, which of the optional methods to use,
+//! the `_meta` it understands (which nothing sends yet), and what it does
+//! with a prompt sent while a turn runs.
+//!
+//! The client offers the agent no file system and no terminal: the agent
+//! reads and writes files and runs commands itself, in the folder it was
+//! started in, as it does in its own terminal. Chord has no editor buffers
+//! the agent should see in place of the disk, and a terminal of Chord's for
+//! each command would run in the same folder with the same rights, so
+//! either would only move the agent's own work through this side.
+//!
+//! The agent's requests of the client are answered at once. A permission
+//! request is refused with the agent's own option for a refusal, or
+//! cancelled where it offers none; it is never allowed. Anything else the
+//! client was not offered is told it is not handled.
+
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+use serde_json::{json, Map, Value};
+
+use crate::acp_rpc::{self, Incoming, Rpc, RpcError, AUTH_REQUIRED, METHOD_NOT_FOUND, NOT_FOUND};
+use crate::adapter::{
+    prepare_process, process, CONVERSATION_VIEW, ORCHESTRATOR_ROLE, ROLE_VAR, SESSION_VAR, VIEW_VAR,
+};
+use crate::env::find_on_path;
+use crate::integrated::{
+    ChangeKind, Choice, CommandInfo, Control, Driver, ErrorKind, Event, FileChange, Hunk, Image,
+    Launch, MessageState, NoticeLevel, Outcome, PlanStep, Prepared, Protocol, Reading, Sending,
+    StepStatus, ToolKind, Usage, CONTENT_KEEP,
+};
+
+/// The protocol version this side speaks.
+const PROTOCOL_VERSION: u64 = 1;
+
+/// The name the workbench gives itself in the handshake.
+const CLIENT_NAME: &str = "chord";
+
+/// How much of the head and of the tail of a line too long to read is
+/// kept, to find out what it was: a message's id and method may come
+/// before its params or after them.
+const HEAD_KEEP: usize = 4096;
+const TAIL_KEEP: usize = 4096;
+
+/// How many update kinds the driver does not know it logs, each once.
+const SKIPPED_KINDS_KEEP: usize = 32;
+
+/// What an agent does with a prompt sent while a turn of its runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Busy {
+    /// It takes the prompt into the running turn, which goes on with it.
+    /// The message is named as taken when the agent answers the prompt the
+    /// turn was on, or the steered one.
+    Steers,
+    /// It stops the running turn and answers the prompt in a turn of its
+    /// own. Sending now stops the turn with `session/cancel`, and once the
+    /// agent says the turn has ended the message goes back to the core,
+    /// which sends it as the next turn's.
+    Aborts,
+}
+
+/// The optional methods the driver uses with an agent that advertises
+/// them. One the agent advertises and the profile turns off is not used.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Uses {
+    /// `session/resume`: going on with a conversation without its history
+    /// sent again, preferred over `session/load` where both are offered.
+    pub resume: bool,
+    /// `session/load`: going on with a conversation whose history the
+    /// agent sends again first, which is passed over here.
+    pub load: bool,
+    /// `session/close`, sent before the agent's stdin closes.
+    pub close: bool,
+}
+
+/// The `_meta` fields beyond the protocol that an agent understands. The
+/// driver sends none of them yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Meta {
+    /// Where under `_meta` of `session/new`, `session/resume` and
+    /// `session/load` the agent takes text to add to its system prompt, as
+    /// the keys leading to it. None where it takes none.
+    pub system_prompt_append: Option<&'static [&'static str]>,
+}
+
+/// What differs between agents that speak ACP.
+///
+/// The core gives up on a message the agent has not named within its
+/// handover deadline. The driver names a turn's start on the agent's first
+/// update of any kind, and a steered message when a prompt is answered, so
+/// an agent for a profile must say something, or answer, within that time.
+#[derive(Debug)]
+pub struct Profile {
+    /// The agent's name in what the window is told.
+    pub name: &'static str,
+    /// What the user knows the agent as, for messages.
+    pub label: &'static str,
+    /// The program to find on the PATH.
+    pub binary: &'static str,
+    /// The arguments that start it speaking ACP.
+    pub args: &'static [&'static str],
+    /// Variables set for it beside the user's environment.
+    pub env: &'static [(&'static str, &'static str)],
+    pub busy: Busy,
+    pub uses: Uses,
+    pub meta: Meta,
+}
+
+/// An agent that speaks ACP, as its profile describes it.
+pub struct Acp {
+    profile: &'static Profile,
+}
+
+impl Acp {
+    pub const fn new(profile: &'static Profile) -> Self {
+        Self { profile }
+    }
+}
+
+impl Protocol for Acp {
+    fn name(&self) -> &'static str {
+        self.profile.name
+    }
+
+    fn command(&self, launch: &Launch) -> Result<Prepared, String> {
+        let profile = self.profile;
+        let binary = find_on_path(launch.env, profile.binary).ok_or_else(|| {
+            format!(
+                "{} was not found on your PATH. Install {}, or check that it is on the PATH \
+                 your login shell sets up.",
+                profile.binary, profile.label
+            )
+        })?;
+        if launch.resume && launch.session.is_none() {
+            return Err(format!(
+                "there is no {} conversation to resume",
+                profile.label
+            ));
+        }
+        let mut command = process(&binary, launch.env);
+        command.args(profile.args);
+        prepare_process(&mut command, launch.project, launch.env);
+        command.envs(profile.env.iter().copied());
+        if let Some(token) = launch.token {
+            command.env(SESSION_VAR, token);
+        }
+        if launch.orchestrator {
+            command.env(ROLE_VAR, ORCHESTRATOR_ROLE);
+        }
+        command.env(VIEW_VAR, CONVERSATION_VIEW);
+        Ok(Prepared {
+            command,
+            files: vec![],
+        })
+    }
+
+    fn driver(&self, launch: &Launch) -> Box<dyn Driver> {
+        Box::new(AcpDriver::new(self.profile, launch))
+    }
+
+    /// No profile keeps a record of trusted folders yet, so every folder
+    /// starts without asking.
+    fn trusted(
+        &self,
+        _home: &Path,
+        _config_dir: Option<&Path>,
+        _env: &HashMap<String, String>,
+        _folder: &Path,
+    ) -> bool {
+        true
+    }
+
+    fn trust(
+        &self,
+        _home: &Path,
+        _config_dir: Option<&Path>,
+        _env: &HashMap<String, String>,
+        _folder: &Path,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+/// A request this side sent, by what its answer means.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Sent {
+    Initialize,
+    Open(Opening),
+    Prompt,
+    Close,
+}
+
+/// How the conversation is opened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Opening {
+    New,
+    Resume,
+    Load,
+}
+
+impl Opening {
+    fn method(self) -> &'static str {
+        match self {
+            Opening::New => "session/new",
+            Opening::Resume => "session/resume",
+            Opening::Load => "session/load",
+        }
+    }
+
+    fn doing(self) -> &'static str {
+        match self {
+            Opening::New => "start a conversation",
+            Opening::Resume | Opening::Load => "go on with the conversation",
+        }
+    }
+}
+
+/// What the agent said it can do, of what the driver uses.
+#[derive(Debug, Default, Clone, Copy)]
+struct Caps {
+    load: bool,
+    resume: bool,
+    close: bool,
+    image: bool,
+}
+
+/// The turn that runs: from the prompt that starts it to the answer of
+/// the last prompt in it.
+#[derive(Debug)]
+struct Turn {
+    /// The messages it answers, as the window named them.
+    messages: Vec<String>,
+    /// Whether its start was told.
+    started: bool,
+    /// The prompts in it the agent has not answered yet.
+    open: BTreeSet<i64>,
+    /// Messages steered into it, by their prompt, not yet named as taken.
+    steered: Vec<(i64, String)>,
+    /// Why the agent stopped, as the last answer said.
+    stop: Option<String>,
+    error: Option<String>,
+    usage: Option<Usage>,
+    since: Instant,
+}
+
+/// Text or thinking streaming in one block.
+#[derive(Debug)]
+struct Block {
+    thinking: bool,
+    id: String,
+    /// The agent's id for the message the chunks belong to, where it gives
+    /// one: a new one starts a new block.
+    message: Option<String>,
+    text: String,
+}
+
+/// A tool call that has not finished.
+#[derive(Debug, Default)]
+struct Call {
+    kind: Option<String>,
+    raw_input: Option<Value>,
+    locations: Option<Value>,
+    content: Vec<Value>,
+    raw_output: Option<Value>,
+}
+
+/// One session's side of ACP.
+struct AcpDriver {
+    profile: &'static Profile,
+    project: PathBuf,
+    /// The conversation to go on with, where the start resumes one.
+    resume: Option<String>,
+    rpc: Rpc<Sent>,
+    caps: Caps,
+    version: Option<String>,
+    /// The agent's id for the conversation, once it has one.
+    session: Option<String>,
+    ready: bool,
+    model: Option<String>,
+    mode: Option<String>,
+    effort: Option<String>,
+    commands: Vec<CommandInfo>,
+    title: Option<String>,
+    context: (Option<u64>, Option<u64>),
+    /// What the session has cost so far, in dollars, where the agent says.
+    cost: Option<f64>,
+    turn: Option<Turn>,
+    /// For an agent that aborts a turn for a prompt: the message steered,
+    /// given back to the core once the turn it stopped has ended.
+    after_cancel: Option<String>,
+    block: Option<Block>,
+    blocks: u64,
+    /// The tool calls of the running turn that have not finished, and
+    /// those that have.
+    calls: HashMap<String, Call>,
+    finished: HashSet<String>,
+    /// The permission requests refused in the running turn.
+    refusals: u64,
+    skipped_head: Vec<u8>,
+    skipped_tail: Vec<u8>,
+    /// Update kinds skipped, each logged once.
+    skipped_kinds: BTreeSet<String>,
+}
+
+impl AcpDriver {
+    fn new(profile: &'static Profile, launch: &Launch) -> Self {
+        Self {
+            profile,
+            project: launch.project.to_path_buf(),
+            resume: launch
+                .resume
+                .then(|| launch.session.map(str::to_string))
+                .flatten(),
+            rpc: Rpc::default(),
+            caps: Caps::default(),
+            version: None,
+            session: None,
+            ready: false,
+            model: None,
+            mode: None,
+            effort: None,
+            commands: vec![],
+            title: None,
+            context: (None, None),
+            cost: None,
+            turn: None,
+            after_cancel: None,
+            block: None,
+            blocks: 0,
+            calls: HashMap::new(),
+            finished: HashSet::new(),
+            refusals: 0,
+            skipped_head: vec![],
+            skipped_tail: vec![],
+            skipped_kinds: BTreeSet::new(),
+        }
+    }
+
+    fn log(&self, what: &str) {
+        eprintln!("{} over ACP: {what}", self.profile.label);
+    }
+
+    // The handshake and the conversation it opens.
+
+    fn initialized(&mut self, result: Value, out: &mut Reading) {
+        let version = result["protocolVersion"].as_u64();
+        if version != Some(PROTOCOL_VERSION) {
+            out.fatal = Some((
+                ErrorKind::Protocol,
+                format!(
+                    "{} speaks version {} of the Agent Client Protocol, and Chord speaks {PROTOCOL_VERSION}",
+                    self.profile.label,
+                    version.map_or_else(|| "unknown".to_string(), |v| v.to_string()),
+                ),
+            ));
+            return;
+        }
+        let agent = &result["agentCapabilities"];
+        let session = &agent["sessionCapabilities"];
+        let offered = |value: &Value| value.is_object() || value == &Value::Bool(true);
+        let uses = self.profile.uses;
+        self.caps = Caps {
+            load: uses.load && agent["loadSession"] == true,
+            resume: uses.resume && offered(&session["resume"]),
+            close: uses.close && offered(&session["close"]),
+            image: agent["promptCapabilities"]["image"] == true,
+        };
+        self.version = text(&result["agentInfo"]["version"]);
+        let opening = match &self.resume {
+            None => Opening::New,
+            Some(_) if self.caps.resume => Opening::Resume,
+            Some(_) if self.caps.load => Opening::Load,
+            Some(_) => {
+                out.fatal = Some((
+                    ErrorKind::Agent,
+                    format!(
+                        "{} cannot go on with a conversation through Chord",
+                        self.profile.label
+                    ),
+                ));
+                return;
+            }
+        };
+        let mut params = json!({
+            "cwd": self.project.to_string_lossy(),
+            "mcpServers": [],
+        });
+        if let Some(session) = &self.resume {
+            params["sessionId"] = json!(session);
+        }
+        let (line, _) = self
+            .rpc
+            .request(opening.method(), params, Sent::Open(opening));
+        out.writes.push(line);
+    }
+
+    fn opened(&mut self, result: Value, out: &mut Reading) {
+        let session = text(&result["sessionId"]).or_else(|| self.resume.clone());
+        let Some(session) = session else {
+            out.fatal = Some((
+                ErrorKind::Protocol,
+                format!("{} opened a conversation with no id", self.profile.label),
+            ));
+            return;
+        };
+        self.session = Some(session.clone());
+        self.mode = text(&result["modes"]["currentModeId"]);
+        for option in result["configOptions"].as_array().into_iter().flatten() {
+            let current = text(&option["currentValue"]);
+            match option["category"].as_str().or(option["id"].as_str()) {
+                Some("model") => self.model = current,
+                Some("thought_level") => self.effort = current,
+                _ => {}
+            }
+        }
+        self.ready = true;
+        out.events.push(Event::Ready {
+            session_id: session,
+            model: self.model.clone(),
+            mode: self.mode.clone(),
+            effort: self.effort.clone(),
+            version: self.version.clone(),
+            models: vec![],
+            modes: vec![],
+            efforts: vec![],
+            commands: self.commands.clone(),
+            default_model: None,
+        });
+    }
+
+    /// The session cannot begin: the request that opens it failed.
+    fn refused(&self, doing: &str, error: &RpcError, out: &mut Reading) {
+        let label = self.profile.label;
+        let (kind, message) = match error.code {
+            AUTH_REQUIRED => (
+                ErrorKind::NotLoggedIn,
+                format!(
+                    "{label} is not signed in. Sign in to it in a terminal. ({})",
+                    error.said()
+                ),
+            ),
+            NOT_FOUND if self.resume.is_some() => (
+                ErrorKind::Agent,
+                format!("{label} does not have this conversation: {}", error.said()),
+            ),
+            _ => (
+                ErrorKind::Agent,
+                format!("{label} could not {doing}: {}", error.said()),
+            ),
+        };
+        out.fatal = Some((kind, message));
+    }
+
+    // Turns.
+
+    /// Tells the turn's start, once.
+    fn begin(&mut self, out: &mut Reading) {
+        if let Some(turn) = self.turn.as_mut().filter(|turn| !turn.started) {
+            turn.started = true;
+            out.events.push(Event::TurnStarted {
+                messages: turn.messages.clone(),
+            });
+        }
+    }
+
+    /// The answer to a prompt of the running turn. A steered message is
+    /// named as taken once the agent answers its prompt or one sent before
+    /// it: an agent that steers ends the prompt it was on when it reads the
+    /// next. One whose prompt is answered with an error before that was not
+    /// taken, and is given back.
+    fn prompt_answered(&mut self, id: i64, outcome: Result<Value, RpcError>, out: &mut Reading) {
+        let Some(turn) = self.turn.as_mut() else {
+            return;
+        };
+        if !turn.open.remove(&id) {
+            return;
+        }
+        let steered = turn.steered.iter().position(|(sent, _)| *sent == id);
+        match outcome {
+            Err(error) if steered.is_some() => {
+                let (_, message) = turn.steered.remove(steered.expect("steered"));
+                out.unsteered.push((message, Some(error.said())));
+            }
+            Err(error) if !turn.started => {
+                // The agent turned the message down before the turn began.
+                let turn = self.turn.take().expect("the turn");
+                if error.code == AUTH_REQUIRED {
+                    out.events.push(Event::Error {
+                        kind: ErrorKind::NotLoggedIn,
+                        message: format!(
+                            "{} is not signed in. Sign in to it in a terminal.",
+                            self.profile.label
+                        ),
+                    });
+                }
+                for message in turn.messages {
+                    out.events.push(Event::message(
+                        &message,
+                        MessageState::Dropped,
+                        Some(error.said()),
+                    ));
+                }
+                return;
+            }
+            Err(error) => turn.error = Some(error.said()),
+            Ok(result) => {
+                let (taken, waiting) = std::mem::take(&mut turn.steered)
+                    .into_iter()
+                    .partition(|(sent, _)| *sent >= id);
+                turn.steered = waiting;
+                for (_, message) in taken {
+                    out.events
+                        .push(Event::message(&message, MessageState::Taken, None));
+                }
+                if let Some(stop) = text(&result["stopReason"]) {
+                    turn.stop = Some(stop);
+                }
+                if let Some(usage) = usage(&result["usage"]) {
+                    let sum = turn.usage.get_or_insert_with(Usage::default);
+                    sum.input_tokens += usage.input_tokens;
+                    sum.cached_tokens += usage.cached_tokens;
+                    sum.output_tokens += usage.output_tokens;
+                    sum.reasoning_tokens += usage.reasoning_tokens;
+                }
+            }
+        }
+        if self.turn.as_ref().is_some_and(|turn| turn.open.is_empty()) {
+            self.end_turn(out);
+        }
+    }
+
+    fn end_turn(&mut self, out: &mut Reading) {
+        self.begin(out);
+        self.close_block(out);
+        let Some(turn) = self.turn.take() else {
+            return;
+        };
+        let (outcome, said) = match (&turn.error, turn.stop.as_deref()) {
+            (Some(error), _) => (Outcome::Failed, Some(error.clone())),
+            (None, Some("end_turn") | None) => (Outcome::Done, None),
+            (None, Some("cancelled")) => (Outcome::Interrupted, None),
+            (None, Some("max_tokens")) => (
+                Outcome::Failed,
+                Some("The model reached the most it may write in a turn.".to_string()),
+            ),
+            (None, Some("max_turn_requests")) => (
+                Outcome::Failed,
+                Some("The turn reached the most requests the agent makes in one.".to_string()),
+            ),
+            (None, Some("refusal")) => (
+                Outcome::Failed,
+                Some("The agent refused to go on.".to_string()),
+            ),
+            (None, Some(other)) => {
+                self.log(&format!("a turn ended for a reason of its own, {other:?}"));
+                (Outcome::Done, None)
+            }
+        };
+        if self.refusals > 1 {
+            out.events.push(Event::Notice {
+                level: NoticeLevel::Warning,
+                message: format!(
+                    "Chord refused {} more permission requests of {}'s in this turn.",
+                    self.refusals - 1,
+                    self.profile.label
+                ),
+            });
+        }
+        self.refusals = 0;
+        self.calls.clear();
+        self.finished.clear();
+        out.events.push(Event::TurnEnded {
+            outcome,
+            error: said,
+            total_cost_usd: self.cost,
+            duration_ms: Some(turn.since.elapsed().as_millis() as u64),
+            usage: turn.usage,
+        });
+        // The message the turn was stopped for goes back to the core, which
+        // sends it as the next turn's unless it gave up on it meanwhile.
+        if let Some(message) = self.after_cancel.take() {
+            out.unsteered.push((message, None));
+        }
+    }
+
+    /// The line that sends a prompt, and the turn it opens.
+    fn prompt(&mut self, message: &str, prompt: Vec<Value>) -> Option<String> {
+        let session = self.session.clone()?;
+        let (line, id) = self.rpc.request(
+            "session/prompt",
+            json!({ "sessionId": session, "prompt": prompt }),
+            Sent::Prompt,
+        );
+        self.turn = Some(Turn {
+            messages: vec![message.to_string()],
+            started: false,
+            open: BTreeSet::from([id]),
+            steered: vec![],
+            stop: None,
+            error: None,
+            usage: None,
+            since: Instant::now(),
+        });
+        Some(line)
+    }
+
+    /// A message as a prompt's content blocks: its text, then its images.
+    fn content(&self, text: &str, images: &[Image]) -> Result<Vec<Value>, String> {
+        if text.trim().is_empty() && images.is_empty() {
+            return Err("there is nothing to send".into());
+        }
+        if !images.is_empty() && !self.caps.image {
+            return Err(format!("{} takes no images", self.profile.label));
+        }
+        let mut blocks = Vec::new();
+        if !text.trim().is_empty() {
+            blocks.push(json!({ "type": "text", "text": text }));
+        }
+        for image in images {
+            if image.data.is_empty() {
+                return Err("an attached image is empty".into());
+            }
+            blocks.push(json!({
+                "type": "image",
+                "mimeType": image.media_type,
+                "data": image.data,
+            }));
+        }
+        Ok(blocks)
+    }
+
+    // What the agent says in a turn.
+
+    fn updated(&mut self, params: &Value, out: &mut Reading) {
+        // Until the agent answers the opening, the conversation is the one
+        // asked for, where one is.
+        let ours = self.session.as_deref().or(self.resume.as_deref());
+        if ours.is_some() && params["sessionId"].as_str() != ours {
+            return;
+        }
+        let update = &params["update"];
+        let Some(kind) = update["sessionUpdate"].as_str() else {
+            self.log("skipped an update that names no kind");
+            return;
+        };
+        // What a load sends again before it answers is the record's.
+        let replaying = !self.ready;
+        if !replaying {
+            self.begin(out);
+        }
+        match kind {
+            "available_commands_update" => {
+                self.commands = commands(&update["availableCommands"]);
+                if self.ready {
+                    out.events.push(Event::Commands {
+                        commands: self.commands.clone(),
+                    });
+                }
+                return;
+            }
+            "session_info_update" => {
+                let title = text(&update["title"])
+                    .map(|title| crate::transcripts::tidy(&title))
+                    .filter(|title| !title.is_empty());
+                if let Some(title) = title.filter(|title| self.title.as_ref() != Some(title)) {
+                    self.title = Some(title.clone());
+                    out.events.push(Event::Titled { title });
+                }
+                return;
+            }
+            "usage_update" => {
+                let context = (update["used"].as_u64(), update["size"].as_u64());
+                if context != self.context {
+                    self.context = context;
+                    out.events.push(Event::Context {
+                        used: context.0,
+                        size: context.1,
+                    });
+                }
+                let cost = &update["cost"];
+                if cost["currency"].as_str() == Some("USD") {
+                    self.cost = cost["amount"].as_f64().or(self.cost);
+                }
+                return;
+            }
+            _ if replaying => return,
+            _ => {}
+        }
+        match kind {
+            "agent_message_chunk" => self.chunk(false, update, out),
+            "agent_thought_chunk" => self.chunk(true, update, out),
+            // The window draws the user's own message.
+            "user_message_chunk" => {}
+            "tool_call" | "tool_call_update" => {
+                self.close_block(out);
+                self.tool(update, out);
+            }
+            "plan" => {
+                self.close_block(out);
+                out.events.push(Event::Plan {
+                    call: None,
+                    parent: None,
+                    text: None,
+                    steps: steps(&update["entries"]),
+                });
+            }
+            other => {
+                if self.skipped_kinds.len() < SKIPPED_KINDS_KEEP
+                    && self.skipped_kinds.insert(other.to_string())
+                {
+                    self.log(&format!("skipped updates of kind {other:?}"));
+                }
+            }
+        }
+    }
+
+    fn chunk(&mut self, thinking: bool, update: &Value, out: &mut Reading) {
+        let content = &update["content"];
+        let Some(piece) = content["text"]
+            .as_str()
+            .filter(|_| content["type"] == "text")
+        else {
+            return;
+        };
+        let message = text(&update["messageId"]);
+        let same = self
+            .block
+            .as_ref()
+            .is_some_and(|block| block.thinking == thinking && block.message == message);
+        if !same {
+            self.close_block(out);
+            self.blocks += 1;
+            self.block = Some(Block {
+                thinking,
+                id: format!("acp-{}", self.blocks),
+                message,
+                text: String::new(),
+            });
+        }
+        let block = self.block.as_mut().expect("a block");
+        block.text.push_str(piece);
+        let id = block.id.clone();
+        out.events.push(if thinking {
+            Event::Thinking {
+                block: id,
+                parent: None,
+                text: piece.to_string(),
+                done: false,
+            }
+        } else {
+            Event::Text {
+                block: id,
+                parent: None,
+                text: piece.to_string(),
+                done: false,
+            }
+        });
+    }
+
+    fn close_block(&mut self, out: &mut Reading) {
+        let Some(Block {
+            thinking, id, text, ..
+        }) = self.block.take()
+        else {
+            return;
+        };
+        out.events.push(if thinking {
+            Event::Thinking {
+                block: id,
+                parent: None,
+                text,
+                done: true,
+            }
+        } else {
+            Event::Text {
+                block: id,
+                parent: None,
+                text,
+                done: true,
+            }
+        });
+    }
+
+    fn tool(&mut self, update: &Value, out: &mut Reading) {
+        let Some(id) = text(&update["toolCallId"]) else {
+            return;
+        };
+        if self.finished.contains(&id) {
+            return;
+        }
+        if !self.calls.contains_key(&id) {
+            let name = text(&update["name"])
+                .or_else(|| text(&update["title"]))
+                .unwrap_or_else(|| "tool".to_string());
+            out.events.push(Event::ToolStarted {
+                call: id.clone(),
+                parent: None,
+                name,
+                kind: tool_kind(update["kind"].as_str()),
+            });
+            self.calls.insert(id.clone(), Call::default());
+        }
+        let call = self.calls.get_mut(&id).expect("the call");
+        if let Some(kind) = text(&update["kind"]) {
+            call.kind = Some(kind);
+        }
+        let mut input_changed = false;
+        if let Some(raw) = update.get("rawInput").filter(|raw| !raw.is_null()) {
+            call.raw_input = Some(raw.clone());
+            input_changed = true;
+        }
+        if let Some(locations) = update["locations"].as_array().filter(|l| !l.is_empty()) {
+            call.locations = Some(Value::Array(locations.clone()));
+            input_changed = true;
+        }
+        if input_changed {
+            out.events.push(Event::ToolInput {
+                call: id.clone(),
+                parent: None,
+                delta: None,
+                input: Some(tool_input(call, update)),
+                truncated: false,
+            });
+        }
+        if let Some(content) = update["content"].as_array() {
+            call.content = content.clone();
+        }
+        if let Some(raw) = update.get("rawOutput").filter(|raw| !raw.is_null()) {
+            call.raw_output = Some(raw.clone());
+        }
+        let error = match update["status"].as_str() {
+            Some("completed") => false,
+            Some("failed") => true,
+            _ => return,
+        };
+        let call = self.calls.remove(&id).expect("the call");
+        self.finished.insert(id.clone());
+        out.events.push(Event::ToolFinished {
+            call: id,
+            parent: None,
+            output: tool_output(&call),
+            error,
+            truncated: false,
+            changes: changes(&call),
+        });
+    }
+
+    // The agent's requests of the client.
+
+    fn asked(&mut self, id: Value, method: &str, params: &Value, out: &mut Reading) {
+        let line = match method {
+            "session/request_permission" => {
+                // Said once a turn: an agent that asks again and again
+                // would fill the conversation. The rest are counted at the
+                // turn's end.
+                if self.refusals == 0 {
+                    let tool = text(&params["toolCall"]["title"])
+                        .or_else(|| text(&params["toolCall"]["name"]))
+                        .map(|tool| crate::transcripts::tidy(&tool))
+                        .unwrap_or_else(|| "a tool".to_string());
+                    out.events.push(Event::Notice {
+                        level: NoticeLevel::Warning,
+                        message: format!(
+                            "{} asked to use {tool}, which Chord refused: it does not put the agent's permission requests to you in this session.",
+                            self.profile.label
+                        ),
+                    });
+                }
+                self.refusals += 1;
+                acp_rpc::answer(&id, refusal(&params["options"]))
+            }
+            _ => {
+                self.log(&format!("refused a request it was not offered, {method:?}"));
+                acp_rpc::refuse(&id, METHOD_NOT_FOUND, "not handled by Chord")
+            }
+        };
+        out.writes.push(line);
+    }
+}
+
+/// The answer that refuses a permission request: the agent's own option
+/// for refusing this once, or else the request cancelled. Neither allows,
+/// and neither keeps a rule for later. An option id the agent gave to
+/// another kind of option as well is not picked, since it may mean allow.
+fn refusal(options: &Value) -> Value {
+    let options: Vec<&Value> = options.as_array().into_iter().flatten().collect();
+    let once = options.iter().find(|option| {
+        option["kind"] == "reject_once"
+            && option["optionId"].as_str().is_some()
+            && options.iter().all(|other| {
+                other["optionId"] != option["optionId"] || other["kind"] == "reject_once"
+            })
+    });
+    match once {
+        Some(option) => json!({
+            "outcome": { "outcome": "selected", "optionId": option["optionId"] },
+        }),
+        None => json!({ "outcome": { "outcome": "cancelled" } }),
+    }
+}
+
+fn text(value: &Value) -> Option<String> {
+    value
+        .as_str()
+        .filter(|text| !text.trim().is_empty())
+        .map(str::to_string)
+}
+
+/// The tokens a prompt took. The agent counts its input apart from what
+/// it read from a cache and wrote to one, so all it read is the three
+/// together; its output has the thinking among it.
+fn usage(value: &Value) -> Option<Usage> {
+    if !value.is_object() {
+        return None;
+    }
+    let count = |key: &str| value[key].as_u64().unwrap_or_default();
+    Some(Usage {
+        input_tokens: count("inputTokens") + count("cachedReadTokens") + count("cachedWriteTokens"),
+        cached_tokens: count("cachedReadTokens"),
+        output_tokens: count("outputTokens"),
+        reasoning_tokens: count("thoughtTokens"),
+    })
+}
+
+fn commands(list: &Value) -> Vec<CommandInfo> {
+    list.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|command| {
+            Some(CommandInfo {
+                name: text(&command["name"])?.trim_start_matches('/').to_string(),
+                aliases: vec![],
+                description: text(&command["description"]),
+                hint: text(&command["input"]["hint"]),
+                skill: false,
+                builtin: false,
+                source: None,
+            })
+        })
+        .collect()
+}
+
+fn steps(entries: &Value) -> Vec<PlanStep> {
+    entries
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| {
+            Some(PlanStep {
+                text: text(&entry["content"])?,
+                status: match entry["status"].as_str() {
+                    Some("in_progress") => StepStatus::Active,
+                    Some("completed") => StepStatus::Done,
+                    _ => StepStatus::Pending,
+                },
+            })
+        })
+        .collect()
+}
+
+fn tool_kind(kind: Option<&str>) -> ToolKind {
+    match kind {
+        Some("read") => ToolKind::Read,
+        Some("edit" | "delete" | "move") => ToolKind::Edit,
+        Some("search") => ToolKind::Search,
+        Some("execute") => ToolKind::Command,
+        Some("fetch") => ToolKind::Web,
+        _ => ToolKind::Other,
+    }
+}
+
+/// A call's input as the window is given it: the agent's own input, with
+/// the places the call touches under `locations` where the agent named
+/// them; the call's title stands in for an input the agent did not give.
+fn tool_input(call: &Call, update: &Value) -> Value {
+    let mut input = match &call.raw_input {
+        Some(Value::Object(fields)) => fields.clone(),
+        Some(other) => Map::from_iter([("input".to_string(), other.clone())]),
+        None => Map::new(),
+    };
+    if call.raw_input.is_none() {
+        if let Some(title) = text(&update["title"]) {
+            input.insert("title".into(), json!(title));
+        }
+    }
+    if let Some(locations) = &call.locations {
+        input
+            .entry("locations")
+            .or_insert_with(|| locations.clone());
+    }
+    Value::Object(input)
+}
+
+/// A finished call's output as text: the text of its content, else its
+/// raw output.
+fn tool_output(call: &Call) -> String {
+    let texts: Vec<&str> = call
+        .content
+        .iter()
+        .filter(|item| item["type"] == "content" && item["content"]["type"] == "text")
+        .filter_map(|item| item["content"]["text"].as_str())
+        .collect();
+    if !texts.is_empty() {
+        return texts.join("\n");
+    }
+    match &call.raw_output {
+        Some(Value::String(output)) => output.clone(),
+        Some(other) => other.to_string(),
+        None => String::new(),
+    }
+}
+
+/// The files a finished call changed, from the diffs in its content. A
+/// diff without the old text made the file. In a call of the kind
+/// `delete` every diff is told as a deletion, and in one of the kind
+/// `move` as an update in place: ACP's diff names no destination.
+fn changes(call: &Call) -> Vec<FileChange> {
+    let deletes = call.kind.as_deref() == Some("delete");
+    call.content
+        .iter()
+        .filter(|item| item["type"] == "diff")
+        .filter_map(|item| {
+            let path = item["path"].as_str()?.to_string();
+            let new = item["newText"].as_str().unwrap_or_default();
+            let change = match item["oldText"].as_str() {
+                _ if deletes => FileChange {
+                    path,
+                    kind: ChangeKind::Delete,
+                    to: None,
+                    hunks: vec![],
+                    content: None,
+                    truncated: false,
+                },
+                None => FileChange {
+                    path,
+                    kind: ChangeKind::Create,
+                    to: None,
+                    hunks: vec![],
+                    content: Some(new.to_string()),
+                    truncated: false,
+                },
+                // A change too large to show whole is not diffed: the core
+                // would cut its hunks anyway, after the diff had held up
+                // the session's reading.
+                Some(old) if old.len() + new.len() > CONTENT_KEEP => FileChange {
+                    path,
+                    kind: ChangeKind::Update,
+                    to: None,
+                    hunks: vec![],
+                    content: None,
+                    truncated: true,
+                },
+                Some(old) => FileChange {
+                    path,
+                    kind: ChangeKind::Update,
+                    to: None,
+                    hunks: hunks(old, new),
+                    content: None,
+                    truncated: false,
+                },
+            };
+            Some(change)
+        })
+        .collect()
+}
+
+/// The hunks that take `old` to `new`, with three lines around each.
+fn hunks(old: &str, new: &str) -> Vec<Hunk> {
+    let Ok(patch) = git2::Patch::from_buffers(old.as_bytes(), None, new.as_bytes(), None, None)
+    else {
+        return vec![];
+    };
+    (0..patch.num_hunks())
+        .filter_map(|at| {
+            let (hunk, count) = patch.hunk(at).ok()?;
+            let lines = (0..count)
+                .filter_map(|line| patch.line_in_hunk(at, line).ok())
+                .filter_map(|line| {
+                    let sign = match line.origin() {
+                        sign @ ('+' | '-' | ' ') => sign,
+                        _ => return None,
+                    };
+                    let content = String::from_utf8_lossy(line.content());
+                    let content = content.strip_suffix('\n').unwrap_or(&content);
+                    Some(format!("{sign}{content}"))
+                })
+                .collect();
+            Some(Hunk {
+                old_start: u64::from(hunk.old_start()),
+                old_lines: u64::from(hunk.old_lines()),
+                new_start: u64::from(hunk.new_start()),
+                new_lines: u64::from(hunk.new_lines()),
+                lines,
+            })
+        })
+        .collect()
+}
+
+impl Driver for AcpDriver {
+    fn opening(&mut self) -> Vec<String> {
+        let (line, _) = self.rpc.request(
+            "initialize",
+            json!({
+                "protocolVersion": PROTOCOL_VERSION,
+                "clientCapabilities": {
+                    "fs": { "readTextFile": false, "writeTextFile": false },
+                    "terminal": false,
+                },
+                "clientInfo": {
+                    "name": CLIENT_NAME,
+                    "title": "Chord",
+                    "version": env!("CARGO_PKG_VERSION"),
+                },
+            }),
+            Sent::Initialize,
+        );
+        vec![line]
+    }
+
+    fn read(&mut self, line: &str) -> Reading {
+        let mut out = Reading::default();
+        match self.rpc.read(line) {
+            Incoming::Invalid(what) => {
+                let head: String = line.chars().take(80).collect();
+                self.log(&format!("skipped a line that is {what}: {head}"));
+            }
+            Incoming::Stray => {}
+            Incoming::Unaddressed(method) => {
+                out.writes.push(acp_rpc::refuse(
+                    &Value::Null,
+                    acp_rpc::INVALID_REQUEST,
+                    &format!(
+                        "the request {method:?} has an id that is neither a number nor a string"
+                    ),
+                ));
+            }
+            Incoming::Request { id, method, params } => self.asked(id, &method, &params, &mut out),
+            Incoming::Notification { method, params } => match method.as_str() {
+                "session/update" => self.updated(&params, &mut out),
+                // Every request of the agent's is answered at once, so
+                // there is none for it to cancel.
+                "$/cancel_request" => {}
+                other => self.log(&format!("skipped a notification, {other:?}")),
+            },
+            Incoming::Answer { id, sent, outcome } => match (sent, outcome) {
+                (Sent::Initialize, Ok(result)) => self.initialized(result, &mut out),
+                (Sent::Initialize, Err(error)) => {
+                    self.refused("begin", &error, &mut out);
+                }
+                (Sent::Open(_), Ok(result)) => self.opened(result, &mut out),
+                (Sent::Open(opening), Err(error)) => {
+                    self.refused(opening.doing(), &error, &mut out);
+                }
+                (Sent::Prompt, outcome) => self.prompt_answered(id, outcome, &mut out),
+                (Sent::Close, _) => {}
+            },
+        }
+        out
+    }
+
+    /// The core holds a message sent while a turn runs; sending it now
+    /// goes as the profile says the agent takes one, by [`Driver::steer`].
+    fn takes_while_busy(&self) -> bool {
+        false
+    }
+
+    fn message(&mut self, message: &str, text: &str, images: &[Image]) -> Result<String, String> {
+        if self.session.is_none() {
+            return Err(format!(
+                "{} has no conversation to take the message yet",
+                self.profile.label
+            ));
+        }
+        if self.turn.is_some() {
+            return Err("a turn runs".into());
+        }
+        let prompt = self.content(text, images)?;
+        self.prompt(message, prompt)
+            .ok_or_else(|| "there is no conversation".to_string())
+    }
+
+    fn steer(&mut self, message: &str, text: &str, images: &[Image]) -> Result<String, String> {
+        let prompt = self.content(text, images)?;
+        let session = self.session.clone().ok_or("there is no conversation")?;
+        if self.turn.is_none() {
+            return Err("no turn runs to send the message into".into());
+        }
+        match self.profile.busy {
+            Busy::Steers => {
+                let (line, id) = self.rpc.request(
+                    "session/prompt",
+                    json!({ "sessionId": session, "prompt": prompt }),
+                    Sent::Prompt,
+                );
+                let turn = self.turn.as_mut().expect("the turn");
+                turn.open.insert(id);
+                turn.steered.push((id, message.to_string()));
+                Ok(line)
+            }
+            Busy::Aborts => {
+                if self.after_cancel.is_some() {
+                    return Err("a message waits for the turn to stop already".into());
+                }
+                self.after_cancel = Some(message.to_string());
+                Ok(acp_rpc::notification(
+                    "session/cancel",
+                    json!({ "sessionId": session }),
+                ))
+            }
+        }
+    }
+
+    fn answer(
+        &mut self,
+        _request: &str,
+        _choice: Choice,
+        _message: Option<&str>,
+    ) -> Result<String, String> {
+        Err("the agent is not waiting on that request".into())
+    }
+
+    fn reply(
+        &mut self,
+        _request: &str,
+        _answers: Option<&[Vec<String>]>,
+    ) -> Result<String, String> {
+        Err("the agent is not waiting on that question".into())
+    }
+
+    fn control(&mut self, control: &Control) -> Result<Sending, String> {
+        let label = self.profile.label;
+        match control {
+            Control::Interrupt => match (&self.session, &self.turn) {
+                (Some(session), Some(_)) => Ok(Sending::Line {
+                    line: acp_rpc::notification("session/cancel", json!({ "sessionId": session })),
+                }),
+                _ => Ok(Sending::Local {
+                    reply: Value::Null,
+                    events: vec![],
+                }),
+            },
+            Control::SendNow | Control::Withdraw(_) => {
+                Err(format!("{label} has the message already"))
+            }
+            Control::Compact { .. } => Err(format!("Chord does not ask {label} to compact yet")),
+            Control::SetModel(_) | Control::SetMode(_) | Control::SetEffort(_) => Err(format!(
+                "Chord does not change the model, the mode or the effort of {label} yet"
+            )),
+            Control::SetReadsOnly(_) => Err(format!("Chord does not make {label} read only yet")),
+            Control::RewindFiles { .. } | Control::Revert { .. } => {
+                Err(format!("{label} cannot go back through Chord"))
+            }
+        }
+    }
+
+    fn forget(&mut self, key: &str) {
+        if let Ok(id) = key.parse::<i64>() {
+            self.rpc.forget(id);
+        }
+    }
+
+    fn closing(&mut self) -> Vec<String> {
+        let Some(session) = self.session.clone().filter(|_| self.caps.close) else {
+            return vec![];
+        };
+        let (line, _) = self.rpc.request(
+            "session/close",
+            json!({ "sessionId": session }),
+            Sent::Close,
+        );
+        vec![line]
+    }
+
+    fn skipping(&mut self, bytes: &[u8]) {
+        let room = HEAD_KEEP.saturating_sub(self.skipped_head.len());
+        self.skipped_head
+            .extend_from_slice(&bytes[..bytes.len().min(room)]);
+        let bytes = &bytes[bytes.len().saturating_sub(TAIL_KEEP)..];
+        let over = (self.skipped_tail.len() + bytes.len()).saturating_sub(TAIL_KEEP);
+        self.skipped_tail.drain(..over);
+        self.skipped_tail.extend_from_slice(bytes);
+    }
+
+    /// A request too long to read is answered as one that cannot be read,
+    /// a permission request cancelled, so the agent does not wait on it;
+    /// an answer too long to read is taken as an error, so nothing waits
+    /// on that either. Its id and method are looked for in the line's head
+    /// and in its tail.
+    fn skipped(&mut self) -> Reading {
+        let mut out = Reading::default();
+        let head = String::from_utf8_lossy(&std::mem::take(&mut self.skipped_head)).to_string();
+        let tail = std::mem::take(&mut self.skipped_tail);
+        let (head_id, head_method) = acp_rpc::head_fields(&head);
+        let (tail_id, tail_method) = acp_rpc::tail_fields(&tail);
+        match (head_id.or(tail_id), head_method.or(tail_method)) {
+            (Some(id), Some(method)) => {
+                out.writes.push(if method == "session/request_permission" {
+                    acp_rpc::answer(&id, json!({ "outcome": { "outcome": "cancelled" } }))
+                } else {
+                    acp_rpc::refuse(&id, acp_rpc::INTERNAL_ERROR, "too long for Chord to read")
+                });
+            }
+            (Some(id), None) => {
+                let id = match &id {
+                    Value::String(id) => id.parse().ok(),
+                    id => id.as_i64(),
+                };
+                let Some(id) = id else {
+                    return out;
+                };
+                let Some(sent) = self.rpc.forget(id) else {
+                    return out;
+                };
+                let error = RpcError {
+                    code: acp_rpc::INTERNAL_ERROR,
+                    message: "the agent's answer was too long to read".into(),
+                    data: None,
+                };
+                match sent {
+                    Sent::Initialize => self.refused("begin", &error, &mut out),
+                    Sent::Open(opening) => self.refused(opening.doing(), &error, &mut out),
+                    Sent::Prompt => self.prompt_answered(id, Err(error), &mut out),
+                    Sent::Close => {}
+                }
+            }
+            _ => {}
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+#[path = "acp_tests.rs"]
+mod tests;
+
+#[cfg(all(test, unix))]
+#[path = "acp_stand_in.rs"]
+mod stand_in;
