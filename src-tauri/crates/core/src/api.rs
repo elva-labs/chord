@@ -813,7 +813,18 @@ impl Core {
             None => None,
         };
         let config_dir = config_dir.filter(|dir| !dir.trim().is_empty());
-        let profile = self.profile_settings(agent, config_dir, profile, vars)?;
+        let model = model.filter(|model| !model.trim().is_empty());
+        let mut extras = adapter.extras(&adapter::ExtrasCtx {
+            home: self.home.as_deref(),
+            project,
+            config_dir,
+            vars,
+            model,
+            cache_ttl,
+            compact_at,
+            profile,
+            afresh: resumed && afresh,
+        })?;
         let expanded =
             config_dir.and_then(|dir| self.home.as_deref().map(|home| account::expand(home, dir)));
         // An account's directory exists before the agent is pointed at it:
@@ -845,20 +856,22 @@ impl Core {
             (Some(hook::ToolServer::Configured), Some(home)) => Some(hook::daemon_path(home)),
             _ => None,
         };
-        // An agent that reads the instructions and the server from files is
-        // given files of the session's own, which go when the session does.
+        // Files the harness reads are files of the session's own, which go
+        // when the session does.
         let mut files = SessionFiles::default();
-        let mut instructions_file = None;
-        let mut server_file = None;
-        if let (Some(text), Some(home), true) =
-            (instructions, self.home.as_deref(), adapter.reads_files())
-        {
-            instructions_file = Some(files.write(home, "md", text)?);
-            if let Some(daemon) = &server {
-                server_file =
-                    Some(files.write(home, "json", &adapter::claude_server_config(daemon))?);
-            }
-        }
+        let mut write = self.home.as_deref().map(|home| {
+            let files = &mut files;
+            move |extension: &str, text: &str| files.write(home, extension, text)
+        });
+        adapter.terminal_extras(
+            &mut extras,
+            adapter::TerminalCtx {
+                instructions,
+                server: server.as_deref(),
+                configured: configured.as_deref(),
+                write: write.as_mut().map(|write| write as &mut adapter::WriteFile),
+            },
+        )?;
         let through_cmd = cfg!(windows)
             && adapter
                 .detect(vars)
@@ -872,10 +885,6 @@ impl Core {
             .is_some_and(|home| hook::hears_turns(home, project, agent));
         let prompt = prompt.filter(|prompt| !prompt.trim().is_empty());
         let prompt = first_prompt(prompt, through_cmd, &mut files, self.home.as_deref())?;
-        let model = model.filter(|model| !model.trim().is_empty());
-        let (spending, compact_at, _) = self.spending(
-            agent, project, config_dir, model, cache_ttl, compact_at, vars,
-        );
         let ctx = LaunchCtx {
             project,
             env: vars,
@@ -887,16 +896,10 @@ impl Core {
             config_dir: expanded.as_deref(),
             orchestrator,
             instructions,
-            instructions_file: instructions_file.as_deref(),
             start_only: instructions.is_some() && start_only,
             server: server.as_deref(),
-            server_file: server_file.as_deref(),
-            configured: configured.as_deref(),
-            afresh: resumed && afresh,
-            compact_at,
-            spending: &spending,
             wakes,
-            profile: &profile,
+            extras: &extras,
         };
         let surface = match &session_id {
             Some(id) if resumed => adapter.resume(&ctx, id)?,
@@ -1057,8 +1060,18 @@ impl Core {
             .clone()
             .or_else(|| adapter.takes_id().then(new_session_id));
         let config_dir = config_dir.filter(|dir| !dir.trim().is_empty());
-        let profile =
-            self.profile_settings(agent, config_dir, run.profile.as_deref(), &environment.vars)?;
+        let model = model.filter(|model| !model.trim().is_empty());
+        let extras = adapter.extras(&adapter::ExtrasCtx {
+            home: self.home.as_deref(),
+            project,
+            config_dir,
+            vars: &environment.vars,
+            model,
+            cache_ttl: run.cache_ttl.as_deref(),
+            compact_at: run.compact_at,
+            profile: run.profile.as_deref(),
+            afresh: resume && afresh,
+        })?;
         let expanded =
             config_dir.and_then(|dir| self.home.as_deref().map(|home| account::expand(home, dir)));
         let tool_server = self
@@ -1097,20 +1110,7 @@ impl Core {
             project,
         );
         let joining = self.engage(&run, project, session.as_deref())?;
-        let model = model.filter(|model| !model.trim().is_empty());
-        let (spending, compact_at, compacts_as_set) = self.spending(
-            agent,
-            project,
-            config_dir,
-            model,
-            run.cache_ttl.as_deref(),
-            run.compact_at,
-            &environment.vars,
-        );
-        let compaction = crate::integrated::Compaction {
-            compact_at,
-            compacts_as_set,
-        };
+        let compaction = extras.compaction(run.compact_at);
         let launch = crate::integrated::Launch {
             project,
             env: &environment.vars,
@@ -1125,13 +1125,10 @@ impl Core {
             orchestrator,
             instructions,
             start_only: instructions.is_some() && start_only,
-            afresh: resume && afresh,
-            compact_at,
-            spending: &spending,
             resume_at: at.as_deref().filter(|_| resume),
             reads_only: run.reads_only,
-            profile: &profile,
             home: self.home.as_deref(),
+            extras: &extras,
         };
         let (starting, ending) = (self.plugins.clone(), self.plugins.clone());
         let (folder, starter) = (project.to_string_lossy().to_string(), run.starter.clone());
@@ -1485,58 +1482,6 @@ impl Core {
         };
         let vars = &env::environment().vars;
         crate::codex_profiles::list(&account::codex_home(home, config_dir, vars))
-    }
-
-    /// What a session of `agent` in `project` is given in its environment
-    /// over the captured `vars` so it spends fewer tokens, for Claude Code
-    /// as [`adapter::claude_spending`] says from the settings files that
-    /// apply under the account, and the context it compacts at from
-    /// `compact_at`, which is None where the user set their own, as
-    /// [`adapter::claude_compacts_as_set`] says, and whether they did.
-    /// None, `compact_at` and false for another harness.
-    #[allow(clippy::too_many_arguments)]
-    fn spending(
-        &self,
-        agent: &str,
-        project: &Path,
-        config_dir: Option<&str>,
-        model: Option<&str>,
-        cache_ttl: Option<&str>,
-        compact_at: Option<u64>,
-        vars: &HashMap<String, String>,
-    ) -> (Vec<(String, String)>, Option<u64>, bool) {
-        if agent != crate::claude_stream::AGENT {
-            return (Vec::new(), compact_at, false);
-        }
-        let settings = match self.home.as_deref() {
-            Some(home) => {
-                adapter::claude_settings(&account::claude_dir(home, config_dir, vars), project)
-            }
-            None => Vec::new(),
-        };
-        let as_set = adapter::claude_compacts_as_set(vars, &settings);
-        (
-            adapter::claude_spending(vars, &settings, model, cache_ttl),
-            compact_at.filter(|_| !as_set),
-            as_set,
-        )
-    }
-
-    /// The settings a session of `agent` is given for the Codex profile
-    /// named, from the account's Codex home: none for no profile, or for
-    /// a harness other than Codex.
-    fn profile_settings(
-        &self,
-        agent: &str,
-        config_dir: Option<&str>,
-        profile: Option<&str>,
-        vars: &HashMap<String, String>,
-    ) -> Result<Vec<String>, String> {
-        let Some(profile) = profile.filter(|name| !name.is_empty() && agent == "codex") else {
-            return Ok(vec![]);
-        };
-        let home = self.home.as_deref().ok_or("there is no home folder")?;
-        crate::codex_profiles::settings(&account::codex_home(home, config_dir, vars), profile)
     }
 
     /// The agents installed for each harness, harness by harness in the
@@ -1930,7 +1875,7 @@ impl Core {
 
     /// The directory an agent keeps the account in whose configuration
     /// directory is given, or its own, which its limits are held under.
-    /// None for an agent with no limits read here.
+    /// None for an agent whose adapter reads no limits.
     fn limits_dir(
         &self,
         agent: &str,
@@ -1938,11 +1883,13 @@ impl Core {
         vars: &HashMap<String, String>,
     ) -> Option<PathBuf> {
         let home = self.home.as_deref()?;
-        match agent {
-            "claude-code" => Some(account::claude_dir(home, config_dir, vars)),
-            "codex" => Some(account::codex_home(home, config_dir, vars)),
-            _ => None,
-        }
+        let adapter = adapter_for(agent).filter(|adapter| adapter.limits().is_some())?;
+        Some(account::harness_dir(
+            adapter.harness(),
+            home,
+            config_dir,
+            vars,
+        ))
     }
 
     /// Whether an integrated session is running.
@@ -2801,6 +2748,44 @@ mod tests {
         core_with(Arc::new(Recorder::default()))
     }
 
+    /// What a start of `agent` under `home` is given to spend fewer tokens,
+    /// the figure it is told to compact at and whether the user's own
+    /// figure wins, as its adapter's extras say.
+    #[allow(clippy::too_many_arguments)]
+    fn spending(
+        home: &Path,
+        agent: &str,
+        project: &Path,
+        config_dir: Option<&str>,
+        model: Option<&str>,
+        cache_ttl: Option<&str>,
+        compact_at: Option<u64>,
+        vars: &HashMap<String, String>,
+    ) -> (Vec<(String, String)>, Option<u64>, bool) {
+        let extras = match adapter::adapter_for(agent) {
+            Some(adapter) => adapter
+                .extras(&adapter::ExtrasCtx {
+                    home: Some(home),
+                    project,
+                    config_dir,
+                    vars,
+                    model,
+                    cache_ttl,
+                    compact_at,
+                    profile: None,
+                    afresh: false,
+                })
+                .unwrap(),
+            None => adapter::Extras::None,
+        };
+        let compaction = extras.compaction(compact_at);
+        (
+            extras.claude_code().spending.clone(),
+            compaction.compact_at,
+            compaction.compacts_as_set,
+        )
+    }
+
     /// A core whose home is the given directory, with no plugins and no
     /// settings.
     fn core_at(home: &Path) -> Core {
@@ -3248,7 +3233,8 @@ mod tests {
         let vars = HashMap::new();
         let dir = account.to_string_lossy().to_string();
         let spent = |compact_at| {
-            let (_, at, as_set) = core_at(&home).spending(
+            let (_, at, as_set) = spending(
+                &home,
                 "claude-code",
                 &project,
                 Some(&dir),
@@ -3268,8 +3254,7 @@ mod tests {
         .unwrap();
         assert_eq!(spent(Some(300_000)), (None, true));
         assert_eq!(spent(None), (None, true));
-        let (_, at, as_set) =
-            core_at(&home).spending("codex", &project, None, None, None, None, &vars);
+        let (_, at, as_set) = spending(&home, "codex", &project, None, None, None, None, &vars);
         assert_eq!((at, as_set), (None, false));
 
         let told = |compaction| {
@@ -4908,6 +4893,466 @@ mod tests {
                 .harness()
                 .product,
             "Claude Code"
+        );
+    }
+
+    /// Each terminal start and resume of both harnesses, with no extra and
+    /// with every one, as its command line, its environment and the files
+    /// of its own it is given: for a session whose tool server is named on
+    /// its command line, and for one whose configuration already names it.
+    #[cfg(unix)]
+    #[test]
+    fn a_terminal_start_and_resume_are_as_pinned() {
+        assert_eq!(
+            terminal_launches(),
+            include_str!("../fixtures/launch/terminal.txt")
+        );
+    }
+
+    /// The pinned terminal starts and resumes, written out.
+    #[cfg(unix)]
+    fn terminal_launches() -> String {
+        let home = Scratch::new("api-launch-pin");
+        let bin = home.join("bin");
+        let named = home.join("named");
+        let configured = home.join("configured");
+        let account = home.join("work");
+        for dir in [&bin, &named, &configured, &account] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        crate::executable::write(bin.join("claude"), b"#!/bin/sh\n").unwrap();
+        crate::executable::write(bin.join("codex"), b"#!/bin/sh\necho codex-cli 0.200.0\n")
+            .unwrap();
+        std::fs::write(
+            account.join("fast.config.toml"),
+            "model = \"gpt-6.1-terra\"\nmodel_reasoning_effort = \"high\"\n",
+        )
+        .unwrap();
+        let daemon = hook::daemon_path(&home);
+        std::fs::create_dir_all(daemon.parent().unwrap()).unwrap();
+        std::fs::write(&daemon, "").unwrap();
+        let command = daemon.to_string_lossy().to_string();
+        let key = dunce::canonicalize(&configured)
+            .unwrap()
+            .to_string_lossy()
+            .to_string();
+        std::fs::write(
+            account.join(".claude.json"),
+            serde_json::json!({ "projects": { key: { "mcpServers": { "chord": {
+                "type": "stdio", "command": command, "args": ["mcp"],
+            } } } } })
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::create_dir_all(configured.join(".codex")).unwrap();
+        std::fs::write(
+            configured.join(".codex").join("config.toml"),
+            format!(
+                "[mcp_servers.chord]\ncommand = {}\nargs = [\"mcp\"]\n",
+                serde_json::Value::from(command.as_str())
+            ),
+        )
+        .unwrap();
+        let vars = HashMap::from([
+            ("PATH".to_string(), bin.to_string_lossy().to_string()),
+            ("CLAUDECODE".to_string(), "1".to_string()),
+            ("CHORD_SESSION".to_string(), "the-parent".to_string()),
+            ("KEEP_ME".to_string(), "yes".to_string()),
+        ]);
+        let core = core_at(&home);
+        let told = "1. Direct the work.\n2. Report.";
+        let mut out = String::new();
+        for agent in ["claude-code", "codex"] {
+            let (model, mode, resumed) = match agent {
+                "claude-code" => (
+                    "opus",
+                    "acceptEdits",
+                    "5f0c2b1e-7a4d-4c1b-9e3f-2a6b8c0d1e2f",
+                ),
+                _ => ("gpt-6.1", "auto", "thread-1"),
+            };
+            for (case, folder) in [
+                ("none", &named),
+                ("every extra, server named", &named),
+                ("every extra, server configured", &configured),
+            ] {
+                let every = case != "none";
+                for session in [None, Some(resumed)] {
+                    let prepared = core.prepare(
+                        agent,
+                        folder,
+                        None,
+                        session.map(str::to_string),
+                        every.then_some("the-token"),
+                        every.then_some("Begin here."),
+                        every.then_some(model),
+                        every.then_some(mode),
+                        every.then_some("~/work"),
+                        every.then_some("fast"),
+                        every.then_some(told),
+                        every,
+                        every,
+                        every.then_some(300_000),
+                        every.then_some("1h"),
+                        false,
+                        &vars,
+                    );
+                    let start = if session.is_some() { "resume" } else { "start" };
+                    out.push_str(&format!("== {agent}, {start}, {case}\n"));
+                    let prepared = match prepared {
+                        Ok(prepared) => prepared,
+                        Err(error) => {
+                            out.push_str(&format!("error {error}\n"));
+                            continue;
+                        }
+                    };
+                    let mut lines = Vec::new();
+                    for arg in prepared.command.get_argv() {
+                        lines.push(format!("arg {}", arg.to_string_lossy()));
+                    }
+                    let mut env: Vec<String> = prepared
+                        .command
+                        .iter_full_env_as_str()
+                        .map(|(key, value)| format!("env {key}={value}"))
+                        .collect();
+                    env.sort();
+                    lines.extend(env);
+                    for (n, path) in prepared.files.paths.iter().enumerate() {
+                        lines.push(format!("file {n}"));
+                        lines.push(std::fs::read_to_string(path).unwrap());
+                    }
+                    let mut text = lines.join("\n");
+                    let unasked = crate::mcp::RUN_UNASKED
+                        .iter()
+                        .map(|tool| {
+                            format!(
+                                "arg -c\narg mcp_servers.chord.tools.{tool}.approval_mode=\"approve\"\n"
+                            )
+                        })
+                        .collect::<String>();
+                    text = text.replace(&unasked, "arg <each tool run unasked approved>\n");
+                    let developer = adapter::codex_developer_instructions(
+                        every,
+                        None,
+                        false,
+                        every.then_some(told),
+                    );
+                    text = text.replace(
+                        &serde_json::Value::from(developer).to_string(),
+                        "<developer instructions>",
+                    );
+                    for (n, path) in prepared.files.paths.iter().enumerate() {
+                        text = text.replace(&*path.to_string_lossy(), &format!("<file {n}>"));
+                    }
+                    if let (None, Some(id)) = (session, &prepared.session_id) {
+                        text = text.replace(id.as_str(), "<session>");
+                    }
+                    let resolved = dunce::canonicalize(&home).unwrap();
+                    text = text.replace(&*resolved.to_string_lossy(), "HOME");
+                    text = text.replace(&*home.to_string_lossy(), "HOME");
+                    out.push_str(&text);
+                    out.push('\n');
+                }
+            }
+        }
+        out
+    }
+
+    /// The directory each agent's limits are held under: the account's,
+    /// else the one the environment names, else the agent's own under the
+    /// home; none for an agent whose limits are not read.
+    #[test]
+    fn the_limits_of_an_account_are_held_under_its_directory_as_pinned() {
+        let home = Scratch::new("api-limits-dir");
+        let core = core_at(&home);
+        let none = HashMap::new();
+        let (claude, codex) = (home.join("elsewhere-claude"), home.join("elsewhere-codex"));
+        let named = HashMap::from([
+            (
+                "CLAUDE_CONFIG_DIR".to_string(),
+                claude.to_string_lossy().to_string(),
+            ),
+            (
+                "CODEX_HOME".to_string(),
+                codex.to_string_lossy().to_string(),
+            ),
+        ]);
+        let dir = |agent, config_dir, vars| core.limits_dir(agent, config_dir, vars);
+        assert_eq!(dir("claude-code", None, &none), Some(home.join(".claude")));
+        assert_eq!(dir("codex", None, &none), Some(home.join(".codex")));
+        assert_eq!(dir("claude-code", None, &named), Some(claude.clone()));
+        assert_eq!(dir("codex", None, &named), Some(codex.clone()));
+        assert_eq!(
+            dir("claude-code", Some("~/work"), &named),
+            Some(home.join("work"))
+        );
+        assert_eq!(
+            dir("codex", Some("~/work"), &named),
+            Some(home.join("work"))
+        );
+        assert_eq!(dir("codex", Some("  "), &none), Some(home.join(".codex")));
+        assert_eq!(dir("nobody", Some("~/work"), &named), None);
+        assert_eq!(core.account_limits("nobody", None, true, true, None), None);
+    }
+
+    /// What a start gives Claude Code in its environment and where it is
+    /// told to compact, and what another harness is told of compaction: the
+    /// figure as asked, never the user's own.
+    #[test]
+    fn what_a_start_spends_and_compacts_at_for_each_harness_is_as_pinned() {
+        let home = Scratch::new("api-spending-pin");
+        let project = home.join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let vars = HashMap::new();
+        let spent = |agent, compact_at, cache_ttl| {
+            spending(
+                &home,
+                agent,
+                &project,
+                None,
+                Some("opus"),
+                cache_ttl,
+                compact_at,
+                &vars,
+            )
+        };
+        let on = vec![
+            ("ENABLE_TOOL_SEARCH".to_string(), "true".to_string()),
+            ("CLAUDE_CODE_PROMPT_CACHE_TTL".to_string(), "1h".to_string()),
+        ];
+        assert_eq!(
+            spent("claude-code", Some(300_000), Some("1h")),
+            (on, Some(300_000), false)
+        );
+        for agent in ["codex", "nobody"] {
+            assert_eq!(
+                spent(agent, Some(300_000), Some("1h")),
+                (vec![], Some(300_000), false),
+                "{agent}"
+            );
+            assert_eq!(spent(agent, None, None), (vec![], None, false), "{agent}");
+        }
+    }
+
+    /// A harness Chord does not drive whose adapter reads its limits, each
+    /// read answering with the account's directory as its plan.
+    struct Metered;
+    static METERED_HARNESS: adapter::Harness = adapter::Harness {
+        id: "metered",
+        product: "Metered",
+        name: "Metered",
+        binary: "metered",
+        dir_var: "METERED_HOME",
+        default_dir: ".metered",
+        ..FIXED_HARNESS
+    };
+    static METERED: Metered = Metered;
+
+    impl adapter::AgentAdapter for Metered {
+        fn harness(&self) -> &'static adapter::Harness {
+            &METERED_HARNESS
+        }
+        fn detect(&self, _vars: &HashMap<String, String>) -> Option<PathBuf> {
+            None
+        }
+        fn launch(&self, _ctx: &LaunchCtx, _session: &str) -> Result<Surface, String> {
+            Err("not started here".into())
+        }
+        fn resume(&self, _ctx: &LaunchCtx, _session: &str) -> Result<Surface, String> {
+            Err("not started here".into())
+        }
+        fn limits(&self) -> Option<&'static dyn crate::limits::Reader> {
+            Some(&METERED)
+        }
+    }
+
+    impl crate::limits::Reader for Metered {
+        fn read(
+            &self,
+            _env: &HashMap<String, String>,
+            config_dir: Option<&Path>,
+            _folder: &Path,
+            _deadline: std::time::Instant,
+        ) -> Result<crate::integrated::Event, String> {
+            Ok(crate::integrated::Event::Limits {
+                agent: "metered".into(),
+                plan: Some(
+                    config_dir.map_or("own".into(), |dir| dir.to_string_lossy().to_string()),
+                ),
+                windows: vec![],
+                read_at: Some(1),
+                taken_at: 1,
+            })
+        }
+    }
+
+    /// The plan a limits event says, where it is one.
+    fn plan_of(event: Option<crate::integrated::Event>) -> Option<String> {
+        match event {
+            Some(crate::integrated::Event::Limits { plan, .. }) => plan,
+            _ => None,
+        }
+    }
+
+    /// A harness's limits are read through its adapter and held under its
+    /// directory for the account, with no edit to the code that asks for
+    /// them; one whose adapter reads none answers as an unknown id does.
+    #[test]
+    fn a_harness_s_limits_are_read_and_held_as_its_adapter_says() {
+        adapter::added::add(&METERED);
+        adapter::added::add(&FIXED);
+        let home = Scratch::new("api-limits-added");
+        let core = core_at(&home);
+        let vars = HashMap::new();
+        assert_eq!(
+            core.limits_dir("metered", None, &vars),
+            Some(home.join(".metered"))
+        );
+        let account = home.join("metered-work");
+        assert_eq!(
+            core.limits_dir("metered", Some("~/metered-work"), &vars),
+            Some(account.clone())
+        );
+        // An account whose directory is not there is never read.
+        assert_eq!(
+            core.account_limits("metered", Some("~/metered-gone"), true, true, None),
+            None
+        );
+        std::fs::create_dir_all(&account).unwrap();
+        let read = core.account_limits("metered", Some("~/metered-work"), true, true, None);
+        assert_eq!(plan_of(read), Some(account.to_string_lossy().to_string()));
+        // Held for the account once read.
+        let held = core.account_limits("metered", Some("~/metered-work"), false, false, None);
+        assert_eq!(plan_of(held), Some(account.to_string_lossy().to_string()));
+        let folder = Scratch::new("api-limits-added-folder");
+        assert_eq!(
+            plan_of(
+                crate::limits::read(
+                    "metered",
+                    &vars,
+                    None,
+                    &folder,
+                    std::time::Duration::from_secs(1)
+                )
+                .ok()
+            ),
+            Some("own".to_string())
+        );
+        // One whose adapter reads none, and an id no adapter has.
+        for agent in ["fixed", "nobody"] {
+            assert_eq!(core.limits_dir(agent, None, &vars), None, "{agent}");
+            assert_eq!(
+                core.account_limits(agent, None, true, true, None),
+                None,
+                "{agent}"
+            );
+            assert_eq!(
+                crate::limits::read(
+                    agent,
+                    &vars,
+                    None,
+                    &folder,
+                    std::time::Duration::from_secs(1)
+                )
+                .unwrap_err(),
+                format!("no limits are read for {agent}")
+            );
+        }
+    }
+
+    /// A harness Chord does not drive that starts in a terminal and keeps
+    /// no extras of its own, telling its command line what its launch was
+    /// given.
+    struct Launched;
+    static LAUNCHED_HARNESS: adapter::Harness = adapter::Harness {
+        id: "launched",
+        product: "Launched",
+        name: "Launched",
+        binary: "launched",
+        dir_var: "LAUNCHED_HOME",
+        default_dir: ".launched",
+        ..FIXED_HARNESS
+    };
+    static LAUNCHED: Launched = Launched;
+
+    impl Launched {
+        fn surface(&self, ctx: &LaunchCtx, verb: &str, session: &str) -> Surface {
+            let mut command = portable_pty::CommandBuilder::new("launched");
+            command.arg(verb);
+            command.arg(session);
+            if let Some(model) = ctx.model {
+                command.arg(model);
+            }
+            command.arg(match ctx.extras {
+                adapter::Extras::None => "no extras",
+                _ => "extras",
+            });
+            Surface::Pty(command)
+        }
+    }
+
+    impl adapter::AgentAdapter for Launched {
+        fn harness(&self) -> &'static adapter::Harness {
+            &LAUNCHED_HARNESS
+        }
+        fn detect(&self, _vars: &HashMap<String, String>) -> Option<PathBuf> {
+            None
+        }
+        fn launch(&self, ctx: &LaunchCtx, session: &str) -> Result<Surface, String> {
+            Ok(self.surface(ctx, "start", session))
+        }
+        fn resume(&self, ctx: &LaunchCtx, session: &str) -> Result<Surface, String> {
+            Ok(self.surface(ctx, "resume", session))
+        }
+    }
+
+    /// A harness's terminal start and resume are served through its
+    /// adapter with no edit to the code that starts them, and one that keeps
+    /// no extras of its own is given none.
+    #[test]
+    fn a_harness_s_launch_is_served_as_its_adapter_says() {
+        adapter::added::add(&LAUNCHED);
+        let home = Scratch::new("api-launch-added");
+        let project = home.join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let core = core_at(&home);
+        let vars = HashMap::new();
+        let argv = |session: Option<&str>| {
+            core.prepare(
+                "launched",
+                &project,
+                None,
+                session.map(str::to_string),
+                None,
+                None,
+                Some("big"),
+                None,
+                None,
+                Some("a-profile"),
+                None,
+                false,
+                true,
+                Some(300_000),
+                Some("1h"),
+                false,
+                &vars,
+            )
+            .map(|prepared| {
+                prepared
+                    .command
+                    .get_argv()
+                    .iter()
+                    .map(|arg| arg.to_string_lossy().to_string())
+                    .collect::<Vec<_>>()
+            })
+        };
+        let started = argv(None).unwrap();
+        assert_eq!(started[0], "launched");
+        assert_eq!(started[1], "start");
+        assert_eq!(&started[3..], ["big", "no extras"], "{started:?}");
+        assert_eq!(
+            argv(Some("s-1")).unwrap(),
+            ["launched", "resume", "s-1", "big", "no extras"]
         );
     }
 }

@@ -25,13 +25,10 @@ fn launch_with<'a>(
         orchestrator: false,
         instructions: None,
         start_only: false,
-        afresh: false,
-        compact_at: None,
-        spending: &[],
         resume_at: None,
         reads_only: false,
-        profile: &[],
         home: None,
+        extras: &crate::adapter::NO_EXTRAS,
     };
     adjust(&mut launch);
     AppServer::new(&launch)
@@ -2143,7 +2140,10 @@ fn the_command_runs_the_app_server_under_the_account_s_home() {
         ("CHORD_SESSION".to_string(), "the-parent".to_string()),
     ]);
     let home = PathBuf::from("/home/ada/.codex-work");
-    let profile = ["model=gpt-6.1-terra".to_string()];
+    let extras = crate::adapter::Extras::Codex(crate::adapter::CodexExtras {
+        profile: vec!["model=gpt-6.1-terra".to_string()],
+        ..Default::default()
+    });
     let launch = Launch {
         project: &dir,
         env: &vars,
@@ -2158,13 +2158,10 @@ fn the_command_runs_the_app_server_under_the_account_s_home() {
         orchestrator: false,
         instructions: None,
         start_only: false,
-        afresh: false,
-        compact_at: None,
-        spending: &[],
         resume_at: None,
         reads_only: false,
-        profile: &profile,
         home: None,
+        extras: &extras,
     };
     let prepared = CODEX_APP_SERVER.command(&launch).unwrap();
     assert!(prepared.files.is_empty());

@@ -33,6 +33,7 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 use super::*;
+use crate::adapter::{ClaudeCodeExtras, Extras};
 use crate::claude_stream::CLAUDE_STREAM;
 use crate::events::testing::{Recorder, Waits};
 use crate::scratch::Scratch;
@@ -188,13 +189,10 @@ fn start_in(
         orchestrator: false,
         instructions: None,
         start_only: false,
-        afresh: false,
-        compact_at: None,
-        spending: &[],
         resume_at: None,
         reads_only: false,
-        profile: &[],
         home: None,
+        extras: &crate::adapter::NO_EXTRAS,
     };
     adjust(&mut launch);
     let started = super::start(
@@ -307,13 +305,10 @@ impl Harness {
             orchestrator: false,
             instructions: None,
             start_only: false,
-            afresh: false,
-            compact_at: None,
-            spending: &[],
             resume_at: again.at.as_deref(),
             reads_only: again.settings.reads_only,
-            profile: &[],
             home: None,
+            extras: &crate::adapter::NO_EXTRAS,
         };
         super::start(
             self.recorder.clone(),
@@ -537,7 +532,10 @@ fn a_session_under_a_workflow_is_told_it_and_delegates_only_through_start() {
         launch.orchestrator = true;
         launch.instructions = Some(told);
         launch.start_only = true;
-        launch.afresh = true;
+        launch.extras = claude_extras(ClaudeCodeExtras {
+            afresh: true,
+            ..Default::default()
+        });
     });
     h.until_type("ready");
     let args = arguments(&h);
@@ -592,10 +590,18 @@ fn a_session_under_a_workflow_is_told_it_and_delegates_only_through_start() {
     }
 }
 
+/// Claude Code's own part of a launch, held for the rest of the test run.
+fn claude_extras(own: ClaudeCodeExtras) -> &'static Extras {
+    Box::leak(Box::new(Extras::ClaudeCode(own)))
+}
+
 #[test]
 fn a_session_given_a_context_to_compact_at_passes_it_to_the_agent() {
     let h = start_with("compact-at", &format!("{READY}\ndrain"), |launch| {
-        launch.compact_at = Some(150_000);
+        launch.extras = claude_extras(ClaudeCodeExtras {
+            compact_at: Some(150_000),
+            ..Default::default()
+        });
         launch.tool_server = Some(Box::leak(
             PathBuf::from("/opt/workbench/chord-remote").into_boxed_path(),
         ));
@@ -619,10 +625,11 @@ fn a_session_given_a_context_to_compact_at_passes_it_to_the_agent() {
 
 #[test]
 fn a_session_is_given_the_variables_that_spend_fewer_tokens() {
-    let spending = vec![("ENABLE_TOOL_SEARCH".to_string(), "true".to_string())];
-    let spending: &'static [(String, String)] = Box::leak(spending.into_boxed_slice());
     let h = start_with("spending", &format!("{READY}\ndrain"), |launch| {
-        launch.spending = spending;
+        launch.extras = claude_extras(ClaudeCodeExtras {
+            spending: vec![("ENABLE_TOOL_SEARCH".to_string(), "true".to_string())],
+            ..Default::default()
+        });
     });
     h.until_type("ready");
     let env = std::fs::read_to_string(h.dir.join("env")).unwrap();
@@ -640,7 +647,10 @@ fn a_session_is_given_the_variables_that_spend_fewer_tokens() {
 fn a_session_under_no_workflow_keeps_its_own_tools_and_is_told_nothing() {
     // A fresh session has no record to let go of, whatever it is told.
     let h = start_with("no-workflow", &format!("{READY}\ndrain"), |launch| {
-        launch.afresh = true;
+        launch.extras = claude_extras(ClaudeCodeExtras {
+            afresh: true,
+            ..Default::default()
+        });
     });
     h.until_type("ready");
     let args = arguments(&h);
@@ -659,7 +669,10 @@ fn a_session_under_no_workflow_keeps_its_own_tools_and_is_told_nothing() {
     // and is given nothing in its place.
     let h = start_with("left-workflow", &format!("{READY}\ndrain"), |launch| {
         launch.resume = true;
-        launch.afresh = true;
+        launch.extras = claude_extras(ClaudeCodeExtras {
+            afresh: true,
+            ..Default::default()
+        });
     });
     h.until_type("ready");
     let args = arguments(&h);
@@ -2124,13 +2137,10 @@ fn a_missing_agent_explains_itself() {
         orchestrator: false,
         instructions: None,
         start_only: false,
-        afresh: false,
-        compact_at: None,
-        spending: &[],
         resume_at: None,
         reads_only: false,
-        profile: &[],
         home: None,
+        extras: &crate::adapter::NO_EXTRAS,
     };
     let error = super::start(
         Arc::new(Recorder::default()),
@@ -2169,13 +2179,10 @@ fn real_claude_holds_a_short_turn() {
         orchestrator: false,
         instructions: None,
         start_only: false,
-        afresh: false,
-        compact_at: None,
-        spending: &[],
         resume_at: None,
         reads_only: false,
-        profile: &[],
         home: None,
+        extras: &crate::adapter::NO_EXTRAS,
     };
     let started = super::start(
         recorder.clone(),

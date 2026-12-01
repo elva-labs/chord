@@ -164,13 +164,10 @@ fn start_with(name: &str, scenario: &str, adjust: impl FnOnce(&mut Launch)) -> H
         orchestrator: false,
         instructions: None,
         start_only: false,
-        afresh: false,
-        compact_at: None,
-        spending: &[],
         resume_at: None,
         reads_only: false,
-        profile: &[],
         home: None,
+        extras: &crate::adapter::NO_EXTRAS,
     };
     adjust(&mut launch);
     let started = super::start(
@@ -542,7 +539,6 @@ fn a_session_under_a_workflow_is_told_it_in_the_thread_and_delegates_only_throug
                 if resume {
                     launch.session = Some("019a-old");
                     launch.resume = true;
-                    launch.afresh = true;
                 }
                 launch.token = Some("token-flow");
                 launch.tool_server = Some(Box::leak(server.clone().into_boxed_path()));
@@ -2413,13 +2409,10 @@ fn real_codex_holds_turns_approvals_an_interrupt_and_a_resume() {
             orchestrator: false,
             instructions: None,
             start_only: false,
-            afresh: false,
-            compact_at: None,
-            spending: &[],
             resume_at: None,
             reads_only: false,
-            profile: &[],
             home: None,
+            extras: &crate::adapter::NO_EXTRAS,
         };
         let started = super::start(
             recorder.clone(),
@@ -2710,13 +2703,10 @@ fn real_codex_lead(
         orchestrator: false,
         instructions: None,
         start_only: false,
-        afresh: false,
-        compact_at: None,
-        spending: &[],
         resume_at: None,
         reads_only,
-        profile: &[],
         home: Some(&run),
+        extras: &crate::adapter::NO_EXTRAS,
     };
     let started = super::start(
         recorder.clone(),
@@ -2844,13 +2834,10 @@ fn real_codex_under_a_workflow_reads_its_instructions_and_has_no_subagent_tools(
             orchestrator: workflow,
             instructions: workflow.then_some(told),
             start_only,
-            afresh: false,
-            compact_at: None,
-            spending: &[],
             resume_at: None,
             reads_only: false,
-            profile: &[],
             home: None,
+            extras: &crate::adapter::NO_EXTRAS,
         };
         let started = super::start(
             recorder.clone(),
@@ -3278,13 +3265,10 @@ fn real_codex_reads_back_what_a_session_heard_under_the_same_ids() {
         orchestrator: false,
         instructions: None,
         start_only: false,
-        afresh: false,
-        compact_at: None,
-        spending: &[],
         resume_at: None,
         reads_only: false,
-        profile: &[],
         home: None,
+        extras: &crate::adapter::NO_EXTRAS,
     };
     let started = super::start(
         recorder.clone(),

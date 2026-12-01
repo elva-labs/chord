@@ -249,10 +249,11 @@ impl Protocol for ClaudeStream {
             command.arg("--append-system-prompt-file").arg(&file);
             files.push(file);
         }
-        if launch.resume && launch.afresh {
+        let own = launch.extras.claude_code();
+        if launch.resume && own.afresh {
             command.args(["--system-prompt-snapshot", "off"]);
         }
-        if let Some(tokens) = launch.compact_at {
+        if let Some(tokens) = own.compact_at {
             command.args(["--autocompact", &tokens.to_string()]);
         }
         if let Some(server) = launch.tool_server {
@@ -295,7 +296,7 @@ impl Protocol for ClaudeStream {
         if let Some(dir) = launch.config_dir {
             command.env(CLAUDE_CONFIG_VAR, dir);
         }
-        for (key, value) in launch.spending {
+        for (key, value) in &own.spending {
             command.env(key, value);
         }
         Ok(Prepared { command, files })

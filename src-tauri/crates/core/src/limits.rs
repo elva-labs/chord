@@ -7,9 +7,11 @@
 //! here: the agent's own binary is started for the one question, in a
 //! folder of the workbench's own that only the user can write and under the
 //! account's directory, asked for the limits with no turn, and ended.
-//! Claude Code is asked through its stream's usage control request and
-//! Codex through its app-server's rate limits request. Neither question
-//! reaches a model.
+//! Each harness's adapter says how, through [`Reader`]: Claude Code is
+//! asked through its stream's usage control request and Codex through its
+//! app-server's rate limits request. Neither question reaches a model. A
+//! harness whose adapter gives no reader has no limits read or held, and
+//! what its sessions report of them is not kept either.
 //!
 //! A read is asked for by the window, for an account it has a session of,
 //! and is made only when it is due: when the newest full read of the
@@ -36,7 +38,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
-use crate::adapter::{prepare_process, process, CLAUDE_CONFIG_VAR};
+use crate::adapter::{prepare_process, process, CLAUDE_CODE_HARNESS, CLAUDE_CONFIG_VAR};
 use crate::claude_stream::usage_limits;
 use crate::codex_app_server::{limit_windows, merge};
 use crate::codex_history::{Answer, AppServer, Ask};
@@ -94,9 +96,9 @@ const CLAUDE_SAFE_MODE_VAR: &str = "CLAUDE_CODE_SAFE_MODE";
 
 /// The account's limits, read by the agent's binary on the PATH of `env`
 /// under the account's directory where one is given, or the agent's own,
-/// started in `folder`. An error for an agent whose limits are not read,
-/// one that cannot be started, and one that answers with no limits or none
-/// in time.
+/// started in `folder`, as the agent's adapter reads them. An error for an
+/// agent whose limits are not read, one that cannot be started, and one
+/// that answers with no limits or none in time.
 pub fn read(
     agent: &str,
     env: &HashMap<String, String>,
@@ -105,17 +107,65 @@ pub fn read(
     wait: Duration,
 ) -> Result<Event, String> {
     let deadline = Instant::now() + wait;
-    match agent {
-        crate::claude_stream::AGENT => {
-            let mut control = ClaudeControl::start(env, config_dir, folder, deadline)?;
-            claude_limits(&mut control)
-        }
-        crate::codex_app_server::AGENT => {
-            let mut server = AppServer::start(env, config_dir, folder, deadline)?;
-            server.introduce()?;
-            codex_limits(&mut server)
-        }
-        _ => Err(format!("no limits are read for {agent}")),
+    let reader = crate::adapter::adapter_for(agent)
+        .and_then(|adapter| adapter.limits())
+        .ok_or_else(|| format!("no limits are read for {agent}"))?;
+    reader.read(env, config_dir, folder, deadline)
+}
+
+/// How the usage limits of a harness's account are read with no session
+/// running. They are held under the harness's directory for the account,
+/// as its description names it, which is the directory the read is started
+/// under where the account names one.
+pub trait Reader: Send + Sync {
+    /// The account's limits, read by the harness's binary on the PATH of
+    /// `env` under `config_dir`, the account's directory, or the harness's
+    /// own where none is given, started in `folder`. Every wait ends by
+    /// `deadline`.
+    fn read(
+        &self,
+        env: &HashMap<String, String>,
+        config_dir: Option<&Path>,
+        folder: &Path,
+        deadline: Instant,
+    ) -> Result<Event, String>;
+}
+
+/// Claude Code's limits, asked of its stream with a usage control request.
+pub struct ClaudeCodeLimits;
+
+pub static CLAUDE_CODE_LIMITS: ClaudeCodeLimits = ClaudeCodeLimits;
+
+impl Reader for ClaudeCodeLimits {
+    fn read(
+        &self,
+        env: &HashMap<String, String>,
+        config_dir: Option<&Path>,
+        folder: &Path,
+        deadline: Instant,
+    ) -> Result<Event, String> {
+        let mut control = ClaudeControl::start(env, config_dir, folder, deadline)?;
+        claude_limits(&mut control)
+    }
+}
+
+/// Codex's limits, asked of its app-server with a rate limits request
+/// after the handshake.
+pub struct CodexLimits;
+
+pub static CODEX_LIMITS: CodexLimits = CodexLimits;
+
+impl Reader for CodexLimits {
+    fn read(
+        &self,
+        env: &HashMap<String, String>,
+        config_dir: Option<&Path>,
+        folder: &Path,
+        deadline: Instant,
+    ) -> Result<Event, String> {
+        let mut server = AppServer::start(env, config_dir, folder, deadline)?;
+        server.introduce()?;
+        codex_limits(&mut server)
     }
 }
 
@@ -180,8 +230,9 @@ impl ClaudeControl {
         folder: &Path,
         deadline: Instant,
     ) -> Result<Self, String> {
+        let name = CLAUDE_CODE_HARNESS.binary;
         let binary =
-            find_on_path(env, "claude").ok_or_else(|| "claude is not on your PATH".to_string())?;
+            find_on_path(env, name).ok_or_else(|| format!("{name} is not on your PATH"))?;
         let mut command = process(&binary, env);
         command.args(CLAUDE_ARGS);
         prepare_process(&mut command, folder, env);
@@ -191,7 +242,7 @@ impl ClaudeControl {
         }
         // Claude Code's lines do not begin with the request they answer.
         let process = ShortLived::start(command, deadline, |_| None)
-            .map_err(|e| format!("claude could not be started: {e}"))?;
+            .map_err(|e| format!("{name} could not be started: {e}"))?;
         Ok(Self { process, next: 0 })
     }
 }

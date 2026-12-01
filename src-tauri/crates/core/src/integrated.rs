@@ -988,31 +988,18 @@ pub struct Launch<'a> {
     /// cannot see are taken away, so that the workbench's start tool is the
     /// one way the session delegates.
     pub start_only: bool,
-    /// For a resumed session, whether what it is told now differs from what
-    /// its conversation was first given, no instructions at all among
-    /// them, so an agent that records what it was first told lets go of it.
-    pub afresh: bool,
-    /// The context, in tokens, at which the agent compacts the conversation
-    /// on its own, for an agent that takes one. Its own default when None.
-    pub compact_at: Option<u64>,
-    /// Variables added to the agent's environment over the captured ones,
-    /// as [`crate::adapter::claude_spending`] gives them for Claude Code.
-    /// Empty for none.
-    pub spending: &'a [(String, String)],
     /// For a resumed conversation, the entry of the agent's record it goes
     /// on from, leaving out everything after it; from its newest when None.
     pub resume_at: Option<&'a str>,
     /// Whether the session starts reading only: the agent's own tools that
     /// change files are refused.
     pub reads_only: bool,
-    /// The settings of the Codex profile the session runs under, each a
-    /// `key=value` for `-c`, as [`crate::codex_profiles::settings`] gives
-    /// them. Empty for none.
-    pub profile: &'a [String],
     /// The core's home, where a team's run the session leads or is in is
     /// kept, so the agent's hooks hold what the run's gates hold. None
     /// where there is none.
     pub home: Option<&'a Path>,
+    /// What the start gives this harness alone, as its adapter made it.
+    pub extras: &'a crate::adapter::Extras,
 }
 
 /// How one agent is started and spoken to as an integrated session.
@@ -6437,13 +6424,10 @@ pub(crate) mod tests {
             orchestrator: false,
             instructions: None,
             start_only: false,
-            afresh: false,
-            compact_at: None,
-            spending: &[],
             resume_at: None,
             reads_only: false,
-            profile: &[],
             home: None,
+            extras: &crate::adapter::NO_EXTRAS,
         }
     }
 
@@ -7156,5 +7140,146 @@ pub(crate) mod tests {
         assert_eq!(command_states(&events, C1), ["failed"]);
         let failed = events.iter().rfind(|e| e["type"] == "command").unwrap();
         assert_eq!(failed["error"], "not a command this agent runs");
+    }
+
+    /// Each integrated start and resume of both harnesses, with no extra
+    /// and with every one, as the command its protocol makes: its program,
+    /// its arguments, its environment and the files of its own it is given.
+    #[cfg(unix)]
+    #[test]
+    fn an_integrated_start_and_resume_are_as_pinned() {
+        assert_eq!(
+            integrated_commands(),
+            include_str!("../fixtures/launch/integrated.txt")
+        );
+    }
+
+    /// The pinned integrated commands, written out.
+    #[cfg(unix)]
+    fn integrated_commands() -> String {
+        let home = crate::scratch::Scratch::new("integrated-launch-pin");
+        let bin = home.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        for agent in ["claude", "codex"] {
+            crate::executable::write(bin.join(agent), b"#!/bin/sh\n").unwrap();
+        }
+        let vars = HashMap::from([
+            ("PATH".to_string(), bin.to_string_lossy().to_string()),
+            ("CLAUDECODE".to_string(), "1".to_string()),
+            ("CHORD_SESSION".to_string(), "the-parent".to_string()),
+            ("KEEP_ME".to_string(), "yes".to_string()),
+        ]);
+        let project = home.join("project");
+        let account = home.join("work");
+        let server = home.join("chord-remote");
+        let claude = crate::adapter::Extras::ClaudeCode(crate::adapter::ClaudeCodeExtras {
+            afresh: true,
+            compact_at: Some(300_000),
+            spending: vec![
+                ("ENABLE_TOOL_SEARCH".to_string(), "true".to_string()),
+                ("CLAUDE_CODE_PROMPT_CACHE_TTL".to_string(), "1h".to_string()),
+            ],
+            ..Default::default()
+        });
+        let codex = crate::adapter::Extras::Codex(crate::adapter::CodexExtras {
+            profile: vec![
+                "model=gpt-6.1-terra".to_string(),
+                "model_reasoning_effort=high".to_string(),
+            ],
+            ..Default::default()
+        });
+        let protocols: [(&str, &dyn Protocol, &str, &str); 2] = [
+            (
+                "claude-code",
+                &crate::claude_stream::CLAUDE_STREAM,
+                "acceptEdits",
+                "5f0c2b1e-7a4d-4c1b-9e3f-2a6b8c0d1e2f",
+            ),
+            (
+                "codex",
+                &crate::codex_app_server::CODEX_APP_SERVER,
+                "auto",
+                "thread-1",
+            ),
+        ];
+        let mut out = String::new();
+        for (agent, protocol, mode, session) in protocols {
+            for every in [false, true] {
+                for resume in [false, true] {
+                    let extras = match (every, agent) {
+                        (false, _) => &crate::adapter::NO_EXTRAS,
+                        (true, "claude-code") => &claude,
+                        (true, _) => &codex,
+                    };
+                    let launch = Launch {
+                        project: &project,
+                        env: &vars,
+                        session: (resume || agent == "claude-code").then_some(session),
+                        token: every.then_some("the-token"),
+                        resume,
+                        model: every.then_some("opus"),
+                        mode: every.then_some(mode),
+                        effort: every.then_some("high"),
+                        config_dir: every.then_some(account.as_path()),
+                        tool_server: every.then_some(server.as_path()),
+                        orchestrator: every,
+                        instructions: every.then_some("1. Direct the work.\n2. Report."),
+                        start_only: every,
+                        resume_at: every.then_some("6a1d3c2f-8b5e-4d2c-8f40-3b7c9d1e2f30"),
+                        reads_only: every,
+                        home: every.then_some(home.path()),
+                        extras,
+                    };
+                    let start = if resume { "resume" } else { "start" };
+                    let case = if every { "every extra" } else { "none" };
+                    out.push_str(&format!("== {agent}, {start}, {case}\n"));
+                    let prepared = match protocol.command(&launch) {
+                        Ok(prepared) => prepared,
+                        Err(error) => {
+                            out.push_str(&format!("error {error}\n"));
+                            continue;
+                        }
+                    };
+                    let mut lines = vec![format!(
+                        "program {}",
+                        prepared.command.get_program().to_string_lossy()
+                    )];
+                    for arg in prepared.command.get_args() {
+                        lines.push(format!("arg {}", arg.to_string_lossy()));
+                    }
+                    let mut env: Vec<String> = prepared
+                        .command
+                        .get_envs()
+                        .map(|(key, value)| {
+                            format!(
+                                "env {}={}",
+                                key.to_string_lossy(),
+                                value.map(|v| v.to_string_lossy()).unwrap_or_default()
+                            )
+                        })
+                        .collect();
+                    env.sort();
+                    lines.extend(env);
+                    if let Some(dir) = prepared.command.get_current_dir() {
+                        lines.push(format!("cwd {}", dir.display()));
+                    }
+                    for (n, path) in prepared.files.iter().enumerate() {
+                        lines.push(format!("file {n}"));
+                        lines.push(std::fs::read_to_string(path).unwrap());
+                    }
+                    let mut text = lines.join("\n");
+                    for (n, path) in prepared.files.iter().enumerate() {
+                        text = text.replace(&*path.to_string_lossy(), &format!("<file {n}>"));
+                        let _ = std::fs::remove_file(path);
+                    }
+                    let resolved = dunce::canonicalize(home.path()).unwrap();
+                    text = text.replace(&*resolved.to_string_lossy(), "HOME");
+                    text = text.replace(&*home.to_string_lossy(), "HOME");
+                    out.push_str(&text);
+                    out.push('\n');
+                }
+            }
+        }
+        out
     }
 }

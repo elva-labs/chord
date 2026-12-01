@@ -191,6 +191,18 @@ fn an_agent_with_no_limits_is_not_read() {
     assert!(read("nobody", &none, None, &folder, Duration::from_secs(1)).is_err());
 }
 
+/// The errors of a read that cannot be made, word for word: an agent whose
+/// limits are not read, and each agent's binary missing from the PATH.
+#[test]
+fn a_read_that_cannot_be_made_says_why_as_pinned() {
+    let vars = HashMap::from([("PATH".to_string(), "/nowhere".to_string())]);
+    let folder = Scratch::new("limits-unread");
+    let error = |agent| read(agent, &vars, None, &folder, READ_WAIT).unwrap_err();
+    assert_eq!(error("nobody"), "no limits are read for nobody");
+    assert_eq!(error("claude-code"), "claude is not on your PATH");
+    assert_eq!(error("codex"), "codex is not on your PATH");
+}
+
 // ---- the readers, against stand-ins for the agents' binaries ----
 
 /// A stand-in for `claude` that writes down how it was started and what it
