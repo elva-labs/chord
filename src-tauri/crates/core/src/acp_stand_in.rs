@@ -2278,8 +2278,8 @@ fn only_a_call_of_chord_s_own_unasked_tool_is_allowed_without_asking() {
         .enumerate()
     {
         let asked = h.nth_asked(n + 1);
-        assert_eq!(asked["input"]["ServerName"], server, "{asked}");
-        assert_eq!(asked["input"]["ToolName"], tool, "{asked}");
+        assert_eq!(asked["tool"], format!("mcp__{server}__{tool}"), "{asked}");
+        assert_eq!(asked["input"], json!({}), "{asked}");
         h.answer(asked["request"].as_str().unwrap(), Choice::Deny);
     }
     let asked = h.nth_asked(4);

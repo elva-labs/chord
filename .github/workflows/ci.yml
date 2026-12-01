@@ -1,10 +1,10 @@
 name: CI
 
-# Every push and pull request runs on Linux only: the frontend, the core and
-# the real app. Windows and macOS runners cost two and ten Linux minutes a
-# minute, so their jobs run when the release workflow calls this one before
-# it builds, where a failure blocks the release, or on request from the
-# Actions tab.
+# Every push and pull request runs the frontend and the real app on Linux,
+# and the core on Linux, Windows and macOS. The real app's Windows job takes
+# far longer, so it runs when the release workflow calls this one before it
+# builds, where a failure blocks the release, or on request from the Actions
+# tab.
 on:
   push:
     branches: [main]
@@ -13,7 +13,7 @@ on:
   workflow_call:
     inputs:
       other:
-        description: Run the Windows and macOS jobs too
+        description: Run the real app on Windows too
         type: boolean
         default: true
 
@@ -25,7 +25,7 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # Whether the Windows and macOS jobs run this time: yes when asked, and
+  # Whether the real app's Windows job runs this time: yes when asked, and
   # when another workflow calls this one and says so; never for a push or
   # a pull request.
   gate:
@@ -42,7 +42,7 @@ jobs:
             other=false
           fi
           echo "other=$other" >> "$GITHUB_OUTPUT"
-          echo "Windows and macOS jobs: $other"
+          echo "Real app on Windows: $other"
 
   # The organisation's signing secrets must reach this repository: a release
   # is signed or it is not made, and a grant lost on the organisation side
@@ -116,16 +116,15 @@ jobs:
           retention-days: 7
 
   # The core on every platform it ships to: formatted, lint-clean, and its
-  # own tests green. Nothing here needs a display. Linux every time; the
-  # other two behind the gate, so before every release.
+  # own tests green. Nothing here needs a display, and all three run every
+  # time.
   core:
     name: Core (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    needs: gate
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(needs.gate.outputs.other == 'true' && '["ubuntu-24.04", "windows-latest", "macos-latest"]' || '["ubuntu-24.04"]') }}
+        os: [ubuntu-24.04, windows-latest, macos-latest]
     steps:
       - uses: actions/checkout@v7
       - name: Linux build dependencies

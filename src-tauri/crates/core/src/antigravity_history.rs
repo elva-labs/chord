@@ -29,7 +29,7 @@ use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use crate::claude_history::{keep_within, lines, millis};
 use crate::integrated::{Event, History, MessageState, NoticeLevel, Outcome, Said, ToolKind};
@@ -62,6 +62,72 @@ pub(crate) fn tool_kind(name: &str) -> ToolKind {
         name if name.starts_with("mcp_") => ToolKind::Mcp,
         _ => ToolKind::Other,
     }
+}
+
+/// A call of an MCP server's tool by the name Chord gives such a call of
+/// any harness, `mcp__<server>__<tool>`, with the arguments the tool itself
+/// was given. `agy` loads a server of its configuration lazily, Chord's
+/// among them: the model reads the tool's schema with `read_file`, which is
+/// no call of the tool, and then calls `call_mcp_tool`, whose arguments
+/// name the server and the tool and hold the tool's own under `Arguments`.
+/// A tool of a server given to a conversation is called by its own name,
+/// `mcp_<server>_<tool>`; as a server's name may hold an underscore, that
+/// says where the server ends only for a tool of Chord's own server. None
+/// for any other call, which keeps the name `agy` gives it.
+pub(crate) fn mcp_call(name: &str, args: &Value) -> Option<(String, Value)> {
+    if name == crate::antigravity_install::CALL_TOOL {
+        through_call(args)
+    } else {
+        given_call(name, args)
+    }
+}
+
+/// A call of `call_mcp_tool`, whose arguments name the server and the tool
+/// and hold the tool's own under `Arguments`: an object, else text that
+/// holds one, as a model may write it. Any other value is the tool's input
+/// under `input`, as the window reads a call's input that is no object.
+fn through_call(args: &Value) -> Option<(String, Value)> {
+    let server = args["ServerName"]
+        .as_str()
+        .filter(|name| !name.is_empty())?;
+    let tool = args["ToolName"].as_str().filter(|name| !name.is_empty())?;
+    let arguments = match &args["Arguments"] {
+        Value::Null => json!({}),
+        Value::Object(_) => args["Arguments"].clone(),
+        Value::String(text) => match serde_json::from_str::<Value>(text) {
+            Ok(parsed @ Value::Object(_)) => parsed,
+            _ => json!({ "input": text }),
+        },
+        other => json!({ "input": other }),
+    };
+    Some((format!("mcp__{server}__{tool}"), arguments))
+}
+
+/// A call of a tool of a server given to a conversation, by its own name.
+fn given_call(name: &str, args: &Value) -> Option<(String, Value)> {
+    let server = crate::adapter::SERVER_NAME;
+    let tool = name
+        .strip_prefix("mcp_")?
+        .strip_prefix(server)?
+        .strip_prefix('_')?;
+    own_tool(tool).then(|| (format!("mcp__{server}__{tool}"), args.clone()))
+}
+
+/// Whether Chord's own server has a tool of this name.
+fn own_tool(tool: &str) -> bool {
+    use crate::show::{BROWSER_TOOLS, CONDUCT_TOOLS, CONTAINED_TOOLS, LEAD_TOOLS, SETTINGS_TOOLS};
+    [
+        CONTAINED_TOOLS,
+        LEAD_TOOLS,
+        CONDUCT_TOOLS,
+        BROWSER_TOOLS,
+        SETTINGS_TOOLS,
+    ]
+    .iter()
+    .any(|tools| tools.contains(&tool))
+        || crate::mcp::tools()
+            .iter()
+            .any(|listed| listed["name"] == tool)
 }
 
 /// The user's words in a prompt: what the request element holds, else the
@@ -285,17 +351,20 @@ impl Reader {
                 continue;
             };
             let id = format!("step-{index}#{at}");
+            let kind = tool_kind(name);
+            let (name, input) = mcp_call(name, &call["args"])
+                .unwrap_or_else(|| (name.to_string(), call["args"].clone()));
             self.push(Event::ToolStarted {
                 call: id.clone(),
                 parent: None,
-                name: name.to_string(),
-                kind: tool_kind(name),
+                name,
+                kind,
             });
             self.push(Event::ToolInput {
                 call: id.clone(),
                 parent: None,
                 delta: None,
-                input: Some(call["args"].clone()),
+                input: Some(input),
                 truncated: false,
             });
             called.push(id);

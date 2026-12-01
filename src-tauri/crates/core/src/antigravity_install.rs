@@ -81,7 +81,7 @@ pub const START_VAR: &str = "CHORD_SESSION_START";
 
 /// The tool `agy` calls a server's tool through, by its arguments
 /// `ServerName`, `ToolName` and `Arguments`.
-const CALL_TOOL: &str = "call_mcp_tool";
+pub(crate) const CALL_TOOL: &str = "call_mcp_tool";
 
 /// The daemon's commands the hooks run.
 pub const APPROVE_COMMAND: &str = "antigravity-approve";

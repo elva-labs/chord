@@ -225,6 +225,12 @@ pub struct OwnTools {
     /// hooks apply in a terminal. Such a request is allowed once by the
     /// driver; every other is put to the user.
     pub approves: fn(&Path, &Value, &Path) -> bool,
+    /// The name and arguments of a call of one of an MCP server's tools as
+    /// Chord gives such a call of any harness, `mcp__<server>__<tool>` and
+    /// the tool's own arguments, from the agent's own name and input for
+    /// it. None where the agent calls them by the name Chord gives them,
+    /// or for a call of no server's tool.
+    pub names_call: Option<NamesCall>,
 }
 
 /// An agent's record of the folders the user trusts, under the core's
@@ -469,10 +475,19 @@ struct Block {
 #[derive(Debug, Default)]
 struct Call {
     kind: Option<String>,
+    /// The agent's own name for the tool and its title for the call.
+    name: Option<String>,
+    title: Option<String>,
+    /// The input the agent gives the tool, its `rawInput` or else `args`.
     raw_input: Option<Value>,
     locations: Option<Value>,
     content: Vec<Value>,
     raw_output: Option<Value>,
+    /// Whether the window is told the call started. Where the profile
+    /// renames calls of a server's tool, which may take the input, a call
+    /// the agent names is told once its input comes, or as the call or
+    /// the turn ends without one.
+    started: bool,
 }
 
 /// One session's side of ACP.
@@ -1467,6 +1482,12 @@ impl AcpDriver {
             });
         }
         self.refusals = 0;
+        let names = self.profile.own_tools.and_then(|own| own.names_call);
+        for (id, call) in &mut self.calls {
+            if !call.started {
+                out.events.push(started(id, call, names));
+            }
+        }
         self.calls.clear();
         self.finished.clear();
         out.events.push(Event::TurnEnded {
@@ -1716,24 +1737,19 @@ impl AcpDriver {
         if self.finished.contains(&id) {
             return;
         }
-        if !self.calls.contains_key(&id) {
-            let name = text(&update["name"])
-                .or_else(|| text(&update["title"]))
-                .unwrap_or_else(|| "tool".to_string());
-            out.events.push(Event::ToolStarted {
-                call: id.clone(),
-                parent: None,
-                name,
-                kind: tool_kind(update["kind"].as_str()),
-            });
-            self.calls.insert(id.clone(), Call::default());
-        }
-        let call = self.calls.get_mut(&id).expect("the call");
+        let names = self.profile.own_tools.and_then(|own| own.names_call);
+        let call = self.calls.entry(id.clone()).or_default();
         if let Some(kind) = text(&update["kind"]) {
             call.kind = Some(kind);
         }
+        if let Some(name) = text(&update["name"]) {
+            call.name.get_or_insert(name);
+        }
+        if let Some(title) = text(&update["title"]) {
+            call.title.get_or_insert(title);
+        }
         let mut input_changed = false;
-        if let Some(raw) = update.get("rawInput").filter(|raw| !raw.is_null()) {
+        if let Some(raw) = given_input(update) {
             call.raw_input = Some(raw.clone());
             input_changed = true;
         }
@@ -1741,12 +1757,23 @@ impl AcpDriver {
             call.locations = Some(Value::Array(locations.clone()));
             input_changed = true;
         }
-        if input_changed {
+        let error = match update["status"].as_str() {
+            Some("completed") => Some(false),
+            Some("failed") => Some(true),
+            _ => None,
+        };
+        let waits = names.is_some() && call.name.is_some() && call.raw_input.is_none();
+        let starts = !call.started && (!waits || error.is_some());
+        if starts {
+            out.events.push(started(&id, call, names));
+        }
+        let has_input = call.raw_input.is_some() || call.locations.is_some();
+        if call.started && (input_changed || starts && has_input) {
             out.events.push(Event::ToolInput {
                 call: id.clone(),
                 parent: None,
                 delta: None,
-                input: Some(tool_input(call, update)),
+                input: Some(tool_input(call, update, names)),
                 truncated: false,
             });
         }
@@ -1756,10 +1783,8 @@ impl AcpDriver {
         if let Some(raw) = update.get("rawOutput").filter(|raw| !raw.is_null()) {
             call.raw_output = Some(raw.clone());
         }
-        let error = match update["status"].as_str() {
-            Some("completed") => false,
-            Some("failed") => true,
-            _ => return,
+        let Some(error) = error else {
+            return;
         };
         let call = self.calls.remove(&id).expect("the call");
         self.finished.insert(id.clone());
@@ -1849,7 +1874,20 @@ impl AcpDriver {
             .and_then(|id| self.calls.get(id));
         let kind = text(&call["kind"]).or_else(|| open.and_then(|open| open.kind.clone()));
         let title = text(&call["title"]).map(|title| crate::transcripts::tidy(&title));
-        let tool = text(&call["name"])
+        let named = text(&call["name"]).or_else(|| open.and_then(|open| open.name.clone()));
+        let own = self
+            .profile
+            .own_tools
+            .and_then(|own| own.names_call)
+            .zip(named.as_deref())
+            .and_then(|(names, name)| {
+                let raw = given_input(call).or_else(|| open.and_then(|o| o.raw_input.as_ref()));
+                names(name, raw.unwrap_or(&Value::Null))
+            });
+        let tool = own
+            .as_ref()
+            .map(|(name, _)| name.clone())
+            .or(named)
             .or_else(|| title.clone())
             .map(|tool| crate::transcripts::tidy(&tool))
             .unwrap_or_else(|| "a tool".to_string());
@@ -1906,6 +1944,12 @@ impl AcpDriver {
             return;
         }
         let paths = paths_of(&input, self.profile.path_keys);
+        // The window is shown the tool's own arguments of a renamed call;
+        // the checks above and the approval read the agent's raw call.
+        let input = match own {
+            Some((_, arguments)) => Value::Object(as_fields(Some(arguments))),
+            None => input,
+        };
         let mut description = match (foreign, title) {
             (true, title) => Some(format!(
                 "Asked by one of {label}'s subagents: {}",
@@ -2056,15 +2100,10 @@ fn permission_input(call: &Value, open: Option<&Call>) -> Result<Value, &'static
             return Err("the input it shows differs from the one it gives the tool");
         }
     }
-    let raw = given("rawInput")
-        .or_else(|| given("args"))
+    let raw = given_input(call)
         .cloned()
         .or_else(|| open.and_then(|open| open.raw_input.clone()));
-    let mut input = match raw {
-        Some(Value::Object(fields)) => fields,
-        Some(other) => Map::from_iter([("input".to_string(), other)]),
-        None => Map::new(),
-    };
+    let mut input = as_fields(raw);
     let locations = call["locations"]
         .as_array()
         .filter(|locations| !locations.is_empty())
@@ -2224,15 +2263,66 @@ fn tool_kind(kind: Option<&str>) -> ToolKind {
     }
 }
 
-/// A call's input as the window is given it: the agent's own input, with
-/// the places the call touches under `locations` where the agent named
-/// them; the call's title stands in for an input the agent did not give.
-fn tool_input(call: &Call, update: &Value) -> Value {
-    let mut input = match &call.raw_input {
-        Some(Value::Object(fields)) => fields.clone(),
-        Some(other) => Map::from_iter([("input".to_string(), other.clone())]),
+/// How a profile renames a call of an MCP server's tool, as
+/// [`OwnTools::names_call`] holds it.
+pub type NamesCall = fn(&str, &Value) -> Option<(String, Value)>;
+
+/// That a call started, by the name Chord gives it, which marks it told.
+fn started(id: &str, call: &mut Call, names: Option<NamesCall>) -> Event {
+    call.started = true;
+    let own = renamed(names, call);
+    Event::ToolStarted {
+        call: id.to_string(),
+        parent: None,
+        name: own
+            .as_ref()
+            .map(|(name, _)| name.clone())
+            .or_else(|| call.name.clone())
+            .or_else(|| call.title.clone())
+            .unwrap_or_else(|| "tool".to_string()),
+        kind: match own {
+            Some(_) => ToolKind::Mcp,
+            None => tool_kind(call.kind.as_deref()),
+        },
+    }
+}
+
+/// The name and arguments Chord gives a call of an MCP server's tool, by
+/// the profile's rule, where it is one.
+fn renamed(names: Option<NamesCall>, call: &Call) -> Option<(String, Value)> {
+    names?(
+        call.name.as_deref()?,
+        call.raw_input.as_ref().unwrap_or(&Value::Null),
+    )
+}
+
+/// The input an update or a permission request gives a tool: its
+/// `rawInput`, else its `args`.
+fn given_input(update: &Value) -> Option<&Value> {
+    [&update["rawInput"], &update["args"]]
+        .into_iter()
+        .find(|input| !input.is_null())
+}
+
+/// An input as the fields the window reads: an object's own, any other
+/// value under `input`.
+fn as_fields(input: Option<Value>) -> Map<String, Value> {
+    match input {
+        Some(Value::Object(fields)) => fields,
+        Some(other) => Map::from_iter([("input".to_string(), other)]),
         None => Map::new(),
-    };
+    }
+}
+
+/// A call's input as the window is given it: the agent's own input, or
+/// the tool's own arguments of a call the profile renames, with the
+/// places the call touches under `locations` where the agent named them;
+/// the call's title stands in for an input the agent did not give.
+fn tool_input(call: &Call, update: &Value, names: Option<NamesCall>) -> Value {
+    let raw = renamed(names, call)
+        .map(|(_, arguments)| arguments)
+        .or_else(|| call.raw_input.clone());
+    let mut input = as_fields(raw);
     if call.raw_input.is_none() {
         if let Some(title) = text(&update["title"]) {
             input.insert("title".into(), json!(title));

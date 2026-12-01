@@ -2,13 +2,12 @@
 
 ## What CI runs
 
-Every push and pull request runs on Linux: the frontend checks with the unit
-and browser tiers, the core's format, lint and tests, and the real app
-through the driver tier, with a screenshot of the window kept as an
-artifact. The core's tests on Windows and macOS and the driver tier on
-Windows run before every release, where a failure on any of them stops the
-build, or on request from the Actions tab; those runners cost two and ten
-Linux minutes a minute, so a push does not run them. Every push to main
+Every push and pull request runs the frontend checks with the unit and
+browser tiers and the real app through the driver tier on Linux, with a
+screenshot of the window kept as an artifact, and the core's format, lint
+and tests on Linux, Windows and macOS. The driver tier on Windows takes far
+longer, so it runs before every release, where a failure stops the build,
+or on request from the Actions tab. Every push to main
 also checks that the organisation's signing secrets reach this repository,
 so a grant lost on the organisation side fails the next push and not the
 next release; pull requests skip that check, since a fork never sees
