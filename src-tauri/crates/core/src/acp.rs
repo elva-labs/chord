@@ -12,8 +12,8 @@
 //! What differs between agents that speak it is a [`Profile`]: the command
 //! that starts one, its environment, which of the optional methods to use,
 //! the `_meta` it understands (which nothing sends yet), what it does with
-//! a prompt sent while a turn runs, its modes, and how it is held to
-//! reading only.
+//! a prompt sent while a turn runs, its modes, how it is held to reading
+//! only, and how it says a turn failed where the protocol does not.
 //!
 //! The client offers the agent no file system and no terminal: the agent
 //! reads and writes files and runs commands itself, in the folder it was
@@ -74,6 +74,10 @@ const ASKED_KEEP: usize = 32;
 /// The longest command a permission request may run to be put to the user:
 /// as much of each string of a tool's input as the window is given.
 const SHOWN_KEEP: usize = crate::integrated::OUTPUT_KEEP;
+
+/// How much of the agent's last message of a turn is kept, to read a
+/// failure the agent says only in words.
+const SAID_KEEP: usize = 4096;
 
 /// How much of the agent's words a notice shows.
 const NOTICE_KEEP: usize = 4096;
@@ -179,6 +183,12 @@ pub struct Profile {
     /// agent has such keys. The path the user is shown is taken from the
     /// call's diffs, else from these, before the places the call names.
     pub path_keys: &'static [&'static str],
+    /// How the agent says a turn failed where it answers the prompt as an
+    /// ordinary end: a message beginning with this, and no usage on the
+    /// answer. No part of the protocol says so, so a check of the agent's
+    /// contract must watch it. None where the agent fails a turn only by
+    /// an error answer.
+    pub failed_text: Option<&'static str>,
 }
 
 /// An agent that speaks ACP, as its profile describes it.
@@ -370,6 +380,8 @@ struct Turn {
     error: Option<String>,
     usage: Option<Usage>,
     since: Instant,
+    /// The agent's last message in it, as far as it is kept.
+    said: String,
     /// The prompt the turn went on in when the team's run held its stop,
     /// once it did.
     held: Option<i64>,
@@ -378,6 +390,9 @@ struct Turn {
     cancelling: bool,
     /// Whether the user allowed the agent to switch its mode in it.
     switch_allowed: bool,
+    /// Whether `error` is a failure the agent said only in words, which a
+    /// later answer with usage shows the turn went on past.
+    failed_in_words: bool,
 }
 
 /// Text or thinking streaming in one block.
@@ -1204,8 +1219,26 @@ impl AcpDriver {
             // The turn went on for the team's run, and ended before that
             // as done.
             Err(_) if turn.held == Some(id) => {}
-            Err(error) => turn.error = Some(error.said()),
+            Err(error) => {
+                turn.error = Some(error.said());
+                turn.failed_in_words = false;
+            }
             Ok(result) => {
+                // An agent that says a turn failed only in words ends it
+                // as usual, but without usage.
+                let failed = self.profile.failed_text.filter(|failed| {
+                    result["stopReason"] == "end_turn"
+                        && !result["usage"].is_object()
+                        && turn.said.trim_start().starts_with(failed)
+                });
+                if failed.is_some() {
+                    turn.error = Some(turn.said.trim().to_string());
+                    turn.failed_in_words = true;
+                } else if turn.failed_in_words && result["usage"].is_object() {
+                    // A later answer with usage: the turn went on.
+                    turn.error = None;
+                    turn.failed_in_words = false;
+                }
                 let (taken, waiting) = std::mem::take(&mut turn.steered)
                     .into_iter()
                     .partition(|(sent, _)| *sent >= id);
@@ -1370,9 +1403,11 @@ impl AcpDriver {
             error: None,
             usage: None,
             since: Instant::now(),
+            said: String::new(),
             held: None,
             cancelling: false,
             switch_allowed: false,
+            failed_in_words: false,
         });
         Some(line)
     }
@@ -1521,6 +1556,17 @@ impl AcpDriver {
                 message,
                 text: String::new(),
             });
+        }
+        if !thinking {
+            if let Some(turn) = self.turn.as_mut() {
+                if !same {
+                    turn.said.clear();
+                }
+                if turn.said.len() < SAID_KEEP {
+                    turn.said.push_str(piece);
+                    crate::integrated::cut(&mut turn.said, SAID_KEEP);
+                }
+            }
         }
         let block = self.block.as_mut().expect("a block");
         block.text.push_str(piece);

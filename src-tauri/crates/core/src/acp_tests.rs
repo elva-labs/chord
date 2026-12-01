@@ -379,6 +379,33 @@ fn update_kinds_never_seen_are_logged_up_to_a_bound() {
     assert_eq!(driver.skipped_kinds.len(), SKIPPED_KINDS_KEEP);
 }
 
+#[test]
+fn a_mode_the_agent_raises_itself_to_is_not_kept_and_one_it_lowers_to_is() {
+    let mut driver = driver();
+    open(&mut driver);
+    driver.config.options(&json!([
+        {"id": "mode", "category": "mode", "type": "select", "currentValue": "accept-edits",
+         "options": [{"value": "default"}, {"value": "accept-edits"}, {"value": "auto"}]}
+    ]));
+    driver.wanted_mode = Some("accept-edits".into());
+    let switched = |driver: &mut AcpDriver, mode: &str| {
+        update(
+            driver,
+            &format!(r#"{{"sessionUpdate":"current_mode_update","currentModeId":"{mode}"}}"#),
+        )
+        .events
+        .iter()
+        .filter(|event| matches!(event, Event::Notice { .. }))
+        .count()
+    };
+    assert_eq!(switched(&mut driver, "auto"), 1);
+    assert_eq!(driver.wanted_mode.as_deref(), Some("accept-edits"));
+    // Told once.
+    assert_eq!(switched(&mut driver, "auto"), 0);
+    assert_eq!(switched(&mut driver, "default"), 0);
+    assert_eq!(driver.wanted_mode.as_deref(), Some("default"));
+}
+
 fn run_held(label: &str) -> crate::scratch::Scratch {
     let (home, _folder) =
         crate::run::tests::started(label, crate::team::QUICK_FIX, &[("rev", "Reviewer", true)]);

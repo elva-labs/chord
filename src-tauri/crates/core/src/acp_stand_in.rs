@@ -595,12 +595,16 @@ fn a_message_sent_now_steers_the_running_turn_of_an_agent_that_steers() {
         prompted(),
         chunk("agent_message_chunk", "First"),
         prompted(),
+        // The usage `agy` gave for a turn steered as its tool ran: the
+        // first prompt's is its first model call's alone, and the second's
+        // the two calls after it. Each is a part of the turn's, not a
+        // running total.
         format!(
-            r#"say {{"jsonrpc":"2.0","result":{{"stopReason":"end_turn","usage":{{"inputTokens":100,"outputTokens":10,"cachedReadTokens":0,"cachedWriteTokens":0,"thoughtTokens":4,"totalTokens":110}}}},"id":{PROMPT}}}"#
+            r#"say {{"jsonrpc":"2.0","result":{{"stopReason":"end_turn","usage":{{"inputTokens":9276,"outputTokens":256,"cachedReadTokens":0,"cachedWriteTokens":0,"thoughtTokens":204,"totalTokens":9532}}}},"id":{PROMPT}}}"#
         ),
         chunk("agent_message_chunk", " and second"),
         format!(
-            r#"say {{"jsonrpc":"2.0","result":{{"stopReason":"end_turn","usage":{{"inputTokens":6764,"outputTokens":3403,"cachedReadTokens":25454,"cachedWriteTokens":0,"thoughtTokens":693,"totalTokens":35621}}}},"id":{SECOND_PROMPT}}}"#
+            r#"say {{"jsonrpc":"2.0","result":{{"stopReason":"end_turn","usage":{{"inputTokens":4850,"outputTokens":1556,"cachedReadTokens":16334,"cachedWriteTokens":0,"thoughtTokens":1540,"totalTokens":22740}}}},"id":{SECOND_PROMPT}}}"#
         ),
         closed(),
     ]
@@ -624,10 +628,10 @@ fn a_message_sent_now_steers_the_running_turn_of_an_agent_that_steers() {
     let ended = of_type(&all, "turnEnded");
     assert_eq!(ended.len(), 1);
     assert_eq!(ended[0]["outcome"], "done");
-    // Both prompts' usage, the cache among the input.
+    // Both prompts' usage, each token once, the cache among the input.
     assert_eq!(
         ended[0]["usage"],
-        json!({"inputTokens": 100 + 6764 + 25454, "cachedTokens": 25454, "outputTokens": 3413, "reasoningTokens": 697})
+        json!({"inputTokens": 9276 + 4850 + 16334, "cachedTokens": 16334, "outputTokens": 256 + 1556, "reasoningTokens": 204 + 1540})
     );
     let prompts = h.sent("session/prompt");
     assert_eq!(prompts.len(), 2);
@@ -1311,6 +1315,57 @@ fn reading_only_holds_by_plan_mode_and_refuses_edits() {
         .map(|line| line["params"]["value"].clone())
         .collect();
     assert_eq!(modes, [json!("plan"), json!("plan"), json!("accept-edits")]);
+    h.stop();
+}
+
+#[test]
+fn a_turn_the_agent_says_failed_only_in_words_fails() {
+    let scenario = [
+        opened(),
+        prompted(),
+        chunk(
+            "agent_message_chunk",
+            r"\n⚠ INVALID_ARGUMENT: the request was not valid\n",
+        ),
+        stopped(PROMPT, "end_turn"),
+        prompted(),
+        chunk("agent_message_chunk", r"⚠ is a warning sign."),
+        format!(
+            r#"say {{"jsonrpc":"2.0","result":{{"stopReason":"end_turn","usage":{{"inputTokens":10,"outputTokens":5,"totalTokens":15}}}},"id":{SECOND_PROMPT}}}"#
+        ),
+        // A steered turn: the prompt steered away from is answered with no
+        // usage as the last message warns, and the turn goes on.
+        prompted(),
+        chunk("agent_message_chunk", r"⚠ Two tests fail, fixing them"),
+        prompted(),
+        stopped(5, "end_turn"),
+        chunk("agent_message_chunk", r" Fixed."),
+        r#"say {"jsonrpc":"2.0","result":{"stopReason":"end_turn","usage":{"inputTokens":10,"outputTokens":5}},"id":6}"#.to_string(),
+        closed(),
+    ]
+    .join("\n");
+    let h = begin("failed", &scenario);
+    h.until_type("ready");
+    h.send("Hello");
+    let ended = h.until_type("turnEnded").pop().unwrap();
+    assert_eq!(ended["outcome"], "failed");
+    assert_eq!(
+        ended["error"],
+        "\u{26a0} INVALID_ARGUMENT: the request was not valid"
+    );
+    // The same words with usage are an answer.
+    h.send("What is \u{26a0}?");
+    let events = h.until(|event| event["type"] == "turnEnded" && event["outcome"] == "done");
+    assert_eq!(of_type(&events, "turnEnded").len(), 2);
+    h.send("Fix the tests");
+    h.until(|event| {
+        event["type"] == "text" && event["text"] == "\u{26a0} Two tests fail, fixing them"
+    });
+    let steered = h.send("Keep going");
+    h.until(|event| event["message"] == steered.as_str() && event["state"] == "queued");
+    control(&h.sessions, &h.id, &Control::SendNow).unwrap();
+    let ended = h.until_type("turnEnded").pop().unwrap();
+    assert_eq!(ended["outcome"], "done", "{ended:#?}");
     h.stop();
 }
 

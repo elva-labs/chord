@@ -14,7 +14,9 @@ use crate::acp::{Acp, Busy, Meta, Profile, ReadsOnly, Uses};
 /// allow rules for `agy` let run; in Auto it runs one unasked unless its
 /// own review judges it irreversible. So a push the team's run holds is
 /// held only in the first two, and there only where no rule of the user's
-/// allows it. A tool that writes a file names it under `Path`.
+/// allows it. A tool that writes a file names it under `Path`. It fails a
+/// turn by a message that begins with a warning sign, and answers the
+/// prompt as an end with no usage.
 pub static ANTIGRAVITY: Profile = Profile {
     name: "antigravity",
     label: "Antigravity CLI",
@@ -34,6 +36,7 @@ pub static ANTIGRAVITY: Profile = Profile {
     reads_only: ReadsOnly::Mode("plan"),
     asks_commands: &["default", "accept-edits"],
     path_keys: &["Path"],
+    failed_text: Some("\u{26a0}"),
 };
 
 pub static ANTIGRAVITY_ACP: Acp = Acp::new(&ANTIGRAVITY);
