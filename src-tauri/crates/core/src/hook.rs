@@ -4318,12 +4318,14 @@ mod tests {
         binary: "staged",
         dir_var: "STAGED_HOME",
         default_dir: ".staged",
+        sign_in: "staged",
         modes: &[],
         caps: crate::adapter::Caps {
             resumable: false,
             titles: false,
             acp: false,
             integrated: false,
+            ..crate::adapter::Caps::NONE
         },
     };
     static STAGED: Staged = Staged;
@@ -4509,12 +4511,14 @@ mod tests {
         binary: "bare",
         dir_var: "BARE_HOME",
         default_dir: ".bare",
+        sign_in: "bare",
         modes: &[],
         caps: crate::adapter::Caps {
             resumable: false,
             titles: false,
             acp: false,
             integrated: false,
+            ..crate::adapter::Caps::NONE
         },
     };
     static BARE: Bare = Bare;
@@ -4551,12 +4555,14 @@ mod tests {
         binary: "short",
         dir_var: "SHORT_HOME",
         default_dir: ".short",
+        sign_in: "short",
         modes: &[],
         caps: crate::adapter::Caps {
             resumable: false,
             titles: false,
             acp: false,
             integrated: false,
+            ..crate::adapter::Caps::NONE
         },
     };
     static SHORT: Short = Short;

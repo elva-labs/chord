@@ -399,12 +399,14 @@ static MOVED_HARNESS: crate::adapter::Harness = crate::adapter::Harness {
     binary: "moved",
     dir_var: "MOVED_HOME",
     default_dir: ".moved",
+    sign_in: "moved",
     modes: &[],
     caps: crate::adapter::Caps {
         resumable: false,
         titles: false,
         acp: false,
         integrated: false,
+        ..crate::adapter::Caps::NONE
     },
 };
 static MOVED: Moved = Moved;
@@ -543,12 +545,14 @@ static TWIN_HARNESS: crate::adapter::Harness = crate::adapter::Harness {
     binary: "twin",
     dir_var: "TWIN_HOME",
     default_dir: ".twin",
+    sign_in: "twin",
     modes: &[],
     caps: crate::adapter::Caps {
         resumable: false,
         titles: false,
         acp: false,
         integrated: false,
+        ..crate::adapter::Caps::NONE
     },
 };
 static TWIN: Twin = Twin;

@@ -6,11 +6,28 @@
     "binary": "claude",
     "dirVar": "CLAUDE_CONFIG_DIR",
     "defaultDir": ".claude",
+    "signIn": "claude",
     "caps": {
       "resumable": true,
       "titles": true,
       "acp": false,
-      "integrated": true
+      "integrated": true,
+      "mintsOwnId": false,
+      "turnSource": "hooks",
+      "reportsMode": true,
+      "filesBack": true,
+      "restartsOnGoingBack": true,
+      "goesOnAfterLimit": true,
+      "hasProfiles": false,
+      "listsModels": false,
+      "defaultModelOnly": false,
+      "knowsSubagents": true,
+      "titleFromTerminal": true,
+      "commands": true,
+      "turnModels": true,
+      "sendNow": "interrupts",
+      "turnUsage": true,
+      "forgetsInstructions": true
     },
     "modes": [
       {
@@ -82,11 +99,28 @@
     "binary": "codex",
     "dirVar": "CODEX_HOME",
     "defaultDir": ".codex",
+    "signIn": "codex login",
     "caps": {
       "resumable": true,
       "titles": true,
       "acp": false,
-      "integrated": true
+      "integrated": true,
+      "mintsOwnId": true,
+      "turnSource": "log",
+      "reportsMode": false,
+      "filesBack": false,
+      "restartsOnGoingBack": false,
+      "goesOnAfterLimit": false,
+      "hasProfiles": true,
+      "listsModels": true,
+      "defaultModelOnly": true,
+      "knowsSubagents": false,
+      "titleFromTerminal": false,
+      "commands": false,
+      "turnModels": false,
+      "sendNow": "steers",
+      "turnUsage": false,
+      "forgetsInstructions": false
     },
     "modes": [
       {

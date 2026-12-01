@@ -4469,12 +4469,14 @@ mod tests {
         binary: "fixed",
         dir_var: "FIXED_HOME",
         default_dir: ".fixed",
+        sign_in: "fixed",
         modes: &[],
         caps: adapter::Caps {
             resumable: true,
             titles: true,
             acp: false,
             integrated: false,
+            ..adapter::Caps::NONE
         },
     };
     static FIXED: Fixed = Fixed;
