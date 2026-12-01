@@ -120,7 +120,7 @@ const HEAD_KEEP: usize = 512;
 
 /// The most of a tool call's output, and of each string in its input,
 /// passed on to the window.
-const OUTPUT_KEEP: usize = 64 * 1024;
+pub(crate) const OUTPUT_KEEP: usize = 64 * 1024;
 
 /// The most of a changed file, a turn's diff, or a tool call's streamed
 /// input or output, passed on to the window.

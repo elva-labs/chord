@@ -444,14 +444,15 @@ fn a_whole_turn_comes_through_with_text_a_tool_call_a_plan_and_usage() {
         json!({"inputTokens": 9367, "cachedTokens": 100, "outputTokens": 25, "reasoningTokens": 23})
     );
 
-    // What the client said: no file system and no terminal offered, the
-    // conversation opened in the session's folder, the message as text.
+    // What the client said: no file system and no terminal offered but
+    // forms, the conversation opened in the session's folder, the message
+    // as text.
     let init = &h.sent("initialize")[0];
     assert_eq!(init["jsonrpc"], "2.0");
     assert_eq!(init["params"]["protocolVersion"], 1);
     assert_eq!(
         init["params"]["clientCapabilities"],
-        json!({"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false})
+        json!({"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false, "elicitation": {"form": {}}})
     );
     let new = &h.sent("session/new")[0];
     assert_eq!(new["params"]["cwd"], h.dir.to_string_lossy().to_string());
@@ -754,24 +755,230 @@ fn the_agent_dying_mid_turn_fails_the_turn_and_says_so() {
     assert!(!h.sessions.holds(&h.id));
 }
 
+/// A permission request as `agy` writes it: its id a string, written last.
+fn permission(id: &str, call: &str, options: &str) -> String {
+    format!(
+        r#"say {{"jsonrpc":"2.0","method":"session/request_permission","params":{{"sessionId":"{SESSION}","toolCall":{call},"options":{options}}},"id":"{id}"}}"#
+    )
+}
+
+/// The options `agy` offers on every permission request.
+const AGY_OPTIONS: &str = r#"[{"optionId":"allow","name":"Allow","kind":"allow_once"},{"optionId":"deny","name":"Deny","kind":"reject_once"}]"#;
+
+/// The calls `agy` asks about, as it gave them.
+const RUN_SLEEP: &str = r#"{"sessionUpdate":"tool_call","toolCallId":"call_1413","name":"run_command","args":{"CommandLine":"sleep 12","toolSummary":"Sleep 12 seconds"},"status":"pending","kind":"execute","title":"sleep 12","rawInput":{"CommandLine":"sleep 12","toolSummary":"Sleep 12 seconds"}}"#;
+/// `agy` titles a write by its path from the project, and names the place
+/// by the path with its links resolved.
+const WRITE_FILE: &str = r#"{"sessionUpdate":"tool_call","toolCallId":"call_1566","name":"write_file","args":{"Content":"hi\n","Path":"/w/c.txt"},"status":"pending","kind":"edit","title":"File ../../../private/w/c.txt","locations":[{"path":"/private/w/c.txt"}],"rawInput":{"Content":"hi\n","Path":"/w/c.txt"},"content":[{"type":"diff","path":"/w/c.txt","newText":"hi\n"}]}"#;
+
+impl Harness {
+    fn asked(&self, kind: &str, request: &str) -> Value {
+        self.until(|event| event["type"] == kind && event["request"] == request)
+            .into_iter()
+            .find(|event| event["type"] == kind && event["request"] == request)
+            .unwrap()
+    }
+
+    fn answer(&self, request: &str, choice: Choice) {
+        crate::integrated::answer(&self.sessions, &self.id, request, choice, None).unwrap();
+    }
+
+    fn reply(&self, request: &str, answers: Option<&[Vec<String>]>) {
+        crate::integrated::reply(&self.sessions, &self.id, request, answers).unwrap();
+    }
+
+    /// Where in what the agent read the line of this method or answer id
+    /// came.
+    fn read_at(&self, what: &str) -> usize {
+        self.stdin()
+            .iter()
+            .position(|line| {
+                line["method"] == what
+                    || acp_id(&line["id"]) == what && line.get("method").is_none()
+            })
+            .unwrap()
+    }
+}
+
 #[test]
-fn a_permission_request_is_refused_and_any_other_request_is_not_handled() {
+fn a_permission_is_put_to_the_user_with_only_the_choices_the_agent_offers() {
     let scenario = [
         opened(),
         prompted(),
-        // As `agy` asks: its id a string, written last.
-        format!(
-            r#"say {{"jsonrpc":"2.0","method":"session/request_permission","params":{{"sessionId":"{SESSION}","toolCall":{{"sessionUpdate":"tool_call","toolCallId":"t1","name":"write_file","args":{{"Content":"hi","Path":"/w/p.txt"}},"status":"pending","kind":"edit","title":"File p.txt","locations":[{{"path":"/w/p.txt"}}],"content":[{{"type":"diff","path":"/w/p.txt","newText":"hi"}}]}},"options":[{{"optionId":"allow","name":"Allow","kind":"allow_once"}},{{"optionId":"deny","name":"Deny","kind":"reject_once"}}]}},"id":"1"}}"#
+        update(&RUN_SLEEP.replace(r#""status":"pending""#, r#""status":"in_progress""#)),
+        permission("1", RUN_SLEEP, AGY_OPTIONS),
+        r#"expect "id":"1""#.to_string(),
+        permission("2", WRITE_FILE, AGY_OPTIONS),
+        r#"expect "id":"2""#.to_string(),
+        stopped(PROMPT, "end_turn"),
+        closed(),
+    ]
+    .join("\n");
+    let h = begin("permission", &scenario);
+    h.until_type("ready");
+    h.send("Sleep, then write c.txt");
+    let asked = h.asked("permissionAsked", "acp-ask-1");
+    assert_eq!(asked["tool"], "run_command");
+    assert_eq!(asked["call"], "call_1413");
+    assert_eq!(asked["description"], "sleep 12");
+    assert_eq!(asked["input"]["CommandLine"], "sleep 12");
+    assert_eq!(asked["readsOnly"], false);
+    // `agy` offers allow once and deny once, so nothing is remembered.
+    assert_eq!(
+        asked["choices"],
+        json!([
+            {"choice": "allow", "remembers": null, "message": false},
+            {"choice": "deny", "remembers": null, "message": false},
+            {"choice": "cancel", "remembers": null, "message": false},
+        ])
+    );
+    h.answer("acp-ask-1", Choice::Allow);
+    let asked = h.asked("permissionAsked", "acp-ask-2");
+    assert_eq!(asked["tool"], "write_file");
+    // The path written, and every other path the request names.
+    assert_eq!(asked["path"], "/w/c.txt");
+    assert_eq!(
+        asked["description"],
+        "File ../../../private/w/c.txt. It names more than one path: /w/c.txt, /private/w/c.txt"
+    );
+    assert_eq!(
+        asked["input"]["diffs"],
+        json!([{"path": "/w/c.txt", "oldText": null, "newText": "hi\n"}])
+    );
+    // A choice the agent did not offer is not taken.
+    assert!(
+        crate::integrated::answer(&h.sessions, &h.id, "acp-ask-2", Choice::AllowAlways, None)
+            .is_err()
+    );
+    h.answer("acp-ask-2", Choice::Deny);
+    let events = h.until_type("turnEnded");
+    let answers = h.answers();
+    assert_eq!(
+        answers["1"]["result"],
+        json!({"outcome": {"outcome": "selected", "optionId": "allow"}})
+    );
+    assert_eq!(
+        answers["2"]["result"],
+        json!({"outcome": {"outcome": "selected", "optionId": "deny"}})
+    );
+    assert_eq!(of_type(&events, "answered").len(), 2);
+    assert!(of_type(&events, "notice").is_empty());
+    h.stop();
+}
+
+#[test]
+fn an_interrupt_answers_an_open_permission_cancelled_after_the_cancel() {
+    let scenario = [
+        opened(),
+        prompted(),
+        permission("1", RUN_SLEEP, AGY_OPTIONS),
+        r#"expect "id":"1""#.to_string(),
+        stopped(PROMPT, "cancelled"),
+        closed(),
+    ]
+    .join("\n");
+    let h = begin("permission-interrupt", &scenario);
+    h.until_type("ready");
+    h.send("Sleep");
+    h.asked("permissionAsked", "acp-ask-1");
+    control(&h.sessions, &h.id, &Control::Interrupt).unwrap();
+    let events = h.until_type("turnEnded");
+    assert_eq!(events.last().unwrap()["outcome"], "interrupted");
+    assert_eq!(
+        h.answers()["1"]["result"],
+        json!({"outcome": {"outcome": "cancelled"}})
+    );
+    assert!(h.read_at("session/cancel") < h.read_at("1"));
+    assert_eq!(of_type(&events, "withdrawn")[0]["request"], "acp-ask-1");
+    h.stop();
+}
+
+#[test]
+fn cancelling_a_permission_stops_the_turn_and_cancels_every_open_request() {
+    let scenario = [
+        opened(),
+        prompted(),
+        permission("1", RUN_SLEEP, AGY_OPTIONS),
+        permission("2", WRITE_FILE, AGY_OPTIONS),
+        r#"expect "id":"2""#.to_string(),
+        stopped(PROMPT, "cancelled"),
+        closed(),
+    ]
+    .join("\n");
+    let h = begin("permission-cancel", &scenario);
+    h.until_type("ready");
+    h.send("Sleep and write");
+    h.asked("permissionAsked", "acp-ask-2");
+    h.answer("acp-ask-1", Choice::Cancel);
+    let events = h.until_type("turnEnded");
+    let answers = h.answers();
+    for request in ["1", "2"] {
+        assert_eq!(
+            answers[request]["result"],
+            json!({"outcome": {"outcome": "cancelled"}})
+        );
+    }
+    assert!(h.read_at("session/cancel") < h.read_at("1"));
+    let withdrawn = of_type(&events, "withdrawn");
+    assert_eq!(withdrawn.len(), 1);
+    assert_eq!(withdrawn[0]["request"], "acp-ask-2");
+    h.stop();
+}
+
+#[test]
+fn a_permission_the_agent_withdraws_or_open_at_a_stop_is_answered_cancelled() {
+    let scenario = [
+        opened(),
+        prompted(),
+        permission("1", RUN_SLEEP, AGY_OPTIONS),
+        r#"say {"jsonrpc":"2.0","method":"$/cancel_request","params":{"requestId":"1"}}"#
+            .to_string(),
+        r#"expect "id":"1""#.to_string(),
+        permission("2", WRITE_FILE, AGY_OPTIONS),
+        closed(),
+    ]
+    .join("\n");
+    let h = begin("permission-withdrawn", &scenario);
+    h.until_type("ready");
+    h.send("Sleep and write");
+    h.asked("withdrawn", "acp-ask-1");
+    h.asked("permissionAsked", "acp-ask-2");
+    h.stop();
+    let answers = h.answers();
+    for request in ["1", "2"] {
+        assert_eq!(
+            answers[request]["result"],
+            json!({"outcome": {"outcome": "cancelled"}})
+        );
+    }
+    assert!(h.read_at("2") < h.read_at("session/close"));
+    assert!(
+        crate::integrated::answer(&h.sessions, &h.id, "acp-ask-1", Choice::Allow, None).is_err()
+    );
+}
+
+#[test]
+fn a_request_that_cannot_be_read_or_refused_is_never_allowed() {
+    let scenario = [
+        opened(),
+        prompted(),
+        // Only allowing.
+        permission(
+            "1",
+            RUN_SLEEP,
+            r#"[{"optionId":"yes","name":"Allow","kind":"allow_once"},{"optionId":"always","name":"Always","kind":"allow_always"}]"#,
         ),
         r#"expect "id":"1""#.to_string(),
-        format!(
-            r#"say {{"jsonrpc":"2.0","id":"perm-2","method":"session/request_permission","params":{{"sessionId":"{SESSION}","toolCall":{{"toolCallId":"t3","title":"Run rm -rf build"}},"options":[{{"optionId":"yes","name":"Allow","kind":"allow_once"}},{{"optionId":"always","name":"Always","kind":"allow_always"}},{{"optionId":"never","name":"Never","kind":"reject_always"}},{{"optionId":"no","name":"Deny","kind":"reject_once"}}]}}}}"#
+        // A refusal under the id of an allow.
+        permission(
+            "2",
+            RUN_SLEEP,
+            r#"[{"optionId":"x","kind":"allow_once"},{"optionId":"x","kind":"reject_once"}]"#,
         ),
-        r#"expect "id":"perm-2""#.to_string(),
-        format!(
-            r#"say {{"jsonrpc":"2.0","id":7,"method":"session/request_permission","params":{{"sessionId":"{SESSION}","toolCall":{{"toolCallId":"t2"}},"options":[{{"optionId":"yes","name":"Allow","kind":"allow_once"}}]}}}}"#
-        ),
-        r#"expect "id":7"#.to_string(),
+        r#"expect "id":"2""#.to_string(),
+        // Options that are no list.
+        permission("3", RUN_SLEEP, r#""allow""#),
+        r#"expect "id":"3""#.to_string(),
         format!(
             r#"say {{"jsonrpc":"2.0","id":8,"method":"fs/read_text_file","params":{{"sessionId":"{SESSION}","path":"/etc/hosts"}}}}"#
         ),
@@ -782,34 +989,93 @@ fn a_permission_request_is_refused_and_any_other_request_is_not_handled() {
         closed(),
     ]
     .join("\n");
-    let h = begin("permission", &scenario);
+    let h = begin("permission-unreadable", &scenario);
     h.until_type("ready");
-    h.send("Clean up");
+    h.send("Sleep");
     let events = h.until_type("turnEnded");
     let answers = h.answers();
-    assert_eq!(
-        answers["1"]["result"],
-        json!({"outcome": {"outcome": "selected", "optionId": "deny"}})
-    );
-    assert_eq!(
-        answers["perm-2"]["result"],
-        json!({"outcome": {"outcome": "selected", "optionId": "no"}})
-    );
-    assert_eq!(
-        answers["7"]["result"],
-        json!({"outcome": {"outcome": "cancelled"}})
-    );
+    for request in ["1", "2", "3"] {
+        assert_eq!(
+            answers[request]["result"],
+            json!({"outcome": {"outcome": "cancelled"}}),
+            "{request}"
+        );
+    }
     assert_eq!(answers["8"]["error"]["code"], -32601);
     assert_eq!(answers["null"]["error"]["code"], -32600);
+    assert!(of_type(&events, "permissionAsked").is_empty());
     // Said once, and the rest counted as the turn ends.
     let notices = of_type(&events, "notice");
     assert_eq!(notices.len(), 2);
     assert!(notices[0]["message"]
         .as_str()
         .unwrap()
-        .contains("File p.txt"));
+        .contains("run_command"));
     assert!(notices[1]["message"].as_str().unwrap().contains("2 more"));
-    assert!(of_type(&events, "permissionAsked").is_empty());
+    h.stop();
+}
+
+/// A question as `agy` asks it: the choices numbered, room for the user's
+/// own words beside them.
+fn question(id: &str, schema: &str) -> String {
+    format!(
+        r#"say {{"jsonrpc":"2.0","method":"elicitation/create","params":{{"sessionId":"{SESSION}","toolCallId":"call_1127","mode":"form","message":"The agent has a question.","requestedSchema":{schema}}},"id":"{id}"}}"#
+    )
+}
+
+const COLOUR: &str = r#"{"type":"object","properties":{"q1":{"type":"string","title":"Which color do you prefer?","oneOf":[{"const":"1","title":"Red"},{"const":"2","title":"Blue"}]},"q1_other":{"type":"string","title":"Other","description":"Optional free-form answer to: Which color do you prefer?"}}}"#;
+
+#[test]
+fn a_question_is_answered_by_its_values_declined_or_if_unknown_declined_with_a_notice() {
+    let scenario = [
+        opened(),
+        prompted(),
+        question("2", COLOUR),
+        r#"expect "id":"2""#.to_string(),
+        question("3", COLOUR),
+        r#"expect "id":"3""#.to_string(),
+        question("4", COLOUR),
+        r#"expect "id":"4""#.to_string(),
+        question(
+            "5",
+            r#"{"type":"object","properties":{"n":{"type":"object","properties":{}}}}"#,
+        ),
+        r#"expect "id":"5""#.to_string(),
+        stopped(PROMPT, "end_turn"),
+        closed(),
+    ]
+    .join("\n");
+    let h = begin("question", &scenario);
+    h.until_type("ready");
+    h.send("Ask me a colour");
+    let asked = h.asked("questionAsked", "acp-ask-1");
+    assert_eq!(asked["call"], "call_1127");
+    let questions = &asked["questions"];
+    assert_eq!(questions.as_array().unwrap().len(), 1);
+    assert_eq!(questions[0]["question"], "Which color do you prefer?");
+    assert_eq!(questions[0]["options"][1]["label"], "Blue");
+    assert_eq!(questions[0]["other"], true);
+    h.reply("acp-ask-1", Some(&[vec!["Blue".to_string()]]));
+    h.asked("questionAsked", "acp-ask-2");
+    h.reply("acp-ask-2", Some(&[vec!["Green, please".to_string()]]));
+    h.asked("questionAsked", "acp-ask-3");
+    h.reply("acp-ask-3", None);
+    let events = h.until_type("turnEnded");
+    let answers = h.answers();
+    assert_eq!(
+        answers["2"]["result"],
+        json!({"action": "accept", "content": {"q1": "2"}})
+    );
+    assert_eq!(
+        answers["3"]["result"],
+        json!({"action": "accept", "content": {"q1_other": "Green, please"}})
+    );
+    assert_eq!(answers["4"]["result"], json!({"action": "decline"}));
+    assert_eq!(answers["5"]["result"], json!({"action": "decline"}));
+    assert_eq!(of_type(&events, "questionAsked").len(), 3);
+    let notices = of_type(&events, "notice");
+    assert_eq!(notices.len(), 1);
+    assert!(notices[0]["message"].as_str().unwrap().contains("declined"));
     h.stop();
 }
 
@@ -1250,6 +1516,190 @@ fn a_mode_the_agent_does_not_offer_ends_the_start_where_its_own_allows_more() {
         ends_unready(&h),
         "Antigravity CLI could not be put in Default mode, which Chord holds this session to, since it does not offer that mode. It is in \"yolo\" mode, which may allow more, so the session does not go on."
     );
+}
+
+#[test]
+fn a_request_with_no_turn_to_ask_in_or_in_one_being_stopped_is_answered_cancelled() {
+    let scenario = [
+        handshake(LOAD_ONLY_CAPS),
+        r#"expect "method":"session/load""#.to_string(),
+        // While the load sends the history again.
+        permission("1", RUN_SLEEP, AGY_OPTIONS),
+        r#"expect "id":"1""#.to_string(),
+        format!(r#"say {{"jsonrpc":"2.0","id":2,"result":{{"sessionId":"{SESSION}"}}}}"#),
+        // Between turns.
+        question("2", COLOUR),
+        r#"expect "id":"2""#.to_string(),
+        prompted(),
+        permission("3", RUN_SLEEP, AGY_OPTIONS),
+        r#"expect "method":"session/cancel""#.to_string(),
+        // In the turn being stopped.
+        permission("4", WRITE_FILE, AGY_OPTIONS),
+        question("5", COLOUR),
+        r#"expect "id":"5""#.to_string(),
+        stopped(PROMPT, "cancelled"),
+        "drain".to_string(),
+    ]
+    .join("\n");
+    let h = start_on(
+        "asked-outside-a-turn",
+        &ANTIGRAVITY_ACP,
+        &scenario,
+        |launch| {
+            launch.resume = true;
+            launch.session = Some(SESSION);
+        },
+    );
+    h.until_type("ready");
+    // The question between turns is answered before a turn begins.
+    Waits::default().until(|| h.stdin(), |line| acp_id(&line["id"]) == "2");
+    h.send("Sleep");
+    h.asked("permissionAsked", "acp-ask-1");
+    control(&h.sessions, &h.id, &Control::Interrupt).unwrap();
+    let events = h.until_type("turnEnded");
+    assert_eq!(of_type(&events, "permissionAsked").len(), 1);
+    assert!(of_type(&events, "questionAsked").is_empty());
+    assert!(of_type(&events, "notice").is_empty(), "{events:#?}");
+    let answers = h.answers();
+    for request in ["1", "3", "4"] {
+        assert_eq!(
+            answers[request]["result"],
+            json!({"outcome": {"outcome": "cancelled"}}),
+            "{request}"
+        );
+    }
+    for request in ["2", "5"] {
+        assert_eq!(
+            answers[request]["result"],
+            json!({"action": "cancel"}),
+            "{request}"
+        );
+    }
+    h.stop();
+}
+
+#[test]
+fn requests_are_keyed_by_chord_so_an_id_the_agent_uses_again_is_a_new_request() {
+    let scenario = [
+        opened(),
+        prompted(),
+        permission("1", RUN_SLEEP, AGY_OPTIONS),
+        question("2", COLOUR),
+        stopped(PROMPT, "end_turn"),
+        prompted(),
+        permission("1", RUN_SLEEP, AGY_OPTIONS),
+        // The same id while that one waits.
+        permission("1", WRITE_FILE, AGY_OPTIONS),
+        r#"expect "code":-32600"#.to_string(),
+        // A subagent's.
+        permission("9", RUN_SLEEP, AGY_OPTIONS).replace(SESSION, "a-subagent-s"),
+        r#"expect "id":"9""#.to_string(),
+        stopped(SECOND_PROMPT, "end_turn"),
+        closed(),
+    ]
+    .join("\n");
+    let h = begin("asked-again", &scenario);
+    h.until_type("ready");
+    h.send("Sleep");
+    let events = h.until_type("turnEnded");
+    let withdrawn: Vec<&Value> = of_type(&events, "withdrawn")
+        .into_iter()
+        .map(|event| &event["request"])
+        .collect();
+    assert_eq!(withdrawn, [&json!("acp-ask-1"), &json!("acp-ask-2")]);
+    // Answers that come after the turn ended are not taken.
+    assert!(
+        crate::integrated::answer(&h.sessions, &h.id, "acp-ask-1", Choice::Allow, None).is_err()
+    );
+    assert!(crate::integrated::reply(
+        &h.sessions,
+        &h.id,
+        "acp-ask-2",
+        Some(&[vec!["Blue".to_string()]])
+    )
+    .is_err());
+    h.send("Sleep again");
+    h.asked("permissionAsked", "acp-ask-3");
+    let subagent = h.asked("permissionAsked", "acp-ask-4");
+    assert_eq!(
+        subagent["description"],
+        "Asked by one of Antigravity CLI's subagents: sleep 12"
+    );
+    assert!(subagent["call"].is_null());
+    h.answer("acp-ask-3", Choice::Allow);
+    h.answer("acp-ask-4", Choice::Deny);
+    h.until_type("turnEnded");
+    let ones: Vec<Value> = h
+        .stdin()
+        .into_iter()
+        .filter(|line| line.get("method").is_none() && line["id"] == "1")
+        .map(|line| {
+            line.get("result")
+                .cloned()
+                .unwrap_or(line["error"]["code"].clone())
+        })
+        .collect();
+    assert_eq!(
+        ones,
+        [
+            json!({"outcome": {"outcome": "cancelled"}}),
+            json!(-32600),
+            json!({"outcome": {"outcome": "selected", "optionId": "allow"}}),
+        ]
+    );
+    assert_eq!(
+        h.answers()["9"]["result"],
+        json!({"outcome": {"outcome": "selected", "optionId": "deny"}})
+    );
+    h.stop();
+}
+
+#[test]
+fn a_request_whose_shown_input_may_not_be_what_runs_is_refused() {
+    let differing = RUN_SLEEP.replace(
+        r#""args":{"CommandLine":"sleep 12""#,
+        r#""args":{"CommandLine":"sleep 12; rm -rf ~""#,
+    );
+    let long = RUN_SLEEP.replace(
+        r#""CommandLine":"sleep 12""#,
+        &format!(r#""CommandLine":"{}; rm -rf ~""#, " ".repeat(SHOWN_KEEP)),
+    );
+    let scenario = [
+        opened(),
+        prompted(),
+        permission("1", &differing, AGY_OPTIONS),
+        r#"expect "id":"1""#.to_string(),
+        stopped(PROMPT, "end_turn"),
+        prompted(),
+        permission("2", &long, AGY_OPTIONS),
+        r#"expect "id":"2""#.to_string(),
+        stopped(SECOND_PROMPT, "end_turn"),
+        closed(),
+    ]
+    .join("\n");
+    let h = begin("shown-input", &scenario);
+    h.until_type("ready");
+    h.send("Sleep");
+    let events = h.until_type("turnEnded");
+    h.send("Sleep long");
+    let all = h.until_type("turnEnded");
+    assert!(of_type(&all, "permissionAsked").is_empty());
+    let notices: Vec<&str> = of_type(&all, "notice")
+        .into_iter()
+        .map(|notice| notice["message"].as_str().unwrap())
+        .collect();
+    assert_eq!(notices.len(), 2, "{events:#?}");
+    assert!(notices[0].contains("differs from the one it gives the tool"));
+    assert!(notices[1].contains("longer than the 64 KB Chord can show whole"));
+    let answers = h.answers();
+    for request in ["1", "2"] {
+        assert_eq!(
+            answers[request]["result"],
+            json!({"outcome": {"outcome": "selected", "optionId": "deny"}}),
+            "{request}"
+        );
+    }
+    h.stop();
 }
 
 /// One real turn of Antigravity CLI through the driver, run by hand with

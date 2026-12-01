@@ -21,10 +21,14 @@
 //! each command would run in the same folder with the same rights, so
 //! either would only move the agent's own work through this side.
 //!
-//! The agent's requests of the client are answered at once. A permission
-//! request is refused with the agent's own option for a refusal, or
-//! cancelled where it offers none; it is never allowed. Anything else the
-//! client was not offered is told it is not handled.
+//! The agent's permission requests and question forms are put to the user
+//! (see [`asks`]), but for a request the driver cannot read or map to a
+//! refusal, or whose shown input may not be what runs. Those are
+//! refused, or cancelled, at once; no path allows what the user did not.
+//! A request that comes with no turn running, or in one being stopped, is
+//! answered `cancelled` without asking, as is one still open when its
+//! turn stops, when the session stops, or when the agent withdraws it.
+//! Anything else the client was not offered is told it is not handled.
 //!
 //! The model, the mode and the effort are the agent's config options (see
 //! [`config`]). The profile's mode table says which of the agent's modes
@@ -35,7 +39,7 @@
 //! agent cannot be put on the mode it is to be on, and is on one that may
 //! allow more, does not begin.
 
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -50,13 +54,23 @@ use crate::env::find_on_path;
 use crate::integrated::{
     ChangeKind, Choice, CommandInfo, Control, Driver, ErrorKind, Event, FileChange, Hunk, Image,
     Launch, MessageState, ModeInfo, ModelInfo, NoticeLevel, Outcome, PlanStep, Prepared, Protocol,
-    Reading, Sending, StepStatus, ToolKind, Usage, CONTENT_KEEP,
+    Question, Reading, Sending, StepStatus, ToolKind, Usage, CONTENT_KEEP,
 };
 
+#[path = "acp_asks.rs"]
+mod asks;
 #[path = "acp_config.rs"]
 mod config;
 
 use config::{Config, Setting};
+
+/// The most permission requests and questions that wait for the user at
+/// once; one past it is refused or declined.
+const ASKED_KEEP: usize = 32;
+
+/// The longest command a permission request may run to be put to the user:
+/// as much of each string of a tool's input as the window is given.
+const SHOWN_KEEP: usize = crate::integrated::OUTPUT_KEEP;
 
 /// How much of the agent's words a notice shows.
 const NOTICE_KEEP: usize = 4096;
@@ -138,6 +152,10 @@ pub struct Profile {
     /// The harness's mode table: the agent's modes Chord knows, which of
     /// them it starts and switches to, and in what words.
     pub modes: &'static [PermissionMode],
+    /// The keys of a tool's input that name the file it writes, where the
+    /// agent has such keys. The path the user is shown is taken from the
+    /// call's diffs, else from these, before the places the call names.
+    pub path_keys: &'static [&'static str],
 }
 
 /// An agent that speaks ACP, as its profile describes it.
@@ -240,6 +258,40 @@ enum Why {
     Asked,
 }
 
+/// A request of the agent's that waits for the user, under the agent's
+/// own id for it.
+#[derive(Debug)]
+struct Asked {
+    id: Value,
+    asking: Asking,
+}
+
+#[derive(Debug)]
+enum Asking {
+    /// What the request offers, and whether it asks to switch the mode.
+    Permission {
+        options: asks::Options,
+        switches: bool,
+    },
+    Question {
+        form: asks::Form,
+        questions: Vec<Question>,
+    },
+}
+
+impl Asked {
+    /// The answer for when nobody will answer: the request cancelled.
+    fn cancelled(&self) -> String {
+        acp_rpc::answer(
+            &self.id,
+            match self.asking {
+                Asking::Permission { .. } => asks::cancelled(),
+                Asking::Question { .. } => asks::dismissed(),
+            },
+        )
+    }
+}
+
 /// How the conversation is opened.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Opening {
@@ -291,6 +343,11 @@ struct Turn {
     error: Option<String>,
     usage: Option<Usage>,
     since: Instant,
+    /// Whether the turn is being stopped: `session/cancel` went, and the
+    /// agent has not answered its prompts yet.
+    cancelling: bool,
+    /// Whether the user allowed the agent to switch its mode in it.
+    switch_allowed: bool,
 }
 
 /// Text or thinking streaming in one block.
@@ -347,6 +404,15 @@ struct AcpDriver {
     told: Option<Told>,
     /// The mode the agent raised itself to, once the conversation was told.
     raised: Option<String>,
+    /// The agent's requests that wait for the user, by the key the window
+    /// answers them under: the driver's own, never used again, since the
+    /// agent may use an id again once its request is answered.
+    asked: BTreeMap<String, Asked>,
+    /// How many requests were put to the user.
+    asks: u64,
+    /// Requests answered `cancelled` as a turn was stopped, still to be
+    /// told as withdrawn.
+    withdrawn: Vec<String>,
     commands: Vec<CommandInfo>,
     title: Option<String>,
     context: (Option<u64>, Option<u64>),
@@ -362,7 +428,8 @@ struct AcpDriver {
     /// those that have.
     calls: HashMap<String, Call>,
     finished: HashSet<String>,
-    /// The permission requests refused in the running turn.
+    /// The agent's requests turned down without asking in the running
+    /// turn.
     refusals: u64,
     skipped_head: Vec<u8>,
     skipped_tail: Vec<u8>,
@@ -396,6 +463,9 @@ impl AcpDriver {
             efforts: HashMap::new(),
             told: None,
             raised: None,
+            asked: BTreeMap::new(),
+            asks: 0,
+            withdrawn: vec![],
             commands: vec![],
             title: None,
             context: (None, None),
@@ -760,7 +830,7 @@ impl AcpDriver {
 
     /// A mode of the table the agent is on, of its own: kept as the one
     /// Chord holds where it allows no more than that one, or where the user
-    /// asked for it. Otherwise the conversation is told,
+    /// allowed a switch in this turn. Otherwise the conversation is told,
     /// once, and Chord keeps its own mode for when the session goes on.
     fn adopt_mode(&mut self, current: Option<String>, out: &mut Reading) {
         let Some(mode) = current
@@ -772,11 +842,12 @@ impl AcpDriver {
         let asked = self.rpc.waiting_for(
             |sent| matches!(sent, Sent::Set(Setting::Mode, Why::Asked, value) if value == mode.id),
         );
+        let allowed = asked || self.turn.as_ref().is_some_and(|turn| turn.switch_allowed);
         let raised = self
             .wanted_mode
             .as_deref()
             .and_then(|wanted| table(self.profile, wanted))
-            .filter(|held| !asked && mode.standing > held.standing);
+            .filter(|held| !allowed && mode.standing > held.standing);
         let Some(held) = raised else {
             self.wanted_mode = Some(mode.id.to_string());
             self.raised = None;
@@ -951,6 +1022,11 @@ impl AcpDriver {
         let Some(turn) = self.turn.take() else {
             return;
         };
+        // Nothing answers what the agent still asks once its turn is over.
+        for (request, asked) in std::mem::take(&mut self.asked) {
+            out.writes.push(asked.cancelled());
+            out.events.push(Event::Withdrawn { request });
+        }
         let (outcome, said) = match (&turn.error, turn.stop.as_deref()) {
             (Some(error), _) => (Outcome::Failed, Some(error.clone())),
             (None, Some("end_turn") | None) => (Outcome::Done, None),
@@ -976,7 +1052,7 @@ impl AcpDriver {
             out.events.push(Event::Notice {
                 level: NoticeLevel::Warning,
                 message: format!(
-                    "Chord refused {} more permission requests of {}'s in this turn.",
+                    "Chord turned down {} more requests of {}'s in this turn.",
                     self.refusals - 1,
                     self.profile.label
                 ),
@@ -1016,6 +1092,8 @@ impl AcpDriver {
             error: None,
             usage: None,
             since: Instant::now(),
+            cancelling: false,
+            switch_allowed: false,
         });
         Some(line)
     }
@@ -1276,55 +1354,331 @@ impl AcpDriver {
     // The agent's requests of the client.
 
     fn asked(&mut self, id: Value, method: &str, params: &Value, out: &mut Reading) {
-        let line = match method {
-            "session/request_permission" => {
-                // Said once a turn: an agent that asks again and again
-                // would fill the conversation. The rest are counted at the
-                // turn's end.
-                if self.refusals == 0 {
-                    let tool = text(&params["toolCall"]["title"])
-                        .or_else(|| text(&params["toolCall"]["name"]))
-                        .map(|tool| crate::transcripts::tidy(&tool))
-                        .unwrap_or_else(|| "a tool".to_string());
-                    out.events.push(Event::Notice {
-                        level: NoticeLevel::Warning,
-                        message: format!(
-                            "{} asked to use {tool}, which Chord refused: it does not put the agent's permission requests to you in this session.",
-                            self.profile.label
-                        ),
-                    });
-                }
-                self.refusals += 1;
-                acp_rpc::answer(&id, refusal(&params["options"]))
+        if self.asked.values().any(|asked| asked.id == id) {
+            out.writes.push(acp_rpc::refuse(
+                &id,
+                acp_rpc::INVALID_REQUEST,
+                "a request of this id waits for its answer already",
+            ));
+            return;
+        }
+        // Nobody is to answer a request outside a turn, or in one being
+        // stopped: the protocol has those answered cancelled.
+        let live = self.ready && self.turn.as_ref().is_some_and(|turn| !turn.cancelling);
+        match method {
+            "session/request_permission" if !live => {
+                self.log("cancelled a permission request that came with no turn to ask in");
+                out.writes.push(acp_rpc::answer(&id, asks::cancelled()));
             }
+            "elicitation/create" if !live => {
+                self.log("cancelled a question that came with no turn to ask in");
+                out.writes.push(acp_rpc::answer(&id, asks::dismissed()));
+            }
+            "session/request_permission" => self.permission(id, params, out),
+            "elicitation/create" => self.question(id, params, out),
             _ => {
                 self.log(&format!("refused a request it was not offered, {method:?}"));
-                acp_rpc::refuse(&id, METHOD_NOT_FOUND, "not handled by Chord")
+                out.writes.push(acp_rpc::refuse(
+                    &id,
+                    METHOD_NOT_FOUND,
+                    "not handled by Chord",
+                ));
+            }
+        }
+    }
+
+    /// A new key for a request put to the user.
+    fn ask_key(&mut self) -> String {
+        self.asks += 1;
+        format!("acp-ask-{}", self.asks)
+    }
+
+    /// Whether a request is of a conversation other than this one's: a
+    /// subagent's, which the agent forwards.
+    fn foreign(&self, params: &Value) -> bool {
+        let ours = self.session.as_deref().or(self.resume.as_deref());
+        params["sessionId"]
+            .as_str()
+            .is_some_and(|of| Some(of) != ours)
+    }
+
+    /// Answers a request without asking, and says why: once a turn, since
+    /// an agent that asks again and again would fill the conversation. The
+    /// rest are counted at the turn's end.
+    fn turn_down(&mut self, line: String, why: String, out: &mut Reading) {
+        out.writes.push(line);
+        if self.refusals == 0 {
+            out.events.push(Event::Notice {
+                level: NoticeLevel::Warning,
+                message: why,
+            });
+        }
+        self.refusals += 1;
+    }
+
+    fn permission(&mut self, id: Value, params: &Value, out: &mut Reading) {
+        let label = self.profile.label;
+        let call = &params["toolCall"];
+        let call_id = text(&call["toolCallId"]);
+        let foreign = self.foreign(params);
+        let open = call_id
+            .as_ref()
+            .filter(|_| !foreign)
+            .and_then(|id| self.calls.get(id));
+        let kind = text(&call["kind"]).or_else(|| open.and_then(|open| open.kind.clone()));
+        let title = text(&call["title"]).map(|title| crate::transcripts::tidy(&title));
+        let tool = text(&call["name"])
+            .or_else(|| title.clone())
+            .map(|tool| crate::transcripts::tidy(&tool))
+            .unwrap_or_else(|| "a tool".to_string());
+        let options = match asks::options(&params["options"], label) {
+            Ok(options) => options,
+            Err(why) => {
+                let why = format!("{label} asked to use {tool}, which Chord turned down: {why}.");
+                self.turn_down(acp_rpc::answer(&id, asks::cancelled()), why, out);
+                return;
             }
         };
-        out.writes.push(line);
+        let refuse =
+            |why: &str| format!("{label} asked to use {tool}, which Chord refused: {why}.");
+        let input = match permission_input(call, open) {
+            Ok(input) => input,
+            Err(why) => {
+                let why = refuse(why);
+                self.turn_down(acp_rpc::answer(&id, options.refusal()), why, out);
+                return;
+            }
+        };
+        let command = command_of(&input, kind.as_deref(), title.as_deref());
+        if command.is_some_and(|command| command.len() > SHOWN_KEEP) {
+            let why = refuse(&format!(
+                "the command is longer than the {} KB Chord can show whole, and a part not shown could do anything",
+                SHOWN_KEEP / 1024
+            ));
+            self.turn_down(acp_rpc::answer(&id, options.refusal()), why, out);
+            return;
+        }
+        if self.asked.len() >= ASKED_KEEP {
+            let why = format!(
+                "{label} asked to use {tool} while {ASKED_KEEP} of its requests wait for you, so Chord refused it."
+            );
+            self.turn_down(acp_rpc::answer(&id, options.refusal()), why, out);
+            return;
+        }
+        let paths = paths_of(&input, self.profile.path_keys);
+        let mut description = match (foreign, title) {
+            (true, title) => Some(format!(
+                "Asked by one of {label}'s subagents: {}",
+                title.as_deref().unwrap_or(&tool)
+            )),
+            (false, title) => title,
+        };
+        if paths.len() > 1 {
+            let named = format!("It names more than one path: {}", paths.join(", "));
+            description = Some(match description {
+                Some(description) => format!("{description}. {named}"),
+                None => named,
+            });
+        }
+        let key = self.ask_key();
+        out.events.push(Event::PermissionAsked {
+            request: key.clone(),
+            call: call_id.filter(|_| !foreign),
+            parent: None,
+            tool,
+            input,
+            truncated: false,
+            description,
+            path: paths.into_iter().next(),
+            reads_only: false,
+            choices: options.offers.clone(),
+        });
+        self.asked.insert(
+            key,
+            Asked {
+                id,
+                asking: Asking::Permission {
+                    options,
+                    switches: kind.as_deref() == Some("switch_mode"),
+                },
+            },
+        );
+    }
+
+    fn question(&mut self, id: Value, params: &Value, out: &mut Reading) {
+        let label = self.profile.label;
+        let read = asks::form(params).and_then(|read| {
+            if self.asked.len() >= ASKED_KEEP {
+                Err(format!("{ASKED_KEEP} of its requests wait for you"))
+            } else {
+                Ok(read)
+            }
+        });
+        let (questions, form) = match read {
+            Ok(read) => read,
+            Err(why) => {
+                let why = format!(
+                    "{label} asked something Chord cannot show, so it was declined: {why}."
+                );
+                self.turn_down(acp_rpc::answer(&id, asks::declined()), why, out);
+                return;
+            }
+        };
+        let call = text(&params["toolCallId"]).filter(|_| !self.foreign(params));
+        let key = self.ask_key();
+        out.events.push(Event::QuestionAsked {
+            request: key.clone(),
+            call,
+            parent: None,
+            questions: questions.clone(),
+        });
+        self.asked.insert(
+            key,
+            Asked {
+                id,
+                asking: Asking::Question { form, questions },
+            },
+        );
+    }
+
+    /// The agent withdrew a request of its own: it is answered cancelled, as
+    /// the protocol asks, and the window stops asking.
+    fn withdrawn(&mut self, params: &Value, out: &mut Reading) {
+        let id = &params["requestId"];
+        let found = self
+            .asked
+            .iter()
+            .find(|(_, asked)| asked.id == *id)
+            .map(|(key, _)| key.clone());
+        if let Some(asked) = found.as_ref().and_then(|key| self.asked.remove(key)) {
+            out.writes.push(asked.cancelled());
+            out.events.push(Event::Withdrawn {
+                request: found.expect("the key"),
+            });
+        }
+    }
+
+    /// Stops the running turn: `session/cancel`, then every request that
+    /// waits for the user answered cancelled, as the protocol has it. The
+    /// turn ends once the agent answers its prompts.
+    fn interrupt(&mut self) -> Vec<String> {
+        let Some(session) = self.session.clone() else {
+            return vec![];
+        };
+        let Some(turn) = self.turn.as_mut() else {
+            return vec![];
+        };
+        turn.cancelling = true;
+        let mut lines = vec![acp_rpc::notification(
+            "session/cancel",
+            json!({ "sessionId": session }),
+        )];
+        lines.extend(self.cancel_asked());
+        lines
+    }
+
+    /// Answers every request that waits for the user as cancelled; the
+    /// window is told at the next line read.
+    fn cancel_asked(&mut self) -> Vec<String> {
+        let asked = std::mem::take(&mut self.asked);
+        asked
+            .into_iter()
+            .map(|(request, asked)| {
+                self.withdrawn.push(request);
+                asked.cancelled()
+            })
+            .collect()
     }
 }
 
-/// The answer that refuses a permission request: the agent's own option
-/// for refusing this once, or else the request cancelled. Neither allows,
-/// and neither keeps a rule for later. An option id the agent gave to
-/// another kind of option as well is not picked, since it may mean allow.
-fn refusal(options: &Value) -> Value {
-    let options: Vec<&Value> = options.as_array().into_iter().flatten().collect();
-    let once = options.iter().find(|option| {
-        option["kind"] == "reject_once"
-            && option["optionId"].as_str().is_some()
-            && options.iter().all(|other| {
-                other["optionId"] != option["optionId"] || other["kind"] == "reject_once"
-            })
-    });
-    match once {
-        Some(option) => json!({
-            "outcome": { "outcome": "selected", "optionId": option["optionId"] },
-        }),
-        None => json!({ "outcome": { "outcome": "cancelled" } }),
+/// What a permission request is for, as the window is given it: the tool's
+/// input, the places it touches and the diffs it would make. A request
+/// whose `rawInput` and `args` both hold an input, and differ, is not
+/// shown: the user would approve the one that may not run.
+fn permission_input(call: &Value, open: Option<&Call>) -> Result<Value, &'static str> {
+    let given = |key: &str| call.get(key).filter(|given| !given.is_null());
+    if let (Some(raw), Some(args)) = (given("rawInput"), given("args")) {
+        if raw != args {
+            return Err("the input it shows differs from the one it gives the tool");
+        }
     }
+    let raw = given("rawInput")
+        .or_else(|| given("args"))
+        .cloned()
+        .or_else(|| open.and_then(|open| open.raw_input.clone()));
+    let mut input = match raw {
+        Some(Value::Object(fields)) => fields,
+        Some(other) => Map::from_iter([("input".to_string(), other)]),
+        None => Map::new(),
+    };
+    let locations = call["locations"]
+        .as_array()
+        .filter(|locations| !locations.is_empty())
+        .map(|locations| Value::Array(locations.clone()))
+        .or_else(|| open.and_then(|open| open.locations.clone()));
+    if let Some(locations) = locations {
+        input.entry("locations").or_insert(locations);
+    }
+    let diffs: Vec<Value> = call["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|item| item["type"] == "diff")
+        .map(|item| json!({ "path": item["path"], "oldText": item["oldText"], "newText": item["newText"] }))
+        .collect();
+    if !diffs.is_empty() {
+        input.entry("diffs").or_insert(Value::Array(diffs));
+    }
+    Ok(Value::Object(input))
+}
+
+/// The paths a permission request names, each once: those of its diffs,
+/// which are the ones written, then those under the profile's keys for a
+/// written file, then the places the call names.
+fn paths_of(input: &Value, keys: &[&str]) -> Vec<String> {
+    let listed = |list: &Value| {
+        list.as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|item| text(&item["path"]))
+            .collect::<Vec<_>>()
+    };
+    let mut paths: Vec<String> = vec![];
+    let named = keys.iter().filter_map(|key| text(&input[*key]));
+    for path in listed(&input["diffs"])
+        .into_iter()
+        .chain(named)
+        .chain(listed(&input["locations"]))
+    {
+        if !paths.contains(&path) {
+            paths.push(path);
+        }
+    }
+    paths
+}
+
+/// The command a permission request would run: the input's command, else
+/// the title of a call that executes.
+fn command_of(input: &Value, kind: Option<&str>, title: Option<&str>) -> Option<String> {
+    let named = ["command", "CommandLine", "commandLine", "cmd"]
+        .iter()
+        .find_map(|key| match &input[*key] {
+            Value::String(command) => Some(command.clone()),
+            Value::Array(parts) => Some(
+                parts
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            ),
+            _ => None,
+        })
+        .filter(|command| !command.trim().is_empty());
+    named.or_else(|| {
+        title
+            .filter(|_| kind == Some("execute"))
+            .map(str::to_string)
+    })
 }
 
 /// The mode of the profile's table of this id.
@@ -1545,6 +1899,7 @@ impl Driver for AcpDriver {
                 "clientCapabilities": {
                     "fs": { "readTextFile": false, "writeTextFile": false },
                     "terminal": false,
+                    "elicitation": { "form": {} },
                 },
                 "clientInfo": {
                     "name": CLIENT_NAME,
@@ -1559,6 +1914,9 @@ impl Driver for AcpDriver {
 
     fn read(&mut self, line: &str) -> Reading {
         let mut out = Reading::default();
+        for request in std::mem::take(&mut self.withdrawn) {
+            out.events.push(Event::Withdrawn { request });
+        }
         match self.rpc.read(line) {
             Incoming::Invalid(what) => {
                 let head: String = line.chars().take(80).collect();
@@ -1577,6 +1935,7 @@ impl Driver for AcpDriver {
             Incoming::Request { id, method, params } => self.asked(id, &method, &params, &mut out),
             Incoming::Notification { method, params } => match method.as_str() {
                 "session/update" => self.updated(&params, &mut out),
+                "$/cancel_request" => self.withdrawn(&params, &mut out),
                 other => self.log(&format!("skipped a notification, {other:?}")),
             },
             Incoming::Answer { id, sent, outcome } => match (sent, outcome) {
@@ -1625,6 +1984,9 @@ impl Driver for AcpDriver {
         if self.turn.is_none() {
             return Err("no turn runs to send the message into".into());
         }
+        if self.turn.as_ref().is_some_and(|turn| turn.cancelling) {
+            return Err("the turn is being stopped".into());
+        }
         match self.profile.busy {
             Busy::Steers => {
                 let (line, id) = self.rpc.request(
@@ -1642,37 +2004,73 @@ impl Driver for AcpDriver {
                     return Err("a message waits for the turn to stop already".into());
                 }
                 self.after_cancel = Some(message.to_string());
-                Ok(acp_rpc::notification(
-                    "session/cancel",
-                    json!({ "sessionId": session }),
-                ))
+                Ok(self.interrupt().join("\n"))
             }
         }
     }
 
+    /// The option the user chose goes back. Cancelling stops the turn, and
+    /// every other request that waits is answered cancelled with it. The
+    /// protocol takes no words with a refusal.
     fn answer(
         &mut self,
-        _request: &str,
-        _choice: Choice,
+        request: &str,
+        choice: Choice,
         _message: Option<&str>,
     ) -> Result<String, String> {
-        Err("the agent is not waiting on that request".into())
+        let Some(Asked {
+            id,
+            asking: Asking::Permission { options, switches },
+        }) = self.asked.get(request)
+        else {
+            return Err("the agent is not waiting on that request".into());
+        };
+        let answer = options
+            .answer(choice)
+            .ok_or_else(|| format!("{} did not offer that choice", self.profile.label))?;
+        let line = acp_rpc::answer(id, answer);
+        let switches = *switches;
+        self.asked.remove(request);
+        if switches && matches!(choice, Choice::Allow | Choice::AllowAlways) {
+            if let Some(turn) = self.turn.as_mut() {
+                turn.switch_allowed = true;
+            }
+        }
+        if choice != Choice::Cancel {
+            return Ok(line);
+        }
+        // The cancel goes before the answer, as the protocol has it.
+        let mut lines = self.interrupt();
+        let at = lines.len().min(1);
+        lines.insert(at, line);
+        Ok(lines.join("\n"))
     }
 
-    fn reply(
-        &mut self,
-        _request: &str,
-        _answers: Option<&[Vec<String>]>,
-    ) -> Result<String, String> {
-        Err("the agent is not waiting on that question".into())
+    /// The answers go back by the values the form gave for the labels
+    /// picked; none declines it.
+    fn reply(&mut self, request: &str, answers: Option<&[Vec<String>]>) -> Result<String, String> {
+        let Some(Asked {
+            id,
+            asking: Asking::Question { form, questions },
+        }) = self.asked.get(request)
+        else {
+            return Err("the agent is not waiting on that question".into());
+        };
+        let answer = match answers {
+            Some(answers) => form.content(questions, answers),
+            None => asks::declined(),
+        };
+        let line = acp_rpc::answer(id, answer);
+        self.asked.remove(request);
+        Ok(line)
     }
 
     fn control(&mut self, control: &Control) -> Result<Sending, String> {
         let label = self.profile.label;
         match control {
-            Control::Interrupt => match (&self.session, &self.turn) {
-                (Some(session), Some(_)) => Ok(Sending::Line {
-                    line: acp_rpc::notification("session/cancel", json!({ "sessionId": session })),
+            Control::Interrupt => match (self.session.clone(), &self.turn) {
+                (Some(_), Some(_)) => Ok(Sending::Line {
+                    line: self.interrupt().join("\n"),
                 }),
                 _ => Ok(Sending::Local {
                     reply: Value::Null,
@@ -1699,16 +2097,19 @@ impl Driver for AcpDriver {
         }
     }
 
+    /// What still waits for the user is answered cancelled first.
     fn closing(&mut self) -> Vec<String> {
-        let Some(session) = self.session.clone().filter(|_| self.caps.close) else {
-            return vec![];
-        };
-        let (line, _) = self.rpc.request(
-            "session/close",
-            json!({ "sessionId": session }),
-            Sent::Close,
-        );
-        vec![line]
+        let mut lines = self.cancel_asked();
+        self.withdrawn.clear();
+        if let Some(session) = self.session.clone().filter(|_| self.caps.close) {
+            let (line, _) = self.rpc.request(
+                "session/close",
+                json!({ "sessionId": session }),
+                Sent::Close,
+            );
+            lines.push(line);
+        }
+        lines
     }
 
     fn skipping(&mut self, bytes: &[u8]) {
@@ -1734,10 +2135,12 @@ impl Driver for AcpDriver {
         let (tail_id, tail_method) = acp_rpc::tail_fields(&tail);
         match (head_id.or(tail_id), head_method.or(tail_method)) {
             (Some(id), Some(method)) => {
-                out.writes.push(if method == "session/request_permission" {
-                    acp_rpc::answer(&id, json!({ "outcome": { "outcome": "cancelled" } }))
-                } else {
-                    acp_rpc::refuse(&id, acp_rpc::INTERNAL_ERROR, "too long for Chord to read")
+                out.writes.push(match method.as_str() {
+                    "session/request_permission" => acp_rpc::answer(&id, asks::cancelled()),
+                    "elicitation/create" => acp_rpc::answer(&id, asks::declined()),
+                    _ => {
+                        acp_rpc::refuse(&id, acp_rpc::INTERNAL_ERROR, "too long for Chord to read")
+                    }
                 });
             }
             (Some(id), None) => {

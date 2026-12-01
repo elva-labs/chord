@@ -316,24 +316,6 @@ fn a_change_too_large_to_show_is_not_diffed() {
 }
 
 #[test]
-fn an_option_id_shared_with_an_allow_is_not_picked_to_refuse() {
-    assert_eq!(
-        refusal(&json!([
-            {"optionId": "x", "kind": "allow_once"},
-            {"optionId": "x", "kind": "reject_once"},
-        ])),
-        json!({"outcome": {"outcome": "cancelled"}})
-    );
-    assert_eq!(
-        refusal(&json!([
-            {"optionId": "allow", "kind": "allow_once"},
-            {"optionId": "deny", "kind": "reject_once"},
-        ])),
-        json!({"outcome": {"outcome": "selected", "optionId": "deny"}})
-    );
-}
-
-#[test]
 fn permission_requests_are_told_once_a_turn_and_counted_at_its_end() {
     let mut driver = in_turn();
     let long_title = "Run ".to_string() + &"x".repeat(10_000) + "\\nrm";
