@@ -275,7 +275,7 @@ describe("the account's popover", () => {
       expect(await screen.findByTestId("account-answer")).toHaveAttribute("data-state", "waiting");
     });
 
-    it("opens by itself without taking the keyboard, nor Escape, until a press in it", async () => {
+    it("opens by itself without taking the keyboard, nor Escape, until a click in it", async () => {
       const outside = document.createElement("textarea");
       document.body.append(outside);
       try {
@@ -289,7 +289,7 @@ describe("the account's popover", () => {
         outside.dispatchEvent(escape);
         expect(escape.defaultPrevented).toBe(false);
         expect(screen.getByTestId("account-popover")).toBeInTheDocument();
-        await fireEvent.pointerDown(screen.getByTestId("account-request"));
+        await fireEvent.click(screen.getByTestId("account-request"));
         expect(document.activeElement).toBe(screen.getByTestId("account-request-code"));
         await fireEvent.keyDown(window, { key: "Escape" });
         expect(screen.queryByTestId("account-popover")).toBeNull();

@@ -780,12 +780,12 @@ export async function installFakeCore(
       // is set with `__setAccountKey`: the key, whether the system's check
       // passes, whether saving does, what typing a key answers, the code a
       // pairing shows, why starting one fails or until when pairing is
-      // blocked, whether Not me
-      // suggests a new key, the machines a new key goes to and whether
-      // making it finds them changed. The key copied stands in
-      // `__clipboard` until the copy ends. The calls made are kept in
-      // `__accountCalls`. Every overview told is stamped with the next
-      // sequence number, as the core's are.
+      // blocked, whether Not me suggests a new key, the machines a new key
+      // goes to, whether making it finds them changed, and whether a copy
+      // waits for `__finishCopy`. The key copied stands in `__clipboard`
+      // until the copy ends. The calls made are kept in `__accountCalls`.
+      // Every overview told is stamped with the next sequence number, as the
+      // core's are.
       const signedOut = (): Record<string, unknown> => ({
         loaded: true,
         noKeychain: false,
@@ -829,6 +829,8 @@ export async function installFakeCore(
         plan: Record<string, unknown>[];
         /** The machines making a new key finds instead, once. */
         changed: Record<string, unknown>[] | null;
+        /** A copy waits until `__finishCopy` is called. */
+        copyWaits: boolean;
       };
       type HeldAccount = {
         overview: Record<string, unknown>;
@@ -863,8 +865,11 @@ export async function installFakeCore(
           suggestNewKey: false,
           plan: [],
           changed: null,
+          copyWaits: false,
         },
       };
+      let finishCopy: (() => void) | null = null;
+      (window as unknown as Record<string, unknown>).__finishCopy = () => finishCopy?.();
       (window as unknown as Record<string, unknown>).__setAccountOverview = (
         overview: Record<string, unknown>,
       ) => heldAccount.set({ ...signedOut(), ...overview });
@@ -2580,9 +2585,10 @@ export async function installFakeCore(
           if (first && heldAccount.overview.keyUnshown !== true) return false;
           return heldAccount.key.saves;
         },
-        accountKeyCopy: async (text: string) => {
+        accountKeyCopy: async () => {
           accountCalls.push(["keyCopy"]);
-          (window as unknown as { __clipboard?: string | null }).__clipboard = text;
+          if (heldAccount.key.copyWaits) await new Promise<void>((done) => (finishCopy = done));
+          (window as unknown as { __clipboard?: string | null }).__clipboard = heldAccount.key.key;
         },
         accountKeyCopyEnd: async () => {
           accountCalls.push(["keyCopyEnd"]);

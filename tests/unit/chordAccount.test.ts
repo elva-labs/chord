@@ -144,8 +144,9 @@ vi.mock("$lib/core", async (original) => ({
       fake.calls.push(["keySave", first]);
       return !first || fake.overview.keyUnshown;
     },
-    accountKeyCopy: async (text: string) => {
-      fake.calls.push(["keyCopy", text]);
+    accountKeyCopy: async () => {
+      fake.calls.push(["keyCopy"]);
+      if (fake.failing) throw new Error("the clipboard did not answer");
     },
     accountKeyCopyEnd: async () => {
       fake.calls.push(["keyCopyEnd"]);
@@ -896,6 +897,17 @@ describe("the account key", () => {
     ]);
   });
 
+  it("still takes a key copied before off the clipboard when a later copy fails", async () => {
+    await showKey();
+    await copyKey();
+    fake.failing = true;
+    await copyKey();
+    expect(chordAccount.keyCopied).toBe(true);
+    expect(chordAccount.keyError).not.toBeNull();
+    hideKey();
+    expect(fake.calls).toEqual([["keyShow"], ["keyCopy"], ["keyCopy"], ["keyCopyEnd"]]);
+  });
+
   it("takes a copied key off the clipboard as it hides, and only one copied", async () => {
     vi.useFakeTimers();
     try {
@@ -907,7 +919,7 @@ describe("the account key", () => {
       expect(chordAccount.keyCopied).toBe(true);
       vi.advanceTimersByTime(KEY_HIDES_MS);
       expect(chordAccount.keyCopied).toBe(false);
-      expect(fake.calls).toEqual([["keyShow"], ["keyShow"], ["keyCopy", "CHORD-TEST"], ["keyCopyEnd"]]);
+      expect(fake.calls).toEqual([["keyShow"], ["keyShow"], ["keyCopy"], ["keyCopyEnd"]]);
     } finally {
       vi.useRealTimers();
     }
@@ -1019,16 +1031,26 @@ describe("the words of setting up", () => {
     // Declined or run out after Approve here, the key may have gone.
     expect(answerSaid({ ...answer, state: "declined" })).toMatchObject({ buttons: ["later", "makeNewKey"] });
     expect(answerSaid({ ...answer, state: "declined" }).body).toContain("it may have your account key");
-    expect(answerSaid({ ...answer, state: "expired" }).body).not.toContain("Nothing was shared");
+    expect(answerSaid({ ...answer, state: "expired" })).toMatchObject({ buttons: ["later", "makeNewKey"] });
+    expect(answerSaid({ ...answer, state: "expired" }).body).toContain("it may have your account key");
   });
 
-  it("says when a machine joined, from when the window first saw it", () => {
+  it("says when a machine joined, from when the window saw it join", () => {
     const answer = { pairing: "p", state: "joined" as const, label: "MacBook Air", suggestNewKey: false };
+    adoptOverview(signedIn({ answers: [{ ...answer, state: "waiting" }] }));
     const seen = Date.now();
     adoptOverview(signedIn({ answers: [answer] }));
     expect(answerSaid(answer, seen).sub).toBe("Just now");
     adoptOverview(signedIn({ answers: [answer] }));
     expect(answerSaid(answer, seen + 5 * 60_000).sub).toBe("5 min ago");
+  });
+
+  it("gives no time for an answer already joined when the window first saw it", () => {
+    const answer = { pairing: "q", state: "joined" as const, label: "MacBook Air", suggestNewKey: false };
+    adoptOverview(signedIn({ answers: [answer] }));
+    expect(answerSaid(answer).sub).toBe("Approved on this machine");
+    adoptOverview(signedIn({ answers: [answer] }));
+    expect(answerSaid(answer, Date.now() + 5 * 60_000).sub).toBe("Approved on this machine");
   });
 
   it("says why a machine is left out, and when one was added", () => {

@@ -3018,9 +3018,9 @@ export interface Core {
       saves only while the key made here is not yet kept. Answers whether
       it was saved. */
   accountKeySave(first: boolean): Promise<boolean>;
-  /** Puts the account key on the clipboard, marked for clipboard history
-      to leave out where the system has such a mark. */
-  accountKeyCopy(text: string): Promise<void>;
+  /** Puts the account key the core holds on the clipboard, marked for
+      clipboard history to leave out where the system has such a mark. */
+  accountKeyCopy(): Promise<void>;
   /** Clears the clipboard if it still holds the account key copied. */
   accountKeyCopyEnd(): Promise<void>;
   /** The user has kept the account key made here. */
@@ -3655,7 +3655,7 @@ const tauriCore: Core = {
   accountKeyShow: () => invoke<string | null>("account_key_show"),
   accountKeyFirstShow: () => invoke<string | null>("account_key_first_show"),
   accountKeySave: (first) => invoke<boolean>("account_key_save", { first }),
-  accountKeyCopy: (text) => invoke<void>("account_key_copy", { text }),
+  accountKeyCopy: () => invoke<void>("account_key_copy"),
   accountKeyCopyEnd: () => invoke<void>("account_key_copy_end"),
   accountKeyKept: () => invoke<AccountOverview>("account_key_kept"),
   accountJoinKey: (key) => invoke<AccountKeyJoin>("account_join_key", { key }),

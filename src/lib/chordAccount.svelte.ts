@@ -142,8 +142,9 @@ export const chordAccount = $state({
   /** Why the last answer to a machine asking to join did not go through. */
   requestError: null as { pairing: string; text: string } | null,
   /** When the window first saw each answer given here in its state, in
-      milliseconds, by pairing and state. */
-  answersSeen: {} as Record<string, number>,
+      milliseconds, by pairing and state. An answer already joined when
+      the window first saw it has no time. */
+  answersSeen: {} as Record<string, number | null>,
   /** Making a new account key, from the ask to the key made. */
   newKey: null as NewKeyFlow | null,
 });
@@ -1073,12 +1074,17 @@ export interface AnswerSaid {
 export const GITHUB_SECURITY_URL = "https://github.com/settings/security";
 
 /** Keeps when each answer given here was first seen in its state, and
-    forgets the answers no longer told. */
+    forgets the answers no longer told. A joined answer is timed only when
+    the window saw it in another state first, since one already joined
+    when first seen may have joined long before. */
 function seeAnswers(overview: AccountOverview, now: number) {
-  const seen: Record<string, number> = {};
+  const held = chordAccount.answersSeen;
+  const known = new Set(Object.keys(held).map((key) => key.slice(0, key.lastIndexOf(":"))));
+  const seen: Record<string, number | null> = {};
   for (const answer of overview.answers ?? []) {
     const key = `${answer.pairing}:${answer.state}`;
-    seen[key] = chordAccount.answersSeen[key] ?? now;
+    if (key in held) seen[key] = held[key];
+    else seen[key] = answer.state === "joined" && !known.has(answer.pairing) ? null : now;
   }
   chordAccount.answersSeen = seen;
 }
@@ -1095,14 +1101,16 @@ export function answerSaid(answer: AccountAnswer, now: number = Date.now()): Ans
         body: null,
         buttons: [],
       };
-    case "joined":
+    case "joined": {
+      const seen = chordAccount.answersSeen[`${answer.pairing}:joined`];
       return {
         icon: "check",
         title: `${answer.label ?? "The machine"} has joined your account`,
-        sub: capital(agoWords(chordAccount.answersSeen[`${answer.pairing}:joined`] ?? now, now)),
+        sub: seen == null ? "Approved on this machine" : capital(agoWords(seen, now)),
         body: null,
         buttons: ["close"],
       };
+    }
     case "unverified":
       return {
         icon: "warn",
@@ -1129,11 +1137,11 @@ export function answerSaid(answer: AccountAnswer, now: number = Date.now()): Ans
       };
     case "expired":
       return {
-        icon: "info",
+        icon: "warn",
         title: "The request ran out",
         sub: "The machine did not finish joining",
-        body: "If it is yours, it can ask again and will show a new code.",
-        buttons: ["close"],
+        body: "It was approved here, so it may have your account key if it took the code in time. If it is yours, it can ask again. If not, make a new key to keep it out, and change your GitHub password.",
+        buttons: ["later", "makeNewKey"],
       };
     case "notMe":
       return answer.suggestNewKey
@@ -1277,16 +1285,17 @@ function endCopy() {
 
 /** Puts the account key on the clipboard, while it is shown. */
 export async function copyKey() {
-  const key = chordAccount.shownKey;
-  if (key === null) return;
+  if (chordAccount.shownKey === null) return;
+  // A key copied before stays marked, so hiding still clears it.
+  const copiedBefore = chordAccount.keyCopied;
   chordAccount.keyError = null;
   chordAccount.keyCopied = true;
   try {
-    await core().accountKeyCopy(key);
+    await core().accountKeyCopy();
     // Hidden while it was being copied: the clipboard is cleared now.
     if (chordAccount.shownKey === null) endCopy();
   } catch (error) {
-    chordAccount.keyCopied = false;
+    if (!copiedBefore) chordAccount.keyCopied = false;
     chordAccount.keyError = failedWords("copyKey", error);
   }
 }

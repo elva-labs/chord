@@ -149,15 +149,13 @@
     byItself = true;
   }
 
-  /** A press in the popover on a request, not on one of its controls,
-      gives the code field the keyboard. */
-  function onpointerdown(event: PointerEvent) {
+  /** A click in the popover on a request, not on one of its controls and
+      not one that selected text, gives the code field the keyboard. */
+  function onclick(event: MouseEvent) {
     if (request === null) return;
     if ((event.target as Element | null)?.closest("button, input") != null) return;
-    const field = popover?.querySelector<HTMLElement>("input");
-    if (field == null) return;
-    event.preventDefault();
-    field.focus();
+    if (!(window.getSelection()?.isCollapsed ?? true)) return;
+    popover?.querySelector<HTMLElement>("input")?.focus();
   }
 
   function typed(event: Event) {
@@ -310,15 +308,18 @@
 </button>
 
 {#if open}
-  <!-- svelte-ignore a11y_no_static_element_interactions, a11y_interactive_supports_focus -->
+  <!-- A press inside takes the keyboard to the popover itself, so the
+       keyboard leaving it on a press is not read as leaving the popover. -->
+  <!-- svelte-ignore a11y_no_static_element_interactions, a11y_interactive_supports_focus, a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
   <div
     bind:this={popover}
     class="pop"
     data-card
     role="dialog"
     aria-label="Chord account"
+    tabindex="-1"
     {onfocusout}
-    {onpointerdown}
+    {onclick}
     style:right="{at.right}px"
     style:bottom="{at.bottom}px"
     style:width="{width}px"
@@ -360,7 +361,7 @@
     {:else if request !== null}
       <div class="hd" data-testid="account-request">
         <span class="ic big accent"><AccountGlyph name="laptop" size={22} /></span>
-        <div class="who wrap">
+        <div class="who wrap said">
           <b>A machine wants to join your account</b>
           <span data-testid="account-request-line">{requestLine(request, now)}</span>
         </div>
@@ -573,6 +574,16 @@
     font-size: var(--row-size);
     white-space: normal;
     cursor: default;
+  }
+
+  .pop:focus {
+    outline: none;
+  }
+
+  /* The request can be selected to copy, unlike the chrome around it. */
+  .said {
+    user-select: text;
+    -webkit-user-select: text;
   }
 
   .hd {
