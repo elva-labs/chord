@@ -1889,6 +1889,96 @@ fn a_mode_the_agent_does_not_offer_ends_the_start_where_its_own_allows_more() {
 }
 
 #[test]
+fn a_start_naming_no_mode_is_put_in_the_one_the_user_s_settings_give() {
+    // A home with no settings for `agy`, whose terminal then starts in
+    // Auto, where `agy acp` opens in Default.
+    let home = Scratch::new("acp-settings-mode-home");
+    let home: &'static Path = Box::leak(home.to_path_buf().into_boxed_path());
+    let scenario = [
+        opened_on("session/new", "default", ALL_MODES),
+        configured("gemini-4-neon", "high", "auto"),
+        closed(),
+    ]
+    .join("\n");
+    let h = start_on("settings-mode", &ANTIGRAVITY_ACP, &scenario, |launch| {
+        launch.home = Some(home);
+    });
+    let events = h.until_type("ready");
+    assert_eq!(events.last().unwrap()["mode"], "auto");
+    assert!(of_type(&events, "notice").is_empty(), "{events:#?}");
+    h.stop();
+    let set = h.sent("session/set_config_option");
+    assert_eq!(set.len(), 1);
+    assert_eq!(set[0]["params"]["value"], "auto");
+
+    // Where Auto is not offered, it goes on in the agent's own, unasked.
+    let scenario = [
+        opened_on(
+            "session/new",
+            "default",
+            &["default", "accept-edits", "plan"],
+        ),
+        closed(),
+    ]
+    .join("\n");
+    let h = start_on(
+        "settings-mode-not-offered",
+        &ANTIGRAVITY_ACP,
+        &scenario,
+        |launch| {
+            launch.home = Some(home);
+        },
+    );
+    let events = h.until_type("ready");
+    assert_eq!(events.last().unwrap()["mode"], "default");
+    assert!(of_type(&events, "notice").is_empty(), "{events:#?}");
+    h.stop();
+    assert!(h.sent("session/set_config_option").is_empty());
+
+    // And where it does not take it.
+    let scenario = [
+        opened_on("session/resume", "default", ALL_MODES),
+        mode_refused(),
+        closed(),
+    ]
+    .join("\n");
+    let h = start_on(
+        "settings-mode-refused",
+        &ANTIGRAVITY_ACP,
+        &scenario,
+        |launch| {
+            launch.home = Some(home);
+            launch.resume = true;
+            launch.session = Some(SESSION);
+        },
+    );
+    let events = h.until_type("ready");
+    assert_eq!(events.last().unwrap()["mode"], "default");
+    assert!(of_type(&events, "notice").is_empty(), "{events:#?}");
+    h.stop();
+
+    // A mode the start names is held over the settings.
+    let scenario = [
+        opened_on("session/new", "default", ALL_MODES),
+        configured("gemini-4-neon", "high", "accept-edits"),
+        closed(),
+    ]
+    .join("\n");
+    let h = start_on(
+        "settings-mode-named",
+        &ANTIGRAVITY_ACP,
+        &scenario,
+        |launch| {
+            launch.home = Some(home);
+            launch.mode = Some("accept-edits");
+        },
+    );
+    let events = h.until_type("ready");
+    assert_eq!(events.last().unwrap()["mode"], "accept-edits");
+    h.stop();
+}
+
+#[test]
 fn reading_only_an_agent_with_no_mode_for_it_ends_the_start() {
     let scenario = [
         opened_on(
@@ -2216,9 +2306,14 @@ fn server_call(id: &str, server: &str, tool: &str) -> String {
 }
 
 /// A core's home whose Antigravity CLI names Chord's daemon as its global
-/// `chord` server where `entry` says so, kept for the test's run.
+/// `chord` server where `entry` says so, kept for the test's run. Its
+/// settings give Default, the mode the scenarios open on, so a start that
+/// names no mode asks for no other.
 fn agy_home(name: &str, entry: bool) -> (Scratch, &'static Path) {
     let home = Scratch::new(&format!("acp-home-{name}"));
+    let settings = home.join(".gemini/antigravity-cli");
+    std::fs::create_dir_all(&settings).unwrap();
+    std::fs::write(settings.join("settings.json"), r#"{"agentMode":""}"#).unwrap();
     if entry {
         let config = home.join(".gemini/config");
         std::fs::create_dir_all(&config).unwrap();

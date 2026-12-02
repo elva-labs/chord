@@ -624,3 +624,26 @@ fn trusting_a_folder_adds_it_resolved_and_leaves_the_rest_as_it_was() {
         );
     }
 }
+
+#[test]
+fn the_mode_the_user_s_settings_give_is_their_agent_mode_and_auto_where_none() {
+    let home = Scratch::new("antigravity-user-mode");
+    assert_eq!(user_mode(&home), Some("auto"), "no settings file");
+    let path = home.join(".gemini/antigravity-cli/settings.json");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let given = |text: &str| {
+        std::fs::write(&path, text).unwrap();
+        user_mode(&home)
+    };
+    assert_eq!(given(r#"{"model":"m"}"#), Some("auto"));
+    assert_eq!(given(r#"{"agentMode":null}"#), Some("auto"));
+    assert_eq!(given(r#"{"agentMode":""}"#), Some("default"));
+    assert_eq!(
+        given(r#"{"agentMode":"accept-edits"}"#),
+        Some("accept-edits")
+    );
+    assert_eq!(given("\u{feff}{\"agentMode\":\"plan\"}"), Some("plan"));
+    assert_eq!(given(r#"{"agentMode":"yolo"}"#), None);
+    assert_eq!(given(r#"{"agentMode":4}"#), None);
+    assert_eq!(given("not json"), None);
+}
