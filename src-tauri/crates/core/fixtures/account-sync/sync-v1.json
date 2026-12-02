@@ -1,0 +1,33 @@
+{
+  "format": 1,
+  "setup": "done",
+  "feed": 42,
+  "clock": "0001764316800000-0003",
+  "switches": {
+    "look": true,
+    "agentsAndPreferences": false
+  },
+  "records": {
+    "look": {
+      "main": {
+        "version": 7,
+        "body": {
+          "fields": {
+            "palette": {
+              "v": "amber",
+              "t": "0001764316800000-0002",
+              "d": "BAQEBAQEBAQEBAQEBAQEBA"
+            }
+          }
+        },
+        "seen": {
+          "palette": "amber"
+        },
+        "pending": [
+          "palette"
+        ],
+        "changedAt": 1764316800000
+      }
+    }
+  }
+}

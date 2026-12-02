@@ -1,0 +1,26 @@
+{
+  "format": 1,
+  "setup": "done",
+  "feed": 9,
+  "clock": "0001764316800000-0000",
+  "switches": {
+    "look": false,
+    "agentsAndPreferences": true,
+    "transcripts": false
+  },
+  "records": {
+    "theme": {
+      "Q2hvcmQgZGV2aWNlIGlkMQ": {
+        "version": 2,
+        "body": {
+          "fields": {}
+        },
+        "seen": {},
+        "pending": [],
+        "changedAt": 0,
+        "approved": "c2hhMjU2"
+      }
+    }
+  },
+  "lastListing": 1764316800
+}

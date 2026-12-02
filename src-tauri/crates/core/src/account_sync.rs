@@ -7,10 +7,15 @@
 //! the device id breaking a tie. The clock never issues a time lower than
 //! one it has issued or seen within the margin; see [`clock`].
 //!
+//! What a machine keeps of its sync with an account, the mirror of each
+//! record, its feed position, its clock and its switches, is in a folder of
+//! that account's own; see [`state`].
+//!
 //! A build against musl, which is the daemon's, has none of this.
 
 pub mod body;
 pub mod clock;
+pub mod state;
 
 #[cfg(test)]
 #[path = "account_sync/tests.rs"]
