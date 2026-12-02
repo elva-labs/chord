@@ -24,7 +24,7 @@ import {
   workflowsKnown,
 } from "$lib/workflows.svelte";
 import { persist } from "$lib/persist";
-import { backstopFor, compactFigure } from "$lib/compactAt.svelte";
+import { backstopFor, backstopsOn, compactFigure } from "$lib/compactAt.svelte";
 import { switches } from "$lib/switches.svelte";
 import { identifiedZoom } from "$lib/zoom.svelte";
 import {
@@ -2121,10 +2121,11 @@ export function toldFor(session: Session): Told {
     figure for started sessions where another session started it, else the
     one for the user's own, or null for the agent's own limit. A
     conversation that goes on from its notes at its figure is told one
-    above it, so the agent compacts only a turn that runs on past it. */
+    above it, so the agent compacts only a turn that runs on past it,
+    where the machine's core can tell the window what the run was told. */
 export function compactsAt(session: Session): number | null {
   const figure = goesOnAt(session);
-  if (figure !== null) return backstopFor(figure);
+  if (figure !== null) return backstopsOn(hostOf(session.project)) ? backstopFor(figure) : figure;
   return compactFigure(starterOf(session.key) !== null ? "started" : "own");
 }
 

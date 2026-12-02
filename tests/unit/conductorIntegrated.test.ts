@@ -348,6 +348,25 @@ describe("the orchestrator's tools with an integrated session", () => {
     expect(answerTo(waiting)?.content).toBe(`Session ${id} stopped working. Its last line: "All done."\n${STOP_WHEN_DONE}`);
   });
 
+  it("tells a wait why a session failed to start, and that a line sent meanwhile did not reach it", async () => {
+    const { key, id } = await own();
+    const core = (window as unknown as { __CHORD_CORE__: Record<string, unknown> }).__CHORD_CORE__;
+    const through = core.integratedSend;
+    core.integratedSend = async () => {
+      throw new Error("the run is gone");
+    };
+    await handle(call("send", { session: id, text: "go" }));
+    await settle();
+    core.integratedSend = through;
+    failed(key, "no room");
+    flushSync();
+    const waiting = call("wait", { session: id, seconds: 5 });
+    await handle(waiting);
+    expect(answerTo(waiting)?.content).toBe(
+      `Session ${id} failed to start: "no room". A line sent to it while it started did not reach it. It has left no line.`,
+    );
+  });
+
   it("hears the line of a turn that ended on thinking before notify, and none from an earlier turn", async () => {
     const { key, id, handle: core } = await own();
     const turn = async (run: () => void) => {

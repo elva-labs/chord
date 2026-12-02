@@ -8,12 +8,20 @@ const answers: Record<string, GoingOn> = {};
 const asked: GoingOnOptions[] = [];
 /** The conversations whose judgement fails. */
 const failing = new Set<string>();
+/** What the session keeps of its notes. */
+let notes = { brief: true, standing: 1, open: 0, page: null };
+/** The answer to a judging with `always`, ahead of the others, where set. */
+let always: GoingOn | null = null;
 
 vi.mock("$lib/core", () => ({
   core: () => ({
+    async notesKept() {
+      return notes;
+    },
     async goingOn(options: GoingOnOptions) {
       asked.push(options);
       if (failing.has(options.session)) throw new Error("core restarted");
+      if ((options as { always?: boolean }).always === true && always !== null) return always;
       return answers[options.session] ?? answer;
     },
   }),
@@ -29,6 +37,8 @@ const {
   askWhole,
   forgetWent,
   briefingBack,
+  briefingGone,
+  briefingKept,
   going,
   briefingFor,
   identified,
@@ -69,7 +79,52 @@ beforeEach(() => {
   adopted.clear();
   for (const id of Object.keys(answers)) delete answers[id];
   answer = { context: 40_000, idle: 60, goesOn: false, briefing: null };
+  notes = { brief: true, standing: 1, open: 0, page: null };
+  always = null;
   onWentOn(null);
+});
+
+describe("a started conversation taken up at its figure", () => {
+  const WARM: GoingOn = { context: 310_000, idle: 60, goesOn: false, briefing: null };
+
+  it("goes on from its notes however warm once its context has reached the figure", async () => {
+    answer = WARM;
+    // Asked again with always, the core writes the briefing.
+    always = { ...WARM, goesOn: true, briefing: "BRIEFING" };
+    expect(await takeUp(row(), { figure: 300_000 })).toBeNull();
+    expect(asked.map((options) => (options as { always?: boolean }).always === true)).toEqual([false, true]);
+    expect(wentOn("row-1")).toMatchObject({ from: "old-id", briefing: "BRIEFING" });
+  });
+
+  it("resumes whole one below the figure, or whose session keeps no notes", async () => {
+    answer = { ...WARM, context: 290_000 };
+    expect(await takeUp(row(), { figure: 300_000 })).toBe("old-id");
+    expect(asked).toHaveLength(1);
+    answer = WARM;
+    always = { ...WARM, goesOn: true, briefing: "BRIEFING" };
+    notes = { brief: false, standing: 0, open: 0, page: null };
+    expect(await takeUp(row(), { figure: 300_000 })).toBe("old-id");
+    expect(wentOn("row-1")).toBeNull();
+  });
+});
+
+describe("a briefing on its way", () => {
+  it("is kept by the fresh run's id until the message carrying it has gone, and taken up again after a reload", async () => {
+    answer = COLD;
+    expect(await takeUp(row())).toBeNull();
+    expect(briefingFor("row-1", true, true)).toBe("BRIEFING");
+    identified("row-1", "fresh-id");
+    const stored = () => JSON.parse(localStorage.getItem("chord.briefings") ?? "{}");
+    expect(stored()).toMatchObject({ "fresh-id": { from: "old-id", briefing: "BRIEFING", spoken: true } });
+    // A reload: the run is taken up again under the fresh id.
+    delete going.runs["row-1"];
+    briefingKept("row-1", "fresh-id");
+    expect(wentOn("row-1")).toMatchObject({ briefing: "BRIEFING", id: "fresh-id" });
+    expect(briefingFor("row-1", true, true)).toBe("BRIEFING");
+    briefingGone("row-1", "BRIEFING");
+    expect(stored()).toEqual({});
+    expect(wentOn("row-1")?.sending).toBeUndefined();
+  });
 });
 
 describe("taking a conversation up again", () => {

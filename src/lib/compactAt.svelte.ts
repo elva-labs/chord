@@ -70,6 +70,25 @@ export function backstopFor(figure: number): number {
   return Math.min(figure + BACKSTOP_ABOVE, MOST_COMPACT_AT);
 }
 
+/** The other machines whose core says what a Claude Code run was started
+    with, by host: a run there can go on from its notes at its figure. */
+const sayingHosts = new Set<string>();
+
+/** Hears what the core of the machine `host`, null for this one, says a
+    run was started with. */
+export function heardRanWith(host: string | null, ran: RanWith) {
+  if (host !== null && ran.compactsAsSet !== undefined) sayingHosts.add(host);
+}
+
+/** Whether a run on the machine `host`, null for this one, can go on from
+    its notes at its figure, so is told the figure above it: on this
+    machine, whose core is the window's own, and on another once its core
+    has said what a run there was started with. A core that does not say
+    is told the figure itself, and its runs compact there. */
+export function backstopsOn(host: string | null): boolean {
+  return host === null || sayingHosts.has(host);
+}
+
 /** What the core says a Claude Code run was started with: the figure it
     was given, null for none, and whether the user's own Claude Code figure
     wins over it. Either is missing where the core does not say. */
@@ -120,4 +139,5 @@ export function setStartedCompactAt(choice: CompactChoice) {
 export function resetCompactAt() {
   compactAt.own = null;
   compactAt.started = null;
+  sayingHosts.clear();
 }

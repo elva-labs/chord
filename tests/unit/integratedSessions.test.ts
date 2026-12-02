@@ -106,7 +106,7 @@ import { adoptAccounts, reset as resetAccounts } from "$lib/accounts.svelte";
 import { orchestratorPrompt } from "$lib/workflowInstructions";
 import { limitsOf, resetLimits } from "$lib/limits.svelte";
 import { catalogName, catalogOf, resetCatalogs } from "$lib/modelCatalog.svelte";
-import { backstopFor, compactAt, resetCompactAt } from "$lib/compactAt.svelte";
+import { backstopFor, backstopsOn, compactAt, resetCompactAt } from "$lib/compactAt.svelte";
 import { fakeIntegrated, type FakeIntegrated, type FakeIntegratedOptions } from "../fakeIntegrated";
 
 const PROJECT = "/home/ada/dev/demo";
@@ -569,6 +569,11 @@ describe("a row at rest whose conversation went cold and large", () => {
     expect(wholeOf(byKey(row.key)!)).toMatchObject({ from });
     send(row.key, "Where are we?");
     expect(sentTexts().at(-1)).toBe("BRIEFING\n\nWhere are we?");
+    // Kept until the message carrying it has gone.
+    expect(JSON.parse(localStorage.getItem("chord.briefings") ?? "{}")).toMatchObject({
+      [fresh]: { briefing: "BRIEFING", spoken: true },
+    });
+    await settled();
     expect(JSON.parse(localStorage.getItem("chord.briefings") ?? "{}")).toEqual({});
   });
 
@@ -4541,6 +4546,7 @@ describe("a started Claude Code conversation whose context reached its figure", 
     fake.calls.filter((call) => call.method === "start") as unknown as { options: Record<string, unknown>; id: string }[];
   const sends = () => fake.calls.filter((call) => call.method === "send") as { id: string; text: string }[];
   const stops = () => fake.calls.filter((call) => call.method === "stop");
+  const compacts = () => fake.calls.filter((call) => call.method === "compact");
   const BRIEFING = `${GOING_ON_HEAD}\n\nThe brief and the notes.\n${GOING_ON_END}`;
   let kept = { standing: 2, brief: true, open: 1, page: null };
   let judged: Record<string, unknown>[] = [];
@@ -4699,17 +4705,37 @@ describe("a started Claude Code conversation whose context reached its figure", 
     expect(await wentAsItWas(key, handle)).toBe(true);
   });
 
-  it("compacts as Claude Code does with no brief, note or item", async () => {
+  it("compacts at the figure, at rest, with no brief, note or item", async () => {
     kept = { standing: 0, brief: false, open: 0, page: null };
     const { key, handle } = await startedRow();
     await endsAt(handle, 310_000);
+    expect(compacts()).toMatchObject([{ id: handle }]);
     expect(await wentAsItWas(key, handle)).toBe(true);
+  });
+
+  it("asks a run to compact at its figure once until its context is seen below it", async () => {
+    kept = { standing: 0, brief: false, open: 0, page: null };
+    const core = (window as unknown as { __CHORD_CORE__: Record<string, unknown> }).__CHORD_CORE__;
+    const asked: string[] = [];
+    core.integratedCompact = async (id: string) => {
+      asked.push(id);
+      throw new Error("not now");
+    };
+    const { handle } = await startedRow();
+    await endsAt(handle, 310_000);
+    expect(asked).toEqual([handle]);
+    await endsAt(handle, 320_000);
+    expect(asked).toEqual([handle]);
+    await endsAt(handle, 40_000);
+    await endsAt(handle, 330_000);
+    expect(asked).toEqual([handle, handle]);
   });
 
   it("compacts as Claude Code does where the core finds nothing to go on from or cannot judge", async () => {
     judgement = { ...judgement, missing: true };
     const first = await startedRow();
     await endsAt(first.handle, 310_000);
+    expect(compacts()).toMatchObject([{ id: first.handle }]);
     expect(await wentAsItWas(first.key, first.handle)).toBe(true);
     const core = (window as unknown as { __CHORD_CORE__: Record<string, unknown> }).__CHORD_CORE__;
     core.goingOn = async () => {
@@ -4786,6 +4812,193 @@ describe("a started Claude Code conversation whose context reached its figure", 
     await endsAt(handle, 310_000);
     expect(await wentAsItWas(key, handle)).toBe(true);
     expect(judged).toHaveLength(0);
+  });
+  it("compacts at the figure, keeping a shell at work in its background or a wake-up it set", async () => {
+    const shell = await startedRow();
+    const call = fake.startTool(shell.handle, "Bash", { command: "npm run dev" });
+    fake.task(shell.handle, call, { kind: "shell", background: true });
+    await endsAt(shell.handle, 310_000);
+    expect(judged).toHaveLength(0);
+    expect(compacts()).toMatchObject([{ id: shell.handle }]);
+    expect(await wentAsItWas(shell.key, shell.handle)).toBe(true);
+    // A timed prompt never deleted keeps the run too.
+    const timed = await startedRow();
+    fake.startTurn(timed.handle);
+    fake.tool(timed.handle, "CronCreate", { cron: "*/5 * * * *", prompt: "check" }, "ok");
+    fake.endTurn(timed.handle);
+    await settled();
+    await endsAt(timed.handle, 310_000);
+    expect(compacts().at(-1)).toMatchObject({ id: timed.handle });
+    expect(await wentAsItWas(timed.key, timed.handle)).toBe(true);
+  });
+
+  it("weighs the rest again once a subagent at work in its background is done", async () => {
+    const { key, handle } = await startedRow();
+    const call = fake.startTool(handle, "Agent", {});
+    const task = fake.task(handle, call, { kind: "agent", background: true });
+    await endsAt(handle, 310_000);
+    expect(judged).toHaveLength(0);
+    fake.finishTask(handle, task, "completed", "done", { reports: false });
+    await settled();
+    await settled();
+    expect(judged).toHaveLength(1);
+    send(key, "next", [], "Starter");
+    await vi.waitFor(() => expect(sends().at(-1)?.text.startsWith(BRIEFING)).toBe(true));
+    expect(stops()).toMatchObject([{ id: handle }]);
+  });
+
+  it("holds a line sent while the rest is weighed, which goes on from the notes once it is", async () => {
+    const core = (window as unknown as { __CHORD_CORE__: Record<string, unknown> }).__CHORD_CORE__;
+    let answer: () => void = () => {};
+    core.goingOn = (options: Record<string, unknown>) => {
+      judged.push(options);
+      return new Promise((resolve) => (answer = () => resolve(judgement)));
+    };
+    const { key, handle } = await startedRow();
+    await endsAt(handle, 310_000);
+    expect(judged).toHaveLength(1);
+    const [sent, stopped] = [sends().length, stops().length];
+    const id = send(key, "next", [], "Starter");
+    expect(id).not.toBeNull();
+    await settled();
+    expect(sends()).toHaveLength(sent);
+    expect(stops()).toHaveLength(stopped);
+    answer();
+    await vi.waitFor(() => expect(sends().at(-1)?.text).toBe(`${BRIEFING}\n\nnext`));
+    expect(stops()).toMatchObject([{ id: handle }]);
+    expect(conversationOf(key).messages[id!]).toBeDefined();
+  });
+
+  it("judges again before the line where the rest was weighed a while ago", async () => {
+    const { key, handle } = await startedRow();
+    await endsAt(handle, 310_000);
+    expect(judged).toHaveLength(1);
+    const later = `${GOING_ON_HEAD}\n\nThe notes as they are now.\n${GOING_ON_END}`;
+    judgement = { ...judgement, briefing: later };
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now + 60_000);
+    try {
+      send(key, "next", [], "Starter");
+      await vi.waitFor(() => expect(sends().at(-1)?.text).toBe(`${later}\n\nnext`));
+    } finally {
+      clock.mockRestore();
+    }
+    expect(judged).toHaveLength(2);
+  });
+
+  it("leaves a run started on the figure itself as it is, and names the user's figure where it starts again", async () => {
+    // Started before Claude Code was told the figure above.
+    switches.notes = false;
+    const { key, handle } = await startedRow();
+    expect(starts()[0].options.compactAt).toBe(300_000);
+    switches.notes = true;
+    await endsAt(handle, 100_000);
+    expect(await wentAsItWas(key, handle)).toBe(true);
+    fake.turn(handle, "ok");
+    await settled();
+    // A figure the user changes starts it again, said in the user's figure.
+    compactAt.started = 250_000;
+    send(key, "again", [], "Starter");
+    await vi.waitFor(() => expect(sends().at(-1)?.text).toBe("again"));
+    expect(starts().at(-1)!.options).toMatchObject({ compactAt: 350_000 });
+    const notes = conversationOf(key).entries.flatMap((entry) => (entry.kind === "note" ? [entry.text] : []));
+    expect(notes).toContain(
+      "Claude Code started again on this conversation to go on from its notes at 250,000 tokens, as the settings now say.",
+    );
+  });
+
+  it("tells a run on another machine the figure itself until that machine's core says what a run was told", async () => {
+    const remote = "ssh://ada@build/home/ada/dev/demo";
+    const starter = create(PROJECT, "conversation-0", "claude-code", null, null, null, null, undefined, "terminal");
+    startedTerminal(starter.key, "pty-7", "conversation-0");
+    const row = create(remote, null, "claude-code", null, null, null, null, undefined, "integrated");
+    conductor.startedBy[row.key] = byKey(starter.key)!.token;
+    expect(backstopsOn("ada@build")).toBe(false);
+    expect(compactsAt(byKey(row.key)!)).toBe(300_000);
+    await launch(row.key);
+    expect(starts().at(-1)!.options.compactAt).toBe(300_000);
+    // Its core said, so the next start there is told the figure above.
+    expect(backstopsOn("ada@build")).toBe(true);
+    expect(compactsAt(byKey(row.key)!)).toBe(400_000);
+    send(row.key, "first", [], "Starter");
+    await settled();
+    send(row.key, "next", [], "Starter");
+    await settled();
+    expect(starts()).toHaveLength(1);
+  });
+
+  it("keeps the briefing past a reload before the line carrying it has gone", async () => {
+    const core = (window as unknown as { __CHORD_CORE__: Record<string, unknown> }).__CHORD_CORE__;
+    const through = core.integratedSend as (...args: unknown[]) => Promise<void>;
+    const { key, handle } = await startedRow();
+    await endsAt(handle, 310_000);
+    // The line reaches the core, which has not answered before the reload.
+    core.integratedSend = (...args: unknown[]) => {
+      void through(...args);
+      return new Promise<void>(() => {});
+    };
+    send(key, "next", [], "Starter");
+    await vi.waitFor(() => expect(sends().at(-1)?.text).toBe(`${BRIEFING}\n\nnext`));
+    core.integratedSend = through;
+    const fresh = handleOf(key)!;
+    const id = byKey(key)!.id!;
+    expect(JSON.parse(localStorage.getItem("chord.briefings") ?? "{}")).toMatchObject({ [id]: { briefing: BRIEFING } });
+    const starterToken = conductor.startedBy[key];
+    stopListening();
+    resetSessions();
+    resetIntegrated();
+    resetGoingOn();
+    stopListening = await listenIntegrated();
+    const row = reopened(PROJECT, id, "claude-code", null, null, null, "integrated");
+    conductor.startedBy[row.key] = starterToken;
+    expect(await reattach(row.key, fresh)).toBe("up");
+    expect(wentOn(row.key)).toMatchObject({ briefing: BRIEFING });
+    send(row.key, "again", [], "Starter");
+    expect(sends().at(-1)).toMatchObject({ id: fresh, text: `${BRIEFING}\n\nagain` });
+  });
+
+  it("weighs a run taken up after a reload by what its transcript says, and goes on before its next line", async () => {
+    const { key, handle } = await startedRow();
+    fake.turn(handle, "done");
+    await settled();
+    const id = byKey(key)!.id!;
+    const starterToken = conductor.startedBy[key];
+    stopListening();
+    resetSessions();
+    resetIntegrated();
+    resetGoingOn();
+    stopListening = await listenIntegrated();
+    const row = reopened(PROJECT, id, "claude-code", null, null, null, "integrated");
+    conductor.startedBy[row.key] = starterToken;
+    judged = [];
+    expect(await reattach(row.key, handle)).toBe("up");
+    await settled();
+    await settled();
+    expect(judged).toMatchObject([{ session: id, always: true }]);
+    send(row.key, "next", [], "Starter");
+    await vi.waitFor(() => expect(sends().at(-1)?.text).toBe(`${BRIEFING}\n\nnext`));
+    expect(stops()).toMatchObject([{ id: handle }]);
+  });
+
+  it("fails the row, and the line that waited, where the fresh run does not start", async () => {
+    const core = (window as unknown as { __CHORD_CORE__: Record<string, unknown> }).__CHORD_CORE__;
+    const { key, handle } = await startedRow();
+    await endsAt(handle, 310_000);
+    const through = core.integratedStart;
+    core.integratedStart = async () => {
+      throw new Error("no room");
+    };
+    const used: Record<string, unknown>[] = [];
+    core.usageLog = async (entry: Record<string, unknown>) => {
+      used.push(entry);
+    };
+    const id = send(key, "next", [], "Starter")!;
+    await vi.waitFor(() => expect(byKey(key)!.status).toBe("failed"));
+    core.integratedStart = through;
+    expect(byKey(key)!.error).toContain("no room");
+    expect(conversationOf(key).messages[id].state).toBe("failed");
+    // Nothing went on, so nothing is counted as having.
+    expect(JSON.stringify(used)).not.toContain("atFigure");
   });
 });
 
