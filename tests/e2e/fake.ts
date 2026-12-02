@@ -772,6 +772,41 @@ export async function installFakeCore(
         (w.__settingsWrites ??= []).push(next);
         w.__settingsChanged?.(next);
       };
+      // The Chord account's overview and the window's handler for it. A
+      // test sets an overview, or fields of one over the signed-out
+      // default, with `__setAccountOverview`.
+      const signedOut = (): Record<string, unknown> => ({
+        signedIn: false,
+        signingIn: false,
+        login: null,
+        picture: null,
+        keys: "unknown",
+        signInRanOut: false,
+        sync: { state: "off" },
+        lastSynced: null,
+        newerKinds: [],
+        styleTooLarge: false,
+        newKeysWanted: null,
+        waiting: [],
+        met: [],
+        offeredPlugins: [],
+        switches: { look: true, agentsAndPreferences: true },
+      });
+      type HeldAccount = {
+        overview: Record<string, unknown>;
+        handler?: (overview: unknown) => void;
+        set: (overview: Record<string, unknown>) => void;
+      };
+      const heldAccount: HeldAccount = {
+        overview: signedOut(),
+        set(overview) {
+          heldAccount.overview = overview;
+          heldAccount.handler?.(overview);
+        },
+      };
+      (window as unknown as Record<string, unknown>).__setAccountOverview = (
+        overview: Record<string, unknown>,
+      ) => heldAccount.set({ ...signedOut(), ...overview });
 
       (
         window as unknown as { __CHORD_CORE__: unknown }
@@ -2378,6 +2413,30 @@ export async function installFakeCore(
         },
         onStylesChanged: async (handler: (styles: unknown) => void) => {
           (window as unknown as Record<string, unknown>).__stylesChanged = handler;
+          return () => {};
+        },
+        // The Chord account: signed out, until a test sets an overview
+        // with `window.__setAccountOverview`, which tells the window too.
+        accountOverview: async () => heldAccount.overview,
+        accountSignIn: async () => heldAccount.overview,
+        accountSignInCancel: async () => {},
+        accountSignOut: async () => {
+          heldAccount.set(signedOut());
+          return { outcome: "signedOut", removed: true, revoked: true };
+        },
+        accountMachines: async () => [],
+        accountMachineRemove: async () => [],
+        accountSwitch: async (part: "look" | "agentsAndPreferences", on: boolean) => {
+          const held = heldAccount;
+          held.set({ ...held.overview, switches: { ...(held.overview.switches as object), [part]: on } });
+          return held.overview;
+        },
+        accountChoose: async () => heldAccount.overview,
+        accountApprove: async () => heldAccount.overview,
+        accountDecline: async () => heldAccount.overview,
+        accountMetDismiss: async () => heldAccount.overview,
+        onAccountChanged: async (handler: (overview: unknown) => void) => {
+          heldAccount.handler = handler;
           return () => {};
         },
         // A test edits the file behind the window's back through this.
