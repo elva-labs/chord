@@ -49,7 +49,7 @@ log. [Hooks](hooks.md) has the tools.
 
 ## Harnesses
 
-A harness, Claude Code or Codex, is a binary on the login shell's PATH,
+A harness, Claude Code, Codex or Antigravity CLI, is a binary on the login shell's PATH,
 started in a pty with the environment that shell would give it. The
 differences between harnesses, how each is started and resumed, where its
 past sessions are, what it calls a session, sit behind one seam. The core

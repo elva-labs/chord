@@ -25,3 +25,11 @@ wherever it recurs.
 `_meta` it takes the instructions under, the `_meta` it answers with, and the
 members it adds that the driver reads. None of these is in the published
 schema, so nothing but these tests holds `agy` to them.
+
+Nothing here says whether a newer `agy` still behaves as the capture does. After
+upgrading `agy`, a maintainer runs the ignored `agy_upgrade_check` tests
+against a signed-in `agy`; the testing doc says how, and what each checks. They
+read `agy-1.5.20.jsonl` for the version the capture was taken on. When a newer
+`agy` passes and the capture is retaken, the file's name and the version it
+holds move with the oldest version Chord's conversations need, which the
+sessions doc says.

@@ -2,7 +2,7 @@
 
 <img src="docs/app-icon.png" width="128" height="128" alt="">
 
-A desktop app for working alongside Claude Code and Codex, across all your projects, where the agent can use the app as much as you can and you see everything it does.
+A desktop app for working alongside Claude Code, Codex and Antigravity CLI, across all your projects, where the agent can use the app as much as you can and you see everything it does.
 
 ![A session started in a project and given a task; the files it changes land in the changes pane as it works, with the git plugin's fold under the tree, and one of them is opened as a diff.](docs/demo.gif)
 
@@ -26,7 +26,7 @@ Beside the agent, the project's changed files and their diffs refresh as it edit
 
 ## The harness you already use
 
-Claude Code and Codex run as themselves, with your login, settings, skills and MCP servers. A session runs in a terminal, with the harness's own interface, or in Chord, as a conversation the window draws, and the same conversation resumes either way. Past sessions are listed under their project, including the ones you ran from a plain terminal.
+Claude Code, Codex and Antigravity CLI run as themselves, with your login, settings, skills and MCP servers. A session runs in a terminal, with the harness's own interface, or in Chord, as a conversation the window draws, and the same conversation resumes either way. Past sessions are listed under their project, including the ones you ran from a plain terminal.
 
 ## Make it yours
 
@@ -43,7 +43,7 @@ brew install --cask chord@beta
 
 Every [release](https://github.com/elva-labs/chord/releases) also carries installers for macOS, Linux and Windows. The macOS builds are signed and notarized.
 
-Chord runs Claude Code or Codex, whichever you have installed: `claude` or `codex` on your login shell's PATH, and its first start shows which it found and how to install what is missing. The cask also puts `chord` on the PATH, so `chord .` opens the folder you are in.
+Chord runs Claude Code, Codex or Antigravity CLI, whichever you have installed: `claude`, `codex` or `agy` on your login shell's PATH, and its first start shows which it found and how to install what is missing. The cask also puts `chord` on the PATH, so `chord .` opens the folder you are in.
 
 Chord was called Agent Workbench before 1.0. Its settings move over on the first start, and [release](docs/release.md#the-casks-and-formulas-under-the-apps-earlier-name) says how the casks under the earlier name move.
 
@@ -62,5 +62,5 @@ Building it:
 
 - [Building](docs/building.md): running it from source and verifying a change.
 - [Architecture](docs/architecture.md): the one rule and the two halves.
-- [Harnesses](docs/adapters.md) and [sessions in Chord](docs/integrated.md): how Claude Code and Codex are driven.
+- [Harnesses](docs/adapters.md) and [sessions in Chord](docs/integrated.md): how Claude Code, Codex and Antigravity CLI are driven.
 - [Testing](docs/testing.md), [CI and releases](docs/release.md), and the full behaviour of [sessions](docs/reference/sessions.md), [layout](docs/reference/layout.md) and [settings](docs/reference/settings.md).

@@ -315,7 +315,10 @@ commands = ["gh pr create", "gh pr merge", "gh pr close", "gh pr ready"]
 ```
 
 When a session in an open project runs a command that matches one, the
-plugin is told once the command has finished:
+plugin is told once the command has finished. Chord hears a conversation's
+commands, of any harness, from its own calls, and a terminal's only for
+Claude Code, from the tool hook it installs there; the terminal sessions of
+Codex and Antigravity CLI are not heard.
 
 ```json
 {
@@ -390,7 +393,7 @@ nothing. The program is known by its name wherever it lives, so
 The app hears a command:
 
 - in a session drawn as a conversation, from the tool call and its result
-  in the harness's stream, Claude Code's and Codex's alike;
+  in the harness's stream, of every harness alike;
 - in a Claude Code session in a terminal, from the project's hooks; a
   command that fails there is not heard, since Claude Code runs no hook
   after a failed one.
@@ -420,7 +423,8 @@ A command is not heard, and nothing is sent, when:
   them;
 - a command in a Claude Code session in a terminal printed so much that
   its record passes 256 KiB;
-- a Codex session runs in a terminal, which has no hooks;
+- a Codex or Antigravity CLI session runs in a terminal, where Chord has
+  no hook that reports a command;
 - the user types it in a shell of their own;
 - the session was not started by the app, or its harness has not given its
   id yet;
