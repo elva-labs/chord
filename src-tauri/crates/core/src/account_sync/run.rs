@@ -11,7 +11,10 @@
 //! [`FIRST_BACKOFF_MS`] up to [`MOST_BACKOFF_MS`], and is at least the
 //! server's `retry_after` when it gives one. The first pass once the
 //! records are set up takes in what an older build left alone; see
-//! [`Engine::catch_up`]. The runner stops for good when the machine is
+//! [`Engine::catch_up`]. After a new account key made here, each pass
+//! writes the records again under the new epoch until none is left (see
+//! [`Engine::rewrite`]), looking again after [`FIRST_BACKOFF_MS`] while
+//! some were written meanwhile elsewhere. The runner stops for good when the machine is
 //! signed out, removed from the account, or no longer holds its keys, and
 //! when [`Runner::stop`] is called or it is dropped.
 //!
@@ -400,11 +403,15 @@ impl Looping {
             self.shared.inbox().last_feed = Some(now);
         }
         flushed?;
+        let rewritten = self.engine.rewrite()?;
         self.shared.inbox().status = Status::Running;
         let next_write = self.engine.next_write()?;
-        Ok(Some(
-            next_write.map_or(self.next_feed, |at| at.min(self.next_feed)),
-        ))
+        let next = next_write.map_or(self.next_feed, |at| at.min(self.next_feed));
+        Ok(Some(if rewritten {
+            next
+        } else {
+            next.min(now.saturating_add(FIRST_BACKOFF_MS))
+        }))
     }
 
     /// Sleeps until `wake_at`, or until poked.

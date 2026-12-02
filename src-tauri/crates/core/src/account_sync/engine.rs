@@ -70,6 +70,14 @@
 //! the position moves past it, and nothing is written until the machine
 //! holds the new keys: see [`Error::NewKeys`].
 //!
+//! # After a new account key
+//!
+//! The machine that made a new key writes every record sealed under an
+//! older epoch again under the new one, as an ordinary write naming the
+//! version it replaces: see [`Engine::rewrite`]. The keychain holds the
+//! mark that asks for it from the save that takes the new key until a
+//! whole listing finds nothing left, so a restart goes on where it was.
+//!
 //! # Stopping
 //!
 //! [`Engine::halt`] makes a reading of the feed stop between pages and a
@@ -1016,6 +1024,119 @@ impl Engine {
         }
     }
 
+    /// Writes every record sealed under an epoch older than the newest
+    /// again, sealed under the newest, while the keychain says a new key
+    /// made here leaves records to write again. Each is written as it is,
+    /// whatever its kind or schema, naming the version it replaces; one
+    /// written meanwhile elsewhere is left to the next pass, and one that
+    /// does not open or is refused for good is left as it is. Once a whole
+    /// listing leaves none to write, the keychain's mark is cleared, so
+    /// that a run cut short goes on after a restart. Transcript segments
+    /// and assets stay on their epoch. Answers whether it is done.
+    pub fn rewrite(&self) -> Result<bool, Error> {
+        let Some(marked) = self
+            .store
+            .account(&self.account)?
+            .and_then(|record| record.rewrite())
+        else {
+            return Ok(true);
+        };
+        let keys = self.keys_for_writing()?;
+        let newest = keys.latest().epoch();
+        let mut done = newest >= marked;
+        let mut after: Option<String> = None;
+        let mut whole = false;
+        for _ in 0..MOST_PAGES * 16 {
+            self.go_on()?;
+            let page = self.api.records(None, after.as_deref())?;
+            for record in page.records {
+                match self.write_again(&keys, &record)? {
+                    Again::Written | Again::Left => {}
+                    Again::Later => done = false,
+                }
+            }
+            match page.next {
+                Some(next) => after = Some(next),
+                None => {
+                    whole = true;
+                    break;
+                }
+            }
+        }
+        if !(done && whole) {
+            return Ok(false);
+        }
+        self.store.update_waiting(&self.account, |record| {
+            if record.rewrite() != Some(marked) {
+                return Ok::<_, account_store::Error>(account_store::Change::Leave(()));
+            }
+            record.set_rewrite(None);
+            Ok(account_store::Change::Save(()))
+        })?;
+        Ok(true)
+    }
+
+    /// Writes `record` again under the newest of `keys` when it is sealed
+    /// under an older epoch.
+    fn write_again(&self, keys: &EpochKeys, record: &Record) -> Result<Again, Error> {
+        let Some(envelope) = record.body.as_ref().filter(|_| !record.deleted) else {
+            return Ok(Again::Left);
+        };
+        let envelope = envelope.as_slice();
+        let older = account_crypto::envelope::epoch_of(envelope)
+            .is_ok_and(|epoch| epoch < keys.latest().epoch());
+        if !older || !is_valid_record_id(&record.id) {
+            return Ok(Again::Left);
+        }
+        let Some(next) = record.version.checked_add(1) else {
+            return Ok(Again::Left);
+        };
+        let place = |version| RecordPlace {
+            account: &self.account,
+            kind: &record.kind,
+            id: &record.id,
+            version,
+            schema: record.schema,
+        };
+        let Ok(json) = open_record(keys, &place(record.version), envelope) else {
+            return Ok(Again::Left);
+        };
+        let Ok(sealed) = seal_record(keys, &place(next), &json) else {
+            return Ok(Again::Left);
+        };
+        let put = PutRecord {
+            if_version: record.version,
+            schema: record.schema,
+            body: sealed.into(),
+        };
+        self.go_on()?;
+        match self.api.put_record(&record.kind, &record.id, &put) {
+            Ok(_) => {
+                let mut locked = self.folder.lock()?;
+                let held = locked
+                    .state
+                    .mirror(&record.kind, &record.id)
+                    .is_some_and(|mirror| mirror.version == record.version);
+                if held {
+                    if let Some(kind) = kinds::find(&record.kind) {
+                        locked.state.mirror_mut(kind.kind, &record.id).version = next;
+                        locked.save()?;
+                    }
+                }
+                Ok(Again::Written)
+            }
+            Err(account_api::Error::Conflict { .. }) => Ok(Again::Later),
+            Err(
+                account_api::Error::NotFound
+                | account_api::Error::SchemaNewer
+                | account_api::Error::TooLarge
+                | account_api::Error::NotSent(_)
+                | account_api::Error::BadRequest,
+            ) => Ok(Again::Left),
+            Err(error) => Err(error.into()),
+        }
+    }
+
     /// Notes that the account holds `kind`'s record `id` at `schema`,
     /// newer than this build writes.
     fn passed_over(&self, kind: &str, id: &str, schema: u32) -> Result<(), Error> {
@@ -1819,6 +1940,15 @@ impl Engine {
         }
         Ok(())
     }
+}
+
+/// What writing a record again under the newest epoch did.
+enum Again {
+    Written,
+    /// Not sealed under an older epoch, or not to be written again.
+    Left,
+    /// Written meanwhile elsewhere: looked at again on the next pass.
+    Later,
 }
 
 /// Whether a plugin's location from the account is one an offer may name:

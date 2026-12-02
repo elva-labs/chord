@@ -12,6 +12,8 @@ mod named;
 mod outgoing;
 #[path = "tests/review.rs"]
 mod review;
+#[path = "tests/rewrite.rs"]
+mod rewrite;
 #[path = "tests/run.rs"]
 mod run;
 #[path = "tests/state.rs"]
