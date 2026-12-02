@@ -9,6 +9,7 @@ import {
   answeredWords,
   happened,
   offerWords,
+  waitingWords,
   rowLine,
   rowName,
   shown,
@@ -87,6 +88,10 @@ describe("a change's row", () => {
   it("says what was kept once answered", () => {
     expect(answeredWords(prompt, true)).toEqual({ line: "Reviewer uses Mac mini's description", sub: null });
     expect(answeredWords(prompt, false)).toEqual({ line: "Reviewer stays as it was here", sub: "Mac mini keeps its own" });
+    expect(answeredWords(prompt, true, false)).toEqual({
+      line: "Reviewer is not changed here",
+      sub: "The change from Mac mini no longer waited, so nothing was used",
+    });
   });
 
   it("counts time in words", () => {
@@ -113,6 +118,10 @@ describe("the offer", () => {
     );
     expect(offerWords([prompt]).what).toBe("A change from Mac mini waits for you");
   });
+
+  it("names what waits and where from, for the account's popover", () => {
+    expect(waitingWords([prompt])).toBe("An agent's description, from Mac mini. It is not used here until you approve it.");
+  });
 });
 
 describe("what a row opens to", () => {
@@ -137,27 +146,27 @@ describe("what a row opens to", () => {
   it("shows a changed model beside the one here", () => {
     const model = waiting({
       here: { ...AGENT, description: "x" },
-      incoming: { ...AGENT, description: "x", model: { harness: "claude", model: "opus" } },
+      incoming: { ...AGENT, description: "x", model: { harness: "claude-code", model: "opus" } },
       changed: ["model"],
     });
     const change = shown(model);
     expect(change.lines).toEqual([]);
-    expect(change.facts).toEqual([{ label: "Model", here: "Session's model", incoming: "opus (claude)" }]);
+    expect(change.facts).toEqual([{ label: "Model", here: "Session's model", incoming: "Opus" }]);
     expect(change.note).toBe("Effort and files did not change");
   });
 
   it("lays a workflow's steps out as lines", () => {
     const flow = {
       name: "Ship",
-      orchestrator: { agent: "claude", model: "opus" },
+      orchestrator: { agent: "claude-code", model: "opus" },
       steps: [
-        { kind: "work", name: "Build", models: [{ agent: "codex", model: "gpt" }], parallel: 2 },
+        { kind: "work", name: "Build", models: [{ agent: "codex", model: "default" }], parallel: 2 },
         { kind: "review", name: "Check", models: [], backTo: "Build", limit: 3 },
       ],
     };
     expect(workflowLines(flow)).toEqual([
-      "Starts on opus (claude)",
-      "1. Build: work on gpt (codex), 2 at once",
+      "Starts on Opus",
+      "1. Build: work on Codex, 2 at once",
       "2. Check: review on any model, back to Build at most 3 times",
     ]);
     const change = shown(waiting({ kind: "workflow", name: "Ship", incoming: flow }));

@@ -777,12 +777,19 @@ export async function installFakeCore(
       // default, with `__setAccountOverview`, the account's machines with
       // `__setAccountMachines`, and what the next sign-out answers with
       // `__setAccountSignOut`. The calls made are kept in `__accountCalls`.
+      // Every overview told is stamped with the next sequence number, as
+      // the core's are.
       const signedOut = (): Record<string, unknown> => ({
+        loaded: true,
+        noKeychain: false,
         signedIn: false,
         signingIn: false,
         login: null,
+        name: null,
         picture: null,
+        machineName: "MacBook Air",
         keys: "unknown",
+        keysError: null,
         signInRanOut: false,
         sync: { state: "off" },
         lastSynced: null,
@@ -796,18 +803,24 @@ export async function installFakeCore(
       });
       type HeldAccount = {
         overview: Record<string, unknown>;
-        machines: { id: string }[];
+        machines: { id: string; current?: boolean }[];
         signOut: Record<string, unknown>;
+        seq: number;
+        /** The changes answered, by digest, so an answer can be taken back. */
+        answered: Map<string, unknown>;
         handler?: (overview: unknown) => void;
         set: (overview: Record<string, unknown>) => void;
       };
       const heldAccount: HeldAccount = {
-        overview: signedOut(),
+        overview: { ...signedOut(), seq: 0 },
         machines: [],
         signOut: { outcome: "signedOut", removed: true, revoked: true },
+        seq: 0,
+        answered: new Map(),
         set(overview) {
-          heldAccount.overview = overview;
-          heldAccount.handler?.(overview);
+          heldAccount.seq += 1;
+          heldAccount.overview = { ...overview, seq: heldAccount.seq };
+          heldAccount.handler?.(heldAccount.overview);
         },
       };
       (window as unknown as Record<string, unknown>).__setAccountOverview = (
@@ -2447,6 +2460,8 @@ export async function installFakeCore(
         accountMachines: async () => heldAccount.machines,
         accountMachineRemove: async (id: string) => {
           accountCalls.push(["machineRemove", id]);
+          if (heldAccount.machines.some((machine) => machine.id === id && machine.current === true))
+            throw new Error("this machine cannot be removed from here");
           heldAccount.machines = heldAccount.machines.filter((machine) => machine.id !== id);
           return heldAccount.machines;
         },
@@ -2461,22 +2476,39 @@ export async function installFakeCore(
           heldAccount.set({ ...heldAccount.overview, sync: { state: "running" } });
           return heldAccount.overview;
         },
-        // An answer takes the change out of the list, as the core does.
+        // An answer takes the change out of the list, as the core does,
+        // and an approval says whether the change still waited.
         accountApprove: async (kind: string, id: string, digest: string) => {
           accountCalls.push(["approve", kind, id, digest]);
-          const waiting = heldAccount.overview.waiting as { kind: string; id: string }[];
+          const waiting = heldAccount.overview.waiting as { kind: string; id: string; digest: string }[];
+          const found = waiting.find((item) => item.digest === digest);
+          if (found !== undefined) heldAccount.answered.set(digest, found);
+          heldAccount.set({
+            ...heldAccount.overview,
+            waiting: waiting.filter((item) => item.kind !== kind || item.id !== id),
+          });
+          return { applied: found !== undefined, overview: heldAccount.overview };
+        },
+        accountDecline: async (kind: string, id: string, digest: string) => {
+          accountCalls.push(["decline", kind, id, digest]);
+          const waiting = heldAccount.overview.waiting as { kind: string; id: string; digest: string }[];
+          const found = waiting.find((item) => item.digest === digest);
+          if (found !== undefined) heldAccount.answered.set(digest, found);
           heldAccount.set({
             ...heldAccount.overview,
             waiting: waiting.filter((item) => item.kind !== kind || item.id !== id),
           });
           return heldAccount.overview;
         },
-        accountDecline: async (kind: string, id: string, digest: string) => {
-          accountCalls.push(["decline", kind, id, digest]);
-          const waiting = heldAccount.overview.waiting as { kind: string; id: string }[];
+        // Taking an answer back puts the change back in the list.
+        accountReopen: async (kind: string, id: string, digest: string) => {
+          accountCalls.push(["reopen", kind, id, digest]);
+          const found = heldAccount.answered.get(digest);
+          if (found === undefined) throw new Error("no answer to take back");
+          heldAccount.answered.delete(digest);
           heldAccount.set({
             ...heldAccount.overview,
-            waiting: waiting.filter((item) => item.kind !== kind || item.id !== id),
+            waiting: [...(heldAccount.overview.waiting as unknown[]), found],
           });
           return heldAccount.overview;
         },

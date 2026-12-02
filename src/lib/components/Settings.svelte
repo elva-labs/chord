@@ -126,7 +126,7 @@
   import AgentsTab from "$lib/components/AgentsTab.svelte";
   import SetupChecks from "$lib/components/SetupChecks.svelte";
   import ChordAccountTab from "$lib/components/ChordAccountTab.svelte";
-  import { chordAccount, forgetAnswered, waitingCount } from "$lib/chordAccount.svelte";
+  import { ACCOUNT_SHOWN, chordAccount, forgetAnswered, waitingCount } from "$lib/chordAccount.svelte";
 
   /**
    * The settings, over the workbench. Reached from the native menu or its
@@ -142,12 +142,25 @@
 
   const PRESET_NAMES = Object.keys(PRESETS) as PresetName[];
 
-  const ALL_TABS: { name: Tab; label: string }[] = [
+  /** A tab in the list: its name, its label, and a count at its end. */
+  interface TabEntry {
+    name: Tab;
+    label: string;
+    count?: () => number;
+  }
+
+  /** The Chord account's tab, with the changes waiting for a yes counted
+      at its end, in a build that shows the account. */
+  const CHORD_ACCOUNT_TAB: TabEntry[] = ACCOUNT_SHOWN
+    ? [{ name: "chordAccount", label: "Chord account", count: () => waitingCount(chordAccount.overview) }]
+    : [];
+
+  const ALL_TABS: TabEntry[] = [
     { name: "appearance", label: "Appearance" },
     { name: "sessions", label: "Sessions" },
     { name: "agents", label: "Agents" },
     { name: "setup", label: "Setup" },
-    { name: "chordAccount", label: "Chord account" },
+    ...CHORD_ACCOUNT_TAB,
     { name: "accounts", label: "Agent accounts" },
     { name: "plugins", label: "Plugins" },
     { name: "keys", label: "Keys" },
@@ -175,8 +188,10 @@
   );
 
   /** The tab to land on for the one wanted: Sessions for the Agents tab
-      while agents are switched off. */
+      while agents are switched off, and the first for a tab the build
+      does not show. */
   function landing(wanted: Tab): Tab {
+    if (wanted === "chordAccount" && !ACCOUNT_SHOWN) return "appearance";
     return wanted === "agents" && !switches.agents ? "sessions" : wanted;
   }
 
@@ -619,9 +634,8 @@
           onclick={() => show(item.name)}
           onkeydown={(e) => onTabKeys(e, index)}
           data-testid="settings-tab-{item.name}"
-          >{item.label}{#if item.name === "chordAccount" && waitingCount(chordAccount.overview) > 0}<span
-              class="count"
-              data-testid="settings-tab-count">{waitingCount(chordAccount.overview)}</span
+          >{item.label}{#if (item.count?.() ?? 0) > 0}<span class="count" data-testid="settings-tab-count"
+              >{item.count?.()}</span
             >{/if}</button
         >
       {/each}
@@ -1709,14 +1723,14 @@
   .count {
     display: inline-grid;
     place-items: center;
-    min-width: 18px;
-    height: 18px;
+    min-width: 16px;
+    height: 16px;
     margin-left: auto;
-    padding: 0 5px;
+    padding: 0 4px;
     box-sizing: border-box;
-    border-radius: 9px;
+    border-radius: 8px;
     background: var(--accent);
-    font-size: 11px;
+    font-size: 10.5px;
     font-weight: 600;
     font-variant-numeric: tabular-nums;
     color: var(--on-accent, var(--surface));

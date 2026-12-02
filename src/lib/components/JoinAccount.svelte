@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, tick } from "svelte";
+  import { onDestroy, onMount, tick } from "svelte";
   import { KIND_NAMES, bothName, clashLede, clashLines, singleWords } from "$lib/accountChanges";
   import {
     chooseJoining,
@@ -7,6 +7,7 @@
     closeJoining,
     joiningPages,
     loadMachines,
+    otherMachinesName,
     thisMachineName,
   } from "$lib/chordAccount.svelte";
   import { coversBrowser } from "$lib/browser.svelte";
@@ -21,7 +22,8 @@
    * each name both sides use for different things, which to keep, both
    * picked for each. Only the pages that apply are shown. Continue on the
    * last answers the core; until then nothing changes, and Escape or Not
-   * now leaves the choice for later.
+   * now leaves the choice for later. The keyboard goes back where it was
+   * once the dialog is gone.
    */
 
   type Keep = AccountKept["keep"];
@@ -34,7 +36,8 @@
   let last = $derived(page >= pages.length - 1);
   let side = $state<"account" | "thisMachine">("account");
   let keeps = $state<Record<string, Keep>>({});
-  let machine = $derived(chordAccount.machines === null ? "this machine" : thisMachineName());
+  let machine = $derived(thisMachineName());
+  let others = $derived(otherMachinesName());
 
   let dialog = $state<HTMLElement | null>(null);
 
@@ -60,9 +63,17 @@
     return "This machine's is set aside";
   }
 
+  /** Where the keyboard was before the dialog took it. */
+  let before: HTMLElement | null = null;
+
   onMount(() => {
+    before = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     if (chordAccount.machines === null) void loadMachines();
     void focusFirst();
+  });
+
+  onDestroy(() => {
+    if (before?.isConnected) before.focus();
   });
 
   async function focusFirst() {
@@ -100,6 +111,17 @@
     closeJoining();
   }
 
+  /** The arrows move a clash's keep along its three, as a radio group's do. */
+  function keepKeys(event: KeyboardEvent, clash: { kind: string; id: string }) {
+    const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[event.key];
+    if (step === undefined) return;
+    event.preventDefault();
+    const at = KEEPS.findIndex((option) => option.keep === keepOf(clash));
+    keeps[keyOf(clash)] = KEEPS[(at + step + KEEPS.length) % KEEPS.length].keep;
+    const group = (event.currentTarget as HTMLElement).parentElement;
+    void tick().then(() => group?.querySelector<HTMLElement>("[aria-checked='true']")?.focus());
+  }
+
   /** The arrows move the pick between the two sides, as a radio group's do. */
   function sideKeys(event: KeyboardEvent) {
     if (!["ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight"].includes(event.key)) return;
@@ -133,7 +155,7 @@
         <p class="lede">This machine has its own {singleWords(sync.kinds)}, and so does your account.</p>
       </div>
       <div class="opts" role="radiogroup" aria-labelledby="join-title" data-testid="join-sides">
-        {#each [{ value: "account", name: "Use the account's", line: "As on your other machines. This machine's are set aside." }, { value: "thisMachine", name: "Keep this machine's", line: "They become the account's, on your other machines too." }] as option (option.value)}
+        {#each [{ value: "account", name: "Use the account's", line: `As on ${others}. This machine's are kept aside here, unused.` }, { value: "thisMachine", name: "Keep this machine's", line: `They become the account's, on ${others} too.` }] as option (option.value)}
           {@const on = side === option.value}
           <button
             type="button"
@@ -183,11 +205,13 @@
                   {@const on = keepOf(clash) === option.keep}
                   <button
                     type="button"
-                    class="s-chip plain"
+                    class="keep"
                     class:on
                     role="radio"
                     aria-checked={on}
+                    tabindex={on ? 0 : -1}
                     onclick={() => (keeps[keyOf(clash)] = option.keep)}
+                    onkeydown={(event) => keepKeys(event, clash)}
                     data-testid="join-keep"
                     data-keep={option.keep}>{option.label}</button
                   >
@@ -235,10 +259,11 @@
     overflow-y: auto;
     transform: translate(-50%, -50%);
     padding: 24px 22px 20px;
-    border: 1px solid var(--rule-strong, var(--rule));
-    border-radius: var(--radius-pane);
+    border-radius: calc(var(--radius) + 5px);
     background: var(--s-ground);
-    box-shadow: 0 24px 60px -24px rgb(0 0 0 / 0.55);
+    box-shadow:
+      0 0 0 1px var(--rule),
+      0 24px 60px -24px rgb(0 0 0 / 0.55);
     font-family: var(--chrome);
     color: var(--ink);
     outline: none;
@@ -444,6 +469,33 @@
   .keeps {
     display: flex;
     gap: 6px;
+  }
+
+  .keep {
+    height: 24px;
+    padding: 0 9px;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    box-shadow: inset 0 0 0 1px var(--rule-strong);
+    font: 12.5px var(--chrome);
+    color: var(--ink-2);
+    cursor: pointer;
+  }
+
+  .keep:hover {
+    color: var(--ink);
+  }
+
+  .keep.on {
+    background: var(--accent-soft);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent);
+    color: var(--accent);
+  }
+
+  .keep:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
   }
 
   .hint {

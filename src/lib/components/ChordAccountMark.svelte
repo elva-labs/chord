@@ -4,6 +4,7 @@
     askSignOut,
     cancelSignIn,
     chordAccount,
+    countWords,
     openJoining,
     said,
     signIn,
@@ -23,7 +24,9 @@
    * amber for something to do and the accent for something waiting, and a
    * turning ring while it syncs. A press opens a popover with who is
    * signed in, where the sync stands, and the way to the account's
-   * settings and to signing out; signed out, the way to sign in.
+   * settings and to signing out; signed out, the way to sign in. The count
+   * of changes waiting for a yes stays beside the words of any other
+   * state. Until the core has read the keychain the mark is a plain disc.
    */
 
   const WIDTH = 300;
@@ -38,6 +41,9 @@
   let overview = $derived(chordAccount.overview);
   let told = $derived(said(overview, now));
   let turning = $derived(told.icon === "turning");
+  let count = $derived(countWords(overview, told));
+  /** A sign-in that failed from the popover, said in it. */
+  let signInError = $derived(chordAccount.error?.at === "signIn" ? chordAccount.error.text : null);
 
   let button = $state<HTMLButtonElement | null>(null);
   let popover = $state<HTMLElement | null>(null);
@@ -46,9 +52,11 @@
 
   const ACTIONS: Record<Exclude<AccountAction, null>, string> = {
     signInAgain: "Sign in again",
+    cancel: "Cancel",
     review: "Review",
     update: "Update Chord",
     choose: "Choose",
+    signOut: "Sign out",
   };
 
   function place() {
@@ -59,7 +67,10 @@
     at = { right, bottom: window.innerHeight - foot + 6 };
   }
 
-  function toggle() {
+  /** Opens or closes the popover. Opened from the keyboard, its first
+      item takes the keyboard, as a menu's does; a click leaves it where it
+      was. */
+  function toggle(event: MouseEvent) {
     if (open) {
       close();
       return;
@@ -67,7 +78,7 @@
     now = Date.now();
     place();
     open = true;
-    void tick().then(() => popover?.querySelector<HTMLElement>("button")?.focus());
+    if (event.detail === 0) void tick().then(() => popover?.querySelector<HTMLElement>("button")?.focus());
   }
 
   function close() {
@@ -92,8 +103,20 @@
   }
 
   function act(action: Exclude<AccountAction, null>) {
-    if (action === "signInAgain") void signIn();
-    else if (action === "update") updateChord();
+    if (action === "signInAgain") {
+      // The popover stays to say how the sign-in goes.
+      void signIn();
+      return;
+    }
+    if (action === "cancel") {
+      void cancelSignIn();
+      return;
+    }
+    if (action === "signOut") {
+      signOut();
+      return;
+    }
+    if (action === "update") updateChord();
     else if (action === "choose") openJoining();
     else openChordAccount();
     close();
@@ -106,9 +129,10 @@
     return putAway({ inside: () => [button, popover], close, control: () => button });
   });
 
+  let shownName = $derived(overview.name ?? overview.login ?? "");
   let label = $derived(
     overview.signedIn
-      ? `Chord account ${overview.login ?? ""}: ${told.words ?? told.line}`
+      ? `Chord account ${shownName}: ${[told.words ?? told.line, count].filter((part) => part !== null).join(", ")}`
       : `Chord account: ${told.line}`,
   );
 </script>
@@ -128,10 +152,23 @@
   data-testid="account-mark"
 >
   {#if told.words !== null}<span class="words" data-testid="account-mark-words">{told.words}</span>{/if}
+  {#if count !== null}<span class="count" data-testid="account-mark-count">{count}</span>{/if}
   {#if turning}<span class="ring" data-testid="account-mark-ring"><AccountGlyph name="turning" size={12} /></span>{/if}
-  {#if overview.signedIn}
-    <span class="badge" class:dot={told.tone === "warn" || told.tone === "accent"}>
-      <AccountPicture login={overview.login} picture={overview.picture} size={16} testid="account-mark-picture" />
+  {#if told.state === "loading"}
+    <span class="blank" data-testid="account-mark-blank"></span>
+  {:else if overview.signedIn}
+    <span
+      class="badge"
+      class:dot={told.tone === "warn" || told.tone === "accent" || count !== null}
+      class:offline={told.state === "offline"}
+    >
+      <AccountPicture
+        login={overview.login}
+        name={overview.name}
+        picture={overview.picture}
+        size={16}
+        testid="account-mark-picture"
+      />
     </span>
   {:else}
     <span class="person" data-testid="account-mark-person"><AccountGlyph name="person" size={15} /></span>
@@ -156,30 +193,41 @@
       <div class="hd">
         <span class="person big"><AccountGlyph name="person" size={30} /></span>
         <div class="who">
-          <b data-testid="account-popover-name">{overview.signingIn ? "Signing in" : "Not signed in"}</b>
+          <b data-testid="account-popover-name"
+            >{overview.signingIn ? "Signing in" : told.state === "loading" ? "Chord account" : "Not signed in"}</b
+          >
           <span>Chord account, optional</span>
         </div>
       </div>
-      <p class="bd" data-testid="account-popover-body">
-        {overview.signingIn
-          ? "Finish signing in with GitHub in your browser."
-          : "Sign in to keep your look, your agents and your preferences on every machine you use."}
-      </p>
-      <div class="ft">
-        {#if overview.signingIn}
-          <button class="btn" onclick={() => void cancelSignIn()} data-testid="account-popover-cancel">Cancel</button>
-        {:else}
-          <button class="btn" onclick={() => void signIn()} data-testid="account-popover-sign-in"
-            ><AccountGlyph name="github" size={13} />Sign in with GitHub</button
-          >
+      {#if told.state === "noKeychain"}
+        <p class="bd" data-testid="account-popover-body"><b>{told.line}.</b> {told.body}</p>
+      {:else if told.state === "loading"}
+        <p class="bd" data-testid="account-popover-body">Reading the account on this machine.</p>
+      {:else}
+        <p class="bd" data-testid="account-popover-body">
+          {overview.signingIn
+            ? "Finish signing in with GitHub in your browser."
+            : "Sign in to keep your look, your agents and your preferences on every machine you use."}
+        </p>
+        {#if signInError !== null}
+          <p class="bd bad" role="alert" data-testid="account-popover-error">{signInError}</p>
         {/if}
-      </div>
+        <div class="ft">
+          {#if overview.signingIn}
+            <button class="btn" onclick={() => void cancelSignIn()} data-testid="account-popover-cancel">Cancel</button>
+          {:else}
+            <button class="btn" onclick={() => void signIn()} data-testid="account-popover-sign-in"
+              ><AccountGlyph name="github" size={13} />Sign in with GitHub</button
+            >
+          {/if}
+        </div>
+      {/if}
     {:else}
       <div class="hd">
-        <AccountPicture login={overview.login} picture={overview.picture} size={32} />
+        <AccountPicture login={overview.login} name={overview.name} picture={overview.picture} size={32} />
         <div class="who">
-          <b data-testid="account-popover-name">{overview.login}</b>
-          <span>Signed in with GitHub</span>
+          <b data-testid="account-popover-name">{shownName}</b>
+          <span data-testid="account-popover-login">{overview.login} on GitHub</span>
         </div>
       </div>
       <div class="st" data-tone={told.tone} data-testid="account-popover-state">
@@ -190,10 +238,17 @@
       {#if told.body !== null}
         <p class="bd" data-testid="account-popover-body">{told.body}</p>
       {/if}
-      {#if told.action !== null}
+      {#if signInError !== null}
+        <p class="bd bad" role="alert" data-testid="account-popover-error">{signInError}</p>
+      {/if}
+      {#if told.action !== null && told.action !== "signOut"}
         {@const action = told.action}
         <div class="ft">
-          <button class="btn pri" onclick={() => act(action)} data-testid="account-popover-action"
+          <button
+            class="btn"
+            class:pri={action !== "cancel"}
+            onclick={() => act(action)}
+            data-testid="account-popover-action"
             >{#if action === "signInAgain"}<AccountGlyph name="github" size={13} />{/if}{ACTIONS[action]}</button
           >
         </div>
@@ -243,8 +298,22 @@
     color: var(--dormant);
   }
 
-  .mark[data-tone="accent"] .words {
+  .mark[data-tone="accent"] .words,
+  .count {
     color: var(--accent);
+  }
+
+  .blank {
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    background: color-mix(in srgb, var(--ink-3) 35%, transparent);
+  }
+
+  /* Offline, the picture is greyed, as nothing reaches the account. */
+  .badge.offline :global(.picture) {
+    filter: grayscale(1);
+    opacity: 0.7;
   }
 
   .ring {
@@ -285,7 +354,7 @@
     display: flex;
     flex-direction: column;
     overflow: hidden;
-    border-radius: calc(var(--radius) + 2px);
+    border-radius: calc(var(--radius) + 3px);
     background: var(--paint-surface);
     box-shadow:
       0 0 0 1px var(--divider, var(--rule-strong)),
@@ -369,6 +438,15 @@
     line-height: 1.45;
   }
 
+  .bd b {
+    font-weight: 600;
+    color: var(--ink);
+  }
+
+  .bd.bad {
+    color: var(--del);
+  }
+
   .ft {
     display: flex;
     padding: 10px 14px 12px;
@@ -383,9 +461,10 @@
     gap: 7px;
     height: 30px;
     padding: 0 12px;
-    border: 1px solid var(--field-border);
+    border: 0;
     border-radius: var(--radius-sm);
-    background: var(--field-bg);
+    background: transparent;
+    box-shadow: inset 0 0 0 1px var(--rule-strong);
     font-family: var(--chrome);
     font-size: var(--btn-size);
     font-weight: var(--btn-weight);
@@ -394,11 +473,11 @@
   }
 
   .btn:hover {
-    background: color-mix(in srgb, var(--field-bg) 86%, var(--ink));
+    background: color-mix(in srgb, var(--ink) 6%, transparent);
   }
 
   .btn.pri {
-    border-color: transparent;
+    box-shadow: none;
     background: var(--accent);
     color: var(--on-accent, var(--surface));
   }

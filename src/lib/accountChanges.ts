@@ -1,5 +1,6 @@
-import type { AccountClash, AccountWaiting } from "$lib/core";
+import type { AccountClash, AccountWaiting, HarnessId } from "$lib/core";
 import { lineDiff } from "$lib/lineDiff";
+import { modelLabel } from "$lib/models";
 
 /**
  * What the window says of a change from another machine that waits for
@@ -177,18 +178,35 @@ function offerPhrase(item: AccountWaiting): string {
   }
 }
 
-/** The offer over the session: who wants what, and its line of fact. */
-export function offerWords(waiting: AccountWaiting[]): { what: string; fact: string } {
+/** The machine every change came from, or the other machines when they
+    came from more than one or from one with no name. */
+function sourceWords(waiting: AccountWaiting[]): string {
   const labels = new Set(waiting.map((item) => item.fromLabel));
-  const source = labels.size === 1 && !labels.has(null) ? [...labels][0]! : "your other machines";
-  const what =
-    waiting.length === 1 ? `A change from ${source} waits for you` : `${waiting.length} changes from ${source} wait for you`;
+  return labels.size === 1 && !labels.has(null) ? [...labels][0]! : "your other machines";
+}
+
+/** What waits, in a few words: at most three changes, then how many more. */
+function phrasesWords(waiting: AccountWaiting[]): string {
   const phrases = waiting.slice(0, 3).map(offerPhrase);
   if (waiting.length > 3) phrases.push(`${waiting.length - 3} more`);
+  return capital(listWords(phrases));
+}
+
+/** The offer over the session: who wants what, and its line of fact. */
+export function offerWords(waiting: AccountWaiting[]): { what: string; fact: string } {
+  const source = sourceWords(waiting);
+  const what =
+    waiting.length === 1 ? `A change from ${source} waits for you` : `${waiting.length} changes from ${source} wait for you`;
   return {
     what,
-    fact: `${capital(listWords(phrases))}. This machine keeps what it had until you say yes.`,
+    fact: `${phrasesWords(waiting)}. This machine keeps what it had until you say yes.`,
   };
+}
+
+/** What waits and where it came from, as the account's popover says it. */
+export function waitingWords(waiting: AccountWaiting[]): string {
+  const one = waiting.length === 1;
+  return `${phrasesWords(waiting)}, from ${sourceWords(waiting)}. ${one ? "It is" : "They are"} not used here until you approve ${one ? "it" : "them"}.`;
 }
 
 /** The two answers a row offers: the yes, then keeping this machine's. */
@@ -205,10 +223,17 @@ export function answerWords(item: AccountWaiting): { use: string; keep: string }
   return { use: "Use it here", keep: "Keep mine" };
 }
 
-/** A row once answered: its line, and a second line where one helps. */
-export function answeredWords(item: AccountWaiting, used: boolean): { line: string; sub: string | null } {
+/** A row once answered: its line, and a second line where one helps. A
+    yes that laid nothing, since the change no longer waited, says so. */
+export function answeredWords(
+  item: AccountWaiting,
+  used: boolean,
+  applied = true,
+): { line: string; sub: string | null } {
   const name = rowName(item);
   const where = whereWords(item);
+  if (used && !applied)
+    return { line: `${name} is not changed here`, sub: `The change from ${where} no longer waited, so nothing was used` };
   const fields = fieldWords(item);
   const plural = item.kind === "plugins" && item.changed.length !== 1;
   switch (happened(item)) {
@@ -247,13 +272,14 @@ export function withContext(before: string, after: string, around = CONTEXT): Ch
   return out;
 }
 
+/** A model as the app names it elsewhere: the agent's own list's name. */
 function modelWords(value: unknown): string | null {
   if (value === null || typeof value !== "object") return null;
   const model = value as Item;
   const name = text(model.model);
   const harness = text(model.harness) ?? text(model.agent);
   if (name === null) return harness;
-  return harness === null ? name : `${name} (${harness})`;
+  return harness === null ? name : modelLabel(harness as HarnessId, name);
 }
 
 function modelsWords(value: unknown): string {

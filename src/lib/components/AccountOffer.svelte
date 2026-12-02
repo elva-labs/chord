@@ -1,6 +1,6 @@
 <script lang="ts">
   import { offerWords } from "$lib/accountChanges";
-  import { chordAccount, lookAtWaiting, offerTold, said, unoffered } from "$lib/chordAccount.svelte";
+  import { chordAccount, lookAtWaiting, offerTold, unoffered } from "$lib/chordAccount.svelte";
   import { hooksNoticeDue } from "$lib/notice.svelte";
   import AskCard from "$lib/components/AskCard.svelte";
   import AskChoices, { type AskChoice } from "$lib/components/AskChoices.svelte";
@@ -10,15 +10,14 @@
    * for the user's yes, drawn as the app's other offers are. It tells of
    * each change once: "Look at them" opens the list on the Chord account
    * page, "Later" puts it away, and either way the count stays on the mark
-   * and the tab until the list is empty. It waits while the hooks offer is
-   * up, so one offer stands there at a time.
+   * and the tab until the list is empty. It comes whatever else the
+   * account's mark says. It waits while the hooks offer is up, so one
+   * offer stands there at a time.
    */
 
   let overview = $derived(chordAccount.overview);
   let fresh = $derived(unoffered(overview));
-  let due = $derived(
-    fresh.length > 0 && said(overview, Date.now()).state === "approve" && !hooksNoticeDue(),
-  );
+  let due = $derived(fresh.length > 0 && !hooksNoticeDue());
   let words = $derived(offerWords(overview.waiting));
 
   const choices: AskChoice[] = [

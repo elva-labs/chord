@@ -27,6 +27,7 @@
   import { isChat } from "$lib/chats.svelte";
   import Icon from "./conversation/Icon.svelte";
   import ChordAccountMark from "./ChordAccountMark.svelte";
+  import { ACCOUNT_SHOWN } from "$lib/chordAccount.svelte";
 
   /**
    * The window's foot. At the left the branch the session on screen works
@@ -34,7 +35,8 @@
    * and the Codex profile where it runs under one, with that account's
    * allowance, the share used of each limit window the agent reported,
    * then how many sessions wait for you, and at its very end the Chord
-   * account's mark, which opens its own popover. A word in passing keeps its place
+   * account's mark, in a build that shows the account, which opens its
+   * own popover. A word in passing keeps its place
    * between the branch and the allowance. The window's mode is the corner's
    * switch to say, so the bar does not, and the model, the effort and the
    * mode belong to the composer. The profile's tooltip names the settings
@@ -481,7 +483,7 @@
     <span class="waiting" data-testid="waiting-readout">{unreadCount()} waiting for you</span>
   {/if}
 
-  <ChordAccountMark />
+  {#if ACCOUNT_SHOWN}<ChordAccountMark />{/if}
 
   <div class="layer" bind:this={layer}>
     {#if open === "allowance" && (figures.length > 0 || (told?.why ?? null) !== null)}

@@ -28,11 +28,13 @@
 
   /**
    * The Settings page of the Chord account: the account card, the changes
-   * from other machines waiting for a yes, what syncs and the account's
-   * machines. Signed out it is the card alone, with the
-   * way to sign in. A state with more to it than a line, such as a
-   * sign-in that ran out, opens under the card with its way out. Sign out
-   * and removing a machine each ask first, in the row they start from.
+   * from other machines waiting for a yes, what syncs, the names merged
+   * from two machines and the account's machines. Signed out it is the
+   * card alone, with the way to sign in. A state with more to it than a
+   * line, such as a sign-in that ran out, opens under the card with its
+   * way out, unless a row further down already says it. Sign out and
+   * removing a machine each ask first, in the row they start from. A call
+   * that fails says so beside what started it.
    */
 
   const PARTS: { part: AccountSyncPart; line: string }[] = [
@@ -56,6 +58,15 @@
   let removing = $state<string | null>(null);
 
   let signedIn = $derived(overview.signedIn);
+  /** The parts a newer Chord saved are said on their rows, with the
+      update, so the card does not say it again. */
+  let saidOnRows = $derived(told.state === "update" && newer.length > 0 && overview.keys === "held");
+  let more = $derived(told.body !== null && told.state !== "approve" && !saidOnRows);
+  let cardError = $derived(
+    chordAccount.error?.at === "signIn" || chordAccount.error?.at === "signOut" ? chordAccount.error.text : null,
+  );
+  let switchError = $derived(chordAccount.error?.at === "switch" ? chordAccount.error.text : null);
+  let metError = $derived(chordAccount.error?.at === "met" ? chordAccount.error.text : null);
   // The machines are read whenever the page shows a signed-in account.
   $effect(() => {
     if (signedIn) void loadMachines();
@@ -89,7 +100,19 @@
 
   <div class="s-grp">
     <div class="s-card" data-testid="chord-account-card" data-state={told.state}>
-      {#if !overview.signedIn}
+      {#if told.state === "loading" || told.state === "noKeychain"}
+        <div class="s-row who-row">
+          <span class="who">
+            <span class="person"><AccountGlyph name="person" size={30} /></span>
+            <span class="s-name"
+              ><span data-testid="chord-account-name">{told.state === "loading" ? "Chord account" : "Not signed in"}</span
+              ><small data-testid="chord-account-line"
+                >{told.state === "loading" ? "Reading the account on this machine." : `${told.line}. ${told.body}`}</small
+              ></span
+            >
+          </span>
+        </div>
+      {:else if !overview.signedIn}
         <div class="s-row who-row">
           <span class="who">
             <span class="person"><AccountGlyph name="person" size={30} /></span>
@@ -113,9 +136,17 @@
       {:else}
         <div class="s-row who-row">
           <span class="who">
-            <AccountPicture login={overview.login} picture={overview.picture} size={32} testid="chord-account-picture" />
+            <AccountPicture
+              login={overview.login}
+              name={overview.name}
+              picture={overview.picture}
+              size={32}
+              testid="chord-account-picture"
+            />
             <span class="s-name"
-              ><span data-testid="chord-account-name">{overview.login}</span><small>Signed in with GitHub</small></span
+              ><span data-testid="chord-account-name">{overview.name ?? overview.login}</span><small
+                data-testid="chord-account-login">{overview.login} on GitHub</small
+              ></span
             >
           </span>
           <div class="s-ctl">
@@ -139,7 +170,7 @@
             </p>
             <div class="s-line end">
               <button
-                class="s-quiet"
+                class="s-btn"
                 onclick={() => (chordAccount.signOutAsked = false)}
                 data-testid="chord-account-sign-out-cancel">Cancel</button
               >
@@ -154,62 +185,49 @@
         {:else if chordAccount.keyNotKept}
           <div class="s-inset" data-testid="chord-account-key-not-kept">
             <p>
-              <b>Not signed out.</b> Your account key exists only on this machine, so signing out would lose it. Sign-out
-              is refused until the key is kept somewhere else.
+              <b>Not signed out.</b> Your account key exists only on this machine, so signing out would lose it. Sign in
+              on another machine first, so the key is kept there too, then sign out here again.
             </p>
             <div class="s-line end">
-              <button class="s-quiet" onclick={() => (chordAccount.keyNotKept = false)} data-testid="chord-account-key-ok"
-                >OK</button
+              <button class="s-btn" onclick={() => (chordAccount.keyNotKept = false)} data-testid="chord-account-key-ok"
+                >Stay signed in</button
+              >
+              <button
+                class="s-btn pri"
+                onclick={() => void signOut()}
+                disabled={chordAccount.signingOut}
+                data-testid="chord-account-key-retry">Try again</button
               >
             </div>
           </div>
-        {:else if told.body !== null}
+        {:else if more}
           <div class="s-inset" data-testid="chord-account-more">
             <p>{told.body}</p>
             {#if told.action === "signInAgain"}
               <button class="s-btn pri" onclick={() => void signIn()} data-testid="chord-account-sign-in-again"
                 ><AccountGlyph name="github" size={13} /><span class="gap">Sign in again</span></button
               >
+            {:else if told.action === "cancel"}
+              <button class="s-btn" onclick={() => void cancelSignIn()} data-testid="chord-account-cancel">Cancel</button>
             {:else if told.action === "update"}
               <button class="s-btn pri" onclick={updateChord} data-testid="chord-account-update">Update Chord</button>
             {:else if told.action === "choose"}
               <button class="s-btn pri" onclick={openJoining} data-testid="chord-account-choose">Choose</button>
+            {:else if told.action === "signOut"}
+              <button
+                class="s-btn"
+                onclick={() => (chordAccount.signOutAsked = true)}
+                data-testid="chord-account-more-sign-out">Sign out</button
+              >
             {/if}
           </div>
         {/if}
       {/if}
     </div>
-    {#if chordAccount.error !== null}
-      <p class="s-after bad" data-testid="chord-account-error">{chordAccount.error}</p>
+    {#if cardError !== null}
+      <p class="s-after bad" role="alert" data-testid="chord-account-error">{cardError}</p>
     {/if}
   </div>
-
-  {#if overview.signedIn && overview.met.length > 0}
-    <div class="s-grp" data-testid="account-met">
-      <div class="s-card">
-        {#each overview.met as met (`${met.kind}:${met.id}`)}
-          <div class="s-row" data-testid="met-row" data-kind={met.kind}>
-            <span class="who">
-              <span class="ic info"><AccountGlyph name="info" size={14} /></span>
-              <span class="s-name"
-                ><span
-                  >{met.name}<span class="kind">{KIND_NAMES[met.kind] ?? met.kind}</span></span
-                ><small
-                  >Made on two machines apart, and merged into one. Where both changed the same part, the newer one
-                  is kept.</small
-                ></span
-              >
-            </span>
-            <div class="s-ctl">
-              <button class="s-quiet" onclick={() => void dismissMet(met.kind, met.id)} data-testid="met-dismiss"
-                >OK</button
-              >
-            </div>
-          </div>
-        {/each}
-      </div>
-    </div>
-  {/if}
 
   {#if overview.signedIn}
     <AccountWaitingList {now} />
@@ -242,7 +260,7 @@
               {#if part === "look" && overview.styleTooLarge}
                 <small class="warn" data-testid="sync-style-too-large"
                   >Your custom style sheet is over {MOST_STYLE_KIB} KiB, so it stays on this machine. Your other machines
-                  get the rest of the look without it.</small
+                  get the rest of the look without it. Make ~/.chord/user.css smaller to sync it too.</small
                 >
               {/if}
             </span>
@@ -261,9 +279,47 @@
           </div>
         {/each}
       </div>
-      <p class="s-after" data-testid="chord-account-locked">
-        All of it is locked on this machine before it leaves. Chord's server cannot read it.
-      </p>
+      {#if switchError !== null}
+        <p class="s-after bad" role="alert" data-testid="chord-account-switch-error">{switchError}</p>
+      {:else}
+        <p class="s-after" data-testid="chord-account-locked">
+          All of it is locked on this machine before it leaves. Chord's server cannot read it.
+        </p>
+      {/if}
+    </div>
+  {/if}
+
+  {#if overview.signedIn && overview.met.length > 0}
+    <div class="s-grp" data-testid="account-met">
+      <div class="s-head">
+        <h3 class="s-title">Merged from two machines</h3>
+        <span class="s-hint">Made apart, kept as one</span>
+      </div>
+      <div class="s-card">
+        {#each overview.met as met (`${met.kind}:${met.id}`)}
+          <div class="s-row" data-testid="met-row" data-kind={met.kind}>
+            <span class="who">
+              <span class="ic info"><AccountGlyph name="info" size={14} /></span>
+              <span class="s-name"
+                ><span
+                  >{met.name}<span class="kind">{KIND_NAMES[met.kind] ?? met.kind}</span></span
+                ><small
+                  >Made on two machines apart, and merged into one. Where both changed the same part, the newer one
+                  is kept.</small
+                ></span
+              >
+            </span>
+            <div class="s-ctl">
+              <button class="s-quiet" onclick={() => void dismissMet(met.kind, met.id)} data-testid="met-dismiss"
+                >OK</button
+              >
+            </div>
+          </div>
+        {/each}
+      </div>
+      {#if metError !== null}
+        <p class="s-after bad" role="alert" data-testid="account-met-error">{metError}</p>
+      {/if}
     </div>
   {/if}
 
@@ -354,7 +410,7 @@
                 has already downloaded stays readable on it. If it was lost or stolen, make a new account key as well.
               </p>
               <div class="s-line end">
-                <button class="s-quiet" onclick={() => (removing = null)} data-testid="machine-remove-cancel"
+                <button class="s-btn" onclick={() => (removing = null)} data-testid="machine-remove-cancel"
                   >Cancel</button
                 >
                 <button class="s-btn danger" onclick={() => void remove(machine.id)} data-testid="machine-remove-confirm"

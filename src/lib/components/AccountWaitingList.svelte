@@ -7,7 +7,9 @@
     rowName,
     shown,
   } from "$lib/accountChanges";
-  import { answerChange, chordAccount, waitingRows } from "$lib/chordAccount.svelte";
+  import { tick } from "svelte";
+  import { answerChange, chordAccount, reopenChange, waitingRows, type AnsweredChange } from "$lib/chordAccount.svelte";
+  import type { AccountWaiting } from "$lib/core";
   import AccountGlyph from "./AccountGlyph.svelte";
 
   /**
@@ -15,8 +17,10 @@
    * what agents do, one row each with its name, its kind, and what
    * happened where and when. Look opens a row in place to the change
    * itself, with the two answers under it. A row answered stays, saying
-   * what was kept, until the settings close. There is no answer for all of
-   * them at once.
+   * what was kept, with Undo, until the settings close. There is no answer
+   * for all of them at once. The keyboard follows: Look hands it to Close
+   * and Close back to Look, and an answer hands it to the next row that
+   * waits. A failed answer is said on its row.
    */
 
   let { now }: { now: number } = $props();
@@ -24,6 +28,39 @@
   let rows = $derived(waitingRows(chordAccount.overview.waiting, chordAccount.answered));
   let open = $state<string | null>(null);
   let left = $derived(rows.filter((row) => row.answered === null).length);
+  let list = $state<HTMLElement | null>(null);
+
+  async function focusIn(key: string, testid: string) {
+    await tick();
+    list?.querySelector<HTMLElement>(`[data-key="${CSS.escape(key)}"] [data-testid="${testid}"]`)?.focus();
+  }
+
+  function look(key: string) {
+    open = key;
+    void focusIn(key, "waiting-close");
+  }
+
+  function shut(key: string) {
+    open = null;
+    void focusIn(key, "waiting-look");
+  }
+
+  async function answer(key: string, item: AccountWaiting, used: boolean) {
+    const at = rows.findIndex((row) => row.key === key);
+    if (!(await answerChange(item, used))) return;
+    open = null;
+    const next = rows.slice(at + 1).find((row) => row.answered === null) ?? rows.find((row) => row.answered === null);
+    if (next !== undefined) void focusIn(next.key, "waiting-look");
+    else void focusIn(key, "waiting-undo");
+  }
+
+  async function undo(key: string, done: AnsweredChange) {
+    if (await reopenChange(done)) void focusIn(key, "waiting-look");
+  }
+
+  function errorOn(key: string): string | null {
+    return chordAccount.rowError?.key === key ? chordAccount.rowError.text : null;
+  }
 </script>
 
 {#if rows.length > 0}
@@ -32,21 +69,36 @@
       <h3 class="s-title">Waiting for your yes</h3>
       <span class="s-hint">From your other machines</span>
     </div>
-    <div class="s-card">
+    <div class="s-card" bind:this={list}>
       {#each rows as row (row.key)}
         {@const item = row.item}
+        {@const error = errorOn(row.key)}
         {#if row.answered !== null}
-          {@const told = answeredWords(item, row.answered.used)}
-          <div class="s-row done" data-testid="waiting-answered" data-key={row.key} data-used={row.answered.used}>
-            <span class="s-name">
-              <span class="line"
-                ><span class="mk" class:used={row.answered.used}
-                  >{#if row.answered.used}<AccountGlyph name="check" size={13} />{:else}<span class="dash"
-                    ></span>{/if}</span
-                >{told.line}</span
-              >
-              {#if told.sub !== null}<small>{told.sub}</small>{/if}
-            </span>
+          {@const done = row.answered}
+          {@const used = done.used && done.applied}
+          {@const told = answeredWords(item, done.used, done.applied)}
+          <div class="wrap" data-key={row.key}>
+            <div class="s-row done" data-testid="waiting-answered" data-used={used}>
+              <span class="s-name">
+                <span class="line"
+                  ><span class="mk" class:used
+                    >{#if used}<AccountGlyph name="check" size={13} />{:else}<span class="dash"></span>{/if}</span
+                  >{told.line}</span
+                >
+                {#if told.sub !== null}<small>{told.sub}</small>{/if}
+              </span>
+              {#if done.applied}
+                <div class="s-ctl">
+                  <button
+                    class="s-quiet accent"
+                    disabled={chordAccount.answering !== null}
+                    onclick={() => void undo(row.key, done)}
+                    data-testid="waiting-undo">Undo</button
+                  >
+                </div>
+              {/if}
+            </div>
+            {#if error !== null}<p class="bad" role="alert" data-testid="waiting-error">{error}</p>{/if}
           </div>
         {:else}
           {@const opened = open === row.key}
@@ -62,11 +114,11 @@
               </span>
               <div class="s-ctl">
                 {#if opened}
-                  <button class="s-quiet accent" onclick={() => (open = null)} data-testid="waiting-close"
+                  <button class="s-quiet accent" onclick={() => shut(row.key)} data-testid="waiting-close"
                     >Close</button
                   >
                 {:else}
-                  <button class="s-btn" onclick={() => (open = row.key)} data-testid="waiting-look">Look</button>
+                  <button class="s-btn" onclick={() => look(row.key)} data-testid="waiting-look">Look</button>
                 {/if}
               </div>
             </div>
@@ -117,19 +169,20 @@
                   <button
                     class="s-btn pri"
                     disabled={chordAccount.answering !== null}
-                    onclick={() => void answerChange(item, true)}
+                    onclick={() => void answer(row.key, item, true)}
                     data-testid="waiting-use">{answers.use}</button
                   >
                   <button
                     class="s-btn"
                     disabled={chordAccount.answering !== null}
-                    onclick={() => void answerChange(item, false)}
+                    onclick={() => void answer(row.key, item, false)}
                     data-testid="waiting-keep">{answers.keep}</button
                   >
                   {#if change.note !== null}<span class="note" data-testid="waiting-note">{change.note}</span>{/if}
                 </div>
               </div>
             {/if}
+            {#if error !== null}<p class="bad" role="alert" data-testid="waiting-error">{error}</p>{/if}
           </div>
         {/if}
       {/each}
@@ -155,7 +208,14 @@
   }
 
   .wrap.opened {
-    background: color-mix(in srgb, var(--accent-soft) 55%, transparent);
+    background: color-mix(in srgb, var(--accent-soft) 30%, transparent);
+  }
+
+  .bad {
+    margin: 0;
+    padding: 0 14px 12px;
+    font-size: 12px;
+    color: var(--del);
   }
 
   .line {
@@ -219,7 +279,7 @@
     padding: 6px 0;
     border: 1px solid var(--rule);
     border-radius: var(--radius-sm);
-    background: var(--bg);
+    background: color-mix(in srgb, var(--ink) 3%, transparent);
     font: 12px/1.6 var(--mono);
     overflow-x: auto;
   }

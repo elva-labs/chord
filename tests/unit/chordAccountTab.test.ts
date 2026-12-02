@@ -14,6 +14,12 @@ vi.mock("$lib/persist", () => ({ persist: () => {} }));
 const DAY = 86_400;
 const nowSeconds = () => Math.floor(Date.now() / 1000);
 
+/** The core stamps every overview it tells with a higher number. */
+let seq = 0;
+function told(overview: AccountOverview): AccountOverview {
+  return { ...overview, seq: ++seq };
+}
+
 const fake = {
   calls: [] as unknown[][],
   machines: [] as AccountMachine[],
@@ -36,7 +42,7 @@ vi.mock("$lib/core", async (original) => ({
       fake.calls.push(["signOut"]);
       return fake.signOut;
     },
-    accountOverview: async () => SIGNED_OUT,
+    accountOverview: async () => told(SIGNED_OUT),
     accountMachines: async () => fake.machines,
     accountMachineRemove: async (id: string) => {
       fake.calls.push(["remove", id]);
@@ -45,7 +51,7 @@ vi.mock("$lib/core", async (original) => ({
     },
     accountSwitch: async (part: "look" | "agentsAndPreferences", on: boolean) => {
       fake.calls.push(["switch", part, on]);
-      return { ...chordAccount.overview, switches: { ...chordAccount.overview.switches, [part]: on } };
+      return told({ ...chordAccount.overview, switches: { ...chordAccount.overview.switches, [part]: on } });
     },
     openUrl: async (url: string) => {
       fake.calls.push(["openUrl", url]);
@@ -56,6 +62,7 @@ vi.mock("$lib/core", async (original) => ({
 function signedIn(fields: Partial<AccountOverview> = {}): AccountOverview {
   return {
     ...SIGNED_OUT,
+    seq: ++seq,
     signedIn: true,
     login: "maja-lind",
     keys: "held",
@@ -103,6 +110,7 @@ describe("the Chord account tab in the settings", () => {
 
 describe("the account card", () => {
   it("signed out, is one card and one button", async () => {
+    adoptOverview(told(SIGNED_OUT));
     render(ChordAccountTab);
     expect(screen.getByTestId("chord-account-name")).toHaveTextContent("Not signed in");
     expect(screen.queryByTestId("chord-account-syncs")).toBeNull();
@@ -112,7 +120,7 @@ describe("the account card", () => {
   });
 
   it("while signing in, offers to cancel", async () => {
-    adoptOverview({ ...SIGNED_OUT, signingIn: true });
+    adoptOverview(told({ ...SIGNED_OUT, signingIn: true }));
     render(ChordAccountTab);
     expect(screen.getByTestId("chord-account-name")).toHaveTextContent("Signing in");
     await fireEvent.click(screen.getByTestId("chord-account-cancel"));
@@ -123,6 +131,7 @@ describe("the account card", () => {
     adoptOverview(signedIn());
     render(ChordAccountTab);
     expect(screen.getByTestId("chord-account-name")).toHaveTextContent("maja-lind");
+    expect(screen.getByTestId("chord-account-login")).toHaveTextContent("maja-lind on GitHub");
     expect(screen.getByTestId("chord-account-state")).toHaveTextContent("Up to date, synced 2 min ago");
     expect(screen.queryByTestId("chord-account-more")).toBeNull();
   });
@@ -142,8 +151,17 @@ describe("the account card", () => {
     render(ChordAccountTab);
     expect(screen.getByTestId("chord-account-state")).toHaveTextContent("Not set up on this machine");
     expect(screen.getByTestId("chord-account-more")).toHaveTextContent("not set up on this machine yet");
+    expect(screen.getByTestId("chord-account-more")).toHaveTextContent("comes in a later version");
+    expect(screen.getByTestId("chord-account-more-sign-out")).toBeInTheDocument();
     expect(screen.queryByTestId("chord-account-syncs")).toBeNull();
     expect(screen.getByTestId("chord-account-machines")).toBeInTheDocument();
+  });
+
+  it("says a machine with no keychain cannot hold the account", () => {
+    adoptOverview(told({ ...SIGNED_OUT, noKeychain: true }));
+    render(ChordAccountTab);
+    expect(screen.getByTestId("chord-account-line")).toHaveTextContent("This machine has no keychain Chord can use");
+    expect(screen.queryByTestId("chord-account-sign-in")).toBeNull();
   });
 
   it("asks before signing out, and signs out on yes", async () => {

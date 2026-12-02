@@ -10,6 +10,7 @@ import {
 } from "$lib/core";
 import { openChordAccount } from "$lib/settings.svelte";
 import { addSource, plugins } from "$lib/plugins.svelte";
+import { waitingWords } from "$lib/accountChanges";
 
 /**
  * The Chord account on this machine, as the core tells it.
@@ -22,16 +23,30 @@ import { addSource, plugins } from "$lib/plugins.svelte";
  * same words.
  */
 
-/** The overview of a machine in no account, which the window holds until
-    the core answers. It is the core module's `SIGNED_OUT`, matched here so
-    the store loads where a test stands in for the seam. */
+/** Whether a build shows the Chord account at all: the dev server's, and
+    a build made with `VITE_CHORD_ACCOUNT=1`. Every way into the account
+    (the status bar's mark, the Settings tab, signing in) is behind it. */
+export function accountWanted(env: { DEV?: boolean; VITE_CHORD_ACCOUNT?: string }): boolean {
+  return env.DEV === true || env.VITE_CHORD_ACCOUNT === "1";
+}
+
+export const ACCOUNT_SHOWN = accountWanted(import.meta.env);
+
+/** The overview the window holds until the core answers: nothing known
+    yet, older than any the core tells. */
 function signedOut(): AccountOverview {
   return {
+    seq: -1,
+    loaded: false,
+    noKeychain: false,
     signedIn: false,
     signingIn: false,
     login: null,
+    name: null,
     picture: null,
+    machineName: "this machine",
     keys: "unknown",
+    keysError: null,
     signInRanOut: false,
     sync: { state: "off" },
     lastSynced: null,
@@ -51,8 +66,15 @@ export const chordAccount = $state({
   machines: null as AccountMachine[] | null,
   /** Why the machines could not be read or one could not be removed. */
   machinesError: null as string | null,
-  /** Why the last sign-in, sign-out or switch did not go through. */
-  error: null as string | null,
+  /** Why the last sign-in, sign-out, switch or dismissal did not go
+      through, worded, with where it is shown. */
+  error: null as AccountError | null,
+  /** Why the last answer to a change, or taking one back, did not go
+      through, shown on the change's row. */
+  rowError: null as { key: string; text: string } | null,
+  /** A sign-in went through in this window and the joining dialog has not
+      been offered for it yet. */
+  joinAfterSignIn: false,
   /** The last sign-out was refused: the account key exists only here. */
   keyNotKept: false,
   /** The question before signing out is open on the Settings page. */
@@ -80,11 +102,22 @@ export const chordAccount = $state({
 });
 
 /** A change from another machine the user answered: what it was, whether
-    it is used here, and where it stood in the list. */
+    it is used here, whether the core laid it, and where it stood in the
+    list. */
 export interface AnsweredChange {
   item: AccountWaiting;
   used: boolean;
+  applied: boolean;
   at: number;
+}
+
+/** What a call to the account was for, which says where its failure is
+    shown and how it is worded. */
+export type AccountErrorAt = "signIn" | "signOut" | "switch" | "met" | "approve" | "decline" | "reopen";
+
+export interface AccountError {
+  at: AccountErrorAt;
+  text: string;
 }
 
 /** One row of the list of changes waiting for a yes: one that waits, or
@@ -114,17 +147,61 @@ function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-/** Takes the core's newest word on the account. */
-export function adoptOverview(overview: AccountOverview) {
+const FAILED: Record<AccountErrorAt, string> = {
+  signIn: "Signing in did not go through.",
+  signOut: "Signing out did not go through.",
+  switch: "The switch did not change.",
+  met: "It could not be put away.",
+  approve: "The change could not be used here.",
+  decline: "The change could not be answered.",
+  reopen: "The answer could not be taken back.",
+};
+
+/** The words of a failure that look like the network. */
+const OFFLINE = /offline|network|connect|resolve|dns|timed? ?out|unreachable|unavailable/i;
+
+/** A failed call in words: what did not happen, then why, plainly where
+    the reason is known and as the core said it otherwise. */
+export function failedWords(at: AccountErrorAt, error: unknown): string {
+  const raw = message(error).trim().replace(/\.$/, "");
+  const why = OFFLINE.test(raw)
+    ? "Chord could not reach your account. Try again once you are online."
+    : raw === ""
+      ? "Try again."
+      : `${raw[0].toUpperCase()}${raw.slice(1)}.`;
+  return `${FAILED[at]} ${why}`;
+}
+
+function failed(at: AccountErrorAt, error: unknown) {
+  chordAccount.error = { at, text: failedWords(at, error) };
+}
+
+/** Takes the core's word on the account when it is newer than the one
+    held: an event and a call's answer can reach the window in either
+    order. Answers whether it was taken. */
+export function adoptOverview(overview: AccountOverview): boolean {
+  const held = chordAccount.overview;
+  if (overview.seq <= held.seq) return false;
+  if (held.loaded && !held.signedIn && overview.signedIn) chordAccount.joinAfterSignIn = true;
   chordAccount.overview = overview;
   if (!overview.signedIn) {
     chordAccount.machines = null;
     chordAccount.signOutAsked = false;
+    chordAccount.joinAfterSignIn = false;
+  } else if (chordAccount.joinAfterSignIn) {
+    // The joining dialog opens by itself once after a sign-in, when the
+    // sync settles on waiting for the choice.
+    const state = overview.sync.state;
+    if (state === "choosing") openJoining();
+    if (state !== "off" && state !== "starting") chordAccount.joinAfterSignIn = false;
   }
+  return true;
 }
 
-/** Follows the account for as long as the window is open. */
+/** Follows the account for as long as the window is open; a build that
+    does not show the account does not follow it. */
 export async function followChordAccount(): Promise<() => void> {
+  if (!ACCOUNT_SHOWN) return () => {};
   chordAccount.offered = loadOffered();
   let stop = () => {};
   try {
@@ -137,13 +214,15 @@ export async function followChordAccount(): Promise<() => void> {
 }
 
 /** Signs in through the browser. The overview tells the window it is
-    signing in, and the answer is the overview once it is done. */
+    signing in, and the answer is the overview once it is done. A sign-in
+    under way is not started again. */
 export async function signIn() {
+  if (chordAccount.overview.signingIn) return;
   chordAccount.error = null;
   try {
     adoptOverview(await core().accountSignIn());
   } catch (error) {
-    chordAccount.error = message(error);
+    failed("signIn", error);
   }
 }
 
@@ -151,7 +230,7 @@ export async function cancelSignIn() {
   try {
     await core().accountSignInCancel();
   } catch (error) {
-    chordAccount.error = message(error);
+    failed("signIn", error);
   }
 }
 
@@ -174,7 +253,7 @@ export async function signOut(): Promise<AccountSignOut | null> {
     if (answer.outcome === "signedOut") adoptOverview(await core().accountOverview());
     return answer;
   } catch (error) {
-    chordAccount.error = message(error);
+    failed("signOut", error);
     return null;
   } finally {
     chordAccount.signingOut = false;
@@ -204,7 +283,7 @@ export async function setPart(part: AccountSyncPart, on: boolean) {
   try {
     adoptOverview(await core().accountSwitch(part, on));
   } catch (error) {
-    chordAccount.error = message(error);
+    failed("switch", error);
   }
 }
 
@@ -292,6 +371,8 @@ export function machineLine(machine: AccountMachine, now: number): string {
 
 /** Where the account stands, as the mark and the pages tell it. */
 export type AccountState =
+  | "loading"
+  | "noKeychain"
   | "signedOut"
   | "signingIn"
   | "signInAgain"
@@ -316,7 +397,7 @@ export type AccountTone = "none" | "quiet" | "warn" | "accent";
 export type AccountIcon = "check" | "turning" | "offline" | "warn" | "info" | "none";
 
 /** What can be done about the state, from the popover and the card. */
-export type AccountAction = "signInAgain" | "review" | "update" | "choose" | null;
+export type AccountAction = "signInAgain" | "cancel" | "review" | "update" | "choose" | "signOut" | null;
 
 export interface AccountSaid {
   state: AccountState;
@@ -333,16 +414,42 @@ export interface AccountSaid {
 }
 
 const KEYS_BODY: Record<"notHere" | "none" | "gone", string> = {
-  notHere:
-    "Your account syncs on another machine, and it is not set up on this one yet. Nothing here is sent until it is.",
-  none: "Syncing is not set up on this machine yet. Nothing here is sent until it is.",
-  gone: "Your account was reset on another machine, so it is not set up on this one yet. Nothing here is sent until it is.",
+  notHere: "Your account syncs on another machine, and it is not set up on this one yet.",
+  none: "Syncing is not set up on this machine yet.",
+  gone: "Your account was reset on another machine, so it is not set up on this one yet.",
 };
+
+/** What a machine without the keys can do now, after why it has none. */
+const NOT_SET_UP_YET =
+  "Setting it up comes in a later version of Chord. Nothing here is sent until then, and you can sign out meanwhile.";
 
 /** Where the account stands and what the mark, the popover and the card
     say of it, the most pressing first. */
 export function said(overview: AccountOverview, now: number): AccountSaid {
   const base = { meta: null, body: null, action: null } as const;
+  if (!overview.loaded)
+    return { ...base, state: "loading", tone: "none", words: null, line: "Reading the account", icon: "none" };
+  if (overview.noKeychain)
+    return {
+      ...base,
+      state: "noKeychain",
+      tone: "quiet",
+      words: null,
+      line: "This machine has no keychain Chord can use",
+      icon: "info",
+      body: "Chord keeps your sign-in in the system's keychain, so the account cannot be used on this machine.",
+    };
+  if (overview.signingIn && overview.signedIn)
+    return {
+      ...base,
+      state: "signingIn",
+      tone: "none",
+      words: null,
+      line: "Signing in",
+      icon: "turning",
+      body: "Finish signing in with GitHub in your browser.",
+      action: "cancel",
+    };
   if (!overview.signedIn) {
     if (overview.signingIn)
       return {
@@ -357,7 +464,7 @@ export function said(overview: AccountOverview, now: number): AccountSaid {
     return { ...base, state: "signedOut", tone: "none", words: null, line: "Not signed in", icon: "none" };
   }
   const sync = overview.sync;
-  const reason = sync.state === "waiting" || sync.state === "stopped" ? sync.reason : null;
+  const reason = (sync.state === "waiting" || sync.state === "stopped" ? sync.reason : null) ?? overview.keysError;
   const last = overview.lastSynced;
   if (overview.signInRanOut || reason === "signInRanOut")
     return {
@@ -367,7 +474,7 @@ export function said(overview: AccountOverview, now: number): AccountSaid {
       words: "Sign in again",
       line: "Syncing is paused here",
       icon: "warn",
-      body: "Your sign-in on this machine has run out. Sign in again to go on syncing. Nothing is lost.",
+      body: "Your sign-in on this machine has run out. Sign in again to go on syncing. Nothing is lost, and what you change meanwhile is sent afterwards.",
       action: "signInAgain",
     };
   if (reason === "removed")
@@ -418,7 +525,8 @@ export function said(overview: AccountOverview, now: number): AccountSaid {
       words: "Not set up",
       line: "Not set up on this machine",
       icon: "info",
-      body: KEYS_BODY[overview.keys === "notHere" || overview.keys === "gone" ? overview.keys : "none"],
+      body: `${KEYS_BODY[overview.keys === "notHere" || overview.keys === "gone" ? overview.keys : "none"]} ${NOT_SET_UP_YET}`,
+      action: "signOut",
     };
   if (sync.state === "choosing")
     return {
@@ -440,7 +548,7 @@ export function said(overview: AccountOverview, now: number): AccountSaid {
       words: `${count} to approve`,
       line: count === 1 ? "1 change waits for your approval" : `${count} changes wait for your approval`,
       icon: "info",
-      body: `${count === 1 ? "A change was" : "Changes were"} made on another machine. ${count === 1 ? "It is" : "They are"} not used here until you approve ${count === 1 ? "it" : "them"}.`,
+      body: waitingWords(overview.waiting),
       action: "review",
     };
   if (reason === "offline")
@@ -452,7 +560,20 @@ export function said(overview: AccountOverview, now: number): AccountSaid {
       line: "Offline",
       meta: last === null ? null : `Last synced ${clock(last)}`,
       icon: "offline",
-      body: "Changes are kept on this machine and sent when you are back online.",
+      body:
+        sync.state === "off"
+          ? "Chord could not reach your account to start syncing here. It tries again when you are back online."
+          : "Changes are kept on this machine and sent when you are back online.",
+    };
+  if (overview.keysError !== null && sync.state === "off")
+    return {
+      ...base,
+      state: "trouble",
+      tone: "quiet",
+      words: "Not syncing",
+      line: "Syncing will try again",
+      icon: "warn",
+      body: "Starting to sync on this machine did not go through. Chord tries again by itself, and nothing is lost.",
     };
   if (sync.state === "waiting" || sync.state === "stopped")
     return {
@@ -487,6 +608,13 @@ export function cardLine(told: AccountSaid): string {
   return told.line;
 }
 
+/** The count of changes waiting, beside the mark's words while another
+    state outranks it; none while the state is the count itself. */
+export function countWords(overview: AccountOverview, told: AccountSaid): string | null {
+  const count = overview.signedIn ? waitingCount(overview) : 0;
+  return count === 0 || told.state === "approve" ? null : `${count} to approve`;
+}
+
 /** The key of a change in the list: its kind and its record. */
 export function changeKey(item: { kind: string; id: string }): string {
   return `${item.kind}:${item.id}`;
@@ -508,24 +636,49 @@ export function waitingRows(waiting: AccountWaiting[], answered: AnsweredChange[
 
 /** Uses a change from another machine here, or keeps this machine's. The
     core answers the overview, without the change once answered, also when
-    the change no longer waited. */
-export async function answerChange(item: AccountWaiting, used: boolean) {
+    the change no longer waited; a yes says whether it was laid. Answers
+    whether it went through. */
+export async function answerChange(item: AccountWaiting, used: boolean): Promise<boolean> {
   const key = changeKey(item);
   const at = waitingRows(chordAccount.overview.waiting, chordAccount.answered).findIndex((row) => row.key === key);
-  chordAccount.error = null;
+  chordAccount.rowError = null;
   chordAccount.answering = key;
   try {
-    adoptOverview(
-      used
-        ? await core().accountApprove(item.kind, item.id, item.digest)
-        : await core().accountDecline(item.kind, item.id, item.digest),
-    );
+    let applied = true;
+    if (used) {
+      const answer = await core().accountApprove(item.kind, item.id, item.digest);
+      applied = answer.applied;
+      adoptOverview(answer.overview);
+    } else {
+      adoptOverview(await core().accountDecline(item.kind, item.id, item.digest));
+    }
     chordAccount.answered = [
       ...chordAccount.answered.filter((done) => changeKey(done.item) !== key),
-      { item, used, at: Math.max(0, at) },
+      { item, used, applied, at: Math.max(0, at) },
     ];
+    return true;
   } catch (error) {
-    chordAccount.error = message(error);
+    chordAccount.rowError = { key, text: failedWords(used ? "approve" : "decline", error) };
+    return false;
+  } finally {
+    chordAccount.answering = null;
+  }
+}
+
+/** Takes back the answer to a change: it waits for a yes again, where it
+    stood in the list. */
+export async function reopenChange(done: AnsweredChange): Promise<boolean> {
+  const item = done.item;
+  const key = changeKey(item);
+  chordAccount.rowError = null;
+  chordAccount.answering = key;
+  try {
+    adoptOverview(await core().accountReopen(item.kind, item.id, item.digest));
+    chordAccount.answered = chordAccount.answered.filter((answered) => changeKey(answered.item) !== key);
+    return true;
+  } catch (error) {
+    chordAccount.rowError = { key, text: failedWords("reopen", error) };
+    return false;
   } finally {
     chordAccount.answering = null;
   }
@@ -609,9 +762,16 @@ export async function chooseJoining(side: "account" | "thisMachine", kept: Accou
   }
 }
 
-/** This machine's name, as the account's machines list it. */
+/** This machine's name, as the core names it in the account. */
 export function thisMachineName(): string {
-  return chordAccount.machines?.find((machine) => machine.current)?.label ?? "this machine";
+  return chordAccount.overview.machineName;
+}
+
+/** Where the account's settings are in use: the one other machine by its
+    name, or the other machines. */
+export function otherMachinesName(): string {
+  const others = (chordAccount.machines ?? []).filter((machine) => !machine.current);
+  return others.length === 1 && others[0].label !== null ? others[0].label : "your other machines";
 }
 
 /** Forgets a name made on two machines apart once the user read that it
@@ -621,7 +781,7 @@ export async function dismissMet(kind: string, id: string) {
   try {
     adoptOverview(await core().accountMetDismiss(kind, id));
   } catch (error) {
-    chordAccount.error = message(error);
+    failed("met", error);
   }
 }
 
@@ -650,6 +810,8 @@ export function reset() {
   chordAccount.machines = null;
   chordAccount.machinesError = null;
   chordAccount.error = null;
+  chordAccount.rowError = null;
+  chordAccount.joinAfterSignIn = false;
   chordAccount.keyNotKept = false;
   chordAccount.signOutAsked = false;
   chordAccount.signingOut = false;

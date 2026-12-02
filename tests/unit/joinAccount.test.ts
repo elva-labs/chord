@@ -33,7 +33,9 @@ function choosing(kinds: string[], clashes: AccountClash[]): AccountOverview {
   return {
     ...SIGNED_OUT,
     signedIn: true,
+    seq: 1,
     login: "maja-lind",
+    machineName: "MacBook Air",
     keys: "held",
     sync: { state: "choosing", kinds, clashes },
   };
@@ -54,7 +56,7 @@ describe("the joining dialog", () => {
     expect(dialog).toHaveTextContent("This machine has its own look, key chords and preferences, and so does your account.");
     const sides = screen.getAllByTestId("join-side");
     expect(sides[0]).toHaveAttribute("aria-checked", "true");
-    expect(sides[0]).toHaveTextContent("This machine's are set aside.");
+    expect(sides[0]).toHaveTextContent("This machine's are kept aside here, unused.");
     expect(sides[0]).not.toHaveTextContent("30 days");
     expect(screen.getByTestId("join-kept")).toHaveTextContent("kept from both");
     await fireEvent.click(sides[1]);

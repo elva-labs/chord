@@ -1,14 +1,17 @@
 <script lang="ts">
   import { initials } from "$lib/chordAccount.svelte";
 
-  /** The account's GitHub picture in a circle, or its login's initials
-      where there is no picture or it does not load. */
+  /** The account's GitHub picture in a circle, or the initials of its
+      name, else of its login, where there is no picture or it does not
+      load. */
   let {
     login,
+    name = null,
     picture,
     size = 16,
     testid,
-  }: { login: string | null; picture: string | null; size?: number; testid?: string } = $props();
+  }: { login: string | null; name?: string | null; picture: string | null; size?: number; testid?: string } =
+    $props();
 
   /** The picture that failed to load, so a new one is tried again. */
   let failed = $state<string | null>(null);
@@ -25,7 +28,7 @@
   {#if shown !== null}
     <img src={shown} alt="" width={size} height={size} onerror={() => (failed = shown)} />
   {:else}
-    <span aria-hidden="true">{initials(login)}</span>
+    <span aria-hidden="true">{initials(name ?? login)}</span>
   {/if}
 </span>
 
@@ -37,8 +40,8 @@
     justify-content: center;
     overflow: hidden;
     border-radius: 50%;
-    background: linear-gradient(135deg, var(--accent), color-mix(in srgb, var(--accent) 45%, var(--ink-3)));
-    color: var(--on-accent, var(--surface));
+    background: linear-gradient(135deg, #f28db6, #7f6bd6);
+    color: #fff;
     font-family: var(--chrome);
     font-weight: 700;
     line-height: 1;

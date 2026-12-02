@@ -14,24 +14,35 @@ vi.mock("$lib/persist", () => ({ persist: () => {} }));
 
 const calls: unknown[][] = [];
 
+/** The core stamps every overview it tells with a higher number. */
+let seq = 0;
+function told(overview: AccountOverview): AccountOverview {
+  return { ...overview, seq: ++seq };
+}
+
 vi.mock("$lib/core", async (original) => ({
   ...(await original<typeof import("$lib/core")>()),
   core: () => ({
     hookStatus: async () => ({ installed: false, settings: "", events: "" }),
     hookStatusMany: async (projects: string[]) => projects.map(() => ({ installed: false, settings: "", events: "" })),
-    accountOverview: async () => SIGNED_OUT,
+    accountOverview: async () => told(SIGNED_OUT),
     accountMachines: async () => [],
     accountApprove: async (kind: string, id: string) => {
       calls.push(["approve", kind, id]);
-      return without(kind, id);
+      return { applied: true, overview: without(kind, id) };
     },
     accountDecline: async (kind: string, id: string) => {
       calls.push(["decline", kind, id]);
       return without(kind, id);
     },
+    accountReopen: async (kind: string, id: string) => {
+      calls.push(["reopen", kind, id]);
+      const item = WAITING.find((change) => change.kind === kind && change.id === id)!;
+      return told({ ...chordAccount.overview, waiting: [...chordAccount.overview.waiting, item] });
+    },
     accountMetDismiss: async (kind: string, id: string) => {
       calls.push(["metDismiss", kind, id]);
-      return { ...chordAccount.overview, met: chordAccount.overview.met.filter((met) => met.id !== id) };
+      return told({ ...chordAccount.overview, met: chordAccount.overview.met.filter((met) => met.id !== id) });
     },
     pluginAdd: async (location: string, reference: string | null) => {
       calls.push(["pluginAdd", location, reference]);
@@ -43,7 +54,7 @@ vi.mock("$lib/core", async (original) => ({
 
 function without(kind: string, id: string): AccountOverview {
   const overview = chordAccount.overview;
-  return { ...overview, waiting: overview.waiting.filter((item) => item.kind !== kind || item.id !== id) };
+  return told({ ...overview, waiting: overview.waiting.filter((item) => item.kind !== kind || item.id !== id) });
 }
 
 const AGENT = { title: "Reviewer", model: null, effort: null, readsOnly: true };
@@ -76,7 +87,7 @@ const WAITING: AccountWaiting[] = [
 ];
 
 function signedIn(fields: Partial<AccountOverview> = {}): AccountOverview {
-  return { ...SIGNED_OUT, signedIn: true, login: "maja-lind", keys: "held", sync: { state: "running" }, lastSynced: Date.now(), ...fields };
+  return { ...SIGNED_OUT, seq: ++seq, signedIn: true, login: "maja-lind", keys: "held", sync: { state: "running" }, lastSynced: Date.now(), ...fields };
 }
 
 beforeEach(() => {
@@ -129,6 +140,20 @@ describe("waiting for your yes", () => {
     expect(calls).toEqual([["decline", "hooks", "main"]]);
     expect(await screen.findByTestId("waiting-answered")).toHaveTextContent("Hooks stay off here");
     expect(screen.getByTestId("waiting-after")).toHaveTextContent("All answered. This list goes away when you close Settings.");
+  });
+
+  it("takes an answer back with Undo, and the change waits again", async () => {
+    adoptOverview(signedIn({ waiting: [WAITING[1]] }));
+    render(ChordAccountTab);
+    await fireEvent.click(screen.getByTestId("waiting-look"));
+    await fireEvent.click(screen.getByTestId("waiting-keep"));
+    await fireEvent.click(await screen.findByTestId("waiting-undo"));
+    expect(calls).toEqual([
+      ["decline", "hooks", "main"],
+      ["reopen", "hooks", "main"],
+    ]);
+    expect(await screen.findByTestId("waiting-row")).toBeInTheDocument();
+    expect(screen.queryByTestId("waiting-answered")).toBeNull();
   });
 
   it("has no list when nothing waits", () => {

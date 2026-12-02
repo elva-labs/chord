@@ -2293,11 +2293,26 @@ export type AccountSyncPart = "look" | "agentsAndPreferences";
 
 /** The Chord account on this machine, as the core tells it. */
 export interface AccountOverview {
+  /** Strictly increasing over the core's overviews, so the newest one
+      wins whichever way it reached the window. */
+  seq: number;
+  /** False until the core first read the keychain: whether anyone is
+      signed in is not known yet. */
+  loaded: boolean;
+  /** This machine has no keychain the core can keep a sign-in in. */
+  noKeychain: boolean;
   signedIn: boolean;
   signingIn: boolean;
   login: string | null;
+  /** The GitHub display name, where the profile has one. */
+  name: string | null;
   picture: string | null;
+  /** The name this machine takes in the account, as Keep both names a
+      copy after it. */
+  machineName: string;
   keys: AccountKeys;
+  /** Why settling this machine's keys last failed; the core tries again. */
+  keysError: AccountReason | null;
   signInRanOut: boolean;
   sync: AccountSync;
   /** When the account's changes were last read since the app started. */
@@ -2315,11 +2330,17 @@ export interface AccountOverview {
 
 /** The overview of a machine in no account. */
 export const SIGNED_OUT: AccountOverview = {
+  seq: 0,
+  loaded: true,
+  noKeychain: false,
   signedIn: false,
   signingIn: false,
   login: null,
+  name: null,
   picture: null,
+  machineName: "this machine",
   keys: "unknown",
+  keysError: null,
   signInRanOut: false,
   sync: { state: "off" },
   lastSynced: null,
@@ -2349,6 +2370,13 @@ export interface AccountMachine {
 export type AccountSignOut =
   | { outcome: "signedOut"; removed: boolean; revoked: boolean }
   | { outcome: "keyNotKept" };
+
+/** How an approval went: `applied` is false when the change no longer
+    waited, so nothing was laid here. */
+export interface AccountApproved {
+  applied: boolean;
+  overview: AccountOverview;
+}
 
 /** What the user keeps of one clash when joining. */
 export interface AccountKept {
@@ -2879,16 +2907,19 @@ export interface Core {
   accountSignInCancel(): Promise<void>;
   accountSignOut(): Promise<AccountSignOut>;
   accountMachines(): Promise<AccountMachine[]>;
-  /** Removes another machine, and answers the machines left. */
+  /** Removes another machine, and answers the machines left. Refuses this
+      machine. */
   accountMachineRemove(id: string): Promise<AccountMachine[]>;
   accountSwitch(part: AccountSyncPart, on: boolean): Promise<AccountOverview>;
   /** Answers the joining choice: `side` for the single records, and what
       to keep of each clash, both kept for one left out. */
   accountChoose(side: "account" | "thisMachine", kept: AccountKept[]): Promise<AccountOverview>;
   /** Approving or declining a change that no longer waits answers the
-      overview as it is. */
-  accountApprove(kind: string, id: string, digest: string): Promise<AccountOverview>;
+      overview as it is; an approval says whether it laid the change. */
+  accountApprove(kind: string, id: string, digest: string): Promise<AccountApproved>;
   accountDecline(kind: string, id: string, digest: string): Promise<AccountOverview>;
+  /** Takes back the answer to the change of `digest`, which waits again. */
+  accountReopen(kind: string, id: string, digest: string): Promise<AccountOverview>;
   accountMetDismiss(kind: string, id: string): Promise<AccountOverview>;
   /** The account overview changed. */
   onAccountChanged(handler: (overview: AccountOverview) => void): Promise<() => void>;
@@ -3491,9 +3522,11 @@ const tauriCore: Core = {
   accountSwitch: (part, on) => invoke<AccountOverview>("account_switch", { part, on }),
   accountChoose: (side, kept) => invoke<AccountOverview>("account_choose", { side, kept }),
   accountApprove: (kind, id, digest) =>
-    invoke<AccountOverview>("account_approve", { kind, id, digest }),
+    invoke<AccountApproved>("account_approve", { kind, id, digest }),
   accountDecline: (kind, id, digest) =>
     invoke<AccountOverview>("account_decline", { kind, id, digest }),
+  accountReopen: (kind, id, digest) =>
+    invoke<AccountOverview>("account_reopen", { kind, id, digest }),
   accountMetDismiss: (kind, id) => invoke<AccountOverview>("account_met_dismiss", { kind, id }),
   async onAccountChanged(handler) {
     return listen<AccountOverview>(ACCOUNT_CHANGED, (event) => handler(event.payload));
@@ -4003,6 +4036,9 @@ const detachedCore: Core = {
     throw new Error("no core");
   },
   async accountDecline() {
+    throw new Error("no core");
+  },
+  async accountReopen() {
     throw new Error("no core");
   },
   async accountMetDismiss() {

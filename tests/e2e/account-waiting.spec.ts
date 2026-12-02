@@ -196,4 +196,23 @@ test.describe("changes waiting for a yes", () => {
     await expect(page.getByTestId("settings-chord-account")).toBeVisible();
     await expect(page.getByTestId("account-waiting")).toHaveCount(0);
   });
+
+  test("hands the keyboard on as it answers, and Undo puts a change back", async ({ page }) => {
+    await page.getByTestId("account-offer-look").click();
+    const rows = page.getByTestId("waiting-row");
+    await rows.nth(0).getByTestId("waiting-look").click();
+    await expect(page.getByTestId("waiting-close")).toBeFocused();
+    await page.getByTestId("waiting-keep").click();
+    await expect(rows.nth(0).getByTestId("waiting-look")).toBeFocused();
+    const done = page.getByTestId("waiting-answered");
+    await expect(done).toHaveCount(1);
+    await done.getByTestId("waiting-undo").click();
+    await expect.poll(() => accountCalls(page)).toEqual([
+      ["decline", "agent", "reviewer", "d-reviewer"],
+      ["reopen", "agent", "reviewer", "d-reviewer"],
+    ]);
+    await expect(done).toHaveCount(0);
+    await expect(rows).toHaveCount(3);
+    await expect(page.getByTestId("account-mark-words")).toHaveText("3 to approve");
+  });
 });
