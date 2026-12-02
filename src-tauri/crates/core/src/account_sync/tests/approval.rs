@@ -283,3 +283,36 @@ fn joining_with_a_differing_single_record_takes_no_agent_unapproved() {
     assert!(titles(&b).is_empty());
     assert_eq!(b.engine.waiting().unwrap().len(), 1);
 }
+
+#[test]
+fn with_four_machines_a_second_pull_sees_an_agent_pushed_just_before() {
+    let world = World::new();
+    let machines: Vec<_> = (2..=5)
+        .map(|device| world.machine(device).started(T0 + u64::from(device)))
+        .collect();
+    let (a, b, c, d) = (&machines[0], &machines[1], &machines[2], &machines[3]);
+    a.send(json!({ "agents": [agent("Scout", "One.")] }), T0 + 100);
+    c.send(json!({ "agents": [agent("Ranger", "One.")] }), T0 + 200);
+    d.send(json!({ "agents": [agent("Pilot", "One.")] }), T0 + 300);
+    b.engine.pull(T0 + 6_000).unwrap();
+    a.engine.pull(T0 + 6_100).unwrap();
+    a.send(json!({ "agents": [agent("Scout", "Two.")] }), T0 + 7_000);
+    b.engine.pull(T0 + 13_000).unwrap();
+    let waiting = b.engine.waiting().unwrap();
+    let names: Vec<_> = waiting.iter().map(|one| one.name.as_deref()).collect();
+    assert_eq!(
+        names,
+        [Some("Ranger"), Some("Pilot"), Some("Scout")],
+        "in the order the changes were made"
+    );
+    let scout = &waiting[2];
+    assert_eq!(scout.at, Some(T0 + 7_000));
+    assert_eq!(
+        scout.incoming.as_ref().unwrap()["description"],
+        json!("Two.")
+    );
+    assert_eq!(
+        b.state().mirror("agent", &scout.id).unwrap().version,
+        world.named("agent", &scout.id).unwrap().version
+    );
+}
