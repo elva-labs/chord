@@ -273,19 +273,6 @@ pub(crate) fn rotate_with(
 /// Seals the account key to a device's DXK with HPKE base mode,
 /// DHKEM(X25519, HKDF-SHA256), HKDF-SHA256 and ChaCha20-Poly1305, and no
 /// associated data. The plaintext is the key's 16 bytes.
-/// [`seal_key`] with the system's randomness, for tests that seal a key
-/// of their own.
-#[cfg(test)]
-pub(crate) fn seal_key_to(
-    key: &AccountKey,
-    account: &Id,
-    device: &Id,
-    dxk: &Key,
-    to: u32,
-) -> Result<SealedAccountKey, Error> {
-    seal_key(&mut rng::os(), key, account, device, dxk, to)
-}
-
 fn seal_key(
     rng: &mut impl CryptoRng,
     key: &AccountKey,
@@ -311,6 +298,19 @@ fn seal_key(
         enc: Bytes::from(enc.to_bytes().to_vec()),
         ciphertext: Bytes::from(ciphertext),
     })
+}
+
+/// [`seal_key`] with the system's randomness, for tests that seal a key
+/// of their own.
+#[cfg(test)]
+pub(crate) fn seal_key_to(
+    key: &AccountKey,
+    account: &Id,
+    device: &Id,
+    dxk: &Key,
+    to: u32,
+) -> Result<SealedAccountKey, Error> {
+    seal_key(&mut rng::os(), key, account, device, dxk, to)
 }
 
 /// Where a verified chain of rotation statements ends.
