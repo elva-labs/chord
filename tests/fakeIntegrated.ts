@@ -546,7 +546,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
     filesBack: false,
     restartsOnGoingBack: false,
     goesOnAfterLimit: false,
-    goesOnFromNotes: false,
+    goesOnFromNotes: true,
     hasProfiles: false,
     listsModels: true,
     defaultModelOnly: false,

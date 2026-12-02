@@ -105,10 +105,10 @@ pub(crate) const ANTIGRAVITY_MODES: &[PermissionMode] = &[
 /// moved home the login keychain is not found at all.
 ///
 /// Of the capabilities, `mints_own_id`, `resumable`, `integrated`, `acp`,
-/// `titles`, `turn_models`, `commands`, `lists_models` and `heard` are true,
-/// `heard` only off Windows, where Chord installs no hooks for it, as
-/// [`crate::antigravity_install`] says, and `send_now` steers. Every other
-/// is false, or the side [`Caps::NONE`] takes:
+/// `titles`, `turn_models`, `commands`, `lists_models`, `goes_on_from_notes`
+/// and `heard` are true, `heard` only off Windows, where Chord installs no
+/// hooks for it, as [`crate::antigravity_install`] says, and `send_now`
+/// steers. Every other is false, or the side [`Caps::NONE`] takes:
 ///
 /// - It mints a fresh conversation's id. Chord's `SessionStart` hook tells
 ///   it with the first prompt, and the terminal's watch hands it to the
@@ -142,9 +142,12 @@ pub(crate) const ANTIGRAVITY_MODES: &[PermissionMode] = &[
 /// - Its records are read: the past conversations of a project and their
 ///   titles from its index, each conversation's history, with the model
 ///   each turn ran on, from its readable record, and the account's usage
-///   limits from its `/usage` command. They do not judge whether a cold
-///   conversation goes on from its notes, so `goes_on_from_notes` is false
-///   and one is always taken up whole.
+///   limits from its `/usage` command. The readable record also says how
+///   large the context was and when it rested, so a cold and large
+///   conversation goes on from its notes and `goes_on_from_notes` is true.
+/// - Its agents are read, as [`crate::agents::ANTIGRAVITY_AGENTS`] says:
+///   those of the project's `.agents/agents`, then its own under
+///   `config/agents` in its folder, for the user to pick one for a session.
 /// - In a terminal no mode, usage per turn or subagent is read of it,
 ///   since its hooks and its records say none of them.
 /// - It names the terminal by its state, which is no name the user gave, so
@@ -171,6 +174,7 @@ pub static ANTIGRAVITY_HARNESS: Harness = Harness {
         turn_models: true,
         commands: true,
         lists_models: true,
+        goes_on_from_notes: true,
         send_now: SendNow::Steers,
         heard: !cfg!(windows),
         ..Caps::NONE
@@ -425,6 +429,10 @@ impl AgentAdapter for Antigravity {
 
     fn records(&self) -> Option<&'static dyn crate::records::Records> {
         Some(&crate::records::ANTIGRAVITY_RECORDS)
+    }
+
+    fn agents(&self) -> Option<&'static dyn crate::agents::Agents> {
+        Some(&crate::agents::ANTIGRAVITY_AGENTS)
     }
 
     fn limits(&self) -> Option<&'static dyn crate::limits::Reader> {

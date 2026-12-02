@@ -315,6 +315,12 @@ pub fn title_of(dir: &Path, id: &str) -> Option<String> {
     rows(dir, Some(id)).first().and_then(Row::name)
 }
 
+/// Whether the folder Antigravity CLI keeps each conversation's records
+/// in is there under `dir` and can be read.
+pub fn conversations_kept(dir: &Path) -> bool {
+    std::fs::read_dir(dir.join(CLI_DIR).join("brain")).is_ok()
+}
+
 /// Where Antigravity CLI writes the readable record of a conversation,
 /// under `dir`, its folder in the home. None for an id that is not one
 /// name of a folder, which could reach outside its folder.

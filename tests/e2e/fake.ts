@@ -1028,6 +1028,18 @@ export async function installFakeCore(
           if (w.__codexModels === undefined) throw new Error("codex: command not found");
           return { models: w.__codexModels };
         },
+        antigravityModels: async (project: string) => {
+          // A test puts the models Antigravity CLI lists in
+          // __antigravityModels, and reads what was asked in
+          // __antigravityModelsAsked. With none, it is not on the machine.
+          const w = window as unknown as {
+            __antigravityModels?: { value: string; name: string | null; efforts: string[] }[];
+            __antigravityModelsAsked?: unknown[];
+          };
+          (w.__antigravityModelsAsked ??= []).push({ project });
+          if (w.__antigravityModels === undefined) throw new Error("agy: command not found");
+          return { models: w.__antigravityModels };
+        },
         codexProfiles: async (project: string, configDir?: string) => {
           // A test puts the profiles each Codex home holds in
           // __codexProfiles, by directory, and reads what was asked in

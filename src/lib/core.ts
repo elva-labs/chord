@@ -1039,6 +1039,14 @@ export interface CodexModels {
   models: { value: string; name: string; isDefault?: boolean }[];
 }
 
+/** The models Antigravity CLI offers its login, in the order it lists
+    them: each family by the name a conversation offers it by, with the
+    efforts it takes from the least to the most, none for a model that
+    takes none. */
+export interface AntigravityModels {
+  models: { value: string; name: string | null; efforts: string[] }[];
+}
+
 /** Whose usage limits `accountLimits` asks for: the agent's account whose
     configuration directory is given, or the agent's own, on the machine
     `project` is on. With `read` the machine reads them first where a read
@@ -1826,10 +1834,11 @@ export interface OwnAgent {
 
 /** An agent the user installed for a harness, read where the harness keeps
     it and never written: Claude Code's under the account (`claude`) or in
-    the project (`project`), or one of Codex's roles (`codex`). `text` is
-    what a session is told, and `path` the file it came from. */
+    the project (`project`), one of Codex's roles (`codex`), or Antigravity
+    CLI's, in the project or its own folder (`antigravity`). `text` is what
+    a session is told, and `path` the file it came from. */
 export interface InstalledAgent {
-  source: "claude" | "project" | "codex";
+  source: "claude" | "project" | "codex" | "antigravity";
   name: string;
   description: string;
   model: string | null;
@@ -2373,6 +2382,10 @@ export interface Core {
       second or two. Rejects where Codex cannot be started or will not list
       them. */
   codexModels(project: string, configDir?: string): Promise<CodexModels>;
+  /** The models Antigravity CLI offers the user's own login, read by an
+      `agy` of the core's own on the project's machine. Rejects where it is
+      not there, not signed in, or will not list them. */
+  antigravityModels(project: string): Promise<AntigravityModels>;
   /** The Codex profiles in the Codex home of the account whose
       configuration directory is `configDir`, on the project's machine, by
       name. */
@@ -3063,6 +3076,7 @@ const tauriCore: Core = {
   installedAgents: (project, account) =>
     invoke<InstalledAgent[]>("installed_agents", { project, account }),
   codexModels: (project, configDir) => invoke<CodexModels>("codex_models", { project, configDir }),
+  antigravityModels: (project) => invoke<AntigravityModels>("antigravity_models", { project }),
   codexProfiles: (project, configDir) =>
     invoke<CodexProfile[]>("codex_profiles", { project, configDir }),
   accountLimits: (options) =>
@@ -3536,6 +3550,9 @@ const detachedCore: Core = {
     return [];
   },
   async codexModels() {
+    throw new Error("not connected to Chord's core");
+  },
+  async antigravityModels() {
     throw new Error("not connected to Chord's core");
   },
   async codexProfiles() {

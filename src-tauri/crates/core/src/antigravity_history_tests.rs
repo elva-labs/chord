@@ -531,3 +531,144 @@ fn only_a_call_of_a_server_s_tool_is_named_as_one() {
         assert_eq!(mcp_call(name, &call("chord", "show")), None, "{name}");
     }
 }
+
+/// Sets when a record last changed, in seconds since the epoch.
+fn changed_at(path: &Path, seconds: u64) {
+    std::fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds))
+        .unwrap();
+}
+
+/// 2026-12-01T09:00:00Z, in seconds since the epoch.
+const NINE: u64 = 1_796_115_600;
+
+#[test]
+fn the_context_is_what_the_last_counted_step_read_and_wrote() {
+    let (_dir, path) = record(
+        "agy-standing",
+        &lines(&[
+            user(0, "2026-12-01T09:00:00Z", "Go."),
+            model(
+                1,
+                "2026-12-01T09:00:01Z",
+                json!({"tool_calls": [{"name": "list_dir", "args": {}}]}),
+            ),
+            result(2, "2026-12-01T09:00:02Z", "DONE", "a b"),
+            model(
+                3,
+                "2026-12-01T09:00:03Z",
+                json!({"content": "Done.", "input_tokens": 5000, "cache_read_tokens": 120000, "output_tokens": 300}),
+            ),
+            json!({"step_index": 4, "type": "SYSTEM_MESSAGE", "created_at": "2026-12-01T09:00:09Z", "content": "a note"}),
+        ]),
+        "{\"step_index\":5,",
+    );
+    changed_at(&path, NINE);
+    let standing = standing(&path).unwrap();
+    assert_eq!(standing.context, 125_300);
+    assert_eq!(standing.at, (NINE + 9) * 1000, "the last step's time");
+    assert!(standing.hour);
+    changed_at(&path, NINE + 60);
+    assert_eq!(
+        standing_at(&path),
+        (NINE + 60) * 1000,
+        "the record's last change where it is later"
+    );
+}
+
+fn standing_at(path: &Path) -> u64 {
+    standing(path).unwrap().at
+}
+
+#[test]
+fn a_record_with_no_counts_says_nothing_of_how_it_stands() {
+    let (_dir, path) = record(
+        "agy-standing-none",
+        &lines(&[
+            user(0, "2026-12-01T09:00:00Z", "Go."),
+            json!({"step_index": 1, "type": "PLANNER_RESPONSE", "created_at": "2026-12-01T09:00:01Z", "content": "Hm."}),
+        ]),
+        "not json\n",
+    );
+    assert_eq!(standing(&path), None);
+    assert_eq!(standing(&path.with_file_name("absent.jsonl")), None);
+}
+
+#[test]
+fn the_user_s_words_and_the_model_s_are_quoted_and_nothing_else() {
+    let (_dir, path) = record(
+        "agy-said",
+        &lines(&[
+            user(0, "2026-12-01T09:00:00Z", "First."),
+            model(
+                1,
+                "2026-12-01T09:00:01Z",
+                json!({"content": "One.", "thinking": "hidden"}),
+            ),
+            user(2, "2026-12-01T09:00:02Z", "Second."),
+            model(
+                3,
+                "2026-12-01T09:00:03Z",
+                json!({"content": "Looking.", "tool_calls": [{"name": "list_dir", "args": {}}]}),
+            ),
+            result(4, "2026-12-01T09:00:04Z", "DONE", "tool output"),
+            model(5, "2026-12-01T09:00:05Z", json!({"content": "Two."})),
+            user(6, "2026-12-01T09:00:06Z", "Third."),
+            model(7, "2026-12-01T09:00:07Z", json!({"content": "   "})),
+        ]),
+        "",
+    );
+    assert_eq!(first_said(&path).as_deref(), Some("First."));
+    let said: Vec<(bool, String)> = last_said(&path, 2)
+        .into_iter()
+        .map(|said| (said.user, said.text))
+        .collect();
+    assert_eq!(
+        said,
+        [
+            (true, "Second.".to_string()),
+            (false, "Looking.\n\nTwo.".to_string()),
+            (true, "Third.".to_string()),
+        ]
+    );
+}
+
+#[test]
+fn a_failed_model_step_is_never_quoted_as_the_model_s_words() {
+    let blocked = json!({"status": "ERROR", "content": "one\ntwo\nthr"});
+    let (_dir, path) = record(
+        "agy-said-failed",
+        &lines(&[
+            user(0, "2026-12-01T09:00:00Z", "Count."),
+            model(1, "2026-12-01T09:00:01Z", blocked.clone()),
+            model(2, "2026-12-01T09:00:02Z", json!({"content": "One\nTwo"})),
+            user(3, "2026-12-01T09:00:03Z", "Again."),
+            model(4, "2026-12-01T09:00:04Z", blocked),
+        ]),
+        "",
+    );
+    let said: Vec<(bool, String)> = last_said(&path, 2)
+        .into_iter()
+        .map(|said| (said.user, said.text))
+        .collect();
+    assert_eq!(
+        said,
+        [
+            (true, "Count.".to_string()),
+            (false, "One\nTwo".to_string()),
+            (true, "Again.".to_string()),
+        ]
+    );
+}
+
+#[test]
+fn a_briefing_names_the_whole_record_where_it_is_there() {
+    let (_dir, path) = record("agy-searched", &[], "");
+    assert_eq!(searched(&path), path);
+    let full = path.with_file_name(FULL);
+    std::fs::write(&full, "").unwrap();
+    assert_eq!(searched(&path), full);
+}

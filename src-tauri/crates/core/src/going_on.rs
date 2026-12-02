@@ -5,10 +5,10 @@
 //! price, and written to the cache again where that is charged, which for
 //! a long one is far more than a fresh conversation costs. A Claude Code
 //! conversation is judged from its transcript, a Codex one from its
-//! rollout. So a cold and large one goes on as a
-//! fresh conversation, given its brief and the list of its notes, how it
-//! began, its last exchanges word for word, and where its transcript is,
-//! to be searched for a detail and never read whole. A warm or small one
+//! rollout, an Antigravity CLI one from its readable record. So a cold and
+//! large one goes on as a fresh conversation, given its brief and the list
+//! of its notes, how it began, its last exchanges word for word, and where
+//! its transcript is, to be searched for a detail and never read whole. A warm or small one
 //! is resumed whole, as is any the user asks to have whole. A conversation
 //! the window takes up by itself once a usage limit resets goes on from
 //! its notes whatever its size and however long it rested.
@@ -362,6 +362,27 @@ pub fn judge_rollout(
         (
             crate::codex_rollout::first_said(rollout),
             crate::codex_rollout::last_said(rollout, EXCHANGES),
+        )
+    })
+}
+
+/// How an Antigravity CLI conversation is taken up again, from its
+/// readable record: as [`judge_rollout`] takes a Codex one up, with the
+/// readings [`crate::antigravity_history::standing`] takes where the CLI
+/// does not say. The briefing names the record that holds every step whole.
+/// A record that does not say how the conversation stands is resumed whole.
+pub fn judge_transcript(
+    transcript: &Path,
+    notes: impl FnOnce(Option<i64>) -> Option<String>,
+    now: u64,
+    always: bool,
+) -> GoingOn {
+    let standing = crate::antigravity_history::standing(transcript);
+    let searched = crate::antigravity_history::searched(transcript);
+    decided(&searched, standing, notes, now, always, false, || {
+        (
+            crate::antigravity_history::first_said(transcript),
+            crate::antigravity_history::last_said(transcript, EXCHANGES),
         )
     })
 }

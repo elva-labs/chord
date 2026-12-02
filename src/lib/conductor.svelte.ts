@@ -115,6 +115,7 @@ import { screen, takesPaste } from "$lib/screens";
 import {
   conversationOf,
   effortRunsAt,
+  effortScale,
   handleOf,
   linkOf,
   notesFrom,
@@ -132,6 +133,7 @@ import { defaultModelOf } from "$lib/lastChosen.svelte";
 import { failureOnScreen, type Failure } from "$lib/turnFailure";
 import { agentNote, atWorkLine, holdsAgentNote, holdsUnansweredNote, OUTCOME_ASK, OUTCOME_ASK_TERMINAL, REPORTS_HEAD, stillOutLine } from "$lib/instructions";
 import { agentByKey, agentByTitle, agentEfforts, allAgents, loadInstalled, type Agent } from "$lib/agents.svelte";
+import { askCatalog, catalogsOf } from "$lib/modelCatalog.svelte";
 import { startAs, startAtOwnEffort } from "$lib/sessionAgents.svelte";
 import { nameKeptBy, outsideCaller, outsideFolder, senderOf, startersFrom } from "$lib/senders.svelte";
 import { pluginMark, pluginStarted, pluginStartOf } from "$lib/pluginStarts.svelte";
@@ -2936,6 +2938,7 @@ async function startFitted(
       }
     : null;
   const beyond = fit?.beyond ?? null;
+  if (wantsCatalog(request, agent)) await askCatalog(agent, project, hostOf(project));
   const asked = effortAsked(request, agent);
   if (asked !== null && typeof asked === "object") return refused(asked.refusal);
   if (kindFor(agent) === "terminal" && runsShell(oneLine(prompt))) return refused(SHELL_PROMPT);
@@ -3107,6 +3110,13 @@ async function startFitted(
   );
 }
 
+/** Whether a start or a resume names an effort on a harness whose efforts
+    only its list of models says, so the list is read first where none has
+    been heard. */
+function wantsCatalog(request: ConductRequest, agent: HarnessId): boolean {
+  return text(request, "effort") !== null && kindFor(agent) !== "terminal" && agentEfforts(agent).length === 0;
+}
+
 /** The effort a start or a resume names for `agent`'s session, or null
     where it names none, or why it is refused: a terminal takes none, and a
     name the harness has no effort of is refused with the ones it has. */
@@ -3118,10 +3128,23 @@ function effortAsked(request: ConductRequest, agent: HarnessId): string | { refu
       refusal: `${harnessLabel(agent)} runs in a terminal here, which takes no effort from a start: start it on a harness that runs as a conversation, or leave the effort out.`,
     };
   const effort = named.toLowerCase();
-  const names = agentEfforts(agent);
+  const names = harnessEfforts(agent);
+  if (names.length === 0)
+    return {
+      refusal: `${harnessLabel(agent)} has not said which efforts its models take, so the session cannot be started at one: leave the effort out.`,
+    };
   if (!names.includes(effort))
     return { refusal: `${quoted(named)} is no effort on ${harnessLabel(agent)}. The efforts are ${names.join(", ")}.` };
   return effort;
+}
+
+/** The efforts a start or a resume may name on `agent`: those the
+    settings offer on Claude Code and Codex, else every effort a model of
+    the harness's list takes, from the least to the most. */
+function harnessEfforts(agent: HarnessId): string[] {
+  const fixed = agentEfforts(agent);
+  if (fixed.length > 0) return fixed;
+  return effortScale(catalogsOf(agent).map((model) => ({ efforts: [...(model.efforts ?? [])] })));
 }
 
 /** What a start answers of the effort it named: where the session runs,
@@ -3676,6 +3699,7 @@ async function resumeSession(
     return refused(
       `Session ${id} ran for the step ${quoted(at.step)}, which the workflow ${quoted(flow.workflow.name)} no longer has. The steps are ${stepsText(flow.workflow)}. Start a new session for the step its work is in now.`,
     );
+  if (wantsCatalog(request, agent)) await askCatalog(agent, project, hostOf(project));
   const asked = effortAsked(request, agent);
   if (asked !== null && typeof asked === "object") return refused(asked.refusal);
   let model = text(request, "model");
