@@ -74,7 +74,7 @@ A row reads `New session` until something names it: the harness's title, a name 
 
 ## Accounts
 
-With [accounts](settings.md#accounts) set up, each project runs under one, named on its header, and a new session can be started under another. See [accounts](reference/sessions.md#accounts).
+With [accounts](settings.md#agent-accounts) set up, each project runs under one, named on its header, and a new session can be started under another. See [accounts](reference/sessions.md#accounts).
 
 ## Notes
 

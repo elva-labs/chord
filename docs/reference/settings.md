@@ -529,7 +529,7 @@ them.
 Under them, the agents the user installed for the harnesses in the active
 project are listed under where each was found. From Claude Code reads the
 Markdown files in the `agents` folder of the configuration directory of
-the project's [account](#accounts), and From this project those in the
+the project's [account](#agent-accounts), and From this project those in the
 project's `.claude/agents`: a file's frontmatter gives the name, the
 description and the model, and its body how it works; one whose `tools`
 name only tools that read, Read, Grep, Glob, LS, NotebookRead, WebFetch,
@@ -772,15 +772,23 @@ About is a small window of its own over the main window, with the mark, which dr
 
 ## Chord account
 
-The Chord account is optional and signed in with GitHub through the browser. It keeps the look (the theme, palette, fonts, background and custom styles) and the agents and preferences (agents, teams, workflows, settings, hooks, key chords and which plugins are on) the same on every machine signed in to it. Everything is encrypted on the machine before it is sent, so the server cannot read it. A machine syncs once it holds the account's keys; a machine signed in without them says it is not set up yet.
+The Chord account is optional and signed in with GitHub through the browser. It keeps the look (the theme, palette, fonts, background and custom styles) and the agents and preferences (agents, teams, workflows, settings, hooks, key chords and which plugins are on) the same on every machine signed in to it. What syncs is encrypted on the machine before it is sent.
 
-The Chord account tab shows who is signed in and where the sync stands, a switch for each of the two parts, and the account's machines with the platform, the Chord version and when each was last seen. Another machine can be removed from there, after a question in its row. A part last saved by a newer Chord is read only here, with a way to update. A custom style sheet over 96 KiB stays on the machine while the rest of the look syncs. Sign out asks first, and is refused while the account key exists only on this machine.
+The account shows only in a development build and in a build made with `VITE_CHORD_ACCOUNT=1`. In any other build there is no mark, no tab and no way to sign in, and the app does not follow the account.
 
-The mark at the right end of the status bar is a person in outline signed out and the account's picture signed in. It has words beside it only while sync is not happening or something waits for you: Offline, Sign in again, a count of changes to approve, Update to sync, Not set up. A turning ring shows while it syncs. Its popover says who is signed in and where the sync stands, and leads to the Chord account tab.
+A machine syncs once it holds the account's keys. This version of Chord does not make the keys or bring them to a new machine, so a machine signed in without them syncs nothing: the tab and the mark say it is not set up on this machine, that setting it up comes in a later version, and offer Sign out. The sign-in is kept in the system's keychain; on a machine with no keychain Chord can use, the tab says so and offers no sign-in. When the machine cannot reach the account to start syncing, it says so and tries again by itself.
 
-## Accounts
+The Chord account tab shows the account's GitHub name, or its login where it has none, with the login under it, and where the sync stands. Under that come the changes from other machines that wait for a yes, a switch for each of the two parts, the names made on two machines apart and merged into one, and the account's machines with the platform, the Chord version and when each was last seen. Another machine can be removed from there, after a question in its row; this machine cannot. A part last saved by a newer Chord is read only here, with Update Chord on its row. A custom style sheet over 96 KiB stays on the machine while the rest of the look syncs. Sign out asks first, and is refused while the account key exists only on this machine.
 
-The Agent accounts tab. An account is a login kept apart from the others. Claude Code keeps its
+A change made on another machine to an agent, a team, a workflow, the hooks or the plugins waits for a yes before it is used here. Each waits as a row that Look opens to the change itself, with the answer to use it here and the answer to keep this machine's. An answered row says what was kept and offers Undo, which puts the change back to wait, until Settings closes. Once per new change, an offer over the session says what waits and from which machine.
+
+Signing in on a machine that has settings of its own, when the account has others, opens a dialog once: which settings go on, the account's or this machine's, and for each name both sides use for different things, which to keep, or both, with this machine's copy renamed after the machine.
+
+The mark at the right end of the status bar is a person in outline signed out, the account's picture signed in, greyed while offline, and a plain disc until the app has read the keychain. It has words beside it only while sync is not happening or something waits: Offline, Sign in again, a count of changes to approve, Update to sync, Choose to sync, Not set up. The count stays beside any other words until nothing waits. A turning ring shows while it syncs. Its popover names the account and where the sync stands, with the way out of a state that has one, and leads to the Chord account tab.
+
+## Agent accounts
+
+An agent account is a login kept apart from the others. Claude Code keeps its
 login, its settings and its past sessions in a configuration directory,
 `~/.claude` unless `CLAUDE_CONFIG_DIR` names another; Codex keeps its own
 in a home, `~/.codex` unless `CODEX_HOME` names another, as an absolute
