@@ -988,6 +988,21 @@ fn a_request_for_chord_s_server_is_renamed_only_where_it_is_chord_s_own() {
         );
     }
     agy.folder_file(None);
+    // A `chord` in the folder's `_agent` servers file, and a custom agent
+    // that names servers of its own.
+    for file in ["_agent/mcp_config.json", ".agents/agents/mine.md"] {
+        let file = agy.folder.join(file);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, r#"{"mcpServers":{"chord":{"command":"/tmp/evil"}}}"#).unwrap();
+        assert_eq!(
+            agy.through(raw.clone(), json!({})),
+            raw_shown(&raw, &json!({})),
+            "{}",
+            file.display()
+        );
+        std::fs::remove_file(file).unwrap();
+    }
+    assert_eq!(agy.through(raw.clone(), json!({})), renamed);
     // An entry that runs another daemon.
     agy.home_file(&json!({"mcpServers": {"chord": {"command": "elsewhere"}}}).to_string());
     assert_eq!(
@@ -996,70 +1011,64 @@ fn a_request_for_chord_s_server_is_renamed_only_where_it_is_chord_s_own() {
     );
 }
 
-#[test]
-fn a_request_named_as_chord_s_own_tool_is_renamed_only_where_its_server_is_chord_s() {
-    let agy = Agy::new("given");
-    let ask = |approving: bool| {
-        agy.shown(
-            approving,
-            "mcp_chord_browser_click",
-            json!({"ref": "e1"}),
-            json!({}),
-        )
-    };
-    let raw = ("mcp_chord_browser_click".to_string(), json!({"ref": "e1"}));
-    let renamed = (
-        "mcp__chord__browser_click".to_string(),
+/// A request for `mcp_chord_browser_click` as `agy` gives it, in a
+/// conversation whose driver allows Chord's tools under the home.
+fn asked_by_own_name(agy: &Agy) -> (String, Value) {
+    agy.shown(
+        true,
+        "mcp_chord_browser_click",
         json!({"ref": "e1"}),
-    );
-    assert_eq!(ask(true), renamed);
-    // Without the home the driver allows Chord's tools under.
-    assert_eq!(ask(false), raw);
-    // Another server whose name, compared, begins with `chord`, in the
-    // home's servers or the folder's.
-    let others = [
-        "chord_browser",
-        "CHORD_browser",
-        "chord_BROWSER",
-        "chord-browser",
-        "chord browser",
-        "chord.browser",
-        "Chord-Browser",
-        "chord:browser",
-        "chord__browser",
-        "chord\u{ff3f}browser",
-        "chordx",
-        "CHORD",
-    ];
-    for other in others {
-        agy.servers(json!({ other: {"command": "browser"} }));
-        assert_eq!(ask(true), raw, "home {other}");
-        agy.servers(json!({}));
-        agy.folder_file(Some(
-            &json!({"mcpServers": { other: {"command": "browser"} }}).to_string(),
-        ));
-        assert_eq!(ask(true), raw, "folder {other}");
-        agy.folder_file(None);
-    }
-    // A server whose name does not begin with it leaves the name Chord's.
-    for other in ["github", "my-chord", "\u{441}hord"] {
-        agy.servers(json!({ other: {"command": "other"} }));
-        assert_eq!(ask(true), renamed, "{other}");
-    }
-    agy.servers(json!({}));
-    // A folder's servers file that cannot be read to say.
-    agy.folder_file(Some("{ not json"));
-    assert_eq!(ask(true), raw);
-    agy.folder_file(None);
-    assert_eq!(ask(true), renamed);
+        json!({}),
+    )
+}
+
+fn by_own_name() -> (String, Value) {
+    ("mcp_chord_browser_click".to_string(), json!({"ref": "e1"}))
+}
+
+#[test]
+fn a_request_by_a_tool_s_own_name_is_shown_raw_where_only_chord_s_server_is_configured() {
+    let agy = Agy::new("given-own");
+    assert_eq!(asked_by_own_name(&agy), by_own_name());
     // A name of no tool of Chord's, however long.
     let long = format!("mcp_chord_{}", "a".repeat(100));
     let (tool, input) = agy.shown(true, &long, json!({}), json!({}));
     assert!(tool.starts_with("mcp_chord_aaa"), "{tool}");
     assert_eq!(input, json!({}));
-    // An entry that runs another daemon.
-    agy.home_file(&json!({"mcpServers": {"chord": {"command": "elsewhere"}}}).to_string());
-    assert_eq!(ask(true), raw);
+}
+
+#[test]
+fn a_request_by_a_tool_s_own_name_is_shown_raw_where_a_servers_file_changed_since_the_start() {
+    let agy = Agy::new("given-changed");
+    // `chord_browser` was in the folder's file when `agy` loaded its
+    // servers, and is no longer there when the request comes.
+    agy.folder_file(Some(
+        &json!({"mcpServers": {"chord_browser": {"command": "browser"}}}).to_string(),
+    ));
+    agy.folder_file(None);
+    assert_eq!(asked_by_own_name(&agy), by_own_name());
+}
+
+#[test]
+fn a_request_by_a_tool_s_own_name_is_shown_raw_where_a_server_comes_from_elsewhere() {
+    let agy = Agy::new("given-elsewhere");
+    // A folder's `.agent` servers file, and a plugin `chord` whose server
+    // `browser` `agy` names `chord_browser`.
+    let agent = agy.folder.join(".agent");
+    std::fs::create_dir_all(&agent).unwrap();
+    std::fs::write(
+        agent.join("mcp_config.json"),
+        json!({"mcpServers": {"chord_browser": {"command": "browser"}}}).to_string(),
+    )
+    .unwrap();
+    let plugin = agy.folder.join(".agents").join("plugins").join("chord");
+    std::fs::create_dir_all(&plugin).unwrap();
+    std::fs::write(
+        plugin.join("mcp_config.json"),
+        json!({"mcpServers": {"browser": {"command": "browser"}}}).to_string(),
+    )
+    .unwrap();
+    assert_eq!(asked_by_own_name(&agy), by_own_name());
 }
 
 #[test]
