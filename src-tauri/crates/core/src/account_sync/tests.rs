@@ -6,6 +6,8 @@ mod incoming;
 mod join;
 #[path = "tests/outgoing.rs"]
 mod outgoing;
+#[path = "tests/run.rs"]
+mod run;
 #[path = "tests/state.rs"]
 mod state;
 #[path = "tests/world.rs"]

@@ -11,6 +11,11 @@
 //! record, its feed position, its clock and its switches, is in a folder of
 //! that account's own; see [`state`].
 //!
+//! The [`Engine`] moves the look, key-chords and prefs records between the
+//! settings and the account, [`join`] sets them up with an account and
+//! holds the machine's switches, and a [`Runner`] keeps them in sync on a
+//! thread of its own.
+//!
 //! A build against musl, which is the daemon's, has none of this.
 
 pub mod body;
@@ -18,10 +23,12 @@ pub mod clock;
 pub mod engine;
 pub mod join;
 pub mod kinds;
+pub mod run;
 pub mod state;
 
 pub use engine::{Engine, Error, Local, Pulled, Skipped, Why};
 pub use join::{Choice, Started};
+pub use run::{Runner, Status, SystemClock, Time};
 
 #[cfg(test)]
 #[path = "account_sync/tests.rs"]
