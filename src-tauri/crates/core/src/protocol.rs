@@ -194,6 +194,10 @@ struct IntegratedStartParams {
     /// the start tool starts.
     #[serde(default)]
     joining: Option<crate::run::Joining>,
+    /// The context past which a Claude Code session is told to bring its
+    /// notes up to date and end its turn.
+    #[serde(default)]
+    wrap_up_at: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -800,6 +804,7 @@ pub fn dispatch(
                 p.plugin_start.as_deref(),
                 p.team.as_deref(),
                 p.joining,
+                p.wrap_up_at,
             )?)
         }
         "integrated_trust" => {
@@ -1881,6 +1886,16 @@ mod tests {
         let start: IntegratedStartParams =
             parse(json!({ "agent": "claude-code", "project": "/p" })).unwrap();
         assert_eq!(start.compact_at, None);
+    }
+
+    #[test]
+    fn the_figure_to_wrap_up_at_is_optional_in_a_start() {
+        let start: IntegratedStartParams =
+            parse(json!({ "agent": "claude-code", "project": "/p", "wrapUpAt": 300000 })).unwrap();
+        assert_eq!(start.wrap_up_at, Some(300_000));
+        let start: IntegratedStartParams =
+            parse(json!({ "agent": "claude-code", "project": "/p" })).unwrap();
+        assert_eq!(start.wrap_up_at, None);
     }
 
     #[test]

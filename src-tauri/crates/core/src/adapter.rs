@@ -343,6 +343,11 @@ pub struct ClaudeCodeExtras {
     pub compact_at: Option<u64>,
     /// Whether the user set their own figure for that, which wins.
     pub compacts_as_set: bool,
+    /// The context, in tokens, at which the session is told, once while a
+    /// turn runs on past it, to bring its notes up to date and end the
+    /// turn, so it goes on from them rather than compacting. None where
+    /// the user's own figure wins.
+    pub wrap_up_at: Option<u64>,
     /// Variables added to its environment over the captured ones, as
     /// [`claude_spending`] gives them. Empty for none.
     pub spending: Vec<(String, String)>,
@@ -389,6 +394,7 @@ static NO_CLAUDE_CODE_EXTRAS: ClaudeCodeExtras = ClaudeCodeExtras {
     afresh: false,
     compact_at: None,
     compacts_as_set: false,
+    wrap_up_at: None,
     spending: Vec::new(),
     instructions_file: None,
     server_file: None,
@@ -1431,6 +1437,7 @@ impl AgentAdapter for ClaudeCode {
             afresh: ctx.afresh,
             compact_at: ctx.compact_at.filter(|_| !compacts_as_set),
             compacts_as_set,
+            wrap_up_at: None,
             spending: claude_spending(ctx.vars, &settings, ctx.model, ctx.cache_ttl),
             instructions_file: None,
             server_file: None,

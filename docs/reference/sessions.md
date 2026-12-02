@@ -1659,8 +1659,21 @@ has no brief, note or item, one the core finds nothing stored for or
 cannot judge, and one with a shell running in its background or a
 wake-up or timed prompt pending, which a stop would end and a compaction
 keeps. It is asked once, until its context is seen below the figure
-again. Claude Code's own compaction stays the fallback for a turn that
-runs on past the figure. For that, Claude Code is told to compact
+again.
+
+A turn that runs on past the figure is told to wrap up. After the first
+tool call of the conversation itself, not of a subagent, that finds its
+context at or past the figure, whether the call succeeded or failed,
+Chord adds a short message to the call's result asking the agent to
+update its notes with the note tool and end its turn, saying what is
+done and what is left, as the next message goes on in a fresh
+conversation. It is told once in a turn, until its context is seen below
+the figure again. Where a turn ends past the figure without going on, as
+while a background task still runs, the next turn is told again. A lead is not told
+while its team would send it back to work, only once the hold lets it
+stop. When the turn ends, the rest is weighed as any other. Claude Code's own
+compaction stays the fallback for a turn that does not stop. For that,
+Claude Code is told to compact
 100,000 tokens above the figure, at most 1,000,000: it compacts some
 30,000 tokens below the figure it is given, so it does not compact
 before a turn that crossed the figure has ended. Close to the top the
@@ -1668,6 +1681,8 @@ margin shrinks: from a figure of about 970,000 the cap leaves Claude Code
 compacting below the figure. A run on another machine is told the figure
 itself until that machine's core has said what a run there was started
 with, since an older core does not, and such a run compacts there. A run
+on a machine whose core does not know the wrap-up is not told to wrap up,
+and goes on from its notes only at rest. A run
 started on the figure itself is not started again for the figure above
 it, and takes it at its next start. The user's own sessions, started
 sessions in a terminal, Codex and Antigravity CLI, a conversation started

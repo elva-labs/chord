@@ -2064,6 +2064,10 @@ export interface Told {
   afresh?: boolean;
   /** The context at which the agent compacts on its own. */
   compactAt?: number;
+  /** The context at which an integrated Claude Code conversation is
+      told, once while a turn runs on past it, to bring its notes up to
+      date and end the turn, so it goes on from them at rest. */
+  wrapUpAt?: number;
   /** How long the agent keeps its prompt cache. */
   cacheTtl?: "5m" | "1h";
 }
@@ -2145,8 +2149,10 @@ export function goesOnAt(session: Session): number | null {
 function spending(session: Session): Told {
   const started = starterOf(session.key) !== null;
   const tokens = compactsAt(session);
+  const figure = goesOnAt(session);
   return {
     ...(tokens === null ? {} : { compactAt: tokens }),
+    ...(figure !== null && tokens !== figure ? { wrapUpAt: figure } : {}),
     ...(started ? { cacheTtl: STARTED_CACHE } : {}),
   };
 }

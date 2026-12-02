@@ -385,6 +385,9 @@ export interface IntegratedStartOptions {
   afresh?: boolean;
   /** The context at which the agent compacts on its own, as for `spawn`. */
   compactAt?: number;
+  /** The context at which Claude Code is told, once while a turn runs on
+      past it, to bring its notes up to date and end the turn. */
+  wrapUpAt?: number;
   /** How long Claude Code keeps its prompt cache, as for `spawn`. */
   cacheTtl?: "5m" | "1h";
   /** Whether the session starts reading only: the agent's own tools that
