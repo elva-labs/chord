@@ -39,6 +39,10 @@ import {
   blockedWords,
   closeSetUp,
   codeDigits,
+  copyKey,
+  failedWords,
+  lookAtApprove,
+  saveKey,
   codeWords,
   hideKey,
   joinWithKey,
@@ -131,6 +135,20 @@ vi.mock("$lib/core", async (original) => ({
       fake.calls.push(["keyShow"]);
       if (fake.failing) throw new Error("the system did not answer");
       return fake.key;
+    },
+    accountKeyFirstShow: async () => {
+      fake.calls.push(["keyFirstShow"]);
+      return fake.overview.keyUnshown ? fake.key : null;
+    },
+    accountKeySave: async (first: boolean) => {
+      fake.calls.push(["keySave", first]);
+      return !first || fake.overview.keyUnshown;
+    },
+    accountKeyCopy: async (text: string) => {
+      fake.calls.push(["keyCopy", text]);
+    },
+    accountKeyCopyEnd: async () => {
+      fake.calls.push(["keyCopyEnd"]);
     },
     accountKeyKept: async () => {
       fake.calls.push(["keyKept"]);
@@ -684,7 +702,7 @@ describe("the joining choice", () => {
 });
 
 describe("setting this machine up", () => {
-  const joining = (status: "waiting" | "mismatch" | "declined" | "expired") => ({
+  const joining = (status: "waiting" | "joining" | "mismatch" | "declined" | "expired" | "failed") => ({
     status,
     code: status === "waiting" ? "482 913" : null,
     expires: NOW / 1000 + 600,
@@ -696,6 +714,8 @@ describe("setting this machine up", () => {
     expect(setUpPage({ ...notHere, joining: joining("waiting") }, null, false, NOW)).toBe("approve");
     expect(setUpPage({ ...notHere, joining: joining("mismatch") }, null, false, NOW)).toBe("mismatch");
     expect(setUpPage({ ...notHere, joining: joining("expired") }, null, false, NOW)).toBe("expired");
+    expect(setUpPage({ ...notHere, joining: joining("joining") }, null, false, NOW)).toBe("approve");
+    expect(setUpPage({ ...notHere, joining: joining("failed") }, null, false, NOW)).toBe("failed");
     expect(setUpPage({ ...notHere, joining: joining("declined") }, null, false, NOW)).toBe("declined");
     expect(setUpPage({ ...notHere, pairingBlockedUntil: NOW / 1000 + 60 }, null, false, NOW)).toBe("blocked");
     expect(setUpPage({ ...notHere, pairingBlockedUntil: NOW / 1000 - 60 }, null, false, NOW)).toBe("approve");
@@ -766,6 +786,27 @@ describe("setting this machine up", () => {
     expect(fake.calls).toEqual([["pairStart"], ["pairCancel"]]);
   });
 
+  it("starts a pairing by itself on the first look since signing in only", async () => {
+    fake.overview = signedIn({ keys: "notHere", sync: { state: "off" } });
+    adoptOverview(told(fake.overview));
+    openSetUp();
+    expect(await lookAtApprove()).toBe(true);
+    await leaveSetUp();
+    openSetUp();
+    expect(await lookAtApprove()).toBe(false);
+    expect(fake.calls).toEqual([["pairStart"], ["pairCancel"]]);
+    // Signing in again looks afresh.
+    adoptOverview(told(SIGNED_OUT));
+    fake.overview = signedIn({ keys: "notHere", sync: { state: "off" } });
+    adoptOverview(told(fake.overview));
+    expect(await lookAtApprove()).toBe(true);
+  });
+
+  it("says why joining stopped after the code was taken", () => {
+    expect(failedWords("join", "keys pending")).toBe("This machine could not finish joining your account. Keys pending.");
+    expect(failedWords("join", "")).toBe("This machine could not finish joining your account. Try again.");
+  });
+
   it("says a pairing that could not start in the dialog", async () => {
     adoptOverview(signedIn({ keys: "notHere", sync: { state: "off" } }));
     fake.failing = true;
@@ -834,6 +875,42 @@ describe("the account key", () => {
     await showKey();
     hideKey();
     expect(chordAccount.shownKey).toBeNull();
+  });
+
+  it("shows and saves the key made here through the calls the core holds to the once", async () => {
+    fake.overview = signedIn({ keyUnshown: true });
+    adoptOverview(told(fake.overview));
+    expect(await showKey(true)).toBe(true);
+    expect(await saveKey(true)).toBe(true);
+    await keyKept();
+    expect(await showKey(true)).toBe(false);
+    expect(await saveKey(true)).toBe(false);
+    expect(await saveKey()).toBe(true);
+    expect(fake.calls).toEqual([
+      ["keyFirstShow"],
+      ["keySave", true],
+      ["keyKept"],
+      ["keyFirstShow"],
+      ["keySave", true],
+      ["keySave", false],
+    ]);
+  });
+
+  it("takes a copied key off the clipboard as it hides, and only one copied", async () => {
+    vi.useFakeTimers();
+    try {
+      await showKey();
+      hideKey();
+      expect(fake.calls).toEqual([["keyShow"]]);
+      await showKey();
+      await copyKey();
+      expect(chordAccount.keyCopied).toBe(true);
+      vi.advanceTimersByTime(KEY_HIDES_MS);
+      expect(chordAccount.keyCopied).toBe(false);
+      expect(fake.calls).toEqual([["keyShow"], ["keyShow"], ["keyCopy", "CHORD-TEST"], ["keyCopyEnd"]]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("is masked as a key's groups of dots", () => {
@@ -909,7 +986,9 @@ describe("the words of setting up", () => {
 
   it("says until when pairing is blocked", () => {
     const until = new Date(2026, 11, 2, 15, 40).getTime() / 1000;
-    const time = new Date(until * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    const time = new Date(until * 1000)
+      .toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+      .replace(/\s/g, "\u00a0");
     expect(blockedWords(until)).toBe(
       `For now this machine can join with your account key only. Approving from another machine works again after ${time}.`,
     );
@@ -937,6 +1016,19 @@ describe("the words of setting up", () => {
     expect(answerSaid({ ...answer, state: "mismatch" }).title).toBe("The code did not match");
     expect(answerSaid({ ...answer, state: "notMe" }).buttons).toEqual(["close", "openGitHub"]);
     expect(answerSaid({ ...answer, state: "notMe", suggestNewKey: true }).buttons).toEqual(["later", "makeNewKey"]);
+    // Declined or run out after Approve here, the key may have gone.
+    expect(answerSaid({ ...answer, state: "declined" })).toMatchObject({ buttons: ["later", "makeNewKey"] });
+    expect(answerSaid({ ...answer, state: "declined" }).body).toContain("it may have your account key");
+    expect(answerSaid({ ...answer, state: "expired" }).body).not.toContain("Nothing was shared");
+  });
+
+  it("says when a machine joined, from when the window first saw it", () => {
+    const answer = { pairing: "p", state: "joined" as const, label: "MacBook Air", suggestNewKey: false };
+    const seen = Date.now();
+    adoptOverview(signedIn({ answers: [answer] }));
+    expect(answerSaid(answer, seen).sub).toBe("Just now");
+    adoptOverview(signedIn({ answers: [answer] }));
+    expect(answerSaid(answer, seen + 5 * 60_000).sub).toBe("5 min ago");
   });
 
   it("says why a machine is left out, and when one was added", () => {

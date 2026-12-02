@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import {
     answerSaid,
     approveRequest,
@@ -29,7 +30,7 @@
   let codes = $state<Record<string, string>>({});
 
   const BUTTONS: Record<AnswerButton, string> = {
-    close: "OK",
+    close: "Close",
     openGitHub: "Open GitHub",
     later: "Later",
     makeNewKey: "Make a new key",
@@ -40,6 +41,14 @@
     codes[pairing] = codeDigits(field.value);
     field.value = codeWords(codes[pairing]);
   }
+
+  // A typed code goes once its request is answered.
+  $effect(() => {
+    const asking = new Set(overview.requests.map((request) => request.pairing));
+    untrack(() => {
+      for (const pairing of Object.keys(codes)) if (!asking.has(pairing)) delete codes[pairing];
+    });
+  });
 
   function approve(pairing: string) {
     const code = codes[pairing] ?? "";
@@ -112,7 +121,7 @@
         </div>
       {/each}
       {#each overview.answers as answer (answer.pairing)}
-        {@const told = answerSaid(answer)}
+        {@const told = answerSaid(answer, now)}
         <div class="s-row" data-testid="answer-row" data-state={answer.state}>
           <span class="who">
             <span class="ic {told.icon}"

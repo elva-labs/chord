@@ -2291,16 +2291,19 @@ export interface AccountOfferedPlugin {
 /** The parts of what syncs, each with its switch. */
 export type AccountSyncPart = "look" | "agentsAndPreferences";
 
-/** Where a pairing this machine started stands. */
-export type AccountJoiningStatus = "waiting" | "mismatch" | "declined" | "expired";
+/** Where a pairing this machine started stands. `joining` took the code
+    and opened the sealed key, and this machine is registering; `failed`
+    stopped after registering failed again and again. */
+export type AccountJoiningStatus = "waiting" | "joining" | "mismatch" | "declined" | "expired" | "failed";
 
 /** The pairing this machine started to join with: its code, as two groups
     of three digits while it waits, and when it runs out, in seconds since
-    the Unix epoch. */
+    the Unix epoch. `error` says why a failed pairing stopped. */
 export interface AccountJoining {
   status: AccountJoiningStatus;
   code: string | null;
   expires: number;
+  error?: string | null;
 }
 
 /** A machine asking to join the account, waiting for an answer here.
@@ -3006,10 +3009,20 @@ export interface Core {
   /** The account key, once the operating system's check of who is at the
       machine passed; null when the user cancelled it. */
   accountKeyShow(): Promise<string | null>;
+  /** The account key made here, shown the once before it is kept, after
+      the operating system's check; null when the check did not pass or
+      the key was already kept. */
+  accountKeyFirstShow(): Promise<string | null>;
   /** Saves the account key to a file the user picks, asking who is there
-      first unless that was answered under a minute ago. Answers whether
+      first unless that was answered under a minute ago. With `first`, it
+      saves only while the key made here is not yet kept. Answers whether
       it was saved. */
-  accountKeySave(): Promise<boolean>;
+  accountKeySave(first: boolean): Promise<boolean>;
+  /** Puts the account key on the clipboard, marked for clipboard history
+      to leave out where the system has such a mark. */
+  accountKeyCopy(text: string): Promise<void>;
+  /** Clears the clipboard if it still holds the account key copied. */
+  accountKeyCopyEnd(): Promise<void>;
   /** The user has kept the account key made here. */
   accountKeyKept(): Promise<AccountOverview>;
   /** Joins the account with the key the user typed. */
@@ -3640,7 +3653,10 @@ const tauriCore: Core = {
     invoke<AccountOverview>("account_reopen", { kind, id, digest }),
   accountMetDismiss: (kind, id) => invoke<AccountOverview>("account_met_dismiss", { kind, id }),
   accountKeyShow: () => invoke<string | null>("account_key_show"),
-  accountKeySave: () => invoke<boolean>("account_key_save"),
+  accountKeyFirstShow: () => invoke<string | null>("account_key_first_show"),
+  accountKeySave: (first) => invoke<boolean>("account_key_save", { first }),
+  accountKeyCopy: (text) => invoke<void>("account_key_copy", { text }),
+  accountKeyCopyEnd: () => invoke<void>("account_key_copy_end"),
   accountKeyKept: () => invoke<AccountOverview>("account_key_kept"),
   accountJoinKey: (key) => invoke<AccountKeyJoin>("account_join_key", { key }),
   accountPairStart: () => invoke<AccountOverview>("account_pair_start"),
@@ -4171,9 +4187,16 @@ const detachedCore: Core = {
   async accountKeyShow() {
     throw new Error("no core");
   },
+  async accountKeyFirstShow() {
+    throw new Error("no core");
+  },
   async accountKeySave() {
     throw new Error("no core");
   },
+  async accountKeyCopy() {
+    throw new Error("no core");
+  },
+  async accountKeyCopyEnd() {},
   async accountKeyKept() {
     throw new Error("no core");
   },

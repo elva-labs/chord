@@ -129,12 +129,21 @@ export const chordAccount = $state({
   /** The account key, once the operating system's check passed, until it
       is hidden again. */
   shownKey: null as string | null,
+  /** The key shown was put on the clipboard, which is cleared of it as
+      the key hides. */
+  keyCopied: false,
+  /** A pairing started by itself as the page to approve this machine was
+      first looked at since signing in; later looks offer one to start. */
+  pairingLooked: false,
   /** Why showing or saving the account key did not go through. */
   keyError: null as string | null,
   /** The machine asking to join whose answer is on its way. */
   answeringRequest: null as string | null,
   /** Why the last answer to a machine asking to join did not go through. */
   requestError: null as { pairing: string; text: string } | null,
+  /** When the window first saw each answer given here in its state, in
+      milliseconds, by pairing and state. */
+  answersSeen: {} as Record<string, number>,
   /** Making a new account key, from the ask to the key made. */
   newKey: null as NewKeyFlow | null,
 });
@@ -179,7 +188,8 @@ export type AccountErrorAt =
   | "copyKey"
   | "saveKey"
   | "request"
-  | "newKey";
+  | "newKey"
+  | "join";
 
 export interface AccountError {
   at: AccountErrorAt;
@@ -227,6 +237,7 @@ const FAILED: Record<AccountErrorAt, string> = {
   saveKey: "The key could not be saved.",
   request: "The answer did not go through.",
   newKey: "No new key was made.",
+  join: "This machine could not finish joining your account.",
 };
 
 /** The words of a failure that look like the network. */
@@ -260,8 +271,10 @@ export function adoptOverview(overview: AccountOverview): boolean {
   }
   if (overview.joining?.status === "declined") chordAccount.declined = true;
   chordAccount.overview = overview;
+  seeAnswers(overview, Date.now());
   if (!overview.signedIn) {
     chordAccount.machines = null;
+    chordAccount.pairingLooked = false;
     chordAccount.signOutAsked = false;
     chordAccount.joinAfterSignIn = false;
     chordAccount.setUpAfterSignIn = false;
@@ -426,6 +439,10 @@ export function agoWords(ms: number, now: number): string {
   if (hours < 24) return hours === 1 ? "an hour ago" : `${hours} hours ago`;
   const days = Math.floor(hours / 24);
   return days === 1 ? "a day ago" : `${days} days ago`;
+}
+
+function capital(words: string): string {
+  return words === "" ? words : `${words[0].toUpperCase()}${words.slice(1)}`;
 }
 
 /** A time of day, as the clock on the machine shows it. */
@@ -955,7 +972,16 @@ export const MASKED_KEY = `CHORD-${Array.from({ length: 7 }, () => "····").j
 let keyTimer: ReturnType<typeof setTimeout> | null = null;
 
 /** The pages of the setting-up dialog. */
-export type SetUpPage = "saveKey" | "approve" | "mismatch" | "expired" | "blocked" | "enterKey" | "reset" | "declined";
+export type SetUpPage =
+  | "saveKey"
+  | "approve"
+  | "mismatch"
+  | "expired"
+  | "failed"
+  | "blocked"
+  | "enterKey"
+  | "reset"
+  | "declined";
 
 /** The page of the setting-up dialog the overview and the user's asks
     call for, or none when nothing is left to set up. `now` is in
@@ -975,6 +1001,7 @@ export function setUpPage(
   if (ask === "key") return "enterKey";
   if (overview.joining?.status === "mismatch") return "mismatch";
   if (overview.joining?.status === "expired") return "expired";
+  if (overview.joining?.status === "failed") return "failed";
   if (overview.joining === null && pairingBlocked(overview, now)) return "blocked";
   return "approve";
 }
@@ -1003,7 +1030,8 @@ export function codeDigits(text: string): string {
 
 /** When pairing works again, from seconds since the epoch. */
 export function blockedWords(until: number): string {
-  return `For now this machine can join with your account key only. Approving from another machine works again after ${clock(until * 1000)}.`;
+  const time = clock(until * 1000).replace(/\s/g, "\u00a0");
+  return `For now this machine can join with your account key only. Approving from another machine works again after ${time}.`;
 }
 
 /** The line under a machine asking to join: platform, Chord version and
@@ -1044,8 +1072,20 @@ export interface AnswerSaid {
 /** Where GitHub's own sign-ins are seen and ended. */
 export const GITHUB_SECURITY_URL = "https://github.com/settings/security";
 
-/** How an answer given here to a machine asking to join stands, in words. */
-export function answerSaid(answer: AccountAnswer): AnswerSaid {
+/** Keeps when each answer given here was first seen in its state, and
+    forgets the answers no longer told. */
+function seeAnswers(overview: AccountOverview, now: number) {
+  const seen: Record<string, number> = {};
+  for (const answer of overview.answers ?? []) {
+    const key = `${answer.pairing}:${answer.state}`;
+    seen[key] = chordAccount.answersSeen[key] ?? now;
+  }
+  chordAccount.answersSeen = seen;
+}
+
+/** How an answer given here to a machine asking to join stands, in words.
+    `now` is in milliseconds. */
+export function answerSaid(answer: AccountAnswer, now: number = Date.now()): AnswerSaid {
   switch (answer.state) {
     case "waiting":
       return {
@@ -1059,7 +1099,7 @@ export function answerSaid(answer: AccountAnswer): AnswerSaid {
       return {
         icon: "check",
         title: `${answer.label ?? "The machine"} has joined your account`,
-        sub: "Just now",
+        sub: capital(agoWords(chordAccount.answersSeen[`${answer.pairing}:joined`] ?? now, now)),
         body: null,
         buttons: ["close"],
       };
@@ -1081,18 +1121,18 @@ export function answerSaid(answer: AccountAnswer): AnswerSaid {
       };
     case "declined":
       return {
-        icon: "info",
+        icon: "warn",
         title: "The machine was turned away",
-        sub: "Another of your machines answered first",
-        body: "Nothing was shared. If it is yours, it can try again and will show a new code.",
-        buttons: ["close"],
+        sub: "Another of your machines turned it away",
+        body: "It was approved here first, so it may have your account key. Make a new key to keep it out, and change your GitHub password.",
+        buttons: ["later", "makeNewKey"],
       };
     case "expired":
       return {
         icon: "info",
         title: "The request ran out",
-        sub: "The machine was not let in",
-        body: "Nothing was shared. If it is yours, it can ask again and will show a new code.",
+        sub: "The machine did not finish joining",
+        body: "If it is yours, it can ask again and will show a new code.",
         buttons: ["close"],
       };
     case "notMe":
@@ -1201,11 +1241,12 @@ async function setUpCall(call: () => Promise<void>): Promise<boolean> {
 
 /** Shows the account key once the operating system's check passed; it
     hides itself again after a minute. A check the user cancelled leaves
-    it hidden. */
-export async function showKey(): Promise<boolean> {
+    it hidden. With `first`, only the key made here is shown, and only
+    until it is kept. */
+export async function showKey(first = false): Promise<boolean> {
   chordAccount.keyError = null;
   try {
-    const key = await core().accountKeyShow();
+    const key = first ? await core().accountKeyFirstShow() : await core().accountKeyShow();
     if (key === null) return false;
     chordAccount.shownKey = key;
     if (keyTimer !== null) clearTimeout(keyTimer);
@@ -1217,10 +1258,17 @@ export async function showKey(): Promise<boolean> {
   }
 }
 
+/** Hides the account key, and takes it off the clipboard if it was
+    copied and is still there. */
 export function hideKey() {
   if (keyTimer !== null) clearTimeout(keyTimer);
   keyTimer = null;
   chordAccount.shownKey = null;
+  if (!chordAccount.keyCopied) return;
+  chordAccount.keyCopied = false;
+  void core()
+    .accountKeyCopyEnd()
+    .catch(() => {});
 }
 
 /** Puts the account key on the clipboard, while it is shown. */
@@ -1229,18 +1277,20 @@ export async function copyKey() {
   if (key === null) return;
   chordAccount.keyError = null;
   try {
-    await core().copyText(key);
+    await core().accountKeyCopy(key);
+    chordAccount.keyCopied = chordAccount.shownKey !== null;
   } catch (error) {
     chordAccount.keyError = failedWords("copyKey", error);
   }
 }
 
-/** Saves the account key to a file the user picks. Answers whether it
-    was saved. */
-export async function saveKey(): Promise<boolean> {
+/** Saves the account key to a file the user picks. With `first`, only
+    the key made here is saved, and only until it is kept. Answers
+    whether it was saved. */
+export async function saveKey(first = false): Promise<boolean> {
   chordAccount.keyError = null;
   try {
-    return await core().accountKeySave();
+    return await core().accountKeySave(first);
   } catch (error) {
     chordAccount.keyError = failedWords("saveKey", error);
     return false;
@@ -1263,9 +1313,20 @@ export async function keyKept() {
 
 /** Starts a pairing to join with, in place of any started before. */
 export async function startPairing() {
+  chordAccount.pairingLooked = true;
   await setUpCall(async () => {
     adoptOverview(await core().accountPairStart());
   });
+}
+
+/** The page to approve this machine is looked at with no pairing under
+    way: the first look since signing in starts one by itself, since a
+    pairing left unfinished counts against the tries. Answers whether one
+    was started. */
+export async function lookAtApprove(): Promise<boolean> {
+  if (chordAccount.pairingLooked || chordAccount.setUpBusy) return false;
+  await startPairing();
+  return true;
 }
 
 /** Ends the pairing started here, or forgets how it ended. */
@@ -1463,7 +1524,10 @@ export function reset() {
   chordAccount.setUpBusy = false;
   chordAccount.setUpError = null;
   chordAccount.keyRefused = null;
+  chordAccount.keyCopied = false;
   hideKey();
+  chordAccount.pairingLooked = false;
+  chordAccount.answersSeen = {};
   chordAccount.keyError = null;
   chordAccount.answeringRequest = null;
   chordAccount.requestError = null;

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy } from "svelte";
+  import { onDestroy, tick } from "svelte";
   import {
     MASKED_KEY,
     addedWords,
@@ -36,11 +36,26 @@
   let shown = $derived(chordAccount.shownKey);
   let goesTo = $derived(flow === null ? [] : newKeyGoesTo(flow));
   let leavesOut = $derived(flow === null ? [] : newKeyLeavesOut(flow));
-  let copied = $state(false);
   let saved = $state(false);
+  let row = $state<HTMLElement | null>(null);
 
+  // Show and Copy, Hide and Show, change places as the key shows and
+  // hides: the keyboard on the one going moves to the one coming.
+  let keyboardInRow = false;
+  $effect.pre(() => {
+    void shown;
+    keyboardInRow = row !== null && row.contains(document.activeElement);
+  });
   $effect(() => {
-    if (shown === null) copied = false;
+    const now = shown;
+    if (!keyboardInRow) return;
+    keyboardInRow = false;
+    void tick().then(() => {
+      const active = document.activeElement;
+      if (active !== null && active !== document.body && active.isConnected) return;
+      const to = now === null ? "account-key-show" : "account-key-copy";
+      row?.querySelector<HTMLElement>(`[data-testid="${to}"]`)?.focus();
+    });
   });
 
   // The key and a new key under way go with the page.
@@ -53,13 +68,8 @@
     return machine.label ?? "Unnamed machine";
   }
 
-  async function copy() {
-    await copyKey();
-    copied = chordAccount.keyError === null;
-  }
-
   async function save() {
-    saved = await saveKey();
+    saved = await saveKey(false);
   }
 </script>
 
@@ -69,7 +79,7 @@
     <span class="s-hint">Adds a machine when none of yours is at hand</span>
   </div>
   <div class="s-card">
-    <div class="s-row" data-testid="account-key-row" data-shown={shown === null ? null : "true"}>
+    <div bind:this={row} class="s-row" data-testid="account-key-row" data-shown={shown === null ? null : "true"}>
       <span class="who">
         <span class="ic" class:on={shown !== null}><AccountGlyph name="key" size={14} /></span>
         <span class="key" class:masked={shown === null} data-testid="account-key-text">{shown ?? MASKED_KEY}</span>
@@ -85,9 +95,9 @@
             >
           {/if}
         {:else}
-          <button class="s-btn" onclick={() => void copy()} data-testid="account-key-copy"
-            ><AccountGlyph name={copied ? "check" : "copy"} size={13} /><span class="gap"
-              >{copied ? "Copied" : "Copy"}</span
+          <button class="s-btn" onclick={() => void copyKey()} data-testid="account-key-copy"
+            ><AccountGlyph name={chordAccount.keyCopied ? "check" : "copy"} size={13} /><span class="gap"
+              >{chordAccount.keyCopied ? "Copied" : "Copy"}</span
             ></button
           >
           {#if flow?.stage === "done"}
@@ -162,8 +172,10 @@
       <span class="s-hint">A machine you take out is removed</span>
     </div>
     {#if flow.changed}
-      <p class="s-after" data-testid="new-key-changed">
-        Your machines changed while the list was open, so nothing was made. Look over it again.
+      <p class="s-after changed" data-testid="new-key-changed">
+        <span class="ic warn"><AccountGlyph name="info" size={14} /></span><span
+          >Your machines changed while the list was open, so nothing was made. Look over it again.</span
+        >
       </p>
     {/if}
     <div class="s-card">
@@ -179,7 +191,7 @@
           </span>
           {#if !machine.current}
             <div class="s-ctl">
-              <button class="s-quiet" onclick={() => takeOut(machine.id, true)} data-testid="new-key-take-out"
+              <button class="s-btn" onclick={() => takeOut(machine.id, true)} data-testid="new-key-take-out"
                 >Take out</button
               >
             </div>
@@ -200,7 +212,7 @@
             </span>
             {#if why === "byUser"}
               <div class="s-ctl">
-                <button class="s-quiet" onclick={() => takeOut(machine.id, false)} data-testid="new-key-put-back"
+                <button class="s-btn" onclick={() => takeOut(machine.id, false)} data-testid="new-key-put-back"
                   >Put back</button
                 >
               </div>
@@ -237,6 +249,20 @@
 
   .ic.on {
     color: var(--accent);
+  }
+
+  .ic.warn {
+    color: var(--dormant);
+  }
+
+  .changed {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+  }
+
+  .changed .ic {
+    margin-top: 1px;
   }
 
   .key {

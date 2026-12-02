@@ -40,8 +40,12 @@
    * state. Until the core has read the keychain the mark is a plain disc.
    *
    * A machine asking to join takes the popover over: it opens by itself
-   * while the window has focus, and asks for the code the machine shows.
-   * How an answer given here ended is said in it until it is put away.
+   * while the window has focus, or once the window has it again, and asks
+   * for the code the machine shows. Opened by itself it leaves the
+   * keyboard where it was, and Escape with it while something such as an
+   * agent's terminal has it; a press in the popover gives its code field
+   * the keyboard. How an answer
+   * given here ended is said in it until it is put away.
    */
 
   const WIDTH = 300;
@@ -89,7 +93,7 @@
       answer given here it says the end of. */
   let request = $derived(overview.signedIn ? (overview.requests[0] ?? null) : null);
   let answer = $derived(overview.signedIn && request === null ? (overview.answers[0] ?? null) : null);
-  let answerTold = $derived(answer === null ? null : answerSaid(answer));
+  let answerTold = $derived(answer === null ? null : answerSaid(answer, now));
   let width = $derived(request !== null || answer !== null ? WIDE : WIDTH);
   /** The code typed for the request, as digits. */
   let code = $state("");
@@ -109,16 +113,52 @@
 
   /** The requests already seen, so each new one opens the popover once. */
   let seenRequests = new Set<string>();
+  /** A request came while the window did not have focus, and opens the
+      popover once it has. */
+  let held = false;
+  /** The popover opened by itself, and the keyboard has not been in it. */
+  let byItself = false;
   $effect(() => {
     const ids = overview.requests.map((asking) => asking.pairing);
     const fresh = ids.some((id) => !seenRequests.has(id));
     seenRequests = new Set(ids);
-    if (!fresh || open || !overview.signedIn || !document.hasFocus()) return;
+    if (!fresh || open || !overview.signedIn) return;
+    if (!document.hasFocus()) {
+      held = true;
+      return;
+    }
+    openByItself();
+  });
+
+  $effect(() => {
+    const focused = () => {
+      if (!held) return;
+      held = false;
+      if (request !== null) openByItself();
+    };
+    window.addEventListener("focus", focused);
+    return () => window.removeEventListener("focus", focused);
+  });
+
+  /** Opens the popover on a request without taking the keyboard. */
+  function openByItself() {
+    if (open) return;
     now = Date.now();
     place();
     open = true;
-    void tick().then(() => popover?.querySelector<HTMLElement>("input")?.focus());
-  });
+    byItself = true;
+  }
+
+  /** A press in the popover on a request, not on one of its controls,
+      gives the code field the keyboard. */
+  function onpointerdown(event: PointerEvent) {
+    if (request === null) return;
+    if ((event.target as Element | null)?.closest("button, input") != null) return;
+    const field = popover?.querySelector<HTMLElement>("input");
+    if (field == null) return;
+    event.preventDefault();
+    field.focus();
+  }
 
   function typed(event: Event) {
     const field = event.currentTarget as HTMLInputElement;
@@ -162,6 +202,7 @@
     now = Date.now();
     place();
     open = true;
+    byItself = false;
     if (event.detail === 0) void tick().then(() => popover?.querySelector<HTMLElement>("button")?.focus());
   }
 
@@ -211,7 +252,15 @@
   // popover, or the window changing size puts it away.
   $effect(() => {
     if (!open) return;
-    return putAway({ inside: () => [button, popover], close, control: () => button });
+    return putAway({
+      inside: () => [button, popover],
+      close,
+      control: () => button,
+      takesEscape: () => {
+        const active = document.activeElement;
+        return !byItself || active === null || active === document.body || (popover?.contains(active) ?? false);
+      },
+    });
   });
 
   let shownName = $derived(overview.name ?? overview.login ?? "");
@@ -261,7 +310,7 @@
 </button>
 
 {#if open}
-  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <!-- svelte-ignore a11y_no_static_element_interactions, a11y_interactive_supports_focus -->
   <div
     bind:this={popover}
     class="pop"
@@ -269,6 +318,7 @@
     role="dialog"
     aria-label="Chord account"
     {onfocusout}
+    {onpointerdown}
     style:right="{at.right}px"
     style:bottom="{at.bottom}px"
     style:width="{width}px"
@@ -327,6 +377,7 @@
           inputmode="numeric"
           autocomplete="off"
           spellcheck="false"
+          placeholder="000 000"
           aria-label="The code the machine shows"
           data-testid="account-request-code"
         />
@@ -588,6 +639,11 @@
     text-align: center;
     color: var(--ink);
     outline: none;
+  }
+
+  .codefield::placeholder {
+    color: var(--ink-3);
+    opacity: 0.6;
   }
 
   .codefield:focus {

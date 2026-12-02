@@ -9,9 +9,12 @@
     copyKey,
     declinedNotNow,
     declinedTryAgain,
+    failedWords,
+    hideKey,
     joinWithKey,
     keyKept,
     leaveSetUp,
+    lookAtApprove,
     pairingBlocked,
     refusedWords,
     saveKey,
@@ -30,10 +33,13 @@
    * first machine is given its account key to save: hidden until the
    * operating system has asked who is there, then shown with Copy and
    * Save as a file. A machine joining shows a code to type on a machine
-   * that is signed in, started as the page opens, or takes the account
-   * key typed; without the key the account can be started again from
-   * here. The page follows the overview: a pairing that joins closes the
-   * dialog. Escape leaves it, but for a key that waits to be saved.
+   * that is signed in, or takes the account key typed; without the key
+   * the account can be started again from here. The code is asked for by
+   * itself the first time the page to approve this machine is looked at
+   * after signing in, and by the user after that, since each pairing left
+   * unfinished counts against the tries. The page follows the overview: a
+   * pairing that joins closes the dialog. Escape leaves it, but for a key
+   * that waits to be saved.
    */
 
   let now = $state(Date.now());
@@ -55,31 +61,42 @@
   let shownName = $derived(who.name ?? who.login ?? "");
 
   let typed = $state("");
-  let copied = $state(false);
   let saved = $state(false);
   let dialog = $state<HTMLElement | null>(null);
 
   /** Minutes left on the code, as the line says them. */
   let minutesLeft = $derived(joining === null ? 10 : Math.max(1, Math.ceil((joining.expires * 1000 - now) / 60_000)));
 
-  /** A pairing was started by itself since the page to approve this
-      machine last opened. */
-  let started = false;
-  // A pairing starts by itself, once, when the page to approve this
-  // machine opens with none under way.
+  /** The page to approve this machine with no code yet, none being asked
+      for, and the first look's past: it offers to get one. */
+  let noCode = $derived(page === "approve" && joining === null && !busy && chordAccount.pairingLooked);
+
+  // The first look at the page to approve this machine since signing in
+  // asks for a code by itself.
   $effect(() => {
-    if (page !== "approve") {
-      started = false;
-      return;
-    }
-    if (joining !== null || blocked || started) return;
-    started = true;
-    void startPairing();
+    if (page === "approve" && joining === null && !blocked) void lookAtApprove();
   });
 
-  // Each page takes the keyboard on its first control as it opens.
+  // The key shown here hides as the page to save it goes.
+  let wasSaveKey = false;
+  $effect(() => {
+    const now = page === "saveKey";
+    if (wasSaveKey && !now) hideKey();
+    wasSaveKey = now;
+  });
+
+  // Each page takes the keyboard as it opens.
   $effect(() => {
     if (page !== null) void focusFirst();
+  });
+
+  // A control that goes with the keyboard on it, as Show does once the
+  // key shows, hands the keyboard on within the dialog.
+  $effect(() => {
+    void chordAccount.shownKey;
+    void noCode;
+    void joining?.status;
+    void refocus();
   });
 
   /** Where the keyboard was before the dialog took it. */
@@ -90,13 +107,40 @@
   });
 
   onDestroy(() => {
+    if (wasSaveKey) hideKey();
     if (before?.isConnected) before.focus();
   });
 
+  /** Where a page puts the keyboard: the field, the key's own control,
+      or the way on; the dialog itself where the only way is to leave, or
+      to start again. */
+  function firstStop(): HTMLElement | null {
+    if (dialog === null) return null;
+    const field = dialog.querySelector<HTMLElement>("input");
+    if (field !== null) return field;
+    if (page === "saveKey") return dialog.querySelector<HTMLElement>(".pair .btn");
+    return dialog.querySelector<HTMLElement>(".btn.pri:not(:disabled)") ?? dialog;
+  }
+
+  /** A way on that comes while nothing in the dialog has the keyboard
+      takes it. */
+  function takesKeyboard(node: HTMLElement) {
+    const active = document.activeElement;
+    if (active === null || active === document.body || active === dialog) node.focus();
+  }
+
   async function focusFirst() {
     await tick();
-    const field = dialog?.querySelector<HTMLElement>("input");
-    (field ?? dialog?.querySelector<HTMLElement>(".pri, button"))?.focus();
+    firstStop()?.focus();
+  }
+
+  async function refocus() {
+    await tick();
+    if (dialog === null) return;
+    const active = document.activeElement;
+    if (active !== null && active !== document.body && active !== dialog && dialog.contains(active)) return;
+    if (active !== null && active !== document.body && active.isConnected) return;
+    firstStop()?.focus();
   }
 
   function onkeydown(event: KeyboardEvent) {
@@ -114,17 +158,12 @@
     else void leaveSetUp();
   }
 
-  async function copy() {
-    await copyKey();
-    copied = chordAccount.keyError === null;
-  }
-
   async function save() {
-    saved = await saveKey();
+    saved = await saveKey(true);
   }
 
   function cont() {
-    if (typed.trim() === "" || busy) return;
+    if (typed.trim() === "" || refusedHere || busy) return;
     void joinWithKey(typed);
   }
 
@@ -155,17 +194,23 @@
       <AccountPicture login={who.login} name={who.name} picture={who.picture} size={44} />
       <h2 id="set-up-title" class="big">
         {#if page === "saveKey"}Save your account key{:else if page === "blocked"}Use your account key{:else if page === "enterKey"}Enter
-          your account key{:else if page === "reset"}Start your account again?{:else}Approve this machine{/if}
+          your account key{:else if page === "reset"}Start your account again?{:else if page === "declined"}This machine
+          was not let in{:else if page === "approve" && joining?.status === "joining"}Joining your account{:else}Approve
+          this machine{/if}
       </h2>
       {#if page === "saveKey"}
         <p class="lede">
           You are signed in as {shownName}. This key opens what you sync. It was made on this machine and nobody else
           has it.
         </p>
-      {:else if page === "approve"}
+      {:else if page === "approve" && joining?.status === "joining"}
+        <p class="lede">The code was taken on your other machine. This machine is being added to your account.</p>
+      {:else if page === "approve" && joining !== null}
         <p class="lede">Open Chord on a machine that is signed in, and type this code there.</p>
-      {:else if page === "mismatch" || page === "expired"}
+      {:else if page === "approve" || page === "mismatch" || page === "expired" || page === "failed"}
         <p class="lede">Open Chord on a machine that is signed in, and type the code there.</p>
+      {:else if page === "declined"}
+        <p class="lede">If it was you, try again and approve it on your other machine.</p>
       {:else if page === "blocked"}
         <p class="lede">Three tries to approve this machine did not finish in the last hour.</p>
       {:else if page === "enterKey"}
@@ -185,12 +230,14 @@
         </div>
         <div class="pair">
           {#if chordAccount.shownKey === null}
-            <button class="btn" onclick={() => void showKey()} data-testid="set-up-key-show"
+            <button class="btn" onclick={() => void showKey(true)} data-testid="set-up-key-show"
               ><AccountGlyph name="key" size={14} />Show</button
             >
           {:else}
-            <button class="btn" onclick={() => void copy()} data-testid="set-up-key-copy"
-              ><AccountGlyph name={copied ? "check" : "copy"} size={14} />{copied ? "Copied" : "Copy"}</button
+            <button class="btn" onclick={() => void copyKey()} data-testid="set-up-key-copy"
+              ><AccountGlyph name={chordAccount.keyCopied ? "check" : "copy"} size={14} />{chordAccount.keyCopied
+                ? "Copied"
+                : "Copy"}</button
             >
           {/if}
           <button class="btn" onclick={() => void save()} data-testid="set-up-key-save"
@@ -211,6 +258,32 @@
       {#if chordAccount.keyError !== null}
         <p class="err" role="alert" data-testid="set-up-key-error">{chordAccount.keyError}</p>
       {/if}
+    {:else if page === "approve" && noCode}
+      <div class="card pad" data-testid="set-up-no-code">
+        <div class="fault">
+          <span class="need"><AccountGlyph name="info" size={16} /></span><span data-testid="set-up-fault"
+            >{chordAccount.setUpError ?? "Get a code here, then type it on that machine. It works for 10 minutes."}</span
+          >
+        </div>
+        <button
+          class="btn pri wide"
+          onclick={() => void startPairing()}
+          use:takesKeyboard
+          data-testid="set-up-get-code"
+          >{chordAccount.setUpError === null ? "Get a code" : "Try again"}</button
+        >
+      </div>
+      <p class="under">
+        No other machine at hand? <button class="link" onclick={() => askSetUp("key")} data-testid="set-up-use-key"
+          >Use your account key instead</button
+        >
+      </p>
+    {:else if page === "approve" && joining?.status === "joining"}
+      <div class="card codecard">
+        <div class="adding" data-testid="set-up-label">
+          <span class="spin"><AccountGlyph name="turning" size={14} /></span>Adding this machine
+        </div>
+      </div>
     {:else if page === "approve"}
       <div class="card codecard">
         <div class="code" class:waiting={joining?.code == null} data-testid="set-up-code">
@@ -232,12 +305,13 @@
           >Use your account key instead</button
         >
       </p>
-    {:else if page === "mismatch" || page === "expired"}
+    {:else if page === "mismatch" || page === "expired" || page === "failed"}
       <div class="card pad">
         <div class="fault">
           <span class="need"><AccountGlyph name="info" size={16} /></span><span data-testid="set-up-fault"
-            >{page === "mismatch" ? "The code did not match" : "The code ran out"}, so nothing was shared. Try again to
-            get a new code.</span
+            >{#if page === "failed"}{failedWords("join", joining?.error ?? "")}{:else}{page === "mismatch"
+                ? "The code did not match"
+                : "The code ran out"}, so nothing was shared. Try again to get a new code.{/if}</span
           >
         </div>
         <button class="btn pri wide" onclick={() => void startPairing()} disabled={busy} data-testid="set-up-try-again"
@@ -324,7 +398,7 @@
       </div>
     {/if}
 
-    {#if chordAccount.setUpError !== null}
+    {#if chordAccount.setUpError !== null && !noCode}
       <p class="err" role="alert" data-testid="set-up-error">{chordAccount.setUpError}</p>
     {/if}
 
@@ -387,6 +461,11 @@
     font-size: 13px;
     color: var(--ink);
     outline: none;
+  }
+
+  /* A page that only says how a request ended is as tall as its words. */
+  .setup[data-page="declined"] {
+    min-height: 0;
   }
 
   :global(:root[data-cards]) .setup {
@@ -591,6 +670,16 @@
 
   .code.waiting {
     color: var(--ink-3);
+  }
+
+  .adding {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 9px;
+    min-height: 31px;
+    font-size: 14px;
+    color: var(--ink-2);
   }
 
   .label {

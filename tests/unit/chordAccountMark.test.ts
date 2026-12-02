@@ -275,6 +275,44 @@ describe("the account's popover", () => {
       expect(await screen.findByTestId("account-answer")).toHaveAttribute("data-state", "waiting");
     });
 
+    it("opens by itself without taking the keyboard, nor Escape, until a press in it", async () => {
+      const outside = document.createElement("textarea");
+      document.body.append(outside);
+      try {
+        outside.focus();
+        render(ChordAccountMark);
+        adoptOverview(signedIn({ requests: [request] }));
+        expect(await screen.findByTestId("account-popover")).toBeInTheDocument();
+        await new Promise((done) => setTimeout(done, 0));
+        expect(document.activeElement).toBe(outside);
+        const escape = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+        outside.dispatchEvent(escape);
+        expect(escape.defaultPrevented).toBe(false);
+        expect(screen.getByTestId("account-popover")).toBeInTheDocument();
+        await fireEvent.pointerDown(screen.getByTestId("account-request"));
+        expect(document.activeElement).toBe(screen.getByTestId("account-request-code"));
+        await fireEvent.keyDown(window, { key: "Escape" });
+        expect(screen.queryByTestId("account-popover")).toBeNull();
+      } finally {
+        outside.remove();
+      }
+    });
+
+    it("holds a request that came while the window was in the background until it is in front", async () => {
+      const focus = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+      try {
+        render(ChordAccountMark);
+        adoptOverview(signedIn({ requests: [request] }));
+        await new Promise((done) => setTimeout(done, 0));
+        expect(screen.queryByTestId("account-popover")).toBeNull();
+        focus.mockReturnValue(true);
+        await fireEvent.focus(window);
+        expect(await screen.findByTestId("account-popover")).toBeInTheDocument();
+      } finally {
+        focus.mockRestore();
+      }
+    });
+
     it("turns it away with Not me, then points at GitHub", async () => {
       adoptOverview(signedIn({ requests: [request] }));
       render(ChordAccountMark);

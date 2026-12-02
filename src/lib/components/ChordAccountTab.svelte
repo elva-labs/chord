@@ -219,12 +219,12 @@
               <button class="s-btn pri" onclick={openJoining} data-testid="chord-account-choose">Choose</button>
             {:else if told.action === "setUp"}
               <div class="s-line">
-                <button class="s-btn pri" onclick={openSetUp} data-testid="chord-account-set-up">Set up</button>
                 <button
                   class="s-btn"
                   onclick={() => (chordAccount.signOutAsked = true)}
                   data-testid="chord-account-more-sign-out">Sign out</button
                 >
+                <button class="s-btn pri" onclick={openSetUp} data-testid="chord-account-set-up">Set up</button>
               </div>
             {:else if told.action === "saveKey"}
               <button class="s-btn pri" onclick={openSetUp} data-testid="chord-account-save-key">Save your key</button>
