@@ -194,6 +194,10 @@ struct IntegratedStartParams {
     /// the start tool starts.
     #[serde(default)]
     joining: Option<crate::run::Joining>,
+    /// The context past which a Claude Code session is told to bring its
+    /// notes up to date and end its turn.
+    #[serde(default)]
+    wrap_up_at: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -795,6 +799,7 @@ pub fn dispatch(
                 p.plugin_start.as_deref(),
                 p.team.as_deref(),
                 p.joining,
+                p.wrap_up_at,
             )?)
         }
         "integrated_trust" => {
