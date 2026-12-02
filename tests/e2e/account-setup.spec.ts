@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { PROJECT, installFakeCore } from "./fake";
+import { PROJECT, installFakeCore, startNew } from "./fake";
 
 // Setting the account up on this machine, approving another from here, and
 // the account key on the Chord account page, against the fake core's
@@ -10,6 +10,7 @@ import { PROJECT, installFakeCore } from "./fake";
 const SHOTS = process.env.ACCOUNT_SHOTS;
 
 const MAJA = { login: "maja-lind", name: "Maja Lind" };
+const AGENT = "section[data-pane='agent']";
 const NOW_S = () => Math.floor(Date.now() / 1000);
 
 type Win = Record<string, (value: unknown) => void>;
@@ -108,6 +109,8 @@ test.describe("the first machine", () => {
 
     await page.getByTestId("set-up-key-show").click();
     await expect(key).toHaveText("CHORD-7KQ2-M9XD-4TPH-W3NB-R8NC-5VJY-P6GA");
+    // The keyboard on Show goes on to Copy as it takes Show's place.
+    await expect(page.getByTestId("set-up-key-copy")).toBeFocused();
     // Copy and Save as a file side by side, the width of the card.
     const copy = await box(page.getByTestId("set-up-key-copy"));
     const save = await box(page.getByTestId("set-up-key-save"));
@@ -119,9 +122,20 @@ test.describe("the first machine", () => {
     await expect(page.getByTestId("set-up-key-copy")).toHaveText("Copied");
     await page.getByTestId("set-up-key-save").click();
     await expect(page.getByTestId("set-up-key-save")).toHaveText("Saved");
+    expect(await page.evaluate(() => (window as unknown as { __clipboard: string }).__clipboard)).toBe(
+      "CHORD-7KQ2-M9XD-4TPH-W3NB-R8NC-5VJY-P6GA",
+    );
     await page.getByTestId("set-up-saved").click();
     await expect(dialog).toHaveCount(0);
-    expect(await accountCalls(page)).toEqual([["keyShow"], ["keySave"], ["keyKept"]]);
+    // The key hides as the dialog goes, and leaves the clipboard with it.
+    await expect.poll(() => accountCalls(page)).toEqual([
+      ["keyFirstShow"],
+      ["keyCopy"],
+      ["keySave", true],
+      ["keyKept"],
+      ["keyCopyEnd"],
+    ]);
+    expect(await page.evaluate(() => (window as unknown as { __clipboard: string | null }).__clipboard)).toBeNull();
   });
 
   test("keeps the key hidden when the check is cancelled", async ({ page }) => {
@@ -129,7 +143,7 @@ test.describe("the first machine", () => {
     await setKey(page, { passes: false });
     await signIn(page, { keys: "held", keyUnshown: true, sync: { state: "running" } });
     await page.getByTestId("set-up-key-show").click();
-    await expect.poll(() => accountCalls(page)).toEqual([["keyShow"]]);
+    await expect.poll(() => accountCalls(page)).toEqual([["keyFirstShow"]]);
     await expect(page.getByTestId("set-up-key")).toHaveText("CHORD-····-····-····-····-····-····-····");
   });
 });
@@ -145,6 +159,8 @@ test.describe("a machine joining", () => {
     await expect(page.getByTestId("set-up-code")).toHaveText("482 913");
     await expect(page.getByTestId("set-up-expires")).toHaveText("It works for 10 minutes");
     await centred(page, dialog);
+    // The keyboard is on the dialog, not on the way to leave the pairing.
+    await expect(dialog).toBeFocused();
     await shoot(page, dialog, "approve-waiting");
 
     await setOverview(page, {
@@ -174,13 +190,45 @@ test.describe("a machine joining", () => {
     await expect(dialog).toHaveAttribute("data-page", "approve");
     await expect(page.getByTestId("set-up-code")).toHaveText("482 913");
 
+    // The code taken on the other machine: this one is joining.
+    await setOverview(page, {
+      signedIn: true,
+      ...MAJA,
+      keys: "notHere",
+      sync: { state: "off" },
+      joining: { status: "joining", code: null, expires: NOW_S() + 300 },
+    });
+    await expect(dialog.locator("h2")).toHaveText("Joining your account");
+    await expect(page.getByTestId("set-up-label")).toHaveText("Adding this machine");
+    await expect(page.getByTestId("set-up-code")).toHaveCount(0);
+    await expect(page.getByTestId("set-up-expires")).toHaveCount(0);
+    await expect(page.getByTestId("set-up-use-key")).toHaveCount(0);
+    await shoot(page, dialog, "approve-joining");
+
+    // Joining that kept failing says why, with Try again.
+    await setOverview(page, {
+      signedIn: true,
+      ...MAJA,
+      keys: "notHere",
+      sync: { state: "off" },
+      joining: { status: "failed", code: null, expires: NOW_S() + 300, error: "the account refused this machine" },
+    });
+    await expect(dialog).toHaveAttribute("data-page", "failed");
+    await expect(page.getByTestId("set-up-fault")).toHaveText(
+      "This machine could not finish joining your account. The account refused this machine.",
+    );
+    await expect(page.getByTestId("set-up-try-again")).toBeFocused();
+    await shoot(page, dialog, "approve-failed");
+    await page.getByTestId("set-up-try-again").click();
+    await expect(page.getByTestId("set-up-code")).toHaveText("482 913");
+
     // Approved on the other machine: the dialog closes by itself.
     await setOverview(page, { signedIn: true, ...MAJA, keys: "held", sync: { state: "starting" } });
     await expect(dialog).toHaveCount(0);
-    expect(await accountCalls(page)).toEqual([["pairStart"], ["pairStart"]]);
+    expect(await accountCalls(page)).toEqual([["pairStart"], ["pairStart"], ["pairStart"]]);
   });
 
-  test("Cancel ends the pairing, and the account card sets it up again", async ({ page }) => {
+  test("Cancel ends the pairing, and the account card sets it up again with a code asked for", async ({ page }) => {
     await open(page);
     await signIn(page, { keys: "notHere", sync: { state: "off" } });
     await expect(page.getByTestId("set-up-code")).toHaveText("482 913");
@@ -189,10 +237,46 @@ test.describe("a machine joining", () => {
     await expect(page.getByTestId("account-mark-words")).toHaveText("Not set up");
     await openAccountTab(page);
     await expect(page.getByTestId("chord-account-more")).toContainText("enter your account key");
+    // Sign out, then Set up, the way on last.
+    const signOut = await box(page.getByTestId("chord-account-more-sign-out"));
+    expect((await box(page.getByTestId("chord-account-set-up"))).x).toBeGreaterThan(signOut.x);
     await page.getByTestId("chord-account-set-up").click();
-    await expect(page.getByTestId("account-set-up")).toHaveAttribute("data-page", "approve");
+    const dialog = page.getByTestId("account-set-up");
+    await expect(dialog).toHaveAttribute("data-page", "approve");
+    // Opened again, no pairing starts until asked for: each one left
+    // counts against the tries.
+    await expect(page.getByTestId("set-up-get-code")).toBeFocused();
+    expect(await accountCalls(page)).toEqual([["pairStart"], ["pairCancel"]]);
+    // Going to the key and leaving uses up nothing.
+    await page.getByTestId("set-up-use-key").click();
+    await page.getByTestId("set-up-cancel").click();
+    await expect(dialog).toHaveCount(0);
+    await page.getByTestId("chord-account-set-up").click();
+    await page.getByTestId("set-up-get-code").click();
     await expect(page.getByTestId("set-up-code")).toHaveText("482 913");
     expect(await accountCalls(page)).toEqual([["pairStart"], ["pairCancel"], ["pairStart"]]);
+  });
+
+  test("a pairing that fails to start says why and offers Try again", async ({ page }) => {
+    await open(page);
+    await setKey(page, { pairFails: "offline" });
+    await signIn(page, { keys: "notHere", sync: { state: "off" } });
+    const dialog = page.getByTestId("account-set-up");
+    await expect(dialog).toHaveAttribute("data-page", "approve");
+    await expect(page.getByTestId("set-up-fault")).toHaveText(
+      "It did not go through. Chord could not reach your account. Try again once you are online.",
+    );
+    // No spinner left turning, and no second word of the same failure.
+    await expect(page.getByTestId("set-up-code")).toHaveCount(0);
+    await expect(page.getByTestId("set-up-error")).toHaveCount(0);
+    const retry = page.getByTestId("set-up-get-code");
+    await expect(retry).toHaveText("Try again");
+    await expect(retry).toBeFocused();
+    await shoot(page, dialog, "approve-not-started");
+    await setKey(page, { pairFails: null });
+    await retry.click();
+    await expect(page.getByTestId("set-up-code")).toHaveText("482 913");
+    expect(await accountCalls(page)).toEqual([["pairStart"], ["pairStart"]]);
   });
 
   test("after three tries offers only the key, until a time", async ({ page }) => {
@@ -204,7 +288,8 @@ test.describe("a machine joining", () => {
     await expect(dialog).toHaveAttribute("data-page", "blocked");
     await expect(dialog).toContainText("Use your account key");
     const time = await page.evaluate(
-      (until) => new Date(until * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+      (until) =>
+        new Date(until * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }).replace(/\s/g, "\u00a0"),
       until,
     );
     await expect(page.getByTestId("set-up-blocked")).toHaveText(
@@ -236,6 +321,8 @@ test.describe("a machine joining", () => {
       "This is not a whole account key: a character is wrong or missing. Nothing was sent. Check it, or paste it again.",
     );
     await expect(page.getByTestId("set-up-continue")).toBeDisabled();
+    // Enter sends no more than the greyed Continue does.
+    await field.press("Enter");
     await shoot(page, dialog, "enter-key-mistyped");
 
     await setKey(page, { join: "wrongKey" });
@@ -298,9 +385,14 @@ test.describe("a machine joining", () => {
     });
     await setOverview(page, {});
     await expect(dialog).toHaveAttribute("data-page", "declined");
+    await expect(dialog.locator("h2")).toHaveText("This machine was not let in");
     await expect(page.getByTestId("set-up-declined")).toHaveText(
       "The request was declined on another machine. You are not signed in here.",
     );
+    // As tall as its words, with no empty space under the buttons.
+    const card = await box(dialog);
+    const buttons = await box(page.getByTestId("set-up-try-again"));
+    expect(card.y + card.height - (buttons.y + buttons.height)).toBeLessThanOrEqual(40);
     await shoot(page, dialog, "declined");
     await page.getByTestId("set-up-try-again").click();
     await expect(dialog).toHaveCount(0);
@@ -353,6 +445,9 @@ test.describe("approving a machine from here", () => {
     await expect(popover).toContainText("A machine wants to join your account");
     await expect(page.getByTestId("account-request-line")).toHaveText("macOS · Chord 1.0.0 · Asked just now");
     const field = page.getByTestId("account-request-code");
+    await expect(field).not.toBeFocused();
+    // A press in the popover gives the code field the keyboard.
+    await page.getByTestId("account-request").click();
     await expect(field).toBeFocused();
     // The popover stands over the mark, inside the window.
     const mark = await box(page.getByTestId("account-mark"));
@@ -376,6 +471,67 @@ test.describe("approving a machine from here", () => {
     await page.getByTestId("account-answer-button").click();
     await expect(popover).toHaveCount(0);
     await expect.poll(async () => (await accountCalls(page)).at(-1)).toEqual(["answerDismiss", "p1"]);
+  });
+
+  test("leaves the keyboard in the agent's terminal as it opens by itself, Escape too", async ({ page }) => {
+    await installFakeCore(page, { open: [PROJECT] });
+    await page.emulateMedia({ colorScheme: "dark" });
+    await page.goto("/");
+    await expect(page.locator(AGENT)).toBeVisible();
+    await page.getByTestId("start-agent").click();
+    await startNew(page);
+    const keyboard = page.locator(`${AGENT} [data-testid='terminal']:not(.hidden) .xterm-helper-textarea`);
+    await keyboard.focus();
+    await expect(keyboard).toBeFocused();
+    const written = () =>
+      page.evaluate(() =>
+        ((window as unknown as { __written?: [string, string][] }).__written ?? []).map((w) => w[1]).join(""),
+      );
+    const before = await written();
+    await setOverview(page, {
+      signedIn: true,
+      ...MAJA,
+      keys: "held",
+      sync: { state: "running" },
+      lastSynced: Date.now(),
+      requests: [{ ...REQUEST, created: NOW_S(), expires: NOW_S() + 600 }],
+    });
+    const popover = page.getByTestId("account-popover");
+    await expect(popover).toBeVisible();
+    await expect(keyboard).toBeFocused();
+    // Typing goes on into the terminal, not into the code.
+    await page.keyboard.type("ls1");
+    await expect.poll(written).toBe(`${before}ls1`);
+    await expect(page.getByTestId("account-request-code")).toHaveValue("");
+    // Escape is the agent's, and the popover stays.
+    await page.keyboard.press("Escape");
+    await expect.poll(written).toBe(`${before}ls1\u001b`);
+    await expect(popover).toBeVisible();
+    await shootCorner(page, "request-opened");
+  });
+
+  test("says a request that came while the window was in the background once it is in front", async ({ page }) => {
+    await open(page);
+    await page.evaluate(() => {
+      (window as unknown as { __focused: boolean }).__focused = false;
+      document.hasFocus = () => (window as unknown as { __focused: boolean }).__focused;
+    });
+    await setOverview(page, {
+      signedIn: true,
+      ...MAJA,
+      keys: "held",
+      sync: { state: "running" },
+      lastSynced: Date.now(),
+      requests: [{ ...REQUEST, created: NOW_S(), expires: NOW_S() + 600 }],
+    });
+    await expect(page.getByTestId("account-mark-words")).toHaveText("A machine asks to join");
+    await expect(page.getByTestId("account-popover")).toHaveCount(0);
+    await page.evaluate(() => {
+      (window as unknown as { __focused: boolean }).__focused = true;
+      window.dispatchEvent(new FocusEvent("focus"));
+    });
+    await expect(page.getByTestId("account-popover")).toBeVisible();
+    await expect(page.getByTestId("account-request")).toBeVisible();
   });
 
   test("says a code that did not match", async ({ page }) => {
@@ -412,6 +568,15 @@ test.describe("approving a machine from here", () => {
     expect((await accountCalls(page)).map((call) => call[0])).toEqual(["requestNotMe", "answerDismiss", "newKeyPlan"]);
   });
 
+  test("says a machine turned away after Approve may have the key, and offers a new one", async ({ page }) => {
+    await asked(page);
+    await answered(page, { state: "declined" });
+    await expect(page.getByTestId("account-answer-title")).toHaveText("The machine was turned away");
+    await expect(page.getByTestId("account-answer-body")).toContainText("it may have your account key");
+    await expect(page.getByTestId("account-answer-button")).toHaveText(["Later", "Make a new key"]);
+    await shootCorner(page, "answer-declined");
+  });
+
   test("the Chord account page shows the request above the waiting list", async ({ page }) => {
     await asked(page);
     await page.keyboard.press("Escape");
@@ -431,6 +596,8 @@ test.describe("approving a machine from here", () => {
     await page.getByTestId("request-row-approve").click();
     await expect(page.getByTestId("answer-row")).toHaveAttribute("data-state", "waiting");
     expect(await accountCalls(page)).toEqual([["requestApprove", "p1", "482913"]]);
+    await answered(page, { state: "joined", label: "MacBook Air" });
+    await expect(page.getByTestId("answer-row-button")).toHaveText("Close");
   });
 });
 
@@ -467,10 +634,19 @@ test.describe("the account key on the Chord account page", () => {
     await page.getByTestId("account-key-show").click();
     await expect(page.getByTestId("account-key-text")).toHaveText("CHORD-7KQ2-M9XD-4TPH-W3NB-R8NC-5VJY-P6GA");
     await expect(page.getByTestId("account-key-hides")).toHaveText("Hides itself in a minute.");
-    await expect(page.getByTestId("account-key-copy")).toBeVisible();
+    await expect(page.getByTestId("account-key-copy")).toBeFocused();
     await shoot(page, group, "key-shown");
+    await page.getByTestId("account-key-copy").click();
+    await expect(page.getByTestId("account-key-copy")).toHaveText("Copied");
     await page.getByTestId("account-key-hide").click();
     await expect(page.getByTestId("account-key-text")).toHaveText("CHORD-····-····-····-····-····-····-····");
+    // The keyboard on Hide goes back to Show, and the copy is taken back.
+    await expect(page.getByTestId("account-key-show")).toBeFocused();
+    await expect.poll(async () => (await accountCalls(page)).map((call) => call[0])).toEqual([
+      "keyShow",
+      "keyCopy",
+      "keyCopyEnd",
+    ]);
 
     // Closing the settings hides it too.
     await page.getByTestId("account-key-show").click();
@@ -524,6 +700,8 @@ test.describe("the account key on the Chord account page", () => {
     await expect(page.getByTestId("account-key-text")).toHaveText("CHORD-7KQ2-M9XD-4TPH-W3NB-R8NC-5VJY-P6GA");
     await expect(page.getByTestId("account-key-save")).toBeVisible();
     await shoot(page, group, "new-key-done");
+    await page.getByTestId("account-key-save").click();
+    await expect(page.getByTestId("account-key-save")).toHaveText("Saved");
     await page.getByTestId("new-key-saved").click();
     await expect(page.getByTestId("new-key-done")).toHaveCount(0);
     await expect(page.getByTestId("account-key-text")).toHaveText("CHORD-····-····-····-····-····-····-····");
@@ -532,6 +710,7 @@ test.describe("the account key on the Chord account page", () => {
       ["newKeyMake", ["air"]],
       ["newKeyMake", ["air"]],
       ["keyShow"],
+      ["keySave", false],
       ["keyKept"],
     ]);
   });

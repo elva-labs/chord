@@ -779,9 +779,11 @@ export async function installFakeCore(
       // `__setAccountSignOut`. How setting up and the account key answer
       // is set with `__setAccountKey`: the key, whether the system's check
       // passes, whether saving does, what typing a key answers, the code a
-      // pairing shows or until when pairing is blocked, whether Not me
+      // pairing shows, why starting one fails or until when pairing is
+      // blocked, whether Not me
       // suggests a new key, the machines a new key goes to and whether
-      // making it finds them changed. The calls made are kept in
+      // making it finds them changed. The key copied stands in
+      // `__clipboard` until the copy ends. The calls made are kept in
       // `__accountCalls`. Every overview told is stamped with the next
       // sequence number, as the core's are.
       const signedOut = (): Record<string, unknown> => ({
@@ -819,6 +821,8 @@ export async function installFakeCore(
         /** What typing a key answers: joined, or why it was refused. */
         join: string;
         code: string;
+        /** Why starting a pairing fails; null when it starts. */
+        pairFails: string | null;
         /** Pairing works again after this, in seconds; null when it works. */
         blockedUntil: number | null;
         suggestNewKey: boolean;
@@ -854,6 +858,7 @@ export async function installFakeCore(
           saves: true,
           join: "joined",
           code: "482 913",
+          pairFails: null,
           blockedUntil: null,
           suggestNewKey: false,
           plan: [],
@@ -2564,9 +2569,25 @@ export async function installFakeCore(
           accountCalls.push(["keyShow"]);
           return heldAccount.key.passes ? heldAccount.key.key : null;
         },
-        accountKeySave: async () => {
-          accountCalls.push(["keySave"]);
+        // The key made here shows and saves through the first calls only
+        // until it is kept, as the core's mark of it says.
+        accountKeyFirstShow: async () => {
+          accountCalls.push(["keyFirstShow"]);
+          return heldAccount.key.passes && heldAccount.overview.keyUnshown === true ? heldAccount.key.key : null;
+        },
+        accountKeySave: async (first: boolean) => {
+          accountCalls.push(["keySave", first]);
+          if (first && heldAccount.overview.keyUnshown !== true) return false;
           return heldAccount.key.saves;
+        },
+        accountKeyCopy: async (text: string) => {
+          accountCalls.push(["keyCopy"]);
+          (window as unknown as { __clipboard?: string | null }).__clipboard = text;
+        },
+        accountKeyCopyEnd: async () => {
+          accountCalls.push(["keyCopyEnd"]);
+          const w = window as unknown as { __clipboard?: string | null };
+          if (w.__clipboard === heldAccount.key.key) w.__clipboard = null;
         },
         accountKeyKept: async () => {
           accountCalls.push(["keyKept"]);
@@ -2583,6 +2604,7 @@ export async function installFakeCore(
         },
         accountPairStart: async () => {
           accountCalls.push(["pairStart"]);
+          if (heldAccount.key.pairFails !== null) throw new Error(heldAccount.key.pairFails);
           const blocked = heldAccount.key.blockedUntil;
           heldAccount.set({
             ...heldAccount.overview,
