@@ -10,6 +10,8 @@ mod join;
 mod named;
 #[path = "tests/outgoing.rs"]
 mod outgoing;
+#[path = "tests/review.rs"]
+mod review;
 #[path = "tests/run.rs"]
 mod run;
 #[path = "tests/state.rs"]

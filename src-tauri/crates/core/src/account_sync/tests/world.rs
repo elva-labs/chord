@@ -45,6 +45,9 @@ pub(super) struct Machine {
 pub(super) struct TestLocal {
     pub settings: Arc<settings::Store>,
     pub plugins: Mutex<Option<Vec<Plugin>>>,
+    /// A style sheet the user saves while the next change is laid, after
+    /// the engine read the sheet and before it lays one.
+    pub saved_meanwhile: Mutex<Option<String>>,
 }
 
 impl Local for TestLocal {
@@ -56,6 +59,9 @@ impl Local for TestLocal {
         &self,
         change: &mut dyn FnMut(&Settings, bool) -> Result<Value, String>,
     ) -> Result<Settings, String> {
+        if let Some(css) = self.saved_meanwhile.lock().unwrap().take() {
+            self.settings.set_styles(&css)?;
+        }
         self.settings.update(change)
     }
 
@@ -147,6 +153,7 @@ impl World {
         let local = Arc::new(TestLocal {
             settings: settings.clone(),
             plugins: Mutex::new(None),
+            saved_meanwhile: Mutex::new(None),
         });
         let engine = self.engine_over(&home, &store, local.clone(), device);
         Machine {

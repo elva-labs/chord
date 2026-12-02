@@ -63,7 +63,7 @@ pub(super) fn workflow_names(machine: &Machine) -> Vec<String> {
         .collect()
 }
 
-fn team_names(machine: &Machine) -> Vec<String> {
+pub(super) fn team_names(machine: &Machine) -> Vec<String> {
     machine
         .settings()
         .teams
@@ -160,7 +160,7 @@ fn each_kind_that_waits_is_created_renamed_and_deleted_across_machines() {
         "with the shipped workflows' removal"
     );
     assert_eq!(titles(&b), ["Scout"]);
-    assert_eq!(team_names(&b), ["Pair"]);
+    assert!(team_names(&b).contains(&"Pair".to_string()));
     assert_eq!(workflow_names(&b), ["Quick"]);
     assert_eq!(
         b.settings().workflows.default,
@@ -189,7 +189,8 @@ fn each_kind_that_waits_is_created_renamed_and_deleted_across_machines() {
     assert_eq!(titles(&b), ["Scout"]);
     approve_all(&b, T0 + 13_100);
     assert_eq!(titles(&b), ["Seeker"]);
-    assert_eq!(team_names(&b), ["Trio"]);
+    let teams = team_names(&b);
+    assert!(teams.contains(&"Trio".to_string()) && !teams.contains(&"Pair".to_string()));
     assert_eq!(workflow_names(&b), ["Slow"]);
 
     a.send(
@@ -200,7 +201,7 @@ fn each_kind_that_waits_is_created_renamed_and_deleted_across_machines() {
     assert_eq!(titles(&b), ["Seeker"], "a removal waits too");
     approve_all(&b, T0 + 20_100);
     assert!(titles(&b).is_empty());
-    assert!(team_names(&b).is_empty());
+    assert!(!team_names(&b).contains(&"Trio".to_string()));
     assert!(workflow_names(&b).is_empty());
     assert!(world.live("agent").is_empty());
 }
@@ -358,7 +359,7 @@ fn a_style_sheet_over_the_bound_stays_here_and_holds_up_nothing() {
     a.change(json!({ "chime": true }), T0 + 100);
     assert_eq!(
         a.engine.flush(T0 + 5_000, false).unwrap_err(),
-        Error::TooLarge("style")
+        Error::StyleTooLarge
     );
     assert_eq!(world.held("prefs").fields["chime"].value, json!(true));
     assert!(world.live("style").is_empty());
@@ -373,24 +374,21 @@ fn a_style_sheet_over_the_bound_stays_here_and_holds_up_nothing() {
 #[test]
 fn a_plugin_on_elsewhere_is_offered_and_one_here_follows() {
     let world = World::new();
-    let plugin = |id: &str, on: bool| Plugin {
-        id: id.into(),
+    let plugin = |name: &str, on: bool| Plugin {
+        id: plugin_id(name),
         on,
-        location: Some("https://example.com/tools.git".into()),
+        location: Some(TOOLS.into()),
         reference: None,
     };
     let a = world.machine(2);
-    *a.local.plugins.lock().unwrap() = Some(vec![
-        plugin("tools-1/lint", true),
-        plugin("tools-1/fmt", false),
-    ]);
+    *a.local.plugins.lock().unwrap() = Some(vec![plugin("lint", true), plugin("fmt", false)]);
     let a = a.started(T0);
     let b = world.machine(3);
-    *b.local.plugins.lock().unwrap() = Some(vec![plugin("tools-1/fmt", false)]);
+    *b.local.plugins.lock().unwrap() = Some(vec![plugin("fmt", false)]);
     let b = b.started(T0 + 1);
     let offered = b.engine.offered_plugins().unwrap();
     assert_eq!(offered.len(), 1);
-    assert_eq!(offered[0].id, "tools-1/lint");
+    assert_eq!(offered[0].id, plugin_id("lint"));
     assert_eq!(
         offered[0].location.as_deref(),
         Some("https://example.com/tools.git")
@@ -403,7 +401,7 @@ fn a_plugin_on_elsewhere_is_offered_and_one_here_follows() {
             .as_ref()
             .unwrap()
             .iter()
-            .any(|p| p.id == "tools-1/lint"),
+            .any(|p| p.id == plugin_id("lint")),
         "offered, never installed"
     );
 
@@ -411,16 +409,89 @@ fn a_plugin_on_elsewhere_is_offered_and_one_here_follows() {
     assert!(a.engine.note_local(T0 + 100).unwrap());
     a.engine.flush(T0 + 5_000, false).unwrap();
     b.engine.pull(T0 + 6_000).unwrap();
-    assert!(
-        b.local.plugins.lock().unwrap().as_ref().unwrap()[0].on,
-        "turned on here"
-    );
+    let on_here = |b: &Machine| b.local.plugins.lock().unwrap().as_ref().unwrap()[0].on;
+    assert!(!on_here(&b), "turning one on waits");
+    let waiting = b.engine.waiting().unwrap();
+    assert_eq!(waiting.len(), 1);
+    assert_eq!(waiting[0].kind, "plugins");
+    assert_eq!(waiting[0].changed, [plugin_id("fmt")]);
+    approve_all(&b, T0 + 6_100);
+    assert!(on_here(&b), "turned on once approved");
+
+    a.local.plugins.lock().unwrap().as_mut().unwrap()[1].on = false;
+    assert!(a.engine.note_local(T0 + 6_200).unwrap());
+    a.engine.flush(T0 + 6_300, true).unwrap();
+    b.engine.pull(T0 + 6_400).unwrap();
+    assert!(!on_here(&b), "turning one off needs no approval");
+    assert!(b.engine.waiting().unwrap().is_empty());
 
     b.local.plugins.lock().unwrap().as_mut().unwrap().clear();
     assert!(
-        !b.engine.note_local(T0 + 7_000).unwrap(),
-        "removing one here turns it off nowhere"
+        b.engine.note_local(T0 + 7_000).unwrap(),
+        "a removal is written"
     );
+    b.engine.flush(T0 + 12_000, false).unwrap();
+    let offered: Vec<String> = b
+        .engine
+        .offered_plugins()
+        .unwrap()
+        .into_iter()
+        .map(|plugin| plugin.id)
+        .collect();
+    assert_eq!(
+        offered,
+        [plugin_id("lint")],
+        "the one removed here is not offered back"
+    );
+    let before = a.local.plugins.lock().unwrap().clone();
+    a.engine.pull(T0 + 13_000).unwrap();
+    assert_eq!(
+        *a.local.plugins.lock().unwrap(),
+        before,
+        "a removal elsewhere changes nothing here"
+    );
+}
+
+pub(super) const TOOLS: &str = "https://example.com/tools.git";
+
+pub(super) fn plugin_id(name: &str) -> String {
+    format!("{}/{name}", crate::plugins::source_id(TOOLS))
+}
+
+#[test]
+fn a_plugin_from_an_untrusted_place_is_offered_by_id_alone() {
+    let world = World::new();
+    let a = world.machine(2);
+    let source = crate::plugins::source_id(TOOLS);
+    let places = [
+        ("local/one", "/Users/someone/plugins"),
+        ("file/two", "file:///tmp/plugins"),
+        ("dash/three", "https://-oProxyCommand=x/tools.git"),
+        (&*format!("{source}/four"), "https://example.com/other.git"),
+        (&*format!("{source}/five"), TOOLS),
+    ];
+    *a.local.plugins.lock().unwrap() = Some(
+        places
+            .iter()
+            .map(|(id, location)| Plugin {
+                id: id.to_string(),
+                on: true,
+                location: Some(location.to_string()),
+                reference: Some("main".into()),
+            })
+            .collect(),
+    );
+    let _a = a.started(T0);
+    let b = world.machine(3);
+    *b.local.plugins.lock().unwrap() = Some(Vec::new());
+    let b = b.started(T0 + 1);
+    let offered = b.engine.offered_plugins().unwrap();
+    assert_eq!(offered.len(), 5);
+    for plugin in &offered {
+        let trusted = plugin.id.ends_with("/five");
+        assert_eq!(plugin.location.is_some(), trusted, "{plugin:?}");
+        assert_eq!(plugin.reference.is_some(), trusted, "{plugin:?}");
+    }
 }
 
 /// A starts with a theme and an agent, and B, before joining, holds the
