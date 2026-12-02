@@ -21,7 +21,7 @@ pub mod kinds;
 pub mod state;
 
 pub use engine::{Engine, Error, Local, Pulled, Skipped, Why};
-pub use join::Started;
+pub use join::{Choice, Started};
 
 #[cfg(test)]
 #[path = "account_sync/tests.rs"]

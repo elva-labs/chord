@@ -213,6 +213,12 @@ pub(crate) fn stamp_local(state: &mut State, settings: &Settings, device: Id, no
     stamp(state, settings, device, now, false)
 }
 
+/// Stamps every synced field of `settings` fresh, in the kinds whose switch
+/// is on, so this machine's values win over every entry there is.
+pub(crate) fn stamp_every(state: &mut State, settings: &Settings, device: Id, now: u64) {
+    stamp(state, settings, device, now, true);
+}
+
 fn stamp(state: &mut State, settings: &Settings, device: Id, now: u64, every: bool) -> bool {
     let values = kinds::values(settings);
     let mut stamped = false;

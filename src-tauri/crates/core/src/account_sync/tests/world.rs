@@ -206,6 +206,11 @@ impl Machine {
         self.settings.set(&change).unwrap();
     }
 
+    /// Changes a setting without telling the engine.
+    pub fn change_unstamped(&self, change: Value) {
+        self.set(change);
+    }
+
     /// Changes a setting and stamps it.
     pub fn change(&self, change: Value, now: u64) {
         self.set(change);
@@ -230,7 +235,6 @@ pub(super) fn palette(machine: &Machine) -> String {
     machine.settings().palette
 }
 
-#[allow(dead_code)]
 pub(super) fn stamp(ms: u64) -> Stamp {
     Stamp::new(ms, 0)
 }
