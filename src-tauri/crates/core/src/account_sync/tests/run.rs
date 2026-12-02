@@ -254,3 +254,89 @@ fn signing_out_removal_and_lost_keys_stop_it_and_the_rest_waits() {
     }
     assert!(!stops(&Error::KeepsChanging("look")));
 }
+
+#[test]
+fn a_record_that_cannot_be_written_does_not_keep_the_feed_from_being_read() {
+    let world = World::new();
+    let a = world.machine(2);
+    let clock = Clock::at(T0);
+    let runner = runner(&world, &a, &clock);
+    running(&runner);
+    let version = world.version("look") + 1;
+    let mut newer = world.record("look", "main", version, 4, &[]);
+    newer.schema = 2;
+    world.server.state().put_raw(newer);
+    let b = world.machine(3).started(T0);
+    b.change(json!({"chime": true}), T0 + 10);
+    b.engine.flush(T0 + 5_000, false).unwrap();
+    pass(&runner, || a.set(json!({"palette": "rose"})));
+    clock.advance(DEBOUNCE_MS + 1);
+    runner.wake();
+    until("read", || a.settings().chime);
+    until("told the look waits", || {
+        matches!(
+            runner.status(),
+            Status::Waiting {
+                error: Error::SchemaNewer("look"),
+                ..
+            }
+        )
+    });
+}
+
+#[test]
+fn a_wait_the_server_asks_for_is_kept_whole() {
+    let world = World::new();
+    let a = world.machine(2);
+    let clock = Clock::at(T0);
+    let runner = runner(&world, &a, &clock);
+    running(&runner);
+    for _ in 0..account_api::ATTEMPTS {
+        world
+            .fake
+            .answer(429, &json!({"error": "rate_limited", "retry_after": 3600}));
+    }
+    clock.advance(FEED_EVERY_MS);
+    runner.wake();
+    let until_at = clock.now() + 3_600_000;
+    until(
+        "waiting an hour",
+        || matches!(runner.status(), Status::Waiting { until, .. } if until == until_at),
+    );
+}
+
+#[test]
+fn stopping_ends_the_reading_and_the_listening() {
+    let world = World::new();
+    let a = world.machine(2);
+    let clock = Clock::at(T0);
+    let runner = runner(&world, &a, &clock);
+    running(&runner);
+    assert_eq!(a.settings.listening(), 1);
+    runner.stop();
+    assert_eq!(runner.status(), Status::Stopped(None));
+    assert_eq!(a.settings.listening(), 0, "no listener is left behind");
+    let calls = world.server.state().calls.len();
+    let engine = runner.engine();
+    assert_eq!(engine.pull(T0).unwrap_err(), Error::Halted);
+    a.set(json!({"palette": "rose"}));
+    engine.note_local(T0).unwrap();
+    assert_eq!(engine.flush(T0, true).unwrap_err(), Error::Halted);
+    assert_eq!(
+        world.server.state().calls.len(),
+        calls,
+        "nothing reached the account"
+    );
+    drop(runner);
+    let again = Runner::start(engine_of(&world, &a), clock.clone()).unwrap();
+    running(&again);
+}
+
+fn engine_of(world: &World, machine: &Machine) -> Arc<Engine> {
+    Arc::new(world.engine(
+        &machine.home,
+        &machine.store,
+        &machine.settings,
+        machine.device,
+    ))
+}

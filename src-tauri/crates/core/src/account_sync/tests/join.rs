@@ -175,3 +175,58 @@ fn turning_a_switch_on_lists_its_kinds_and_keeps_what_changed_here() {
     b.engine.pull(T0 + 14_000).unwrap();
     assert_eq!(b.settings().look, "terminal");
 }
+
+#[test]
+fn starting_over_after_a_reset_sets_up_with_the_account_again() {
+    let world = World::new();
+    let a = world.machine(2);
+    a.set(json!({"palette": "amber"}));
+    let a = a.started(T0);
+    a.engine
+        .switch(Part::AgentsAndPreferences, false, T0 + 1)
+        .unwrap();
+    let clock = a.state().clock;
+    // The account is reset: its records start again, and another machine
+    // sets them up first.
+    {
+        let mut server = world.server.state();
+        server.records.clear();
+        server.feed.clear();
+    }
+    let b = world.machine(3);
+    b.set(json!({"palette": "rose"}));
+    let _b = b.started(T0 + 10);
+    a.engine.start_over().unwrap();
+    let state = a.state();
+    assert_eq!(state.setup, Setup::Fresh);
+    assert!(state.records.is_empty());
+    assert_eq!(state.feed, 0);
+    assert_eq!(state.clock, clock, "the clock never goes back");
+    assert!(!state.switches.agents_and_preferences, "the switches stay");
+    assert_eq!(
+        a.engine.start(T0 + 20).unwrap(),
+        Started::Choose(vec!["look"]),
+        "the user is asked again"
+    );
+    a.engine.choose(Choice::Account, T0 + 30).unwrap();
+    assert_eq!(palette(&a), "rose");
+    assert_eq!(
+        a.state().records["look"]["main"].version,
+        world.version("look")
+    );
+}
+
+#[test]
+fn choosing_when_nothing_waits_for_a_choice_is_refused() {
+    let world = World::new();
+    let a = world.machine(2).started(T0);
+    let before = a.state();
+    for choice in [Choice::Account, Choice::ThisMachine] {
+        assert_eq!(
+            a.engine.choose(choice, T0 + 10).unwrap_err(),
+            crate::account_sync::Error::NotChoosing
+        );
+    }
+    assert_eq!(a.state(), before);
+    assert!(a.engine.folder().aside().is_empty());
+}

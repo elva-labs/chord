@@ -9,7 +9,9 @@
 //! Whatever a body holds that this build does not use is kept as it came
 //! and written back: fields of no kind this build knows, keys beside
 //! `fields`, and keys of an entry beside `v`, `t` and `d`. An entry whose
-//! time or device does not parse is treated as absent.
+//! time or device does not parse is treated as absent in the merge, and
+//! is kept as it came and written back until an entry that parses takes
+//! its field.
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
@@ -60,12 +62,15 @@ impl Stamp {
     }
 
     /// The time one after this one: the counter one higher, carrying into
-    /// the milliseconds when it is full.
+    /// the milliseconds when it is full. The highest time there is has no
+    /// time after it and is answered as it is, never a lower one.
     pub fn next(self) -> Self {
-        if self.counter == MOST_COUNTER {
-            Stamp::new(self.ms.saturating_add(1), 0)
-        } else {
+        if self.counter < MOST_COUNTER {
             Stamp::new(self.ms, self.counter + 1)
+        } else if self.ms < MOST_MS {
+            Stamp::new(self.ms + 1, 0)
+        } else {
+            self
         }
     }
 }
@@ -158,6 +163,9 @@ impl Entry {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Body {
     pub fields: BTreeMap<String, Entry>,
+    /// The entries of `fields` that do not read, as they came, by field.
+    /// None of them has an entry in `fields`.
+    pub unread: Map<String, Value>,
     /// Keys of the body beside `fields`, as they came.
     pub rest: Map<String, Value>,
 }
@@ -173,7 +181,8 @@ impl fmt::Display for NotABody {
 }
 
 impl Body {
-    /// Reads a body from its JSON. Entries that do not read are left out.
+    /// Reads a body from its JSON. Entries that do not read are kept apart
+    /// in `unread`.
     pub fn read(json: &[u8]) -> Result<Body, NotABody> {
         let value: Value = serde_json::from_slice(json).map_err(|_| NotABody)?;
         Body::from_value(&value)
@@ -181,31 +190,51 @@ impl Body {
 
     pub fn from_value(value: &Value) -> Result<Body, NotABody> {
         let object = value.as_object().ok_or(NotABody)?;
-        let fields = match object.get("fields") {
-            None => BTreeMap::new(),
-            Some(Value::Object(fields)) => fields
-                .iter()
-                .filter_map(|(name, entry)| Some((name.clone(), Entry::read(entry)?)))
-                .collect(),
+        let mut fields = BTreeMap::new();
+        let mut unread = Map::new();
+        match object.get("fields") {
+            None => {}
+            Some(Value::Object(entries)) => {
+                for (name, entry) in entries {
+                    match Entry::read(entry) {
+                        Some(read) => {
+                            fields.insert(name.clone(), read);
+                        }
+                        None => {
+                            unread.insert(name.clone(), entry.clone());
+                        }
+                    }
+                }
+            }
             Some(_) => return Err(NotABody),
-        };
+        }
         let rest = object
             .iter()
             .filter(|(key, _)| *key != "fields")
             .map(|(key, value)| (key.clone(), value.clone()))
             .collect();
-        Ok(Body { fields, rest })
+        Ok(Body {
+            fields,
+            unread,
+            rest,
+        })
     }
 
     pub fn to_value(&self) -> Value {
         let mut object = self.rest.clone();
-        let fields = self
-            .fields
-            .iter()
-            .map(|(name, entry)| (name.clone(), entry.written()))
-            .collect();
+        let mut fields = self.unread.clone();
+        for (name, entry) in &self.fields {
+            fields.insert(name.clone(), entry.written());
+        }
         object.insert("fields".into(), Value::Object(fields));
         Value::Object(object)
+    }
+
+    /// Sets a field's entry, in place of any entry for it that did not
+    /// read.
+    pub fn set(&mut self, name: &str, entry: Entry) {
+        self.unread.remove(name);
+        self.fields.insert(name.to_string(), entry);
     }
 
     pub fn to_json(&self) -> Vec<u8> {
@@ -214,15 +243,21 @@ impl Body {
 
     /// Takes each entry of `other` that wins over this body's entry for the
     /// same field, or that this body has none for, and the keys beside
-    /// `fields` this body does not have. Answers with the names of the
-    /// fields taken.
+    /// `fields` this body does not have. An entry of `other` that does not
+    /// read is kept when this body has no entry for its field. Answers with
+    /// the names of the fields taken.
     pub fn merge(&mut self, other: &Body) -> Vec<String> {
         let mut taken = Vec::new();
         for (name, entry) in &other.fields {
             let wins = self.fields.get(name).is_none_or(|kept| entry.beats(kept));
             if wins {
-                self.fields.insert(name.clone(), entry.clone());
+                self.set(name, entry.clone());
                 taken.push(name.clone());
+            }
+        }
+        for (name, entry) in &other.unread {
+            if !self.fields.contains_key(name) {
+                self.unread.insert(name.clone(), entry.clone());
             }
         }
         for (key, value) in &other.rest {

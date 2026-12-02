@@ -295,7 +295,7 @@ fn unknown_kinds_and_change_types_are_passed_over_and_the_position_moves() {
         let mut theme = world.sealed("theme", "QUFBQUFBQUFBQUFBQUFBQQ", 1, 3, b"not even sealed");
         theme.body = Some(b"garbage".to_vec().into());
         state.put_raw(theme);
-        state.push_raw(json!({"type": "keys", "feed": 101, "epoch": 2}));
+        state.push_raw(json!({"type": "keys", "feed": 101, "epoch": 1}));
         state.push_raw(json!({"type": "device", "feed": 102, "device_id": id(7), "removed": true}));
     }
     next_look(&world, &[("palette", json!("amber"), stamp(T0 + 10))]);
@@ -459,4 +459,170 @@ fn a_feed_that_says_this_machine_was_removed_stops_the_reading() {
         a.engine.pull(T0 + 100),
         Err(crate::account_sync::Error::Removed)
     );
+}
+
+#[test]
+fn listing_again_after_the_feed_expired_takes_nothing_in_for_a_part_switched_off() {
+    let world = World::new();
+    let a = world.machine(2).started(T0);
+    a.engine
+        .switch(crate::account_sync::kinds::Part::Look, false, T0 + 1)
+        .unwrap();
+    next_look(&world, &[("palette", json!("rose"), stamp(T0 + 50))]);
+    {
+        let mut locked = a.engine.folder().lock().unwrap();
+        locked.state.feed = world.server.state().feed.len() as u64 + 100;
+        locked.save().unwrap();
+    }
+    let pulled = a.engine.pull(T0 + 100).unwrap();
+    assert!(pulled.applied.is_empty(), "{:?}", pulled.applied);
+    assert_eq!(palette(&a), "teal");
+    assert_eq!(
+        a.state().feed,
+        world.server.state().feed.len() as u64,
+        "the position is the listing's"
+    );
+}
+
+#[test]
+fn a_record_under_keys_this_machine_lacks_waits_for_them() {
+    let world = World::new();
+    let a = world.machine(2).started(T0);
+    let feed = a.state().feed;
+    world.rotate();
+    next_look(&world, &[("palette", json!("rose"), stamp(T0 + 50))]);
+    assert_eq!(
+        a.engine.pull(T0 + 100).unwrap_err(),
+        crate::account_sync::Error::NewKeys(2)
+    );
+    assert_eq!(a.state().feed, feed, "the position does not move past it");
+    assert_eq!(palette(&a), "teal");
+    world.learn(&a);
+    a.engine.pull(T0 + 200).unwrap();
+    assert_eq!(palette(&a), "rose", "read once the keys are held");
+    assert_eq!(a.state().feed, world.server.state().feed.len() as u64);
+}
+
+#[test]
+fn new_keys_on_the_feed_stop_reading_and_writing_until_they_are_held() {
+    let world = World::new();
+    let a = world.machine(2).started(T0);
+    let feed = a.state().feed;
+    world.rotate();
+    world
+        .server
+        .state()
+        .push_raw(json!({"type": "keys", "feed": 1, "epoch": 2}));
+    assert_eq!(
+        a.engine.pull(T0 + 100).unwrap_err(),
+        crate::account_sync::Error::NewKeys(2)
+    );
+    assert_eq!(a.state().feed, feed);
+    let puts = world.puts();
+    a.change(json!({"palette": "rose"}), T0 + 200);
+    assert_eq!(
+        a.engine.flush(T0 + 5_000, false).unwrap_err(),
+        crate::account_sync::Error::NewKeys(2),
+        "not sealed under the old keys"
+    );
+    assert_eq!(world.puts(), puts);
+    world.learn(&a);
+    a.engine.pull(T0 + 6_000).unwrap();
+    assert_eq!(a.state().feed, world.server.state().feed.len() as u64);
+    assert_eq!(a.engine.flush(T0 + 7_000, false).unwrap(), vec!["look"]);
+    assert_eq!(value_of(&world.held("look"), "palette"), json!("rose"));
+}
+
+#[test]
+fn a_missing_settings_file_sends_nothing_after_a_restart() {
+    let world = World::new();
+    let a = world.machine(2);
+    a.set(json!({"palette": "amber", "chime": true}));
+    let a = a.started(T0);
+    let puts = world.puts();
+    std::fs::remove_file(a.settings.path()).unwrap();
+    let settings = Arc::new(crate::settings::Store::new(
+        &a.home,
+        Arc::new(crate::events::testing::Recorder::default()),
+    ));
+    let restarted = world.engine(&a.home, &a.store, &settings, a.device);
+    assert!(
+        !restarted.note_local(T0 + 1_000).unwrap(),
+        "nothing stamped"
+    );
+    assert!(restarted.flush(T0 + 9_000, true).unwrap().is_empty());
+    assert_eq!(world.puts(), puts, "the defaults are not sent");
+    assert_eq!(value_of(&world.held("look"), "palette"), json!("amber"));
+    next_look(&world, &[("look", json!("terminal"), stamp(T0 + 2_000))]);
+    let feed = restarted.folder().peek().unwrap().feed;
+    assert!(
+        restarted.pull(T0 + 3_000).is_err(),
+        "a record is not laid over the defaults"
+    );
+    assert!(!a.settings.path().exists());
+    assert_eq!(restarted.folder().peek().unwrap().feed, feed);
+    assert!(restarted.flush(T0 + 9_000, true).unwrap().is_empty());
+    assert_eq!(world.puts(), puts);
+    std::fs::write(a.settings.path(), r#"{"palette": "amber", "chime": true}"#).unwrap();
+    restarted.pull(T0 + 10_000).unwrap();
+    assert_eq!(settings.load().settings.look, "terminal");
+    assert!(!restarted.note_local(T0 + 11_000).unwrap());
+    assert_eq!(value_of(&world.held("prefs"), "chime"), json!(true));
+}
+
+#[test]
+fn a_deleted_record_on_the_feed_does_not_move_the_version() {
+    let world = World::new();
+    let a = world.machine(2).started(T0);
+    let kept = a.state().records["look"]["main"].version;
+    let mut deleted = world.record("look", "main", u64::MAX, 3, &[]);
+    deleted.deleted = true;
+    deleted.body = None;
+    world.server.state().put_raw(deleted);
+    a.engine.pull(T0 + 100).unwrap();
+    assert_eq!(a.state().records["look"]["main"].version, kept);
+}
+
+#[test]
+fn an_update_takes_a_value_and_a_record_the_older_build_left_alone() {
+    let world = World::new();
+    let a = world.machine(2).started(T0);
+    // As an older build leaves it: a winning value it did not take, with
+    // the value it kept as the one seen.
+    {
+        let mut locked = a.engine.folder().lock().unwrap();
+        let mirror = locked.state.mirror_mut("look", "main");
+        let entry = mirror.body.fields.get_mut("palette").unwrap();
+        entry.value = json!("mono");
+        entry.stamp = stamp(T0 + 10);
+        mirror.seen.insert("palette".into(), json!("teal"));
+        locked.save().unwrap();
+    }
+    // And a prefs record it passed over for its schema, with the position
+    // moved past it.
+    let version = world.version("prefs") + 1;
+    world.server.state().put_raw(world.record(
+        "prefs",
+        "main",
+        version,
+        3,
+        &[("chime", json!(true), stamp(T0 + 20))],
+    ));
+    {
+        let mut locked = a.engine.folder().lock().unwrap();
+        locked.state.feed = world.server.state().feed.len() as u64;
+        locked.state.mirror_mut("prefs", "main").passed_schema = 1;
+        locked.save().unwrap();
+    }
+    a.engine.pull(T0 + 100).unwrap();
+    assert!(!a.settings().chime, "the feed does not hold it again");
+    let pulled = a.engine.catch_up(T0 + 200).unwrap();
+    assert_eq!(pulled.applied, vec!["look", "prefs"]);
+    assert_eq!(palette(&a), "mono");
+    assert!(a.settings().chime);
+    let state = a.state();
+    assert_eq!(state.records["prefs"]["main"].version, version);
+    assert_eq!(state.records["prefs"]["main"].passed_schema, 0);
+    assert_eq!(state.feed, world.server.state().feed.len() as u64);
+    assert!(!a.engine.note_local(T0 + 300).unwrap());
 }

@@ -5,12 +5,18 @@
 //! each pass, stamps local changes, reads the feed when it is due, and
 //! writes the records whose debounce has passed. The feed is due every
 //! [`FEED_EVERY_MS`], after each of the runner's own writes, and when the
-//! app's window gains focus, at most once in [`FOCUS_EVERY_MS`]. A pass
+//! app's window gains focus, at most once in [`FOCUS_EVERY_MS`]. A record
+//! that fails to write does not keep the feed from being read. A pass
 //! that fails is tried again after a wait that doubles from
-//! [`FIRST_BACKOFF_MS`] up to [`MOST_BACKOFF_MS`]. The runner stops for
-//! good when the machine is signed out, removed from the account, or no
-//! longer holds its keys, and when [`Runner::stop`] is called or it is
-//! dropped.
+//! [`FIRST_BACKOFF_MS`] up to [`MOST_BACKOFF_MS`], and is at least the
+//! server's `retry_after` when it gives one. The first pass once the
+//! records are set up takes in what an older build left alone; see
+//! [`Engine::catch_up`]. The runner stops for good when the machine is
+//! signed out, removed from the account, or no longer holds its keys, and
+//! when [`Runner::stop`] is called or it is dropped.
+//!
+//! A pass that ends with [`Error::NewKeys`] waits as any failed pass does;
+//! whoever fetches the account's new keys wakes the runner after.
 //!
 //! Time comes from a [`Time`], so the tests drive it.
 
@@ -19,7 +25,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::account_api;
-use crate::settings;
+use crate::settings::Store;
 
 use super::engine::{Engine, Error};
 use super::join::Started;
@@ -79,6 +85,8 @@ pub struct Runner {
     engine: Arc<Engine>,
     shared: Arc<Shared>,
     thread: Mutex<Option<JoinHandle<()>>>,
+    /// The settings store listened to, and the listener's number there.
+    listening: Mutex<Option<(Weak<Store>, u64)>>,
 }
 
 #[derive(Default)]
@@ -121,6 +129,7 @@ impl Runner {
     /// the account's key, its device id and the epoch keys.
     pub fn start(engine: Arc<Engine>, time: Arc<dyn Time>) -> Result<Runner, Error> {
         engine.this_device()?;
+        engine.resume();
         let shared = Arc::new(Shared::default());
         shared.inbox().changed = true;
         let looping = Looping {
@@ -131,6 +140,7 @@ impl Runner {
             backoff: 0,
             retry_at: 0,
             feed_owed: false,
+            caught_up: false,
         };
         let thread = thread::Builder::new()
             .name("account-sync".into())
@@ -140,6 +150,7 @@ impl Runner {
             engine,
             shared,
             thread: Mutex::new(Some(thread)),
+            listening: Mutex::new(None),
         })
     }
 
@@ -156,15 +167,24 @@ impl Runner {
         self.shared.poke(|inbox| inbox.changed = true);
     }
 
-    /// Tells the runner of every change to `settings`. The listener does
-    /// nothing once the runner is dropped.
-    pub fn listen(&self, settings: &settings::Store) {
+    /// Tells the runner of every change to `settings`, until it stops.
+    pub fn listen(&self, settings: &Arc<Store>) {
         let shared: Weak<Shared> = Arc::downgrade(&self.shared);
-        settings.listen(Arc::new(move || {
+        let number = settings.listen(Arc::new(move || {
             if let Some(shared) = shared.upgrade() {
                 shared.poke(|inbox| inbox.changed = true);
             }
         }));
+        let before = self
+            .listening
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .replace((Arc::downgrade(settings), number));
+        if let Some((store, number)) = before {
+            if let Some(store) = store.upgrade() {
+                store.unlisten(number);
+            }
+        }
     }
 
     /// The app's window gained focus: the feed is read unless it was read
@@ -186,9 +206,25 @@ impl Runner {
         self.shared.poke(|inbox| inbox.woken = true);
     }
 
-    /// Stops the runner and waits for its thread to end.
+    /// Stops the runner and waits for its thread to end, which is at the
+    /// next page of the feed or attempt of a write, once the call to the
+    /// account under way has ended. It waits for the settings' write lock
+    /// when the thread is laying a record over the settings, so it must
+    /// not be called, nor the runner dropped, from a settings listener or
+    /// while the settings are being written.
     pub fn stop(&self) {
+        let listening = self
+            .listening
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+        if let Some((store, number)) = listening {
+            if let Some(store) = store.upgrade() {
+                store.unlisten(number);
+            }
+        }
         self.shared.poke(|inbox| inbox.stop = true);
+        self.engine.halt();
         let thread = self
             .thread
             .lock()
@@ -215,7 +251,10 @@ impl Drop for Runner {
 /// Whether `error` ends syncing for good rather than for a while.
 pub fn stops(error: &Error) -> bool {
     match error {
-        Error::KeysNotHeld | Error::Removed | Error::State(state::Error::Newer(_)) => true,
+        Error::KeysNotHeld
+        | Error::Removed
+        | Error::Halted
+        | Error::State(state::Error::Newer(_)) => true,
         Error::Api(error) => matches!(
             error,
             account_api::Error::NotSignedIn
@@ -244,6 +283,8 @@ struct Looping {
     retry_at: u64,
     /// A read of the feed was asked for and has not been made.
     feed_owed: bool,
+    /// What an older build left alone was taken in.
+    caught_up: bool,
 }
 
 impl Looping {
@@ -277,19 +318,25 @@ impl Looping {
                     }
                     Err(error) if stops(&error) => {
                         let mut inbox = self.shared.inbox();
-                        inbox.status = Status::Stopped(Some(error));
+                        inbox.status = Status::Stopped(match error {
+                            Error::Halted => None,
+                            error => Some(error),
+                        });
                         inbox.passes += 1;
                         return;
                     }
                     Err(error) => {
+                        let doubled = if self.backoff == 0 {
+                            FIRST_BACKOFF_MS
+                        } else {
+                            self.backoff.saturating_mul(2).min(MOST_BACKOFF_MS)
+                        };
                         self.backoff = match error {
                             Error::Api(account_api::Error::RateLimited {
                                 retry_after: Some(after),
-                            }) => (after.as_millis() as u64).max(FIRST_BACKOFF_MS),
-                            _ if self.backoff == 0 => FIRST_BACKOFF_MS,
-                            _ => self.backoff.saturating_mul(2),
-                        }
-                        .min(MOST_BACKOFF_MS);
+                            }) => doubled.max(u64::try_from(after.as_millis()).unwrap_or(u64::MAX)),
+                            _ => doubled,
+                        };
                         self.retry_at = now.saturating_add(self.backoff);
                         self.shared.inbox().status = Status::Waiting {
                             until: self.retry_at,
@@ -323,16 +370,27 @@ impl Looping {
                 return Ok(None);
             }
         }
+        if !self.caught_up {
+            self.engine.catch_up(now)?;
+            self.caught_up = true;
+        }
         if changed {
             self.engine.note_local(now)?;
         }
-        let written = self.engine.flush(now, false)?;
-        if self.feed_owed || now >= self.next_feed || !written.is_empty() {
+        let flushed = self.engine.flush(now, false);
+        if let Err(error) = &flushed {
+            if stops(error) {
+                return Err(error.clone());
+            }
+        }
+        let wrote = flushed.as_ref().map_or(true, |written| !written.is_empty());
+        if self.feed_owed || now >= self.next_feed || wrote {
             self.engine.pull(now)?;
             self.feed_owed = false;
             self.next_feed = now.saturating_add(FEED_EVERY_MS);
             self.shared.inbox().last_feed = Some(now);
         }
+        flushed?;
         self.shared.inbox().status = Status::Running;
         let next_write = self.engine.next_write()?;
         Ok(Some(

@@ -28,6 +28,7 @@ use serde_json::{Map, Value};
 
 use super::body::Body;
 use super::clock::Clock;
+use super::kinds::SCHEMA;
 use crate::account_crypto::wire::Id;
 use crate::home;
 
@@ -117,6 +118,14 @@ fn on() -> bool {
     true
 }
 
+fn is_zero(number: &u32) -> bool {
+    *number == 0
+}
+
+fn is_false(flag: &bool) -> bool {
+    !flag
+}
+
 /// What is kept of one record.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -138,8 +147,27 @@ pub struct Mirror {
     /// When the last of them was changed, in milliseconds.
     #[serde(default)]
     pub changed_at: u64,
+    /// The highest schema the account was found to hold this record at
+    /// above the one the build that read it writes, 0 for none. While it is
+    /// above [`SCHEMA`] the record is neither stamped nor written; once a
+    /// build writes it, the record is listed again.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub passed_schema: u32,
     #[serde(flatten)]
     pub rest: Map<String, Value>,
+}
+
+impl Mirror {
+    /// Whether the account holds this record at a schema newer than this
+    /// build writes.
+    pub fn held_newer(&self) -> bool {
+        self.passed_schema > SCHEMA
+    }
+
+    /// Whether the record was passed over for a schema this build writes.
+    pub fn passed_and_readable(&self) -> bool {
+        self.passed_schema != 0 && self.passed_schema <= SCHEMA
+    }
 }
 
 /// The whole of `sync.json`.
@@ -157,6 +185,15 @@ pub struct State {
     pub clock: Clock,
     #[serde(default)]
     pub switches: Switches,
+    /// The newest key epoch the feed announced. The feed is not read past
+    /// it, and nothing is written, until the machine holds its key.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub epoch_wanted: u32,
+    /// Whether the settings file was there when the records last met the
+    /// settings. A file missing after that was lost or moved aside, and
+    /// its defaults are not this machine's values.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub settings_file: bool,
     /// By kind, and within a kind by record id.
     #[serde(default)]
     pub records: BTreeMap<String, BTreeMap<String, Mirror>>,
@@ -172,6 +209,8 @@ impl Default for State {
             feed: 0,
             clock: Clock::default(),
             switches: Switches::default(),
+            epoch_wanted: 0,
+            settings_file: false,
             records: BTreeMap::new(),
             rest: Map::new(),
         }
@@ -259,26 +298,9 @@ impl Folder {
         read_state(&self.path.join(STATE_FILE))
     }
 
-    /// Adds what this machine held of the single records before taking
-    /// the account's, with the time it was set aside, to the list kept in
-    /// the folder.
-    pub fn set_aside(&self, at: u64, values: Value) -> Result<(), Error> {
-        let path = self.path.join(ASIDE_FILE);
-        let mut list: Vec<Value> = std::fs::read_to_string(&path)
-            .ok()
-            .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or_default();
-        list.push(serde_json::json!({ "at": at, "values": values }));
-        let text = serde_json::to_string_pretty(&list).unwrap_or_default();
-        write_whole(&path, &text)
-    }
-
     /// What was set aside, oldest first.
     pub fn aside(&self) -> Vec<Value> {
-        std::fs::read_to_string(self.path.join(ASIDE_FILE))
-            .ok()
-            .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or_default()
+        read_aside(&self.path)
     }
 }
 
@@ -287,6 +309,33 @@ impl Locked {
     pub fn save(&self) -> Result<(), Error> {
         write_whole(&self.path.join(STATE_FILE), &self.state.text())
     }
+
+    /// Adds what this machine held of the single records before taking
+    /// the account's, with the time it was set aside, to the list kept in
+    /// the folder.
+    pub fn set_aside(&self, at: u64, values: Value) -> Result<(), Error> {
+        let mut list = read_aside(&self.path);
+        list.push(serde_json::json!({ "at": at, "values": values }));
+        let text = serde_json::to_string_pretty(&list).unwrap_or_default();
+        write_whole(&self.path.join(ASIDE_FILE), &text)
+    }
+
+    /// Sets the state back to that of an account never set up, keeping
+    /// the clock, which never goes back, and the switches. Saves nothing.
+    pub fn start_over(&mut self) {
+        self.state = State {
+            clock: self.state.clock,
+            switches: self.state.switches.clone(),
+            ..State::default()
+        };
+    }
+}
+
+fn read_aside(folder: &Path) -> Vec<Value> {
+    std::fs::read_to_string(folder.join(ASIDE_FILE))
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
 }
 
 fn read_state(path: &Path) -> Result<State, Error> {

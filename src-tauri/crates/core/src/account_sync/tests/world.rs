@@ -1,6 +1,6 @@
 //! Machines signed in to one account over one fake server.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};
 
@@ -10,7 +10,7 @@ use crate::account_api::fake::{api_as, Fake};
 use crate::account_crypto::device::DeviceKeys;
 use crate::account_crypto::envelope::{seal_record, RecordPlace};
 use crate::account_crypto::key::AccountKey;
-use crate::account_crypto::keyring::{EpochKey, EpochKeys};
+use crate::account_crypto::keyring::EpochKeys;
 use crate::account_crypto::rotation::ChainEnd;
 use crate::account_crypto::wire::Record;
 use crate::account_store::{keychain::MemoryKeychain, AccountStore};
@@ -28,7 +28,7 @@ pub(super) struct World {
     pub fake: Fake,
     pub server: Server,
     key: [u8; 16],
-    epoch: [u8; 32],
+    keys: Mutex<EpochKeys>,
 }
 
 pub(super) struct Machine {
@@ -45,18 +45,39 @@ impl World {
         let server = Server::default();
         server.serve(&fake);
         let key = *AccountKey::generate().as_bytes();
-        let epoch = *EpochKeys::first().latest().as_bytes();
         World {
             fake,
             server,
             key,
-            epoch,
+            keys: Mutex::new(EpochKeys::first()),
         }
     }
 
+    /// The account's epoch keys; records are sealed under the latest.
     pub fn epoch_keys(&self) -> EpochKeys {
-        let mut bytes = self.epoch;
-        EpochKeys::from_keys(vec![EpochKey::from_bytes(1, &mut bytes)]).unwrap()
+        self.keys.lock().unwrap().clone()
+    }
+
+    /// Gives the account the keys of a new epoch, as a rotation does,
+    /// which no machine holds until it [`learns`](Self::learn) them.
+    pub fn rotate(&self) {
+        let mut keys = self.keys.lock().unwrap();
+        *keys = keys.next();
+    }
+
+    /// Gives `machine` the account's keys as they are now.
+    pub fn learn(&self, machine: &Machine) {
+        let mut key_bytes = self.key;
+        let key = AccountKey::from_bytes(&mut key_bytes);
+        let aspk = key.derive(&id(1)).aspk();
+        let keys = self.epoch_keys();
+        let epoch = keys.latest().epoch();
+        machine
+            .store
+            .update(&id(1), |record| {
+                record.set_chain(ChainEnd { epoch, aspk }, keys)
+            })
+            .unwrap();
     }
 
     /// A machine signed in as device `device`, with the account's keys.
@@ -68,10 +89,11 @@ impl World {
         let key = AccountKey::from_bytes(&mut key_bytes);
         let aspk = key.derive(&id(1)).aspk();
         let keys = self.epoch_keys();
+        let epoch = keys.latest().epoch();
         store
             .update(&id(1), |record| {
                 record.set_key(key);
-                record.set_chain(ChainEnd { epoch: 1, aspk }, keys)?;
+                record.set_chain(ChainEnd { epoch, aspk }, keys)?;
                 record.set_device(id(device), DeviceKeys::generate());
                 record.set_tokens(tokens(device));
                 Ok(())

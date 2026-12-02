@@ -131,9 +131,13 @@ fn what_was_set_aside_is_kept_in_order() {
     let home = Scratch::new("sync-state-aside");
     let folder = Folder::new(&home, &id(1));
     folder
+        .lock()
+        .unwrap()
         .set_aside(1, json!({"look": {"palette": "rose"}}))
         .unwrap();
     folder
+        .lock()
+        .unwrap()
         .set_aside(2, json!({"prefs": {"chime": true}}))
         .unwrap();
     let aside = folder.aside();

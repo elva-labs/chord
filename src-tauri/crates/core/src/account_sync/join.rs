@@ -29,7 +29,7 @@
 
 use serde_json::{Map, Value};
 
-use super::engine::{stamp_every, switched_on, Engine, Error, Listing, Pulled};
+use super::engine::{parts_on, stamp_every, switched_on, At, Engine, Error, Listing, Pulled};
 use super::kinds::{self, Part, MAIN, SINGLES};
 use super::state::Setup;
 
@@ -53,8 +53,6 @@ pub enum Started {
     Choose(Vec<&'static str>),
 }
 
-const PARTS: [Part; 2] = [Part::Look, Part::AgentsAndPreferences];
-
 impl Engine {
     /// Sets the single records up with the account when that has not been
     /// done: see the module's doc.
@@ -72,14 +70,19 @@ impl Engine {
             locked.save()?;
             return Ok(Started::Choose(differing));
         }
-        for (kind, (record, body)) in &listing.records {
-            if let Some(single) = kinds::single(kind) {
-                self.apply(single, record.version, body, false, now)?;
-            }
-        }
+        self.take_listing(&listing, now)?;
         self.finish_setup(listing.feed, now)?;
         self.flush(now, true)?;
         Ok(Started::Ready)
+    }
+
+    fn take_listing(&self, listing: &Listing, now: u64) -> Result<(), Error> {
+        for (kind, (record, body)) in &listing.records {
+            if let Some(single) = kinds::single(kind) {
+                self.apply(single, At::Read(record.version), body, false, now)?;
+            }
+        }
+        Ok(())
     }
 
     /// The single kinds whose records the account holds with a field whose
@@ -91,8 +94,12 @@ impl Engine {
     }
 
     /// Takes the account's single records or this machine's, as the user
-    /// chose, and starts syncing them.
+    /// chose, and starts syncing them. Answers [`Error::NotChoosing`] when
+    /// the records are not waiting for a choice.
     pub fn choose(&self, choice: Choice, now: u64) -> Result<(), Error> {
+        if self.folder().peek()?.setup != Setup::Choosing {
+            return Err(Error::NotChoosing);
+        }
         let parts = self.parts_on()?;
         let listing = self.list(&parts, &mut Vec::new())?;
         let settings = self.local_settings()?;
@@ -108,16 +115,21 @@ impl Engine {
                         .collect();
                     aside.insert(single.kind.to_string(), Value::Object(fields));
                 }
-                self.folder().set_aside(now / 1000, Value::Object(aside))?;
-                for (kind, (record, body)) in &listing.records {
-                    if let Some(single) = kinds::single(kind) {
-                        self.apply(single, record.version, body, false, now)?;
+                {
+                    let locked = self.folder().lock()?;
+                    if locked.state.setup != Setup::Choosing {
+                        return Err(Error::NotChoosing);
                     }
+                    locked.set_aside(now / 1000, Value::Object(aside))?;
                 }
+                self.take_listing(&listing, now)?;
             }
             Choice::ThisMachine => {
                 let device = self.this_device()?;
                 let mut locked = self.folder().lock()?;
+                if locked.state.setup != Setup::Choosing {
+                    return Err(Error::NotChoosing);
+                }
                 for (kind, (record, body)) in &listing.records {
                     let mirror = locked.state.mirror_mut(kind, MAIN);
                     mirror.body = body.clone();
@@ -152,13 +164,7 @@ impl Engine {
             locked.state.setup == Setup::Done
         };
         if done {
-            let feed = self.folder().peek()?.feed;
-            self.relist(&[part], now, &mut pulled)?;
-            {
-                let mut locked = self.folder().lock()?;
-                locked.state.feed = feed.min(locked.state.feed);
-                locked.save()?;
-            }
+            self.relist(&[part], false, now, &mut pulled)?;
             self.note_local(now)?;
         }
         Ok(pulled)
@@ -170,17 +176,16 @@ impl Engine {
     }
 
     fn parts_on(&self) -> Result<Vec<Part>, Error> {
-        let state = self.folder().peek()?;
-        Ok(PARTS
-            .into_iter()
-            .filter(|part| switched_on(&state, *part))
-            .collect())
+        Ok(parts_on(&self.folder().peek()?))
     }
 
+    /// The settings as they are, the defaults when there is no file.
     fn local_settings(&self) -> Result<crate::settings::Settings, Error> {
-        self.local
-            .read()
-            .ok_or_else(|| Error::Settings("the settings file cannot be read".into()))
+        let read = self.local.read();
+        if read.unreadable {
+            return Err(Error::Settings("the settings file cannot be read".into()));
+        }
+        Ok(read.settings)
     }
 
     fn differ(&self, listing: &Listing) -> Result<Vec<&'static str>, Error> {

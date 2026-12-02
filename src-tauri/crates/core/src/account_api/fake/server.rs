@@ -81,6 +81,9 @@ impl State {
         let key = (kind.to_string(), id.to_string());
         let current = self.records.get(&key);
         let version = current.map_or(0, |record| record.version);
+        if current.is_some_and(|record| record.schema > put.schema) {
+            return refuse(ErrorCode::SchemaNewer);
+        }
         if put.if_version != version {
             let mut body = ErrorBody::new(ErrorCode::VersionConflict, "");
             body.current = current.cloned();

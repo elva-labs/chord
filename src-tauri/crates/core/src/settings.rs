@@ -30,7 +30,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -2003,6 +2003,9 @@ fn write(path: &Path, text: &str) -> Result<(), String> {
     commit(&temporary, &path)
 }
 
+/// Called when new settings are announced; see [`Store::listen`].
+pub type Listener = Arc<dyn Fn() + Send + Sync>;
+
 /// The settings file of one machine, the stylesheet beside it, and the
 /// windows' news of both.
 pub struct Store {
@@ -2025,8 +2028,11 @@ pub struct Store {
     /// its settings over yet. A change is not laid over the defaults then.
     gone: AtomicBool,
     /// Told each time new settings are announced, with the write lock held,
-    /// so each must return at once and must not call the store.
-    listeners: Mutex<Vec<Arc<dyn Fn() + Send + Sync>>>,
+    /// so each must return at once and must not call the store. Each is
+    /// kept under the number [`Store::listen`] answered with.
+    listeners: Mutex<Vec<(u64, Listener)>>,
+    /// The number the next listener is kept under.
+    next_listener: AtomicU64,
 }
 
 impl Store {
@@ -2041,17 +2047,35 @@ impl Store {
             existed: AtomicBool::new(false),
             gone: AtomicBool::new(false),
             listeners: Mutex::new(Vec::new()),
+            next_listener: AtomicU64::new(0),
         }
     }
 
     /// Calls `listener` each time new settings are announced, whether a
     /// change made them or the watcher read them from the file. It runs
     /// with the write lock held, so it must return at once and must not
-    /// call the store.
-    pub fn listen(&self, listener: Arc<dyn Fn() + Send + Sync>) {
+    /// call the store. Answers the number to stop it with in
+    /// [`unlisten`](Self::unlisten).
+    pub fn listen(&self, listener: Listener) -> u64 {
+        let number = self.next_listener.fetch_add(1, Ordering::SeqCst);
         if let Ok(mut listeners) = self.listeners.lock() {
-            listeners.push(listener);
+            listeners.push((number, listener));
         }
+        number
+    }
+
+    /// Stops calling the listener [`listen`](Self::listen) answered
+    /// `number` for.
+    pub fn unlisten(&self, number: u64) {
+        if let Ok(mut listeners) = self.listeners.lock() {
+            listeners.retain(|(kept, _)| *kept != number);
+        }
+    }
+
+    /// How many listeners are called.
+    #[cfg(test)]
+    pub(crate) fn listening(&self) -> usize {
+        self.listeners.lock().map_or(0, |listeners| listeners.len())
     }
 
     /// The user's stylesheet, or none and why.
@@ -2231,18 +2255,19 @@ impl Store {
         between: &mut dyn FnMut(),
         before_move: &mut dyn FnMut(),
     ) -> Result<Settings, String> {
-        self.update_between(&mut |_| Ok(change.clone()), false, between, before_move)
+        self.update_between(&mut |_, _| Ok(change.clone()), false, between, before_move)
     }
 
     /// Like [`set`](Self::set), with the change made from the settings as
     /// they are once the write lock is held, so no other change falls
     /// between reading them and writing. `change` may be called more than
     /// once, each time with the settings as they are then, when the file
-    /// changes before the write. A change that leaves the settings as they
-    /// are writes nothing.
+    /// changes before the write. `change` is also told whether the settings
+    /// are the file's, or the defaults when there is no file. A change that
+    /// leaves the settings as they are writes nothing.
     pub fn update(
         &self,
-        change: &mut dyn FnMut(&Settings) -> Result<Value, String>,
+        change: &mut dyn FnMut(&Settings, bool) -> Result<Value, String>,
     ) -> Result<Settings, String> {
         self.update_between(
             change,
@@ -2256,7 +2281,7 @@ impl Store {
     /// as it is.
     fn update_between(
         &self,
-        change: &mut dyn FnMut(&Settings) -> Result<Value, String>,
+        change: &mut dyn FnMut(&Settings, bool) -> Result<Value, String>,
         unchanged_unwritten: bool,
         between: &mut dyn FnMut(),
         before_move: &mut dyn FnMut(),
@@ -2264,6 +2289,7 @@ impl Store {
         let _writing = self.writing.lock().map_err(|_| "the settings are stuck")?;
         for _ in 0..MOST_LOOKS {
             let (found, seen) = self.look_settled(between);
+            let stored = matches!(found, Found::Whole(_));
             let current = match found {
                 Found::Whole(settings) => *settings,
                 Found::Missing
@@ -2278,7 +2304,7 @@ impl Store {
                     return Err(self.unreadable_reason(&unreadable));
                 }
             };
-            let change = change(&current)?;
+            let change = change(&current, stored)?;
             let next = apply(&current, &change)?;
             if unchanged_unwritten && seen.is_some() && next == current {
                 return Ok(next);
@@ -2433,7 +2459,7 @@ impl Store {
             .lock()
             .map(|listeners| listeners.clone())
             .unwrap_or_default();
-        for listener in listeners {
+        for (_, listener) in listeners {
             listener();
         }
     }

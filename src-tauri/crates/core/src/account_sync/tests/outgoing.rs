@@ -225,3 +225,63 @@ fn a_record_that_keeps_changing_is_written_a_bounded_number_of_times() {
         crate::account_sync::engine::ATTEMPTS as usize
     );
 }
+
+#[test]
+fn a_record_held_at_a_newer_schema_holds_up_neither_the_others_nor_the_feed() {
+    let world = World::new();
+    let a = world.machine(2).started(T0);
+    let b = world.machine(3).started(T0);
+    // A newer build writes the look at schema 2.
+    let version = world.version("look") + 1;
+    let mut newer = world.record("look", "main", version, 4, &[]);
+    newer.schema = 2;
+    world.server.state().put_raw(newer);
+    b.change(
+        json!({"keys": {"review": {"key": "g", "shift": false, "alt": false}}}),
+        T0 + 50,
+    );
+    b.engine.flush(T0 + 5_000, false).unwrap();
+    a.change(json!({"palette": "rose", "chime": true}), T0 + 100);
+    assert_eq!(
+        a.engine.flush(T0 + 5_000, false).unwrap_err(),
+        crate::account_sync::Error::SchemaNewer("look")
+    );
+    assert_eq!(
+        value_of(&world.held("prefs"), "chime"),
+        json!(true),
+        "the record after it was written"
+    );
+    a.engine.pull(T0 + 6_000).unwrap();
+    assert_eq!(
+        a.settings().keys,
+        b.settings().keys,
+        "and the feed was read"
+    );
+    assert_eq!(a.engine.newer_kinds().unwrap(), vec!["look"]);
+    assert_eq!(a.engine.next_write().unwrap(), None, "the look waits");
+    let puts = world.puts();
+    a.change_unstamped(json!({"look": "terminal"}));
+    assert!(!a.engine.note_local(T0 + 7_000).unwrap(), "not stamped");
+    assert!(a.engine.flush(T0 + 9_000, true).unwrap().is_empty());
+    assert_eq!(world.puts(), puts, "nor written");
+}
+
+#[test]
+fn a_version_kept_above_the_accounts_mends_itself_on_the_next_write() {
+    for furthest in [false, true] {
+        let world = World::new();
+        let a = world.machine(2).started(T0);
+        let account = world.version("look");
+        {
+            let mut locked = a.engine.folder().lock().unwrap();
+            locked.state.mirror_mut("look", "main").version =
+                if furthest { u64::MAX } else { account + 1_000 };
+            locked.save().unwrap();
+        }
+        a.change(json!({"palette": "rose"}), T0 + 100);
+        assert_eq!(a.engine.flush(T0 + 5_000, false).unwrap(), vec!["look"]);
+        assert_eq!(world.version("look"), account + 1);
+        assert_eq!(a.state().records["look"]["main"].version, account + 1);
+        assert_eq!(value_of(&world.held("look"), "palette"), json!("rose"));
+    }
+}

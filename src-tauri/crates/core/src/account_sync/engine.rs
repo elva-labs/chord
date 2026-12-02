@@ -9,8 +9,16 @@
 //! clock and marked to send. [`Engine::flush`] writes each record whose
 //! last change is at least [`DEBOUNCE_MS`] old: the body as merged, sealed
 //! for the version the write will give it, naming the version it replaces.
-//! A `409` is merged into the mirror and applied, and the write is made
-//! again, at most [`ATTEMPTS`] times.
+//! A `409` is merged into the mirror and applied, the account's current
+//! version is taken whatever its order, and the write is made again, at
+//! most [`ATTEMPTS`] times. A record that fails to write does not hold up
+//! the others. A record the account holds at a newer schema than this
+//! build writes is neither stamped nor written until the build is updated.
+//!
+//! A settings file that is missing after it was there was lost or moved
+//! aside: nothing is stamped from it and no record is laid over it, so its
+//! defaults are not sent to every machine. Records wait until it is back.
+//! A machine that never had the file syncs the defaults as its values.
 //!
 //! # From records to settings
 //!
@@ -22,22 +30,42 @@
 //! change made on this machine is never overwritten unstamped. A value this
 //! build does not take for its field is kept in the mirror and not applied.
 //!
+//! Nothing is taken in for a part whose switch is off, from the feed, a
+//! listing or a conflict.
+//!
 //! Everything read from the account is untrusted. A record that does not
 //! open, does not read as a body, is over [`MOST_BODY`], has another id
 //! than a single record's, a newer schema or an older version than the one
-//! kept is skipped and reported in a [`Skipped`], and never applied.
+//! kept is skipped and reported in a [`Skipped`], and never applied. A
+//! record of a newer schema is noted, and listed again once the build
+//! reads it; see [`Engine::catch_up`]. A deleted record read from the feed
+//! changes nothing: its version is taken only from a conflict.
+//!
+//! A record sealed under a key epoch this machine does not hold, or a
+//! feed change saying the account has new keys, stops the reading before
+//! the position moves past it, and nothing is written until the machine
+//! holds the new keys: see [`Error::NewKeys`].
+//!
+//! # Stopping
+//!
+//! [`Engine::halt`] makes a reading of the feed stop between pages and a
+//! write between attempts, answering [`Error::Halted`]. A call to the
+//! account already made runs to its end.
 
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use serde_json::{Map, Value};
 
 use super::body::{Body, Entry};
 use super::kinds::{self, Part, Single, MAIN, SCHEMA, SINGLES};
+use super::run::stops;
 use super::state::{self, Folder, Setup, State};
 use crate::account_api::{self, Api};
+use crate::account_crypto;
 use crate::account_crypto::envelope::{open_record, seal_record, RecordPlace};
 use crate::account_crypto::keyring::EpochKeys;
 use crate::account_crypto::wire::{Change, Id, PutRecord, Record};
@@ -53,28 +81,30 @@ pub const MOST_BODY: usize = 256 * 1024;
 pub const ATTEMPTS: u32 = 5;
 /// How many pages of the change feed one reading goes through at most.
 const MOST_PAGES: u32 = 64;
+const MISSING: &str = "the settings file is missing; synced settings are taken in once it is back";
 
 /// The settings of this machine, as the engine reads and changes them.
 pub trait Local: Send + Sync {
-    /// The settings as they are, or none when the file cannot be read.
-    fn read(&self) -> Option<Settings>;
+    /// The settings as they are: the defaults, not stored, when there is
+    /// no file, and unreadable when the file cannot be read.
+    fn read(&self) -> settings::Stored;
     /// Lays a change made from the settings as they are over them, with no
-    /// other change between; see [`settings::Store::update`].
+    /// other change between, telling the change whether they are the
+    /// file's; see [`settings::Store::update`].
     fn update(
         &self,
-        change: &mut dyn FnMut(&Settings) -> Result<Value, String>,
+        change: &mut dyn FnMut(&Settings, bool) -> Result<Value, String>,
     ) -> Result<Settings, String>;
 }
 
 impl Local for settings::Store {
-    fn read(&self) -> Option<Settings> {
-        let stored = self.load();
-        (!stored.unreadable).then_some(stored.settings)
+    fn read(&self) -> settings::Stored {
+        self.load()
     }
 
     fn update(
         &self,
-        change: &mut dyn FnMut(&Settings) -> Result<Value, String>,
+        change: &mut dyn FnMut(&Settings, bool) -> Result<Value, String>,
     ) -> Result<Settings, String> {
         settings::Store::update(self, change)
     }
@@ -99,6 +129,14 @@ pub enum Error {
     KeepsChanging(&'static str),
     /// The feed says this machine was removed from the account.
     Removed,
+    /// The account has keys of this epoch, which the machine does not
+    /// hold: the feed is not read past them and nothing is written until
+    /// the machine has fetched them.
+    NewKeys(u32),
+    /// The records are not waiting for the user's choice.
+    NotChoosing,
+    /// [`Engine::halt`] was called.
+    Halted,
 }
 
 impl fmt::Display for Error {
@@ -120,6 +158,12 @@ impl fmt::Display for Error {
                 write!(f, "the {kind} record kept changing while it was written")
             }
             Error::Removed => f.write_str("this machine was removed from the account"),
+            Error::NewKeys(epoch) => write!(
+                f,
+                "the account has new keys (epoch {epoch}) this machine has not fetched yet"
+            ),
+            Error::NotChoosing => f.write_str("the account's records are not waiting for a choice"),
+            Error::Halted => f.write_str("syncing was stopped"),
         }
     }
 }
@@ -184,6 +228,20 @@ enum Taken {
     Skipped(Skipped),
 }
 
+/// The version a body is taken in at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum At {
+    /// Read from the feed or a listing: passed over when below the version
+    /// kept, and nothing new when the same.
+    Read(u64),
+    /// The account's current version, from a conflict: kept whatever its
+    /// order, since it is the only version a write can name.
+    Current(u64),
+    /// The version kept, with the mirror's body laid over the settings
+    /// again.
+    Kept,
+}
+
 /// The record sync of one account on this machine.
 pub struct Engine {
     account: Id,
@@ -191,6 +249,7 @@ pub struct Engine {
     store: AccountStore,
     api: Arc<Api>,
     pub(super) local: Arc<dyn Local>,
+    halted: AtomicBool,
 }
 
 impl fmt::Debug for Engine {
@@ -208,22 +267,47 @@ pub(crate) fn switched_on(state: &State, part: Part) -> bool {
 }
 
 /// Stamps each synced field of `settings` that differs from the value last
-/// synced for it, in the kinds whose switch is on. Answers whether any was.
-pub(crate) fn stamp_local(state: &mut State, settings: &Settings, device: Id, now: u64) -> bool {
-    stamp(state, settings, device, now, false)
+/// synced for it, in the kinds whose switch is on and that this build
+/// writes. Settings not `stored` are the defaults of a missing file, and
+/// stamp nothing when the file was there before. Answers whether any was
+/// stamped.
+pub(crate) fn stamp_local(
+    state: &mut State,
+    settings: &Settings,
+    stored: bool,
+    device: Id,
+    now: u64,
+) -> bool {
+    stamp(state, settings, stored, device, now, false)
 }
 
 /// Stamps every synced field of `settings` fresh, in the kinds whose switch
-/// is on, so this machine's values win over every entry there is.
+/// is on and that this build writes, so this machine's values win over
+/// every entry there is.
 pub(crate) fn stamp_every(state: &mut State, settings: &Settings, device: Id, now: u64) {
-    stamp(state, settings, device, now, true);
+    stamp(state, settings, true, device, now, true);
 }
 
-fn stamp(state: &mut State, settings: &Settings, device: Id, now: u64, every: bool) -> bool {
+fn stamp(
+    state: &mut State,
+    settings: &Settings,
+    stored: bool,
+    device: Id,
+    now: u64,
+    every: bool,
+) -> bool {
+    if !stored && state.settings_file {
+        return false;
+    }
+    state.settings_file |= stored;
     let values = kinds::values(settings);
     let mut stamped = false;
     for single in SINGLES {
-        if !switched_on(state, single.part) {
+        if !switched_on(state, single.part)
+            || state
+                .mirror(single.kind, MAIN)
+                .is_some_and(|mirror| mirror.held_newer())
+        {
             continue;
         }
         let State { clock, records, .. } = state;
@@ -245,10 +329,9 @@ fn stamp(state: &mut State, settings: &Settings, device: Id, now: u64, every: bo
                 }
             }
             let stamp = clock.stamp_over(entry, now);
-            mirror.body.fields.insert(
-                field.to_string(),
-                Entry::new(current.clone(), stamp, device),
-            );
+            mirror
+                .body
+                .set(field, Entry::new(current.clone(), stamp, device));
             mirror.seen.insert(field.to_string(), current);
             mirror.pending.insert(field.to_string());
             mirror.changed_at = now;
@@ -274,7 +357,7 @@ fn merge_in(
     }
     let mirror = state.mirror_mut(single.kind, MAIN);
     mirror.body.merge(incoming);
-    mirror.version = mirror.version.max(version);
+    mirror.version = version;
     let body = &mirror.body;
     mirror.pending.retain(|field| {
         let sent = incoming.fields.get(field);
@@ -329,7 +412,54 @@ impl Engine {
             store,
             api,
             local,
+            halted: AtomicBool::new(false),
         }
+    }
+
+    /// Makes the engine's reading and writing stop at the next page or
+    /// attempt with [`Error::Halted`], until [`resume`](Self::resume).
+    pub fn halt(&self) {
+        self.halted.store(true, Ordering::SeqCst);
+    }
+
+    pub fn resume(&self) {
+        self.halted.store(false, Ordering::SeqCst);
+    }
+
+    fn go_on(&self) -> Result<(), Error> {
+        if self.halted.load(Ordering::SeqCst) {
+            Err(Error::Halted)
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Sets this account's sync state back to that of an account never
+    /// set up, so the next start lists the account's records and, when
+    /// they differ, asks the user again. Kept are the clock, the switches
+    /// and what was set aside. Called when the account's keys change, as
+    /// when the account was reset and joined again.
+    pub fn start_over(&self) -> Result<(), Error> {
+        let mut locked = self.folder.lock()?;
+        locked.start_over();
+        locked.save()?;
+        Ok(())
+    }
+
+    /// The single kinds the account holds at a newer schema than this
+    /// build writes, which are neither written nor taken in until Chord
+    /// is updated.
+    pub fn newer_kinds(&self) -> Result<Vec<&'static str>, Error> {
+        let state = self.folder.peek()?;
+        Ok(SINGLES
+            .iter()
+            .filter(|single| {
+                state
+                    .mirror(single.kind, MAIN)
+                    .is_some_and(|mirror| mirror.held_newer())
+            })
+            .map(|single| single.kind)
+            .collect())
     }
 
     pub fn account(&self) -> &Id {
@@ -367,12 +497,14 @@ impl Engine {
         if locked.state.setup != Setup::Done {
             return Ok(false);
         }
-        let Some(settings) = self.local.read() else {
+        let read = self.local.read();
+        if read.unreadable {
             return Ok(false);
-        };
+        }
         let device = self.this_device()?;
-        let stamped = stamp_local(&mut locked.state, &settings, device, now);
-        if stamped {
+        let file_before = locked.state.settings_file;
+        let stamped = stamp_local(&mut locked.state, &read.settings, read.stored, device, now);
+        if stamped || locked.state.settings_file != file_before {
             locked.save()?;
         }
         Ok(stamped)
@@ -388,14 +520,16 @@ impl Engine {
             .iter()
             .filter(|single| switched_on(&state, single.part))
             .filter_map(|single| state.mirror(single.kind, MAIN))
-            .filter(|mirror| !mirror.pending.is_empty())
+            .filter(|mirror| !mirror.pending.is_empty() && !mirror.held_newer())
             .map(|mirror| mirror.changed_at.saturating_add(DEBOUNCE_MS))
             .min())
     }
 
     /// Writes each record with changes waiting whose last change is at
     /// least [`DEBOUNCE_MS`] old, or every one when `now_regardless`.
-    /// Answers with the kinds written.
+    /// Answers with the kinds written. A record that fails to write does
+    /// not keep the others from being written: the first failure is
+    /// answered once every record was tried, unless it ends syncing.
     pub fn flush(&self, now: u64, now_regardless: bool) -> Result<Vec<&'static str>, Error> {
         let state = self.folder.peek()?;
         if state.setup != Setup::Done {
@@ -407,39 +541,78 @@ impl Engine {
             .filter(|single| {
                 state.mirror(single.kind, MAIN).is_some_and(|mirror| {
                     !mirror.pending.is_empty()
+                        && !mirror.held_newer()
                         && (now_regardless || now >= mirror.changed_at.saturating_add(DEBOUNCE_MS))
                 })
             })
             .collect();
         let mut written = Vec::new();
+        let mut failed = None;
         for single in due {
-            if self.write(single, now)? {
-                written.push(single.kind);
+            match self.write(single, now) {
+                Ok(true) => written.push(single.kind),
+                Ok(false) => {}
+                Err(error) if stops(&error) => return Err(error),
+                Err(error) => {
+                    failed.get_or_insert(error);
+                }
             }
         }
-        Ok(written)
+        match failed {
+            Some(error) => Err(error),
+            None => Ok(written),
+        }
+    }
+
+    /// Notes that the account holds `kind` at `schema`, newer than this
+    /// build writes.
+    fn passed_over(&self, kind: &str, schema: u32) -> Result<(), Error> {
+        let mut locked = self.folder.lock()?;
+        let mirror = locked.state.mirror_mut(kind, MAIN);
+        if schema > mirror.passed_schema {
+            mirror.passed_schema = schema;
+            locked.save()?;
+        }
+        Ok(())
+    }
+
+    /// The epoch keys, unless the feed announced an epoch they do not
+    /// hold yet.
+    fn keys_for_writing(&self) -> Result<EpochKeys, Error> {
+        let wanted = self.folder.peek()?.epoch_wanted;
+        let (_, keys) = self.keys()?;
+        if wanted > keys.latest().epoch() {
+            return Err(Error::NewKeys(wanted));
+        }
+        Ok(keys)
     }
 
     /// Writes one record, merging and writing again on a conflict. Answers
     /// whether anything was written.
     fn write(&self, single: &Single, now: u64) -> Result<bool, Error> {
         for _ in 0..ATTEMPTS {
+            self.go_on()?;
             let (version, body) = {
                 let state = self.folder.peek()?;
                 let Some(mirror) = state.mirror(single.kind, MAIN) else {
                     return Ok(false);
                 };
-                if mirror.pending.is_empty() {
+                if mirror.pending.is_empty() || mirror.held_newer() {
                     return Ok(false);
                 }
                 (mirror.version, mirror.body.clone())
             };
-            let (_, keys) = self.keys()?;
+            let keys = self.keys_for_writing()?;
+            let Some(next) = version.checked_add(1) else {
+                // No version follows the one kept: the account's is read.
+                self.take_current(single, None, now)?;
+                continue;
+            };
             let place = RecordPlace {
                 account: &self.account,
                 kind: single.kind,
                 id: MAIN,
-                version: version + 1,
+                version: next,
                 schema: SCHEMA,
             };
             let sealed = seal_record(&keys, &place, &body.to_json())
@@ -453,10 +626,12 @@ impl Engine {
                 body: sealed.into(),
             };
             match self.api.put_record(single.kind, MAIN, &put) {
-                Ok(result) => {
+                Ok(_) => {
+                    // A write that names a version is answered with the
+                    // one after it.
                     let mut locked = self.folder.lock()?;
                     let mirror = locked.state.mirror_mut(single.kind, MAIN);
-                    mirror.version = mirror.version.max(result.version);
+                    mirror.version = next;
                     let kept = &mirror.body;
                     mirror.pending.retain(|field| {
                         let sent = body.fields.get(field);
@@ -470,30 +645,11 @@ impl Engine {
                     return Ok(true);
                 }
                 Err(account_api::Error::Conflict { current }) => {
-                    let current = match current {
-                        Some(current) => Some(current.into_record()),
-                        None => match self.api.record(single.kind, MAIN) {
-                            Ok(record) => Some(record),
-                            Err(account_api::Error::NotFound) => None,
-                            Err(error) => return Err(error.into()),
-                        },
-                    };
-                    match current {
-                        Some(record) => {
-                            if let Taken::Skipped(skipped) = self.take_in(record, now)? {
-                                if skipped.why == Why::NewerSchema {
-                                    return Err(Error::SchemaNewer(single.kind));
-                                }
-                            }
-                        }
-                        None => {
-                            let mut locked = self.folder.lock()?;
-                            locked.state.mirror_mut(single.kind, MAIN).version = 0;
-                            locked.save()?;
-                        }
-                    }
+                    let current = current.map(|current| current.into_record());
+                    self.take_current(single, current, now)?;
                 }
                 Err(account_api::Error::SchemaNewer) => {
+                    self.passed_over(single.kind, SCHEMA + 1)?;
                     return Err(Error::SchemaNewer(single.kind));
                 }
                 Err(account_api::Error::TooLarge) => return Err(Error::TooLarge(single.kind)),
@@ -503,12 +659,46 @@ impl Engine {
         Err(Error::KeepsChanging(single.kind))
     }
 
-    /// Opens a record read from the account and merges it in. A record of
-    /// no kind this build syncs is left alone.
-    fn take_in(&self, record: Record, now: u64) -> Result<Taken, Error> {
+    /// Takes in the account's current record of `single` after a write
+    /// was refused, as the conflict named it or, when it named none or
+    /// another record, as read again. The next write names its version.
+    fn take_current(&self, single: &Single, named: Option<Record>, now: u64) -> Result<(), Error> {
+        let current = match named {
+            Some(record) if record.kind == single.kind && record.id == MAIN => Some(record),
+            _ => match self.api.record(single.kind, MAIN) {
+                Ok(record) => Some(record),
+                Err(account_api::Error::NotFound) => None,
+                Err(error) => return Err(error.into()),
+            },
+        };
+        match current {
+            Some(record) => {
+                if let Taken::Skipped(skipped) = self.take_in(record, true, now)? {
+                    if skipped.why == Why::NewerSchema {
+                        return Err(Error::SchemaNewer(single.kind));
+                    }
+                }
+            }
+            None => {
+                let mut locked = self.folder.lock()?;
+                locked.state.mirror_mut(single.kind, MAIN).version = 0;
+                locked.save()?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Opens a record read from the account and merges it in: from the
+    /// feed, or the account's current one after a conflict when
+    /// `current`. A record of no kind this build syncs, or of a part
+    /// switched off, is left alone.
+    fn take_in(&self, record: Record, current: bool, now: u64) -> Result<Taken, Error> {
         let Some(single) = kinds::single(&record.kind) else {
             return Ok(Taken::Applied(false));
         };
+        if !switched_on(&self.folder.peek()?, single.part) {
+            return Ok(Taken::Applied(false));
+        }
         let skipped = |why| {
             Ok(Taken::Skipped(Skipped {
                 kind: record.kind.clone(),
@@ -521,17 +711,17 @@ impl Engine {
             return skipped(Why::WrongId);
         }
         if record.schema > SCHEMA {
+            self.passed_over(single.kind, record.schema)?;
             return skipped(Why::NewerSchema);
         }
         let envelope = match &record.body {
             Some(body) if !record.deleted => body,
             _ => {
                 // A deleted record keeps its version, which the next write
-                // replaces.
-                let mut locked = self.folder.lock()?;
-                let mirror = locked.state.mirror_mut(single.kind, MAIN);
-                if record.version > mirror.version {
-                    mirror.version = record.version;
+                // names.
+                if current {
+                    let mut locked = self.folder.lock()?;
+                    locked.state.mirror_mut(single.kind, MAIN).version = record.version;
                     locked.save()?;
                 }
                 return Ok(Taken::Applied(false));
@@ -548,51 +738,80 @@ impl Engine {
             version: record.version,
             schema: record.schema,
         };
-        let Ok(json) = open_record(&keys, &place, envelope.as_slice()) else {
-            return skipped(Why::DoesNotOpen);
+        let json = match open_record(&keys, &place, envelope.as_slice()) {
+            Ok(json) => json,
+            Err(account_crypto::Error::UnknownEpoch(epoch)) => {
+                return Err(self.wants_keys(epoch)?);
+            }
+            Err(_) => return skipped(Why::DoesNotOpen),
         };
         let Ok(body) = Body::read(&json) else {
             return skipped(Why::NotABody);
         };
-        match self.apply(single, record.version, &body, true, now)? {
+        let at = if current {
+            At::Current(record.version)
+        } else {
+            At::Read(record.version)
+        };
+        match self.apply(single, at, &body, true, now)? {
             Some(applied) => Ok(Taken::Applied(applied)),
             None => skipped(Why::Older),
         }
     }
 
-    /// Merges a body read at `version` into the mirror and lays what wins
-    /// over the settings, with this machine's own changes stamped first
-    /// when `stamp`. Answers whether anything was laid over the settings,
-    /// or none when the version is below the one kept.
+    /// Notes that the account has keys of `epoch`, and answers the error
+    /// that says so.
+    fn wants_keys(&self, epoch: u32) -> Result<Error, Error> {
+        let mut locked = self.folder.lock()?;
+        if epoch > locked.state.epoch_wanted {
+            locked.state.epoch_wanted = epoch;
+            locked.save()?;
+        }
+        Ok(Error::NewKeys(epoch))
+    }
+
+    /// Merges a body taken in `at` a version into the mirror and lays what
+    /// wins over the settings, with this machine's own changes stamped
+    /// first when `stamp`. Answers whether anything was laid over the
+    /// settings, or none when the version is below the one kept. Nothing
+    /// is taken in for a part switched off.
     pub(super) fn apply(
         &self,
         single: &Single,
-        version: u64,
+        at: At,
         body: &Body,
         stamp: bool,
         now: u64,
     ) -> Result<Option<bool>, Error> {
         let mut locked = self.folder.lock()?;
-        let kept = locked
-            .state
-            .mirror(single.kind, MAIN)
-            .map_or(0, |mirror| mirror.version);
-        if version < kept {
-            return Ok(None);
-        }
-        if version == kept && kept != 0 {
+        if !switched_on(&locked.state, single.part) {
             return Ok(Some(false));
         }
+        let mirror = locked.state.mirror(single.kind, MAIN);
+        let kept = mirror.map_or(0, |mirror| mirror.version);
+        let version = match at {
+            At::Read(version) if version < kept => return Ok(None),
+            At::Read(version) if version == kept && kept != 0 => return Ok(Some(false)),
+            At::Read(version) | At::Current(version) => version,
+            At::Kept if mirror.is_none() => return Ok(Some(false)),
+            At::Kept => kept,
+        };
         let device = self.this_device()?;
         let base = locked.state.clone();
         let stamp = stamp && base.setup == Setup::Done;
         let mut merged: Option<(State, Vec<&'static str>)> = None;
         let written = self
             .local
-            .update(&mut |current| {
+            .update(&mut |current, stored| {
+                if base.settings_file && !stored {
+                    // A file of the defaults would be sent as this
+                    // machine's change.
+                    return Err(MISSING.into());
+                }
                 let mut state = base.clone();
+                state.settings_file |= stored;
                 if stamp {
-                    stamp_local(&mut state, current, device, now);
+                    stamp_local(&mut state, current, stored, device, now);
                 }
                 let (change, fields) = merge_in(&mut state, single, version, body, current, now);
                 merged = Some((state, fields));
@@ -617,20 +836,26 @@ impl Engine {
     /// Reads the change feed from the position kept and takes in each
     /// record of a kind this build syncs whose switch is on. Everything else
     /// is passed over. The position is kept after each page, once what the
-    /// page holds has been applied.
+    /// page holds has been applied. A change of keys or a record sealed
+    /// under an epoch the machine does not hold ends the reading with
+    /// [`Error::NewKeys`] before the position moves past it.
     pub fn pull(&self, now: u64) -> Result<Pulled, Error> {
         let mut pulled = Pulled::default();
-        let device = self.this_device()?;
+        let (device, keys) = self.keys()?;
         for _ in 0..MOST_PAGES {
+            self.go_on()?;
             let state = self.folder.peek()?;
             if state.setup != Setup::Done {
                 return Ok(pulled);
             }
+            if state.epoch_wanted > keys.latest().epoch() {
+                return Err(Error::NewKeys(state.epoch_wanted));
+            }
             let page = match self.api.changes(state.feed, None) {
                 Ok(page) => page,
                 Err(account_api::Error::CursorExpired) => {
-                    let parts = [Part::Look, Part::AgentsAndPreferences];
-                    self.relist(&parts, now, &mut pulled)?;
+                    let parts = parts_on(&state);
+                    self.relist(&parts, true, now, &mut pulled)?;
                     return Ok(pulled);
                 }
                 Err(error) => return Err(error.into()),
@@ -641,16 +866,16 @@ impl Engine {
                         let Some(single) = kinds::single(&record.kind) else {
                             continue;
                         };
-                        if !switched_on(&self.folder.peek()?, single.part) {
-                            continue;
-                        }
-                        self.note(self.take_in(record, now)?, single, &mut pulled);
+                        self.note(self.take_in(record, false, now)?, single, &mut pulled);
                     }
                     Change::Device {
                         device_id,
                         removed: true,
                         ..
                     } if device_id == device => return Err(Error::Removed),
+                    Change::Keys { epoch, .. } if epoch > keys.latest().epoch() => {
+                        return Err(self.wants_keys(epoch)?);
+                    }
                     _ => {}
                 }
             }
@@ -684,18 +909,27 @@ impl Engine {
         parts: &[Part],
         skipped: &mut Vec<Skipped>,
     ) -> Result<Listing, Error> {
+        let kinds: Vec<&Single> = SINGLES
+            .iter()
+            .filter(|single| parts.contains(&single.part))
+            .collect();
+        self.list_kinds(&kinds, skipped)
+    }
+
+    fn list_kinds(&self, kinds: &[&Single], skipped: &mut Vec<Skipped>) -> Result<Listing, Error> {
         let mut listing = Listing::default();
         let mut feed: Option<u64> = None;
-        for single in SINGLES.iter().filter(|single| parts.contains(&single.part)) {
+        for single in kinds {
             let mut after: Option<String> = None;
             for _ in 0..MOST_PAGES {
+                self.go_on()?;
                 let page = self.api.records(Some(single.kind), after.as_deref())?;
                 feed = Some(feed.map_or(page.feed, |feed| feed.min(page.feed)));
                 for record in page.records {
                     if record.kind != single.kind {
                         continue;
                     }
-                    match self.open(single, &record) {
+                    match self.open(single, &record)? {
                         Ok(Some(body)) => {
                             listing.records.insert(single.kind, (record, body));
                         }
@@ -714,25 +948,33 @@ impl Engine {
                 }
             }
         }
-        listing.feed = feed.unwrap_or(0);
+        listing.feed = match feed {
+            Some(feed) => feed,
+            // Listing nothing, the account's position is read from an
+            // empty listing.
+            None => self.api.records(Some(SINGLES[0].kind), None)?.feed,
+        };
         Ok(listing)
     }
 
-    /// The body of a live record, none for a deleted one.
-    fn open(&self, single: &Single, record: &Record) -> Result<Option<Body>, Why> {
+    /// The body of a live record, none for a deleted one, or why it is
+    /// skipped. A record of a newer schema is noted; one sealed under an
+    /// epoch the machine does not hold is [`Error::NewKeys`].
+    fn open(&self, single: &Single, record: &Record) -> Result<Opened, Error> {
         if record.id != MAIN {
-            return Err(Why::WrongId);
+            return Ok(Err(Why::WrongId));
         }
         if record.schema > SCHEMA {
-            return Err(Why::NewerSchema);
+            self.passed_over(single.kind, record.schema)?;
+            return Ok(Err(Why::NewerSchema));
         }
         let Some(envelope) = record.body.as_ref().filter(|_| !record.deleted) else {
-            return Ok(None);
+            return Ok(Ok(None));
         };
         if envelope.as_slice().len() > MOST_BODY {
-            return Err(Why::TooLarge);
+            return Ok(Err(Why::TooLarge));
         }
-        let (_, keys) = self.keys().map_err(|_| Why::DoesNotOpen)?;
+        let (_, keys) = self.keys()?;
         let place = RecordPlace {
             account: &self.account,
             kind: single.kind,
@@ -740,33 +982,105 @@ impl Engine {
             version: record.version,
             schema: record.schema,
         };
-        let json = open_record(&keys, &place, envelope.as_slice()).map_err(|_| Why::DoesNotOpen)?;
-        Body::read(&json).map(Some).map_err(|_| Why::NotABody)
+        let json = match open_record(&keys, &place, envelope.as_slice()) {
+            Ok(json) => json,
+            Err(account_crypto::Error::UnknownEpoch(epoch)) => {
+                return Err(self.wants_keys(epoch)?);
+            }
+            Err(_) => return Ok(Err(Why::DoesNotOpen)),
+        };
+        Ok(Body::read(&json).map(Some).map_err(|_| Why::NotABody))
     }
 
-    /// Lists the records of `parts` again and merges each in by time, then
-    /// keeps the feed position the listing began at.
+    /// Lists the records of `parts` again and merges each in by time.
+    /// When `move_feed`, the feed position becomes the one the listing
+    /// began at.
     pub(super) fn relist(
         &self,
         parts: &[Part],
+        move_feed: bool,
         now: u64,
         pulled: &mut Pulled,
     ) -> Result<(), Error> {
         let listing = self.list(parts, &mut pulled.skipped)?;
+        self.merge_listing(&listing, now, pulled)?;
+        if move_feed {
+            let mut locked = self.folder.lock()?;
+            locked.state.feed = listing.feed;
+            locked.save()?;
+        }
+        Ok(())
+    }
+
+    fn merge_listing(&self, listing: &Listing, now: u64, pulled: &mut Pulled) -> Result<(), Error> {
         for (kind, (record, body)) in &listing.records {
             let Some(single) = kinds::single(kind) else {
                 continue;
             };
-            if let Some(applied) = self.apply(single, record.version, body, true, now)? {
+            if let Some(applied) = self.apply(single, At::Read(record.version), body, true, now)? {
                 self.note(Taken::Applied(applied), single, pulled);
             }
         }
-        let mut locked = self.folder.lock()?;
-        locked.state.feed = listing.feed;
-        locked.save()?;
         Ok(())
     }
+
+    /// Takes in what an older build left alone, once the records are set
+    /// up: lays each mirror's winning values over the settings again, so a
+    /// value an older build did not take is taken once this one does, and
+    /// lists again each kind passed over for a schema this build reads.
+    /// The feed position stays where it is.
+    pub fn catch_up(&self, now: u64) -> Result<Pulled, Error> {
+        let mut pulled = Pulled::default();
+        let readable: Vec<&Single> = {
+            let mut locked = self.folder.lock()?;
+            if locked.state.setup != Setup::Done {
+                return Ok(pulled);
+            }
+            let readable: Vec<&Single> = SINGLES
+                .iter()
+                .filter(|single| {
+                    locked
+                        .state
+                        .mirror(single.kind, MAIN)
+                        .is_some_and(|mirror| mirror.passed_and_readable())
+                })
+                .collect();
+            for single in &readable {
+                locked.state.mirror_mut(single.kind, MAIN).passed_schema = 0;
+            }
+            if !readable.is_empty() {
+                locked.save()?;
+            }
+            readable
+        };
+        for single in SINGLES.iter() {
+            if let Some(applied) = self.apply(single, At::Kept, &Body::default(), true, now)? {
+                self.note(Taken::Applied(applied), single, &mut pulled);
+            }
+        }
+        let state = self.folder.peek()?;
+        let readable: Vec<&Single> = readable
+            .into_iter()
+            .filter(|single| switched_on(&state, single.part))
+            .collect();
+        if !readable.is_empty() {
+            let listing = self.list_kinds(&readable, &mut pulled.skipped)?;
+            self.merge_listing(&listing, now, &mut pulled)?;
+        }
+        Ok(pulled)
+    }
 }
+
+/// The parts whose switch is on.
+pub(super) fn parts_on(state: &State) -> Vec<Part> {
+    [Part::Look, Part::AgentsAndPreferences]
+        .into_iter()
+        .filter(|part| switched_on(state, *part))
+        .collect()
+}
+
+/// A live record's body, none for a deleted one, or why it is skipped.
+type Opened = Result<Option<Body>, Why>;
 
 /// The account's live single records, by kind, with their bodies.
 #[derive(Default)]

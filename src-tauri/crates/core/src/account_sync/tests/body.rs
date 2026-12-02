@@ -192,3 +192,53 @@ fn a_change_over_an_entry_beyond_the_margin_is_written_just_past_it() {
     assert_eq!(clock.stamp_over(Some(&near), now), Stamp::new(now + 50, 4));
     assert_eq!(clock.stamp_over(None, now), Stamp::new(now + 50, 5));
 }
+
+#[test]
+fn the_highest_time_has_none_lower_after_it() {
+    let top = Stamp::parse("9999999999999999-ffff").unwrap();
+    assert_eq!(top.next(), top);
+    let carry = Stamp::parse("9999999999999998-ffff").unwrap();
+    assert_eq!(carry.next().to_string(), "9999999999999999-0000");
+    let mut clock = Clock::default();
+    let entry = Entry::new(json!("rose"), top, id(3));
+    let over = clock.stamp_over(Some(&entry), 1_764_316_800_000);
+    assert!(over >= top, "never lower than the entry it replaces");
+}
+
+#[test]
+fn an_entry_that_does_not_read_is_kept_until_a_field_is_written_over_it() {
+    let json = json!({"fields": {
+        "palette": {"v": "rose", "t": "1764316800000.5", "d": "Q2hvcmQgZGV2aWNlIGlkIDE"},
+        "look": {"v": "modern", "t": "0001764316800000-0000", "d": "AwMDAwMDAwMDAwMDAwMDAw"},
+    }});
+    let body = Body::from_value(&json).unwrap();
+    assert!(
+        !body.fields.contains_key("palette"),
+        "absent from the merge"
+    );
+    assert_eq!(
+        body.to_value()["fields"]["palette"],
+        json["fields"]["palette"],
+        "and written back as it came"
+    );
+    let mut older = Body::default();
+    older
+        .fields
+        .insert("look".into(), entry(json!("terminal"), 1, 0, 2));
+    older.merge(&body);
+    assert_eq!(
+        older.to_value()["fields"]["palette"],
+        json["fields"]["palette"],
+        "kept through a merge"
+    );
+    older.set("palette", entry(json!("amber"), 2, 0, 2));
+    assert_eq!(older.to_value()["fields"]["palette"]["v"], json!("amber"));
+    assert!(older.unread.is_empty());
+    let mut kept = older.clone();
+    kept.merge(&body);
+    assert_eq!(
+        kept.to_value()["fields"]["palette"]["v"],
+        json!("amber"),
+        "one that does not read takes no field that has an entry"
+    );
+}
