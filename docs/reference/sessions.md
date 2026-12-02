@@ -1255,9 +1255,12 @@ conversation is compacted through the harness's own compaction, with any
 words after the command for the summary to keep, and while a turn runs the
 composer says it waits for the turn to end. A compaction that fails says
 so in the thread, with the harness's reason, and words that could not be
-sent to compact go back in the composer. Antigravity CLI is not asked to
-compact: it compacts by itself, and its own compact command, which it
-lists, goes to it as any of its commands does.
+sent to compact go back in the composer. Antigravity CLI is asked by
+sending it its own compact command alone, which takes no words after it.
+It is asked only between turns, since a prompt sent while a turn runs goes
+into that turn, and only once the conversation has a turn behind it, since
+in an empty conversation it hands the command to the model as words. A
+compact asked at either time is refused with the reason.
 
 An `@` typed at the start of the composer or after a space opens the
 project's files in the same kind of menu: the changed files first, with

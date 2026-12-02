@@ -71,6 +71,7 @@ pub static ANTIGRAVITY: Profile = Profile {
         trusted: crate::antigravity::user_trusts,
         trust: crate::antigravity::trust_folder,
     }),
+    compact: Some("/compact"),
 };
 
 pub static ANTIGRAVITY_ACP: Acp = Acp::new(&ANTIGRAVITY);

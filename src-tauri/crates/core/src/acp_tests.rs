@@ -675,6 +675,8 @@ fn antigravity_s_caps_say_what_its_conversation_does() {
     });
     assert_eq!(told, caps.commands);
 
+    driver.message("m1", "hello", &[]).unwrap();
+    driver.read(r#"{"jsonrpc":"2.0","result":{"stopReason":"end_turn"},"id":3}"#);
     let compact = driver.control(&Control::Compact { instructions: None });
     assert_eq!(compact.is_err(), !caps.compacts_when_asked);
     let files = driver.control(&Control::RewindFiles {
@@ -1143,4 +1145,103 @@ fn a_command_agy_runs_is_told_under_command() {
         })
         .expect("the call's input");
     assert!(input.get("command").is_none(), "{input}");
+}
+
+fn refused(sending: Result<Sending, String>) -> String {
+    match sending {
+        Err(error) => error,
+        Ok(_) => panic!("the compaction went"),
+    }
+}
+
+/// Asked to compact, the driver sends the agent's own `/compact` alone as
+/// a prompt that opens a turn of its own, which the window is told is a
+/// compaction: never into a running turn, which it would steer, and never
+/// before the conversation has a turn to compact, where the agent takes the
+/// command as words for the model.
+#[test]
+fn compacting_sends_the_agent_s_own_command_alone_between_turns() {
+    let mut driver = driver();
+    open(&mut driver);
+    let compact = Control::Compact { instructions: None };
+    assert_eq!(
+        refused(driver.control(&compact)),
+        "there is nothing to compact yet"
+    );
+    driver.message("m1", "hello", &[]).unwrap();
+    assert!(refused(driver.control(&compact)).contains("between turns"));
+    driver.read(r#"{"jsonrpc":"2.0","result":{"stopReason":"end_turn"},"id":3}"#);
+    let with_words = Control::Compact {
+        instructions: Some("keep the plan".into()),
+    };
+    assert_eq!(
+        refused(driver.control(&with_words)),
+        "Antigravity CLI compacts without instructions"
+    );
+
+    let Ok(Sending::Line { line }) = driver.control(&compact) else {
+        panic!("a line");
+    };
+    let line: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(line["method"], "session/prompt");
+    assert_eq!(line["id"], 4);
+    assert_eq!(
+        line["params"],
+        json!({"sessionId": "s", "prompt": [{"type": "text", "text": "/compact"}]})
+    );
+    let mut events = update(
+        &mut driver,
+        r#"{"sessionUpdate":"usage_update","used":11048,"size":1048576}"#,
+    )
+    .events;
+    events.extend(
+        driver
+            .read(r#"{"jsonrpc":"2.0","result":{"stopReason":"end_turn","usage":{"inputTokens":2995,"outputTokens":280}},"id":4}"#)
+            .events,
+    );
+    assert_eq!(events[0], Event::TurnStarted { messages: vec![] });
+    assert_eq!(events[1], Event::Compacting);
+    let compacted = events.iter().position(|event| {
+        *event
+            == Event::Compacted {
+                reason: Some(CompactReason::Asked),
+                tokens_before: None,
+                tokens_after: None,
+            }
+    });
+    let ended = events.iter().position(|event| {
+        matches!(
+            event,
+            Event::TurnEnded {
+                outcome: Outcome::Done,
+                ..
+            }
+        )
+    });
+    assert!(compacted.is_some() && compacted < ended, "{events:?}");
+
+    // One the agent turns down is a compaction that failed.
+    let Ok(Sending::Line { .. }) = driver.control(&compact) else {
+        panic!("a line");
+    };
+    let out = driver.read(r#"{"jsonrpc":"2.0","error":{"code":-32603,"message":"busy"},"id":5}"#);
+    assert!(
+        out.events
+            .iter()
+            .any(|event| matches!(event, Event::CompactFailed { error: Some(_) })),
+        "{:?}",
+        out.events
+    );
+    assert!(driver.turn.is_none());
+}
+
+/// A conversation gone on with has turns behind it to compact.
+#[test]
+fn a_resumed_conversation_can_be_compacted_before_its_first_turn() {
+    let env = HashMap::new();
+    let mut launch = launch(&env);
+    launch.session = Some("s");
+    launch.resume = true;
+    let driver = AcpDriver::new(&ANTIGRAVITY, &launch);
+    assert!(driver.spoken);
 }

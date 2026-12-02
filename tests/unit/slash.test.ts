@@ -152,7 +152,7 @@ describe("the compact command", () => {
     expect(asksToCompact("compact", "claude-code")).toBe(true);
     expect(asksToCompact("compact", "codex")).toBe(true);
     expect(asksToCompact("compact", "asked")).toBe(true);
-    expect(asksToCompact("compact", "antigravity")).toBe(false);
+    expect(asksToCompact("compact", "antigravity")).toBe(true);
     expect(asksToCompact("compact", "own")).toBe(false);
     expect(asksToCompact("review", "claude-code")).toBe(false);
     expect(asksToCompact(undefined, "claude-code")).toBe(false);

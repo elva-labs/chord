@@ -64,9 +64,9 @@ use crate::adapter::{
 };
 use crate::env::find_on_path;
 use crate::integrated::{
-    ChangeKind, Choice, CommandInfo, Control, Driver, ErrorKind, Event, FileChange, Hunk, Image,
-    Launch, MessageState, ModeInfo, ModelInfo, NoticeLevel, Outcome, PlanStep, Prepared, Protocol,
-    Question, Reading, Sending, StepStatus, ToolKind, Usage, CONTENT_KEEP,
+    ChangeKind, Choice, CommandInfo, CompactReason, Control, Driver, ErrorKind, Event, FileChange,
+    Hunk, Image, Launch, MessageState, ModeInfo, ModelInfo, NoticeLevel, Outcome, PlanStep,
+    Prepared, Protocol, Question, Reading, Sending, StepStatus, ToolKind, Usage, CONTENT_KEEP,
 };
 
 #[path = "acp_asks.rs"]
@@ -215,6 +215,10 @@ pub struct Profile {
     /// and written, for an agent that runs a folder's own hooks or servers
     /// without asking in ACP. None where every folder starts unasked.
     pub trust: Option<Trust>,
+    /// The slash command the agent compacts the conversation on when sent
+    /// it as a prompt of its own, which takes no words after it. None
+    /// where Chord does not ask the agent to compact.
+    pub compact: Option<&'static str>,
 }
 
 /// Chord's tools as an agent reaches them through its own configuration,
@@ -476,6 +480,9 @@ struct Turn {
     /// Whether `error` is a failure the agent said only in words, which a
     /// later answer with usage shows the turn went on past.
     failed_in_words: bool,
+    /// Whether the turn is the agent compacting the conversation, asked
+    /// for by the profile's compact command.
+    compacting: bool,
 }
 
 /// Text or thinking streaming in one block.
@@ -528,6 +535,9 @@ struct AcpDriver {
     toolless: bool,
     /// The conversation to go on with, where the start resumes one.
     resume: Option<String>,
+    /// Whether the conversation has a turn behind it to compact: it is one
+    /// gone on with, or a turn of it ended in this run.
+    spoken: bool,
     rpc: Rpc<Sent>,
     caps: Caps,
     version: Option<String>,
@@ -633,6 +643,7 @@ impl AcpDriver {
                 .resume
                 .then(|| launch.session.map(str::to_string))
                 .flatten(),
+            spoken: launch.resume && launch.session.is_some(),
             rpc: Rpc::default(),
             caps: Caps::default(),
             version: None,
@@ -1334,6 +1345,9 @@ impl AcpDriver {
             out.events.push(Event::TurnStarted {
                 messages: turn.messages.clone(),
             });
+            if turn.compacting {
+                out.events.push(Event::Compacting);
+            }
             self.tell_unheld(out);
         }
     }
@@ -1374,6 +1388,11 @@ impl AcpDriver {
                         MessageState::Dropped,
                         Some(error.said()),
                     ));
+                }
+                if turn.compacting {
+                    out.events.push(Event::CompactFailed {
+                        error: Some(error.said()),
+                    });
                 }
                 return;
             }
@@ -1433,7 +1452,7 @@ impl AcpDriver {
             return false;
         };
         let done = turn.error.is_none() && matches!(turn.stop.as_deref(), Some("end_turn") | None);
-        if !done || turn.held.is_some() {
+        if !done || turn.held.is_some() || turn.compacting {
             return false;
         }
         let Some(held) = self
@@ -1539,6 +1558,19 @@ impl AcpDriver {
         }
         self.calls.clear();
         self.finished.clear();
+        if turn.compacting {
+            out.events.push(match outcome {
+                Outcome::Done => Event::Compacted {
+                    reason: Some(CompactReason::Asked),
+                    tokens_before: None,
+                    tokens_after: None,
+                },
+                _ => Event::CompactFailed {
+                    error: said.clone(),
+                },
+            });
+        }
+        self.spoken = true;
         out.events.push(Event::TurnEnded {
             outcome,
             error: said,
@@ -1555,6 +1587,17 @@ impl AcpDriver {
 
     /// The line that sends a prompt, and the turn it opens.
     fn prompt(&mut self, message: &str, prompt: Vec<Value>) -> Option<String> {
+        self.open_turn(vec![message.to_string()], prompt, false)
+    }
+
+    /// The line that sends a prompt, and the turn it opens, which answers
+    /// `messages` and is a compaction where `compacting` says.
+    fn open_turn(
+        &mut self,
+        messages: Vec<String>,
+        prompt: Vec<Value>,
+        compacting: bool,
+    ) -> Option<String> {
         let session = self.session.clone()?;
         let (line, id) = self.rpc.request(
             "session/prompt",
@@ -1562,7 +1605,7 @@ impl AcpDriver {
             Sent::Prompt,
         );
         self.turn = Some(Turn {
-            messages: vec![message.to_string()],
+            messages,
             started: false,
             open: BTreeSet::from([id]),
             steered: vec![],
@@ -1575,8 +1618,46 @@ impl AcpDriver {
             cancelling: false,
             switch_allowed: false,
             failed_in_words: false,
+            compacting,
         });
         Some(line)
+    }
+
+    /// Asks the agent to compact by its compact command, sent alone as a
+    /// prompt that opens a turn of its own. It goes between turns only,
+    /// since a prompt sent into a running turn steers it, and only once
+    /// the conversation has a turn behind it, since the agent takes the
+    /// command in an empty conversation as words for the model.
+    fn compact(&mut self, instructions: Option<&str>) -> Result<Sending, String> {
+        let label = self.profile.label;
+        let command = self
+            .profile
+            .compact
+            .ok_or_else(|| format!("Chord does not ask {label} to compact"))?;
+        if instructions.is_some_and(|words| !words.trim().is_empty()) {
+            return Err(format!("{label} compacts without instructions"));
+        }
+        if self.session.is_none() || !self.ready {
+            return Err(format!("{label} has no conversation to compact yet"));
+        }
+        if self.turn.is_some() {
+            return Err(format!(
+                "{label} compacts between turns: ask again once this one is done"
+            ));
+        }
+        if self.unheld {
+            return Err(format!(
+                "{label} is not in the mode that keeps this session reading only, so Chord sends it nothing"
+            ));
+        }
+        if !self.spoken {
+            return Err("there is nothing to compact yet".into());
+        }
+        let prompt = vec![json!({ "type": "text", "text": command })];
+        let line = self
+            .open_turn(vec![], prompt, true)
+            .ok_or("there is no conversation")?;
+        Ok(Sending::Line { line })
     }
 
     /// A message as a prompt's content blocks: its text, then its images.
@@ -2729,7 +2810,7 @@ impl Driver for AcpDriver {
             Control::SendNow | Control::Withdraw(_) => {
                 Err(format!("{label} has the message already"))
             }
-            Control::Compact { .. } => Err(format!("Chord does not ask {label} to compact yet")),
+            Control::Compact { instructions } => self.compact(instructions.as_deref()),
             Control::SetModel(model) => self.change(Setting::Model, model.trim()),
             Control::SetEffort(effort) => self.change(Setting::Effort, effort.trim()),
             Control::SetMode(mode) => self.change_mode(mode.trim()),
