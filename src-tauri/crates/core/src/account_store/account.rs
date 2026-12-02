@@ -85,6 +85,29 @@ impl fmt::Debug for PendingKeys {
     }
 }
 
+/// A new account key made here, kept before its request is sent so that
+/// the key exists here whatever becomes of the request. It is not the
+/// account's key until the account is found to hold it.
+pub struct PendingRotation {
+    pub key: AccountKey,
+    /// The new epoch's key, one above the epoch trusted when it was made.
+    pub epoch_key: EpochKey,
+    /// The devices the new key leaves out, removed once it is taken.
+    pub left_out: Vec<Id>,
+    /// The request as sent, `POST /v1/account/keys/rotate`'s body, to send
+    /// again while the account still holds the keys it replaces.
+    pub request: Vec<u8>,
+}
+
+impl fmt::Debug for PendingRotation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PendingRotation")
+            .field("epoch", &self.epoch_key.epoch())
+            .field("left_out", &self.left_out)
+            .finish_non_exhaustive()
+    }
+}
+
 /// The keys this machine held for an account the user confirmed was reset,
 /// set aside so that the live fields are clear for new ones and nothing is
 /// destroyed. Nothing reads them yet. A later piece offers them back if the
@@ -131,6 +154,10 @@ pub struct Account {
     pub(super) profile: Option<Profile>,
     pub(super) pending: Option<PendingKeys>,
     pub(super) key_unshown: bool,
+    pub(super) pending_rotation: Option<PendingRotation>,
+    /// The epoch this machine made by a new key, while records written
+    /// under older epochs are still to be written again under it.
+    pub(super) rewrite: Option<u32>,
     pub(crate) pending_device: Option<PendingDevice>,
     pub(super) started_pairings: StartedPairings,
     pub(super) approvals: Approvals,
@@ -159,6 +186,8 @@ impl Account {
             profile: None,
             pending: None,
             key_unshown: false,
+            pending_rotation: None,
+            rewrite: None,
             unknown: Vec::new(),
             pending_device: None,
             started_pairings: StartedPairings::default(),
@@ -235,7 +264,30 @@ impl Account {
     /// Whether the account key may exist nowhere but this record: it waits
     /// to be shown, or keys made here are pending and may be the account's.
     pub fn key_only_here(&self) -> bool {
-        self.key_unshown || self.pending.is_some()
+        self.key_unshown || self.pending.is_some() || self.pending_rotation.is_some()
+    }
+
+    /// A new account key made here and not yet known to be the account's.
+    pub fn pending_rotation(&self) -> Option<&PendingRotation> {
+        self.pending_rotation.as_ref()
+    }
+
+    pub fn set_pending_rotation(&mut self, rotation: PendingRotation) {
+        self.pending_rotation = Some(rotation);
+    }
+
+    pub fn take_pending_rotation(&mut self) -> Option<PendingRotation> {
+        self.pending_rotation.take()
+    }
+
+    /// The epoch records are still to be written again under, after a new
+    /// key made here.
+    pub fn rewrite(&self) -> Option<u32> {
+        self.rewrite
+    }
+
+    pub fn set_rewrite(&mut self, epoch: Option<u32>) {
+        self.rewrite = epoch;
     }
 
     /// The pairings this machine started to join the account, which the
@@ -347,6 +399,8 @@ impl Account {
             highest_seen: std::mem::take(&mut self.highest_seen),
         });
         self.device_keys = None;
+        self.pending_rotation = None;
+        self.rewrite = None;
         self.supersede_pending();
     }
 
@@ -390,6 +444,8 @@ impl fmt::Debug for Account {
             .field("profile", &self.profile)
             .field("pending", &self.pending)
             .field("key_unshown", &self.key_unshown)
+            .field("pending_rotation", &self.pending_rotation)
+            .field("rewrite", &self.rewrite)
             .field("started_pairings", &self.started_pairings)
             .field("approvals", &self.approvals)
             .field("retired", &self.retired)

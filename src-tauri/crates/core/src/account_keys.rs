@@ -200,8 +200,9 @@ pub fn this_platform() -> Platform {
 }
 
 /// Reads the account's keys and says what they are to this machine. Keys
-/// made here and sent before are settled on the way: taken as the
-/// account's when it holds them, dropped when it holds others.
+/// made here and sent before, the first ones or a new key, are settled on
+/// the way: taken as the account's when it holds them, dropped when it
+/// holds others.
 pub fn ask(api: &Api, store: &AccountStore, account: &Id) -> Result<Keys, Error> {
     for _ in 0..3 {
         let before = store
@@ -210,11 +211,14 @@ pub fn ask(api: &Api, store: &AccountStore, account: &Id) -> Result<Keys, Error>
         let revision = before.revision();
         match api.account_keys(None) {
             Ok(keys) => {
+                if new_key::settle_read(api, store, account, &keys)? {
+                    continue;
+                }
                 return match settle(store, account, keys)? {
                     Keys::NotHeld(keys) => Ok(new_key::take_up(api, store, account, &keys)?
                         .unwrap_or(Keys::NotHeld(keys))),
                     answer => Ok(answer),
-                }
+                };
             }
             Err(api::Error::NoKeys) => {
                 let (answer, _) = store.update_waiting(account, |record| {

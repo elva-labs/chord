@@ -9,11 +9,29 @@
 //! change, for the user to confirm. [`make`] takes out the machines the
 //! user took out, generates the key, the epoch key one higher and the
 //! request, and sends it with the devices version the list was read at.
-//! Nothing is kept before the request succeeds: on `409 devices_changed`
-//! everything generated is dropped and the plan is made again from a fresh
-//! list. Once it succeeds the new key, its chain end, the epoch keys and
-//! the machines left out, now removed, are saved together, with the key
-//! marked to be shown once, as the first key is; see [`super::show`].
+//!
+//! The new key, its epoch key, the machines left out and the request are
+//! saved as a pending rotation before the request is sent, so that the key
+//! is in the keychain whenever the account may hold it. The pending
+//! rotation is settled, in one save, from the answer or from a later read
+//! of the account's keys:
+//!
+//! - The account's chain has the statement this machine made: the new key,
+//!   its chain end and the epoch keys are taken, the machines left out are
+//!   remembered as removed, the key is marked to be shown once, as the
+//!   first key is (see [`super::show`]), and the records are marked to be
+//!   written again under the new epoch (see
+//!   [`crate::account_sync::engine::Engine::rewrite`]).
+//! - The account still holds the keys the rotation replaces: the request
+//!   is sent again. Refused, as on `409 devices_changed`, and with the keys
+//!   still the old ones when read after, it never applies, and the pending
+//!   rotation is dropped; the plan is then made again from a fresh list.
+//! - The account holds other keys at the new epoch or past it: another
+//!   machine made a new key first, and the pending rotation is dropped.
+//!
+//! A crash, a lost answer or a failed save after the account took the new
+//! key so leaves the key pending in the keychain, and the next read of
+//! the account's keys takes it.
 //!
 //! # Taking it up
 //!
@@ -33,10 +51,10 @@ use crate::account_api::{self as api, Api};
 use crate::account_crypto::envelope::{open_label, seal_label};
 use crate::account_crypto::keyring::{self, EpochKeys};
 use crate::account_crypto::rotation::{self, ChainEnd, LeftOut, RemovedDevices, RotationPlan};
-use crate::account_crypto::wire::{AccountKeys, Bytes, Id, UpdateDevice};
+use crate::account_crypto::wire::{AccountKeys, Bytes, Id, RotateKeys, UpdateDevice};
 use crate::account_join;
 use crate::account_signin::Client;
-use crate::account_store::{self as store, AccountStore, Change};
+use crate::account_store::{self as store, AccountStore, Change, PendingRotation};
 
 /// The machines a new key goes to, as the user confirms them.
 #[derive(Debug, Clone)]
@@ -128,11 +146,25 @@ pub fn plan(client: &Client) -> Result<Plan, Error> {
 /// Steps 5 to 10 of a new key, once the user confirmed `plan` with the
 /// machines in `take_out` taken out. This machine cannot be taken out.
 /// `now` is the time of the statement, in seconds since the Unix epoch.
+///
+/// A new key made here before and still pending is settled first; when
+/// the account turns out to hold it, that key is the one made and the
+/// plan is not used.
 pub fn make(client: &Client, plan: &Plan, take_out: &[Id], now: u64) -> Result<(), Error> {
     let (record, api, this) = client.account_snapshot()?;
     let account = *record.id();
     if account != plan.account {
         return Err(api::Error::SessionChanged.into());
+    }
+    if record.pending_rotation().is_some() {
+        drop(record);
+        return match send_pending(&api, client.store(), &account)? {
+            Settled::Made => {
+                relabel_here(&api, client.store(), &account);
+                Ok(())
+            }
+            _ => Err(api::Error::DevicesChanged.into()),
+        };
     }
     if record.pending_keys().is_some() || record.device() != Some(&this) {
         return Err(not_held());
@@ -153,30 +185,219 @@ pub fn make(client: &Client, plan: &Plan, take_out: &[Id], now: u64) -> Result<(
         now,
     )?;
     drop(record);
-    let answer = api.rotate_account_keys(&made.request)?;
-    let aspk = made.secrets.aspk();
-    if answer.aspk != aspk || answer.keyring.latest != made.request.statement.to_epoch {
-        return Err(api::Error::Invalid("keys other than the ones sent").into());
-    }
-    let end = ChainEnd {
-        epoch: made.request.statement.to_epoch,
-        aspk,
+    let rotation::Rotation {
+        key,
+        keys,
+        request,
+        left_out,
+        ..
+    } = made;
+    let body = serde_json::to_vec(&request)
+        .map_err(|_| api::Error::Invalid("a request that does not serialize"))?;
+    let pending = PendingRotation {
+        key,
+        epoch_key: keys.latest().clone(),
+        left_out,
+        request: body,
     };
-    let mut removed = RemovedDevices::default();
-    for device in &made.left_out {
-        removed.insert(*device);
-    }
-    let rotation::Rotation { key, keys, .. } = made;
-    let new_keys = keys.clone();
-    client.store().update_waiting(&account, |record| {
-        record.set_key(key);
-        record.set_chain(end, keys)?;
-        record.remember_removed(&removed);
-        super::show::mark_unshown(record);
-        Ok::<_, Error>(Change::Save(()))
+    let (kept, _) = client.store().update_waiting(&account, |record| {
+        if record.trusted() != Some(&trusted) || record.pending_rotation().is_some() {
+            return Ok::<_, Error>(Change::Leave(false));
+        }
+        record.set_pending_rotation(pending);
+        Ok(Change::Save(true))
     })?;
-    relabel(&api, &account, &this, &new_keys);
-    Ok(())
+    if !kept {
+        return Err(api::Error::SessionChanged.into());
+    }
+    match send(&api, client.store(), &account, &request)? {
+        Settled::Made => {
+            relabel_here(&api, client.store(), &account);
+            Ok(())
+        }
+        _ => Err(api::Error::DevicesChanged.into()),
+    }
+}
+
+/// Where a pending rotation stands once settled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Settled {
+    /// There is none.
+    None,
+    /// The account still holds the keys it replaces.
+    Waiting,
+    /// The account holds it, and it was taken.
+    Made,
+    /// The account holds other keys, and it was dropped.
+    Dropped,
+}
+
+/// Settles the pending rotation against the account's keys as read or as
+/// the rotation answered.
+pub(super) fn settle(
+    store: &AccountStore,
+    account: &Id,
+    keys: &AccountKeys,
+) -> Result<Settled, Error> {
+    let (settled, _) = store.update_waiting(account, |record| {
+        let Some(pending) = record.pending_rotation() else {
+            return Ok::<_, Error>(Change::Leave(Settled::None));
+        };
+        let to = pending.epoch_key.epoch();
+        let aspk = pending.key.derive(account).aspk();
+        let ours = keys
+            .rotations
+            .iter()
+            .any(|statement| statement.to_epoch == to && statement.aspk == aspk)
+            || (keys.keyring.latest == to && keys.aspk == aspk);
+        let follows = record
+            .trusted()
+            .is_some_and(|trusted| trusted.epoch.checked_add(1) == Some(to));
+        if ours && follows {
+            let Some(held) = record.epoch_keys() else {
+                record.take_pending_rotation();
+                return Ok(Change::Save(Settled::Dropped));
+            };
+            let mut epochs: Vec<_> = held.iter().cloned().collect();
+            let pending = record.take_pending_rotation().expect("looked at above");
+            epochs.push(pending.epoch_key);
+            let epochs = EpochKeys::from_keys(epochs)?;
+            let mut removed = RemovedDevices::default();
+            for device in &pending.left_out {
+                removed.insert(*device);
+            }
+            record.set_key(pending.key);
+            record.set_chain(ChainEnd { epoch: to, aspk }, epochs)?;
+            record.remember_removed(&removed);
+            record.set_rewrite(Some(to));
+            super::show::mark_unshown(record);
+            return Ok(Change::Save(Settled::Made));
+        }
+        if keys.keyring.latest >= to || !follows {
+            record.take_pending_rotation();
+            return Ok(Change::Save(Settled::Dropped));
+        }
+        Ok(Change::Leave(Settled::Waiting))
+    })?;
+    Ok(settled)
+}
+
+/// Sends `request`, the pending rotation's, and settles it from the
+/// answer. A refusal settles it from the keys read again, and drops it
+/// when they are still the ones it replaces. A failure to reach the
+/// account keeps it pending.
+fn send(
+    api: &Api,
+    store: &AccountStore,
+    account: &Id,
+    request: &RotateKeys,
+) -> Result<Settled, Error> {
+    match api.rotate_account_keys(request) {
+        Ok(answer) => {
+            if answer.keyring.latest != request.statement.to_epoch
+                || answer.aspk != request.statement.aspk
+            {
+                return Err(api::Error::Invalid("keys other than the ones sent").into());
+            }
+            settle(store, account, &answer)
+        }
+        Err(error) if kept_pending(&error) => Err(error.into()),
+        Err(refused) => {
+            let keys = api.account_keys(None)?;
+            match settle(store, account, &keys)? {
+                Settled::Waiting => {
+                    store.update_waiting(account, |record| {
+                        record.take_pending_rotation();
+                        Ok::<_, Error>(Change::Save(()))
+                    })?;
+                    Err(refused.into())
+                }
+                settled => Ok(settled),
+            }
+        }
+    }
+}
+
+/// Whether a failed rotation request may still have been applied, or may
+/// apply if sent again, so that it stays pending.
+fn kept_pending(error: &api::Error) -> bool {
+    matches!(
+        error,
+        api::Error::Unreachable(_)
+            | api::Error::Server(_)
+            | api::Error::Status(_)
+            | api::Error::Invalid(_)
+            | api::Error::RateLimited { .. }
+            | api::Error::SessionChanged
+            | api::Error::NotSignedIn
+            | api::Error::SignIn(_)
+            | api::Error::SignedOut
+            | api::Error::Unauthorized
+            | api::Error::SignedOutEverywhere
+            | api::Error::DeviceRemoved
+            | api::Error::UpgradeRequired { .. }
+    )
+}
+
+/// Sends the pending rotation again, as kept, and settles it.
+pub(super) fn send_pending(
+    api: &Api,
+    store: &AccountStore,
+    account: &Id,
+) -> Result<Settled, Error> {
+    let request = {
+        let record = store
+            .account(account)?
+            .ok_or(store::Error::UnknownAccount)?;
+        let Some(pending) = record.pending_rotation() else {
+            return Ok(Settled::None);
+        };
+        serde_json::from_slice::<RotateKeys>(&pending.request)
+    };
+    let Ok(request) = request else {
+        store.update_waiting(account, |record| {
+            record.take_pending_rotation();
+            Ok::<_, Error>(Change::Save(()))
+        })?;
+        return Ok(Settled::Dropped);
+    };
+    send(api, store, account, &request)
+}
+
+/// Settles the pending rotation against `keys`, read from the account,
+/// sending it again while the account still holds the keys it replaces.
+/// A failure to send leaves it pending for the next read. Answers whether
+/// it was sent and settled, so that `keys` are out of date.
+pub(super) fn settle_read(
+    api: &Api,
+    store: &AccountStore,
+    account: &Id,
+    keys: &AccountKeys,
+) -> Result<bool, Error> {
+    let (settled, sent) = match settle(store, account, keys)? {
+        Settled::Waiting => (
+            send_pending(api, store, account).unwrap_or(Settled::Waiting),
+            true,
+        ),
+        settled => (settled, false),
+    };
+    if settled == Settled::Made {
+        relabel_here(api, store, account);
+    }
+    Ok(sent && settled != Settled::Waiting)
+}
+
+/// [`relabel`] for this machine under the keys the record holds.
+fn relabel_here(api: &Api, store: &AccountStore, account: &Id) {
+    let Ok(Some(record)) = store.account(account) else {
+        return;
+    };
+    let (Some(device), Some(keys)) = (record.device().copied(), record.epoch_keys().cloned())
+    else {
+        return;
+    };
+    drop(record);
+    relabel(api, account, &device, &keys);
 }
 
 /// Takes up the newer keys the account holds when a chain of statements
@@ -197,7 +418,10 @@ pub(super) fn take_up(
     else {
         return Ok(None);
     };
-    if record.key().is_none() || record.pending_keys().is_some() {
+    if record.key().is_none()
+        || record.pending_keys().is_some()
+        || record.pending_rotation().is_some()
+    {
         return Ok(None);
     }
     let Ok(end) = account_join::trusted_end(&record, account, keys) else {
@@ -228,9 +452,11 @@ pub(super) fn take_up(
         record.set_chain(end, epochs)?;
         Ok(Change::Save(true))
     })?;
-    if taken {
-        relabel(api, account, &device, &new_keys);
+    if !taken {
+        // The record moved on meanwhile: the next read looks again.
+        return Err(api::Error::SessionChanged.into());
     }
+    relabel(api, account, &device, &new_keys);
     Ok(Some(Keys::Held))
 }
 

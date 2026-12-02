@@ -39,6 +39,7 @@ fn world() -> (Fake, Server, Keyed) {
 /// A machine registered as device `n`, named `name`, holding the key.
 struct Machine {
     _home: Scratch,
+    keychain: MemoryKeychain,
     store: AccountStore,
     client: Client,
 }
@@ -46,7 +47,8 @@ struct Machine {
 impl Machine {
     fn holder(n: u8, name: &str, fake: &Fake, server: &Server, keyed: &Keyed) -> Self {
         let home = Scratch::new("account-new-key");
-        let store = AccountStore::new(MemoryKeychain::default(), home.path());
+        let keychain = MemoryKeychain::default();
+        let store = AccountStore::new(keychain.clone(), home.path());
         store.enter(&account()).unwrap();
         let device_keys = DeviceKeys::generate();
         let secrets = keyed.key.derive(&account());
@@ -89,6 +91,7 @@ impl Machine {
         let client = Client::new(BASE, fake.clone(), store.clone()).unwrap();
         Machine {
             _home: home,
+            keychain,
             store,
             client,
         }
@@ -265,4 +268,139 @@ fn the_key_shows_again_after_it_was_kept() {
         .unwrap()
         .unwrap();
     assert_eq!(*text, *keyed.key.to_text());
+}
+
+/// The machine as a fresh run of Chord finds it, on the same keychain.
+fn restarted(machine: &Machine, fake: &Fake) -> Client {
+    Client::new(BASE, fake.clone(), machine.store.clone()).unwrap()
+}
+
+fn assert_new_key_taken(machine: &Machine, server: &Server, keyed: &Keyed) {
+    let record = machine.record();
+    let key = record.key().unwrap();
+    assert_ne!(key.as_bytes(), keyed.key.as_bytes());
+    let aspk = key.derive(&account()).aspk();
+    assert_eq!(server.state().keys.as_ref().unwrap().aspk, aspk);
+    assert_eq!(record.trusted().unwrap().epoch, 2);
+    assert_eq!(record.epoch_keys().unwrap().latest().epoch(), 2);
+    assert!(record.pending_rotation().is_none());
+    assert!(record.key_unshown(), "the new key waits to be shown");
+    assert_eq!(record.rewrite(), Some(2));
+}
+
+#[test]
+fn a_new_key_whose_answer_is_lost_is_taken_on_the_next_read() {
+    let (fake, server, keyed) = world();
+    let here = Machine::holder(2, "Studio", &fake, &server, &keyed);
+    let mini = Machine::holder(3, "Mini", &fake, &server, &keyed);
+    let plan = plan(&here.client).unwrap();
+    server.state().lose.insert("account/keys/rotate".into());
+
+    let made = make(&here.client, &plan, &[], 2_000);
+    assert!(
+        matches!(made, Err(Error::Api(api::Error::Unreachable(_)))),
+        "{made:?}"
+    );
+    // The account took the new key; this machine holds it, pending.
+    let record = here.record();
+    assert_eq!(record.trusted().unwrap().epoch, 1);
+    assert!(record.pending_rotation().is_some());
+    assert!(record.key_only_here());
+    drop(record);
+
+    assert_eq!(
+        ask(&here.api(&fake), &here.store, &account()),
+        Ok(Keys::Held)
+    );
+    assert_new_key_taken(&here, &server, &keyed);
+    // The other machine takes it up, and this one was not removed.
+    assert_eq!(
+        ask(&mini.api(&fake), &mini.store, &account()),
+        Ok(Keys::Held)
+    );
+    assert_eq!(
+        mini.record().key().unwrap().as_bytes(),
+        here.record().key().unwrap().as_bytes()
+    );
+}
+
+#[test]
+fn a_new_key_the_account_took_survives_a_failed_save_and_a_restart() {
+    let (fake, server, keyed) = world();
+    let here = Machine::holder(2, "Studio", &fake, &server, &keyed);
+    let plan = plan(&here.client).unwrap();
+    // The keychain takes nothing from the moment the request is sent, as
+    // when Chord stops between the server's commit and the save.
+    let keychain = here.keychain.clone();
+    server.hook(move |sent| {
+        if sent.path().ends_with("/account/keys/rotate") {
+            keychain.stop_after(Some(0));
+        }
+    });
+    assert!(make(&here.client, &plan, &[], 2_000).is_err());
+    assert_eq!(server.state().keys.as_ref().unwrap().keyring.latest, 2);
+    here.keychain.stop_after(None);
+
+    let client = restarted(&here, &fake);
+    let api = Api::of_sign_in(std::sync::Arc::new(client), fake.clone()).unwrap();
+    assert_eq!(ask(&api, &here.store, &account()), Ok(Keys::Held));
+    assert_new_key_taken(&here, &server, &keyed);
+}
+
+#[test]
+fn a_new_key_never_sent_is_sent_again_on_the_next_read() {
+    let (fake, server, keyed) = world();
+    let here = Machine::holder(2, "Studio", &fake, &server, &keyed);
+    let plan = plan(&here.client).unwrap();
+    // The rotation is the next request, and it never arrives.
+    fake.fail();
+    assert!(make(&here.client, &plan, &[], 2_000).is_err());
+    assert_eq!(server.state().keys.as_ref().unwrap().keyring.latest, 1);
+    assert!(here.record().pending_rotation().is_some());
+
+    assert_eq!(
+        ask(&here.api(&fake), &here.store, &account()),
+        Ok(Keys::Held)
+    );
+    assert_new_key_taken(&here, &server, &keyed);
+}
+
+#[test]
+fn a_pending_new_key_another_machine_beat_is_dropped() {
+    let (fake, server, keyed) = world();
+    let here = Machine::holder(2, "Studio", &fake, &server, &keyed);
+    let mini = Machine::holder(3, "Mini", &fake, &server, &keyed);
+    let ours = plan(&here.client).unwrap();
+    let theirs = plan(&mini.client).unwrap();
+    fake.fail();
+    assert!(make(&here.client, &ours, &[], 2_000).is_err());
+    make(&mini.client, &theirs, &[], 2_100).unwrap();
+
+    // The pending key is sent again, refused, and dropped; the key the
+    // other machine made is taken up.
+    assert_eq!(
+        ask(&here.api(&fake), &here.store, &account()),
+        Ok(Keys::Held)
+    );
+    let record = here.record();
+    assert!(record.pending_rotation().is_none());
+    assert_eq!(
+        record.key().unwrap().as_bytes(),
+        mini.record().key().unwrap().as_bytes()
+    );
+    assert_eq!(record.rewrite(), None);
+}
+
+#[test]
+fn a_pending_new_key_comes_back_after_a_restart() {
+    let (fake, server, keyed) = world();
+    let here = Machine::holder(2, "Studio", &fake, &server, &keyed);
+    let plan = plan(&here.client).unwrap();
+    server.state().lose.insert("account/keys/rotate".into());
+    assert!(make(&here.client, &plan, &[], 2_000).is_err());
+    let copy = AccountStore::new(here.keychain.copy(), here._home.path());
+    let pending = copy.account(&account()).unwrap().unwrap();
+    let pending = pending.pending_rotation().unwrap();
+    assert_eq!(pending.epoch_key.epoch(), 2);
+    assert!(serde_json::from_slice::<RotateKeys>(&pending.request).is_ok());
 }

@@ -40,7 +40,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use zeroize::Zeroizing;
 
 pub(crate) use account::PendingDevice;
-pub use account::{Account, PendingKeys, Profile, RetiredKeys, Tokens};
+pub use account::{Account, PendingKeys, PendingRotation, Profile, RetiredKeys, Tokens};
 pub use keychain::{Keychain, KeychainError};
 
 use crate::account_crypto::rotation::ChainEnd;
