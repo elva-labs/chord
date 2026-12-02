@@ -555,7 +555,7 @@ the same way.
 | Run | Runs a command the user typed with a leading `!`, under an id the window chose: a UUID it has not used in the session. It waits for what was sent before it, as described under [commands the user runs](#commands-the-user-runs). Fails with nothing to run, or while the session goes back. |
 | Stop command | Stops the user's command that runs. Fails when it does not run. |
 | Withdraw | Takes back a message, or a command of the user's, the harness has not taken yet, which then ends as withdrawn. Fails once the harness has taken it, or once the command runs. |
-| Compact | Compacts the conversation, the way the harness does it, with what the summary should keep where the harness takes that. Claude Code is sent a compact command as a message of its own, with those words after it, and Codex is asked to compact its thread, refusing words since it takes none; either way the turn it starts names no message of the window's. Antigravity CLI is not asked: its description says Chord cannot ask it to compact, and its own compact command goes to it as a message. |
+| Compact | Compacts the conversation, the way the harness does it, with what the summary should keep where the harness takes that. Claude Code is sent a compact command as a message of its own, with those words after it, and Codex is asked to compact its thread, refusing words since it takes none; either way the turn it starts names no message of the window's. Antigravity CLI is sent its own compact command alone, between turns and once the conversation has a turn done behind it, refusing words since it takes none; the turn is told as it is sent, so a message sent meanwhile waits for it. |
 | Answer | Answers a permission request with one of the choices it offered. |
 | Reply | Answers a question the harness asked: for each question, the options picked or, where the question takes them, the user's own words. It can also decline to answer. |
 | Configure | Switches the model, the mode or the effort, each that is given, all within 45 seconds, which is less than a call to another machine waits. A change that would be asked for once that time is up is not asked for at all. Answers with what the session now runs on. Codex takes the change with the next message. |
@@ -1102,9 +1102,12 @@ wrote, one it does not keep, or one whose format it does not say, as a
 Codex older than its going back does not; the points say why. Going back with Codex
 cannot be undone.
 
-Antigravity CLI cannot go back through Chord. Its harness says so in its
-description, so the window offers no going back in its conversations, and
-the core answers a request for its points with none.
+Antigravity CLI cannot go back through Chord: it offers no way back over
+ACP, and its own rewind is in its terminal alone. Its harness says so in its
+description, so the window offers no going back in its conversations, Esc
+twice in the empty composer says for a moment that going back is not
+available for it,
+and the core answers a request for its points with none.
 
 For a session on another machine, the files a preview names and those put
 back have the host on their paths, and a session started again has the
