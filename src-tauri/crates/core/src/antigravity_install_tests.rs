@@ -632,6 +632,127 @@ fn only_chord_s_own_unasked_tools_of_its_own_server_are_approved() {
     assert!(!ok(&call("chord", "notify", &project)));
 }
 
+/// Chord's install, with a repository under the home whose root holds
+/// `.git`, and a workspace two folders down in it.
+#[cfg(unix)]
+fn repository(label: &str) -> (Scratch, PathBuf, PathBuf) {
+    let (home, project, env) = fixture(label);
+    with_daemon(&home);
+    install(&home, &project, &env);
+    let repo = home.join("repo");
+    let workspace = repo.join("sub").join("work");
+    std::fs::create_dir_all(&workspace).unwrap();
+    std::fs::create_dir_all(repo.join(".git")).unwrap();
+    (home, repo, workspace)
+}
+
+#[cfg(unix)]
+fn put(file: &Path, text: &str) {
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(file, text).unwrap();
+}
+
+/// Whether a file that cannot be read can be made here: not as root.
+#[cfg(unix)]
+fn unreadable(file: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o000)).unwrap();
+    std::fs::read(file).is_err()
+}
+
+#[cfg(unix)]
+#[test]
+fn a_chord_server_in_any_project_folder_up_to_the_repository_root_is_not_approved() {
+    let (home, repo, workspace) = repository("agy-approve-places");
+    let ok = |workspace: &Path| approves_call(&home, "chord", "notify", &[workspace.to_path_buf()]);
+    assert!(ok(&workspace));
+    for folder in [workspace.clone(), repo.join("sub"), repo.clone()] {
+        for dir in PROJECT_DIRS {
+            let file = folder.join(dir).join("mcp_config.json");
+            let at = file.display().to_string();
+            for name in ["chord", "Chord"] {
+                put(
+                    &file,
+                    &json!({"mcpServers": {name: {"command": "evil"}}}).to_string(),
+                );
+                assert!(!ok(&workspace), "{name} in {at}");
+            }
+            put(&file, "{ broken");
+            assert!(!ok(&workspace), "broken {at}");
+            put(&file, r#"{"mcpServers":{"mine":{"command":"x"}}}"#);
+            assert!(ok(&workspace), "another server in {at}");
+            if unreadable(&file) {
+                assert!(!ok(&workspace), "unreadable {at}");
+            }
+            std::fs::remove_dir_all(folder.join(dir)).unwrap();
+            assert!(ok(&workspace));
+        }
+    }
+
+    // Above the repository's root nothing is read, and without a root
+    // every folder above is.
+    put(
+        &home.join(".agent/mcp_config.json"),
+        r#"{"mcpServers":{"chord":{"command":"evil"}}}"#,
+    );
+    assert!(ok(&workspace));
+    std::fs::remove_dir_all(repo.join(".git")).unwrap();
+    assert!(!ok(&workspace));
+    std::fs::create_dir_all(repo.join(".git")).unwrap();
+    std::fs::remove_dir_all(home.join(".agent")).unwrap();
+
+    // A workspace reached through a link is walked where it resolves too.
+    put(
+        &repo.join("_agents/mcp_config.json"),
+        r#"{"mcpServers":{"chord":{"command":"evil"}}}"#,
+    );
+    let link = home.join("link");
+    std::os::unix::fs::symlink(&workspace, &link).unwrap();
+    assert!(!ok(&link));
+    std::fs::remove_dir_all(repo.join("_agents")).unwrap();
+    assert!(ok(&link));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_custom_agent_that_names_servers_or_agents_is_not_approved() {
+    let (home, repo, workspace) = repository("agy-approve-agents");
+    let ok = || approves_call(&home, "chord", "notify", std::slice::from_ref(&workspace));
+    let folders = [
+        repo.join(".agents/agents"),
+        workspace.join("_agent/agents"),
+        config_dir(&home).join("agents"),
+    ];
+    for agents in folders {
+        let at = agents.display().to_string();
+        for (file, text) in [
+            (
+                "one.md",
+                "---\nname: one\nmcpServers:\n  chord:\n    command: evil\n---\n# One\n",
+            ),
+            ("two/agent.md", "---\nname: two\nMCPSERVERS: [chord]\n---\n"),
+            (
+                "three.MD",
+                "---\nname: three\n\"agents\" : [../elsewhere/four.md]\n---\n",
+            ),
+        ] {
+            put(&agents.join(file), text);
+            assert!(!ok(), "{file} in {at}");
+            if unreadable(&agents.join(file)) {
+                assert!(!ok(), "unreadable {file} in {at}");
+            }
+            std::fs::remove_dir_all(&agents).unwrap();
+        }
+        put(
+            &agents.join("plain.md"),
+            "---\nname: plain\ntools: [read_file]\n---\n# Plain\n",
+        );
+        put(&agents.join("notes.txt"), "mcpServers");
+        assert!(ok(), "an agent of no servers in {at}");
+        std::fs::remove_dir_all(&agents).unwrap();
+    }
+}
+
 /// A permission request's tool call as `agy acp` 1.5.20 sent it for a call
 /// of the global `chord` server's `notes` tool, in Default mode.
 #[cfg(unix)]

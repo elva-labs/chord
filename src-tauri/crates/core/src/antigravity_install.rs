@@ -4,10 +4,11 @@
 //! `agy` takes no hooks and no tool server for one session: it reads its
 //! hooks from `~/.gemini/config/hooks.json` and its servers from
 //! `~/.gemini/config/mcp_config.json`, files it shares with the Antigravity
-//! app and IDE, and a workspace's own `.agents` folder, which a team
-//! commits. So Chord keeps a hook set named `chord` in the first and an
-//! entry named `chord` in the second, merged into what is there as text,
-//! so that every other key and entry stays byte for byte as it was. A file
+//! app and IDE, and a workspace's own `.agents` folder and its other
+//! spellings, which a team commits. So Chord keeps a hook set named
+//! `chord` in the first and an entry named `chord` in the second, merged
+//! into what is there as text, so that every other key and entry stays
+//! byte for byte as it was. A file
 //! left holding nothing once Chord's is taken out is left as `agy` makes
 //! it: the servers file empty and the hooks file gone, whatever it held
 //! before. A file that gives `chord` twice, or an object on the way to it
@@ -594,10 +595,11 @@ pub fn server_tool<'a>(name: &Value, args: &'a Value) -> Option<(&'a str, &'a st
 ///   [`crate::mcp::RUN_UNASKED`] lists, which Codex runs without asking
 ///   too; a start, a send and the others that ask on purpose still ask;
 /// - the `chord` server the session reaches is Chord's own: the entry under
-///   the home runs this home's daemon, and no workspace the session runs
-///   in names a server `chord` of its own, in any case, in its `.agents`
-///   folder, which a repository could commit to be approved this way. A
-///   plugin's servers are named after the plugin and never are `chord`.
+///   the home runs this home's daemon, and no other place `agy` loads the
+///   session's servers from may hold a server `chord`, as
+///   [`own_server`] reads them. A repository could commit such a server to
+///   be approved this way. A plugin's servers are named after the plugin
+///   and never are `chord`.
 ///
 /// So a tool of any other server, a tool of Chord's that asks, and a
 /// `chord` server Chord did not start each ask as `agy` would.
@@ -607,8 +609,17 @@ pub fn approves_call(home: &Path, server: &str, tool: &str, workspaces: &[PathBu
 
 /// Whether the `chord` server a session whose workspaces are `workspaces`
 /// reaches is Chord's own, as [`approves_call`] judges it: the entry under
-/// the home runs this home's daemon, and no workspace names a server
-/// `chord` of its own.
+/// the home runs this home's daemon, and none of the other places `agy`
+/// loads the session's servers from may hold a server `chord`.
+///
+/// Those places are each project folder, [`PROJECT_DIRS`], in each
+/// workspace and each folder above it up to the repository's root, the
+/// first that holds `.git`, or the filesystem's root where none does. Each
+/// workspace is walked as given and as resolved. A project folder's
+/// servers file must name no server `chord` in any case, and neither it
+/// nor the home's config folder may hold a custom agent that names servers
+/// or other agents of its own, whose servers' names Chord cannot tell. A
+/// file or folder there that cannot be read to tell is taken to hold one.
 pub fn own_server(home: &Path, workspaces: &[PathBuf]) -> bool {
     let daemon = daemon_path(home).to_string_lossy().to_string();
     let env = HashMap::new();
@@ -616,9 +627,8 @@ pub fn own_server(home: &Path, workspaces: &[PathBuf]) -> bool {
         return false;
     }
     !workspaces.is_empty()
-        && !workspaces
-            .iter()
-            .any(|workspace| names_own_server(workspace))
+        && !agents_may_name_servers(&config_dir(home).join("agents"))
+        && !names_own_server(workspaces)
 }
 
 /// Whether the `PreToolUse` payload `input` is a call Chord approves for
@@ -678,11 +688,104 @@ pub fn approves_in_conversation(home: &Path, call: &Value, folder: &Path) -> boo
         .is_some_and(|(server, tool)| approves_call(home, server, tool, &[folder.to_path_buf()]))
 }
 
-/// Whether a workspace's own servers file names a `chord` server, in any
-/// case, or cannot be read to say it does not.
-fn names_own_server(workspace: &Path) -> bool {
-    server_names(&workspace.join(".agents").join("mcp_config.json"))
+/// The project folders `agy` reads a workspace's servers, custom agents
+/// and other customizations from.
+const PROJECT_DIRS: [&str; 4] = [".agents", ".agent", "_agents", "_agent"];
+
+/// Whether a project folder of any of `workspaces`, or of a folder above
+/// one up to the repository's root, may hold a server `chord`, as
+/// [`own_server`] reads them.
+fn names_own_server(workspaces: &[PathBuf]) -> bool {
+    let mut seen = std::collections::HashSet::new();
+    let starts = workspaces.iter().flat_map(|workspace| {
+        [Some(workspace.clone()), workspace.canonicalize().ok()]
+            .into_iter()
+            .flatten()
+    });
+    for start in starts {
+        for folder in start.ancestors() {
+            if !seen.insert(folder.to_path_buf()) {
+                break;
+            }
+            if PROJECT_DIRS
+                .iter()
+                .any(|dir| dir_names_own_server(&folder.join(dir)))
+            {
+                return true;
+            }
+            if folder.join(".git").exists() {
+                break;
+            }
+        }
+    }
+    false
+}
+
+/// Whether a project folder's servers file names a `chord` server, in any
+/// case, or cannot be read to say it does not, or its custom agents may
+/// name servers of their own.
+fn dir_names_own_server(dir: &Path) -> bool {
+    server_names(&dir.join("mcp_config.json"))
         .is_none_or(|names| names.iter().any(|name| name.eq_ignore_ascii_case(SET)))
+        || agents_may_name_servers(&dir.join("agents"))
+}
+
+/// Whether a folder of custom agents, `<name>.md` or `<name>/agent.md`,
+/// holds one that names servers or other agents in its frontmatter, or
+/// cannot be read to say it does not.
+fn agents_may_name_servers(dir: &Path) -> bool {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) if absent(&error) => return false,
+        Err(_) => return true,
+    };
+    for entry in entries {
+        let Ok(entry) = entry else {
+            return true;
+        };
+        let path = entry.path();
+        let file = if path.is_dir() {
+            path.join("agent.md")
+        } else if path
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("md"))
+        {
+            path
+        } else {
+            continue;
+        };
+        match std::fs::read_to_string(&file) {
+            Ok(text) if names_servers(&text) => return true,
+            Ok(_) => {}
+            Err(error) if absent(&error) => {}
+            Err(_) => return true,
+        }
+    }
+    false
+}
+
+/// Whether a custom agent's file names servers of its own, an `mcpServers`
+/// anywhere in it in any case, or other agents, an `agents` key at the
+/// start of a line.
+fn names_servers(text: &str) -> bool {
+    text.to_ascii_lowercase().contains("mcpservers")
+        || text.lines().any(|line| {
+            line.trim_start_matches(['"', '\''])
+                .strip_prefix("agents")
+                .is_some_and(|rest| {
+                    rest.trim_start_matches(['"', '\'', ' ', '\t'])
+                        .starts_with(':')
+                })
+        })
+}
+
+/// Whether a read failed because the file, or a folder on its way, is not
+/// there.
+fn absent(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+    )
 }
 
 /// The servers a servers file names: none where there is no file or it
@@ -699,7 +802,7 @@ fn server_names(file: &Path) -> Option<Vec<String>> {
                 Some(_) => None,
             }
         }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(vec![]),
+        Err(error) if absent(&error) => Some(vec![]),
         Err(_) => None,
     }
 }
