@@ -1884,6 +1884,16 @@ mod tests {
     }
 
     #[test]
+    fn the_figure_to_wrap_up_at_is_optional_in_a_start() {
+        let start: IntegratedStartParams =
+            parse(json!({ "agent": "claude-code", "project": "/p", "wrapUpAt": 300000 })).unwrap();
+        assert_eq!(start.wrap_up_at, Some(300_000));
+        let start: IntegratedStartParams =
+            parse(json!({ "agent": "claude-code", "project": "/p" })).unwrap();
+        assert_eq!(start.wrap_up_at, None);
+    }
+
+    #[test]
     fn a_start_names_its_team_and_what_asked_for_it() {
         let start: IntegratedStartParams = parse(json!({
             "agent": "claude-code",

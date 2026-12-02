@@ -4649,17 +4649,12 @@ describe("a started Claude Code conversation whose context reached its figure", 
     expect(starts().at(-1)!.options).not.toHaveProperty("wrapUpAt");
   });
 
-  it("goes on from its notes when the turn told to wrap up past the figure ends", async () => {
+  it("tells the run that goes on from its notes the figure to wrap up at too", async () => {
     const { key, handle } = await startedRow();
-    expect(starts()[0].options).toMatchObject({ compactAt: 400_000, wrapUpAt: 300_000 });
-    // The core told the agent mid-turn; the turn ends past the figure.
     await endsAt(handle, 335_000);
     send(key, "next", [], "Starter");
     await vi.waitFor(() => expect(linkFor(key).restarting).toBe(false));
-    expect(stops()).toMatchObject([{ id: handle }]);
-    expect(compacts()).toHaveLength(0);
     expect(starts()[1].options).toMatchObject({ session: undefined, compactAt: 400_000, wrapUpAt: 300_000 });
-    expect(sends().at(-1)!.text.startsWith(`${BRIEFING}\n\n`)).toBe(true);
   });
 
   it("goes on from its notes before its starter's next line, which carries the briefing", async () => {

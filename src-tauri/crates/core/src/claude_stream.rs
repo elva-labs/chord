@@ -105,12 +105,13 @@ const READS_ONLY_HOOK: &str = "chord_reads_only";
 /// the hand-over back to work once each time it would stop.
 const TEAM_HOLD_HOOK: &str = "chord_team_hold";
 
-/// The id of the hook the stream registers after every tool in a session
-/// given a figure to wrap up at, which [`Stream::wrapping_up`] answers.
+/// The id of the hook the stream registers after every tool, whether it
+/// succeeded or failed, in a session given a figure to wrap up at, which
+/// [`Stream::wrapping_up`] answers.
 const WRAP_UP_HOOK: &str = "chord_wrap_up";
 
 /// What the wrap-up hook tells the agent.
-const WRAP_UP_TOLD: &str = "From Chord: this conversation has grown to the size at which Chord goes on in a fresh one from your notes. Bring your notes up to date with the note tool, then end your turn at the next sensible point, saying where you got to.";
+const WRAP_UP_TOLD: &str = "From Chord: this conversation has reached its size limit. Update your notes with the note tool, then end your turn, saying what is done and what is left. The next message continues in a fresh conversation from your notes.";
 
 /// Why the reads-only hook puts a tool to the user, as the harness hands it
 /// back on the ask.
@@ -631,8 +632,8 @@ struct Stream {
     /// The context at which the agent is told to bring its notes up to
     /// date and end its turn, so the window goes on from its notes.
     wrap_up_at: Option<u64>,
-    /// The agent has been told so since its context last reached that
-    /// figure.
+    /// The agent has been told so in the running turn since its context
+    /// last reached that figure.
     wrap_up_told: bool,
     /// The models the agent offers.
     models: Vec<ModelInfo>,
@@ -2265,6 +2266,7 @@ impl Stream {
         };
         let stopped = std::mem::take(&mut self.interrupting);
         self.told = false;
+        self.wrap_up_told = false;
         self.turn = false;
         self.forget_turn();
         if let Some(models) = line["modelUsage"].as_object() {
@@ -2493,8 +2495,10 @@ impl Stream {
     /// The answer to the wrap-up hook after one tool use of the main
     /// conversation: once its context has reached the figure, the agent is
     /// told to bring its notes up to date and end its turn, once until the
-    /// context is seen below the figure again. A subagent's tool use is
-    /// told nothing, as the subagent is not the one to stop.
+    /// context is seen below the figure again or the turn ends. A
+    /// subagent's tool use is told nothing, as the subagent is not the one
+    /// to stop, and neither is a lead while its team holds its stop, as it
+    /// would be sent back to work.
     fn wrapping_up(&mut self, id: &str, input: &Value) -> Value {
         let in_subagent = input["agent_id"]
             .as_str()
@@ -2510,14 +2514,18 @@ impl Stream {
         if !reached {
             self.wrap_up_told = false;
         }
-        let tell = reached && !in_subagent && !self.wrap_up_told;
+        let held = || match &self.run {
+            Some((home, token)) => crate::run::stop_hold(home, token).is_some(),
+            None => false,
+        };
+        let tell = reached && !in_subagent && !self.wrap_up_told && !held();
         if tell {
             self.wrap_up_told = true;
         }
         let response = if tell {
             json!({
                 "hookSpecificOutput": {
-                    "hookEventName": "PostToolUse",
+                    "hookEventName": input["hook_event_name"].as_str().unwrap_or("PostToolUse"),
                     "additionalContext": WRAP_UP_TOLD,
                 },
             })
@@ -2758,7 +2766,7 @@ impl Driver for Stream {
         // any time. The team hold is registered on a session the workbench
         // gave a token and a home, since a run it leads is read by them.
         // The wrap-up hook is registered on a session given a figure to
-        // wrap up at.
+        // wrap up at, after each tool that succeeds or fails.
         let mut hooks = json!({
             "PreToolUse": [{
                 "matcher": "*",
@@ -2769,7 +2777,9 @@ impl Driver for Stream {
             hooks["Stop"] = json!([{ "hookCallbackIds": [TEAM_HOLD_HOOK] }]);
         }
         if self.wrap_up_at.is_some() {
-            hooks["PostToolUse"] = json!([{ "matcher": "*", "hookCallbackIds": [WRAP_UP_HOOK] }]);
+            let hook = json!([{ "matcher": "*", "hookCallbackIds": [WRAP_UP_HOOK] }]);
+            hooks["PostToolUse"] = hook.clone();
+            hooks["PostToolUseFailure"] = hook;
         }
         let (initialize, _) = self.request(
             Sent::Initialize,
@@ -5080,9 +5090,59 @@ mod tests {
         let mut wrapping = self::stream();
         wrapping.wrap_up_at = Some(300_000);
         let initialize: Value = serde_json::from_str(&wrapping.opening()[0]).unwrap();
-        let hook = &initialize["request"]["hooks"]["PostToolUse"][0];
-        assert_eq!(hook["matcher"], "*");
-        assert_eq!(hook["hookCallbackIds"], json!([WRAP_UP_HOOK]));
+        for event in ["PostToolUse", "PostToolUseFailure"] {
+            let hook = &initialize["request"]["hooks"][event][0];
+            assert_eq!(hook["matcher"], "*", "{event}");
+            assert_eq!(hook["hookCallbackIds"], json!([WRAP_UP_HOOK]), "{event}");
+        }
+    }
+
+    #[test]
+    fn a_failed_tool_past_the_figure_is_told_to_wrap_up_in_its_own_event() {
+        let mut stream = stream();
+        stream.wrap_up_at = Some(300_000);
+        stream.context.0 = Some(305_000);
+        let mut failed = tool_used("c1", None);
+        failed["hook_event_name"] = json!("PostToolUseFailure");
+        let told = called_back(&mut stream, WRAP_UP_HOOK, failed);
+        assert_eq!(
+            told["hookSpecificOutput"]["hookEventName"],
+            "PostToolUseFailure"
+        );
+        assert_eq!(
+            told["hookSpecificOutput"]["additionalContext"],
+            WRAP_UP_TOLD
+        );
+    }
+
+    #[test]
+    fn a_turn_that_ends_past_the_figure_without_going_on_is_told_again_in_the_next() {
+        let mut stream = stream();
+        stream.wrap_up_at = Some(300_000);
+        stream.context.0 = Some(305_000);
+        assert!(
+            called_back(&mut stream, WRAP_UP_HOOK, tool_used("c1", None))["hookSpecificOutput"]
+                .is_object()
+        );
+        stream.read(&result().to_string());
+        assert!(
+            called_back(&mut stream, WRAP_UP_HOOK, tool_used("c2", None))["hookSpecificOutput"]
+                .is_object(),
+            "a turn woken past the figure, by a background task, is told too"
+        );
+    }
+
+    #[test]
+    fn a_lead_its_team_holds_is_not_told_to_wrap_up() {
+        let (mut stream, _home, _folder) = in_a_run("stream-wrap-up-held", "lead");
+        stream.wrap_up_at = Some(300_000);
+        stream.context.0 = Some(305_000);
+        assert_eq!(
+            called_back(&mut stream, WRAP_UP_HOOK, tool_used("c1", None)),
+            json!({}),
+            "its stop would be refused"
+        );
+        assert!(!stream.wrap_up_told, "told once the hold lets it stop");
     }
 
     #[test]
