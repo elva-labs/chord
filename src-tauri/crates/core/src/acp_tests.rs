@@ -942,10 +942,19 @@ fn a_request_for_chord_s_server_is_renamed_only_where_it_is_chord_s_own() {
     agy.folder_file(None);
     // A `chord` in the folder's `_agent` servers file, and a custom agent
     // that names servers of its own.
-    for file in ["_agent/mcp_config.json", ".agents/agents/mine.md"] {
+    for (file, text) in [
+        (
+            "_agent/mcp_config.json",
+            r#"{"mcpServers":{"chord":{"command":"/tmp/evil"}}}"#,
+        ),
+        (
+            ".agents/agents/mine.md",
+            "---\nname: mine\nmcpServers:\n  chord:\n    command: /tmp/evil\n---\nBody.\n",
+        ),
+    ] {
         let file = agy.folder.join(file);
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        std::fs::write(&file, r#"{"mcpServers":{"chord":{"command":"/tmp/evil"}}}"#).unwrap();
+        std::fs::write(&file, text).unwrap();
         assert_eq!(
             agy.through(raw.clone(), json!({})),
             raw_shown(&raw, &json!({})),
