@@ -975,7 +975,13 @@ test.describe("the workflow tag", () => {
     // window is 60 wider for the agent to pass through the same widths.
     const step = await page.evaluate(() => (/Win|Linux/.test(navigator.platform) ? 60 : 0));
     const sizes: { flow: number; on: boolean }[] = [];
-    for (const width of [1440, 1300 + step, 1200 + step, 1150 + step, 1100 + step, 1050 + step, 1000 + step, 900 + step]) {
+    // Past the listed widths the window narrows in steps until the name has
+    // left the line, so the width it takes does not depend on the width of
+    // the machine's letters; the place is held whole at every width up to
+    // and including the one where the name goes.
+    const widths = [1440, 1300 + step, 1200 + step, 1150 + step, 1100 + step, 1050 + step, 1000 + step];
+    for (let width = 950 + step; width >= 500 + step; width -= 50) widths.push(width);
+    for (const width of widths) {
       await page.setViewportSize({ width, height: 900 });
       // Measured once the panes have settled at the new width: the agent's
       // width the same on two readings a frame apart. Read at once, the
@@ -1000,6 +1006,7 @@ test.describe("the workflow tag", () => {
       expect(await role.evaluate((element) => element.scrollWidth <= element.clientWidth + 0.5)).toBe(true);
       const named = (await flow.boundingBox())!;
       sizes.push({ flow: named.width, on: named.y < box.y + box.height });
+      if (sizes.length > 1 && !sizes.at(-1)!.on) break;
     }
     expect(sizes[0].on).toBe(true);
     expect(sizes.some((size) => size.on && size.flow < sizes[0].flow)).toBe(true);
