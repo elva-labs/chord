@@ -982,3 +982,155 @@ fn a_choice_with_nothing_left_to_choose_sets_up_without_asking() {
     });
     assert_eq!(world.state().setup, Setup::Done);
 }
+
+/// A machine holding the keys and a machine beside it that started a
+/// pairing, with the request seen on the first; and the code.
+fn asking() -> (World, World, RequestView, String) {
+    let here = World::new(true);
+    here.serve_keys();
+    here.register(2);
+    here.server.state().now = T0 / 1_000;
+    here.here.inner().watch();
+    here.running();
+    let next = World::beside(&here, 3);
+    next.here.inner().watch();
+    next.here.inner().resume().unwrap();
+    let overview = next.here.pair_start().unwrap();
+    let code = serde_json::to_value(overview.joining.unwrap().code.unwrap()).unwrap();
+    let code = code.as_str().unwrap().to_string();
+    here.here.focused();
+    until_paired("the request seen", &[&here], || {
+        !here.here.overview().requests.is_empty()
+    });
+    let request = here.here.overview().requests[0].clone();
+    (here, next, request, code)
+}
+
+fn joining_status(world: &World) -> Option<JoiningStatus> {
+    world.here.overview().joining.map(|joining| joining.status)
+}
+
+#[test]
+fn a_code_typed_wrong_ends_the_pairing_as_a_mismatch_on_both_machines() {
+    let (here, next, request, code) = asking();
+    let wrong: String = code
+        .chars()
+        .map(|c| match c {
+            '0' => '1',
+            ' ' => ' ',
+            _ => '0',
+        })
+        .collect();
+    here.here.approve_request(&request.pairing, &wrong).unwrap();
+    until_paired("the mismatch seen", &[&here, &next], || {
+        joining_status(&next) == Some(JoiningStatus::Mismatch)
+            && here.here.overview().answers[0].state == AnswerState::Mismatch
+    });
+    assert_eq!(next.here.overview().keys, KeysHere::NotHere);
+    assert!(next.here.overview().joining.unwrap().code.is_none());
+}
+
+#[test]
+fn a_pairing_nobody_answers_expires() {
+    let (_here, next, _request, _code) = asking();
+    next.clock
+        .advance(crate::account_join::PAIRING_LIFETIME * 1_000 + PAIRS_EVERY_MS);
+    until_paired("expired", &[&next], || {
+        joining_status(&next) == Some(JoiningStatus::Expired)
+    });
+    assert!(next.here.overview().joining.unwrap().code.is_none());
+}
+
+#[test]
+fn a_pairing_whose_reads_keep_failing_stops_with_the_error() {
+    let (_here, next, _request, _code) = asking();
+    // The server no longer knows the pairing, and says so at once.
+    next.server.state().pairings.clear();
+    until("stopped", || {
+        next.clock.advance(PAIRS_EVERY_MS);
+        next.here.inner().poke();
+        joining_status(&next) == Some(JoiningStatus::Failed)
+    });
+    let joining = next.here.overview().joining.unwrap();
+    assert!(joining.code.is_none());
+    assert!(joining.error.is_some());
+    // It is read no more.
+    let calls = next.server.state().calls.len();
+    for _ in 0..3 {
+        next.clock.advance(PAIRS_EVERY_MS);
+        next.here.inner().poke();
+    }
+    thread::sleep(Duration::from_millis(100));
+    let pairing_reads = next.server.state().calls[calls..]
+        .iter()
+        .filter(|(_, path)| path.starts_with("pairings/"))
+        .count();
+    assert_eq!(pairing_reads, 0);
+}
+
+#[test]
+fn pairings_that_did_not_join_block_a_fourth_for_the_hour() {
+    let here = World::new(true);
+    here.serve_keys();
+    here.register(2);
+    here.server.state().now = T0 / 1_000;
+    let next = World::beside(&here, 3);
+    next.here.inner().resume().unwrap();
+    for _ in 0..3 {
+        let overview = next.here.pair_start().unwrap();
+        assert!(overview.joining.is_some());
+        next.here.pair_cancel();
+    }
+    let overview = next.here.pair_start().unwrap();
+    assert!(overview.joining.is_none(), "nothing started");
+    assert!(overview.pairing_blocked_until.is_some());
+}
+
+#[test]
+fn an_approval_whose_machine_does_not_verify_ends_unverified() {
+    let (here, next, request, code) = asking();
+    here.here.approve_request(&request.pairing, &code).unwrap();
+    until_paired("joined", &[&next], || {
+        next.here.overview().keys == KeysHere::Held
+    });
+    // The server lists the machine that joined with a certificate the
+    // account never signed.
+    let record = next.store.load().unwrap().unwrap();
+    let device_keys = record.device_keys().unwrap();
+    let joiner = *record.device().unwrap();
+    let stranger = AccountKey::generate().derive(&id(1));
+    let forged = crate::account_crypto::device::certify(
+        &stranger.ask,
+        &id(1),
+        &joiner,
+        &device_keys.dsk_public(),
+        &device_keys.dxk_public(),
+        1,
+    );
+    drop(record);
+    here.server
+        .state()
+        .devices
+        .get_mut(&joiner)
+        .unwrap()
+        .certificate = forged;
+    until_paired("the approval ended", &[&here], || {
+        here.here.overview().answers[0].state == AnswerState::Unverified
+    });
+}
+
+#[test]
+fn i_have_lost_my_key_sets_the_account_up_again_from_here() {
+    let world = World::new(false);
+    world.serve_keys_of(&AccountKey::generate());
+    world.here.inner().resume().unwrap();
+    assert_eq!(world.here.overview().keys, KeysHere::NotHere);
+
+    let overview = world.here.reset_account().unwrap();
+    assert_eq!(overview.keys, KeysHere::Held);
+    assert!(overview.key_unshown, "the new key waits to be shown");
+    let record = world.store.load().unwrap().unwrap();
+    let aspk = record.key().unwrap().derive(&id(1)).aspk();
+    assert_eq!(world.server.state().keys.as_ref().unwrap().aspk, aspk);
+    assert_eq!(world.server.state().resets, 1);
+}

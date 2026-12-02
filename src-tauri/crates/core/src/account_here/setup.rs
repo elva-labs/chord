@@ -5,11 +5,13 @@
 //! until the user has kept it. A machine that is not set up joins by
 //! typing the account key or through a pairing it starts here: the code
 //! shows in the overview and the pairing is read every
-//! [`PAIRS_EVERY_MS`] until it ends. A machine that holds the keys reads
-//! the requests to join when the feed has pairing changes (it is read on
-//! focus), and every [`PAIRS_EVERY_MS`] while one waits or one it answered has not
-//! ended; it approves one with the code or says "Not me". It also makes a
-//! new account key for the machines the user confirms.
+//! [`PAIRS_EVERY_MS`] until it ends, or until [`JOINING_TRIES`] reads in a
+//! row failed; once the seal opened the code is dropped from the overview.
+//! A machine that holds the keys reads the requests to join when the feed
+//! has pairing changes (it is read on focus), and every [`PAIRS_EVERY_MS`]
+//! while one waits or one it answered has not ended; it approves one with
+//! the code or says "Not me". It also makes a new account key for the
+//! machines the user confirms.
 //!
 //! The pairings are looked at from the watcher, on a thread of their own
 //! so that no network call holds the slot.
@@ -29,15 +31,20 @@ use crate::account_keys::{self, new_key, ThisDevice};
 
 /// How often a pairing is read while it waits, in milliseconds.
 pub const PAIRS_EVERY_MS: u64 = 3_000;
+/// How many reads of a pairing this machine started may fail in a row
+/// before it stops, with the last error shown.
+pub const JOINING_TRIES: u32 = 3;
 
 /// What this machine knows of pairings and of a new key being made.
 #[derive(Default)]
 pub(super) struct Pairs {
     /// The pairing this machine started, taken out while it is read.
     joining: Option<Box<Joining>>,
-    /// Moves when a pairing is started or cancelled, so one read meanwhile
-    /// is not put back.
+    /// Moves when a pairing is started, cancelled or reset, so one read
+    /// meanwhile is not put back.
     joining_generation: u64,
+    /// The reads of the pairing in a row that failed.
+    joining_failures: u32,
     joining_view: Option<JoiningView>,
     /// The pairings waiting for an answer, as last read.
     requests: Vec<Pairing>,
@@ -75,9 +82,15 @@ impl Drop for Code {
 #[serde(rename_all = "camelCase")]
 pub enum JoiningStatus {
     Waiting,
+    /// The code was taken and the seal opened: this machine is
+    /// registering.
+    Joining,
     Mismatch,
     Declined,
     Expired,
+    /// Reading or finishing the pairing failed [`JOINING_TRIES`] times in
+    /// a row, and it stopped.
+    Failed,
 }
 
 /// The pairing this machine started, as the window shows it.
@@ -89,6 +102,8 @@ pub struct JoiningView {
     pub code: Option<Code>,
     /// When it runs out, in seconds since the Unix epoch.
     pub expires: u64,
+    /// Why it stopped, once [`JoiningStatus::Failed`].
+    pub error: Option<String>,
 }
 
 /// A machine asking to join, as the window shows it.
@@ -289,10 +304,12 @@ impl AccountHere {
             let mut slot = inner.slot();
             let pairs = &mut slot.pairs;
             pairs.joining_generation += 1;
+            pairs.joining_failures = 0;
             pairs.joining_view = Some(JoiningView {
                 status: JoiningStatus::Waiting,
                 code: Some(Code(joining.code().to_string())),
                 expires: joining.expires(),
+                error: None,
             });
             pairs.joining = Some(Box::new(joining));
             pairs.polled_at = Some(inner.time.now());
@@ -332,6 +349,7 @@ impl AccountHere {
         {
             let mut slot = inner.slot();
             slot.not_held = None;
+            slot.pairs.joining_generation += 1;
             slot.pairs.joining = None;
             slot.pairs.joining_view = None;
         }
@@ -436,6 +454,7 @@ impl Inner {
         {
             let mut slot = self.slot();
             slot.not_held = None;
+            slot.pairs.joining_generation += 1;
             slot.pairs.joining = None;
             slot.pairs.joining_view = None;
         }
@@ -567,20 +586,21 @@ impl Inner {
         );
         let status = match polled {
             Ok(JoinStatus::Joined) => {
+                // Taken up even after a cancel meanwhile: the machine is
+                // in the account whatever the window asked since.
                 let _life = self.life();
-                if self.slot().pairs.joining_generation == generation {
-                    if let Err(error) = self.joined() {
-                        eprintln!("account: {error}");
-                    }
+                if let Err(error) = self.joined() {
+                    eprintln!("account: {error}");
                 }
                 return;
             }
-            Ok(JoinStatus::Waiting) | Err(_) => None,
-            Ok(JoinStatus::Mismatch) => Some(JoiningStatus::Mismatch),
-            Ok(JoinStatus::Declined) => Some(JoiningStatus::Declined),
-            Ok(JoinStatus::Expired) => Some(JoiningStatus::Expired),
+            Ok(JoinStatus::Waiting) => Ok(None),
+            Ok(JoinStatus::Mismatch) => Ok(Some(JoiningStatus::Mismatch)),
+            Ok(JoinStatus::Declined) => Ok(Some(JoiningStatus::Declined)),
+            Ok(JoinStatus::Expired) => Ok(Some(JoiningStatus::Expired)),
+            Err(error) => Err(error.to_string()),
         };
-        if status == Some(JoiningStatus::Declined) {
+        if status == Ok(Some(JoiningStatus::Declined)) {
             let _ = self.read();
         }
         let mut slot = self.slot();
@@ -588,12 +608,33 @@ impl Inner {
         if pairs.joining_generation != generation {
             return;
         }
-        match status {
-            None => pairs.joining = Some(joining),
-            Some(status) => {
+        let ended = match status {
+            Ok(None) => {
+                pairs.joining_failures = 0;
+                None
+            }
+            Ok(Some(status)) => Some((status, None)),
+            Err(error) => {
+                pairs.joining_failures += 1;
+                (pairs.joining_failures >= JOINING_TRIES)
+                    .then_some((JoiningStatus::Failed, Some(error)))
+            }
+        };
+        match ended {
+            None => {
+                if let Some(view) = pairs.joining_view.as_mut() {
+                    if joining.opened() {
+                        view.status = JoiningStatus::Joining;
+                        view.code = None;
+                    }
+                }
+                pairs.joining = Some(joining);
+            }
+            Some((status, error)) => {
                 if let Some(view) = pairs.joining_view.as_mut() {
                     view.status = status;
                     view.code = None;
+                    view.error = error;
                 }
             }
         }

@@ -1031,7 +1031,13 @@ impl Inner {
             Keys::None => KeysHere::None,
             Keys::Gone => KeysHere::Gone,
         };
-        self.slot().keys = here;
+        {
+            // The keys were read, so no error from an earlier try stands
+            // beside what they are.
+            let mut slot = self.slot();
+            slot.keys = here;
+            slot.keys_error = None;
+        }
         self.poke();
         if here != KeysHere::Held {
             return Ok(());

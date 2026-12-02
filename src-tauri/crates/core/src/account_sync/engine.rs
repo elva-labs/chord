@@ -1578,8 +1578,8 @@ impl Engine {
 
     /// Reads the change feed from the position kept and takes in each
     /// record of a kind this build syncs whose switch is on, and counts the
-    /// `pairing` changes. Everything else is passed over. The position is kept after each page, once what the
-    /// page holds has been applied. A change of keys or a record sealed
+    /// `pairing` changes. Everything else is passed over. The position is
+    /// kept after each page, once what the page holds has been applied. A change of keys or a record sealed
     /// under an epoch the machine does not hold ends the reading with
     /// [`Error::NewKeys`] before the position moves past it.
     pub fn pull(&self, now: u64) -> Result<Pulled, Error> {

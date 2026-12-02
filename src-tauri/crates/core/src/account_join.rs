@@ -249,6 +249,12 @@ impl Joining {
     pub fn expires(&self) -> u64 {
         self.started.saturating_add(PAIRING_LIFETIME)
     }
+
+    /// Whether the seal opened, so that the code was taken and only
+    /// registering is left.
+    pub fn opened(&self) -> bool {
+        matches!(self.stage, Stage::Opened(_))
+    }
 }
 
 impl fmt::Debug for Joining {
