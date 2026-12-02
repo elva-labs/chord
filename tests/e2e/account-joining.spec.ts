@@ -32,6 +32,11 @@ async function open(page: Page, kinds: string[], clashes: unknown[]) {
     },
     { kinds, clashes },
   );
+  // Signing in on a machine that has to choose opens the dialog once by
+  // itself; Escape leaves the choice for later.
+  await expect(page.getByTestId("join-account")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("join-account")).toHaveCount(0);
 }
 
 function accountCalls(page: Page): Promise<unknown[][]> {

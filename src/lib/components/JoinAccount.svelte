@@ -150,7 +150,7 @@
   >
     {#if current === "settings"}
       <div class="top">
-        <AccountPicture login={overview.login} picture={overview.picture} size={44} />
+        <AccountPicture login={overview.login} name={overview.name} picture={overview.picture} size={44} />
         <h2 id="join-title" class="big">Which settings go on?</h2>
         <p class="lede">This machine has its own {singleWords(sync.kinds)}, and so does your account.</p>
       </div>

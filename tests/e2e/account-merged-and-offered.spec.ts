@@ -40,13 +40,13 @@ async function box(locator: Locator) {
 
 test.beforeEach(async ({ page }) => open(page));
 
-test("says a merged name under the card, one row high, until OK", async ({ page }) => {
+test("says a merged name below what syncs, the card's width, until OK", async ({ page }) => {
   const met = page.getByTestId("account-met");
   await expect(met).toBeVisible();
   const card = await box(page.getByTestId("chord-account-card"));
   const line = await box(met);
-  expect(line.y).toBeGreaterThan(card.y + card.height);
-  expect(line.y).toBeLessThan((await box(page.getByTestId("chord-account-syncs"))).y);
+  const syncs = await box(page.getByTestId("chord-account-syncs"));
+  expect(line.y).toBeGreaterThan(syncs.y + syncs.height);
   expect(Math.abs(line.x - card.x)).toBeLessThanOrEqual(1);
   expect(Math.abs(line.width - card.width)).toBeLessThanOrEqual(1);
   await expect(page.getByTestId("met-row")).toContainText("Made on two machines apart, and merged into one.");
