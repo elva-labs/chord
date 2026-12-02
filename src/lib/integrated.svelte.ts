@@ -39,6 +39,7 @@ import { hostOf, pathOn } from "$lib/remote.svelte";
 import {
   core,
   isUntrusted,
+  type GoingOn,
   type IntegratedEvent,
   type IntegratedEventBody,
   type IntegratedImage,
@@ -53,12 +54,17 @@ import {
   askWhole,
   briefingBack,
   briefingFor,
+  briefingGone,
+  briefingKept,
   forgetWent,
+  goOnAtFigure,
   identified,
+  judgeAtFigure,
   lostAt,
   spoke,
   takeUp,
   wentOn,
+  wentOnAtFigure,
   type Lost,
   wholeOf,
 } from "$lib/goingOn.svelte";
@@ -103,6 +109,7 @@ import {
   toldAtStart,
   toldFor,
   compactsAt,
+  goesOnAt,
   originOf,
   starterTokenOf,
   NAME_LENGTH,
@@ -114,7 +121,7 @@ import { orchestratorPrompt, startsOnly } from "$lib/workflowInstructions";
 import { workflowNamed } from "$lib/workflows.svelte";
 import type { HarnessId } from "$lib/core";
 import { onAgentsSwitched, switches } from "$lib/switches.svelte";
-import { figureChanged, type RanWith } from "$lib/compactAt.svelte";
+import { figureChanged, heardRanWith, type RanWith } from "$lib/compactAt.svelte";
 
 /**
  * The integrated sessions behind their rows.
@@ -511,8 +518,14 @@ function deliver(key: string, link: Link, body: IntegratedEventBody) {
     link.compactAsked = false;
   if (body.type === "message" || body.type === "turnStarted" || body.type === "ended")
     settleNotes(key, link);
+  // What was weighed of a rest no longer holds once a turn starts.
+  if (body.type === "turnStarted" || body.type === "ended") reached.delete(key);
+  if (body.type === "ended") compactedAtFigure.delete(key);
   const session = byKey(key);
   if (session === null) return;
+  // A run seen below its figure compacts at it again once it is back.
+  if (body.type === "context" && body.used !== null && body.used < (goesOnAt(session) ?? 0))
+    compactedAtFigure.delete(key);
   switch (body.type) {
     case "ready":
       identify(session, body.sessionId);
@@ -561,6 +574,11 @@ function deliver(key: string, link: Link, body: IntegratedEventBody) {
       break;
     case "state":
       settle(session, body.state, before, link);
+      if (body.state === "idle") void weighFigure(key);
+      break;
+    case "taskFinished":
+      // A rest a subagent held is weighed once it is done.
+      void weighFigure(key);
       break;
     case "turnStarted":
       session.turnEnd = null;
@@ -739,7 +757,8 @@ export async function launch(key: string): Promise<void> {
     // A cold and large conversation goes on fresh from its notes, under
     // its earlier messages, which are still drawn from the old one.
     if (starting.resumedFrom !== null) {
-      const resume = await takeUp(starting);
+      const notesAt = goesOnAt(starting);
+      const resume = await takeUp(starting, notesAt === null ? {} : { figure: notesAt });
       // The row follows the conversation it goes on with or from, and a row
       // with nothing to go on from follows none.
       starting.resumedFrom = resume ?? wentOn(key)?.from ?? null;
@@ -857,6 +876,7 @@ async function begin(key: string, link: Link, starting: Session, told: Told) {
   }
   link.handle = started.id;
   link.ranWith = { compactAt: started.compactAt, compactsAsSet: started.compactsAsSet };
+  heardRanWith(hostOf(row.project), link.ranWith);
   byHandle.set(started.id, key);
   if (row.status !== "running") {
     row.status = "running";
@@ -1361,6 +1381,7 @@ export function reattach(key: string, handle: string, spoken = true): Promise<Re
       link.held = null;
       link.handle = handle;
       link.ranWith = { compactAt: snapshot.compactAt, compactsAsSet: snapshot.compactsAsSet };
+      heardRanWith(hostOf(session.project), link.ranWith);
       session.status = "running";
       for (const body of held) deliver(key, link, body);
       const before = link.conversation.state;
@@ -1381,6 +1402,9 @@ export function reattach(key: string, handle: string, spoken = true): Promise<Re
           session.runsOn = snapshot.settings.model ?? snapshot.ready.defaultModel ?? null;
       }
       settle(session, snapshot.state, before, link, true);
+      // A fresh run whose briefing had not gone before the reload is
+      // briefed with its next message still.
+      if (snapshot.ready !== null) briefingKept(key, snapshot.ready.sessionId);
       void rejoined(key);
       return "up";
     } catch (error) {
@@ -1394,6 +1418,11 @@ export function reattach(key: string, handle: string, spoken = true): Promise<Re
   })();
   const attaching = attempt.then((how) => how === "up");
   link.attaching = attaching;
+  // The run's context is not known until a turn ends, so one taken up at
+  // rest is weighed by what its transcript says.
+  void attaching.then((up) => {
+    if (up) void weighFigure(key, true);
+  });
   void attaching.finally(() => {
     if (link.attaching === attaching) link.attaching = null;
   });
@@ -1502,7 +1531,9 @@ export function sendAsWorkbench(key: string, text: string, lost: () => void): st
     user's goes with the workbench's note on the sessions it started ahead
     of their words, when there is one. While the run starts again, the
     message waits for the new run. `composed` says it was written in the
-    composer, which takes its words back where the new run never comes up. */
+    composer, which takes its words back where the new run never comes up.
+    While the run is weighed at its figure, the message goes once the
+    weighing is done, under the id answered now. */
 export function send(
   key: string,
   words: string,
@@ -1510,19 +1541,27 @@ export function send(
   from: string | null = null,
   mentions: readonly Sent[] = [],
   composed = false,
+  id: string = crypto.randomUUID(),
 ): string | null {
   words = withoutArrowControls(words);
   const link = links.get(key);
   const session = byKey(key);
   if (link === undefined || session === null || !takesMessage(key)) return null;
   if (words.trim() === "" && images.length === 0) return null;
-  // Decided before the message counts as on its way.
-  const anew = newFigure(key);
-  touched(session);
   // A message the harness runs as a command goes alone, as typed: nothing
   // joined ahead of it would leave it a command. What waits to go ahead of
   // a message waits on for the next one that is not a command.
   const command = asCommand(session, link)({ text: words, images });
+  if (!command && waitsForWeighing(key)) {
+    weighing.get(key)?.push(() => void send(key, words, images, from, mentions, composed, id));
+    return id;
+  }
+  // Decided before the message counts as on its way. A run at its figure
+  // goes on from its notes before a message that is not a command, which
+  // then carries the briefing; a command goes to the run as it is.
+  const fresh = !command && goOnAtFigureNow(key);
+  const anew = fresh ? null : newFigure(key);
+  touched(session);
   const note = from === null && !command ? noteFor(key) : null;
   // Files put back while the conversation stayed are told ahead of the
   // user's own next message, and again where it never reaches the agent or
@@ -1532,7 +1571,7 @@ export function send(
   // A run that went on from notes is briefed ahead of its first message
   // that is not a command, whoever sends it, the workbench's own wake
   // among them. It counts as spoken to only once briefed.
-  const briefing = command ? null : briefingFor(key);
+  const briefing = command ? null : briefingFor(key, true, true);
   // The agent picked on the composer is told ahead of the user's own next
   // message, once. While agents are switched off the message goes plain
   // and the pick is let go: the conversation has begun without it.
@@ -1573,7 +1612,6 @@ export function send(
     .filter((part) => part !== null)
     .join("\n\n");
   const sent = [...carried.flatMap((said) => said.images), ...images];
-  const id = crypto.randomUUID();
   mentionedIn(id, mentions);
   if (from === null) typedAs(id, words.length, images.length);
   if (lost > 0) leftOut(id, lost);
@@ -1624,7 +1662,12 @@ export function send(
   // behind a restart may have changed.
   const go = (handle: string) => {
     const answering = from === null && !command ? questionsAMessageAnswers(link) : [];
-    core().integratedSend(handle, id, text, sent, answering).catch(missed);
+    core()
+      .integratedSend(handle, id, text, sent, answering)
+      .then(() => {
+        if (briefing !== null) briefingGone(key, briefing);
+      })
+      .catch(missed);
   };
   // The user's words, where the run they waited for never came up, go back
   // to the composer they were written in.
@@ -1666,8 +1709,19 @@ function newFigure(key: string): { said: string } | null {
   if (wentOn(key)?.briefing != null) return null;
   const wanted = compactsAt(session);
   if (!figureChanged(link.ranWith, wanted)) return null;
-  const at = wanted === null ? "where its own limit says" : `at ${wanted.toLocaleString("en")} tokens`;
-  return { said: `Claude Code started again on this conversation to compact ${at}, as the settings now say.` };
+  // A run that goes on from its notes at its figure and was told the
+  // figure itself compacts there, which is no further than the figure
+  // above it would have it go: it takes that one at its next start.
+  const notesAt = goesOnAt(session);
+  if (notesAt !== null && link.ranWith?.compactAt === notesAt) return null;
+  const figure = (tokens: number) => `${tokens.toLocaleString("en")} tokens`;
+  const how =
+    notesAt !== null
+      ? `go on from its notes at ${figure(notesAt)}`
+      : wanted === null
+        ? "compact where its own limit says"
+        : `compact at ${figure(wanted)}`;
+  return { said: `Claude Code started again on this conversation to ${how}, as the settings now say.` };
 }
 
 /**
@@ -2065,6 +2119,144 @@ export async function goOnAfterLimit(key: string, resetAt: number): Promise<bool
     return false;
   }
   return startFresh(key, link, row, id, handle, resetAt);
+}
+
+/** Each row whose run reached its figure at rest, by key: the id of the
+    conversation weighed, when, and the judgement it goes on from its
+    notes with, or null where it compacts instead. Let go as a turn starts
+    or the run ends. */
+const reached = new Map<string, { id: string; at: number; judged: GoingOn | null }>();
+/** The rows being weighed, by key, with what was sent to each meanwhile:
+    it goes once the weighing is done, in the order sent. */
+const weighing = new Map<string, (() => void)[]>();
+/** The rows whose run was asked to compact at its figure, which is not
+    asked again until its context is seen below the figure. */
+const compactedAtFigure = new Set<string>();
+/** How long a judgement made at a rest stands for the message that ends
+    it. One older is made again first, so the briefing holds the notes as
+    they are when the message goes. */
+const WEIGHED_STANDS = 30_000;
+/** The longest a message waits for a weighing before it goes on without. */
+const WEIGH_MOST = 15_000;
+
+/**
+ * A row whose run has reached its figure at rest, or with `unknown` may
+ * have where its context is not known yet, as after a reload: a started
+ * Claude Code conversation in Chord with nothing on its way, no subagent
+ * in its background, started on Chord's figure rather than the user's
+ * own, and not already gone on with a briefing still to give. `keeps` marks one a
+ * stop would end something of: a shell running in its background, or a
+ * wake-up pending. Compacting keeps those, so such a run compacts at its
+ * figure rather than going on from its notes.
+ */
+function atFigure(
+  key: string,
+  unknown = false,
+): { session: Session; link: Link; used: number | null; keeps: boolean } | null {
+  const found = atRest(key);
+  if (found === null || found.link.restarting || found.link.queued.length > 0) return null;
+  const { session, link } = found;
+  const figure = goesOnAt(session);
+  const used = link.conversation.context?.used ?? null;
+  if (figure === null || (used === null ? !unknown : used < figure)) return null;
+  if (link.ranWith?.compactsAsSet !== false) return null;
+  const running = link.conversation.tasks.filter((task) => task.status === "running" && !task.ambient);
+  if (running.some((task) => task.kind !== "shell")) return null;
+  if (wentOn(key)?.briefing != null) return null;
+  return { ...found, used, keeps: running.length > 0 || wakeUpPending(link.conversation) };
+}
+
+/**
+ * Weighs a row whose run has come to rest, or whose rest changed: where
+ * it has reached its figure, the core is asked for the briefing it goes
+ * on with and the session's notes are read, once for each rest. One that
+ * keeps notes is left to go on from them before its next message: nothing
+ * is started here, so a session that is done is never started again for
+ * nothing. One that keeps none, whose conversation the core cannot judge,
+ * or that a stop would end something of, is asked to compact now. What is
+ * sent meanwhile waits for the weighing. With `unknown` a run whose
+ * context is not known yet is weighed by what its transcript says.
+ */
+async function weighFigure(key: string, unknown = false): Promise<void> {
+  const found = atFigure(key, unknown);
+  const id = found?.session.id ?? null;
+  if (found === null || id === null || weighing.has(key) || reached.get(key)?.id === id) return;
+  const { session, used, keeps } = found;
+  const figure = goesOnAt(session) ?? Infinity;
+  const weighed: { id: string; at: number; judged: GoingOn | null } = { id, at: Date.now(), judged: null };
+  reached.set(key, weighed);
+  weighing.set(key, []);
+  let context = used;
+  let judged: GoingOn | null = null;
+  // A run whose context is known and that compacts whatever the notes say
+  // needs no judging.
+  if (!keeps || used === null) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const timeout = new Promise<null>((resolve) => (timer = setTimeout(() => resolve(null), WEIGH_MOST)));
+      const answer = await Promise.race([judgeAtFigure(session, id), timeout]);
+      context ??= answer?.judged.context ?? null;
+      judged = answer !== null && answer.notes && !keeps ? answer.judged : null;
+    } catch {
+      judged = null;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  const ours = reached.get(key) === weighed;
+  if (ours) {
+    weighed.judged = context !== null && context >= figure ? judged : null;
+    // The compaction is asked for only while the run still rests on the
+    // conversation weighed.
+    const still = atFigure(key, true);
+    if (weighed.judged === null && context !== null && context >= figure && still?.session.id === id)
+      compactAtFigure(key);
+  }
+  const waited = weighing.get(key) ?? [];
+  weighing.delete(key);
+  for (const go of waited) go();
+}
+
+/** Asks the row's run to compact at its figure, once until its context is
+    seen below it again. */
+function compactAtFigure(key: string) {
+  if (compactedAtFigure.has(key)) return;
+  compactedAtFigure.add(key);
+  void compact(key);
+}
+
+/** Whether a message sent to the row now waits for its run to be weighed
+    at its figure: while a weighing runs, and where what was weighed at
+    the rest is old enough to be weighed again first. */
+function waitsForWeighing(key: string): boolean {
+  if (weighing.has(key)) return true;
+  const weighed = reached.get(key);
+  if (weighed?.judged == null || Date.now() - weighed.at < WEIGHED_STANDS) return false;
+  reached.delete(key);
+  void weighFigure(key);
+  return weighing.has(key);
+}
+
+/** Goes on from its notes with a row weighed at its figure, before the
+    message about to be sent goes: the run is stopped and a fresh one
+    started in its place, which the message waits for and carries the
+    briefing to. False, with the run left as it is, where the row is not
+    at its figure, was not weighed, or compacts instead. */
+function goOnAtFigureNow(key: string): boolean {
+  const weighed = reached.get(key);
+  const found = atFigure(key, true);
+  if (weighed?.judged == null || found === null || found.keeps || found.session.id !== weighed.id) return false;
+  const { session, link } = found;
+  const handle = link.handle;
+  if (handle === null) return false;
+  const judged = weighed.judged;
+  reached.delete(key);
+  link.restarting = true;
+  goOnAtFigure(session, weighed.id, judged);
+  void startFresh(key, link, session, weighed.id, handle, null).then((up) => {
+    if (up) wentOnAtFigure(session, weighed.id, judged);
+  });
+  return true;
 }
 
 setHands({
@@ -2800,6 +2992,8 @@ onAgentsSwitched((on) => {
 function stop(session: Session) {
   const link = links.get(session.key);
   links.delete(session.key);
+  reached.delete(session.key);
+  compactedAtFigure.delete(session.key);
   forgetAgentRow(session.key);
   settleNotes(session.key, undefined);
   if (link?.handle === null || link === undefined) return;
@@ -2862,5 +3056,8 @@ export function resetIntegrated(time: () => number = Date.now) {
   toldBy.clear();
   looked.clear();
   warmAt.clear();
+  reached.clear();
+  weighing.clear();
+  compactedAtFigure.clear();
   clock = time;
 }

@@ -121,8 +121,10 @@ stopped with Escape is "stopped: the user interrupted its turn"; and one
 the agent ended with work still running in the background, a command or
 a call of its tools it put there, says so, quotes their descriptions, and
 says that when it finishes the session takes it up in a turn of its own,
-which a dev server or a watch may never do. Claude Code reports a turn an
-error ended through its hooks. Where nothing reports how a turn ended, as
+which a dev server or a watch may never do. A session whose run could not
+start "failed to start", with the error quoted, and where a line sent to it
+while it started never reached it, the answer says so. Claude Code reports
+a turn an error ended through its hooks. Where nothing reports how a turn ended, as
 when only the agent's idle notice says it is waiting, and the window saw
 that turn begin, the last lines of its screen are read for the lines
 Claude Code itself draws for a usage limit or an API error: the last
@@ -269,7 +271,11 @@ A session another started compacts its conversation at 300,000 tokens of
 context, or at the figure the user set for started sessions under Claude
 Code context in the [settings](reference/settings.md#sessions), or where
 Claude Code's own limit says where the user chose none. The figure reaches
-it through Claude Code's own setting for when it compacts. The user's own
+it through Claude Code's own setting for when it compacts. A Claude Code
+conversation in Chord goes on from its notes at the figure instead, before
+the next message sent to it, and Claude Code compacts only a turn that runs
+on past it, as [going on from the
+notes](reference/sessions.md#going-on-from-the-notes) describes. The user's own
 sessions compact where Claude Code says unless the user set a figure of
 their own. A started session keeps Claude Code's prompt cache for five
 minutes, whose writes cost less than an hour's, unless the user set a

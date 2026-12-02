@@ -24,7 +24,8 @@ import {
   workflowsKnown,
 } from "$lib/workflows.svelte";
 import { persist } from "$lib/persist";
-import { compactFigure } from "$lib/compactAt.svelte";
+import { backstopFor, backstopsOn, compactFigure } from "$lib/compactAt.svelte";
+import { switches } from "$lib/switches.svelte";
 import { identifiedZoom } from "$lib/zoom.svelte";
 import {
   HARNESSES,
@@ -2116,11 +2117,27 @@ export function toldFor(session: Session): Told {
   };
 }
 
-/** Where a session compacts by the settings now: the figure for started
-    sessions where another session started it, else the one for the user's
-    own, or null for the agent's own limit. */
+/** Where an agent is told to compact a session by the settings now: the
+    figure for started sessions where another session started it, else the
+    one for the user's own, or null for the agent's own limit. A
+    conversation that goes on from its notes at its figure is told one
+    above it, so the agent compacts only a turn that runs on past it,
+    where the machine's core can tell the window what the run was told. */
 export function compactsAt(session: Session): number | null {
+  const figure = goesOnAt(session);
+  if (figure !== null) return backstopsOn(hostOf(session.project)) ? backstopFor(figure) : figure;
   return compactFigure(starterOf(session.key) !== null ? "started" : "own");
+}
+
+/** The context at which a session's conversation goes on from its notes
+    rather than compacting: the started sessions' figure, for a Claude
+    Code conversation in Chord that another session started, while notes
+    are on. Null for every other session, which compacts where
+    `compactsAt` says. */
+export function goesOnAt(session: Session): number | null {
+  if (session.agent !== "claude-code" || session.kind !== "integrated" || !switches.notes) return null;
+  if (starterOf(session.key) === null) return null;
+  return compactFigure("started");
 }
 
 /** Where a session compacts and how long it keeps its cache: where the

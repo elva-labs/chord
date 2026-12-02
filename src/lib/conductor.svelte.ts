@@ -4387,8 +4387,20 @@ function restText(session: Session, rest: RestWay = restWay(session)): string {
   const name = namedAs(session);
   const last = lastLine(session);
   switch (rest.way) {
-    case "ended":
+    case "ended": {
+      // A start that failed, as a fresh run's that a line sent to the
+      // session waited for, says why: what was sent meanwhile never
+      // reached it.
+      const why = session.status === "failed" ? quotedLine(session.error) : null;
+      if (why !== null) {
+        const lost = Object.values(linkOf(session.key)?.conversation.messages ?? {}).some(
+          (message) => message.state === "failed" && senderOf(message) !== null,
+        );
+        const unsent = lost ? " A line sent to it while it started did not reach it." : "";
+        return `Session ${name} failed to start: ${why}.${unsent} ${last}`;
+      }
       return `Session ${name} ${stateOf(session)}. ${last}`;
+    }
     case "permission":
       return `Session ${name} is asking for permission. ${last}`;
     case "failed": {
