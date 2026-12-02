@@ -146,12 +146,32 @@ test.describe("the Chord account page", () => {
     await expect(page.getByTestId("settings-chord-account")).toBeVisible();
   }
 
-  test("is the tab before the agents' accounts", async ({ page }) => {
+  test("stands at the sidebar's foot, under a rule its full width", async ({ page }) => {
     await page.keyboard.press("ControlOrMeta+,");
+    const nav = await box(page.locator("[data-testid='settings'] nav"));
+    const foot = await box(page.getByTestId("settings-foot"));
     const chord = await box(page.getByTestId("settings-tab-chordAccount"));
-    const agents = await box(page.getByTestId("settings-tab-accounts"));
+    const last = await box(page.getByTestId("settings-tab-notifications"));
     await expect(page.getByTestId("settings-tab-accounts")).toHaveText("Agent accounts");
-    expect(chord.y + chord.height).toBeLessThanOrEqual(agents.y + 1);
+    expect(Math.abs(foot.x - nav.x)).toBeLessThanOrEqual(1);
+    expect(Math.abs(foot.x + foot.width - (nav.x + nav.width))).toBeLessThanOrEqual(1.5);
+    expect(nav.y + nav.height - (foot.y + foot.height)).toBeLessThanOrEqual(1);
+    expect(chord.y).toBeGreaterThan(last.y + last.height);
+    await expect(page.getByTestId("settings-account-line")).toHaveText("Sign in");
+  });
+
+  test("keeps the foot in a short window while the tabs scroll", async ({ page }) => {
+    await page.setViewportSize({ width: 1100, height: 380 });
+    await page.keyboard.press("ControlOrMeta+,");
+    const dialog = await box(page.getByTestId("settings"));
+    const list = page.getByTestId("settings-tab-list");
+    const chord = await box(page.getByTestId("settings-tab-chordAccount"));
+    expect(chord.y + chord.height).toBeLessThanOrEqual(dialog.y + dialog.height);
+    expect(await list.evaluate((node) => node.scrollHeight > node.clientHeight)).toBe(true);
+    await list.evaluate((node) => (node.scrollTop = node.scrollHeight));
+    const last = await box(page.getByTestId("settings-tab-notifications"));
+    expect(last.y + last.height).toBeLessThanOrEqual((await box(page.getByTestId("settings-foot"))).y);
+    expect((await box(page.getByTestId("settings-tab-chordAccount"))).y).toBe(chord.y);
   });
 
   test("signed out, is one card with one button", async ({ page }) => {

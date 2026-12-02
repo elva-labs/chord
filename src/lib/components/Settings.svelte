@@ -126,7 +126,8 @@
   import AgentsTab from "$lib/components/AgentsTab.svelte";
   import SetupChecks from "$lib/components/SetupChecks.svelte";
   import ChordAccountTab from "$lib/components/ChordAccountTab.svelte";
-  import { ACCOUNT_SHOWN, chordAccount, forgetAnswered, waitingCount } from "$lib/chordAccount.svelte";
+  import SettingsAccountFoot from "$lib/components/SettingsAccountFoot.svelte";
+  import { ACCOUNT_SHOWN, forgetAnswered } from "$lib/chordAccount.svelte";
 
   /**
    * The settings, over the workbench. Reached from the native menu or its
@@ -142,29 +143,27 @@
 
   const PRESET_NAMES = Object.keys(PRESETS) as PresetName[];
 
-  /** A tab in the list: its name, its label, and a count at its end. */
+  /** A tab: its name, and its label, which heads the page it shows. */
   interface TabEntry {
     name: Tab;
     label: string;
-    count?: () => number;
   }
 
-  /** The Chord account's tab, with the changes waiting for a yes counted
-      at its end, in a build that shows the account. */
-  const CHORD_ACCOUNT_TAB: TabEntry[] = ACCOUNT_SHOWN
-    ? [{ name: "chordAccount", label: "Chord account", count: () => waitingCount(chordAccount.overview) }]
-    : [];
+  /** The Chord account's tab, which stands at the sidebar's foot after
+      the list, in a build that shows the account. */
+  const FOOT_TAB: TabEntry | null = ACCOUNT_SHOWN ? { name: "chordAccount", label: "Chord account" } : null;
 
+  /** The tabs in the order the arrows walk them: the list, then the foot. */
   const ALL_TABS: TabEntry[] = [
     { name: "appearance", label: "Appearance" },
     { name: "sessions", label: "Sessions" },
     { name: "agents", label: "Agents" },
     { name: "setup", label: "Setup" },
-    ...CHORD_ACCOUNT_TAB,
     { name: "accounts", label: "Agent accounts" },
     { name: "plugins", label: "Plugins" },
     { name: "keys", label: "Keys" },
     { name: "notifications", label: "Notifications" },
+    ...(FOOT_TAB === null ? [] : [FOOT_TAB]),
   ];
 
   /** The tabs shown: the Agents tab only while agents are switched on. */
@@ -181,6 +180,23 @@
   let problem = $state<{ action: ActionKey; text: string } | null>(null);
 
   let tabs: HTMLElement;
+  /** The list of tabs above the foot, which scrolls on its own in a short
+      window, and whether more of it is below what shows. */
+  let list = $state<HTMLElement | null>(null);
+  let listMore = $state(false);
+
+  function measureList() {
+    if (list === null) return;
+    listMore = list.scrollTop + list.clientHeight < list.scrollHeight - 1;
+  }
+
+  $effect(() => {
+    if (list === null) return;
+    const watch = new ResizeObserver(measureList);
+    watch.observe(list);
+    measureList();
+    return () => watch.disconnect();
+  });
   let tab = $state<Tab>(
     landing(
       settings.setup ? "setup" : settings.chordAccount ? "chordAccount" : settings.newAgent ? "agents" : remembered,
@@ -625,20 +641,37 @@
   >
     <nav aria-label="Settings sections" bind:this={tabs}>
       <h2 class="title" id="settings-title" data-testid="settings-title">Settings</h2>
-      {#each TABS as item, index (item.name)}
-        <button
-          class="tab"
-          class:on={tab === item.name}
-          aria-current={tab === item.name ? "page" : undefined}
-          tabindex={tab === item.name ? 0 : -1}
-          onclick={() => show(item.name)}
-          onkeydown={(e) => onTabKeys(e, index)}
-          data-testid="settings-tab-{item.name}"
-          >{item.label}{#if (item.count?.() ?? 0) > 0}<span class="count" data-testid="settings-tab-count"
-              >{item.count?.()}</span
-            >{/if}</button
-        >
-      {/each}
+      <div
+        class="list"
+        class:more={listMore}
+        bind:this={list}
+        onscroll={measureList}
+        data-testid="settings-tab-list"
+      >
+        {#each TABS as item, index (item.name)}
+          {#if item !== FOOT_TAB}
+            <button
+              class="tab"
+              class:on={tab === item.name}
+              aria-current={tab === item.name ? "page" : undefined}
+              tabindex={tab === item.name ? 0 : -1}
+              onclick={() => show(item.name)}
+              onkeydown={(e) => onTabKeys(e, index)}
+              data-testid="settings-tab-{item.name}">{item.label}</button
+            >
+          {/if}
+        {/each}
+      </div>
+      {#if FOOT_TAB !== null}
+        <div class="foot" data-testid="settings-foot">
+          <SettingsAccountFoot
+            on={tab === FOOT_TAB.name}
+            tabindex={tab === FOOT_TAB.name ? 0 : -1}
+            onclick={() => show(FOOT_TAB.name)}
+            onkeydown={(e) => onTabKeys(e, TABS.length - 1)}
+          />
+        </div>
+      {/if}
     </nav>
 
     <div class="main">
@@ -1641,18 +1674,43 @@
   }
 
   /* The tabs stand on a ground a shade below the dialog's own. A tab's
-     words start as far from the edge as the panel's do. */
+     words start as far from the edge as the panel's do. The title stays
+     at the top and the foot at the bottom; in a short window only the
+     list between them scrolls, fading out above the foot's rule while
+     more of it is below. */
   nav {
     --pane-bg: var(--surface-2);
+    --nav-right: calc(var(--gutter) / 2);
+    --nav-left: calc(var(--gutter) / 2 - var(--edge));
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    padding: 0 var(--nav-right) 0 var(--nav-left);
+    background: var(--pane-bg);
+    border-right: 1px solid var(--divider, var(--rule));
+  }
+
+  .list {
+    flex: 1;
+    min-height: 0;
     display: flex;
     flex-direction: column;
     gap: 2px;
-    min-height: 0;
-    padding: 0 calc(var(--gutter) / 2) 12px calc(var(--gutter) / 2 - var(--edge));
-    background: var(--pane-bg);
-    border-right: 1px solid var(--divider, var(--rule));
+    padding-bottom: 12px;
     overflow-y: auto;
     scrollbar-width: thin;
+  }
+
+  .list.more {
+    mask-image: linear-gradient(to bottom, #000 calc(100% - 26px), transparent);
+  }
+
+  /* The foot: a rule the sidebar's full width, then the account. */
+  .foot {
+    flex: none;
+    margin: 0 calc(-1 * var(--nav-right)) 0 calc(-1 * var(--nav-left));
+    padding: 8px var(--nav-right) 10px var(--nav-left);
+    border-top: 1px solid var(--divider, var(--rule));
   }
 
   /* The dialog's name and the name of the tab shown stand on one line,
@@ -1717,23 +1775,6 @@
   .tab.on {
     background: var(--accent-soft);
     color: var(--accent);
-  }
-
-  /* How many changes wait for a yes, at the tab's end. */
-  .count {
-    display: inline-grid;
-    place-items: center;
-    min-width: 16px;
-    height: 16px;
-    margin-left: auto;
-    padding: 0 4px;
-    box-sizing: border-box;
-    border-radius: 8px;
-    background: var(--accent);
-    font-size: 10.5px;
-    font-weight: 600;
-    font-variant-numeric: tabular-nums;
-    color: var(--on-accent, var(--surface));
   }
 
   .tab:focus-visible,

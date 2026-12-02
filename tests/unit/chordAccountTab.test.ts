@@ -90,11 +90,35 @@ beforeEach(() => {
 });
 
 describe("the Chord account tab in the settings", () => {
-  it("sits before the agents' accounts, which it is told apart from", () => {
+  it("stands at the sidebar's foot, after the list of tabs", () => {
     render(Settings);
-    const tabs = [...document.querySelectorAll("nav button")].map((tab) => tab.textContent);
-    expect(tabs.indexOf("Chord account")).toBe(tabs.indexOf("Agent accounts") - 1);
-    expect(tabs).not.toContain("Accounts");
+    const list = screen.getByTestId("settings-tab-list");
+    expect(within(list).queryByText("Chord account")).toBeNull();
+    expect(within(list).getByText("Agent accounts")).toBeInTheDocument();
+    const foot = screen.getByTestId("settings-foot");
+    expect(within(foot).getByTestId("settings-tab-chordAccount")).toHaveTextContent("Chord account");
+  });
+
+  it("says Sign in signed out, and the login and the count signed in", async () => {
+    adoptOverview(told(SIGNED_OUT));
+    const view = render(Settings);
+    expect(screen.getByTestId("settings-account-line")).toHaveTextContent("Sign in");
+    expect(screen.getByTestId("settings-account-person")).toBeInTheDocument();
+    view.unmount();
+    const item = { kind: "agent", id: "a", name: "a", from: null, fromLabel: null, at: null, incoming: {}, here: {}, changed: [], digest: "x" };
+    adoptOverview(signedIn({ waiting: [item] }));
+    render(Settings);
+    expect(screen.getByTestId("settings-account-line")).toHaveTextContent("maja-lind");
+    expect(screen.getByTestId("settings-tab-count")).toHaveTextContent("1");
+  });
+
+  it("walks from the last tab of the list to the foot with the arrows", async () => {
+    render(Settings);
+    const last = screen.getByTestId("settings-tab-notifications");
+    await fireEvent.click(last);
+    await fireEvent.keyDown(last, { key: "ArrowDown" });
+    expect(screen.getByTestId("settings-tab-chordAccount")).toHaveAttribute("aria-current", "page");
+    expect(screen.getByTestId("settings-tab-chordAccount")).toHaveFocus();
   });
 
   it("is where the settings open from the mark's sign-out", async () => {
