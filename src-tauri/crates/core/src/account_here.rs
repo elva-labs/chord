@@ -1737,7 +1737,7 @@ mod setup;
 
 pub use setup::{
     AnswerState, AnswerView, Code, JoiningStatus, JoiningView, KeyJoin, KeyRefused, LeftOutWhy,
-    NewKeyMade, PlanMachineView, RequestView, PAIRS_EVERY_MS,
+    NewKeyMade, PlanMachineView, RequestView, JOINING_TRIES, PAIRS_EVERY_MS,
 };
 
 #[cfg(test)]

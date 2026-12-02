@@ -6,7 +6,10 @@
 //! typing the account key or through a pairing it starts here: the code
 //! shows in the overview and the pairing is read every
 //! [`PAIRS_EVERY_MS`] until it ends, or until [`JOINING_TRIES`] reads in a
-//! row failed; once the seal opened the code is dropped from the overview.
+//! row were refused. Failing to reach the account, or the server failing,
+//! counts for nothing, and the pairing goes on until it expires. Once the
+//! seal opened the code is dropped from the overview, and registering is
+//! tried until it succeeds or is refused once.
 //! A machine that holds the keys reads the requests to join when the feed
 //! has pairing changes (it is read on focus), and every [`PAIRS_EVERY_MS`]
 //! while one waits or one it answered has not ended; it approves one with
@@ -88,8 +91,8 @@ pub enum JoiningStatus {
     Mismatch,
     Declined,
     Expired,
-    /// Reading or finishing the pairing failed [`JOINING_TRIES`] times in
-    /// a row, and it stopped.
+    /// Reading the pairing was refused [`JOINING_TRIES`] times in a row,
+    /// or registering after the seal opened was refused, and it stopped.
     Failed,
 }
 
@@ -216,6 +219,22 @@ fn machine_views(plan: &new_key::Plan) -> Vec<PlanMachineView> {
             }),
         })
         .collect()
+}
+
+/// Whether reading or finishing a pairing was refused, rather than not
+/// reaching the account or the server failing, which a later read may get
+/// past.
+fn lasting(error: &account_join::Error) -> bool {
+    use crate::account_api::Error as Api;
+    let api = match error {
+        account_join::Error::Api(api) => api,
+        account_join::Error::Devices(crate::account_devices::Error::Api(api)) => api,
+        _ => return true,
+    };
+    !matches!(
+        api,
+        Api::Unreachable(_) | Api::Server(_) | Api::RateLimited { .. }
+    )
 }
 
 fn id_of(text: &str) -> Result<Id, String> {
@@ -608,7 +627,7 @@ impl Inner {
             Ok(JoinStatus::Mismatch) => Ok(Some(JoiningStatus::Mismatch)),
             Ok(JoinStatus::Declined) => Ok(Some(JoiningStatus::Declined)),
             Ok(JoinStatus::Expired) => Ok(Some(JoiningStatus::Expired)),
-            Err(error) => Err(error.to_string()),
+            Err(error) => Err((lasting(&error), error.to_string())),
         };
         if status == Ok(Some(JoiningStatus::Declined)) {
             let _ = self.read();
@@ -624,9 +643,10 @@ impl Inner {
                 None
             }
             Ok(Some(status)) => Some((status, None)),
-            Err(error) => {
+            Err((false, _)) => None,
+            Err((true, error)) => {
                 pairs.joining_failures += 1;
-                (pairs.joining_failures >= JOINING_TRIES)
+                (joining.opened() || pairs.joining_failures >= JOINING_TRIES)
                     .then_some((JoiningStatus::Failed, Some(error)))
             }
         };

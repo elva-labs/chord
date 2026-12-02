@@ -1069,6 +1069,42 @@ fn a_pairing_whose_reads_keep_failing_stops_with_the_error() {
 }
 
 #[test]
+fn a_pairing_that_cannot_register_after_the_seal_opened_goes_on_until_it_joins() {
+    let (here, next, request, code) = asking();
+    // Registering is applied and its answer lost, and the network then
+    // stays down for more reads than end a pairing that is refused.
+    let once = Arc::new(AtomicBool::new(false));
+    let down = next.down.clone();
+    let server = next.server.clone();
+    next.server.hook(move |sent| {
+        if sent.method == crate::account_signin::http::Method::Post
+            && sent.path() == "/v1/devices"
+            && !once.swap(true, Ordering::SeqCst)
+        {
+            server.state().lose.insert("devices".into());
+            down.store(true, Ordering::SeqCst);
+        }
+    });
+    here.here.approve_request(&request.pairing, &code).unwrap();
+    until_paired("the seal opened", &[&here, &next], || {
+        joining_status(&next) == Some(JoiningStatus::Joining)
+    });
+    for _ in 0..JOINING_TRIES + 2 {
+        next.clock.advance(PAIRS_EVERY_MS);
+        next.here.inner().poke();
+        thread::sleep(Duration::from_millis(20));
+    }
+    let joining = next.here.overview().joining.unwrap();
+    assert_eq!(joining.status, JoiningStatus::Joining);
+    assert!(joining.code.is_none());
+
+    next.down.store(false, Ordering::SeqCst);
+    until_paired("joined", &[&here, &next], || {
+        next.here.overview().keys == KeysHere::Held
+    });
+}
+
+#[test]
 fn pairings_that_did_not_join_block_a_fourth_for_the_hour() {
     let here = World::new(true);
     here.serve_keys();
