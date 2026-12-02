@@ -2632,9 +2632,9 @@ async fn account_key_save(
 /// Puts the shown account key on the clipboard, concealed where the
 /// system can say so.
 #[tauri::command]
-async fn account_key_copy(app: AppHandle, text: String) -> Result<(), String> {
-    let text = zeroize::Zeroizing::new(text);
-    blocking(move || account_key::copy(&app, &text)).await
+async fn account_key_copy(app: AppHandle, core: State<'_, Arc<Core>>) -> Result<bool, String> {
+    let core = Arc::clone(&core);
+    blocking(move || account_key::copy(&app, core.account()?)).await
 }
 
 /// Takes the copied account key off the clipboard if it is still there.

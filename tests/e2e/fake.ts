@@ -2589,6 +2589,7 @@ export async function installFakeCore(
           accountCalls.push(["keyCopy"]);
           if (heldAccount.key.copyWaits) await new Promise<void>((done) => (finishCopy = done));
           (window as unknown as { __clipboard?: string | null }).__clipboard = heldAccount.key.key;
+          return true;
         },
         accountKeyCopyEnd: async () => {
           accountCalls.push(["keyCopyEnd"]);

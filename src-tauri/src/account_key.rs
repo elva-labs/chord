@@ -166,11 +166,25 @@ struct Copied {
 static COPIED: Mutex<Option<Copied>> = Mutex::new(None);
 static COPIES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// Puts `text`, the account key the window shows, on the clipboard, and
-/// takes it off again after [`COPY_HOLDS`] if it is still there.
-pub fn copy(app: &AppHandle, text: &str) -> Result<(), String> {
+/// Puts the account key this machine holds on the clipboard, and takes
+/// it off again after [`COPY_HOLDS`] if it is still there. The user is
+/// asked first unless they answered within [`ANSWER_HOLDS`], as when the
+/// key was just shown. Answers whether it was copied.
+pub fn copy(
+    app: &AppHandle,
+    account: &chord_core::account_here::AccountHere,
+) -> Result<bool, String> {
+    if !answered_lately() {
+        if !ask_owner("copy your Chord account key")? {
+            return Ok(false);
+        }
+        note_answer();
+    }
+    let Some(text) = account.key_text()? else {
+        return Ok(false);
+    };
     let number = COPIES.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
-    let copied = put_on_clipboard(app, text, number)?;
+    let copied = put_on_clipboard(app, &text, number)?;
     if let Ok(mut held) = COPIED.lock() {
         *held = Some(copied);
     }
@@ -181,7 +195,7 @@ pub fn copy(app: &AppHandle, text: &str) -> Result<(), String> {
             std::thread::sleep(COPY_HOLDS);
             let _ = end_copy(&app, Some(number));
         });
-    Ok(())
+    Ok(true)
 }
 
 /// Takes the copied key off the clipboard if the clipboard still holds

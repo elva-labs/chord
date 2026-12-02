@@ -1291,7 +1291,10 @@ export async function copyKey() {
   chordAccount.keyError = null;
   chordAccount.keyCopied = true;
   try {
-    await core().accountKeyCopy();
+    if (!(await core().accountKeyCopy())) {
+      if (!copiedBefore) chordAccount.keyCopied = false;
+      return;
+    }
     // Hidden while it was being copied: the clipboard is cleared now.
     if (chordAccount.shownKey === null) endCopy();
   } catch (error) {

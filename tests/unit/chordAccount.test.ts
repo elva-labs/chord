@@ -147,6 +147,7 @@ vi.mock("$lib/core", async (original) => ({
     accountKeyCopy: async () => {
       fake.calls.push(["keyCopy"]);
       if (fake.failing) throw new Error("the clipboard did not answer");
+      return true;
     },
     accountKeyCopyEnd: async () => {
       fake.calls.push(["keyCopyEnd"]);
