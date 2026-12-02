@@ -2024,6 +2024,9 @@ pub struct Store {
     /// Whether the windows were told the file is gone and none has handed
     /// its settings over yet. A change is not laid over the defaults then.
     gone: AtomicBool,
+    /// Told each time new settings are announced, with the write lock held,
+    /// so each must return at once and must not call the store.
+    listeners: Mutex<Vec<Arc<dyn Fn() + Send + Sync>>>,
 }
 
 impl Store {
@@ -2037,6 +2040,17 @@ impl Store {
             writing: Mutex::new(()),
             existed: AtomicBool::new(false),
             gone: AtomicBool::new(false),
+            listeners: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// Calls `listener` each time new settings are announced, whether a
+    /// change made them or the watcher read them from the file. It runs
+    /// with the write lock held, so it must return at once and must not
+    /// call the store.
+    pub fn listen(&self, listener: Arc<dyn Fn() + Send + Sync>) {
+        if let Ok(mut listeners) = self.listeners.lock() {
+            listeners.push(listener);
         }
     }
 
@@ -2217,6 +2231,36 @@ impl Store {
         between: &mut dyn FnMut(),
         before_move: &mut dyn FnMut(),
     ) -> Result<Settings, String> {
+        self.update_between(&mut |_| Ok(change.clone()), false, between, before_move)
+    }
+
+    /// Like [`set`](Self::set), with the change made from the settings as
+    /// they are once the write lock is held, so no other change falls
+    /// between reading them and writing. `change` may be called more than
+    /// once, each time with the settings as they are then, when the file
+    /// changes before the write. A change that leaves the settings as they
+    /// are writes nothing.
+    pub fn update(
+        &self,
+        change: &mut dyn FnMut(&Settings) -> Result<Value, String>,
+    ) -> Result<Settings, String> {
+        self.update_between(
+            change,
+            true,
+            &mut || std::thread::sleep(BETWEEN_LOOKS),
+            &mut || {},
+        )
+    }
+
+    /// `unchanged_unwritten` leaves a file that the change would not alter
+    /// as it is.
+    fn update_between(
+        &self,
+        change: &mut dyn FnMut(&Settings) -> Result<Value, String>,
+        unchanged_unwritten: bool,
+        between: &mut dyn FnMut(),
+        before_move: &mut dyn FnMut(),
+    ) -> Result<Settings, String> {
         let _writing = self.writing.lock().map_err(|_| "the settings are stuck")?;
         for _ in 0..MOST_LOOKS {
             let (found, seen) = self.look_settled(between);
@@ -2234,7 +2278,11 @@ impl Store {
                     return Err(self.unreadable_reason(&unreadable));
                 }
             };
-            let next = apply(&current, change)?;
+            let change = change(&current)?;
+            let next = apply(&current, &change)?;
+            if unchanged_unwritten && seen.is_some() && next == current {
+                return Ok(next);
+            }
             if self.put_in_place(&next, &seen, before_move)? {
                 return Ok(next);
             }
@@ -2379,6 +2427,15 @@ impl Store {
         }
         *announced = Some(settings.clone());
         events::emit(&self.sink, SETTINGS_CHANGED, settings);
+        drop(announced);
+        let listeners = self
+            .listeners
+            .lock()
+            .map(|listeners| listeners.clone())
+            .unwrap_or_default();
+        for listener in listeners {
+            listener();
+        }
     }
 
     /// Reads the file again after something touched it, and announces what
