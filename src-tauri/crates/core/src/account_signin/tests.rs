@@ -396,6 +396,7 @@ fn token(
         "exp": exp,
         "preferred_username": "octocat",
         "picture": "https://avatars.example/u/1",
+        "name": "The Octocat",
     });
     if let Some(nonce) = nonce {
         id_claims["nonce"] = json!(nonce);
@@ -687,6 +688,7 @@ fn a_sign_in_keeps_the_account_its_tokens_and_profile() {
         signed_in.profile.picture.as_deref(),
         Some("https://avatars.example/u/1")
     );
+    assert_eq!(signed_in.profile.name.as_deref(), Some("The Octocat"));
 
     let kept = machine.kept().expect("the machine is in the account");
     assert_eq!(kept.id(), &account());

@@ -553,7 +553,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
     knowsSubagents: false,
     titleFromTerminal: false,
     commands: true,
-    compactsWhenAsked: false,
+    compactsWhenAsked: true,
     compactsAtFigure: false,
     messageClosesQuestions: false,
     turnModels: true,
@@ -980,7 +980,8 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
       const words = instructions?.trim() ? instructions.trim() : null;
       if (!session.caps.compactsWhenAsked)
         throw new Error(`Chord does not ask ${harnessOf(session.agent).product} to compact yet`);
-      if (session.agent === "codex" && words !== null) throw new Error("Codex compacts without instructions");
+      if (session.agent !== "claude-code" && words !== null)
+        throw new Error(`${harnessOf(session.agent).product} compacts without instructions`);
       if (fake.compactRefusal !== null) throw new Error(fake.compactRefusal);
       fake.calls.push({ method: "compact", id, instructions: words });
       session.compactAsked = true;

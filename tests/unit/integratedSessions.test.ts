@@ -2033,6 +2033,22 @@ describe("an integrated session behind its row", () => {
     expect(link.compactError).toBe("Codex compacts without instructions");
   });
 
+  it("refuses to compact a resumed conversation nothing was said in until a turn of its own is done", async () => {
+    const { session } = await started();
+    fake.end(handleOf(session.key)!, false);
+    await resume(session.key);
+    const link = linkFor(session.key);
+    expect(await compact(session.key)).toBe(false);
+    expect(link.compactError).toBe("Claude Code has nothing to compact yet");
+    expect(fake.calls.filter((call) => call.method === "compact")).toEqual([]);
+    const handle = handleOf(session.key)!;
+    send(session.key, "go");
+    fake.startTurn(handle);
+    fake.endTurn(handle);
+    expect(await compact(session.key)).toBe(true);
+    expect(link.compactError).toBeNull();
+  });
+
   it("says why an answer was refused and lets it be tried again", async () => {
     const { session, handle } = await started();
     send(session.key, "go");

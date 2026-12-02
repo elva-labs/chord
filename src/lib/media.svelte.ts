@@ -1040,11 +1040,13 @@ function closing(name: string): string | null {
 
 /** A piece of a document's raw HTML as HTML to draw. Each tag `opening`
     or `closing` allows is written anew from what was read of it; every
-    other tag, a comment, and the text between are escaped and shown as
-    the letters they are. Nothing of the source passes through as markup,
-    so a malformed tag the tokenizer reads otherwise than a browser would
-    can change only what is shown, never what runs. */
-function markup(html: string): string {
+    other tag and the text between are escaped and shown as the letters
+    they are. A comment is shown as its letters too, or left out where
+    `hideComments` says, as a browser leaves it out: one not yet closed
+    runs to the end. Nothing of the source passes through as markup, so a
+    malformed tag the tokenizer reads otherwise than a browser would can
+    change only what is shown, never what runs. */
+function markup(html: string, hideComments = false): string {
   let out = "";
   /** Where the source not yet written out starts. */
   let from = 0;
@@ -1093,7 +1095,12 @@ function markup(html: string): string {
     },
     ontext() {},
     ontextentity() {},
-    oncomment() {},
+    oncomment(start, end) {
+      if (!hideComments) return;
+      const opened = html.lastIndexOf("<!", start);
+      const closed = html.indexOf(">", end);
+      if (opened !== -1) draw(opened, closed === -1 ? html.length - 1 : closed, "");
+    },
     oncdata() {},
     ondeclaration() {},
     onprocessinginstruction() {},
@@ -1106,20 +1113,22 @@ function markup(html: string): string {
 }
 
 /** Raw HTML, in a document and in a reply, is drawn as far as `markup`
-    allows. Text is always escaped here: marked leaves text unescaped once
+    allows, a reply's comments left out: an agent may end a reply with a
+    marker for itself in one, such as Antigravity CLI's for a goal it
+    finished. Text is always escaped here: marked leaves text unescaped once
     it believes a raw block such as `<code>` has opened, and only what
     `markup` writes may be markup. Code is escaped by marked itself. */
 const rawHtml =
-  (ends: (name: string) => boolean) =>
+  (ends: (name: string) => boolean, hideComments = false) =>
   ({ text, block }: Tokens.HTML | Tokens.Tag) => {
     const mark = opened.length;
-    const html = markup(text);
+    const html = markup(text, hideComments);
     if (!block) return html;
     const first = opened.findIndex((name, at) => at >= mark && ends(name));
     return first === -1 ? html : html + closeFrom(first);
   };
 renderer.html = rawHtml((name) => INLINE.has(name));
-said.html = rawHtml((name) => !HOLDING.has(name));
+said.html = rawHtml((name) => !HOLDING.has(name), true);
 renderer.text = (token) =>
   "tokens" in token && token.tokens ? renderer.parser.parseInline(token.tokens) : escapeText(token.text);
 said.text = (token) =>
@@ -1368,10 +1377,13 @@ function attributes(name: string, rest: string): boolean {
     });
 }
 
-/** Markdown still being written without a tag at its end that has only half
-    arrived and may yet be drawn, so its letters do not show and then give
-    way to the element. Code, where a tag is its letters, is left whole. */
+/** Markdown still being written without a tag or a comment at its end
+    that has only half arrived and may yet be drawn, or left out as a
+    reply's comment is, so its letters do not show and then give way.
+    Code, where a tag is its letters, is left whole. */
 export function arrived(markdown: string): string {
+  const comment = halfComment(markdown);
+  if (comment !== null) return inCode(markdown, comment) ? markdown : markdown.slice(0, comment);
   const half = HALF.exec(markdown);
   if (half === null) return markdown;
   const name = half[1]?.toLowerCase();
@@ -1379,10 +1391,25 @@ export function arrived(markdown: string): string {
     const may = half[2] === undefined ? [...ALLOWED.keys()].some((known) => known.startsWith(name)) : ALLOWED.has(name);
     if (!may || !attributes(name, half[2] ?? "")) return markdown;
   }
-  const line = markdown.slice(markdown.lastIndexOf("\n", half.index) + 1, half.index);
-  if ((line.split("`").length - 1) % 2 === 1) return markdown;
-  if (marked.lexer(markdown, { gfm: true }).findLast((token) => token.type !== "space")?.type === "code") return markdown;
-  return markdown.slice(0, half.index);
+  return inCode(markdown, half.index) ? markdown : markdown.slice(0, half.index);
+}
+
+/** Where a comment at the end of a text starts that is not closed yet:
+    its `<!--` with no `-->` after it, or the start of one, `<!` or `<!-`,
+    as the last letters. Null where there is none. */
+function halfComment(markdown: string): number | null {
+  const opened = markdown.lastIndexOf("<!--");
+  if (opened !== -1 && !markdown.includes("-->", opened + 4)) return opened;
+  for (const start of ["<!-", "<!"]) if (markdown.endsWith(start)) return markdown.length - start.length;
+  return null;
+}
+
+/** Whether what starts at `at`, near the end of the text, is in code: an
+    open code span on its line, or a code block the text ends in. */
+function inCode(markdown: string, at: number): boolean {
+  const line = markdown.slice(markdown.lastIndexOf("\n", at) + 1, at);
+  if ((line.split("`").length - 1) % 2 === 1) return true;
+  return marked.lexer(markdown, { gfm: true }).findLast((token) => token.type !== "space")?.type === "code";
 }
 
 // ---- what the user sent ----

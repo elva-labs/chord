@@ -632,3 +632,24 @@ fn an_update_takes_a_value_and_a_record_the_older_build_left_alone() {
     assert_eq!(state.feed, world.server.state().feed.len() as u64);
     assert!(!a.engine.note_local(T0 + 300).unwrap());
 }
+
+#[test]
+fn with_four_machines_a_second_pull_sees_a_version_pushed_just_before() {
+    let world = World::new();
+    let machines: Vec<_> = (2..=5)
+        .map(|device| world.machine(device).started(T0 + u64::from(device)))
+        .collect();
+    let (a, b, c) = (&machines[0], &machines[1], &machines[2]);
+    a.send(json!({"palette": "rose"}), T0 + 100);
+    b.engine.pull(T0 + 6_000).unwrap();
+    assert_eq!(palette(b), "rose");
+    c.engine.pull(T0 + 6_100).unwrap();
+    c.send(json!({"palette": "amber"}), T0 + 7_000);
+    let pulled = b.engine.pull(T0 + 13_000).unwrap();
+    assert_eq!(pulled.applied, vec!["look"]);
+    assert_eq!(palette(b), "amber");
+    assert_eq!(
+        b.state().mirror("look", "main").unwrap().version,
+        world.version("look")
+    );
+}

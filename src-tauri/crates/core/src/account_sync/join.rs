@@ -77,13 +77,18 @@ pub enum Keep {
     ThisMachine,
 }
 
-/// A name both sides hold with different content.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+/// A name both sides hold with different content, with both sides' copies
+/// for the user to compare.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Clash {
     pub kind: &'static str,
     /// The record id the name draws.
     pub id: String,
     pub name: String,
+    /// This machine's copy.
+    pub here: Fields,
+    /// The account's copy.
+    pub account: Fields,
 }
 
 /// What differs between the account and this machine.
@@ -151,6 +156,7 @@ impl Engine {
     /// Sets the records up with the account when that has not been done:
     /// see the module's doc.
     pub fn start(&self, now: u64) -> Result<Started, Error> {
+        let _setting_up = self.setting_up();
         if self.folder().peek()?.setup == Setup::Done {
             return Ok(Started::Ready);
         }
@@ -189,6 +195,14 @@ impl Engine {
         Ok(())
     }
 
+    /// Waits for and holds setting up the records, which the runner's
+    /// start and the user's choice each do whole.
+    fn setting_up(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.setting_up
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
     /// What differs between the account's records and this machine's.
     pub fn differing(&self) -> Result<Differences, Error> {
         let parts = self.parts_on()?;
@@ -200,6 +214,7 @@ impl Engine {
     /// and starts syncing them. Answers [`Error::NotChoosing`] when the
     /// records are not waiting for a choice.
     pub fn choose(&self, choice: Choice, names: &Names, now: u64) -> Result<(), Error> {
+        let _setting_up = self.setting_up();
         if self.folder().peek()?.setup != Setup::Choosing {
             return Err(Error::NotChoosing);
         }
@@ -441,12 +456,16 @@ impl Engine {
             let Some(ours) = items.get(id) else {
                 continue;
             };
-            let theirs: Option<Fields> = items::winning(kind, id, body, &ids);
-            if theirs.is_some() && !items::same(kind, theirs.as_ref(), Some(ours)) {
+            let Some(theirs) = items::winning(kind, id, body, &ids) else {
+                continue;
+            };
+            if !items::same(kind, Some(&theirs), Some(ours)) {
                 differences.names.push(Clash {
                     kind: kind.kind,
                     id: id.clone(),
                     name: items::name_of(kind, ours).unwrap_or_default(),
+                    here: ours.clone(),
+                    account: theirs,
                 });
             }
         }

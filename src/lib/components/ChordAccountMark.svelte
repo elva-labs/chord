@@ -1,0 +1,524 @@
+<script lang="ts">
+  import { tick } from "svelte";
+  import {
+    askSignOut,
+    cancelSignIn,
+    chordAccount,
+    countWords,
+    openJoining,
+    said,
+    signIn,
+    updateChord,
+    type AccountAction,
+  } from "$lib/chordAccount.svelte";
+  import { chordFor, describe } from "$lib/keys.svelte";
+  import { putAway } from "$lib/popover";
+  import { openChordAccount } from "$lib/settings.svelte";
+  import AccountGlyph from "./AccountGlyph.svelte";
+  import AccountPicture from "./AccountPicture.svelte";
+
+  /**
+   * The Chord account at the right end of the status bar: a person in
+   * outline signed out, the GitHub picture signed in. It has words beside
+   * it only while sync is not happening or something waits for the user,
+   * amber for something to do and the accent for something waiting, and a
+   * turning ring while it syncs. A press opens a popover with who is
+   * signed in, where the sync stands, and the way to the account's
+   * settings and to signing out; signed out, the way to sign in. The count
+   * of changes waiting for a yes stays beside the words of any other
+   * state. Until the core has read the keychain the mark is a plain disc.
+   */
+
+  const WIDTH = 300;
+  const EDGE = 8;
+
+  let now = $state(Date.now());
+  $effect(() => {
+    const timer = setInterval(() => (now = Date.now()), 30_000);
+    return () => clearInterval(timer);
+  });
+
+  let overview = $derived(chordAccount.overview);
+  let told = $derived(said(overview, now));
+  let turning = $derived(told.icon === "turning");
+  let count = $derived(countWords(overview, told));
+  /** A sign-in that failed from the popover, said in it. */
+  let signInError = $derived(chordAccount.error?.at === "signIn" ? chordAccount.error.text : null);
+
+  let button = $state<HTMLButtonElement | null>(null);
+  let popover = $state<HTMLElement | null>(null);
+  let open = $state(false);
+  let at = $state({ right: EDGE, bottom: 0 });
+
+  const ACTIONS: Record<Exclude<AccountAction, null>, string> = {
+    signInAgain: "Sign in again",
+    cancel: "Cancel",
+    review: "Review",
+    update: "Update Chord",
+    choose: "Choose",
+    signOut: "Sign out",
+  };
+
+  function place() {
+    if (button === null) return;
+    const box = button.getBoundingClientRect();
+    const foot = button.closest("footer")?.getBoundingClientRect().top ?? box.top;
+    const right = Math.max(EDGE, Math.min(window.innerWidth - box.right - 5, window.innerWidth - EDGE - WIDTH));
+    at = { right, bottom: window.innerHeight - foot + 6 };
+  }
+
+  /** Opens or closes the popover. Opened from the keyboard, its first
+      item takes the keyboard, as a menu's does; a click leaves it where it
+      was. */
+  function toggle(event: MouseEvent) {
+    if (open) {
+      close();
+      return;
+    }
+    now = Date.now();
+    place();
+    open = true;
+    if (event.detail === 0) void tick().then(() => popover?.querySelector<HTMLElement>("button")?.focus());
+  }
+
+  function close() {
+    open = false;
+  }
+
+  /** The keyboard leaving the mark and its popover puts the popover away. */
+  function onfocusout(event: FocusEvent) {
+    const next = event.relatedTarget as Node | null;
+    if (next === null || button?.contains(next) || popover?.contains(next)) return;
+    close();
+  }
+
+  function settings() {
+    close();
+    openChordAccount();
+  }
+
+  function signOut() {
+    close();
+    askSignOut();
+  }
+
+  function act(action: Exclude<AccountAction, null>) {
+    if (action === "signInAgain") {
+      // The popover stays to say how the sign-in goes.
+      void signIn();
+      return;
+    }
+    if (action === "cancel") {
+      void cancelSignIn();
+      return;
+    }
+    if (action === "signOut") {
+      signOut();
+      return;
+    }
+    if (action === "update") updateChord();
+    else if (action === "choose") openJoining();
+    else openChordAccount();
+    close();
+  }
+
+  // Escape wherever the keyboard is, a press outside the mark and its
+  // popover, or the window changing size puts it away.
+  $effect(() => {
+    if (!open) return;
+    return putAway({ inside: () => [button, popover], close, control: () => button });
+  });
+
+  let shownName = $derived(overview.name ?? overview.login ?? "");
+  let label = $derived(
+    overview.signedIn
+      ? `Chord account ${shownName}: ${[told.words ?? told.line, count].filter((part) => part !== null).join(", ")}`
+      : `Chord account: ${told.line}`,
+  );
+</script>
+
+<button
+  bind:this={button}
+  class="mark"
+  class:open
+  data-tone={told.tone}
+  data-state={told.state}
+  onclick={toggle}
+  {onfocusout}
+  aria-haspopup="dialog"
+  aria-expanded={open}
+  aria-label={label}
+  title={told.words === null ? "Chord account" : undefined}
+  data-testid="account-mark"
+>
+  {#if told.words !== null}<span class="words" data-testid="account-mark-words">{told.words}</span>{/if}
+  {#if count !== null}<span class="count" data-testid="account-mark-count">{count}</span>{/if}
+  {#if turning}<span class="ring" data-testid="account-mark-ring"><AccountGlyph name="turning" size={12} /></span>{/if}
+  {#if told.state === "loading"}
+    <span class="blank" data-testid="account-mark-blank"></span>
+  {:else if overview.signedIn}
+    <span
+      class="badge"
+      class:dot={told.tone === "warn" || told.tone === "accent" || count !== null}
+      class:offline={told.state === "offline"}
+    >
+      <AccountPicture
+        login={overview.login}
+        name={overview.name}
+        picture={overview.picture}
+        size={16}
+        testid="account-mark-picture"
+      />
+    </span>
+  {:else}
+    <span class="person" data-testid="account-mark-person"><AccountGlyph name="person" size={15} /></span>
+  {/if}
+</button>
+
+{#if open}
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div
+    bind:this={popover}
+    class="pop"
+    data-card
+    role="dialog"
+    aria-label="Chord account"
+    {onfocusout}
+    style:right="{at.right}px"
+    style:bottom="{at.bottom}px"
+    style:width="{WIDTH}px"
+    data-testid="account-popover"
+  >
+    {#if !overview.signedIn}
+      <div class="hd">
+        <span class="person big"><AccountGlyph name="person" size={30} /></span>
+        <div class="who">
+          <b data-testid="account-popover-name"
+            >{overview.signingIn ? "Signing in" : told.state === "loading" ? "Chord account" : "Not signed in"}</b
+          >
+          <span>Chord account, optional</span>
+        </div>
+      </div>
+      {#if told.state === "noKeychain"}
+        <p class="bd" data-testid="account-popover-body"><b>{told.line}.</b> {told.body}</p>
+      {:else if told.state === "loading"}
+        <p class="bd" data-testid="account-popover-body">Reading the account on this machine.</p>
+      {:else}
+        <p class="bd" data-testid="account-popover-body">
+          {overview.signingIn
+            ? "Finish signing in with GitHub in your browser."
+            : "Sign in to keep your look, your agents and your preferences on every machine you use."}
+        </p>
+        {#if signInError !== null}
+          <p class="bd bad" role="alert" data-testid="account-popover-error">{signInError}</p>
+        {/if}
+        <div class="ft">
+          {#if overview.signingIn}
+            <button class="btn" onclick={() => void cancelSignIn()} data-testid="account-popover-cancel">Cancel</button>
+          {:else}
+            <button class="btn" onclick={() => void signIn()} data-testid="account-popover-sign-in"
+              ><AccountGlyph name="github" size={13} />Sign in with GitHub</button
+            >
+          {/if}
+        </div>
+      {/if}
+    {:else}
+      <div class="hd">
+        <AccountPicture login={overview.login} name={overview.name} picture={overview.picture} size={32} />
+        <div class="who">
+          <b data-testid="account-popover-name">{shownName}</b>
+          <span data-testid="account-popover-login">{overview.login} on GitHub</span>
+        </div>
+      </div>
+      <div class="st" data-tone={told.tone} data-testid="account-popover-state">
+        {#if told.icon !== "none"}<span class="ic {told.icon}"><AccountGlyph name={told.icon} size={14} /></span>{/if}
+        <span class="line">{told.line}</span>
+        {#if told.meta !== null}<em>{told.meta}</em>{/if}
+      </div>
+      {#if told.body !== null}
+        <p class="bd" data-testid="account-popover-body">{told.body}</p>
+      {/if}
+      {#if signInError !== null}
+        <p class="bd bad" role="alert" data-testid="account-popover-error">{signInError}</p>
+      {/if}
+      {#if told.action !== null && told.action !== "signOut"}
+        {@const action = told.action}
+        <div class="ft">
+          <button
+            class="btn"
+            class:pri={action !== "cancel"}
+            onclick={() => act(action)}
+            data-testid="account-popover-action"
+            >{#if action === "signInAgain"}<AccountGlyph name="github" size={13} />{/if}{ACTIONS[action]}</button
+          >
+        </div>
+      {:else}
+        <div class="menu">
+          <button class="mi" onclick={settings} data-testid="account-popover-settings"
+            >Account settings<kbd>{describe(chordFor("settings"))}</kbd></button
+          >
+          <button class="mi" onclick={signOut} data-testid="account-popover-sign-out">Sign out</button>
+        </div>
+      {/if}
+    {/if}
+  </div>
+{/if}
+
+<style>
+  /* Like the bar's other readouts, the mark has no fill of its own: its
+     padding is its hover, bled into the gap before it. */
+  .mark {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 22px;
+    padding: 0 5px;
+    margin: 0 -5px 0 -5px;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: none;
+    font: inherit;
+    color: var(--status-quiet, var(--ink-3));
+    cursor: pointer;
+  }
+
+  .mark:hover,
+  .mark.open {
+    background: var(--hover, color-mix(in srgb, var(--ink) 10%, transparent));
+    color: var(--ink-2);
+  }
+
+  .mark:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+  }
+
+  .mark[data-tone="warn"] .words {
+    color: var(--dormant);
+  }
+
+  .mark[data-tone="accent"] .words,
+  .count {
+    color: var(--accent);
+  }
+
+  .blank {
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    background: color-mix(in srgb, var(--ink-3) 35%, transparent);
+  }
+
+  /* Offline, the picture is greyed, as nothing reaches the account. */
+  .badge.offline :global(.picture) {
+    filter: grayscale(1);
+    opacity: 0.7;
+  }
+
+  .ring {
+    display: inline-flex;
+    color: var(--accent);
+  }
+
+  .person {
+    display: inline-flex;
+  }
+
+  .badge {
+    position: relative;
+    display: inline-flex;
+  }
+
+  .badge.dot::after {
+    content: "";
+    position: absolute;
+    top: -2px;
+    right: -2px;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--accent);
+    box-shadow: 0 0 0 2px var(--status-bg);
+  }
+
+  .mark[data-tone="warn"] .badge.dot::after {
+    background: var(--dormant);
+  }
+
+  /* ---- the popover ---- */
+
+  .pop {
+    position: fixed;
+    z-index: 30;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    border-radius: calc(var(--radius) + 3px);
+    background: var(--paint-surface);
+    box-shadow:
+      0 0 0 1px var(--divider, var(--rule-strong)),
+      0 12px 32px color-mix(in srgb, black 24%, transparent);
+    color: var(--ink);
+    font-family: var(--chrome);
+    font-size: var(--row-size);
+    white-space: normal;
+    cursor: default;
+  }
+
+  .hd {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 12px 14px;
+  }
+
+  .who {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+
+  .who b {
+    overflow: hidden;
+    font-weight: 600;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .who span {
+    color: var(--ink-3);
+    font-size: calc(var(--row-size) - 0.5px);
+  }
+
+  .person.big {
+    color: var(--ink-3);
+  }
+
+  .st {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 9px 14px;
+    border-top: 1px solid var(--divider, var(--rule));
+    color: var(--ink-2);
+  }
+
+  .st em {
+    margin-left: auto;
+    font-style: normal;
+    color: var(--ink-3);
+    font-size: calc(var(--row-size) - 0.5px);
+    white-space: nowrap;
+  }
+
+  .ic {
+    display: inline-flex;
+    color: var(--ink-3);
+  }
+
+  .ic.check {
+    color: var(--add);
+  }
+
+  .ic.turning,
+  .st[data-tone="accent"] .ic {
+    color: var(--accent);
+  }
+
+  .st[data-tone="warn"] .ic {
+    color: var(--dormant);
+  }
+
+  .bd {
+    margin: 0;
+    padding: 11px 14px 12px;
+    border-top: 1px solid var(--divider, var(--rule));
+    color: var(--ink-2);
+    line-height: 1.45;
+  }
+
+  .bd b {
+    font-weight: 600;
+    color: var(--ink);
+  }
+
+  .bd.bad {
+    color: var(--del);
+  }
+
+  .ft {
+    display: flex;
+    padding: 10px 14px 12px;
+    border-top: 1px solid var(--divider, var(--rule));
+  }
+
+  .btn {
+    flex: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    height: 30px;
+    padding: 0 12px;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    box-shadow: inset 0 0 0 1px var(--rule-strong);
+    font-family: var(--chrome);
+    font-size: var(--btn-size);
+    font-weight: var(--btn-weight);
+    color: var(--ink);
+    cursor: pointer;
+  }
+
+  .btn:hover {
+    background: color-mix(in srgb, var(--ink) 6%, transparent);
+  }
+
+  .btn.pri {
+    box-shadow: none;
+    background: var(--accent);
+    color: var(--on-accent, var(--surface));
+  }
+
+  .btn.pri:hover {
+    filter: brightness(1.06);
+  }
+
+  .menu {
+    display: flex;
+    flex-direction: column;
+    padding: 4px 0;
+    border-top: 1px solid var(--divider, var(--rule));
+  }
+
+  .mi {
+    display: flex;
+    align-items: center;
+    height: 30px;
+    padding: 0 14px;
+    border: 0;
+    background: none;
+    font: inherit;
+    text-align: left;
+    color: var(--ink);
+    cursor: pointer;
+  }
+
+  .mi:hover {
+    background: color-mix(in srgb, var(--paint-surface) 90%, var(--ink) 10%);
+  }
+
+  .mi kbd {
+    margin-left: auto;
+    font: calc(var(--row-size) - 1px) var(--chrome);
+    color: var(--ink-3);
+  }
+
+  .btn:focus-visible,
+  .mi:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+  }
+</style>

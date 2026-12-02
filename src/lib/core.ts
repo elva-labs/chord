@@ -2230,6 +2230,174 @@ export interface NotesKept {
   page: string | null;
 }
 
+/** The event the core tells a new account overview by. */
+export const ACCOUNT_CHANGED = "account_changed";
+
+/** Whether the Chord account's keys are held on this machine. `notHere`
+    is an account set up on another machine and not on this one; `none` an
+    account with no keys yet; `gone` an account reset elsewhere; `unknown`
+    an account not asked yet. */
+export type AccountKeys = "unknown" | "held" | "notHere" | "none" | "gone";
+
+/** Why the account's sync waits or stopped. */
+export type AccountReason =
+  | "offline"
+  | "signInRanOut"
+  | "removed"
+  | "upgrade"
+  | "newKeys"
+  | "keysNotHeld"
+  | "other";
+
+/** A name both this machine and the account hold with different content,
+    with both copies' fields as the record holds them. */
+export interface AccountClash {
+  kind: string;
+  id: string;
+  name: string;
+  here: Record<string, unknown>;
+  account: Record<string, unknown>;
+}
+
+/** Where the account's sync stands. `choosing` waits for the user: one
+    choice for the single records' `kinds`, a keep for each clash. Times
+    are milliseconds since the Unix epoch. */
+export type AccountSync =
+  | { state: "off" }
+  | { state: "starting" }
+  | { state: "choosing"; kinds: string[]; clashes: AccountClash[] }
+  | { state: "running" }
+  | { state: "waiting"; until: number; reason: AccountReason; error: string }
+  | { state: "stopped"; reason: AccountReason | null; error: string | null };
+
+/** A change from another machine waiting for the user's yes. `incoming` is
+    null for a removal; for plugins it is the set turned on. */
+export interface AccountWaiting {
+  kind: string;
+  id: string;
+  name: string | null;
+  from: string | null;
+  fromLabel: string | null;
+  at: number | null;
+  incoming: Record<string, unknown> | null;
+  here: Record<string, unknown> | null;
+  changed: string[];
+  digest: string;
+}
+
+/** A name made here and on another machine apart, merged by field. */
+export interface AccountMet {
+  kind: string;
+  id: string;
+  name: string;
+}
+
+/** A plugin on elsewhere and not installed here, offered to install by
+    hand: from `location` when the account names a place this machine
+    trusts, otherwise by id alone. */
+export interface AccountOfferedPlugin {
+  id: string;
+  location: string | null;
+  reference: string | null;
+}
+
+/** The parts of what syncs, each with its switch. */
+export type AccountSyncPart = "look" | "agentsAndPreferences";
+
+/** The Chord account on this machine, as the core tells it. */
+export interface AccountOverview {
+  /** Strictly increasing over the core's overviews, so the newest one
+      wins whichever way it reached the window. */
+  seq: number;
+  /** False until the core first read the keychain: whether anyone is
+      signed in is not known yet. */
+  loaded: boolean;
+  /** This machine has no keychain the core can keep a sign-in in. */
+  noKeychain: boolean;
+  signedIn: boolean;
+  signingIn: boolean;
+  login: string | null;
+  /** The GitHub display name, where the profile has one. */
+  name: string | null;
+  picture: string | null;
+  /** The name this machine takes in the account, as Keep both names a
+      copy after it. */
+  machineName: string;
+  keys: AccountKeys;
+  /** Why settling this machine's keys last failed; the core tries again. */
+  keysError: AccountReason | null;
+  signInRanOut: boolean;
+  sync: AccountSync;
+  /** When the account's changes were last read since the app started. */
+  lastSynced: number | null;
+  /** Kinds the account holds in a form only a newer Chord writes. */
+  newerKinds: string[];
+  styleTooLarge: boolean;
+  /** An epoch of keys the account has and this machine has not taken up. */
+  newKeysWanted: number | null;
+  waiting: AccountWaiting[];
+  met: AccountMet[];
+  offeredPlugins: AccountOfferedPlugin[];
+  switches: { look: boolean; agentsAndPreferences: boolean };
+}
+
+/** The overview of a machine in no account. */
+export const SIGNED_OUT: AccountOverview = {
+  seq: 0,
+  loaded: true,
+  noKeychain: false,
+  signedIn: false,
+  signingIn: false,
+  login: null,
+  name: null,
+  picture: null,
+  machineName: "this machine",
+  keys: "unknown",
+  keysError: null,
+  signInRanOut: false,
+  sync: { state: "off" },
+  lastSynced: null,
+  newerKinds: [],
+  styleTooLarge: false,
+  newKeysWanted: null,
+  waiting: [],
+  met: [],
+  offeredPlugins: [],
+  switches: { look: true, agentsAndPreferences: true },
+};
+
+/** One of the account's machines. Times are seconds since the Unix epoch;
+    a label that does not open is null. */
+export interface AccountMachine {
+  id: string;
+  label: string | null;
+  platform: "macos" | "linux" | "windows" | "unknown";
+  version: string;
+  registered: number;
+  lastSeen: number;
+  current: boolean;
+}
+
+/** How a sign-out went. `keyNotKept` refused it with nothing changed: the
+    account key may exist only on this machine. */
+export type AccountSignOut =
+  | { outcome: "signedOut"; removed: boolean; revoked: boolean }
+  | { outcome: "keyNotKept" };
+
+/** How an approval went: `applied` is false when the change no longer
+    waited, so nothing was laid here. */
+export interface AccountApproved {
+  applied: boolean;
+  overview: AccountOverview;
+}
+
+/** What the user keeps of one clash when joining. */
+export interface AccountKept {
+  kind: string;
+  id: string;
+  keep: "both" | "account" | "thisMachine";
+}
+
 /** The user's own stylesheet: its text, or none and why the one on disk
     is not handed over. */
 export interface UserStyles {
@@ -2746,6 +2914,30 @@ export interface Core {
   stylesSet(css: string): Promise<UserStyles>;
   /** The stylesheet changed, by a window or an edit to the file. */
   onStylesChanged(handler: (styles: UserStyles) => void): Promise<() => void>;
+  /** The Chord account on the machine the window runs on. */
+  accountOverview(): Promise<AccountOverview>;
+  /** Signs in, opening the sign-in page in the browser, and settles once
+      the browser comes back or the sign-in is cancelled. */
+  accountSignIn(): Promise<AccountOverview>;
+  accountSignInCancel(): Promise<void>;
+  accountSignOut(): Promise<AccountSignOut>;
+  accountMachines(): Promise<AccountMachine[]>;
+  /** Removes another machine, and answers the machines left. Refuses this
+      machine. */
+  accountMachineRemove(id: string): Promise<AccountMachine[]>;
+  accountSwitch(part: AccountSyncPart, on: boolean): Promise<AccountOverview>;
+  /** Answers the joining choice: `side` for the single records, and what
+      to keep of each clash, both kept for one left out. */
+  accountChoose(side: "account" | "thisMachine", kept: AccountKept[]): Promise<AccountOverview>;
+  /** Approving or declining a change that no longer waits answers the
+      overview as it is; an approval says whether it laid the change. */
+  accountApprove(kind: string, id: string, digest: string): Promise<AccountApproved>;
+  accountDecline(kind: string, id: string, digest: string): Promise<AccountOverview>;
+  /** Takes back the answer to the change of `digest`, which waits again. */
+  accountReopen(kind: string, id: string, digest: string): Promise<AccountOverview>;
+  accountMetDismiss(kind: string, id: string): Promise<AccountOverview>;
+  /** The account overview changed. */
+  onAccountChanged(handler: (overview: AccountOverview) => void): Promise<() => void>;
   /** The folders the app was asked to open from outside the window, from a
       terminal or a second launch, since it was last asked. */
   takeOpened(): Promise<string[]>;
@@ -3336,6 +3528,24 @@ const tauriCore: Core = {
       handler(event.payload),
     );
   },
+  accountOverview: () => invoke<AccountOverview>("account_overview"),
+  accountSignIn: () => invoke<AccountOverview>("account_sign_in"),
+  accountSignInCancel: () => invoke<void>("account_sign_in_cancel"),
+  accountSignOut: () => invoke<AccountSignOut>("account_sign_out"),
+  accountMachines: () => invoke<AccountMachine[]>("account_machines"),
+  accountMachineRemove: (id) => invoke<AccountMachine[]>("account_machine_remove", { id }),
+  accountSwitch: (part, on) => invoke<AccountOverview>("account_switch", { part, on }),
+  accountChoose: (side, kept) => invoke<AccountOverview>("account_choose", { side, kept }),
+  accountApprove: (kind, id, digest) =>
+    invoke<AccountApproved>("account_approve", { kind, id, digest }),
+  accountDecline: (kind, id, digest) =>
+    invoke<AccountOverview>("account_decline", { kind, id, digest }),
+  accountReopen: (kind, id, digest) =>
+    invoke<AccountOverview>("account_reopen", { kind, id, digest }),
+  accountMetDismiss: (kind, id) => invoke<AccountOverview>("account_met_dismiss", { kind, id }),
+  async onAccountChanged(handler) {
+    return listen<AccountOverview>(ACCOUNT_CHANGED, (event) => handler(event.payload));
+  },
   takeOpened: () => invoke<string[]>("take_opened"),
   async onOpenRequested(handler) {
     return listen("open_requested", () => handler());
@@ -3813,6 +4023,43 @@ const detachedCore: Core = {
     throw new Error("no core");
   },
   async onStylesChanged() {
+    return () => {};
+  },
+  async accountOverview() {
+    return SIGNED_OUT;
+  },
+  async accountSignIn() {
+    throw new Error("no core to sign in with");
+  },
+  async accountSignInCancel() {},
+  async accountSignOut() {
+    return { outcome: "signedOut", removed: false, revoked: false };
+  },
+  async accountMachines() {
+    return [];
+  },
+  async accountMachineRemove() {
+    throw new Error("no core");
+  },
+  async accountSwitch() {
+    throw new Error("no core");
+  },
+  async accountChoose() {
+    throw new Error("no core");
+  },
+  async accountApprove() {
+    throw new Error("no core");
+  },
+  async accountDecline() {
+    throw new Error("no core");
+  },
+  async accountReopen() {
+    throw new Error("no core");
+  },
+  async accountMetDismiss() {
+    throw new Error("no core");
+  },
+  async onAccountChanged() {
     return () => {};
   },
   async takeOpened() {

@@ -208,7 +208,7 @@
       "knowsSubagents": false,
       "titleFromTerminal": false,
       "commands": true,
-      "compactsWhenAsked": false,
+      "compactsWhenAsked": true,
       "compactsAtFigure": false,
       "messageClosesQuestions": false,
       "turnModels": true,

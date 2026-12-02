@@ -2664,3 +2664,55 @@ fn real_agy_takes_a_turn_and_closes() {
                 .contains("pong")));
     assert_eq!(h.stop()["clean"], true);
 }
+
+#[test]
+fn a_message_sent_while_a_compaction_goes_waits_for_it_and_goes_after() {
+    // `agy` says nothing while it summarises, and answers the prompt once
+    // the summary is done.
+    let scenario = [
+        opened(),
+        prompted(),
+        stopped(PROMPT, "end_turn"),
+        prompted(),
+        "sleep 1".to_string(),
+        format!(
+            r#"say {{"jsonrpc":"2.0","result":{{"stopReason":"end_turn","usage":{{"inputTokens":2995,"outputTokens":280}}}},"id":{SECOND_PROMPT}}}"#
+        ),
+        prompted(),
+        stopped(SECOND_PROMPT + 1, "end_turn"),
+        closed(),
+    ]
+    .join("\n");
+    let h = begin("compact-then-message", &scenario);
+    h.until_type("ready");
+    h.send("Remember PLUM");
+    h.until_type("turnEnded");
+    control(&h.sessions, &h.id, &Control::Compact { instructions: None }).unwrap();
+    let after = h.send("What was the word?");
+    h.until(|event| event["message"] == after.as_str() && event["state"] == "queued");
+    h.until(|event| event["type"] == "turnStarted" && event["messages"] == json!([after]));
+    let all = h.until_type("turnEnded");
+    let compacted = all
+        .iter()
+        .position(|event| event["type"] == "compacted")
+        .expect("compacted");
+    let next = all
+        .iter()
+        .position(|event| event["type"] == "turnStarted" && event["messages"] == json!([after]))
+        .unwrap();
+    assert!(compacted < next, "{all:#?}");
+    assert_eq!(of_type(&all, "compacting").len(), 1);
+    assert!(
+        !all.iter()
+            .any(|event| event["message"] == after.as_str() && event["state"] == "dropped"),
+        "{all:#?}"
+    );
+    let prompts = h.sent("session/prompt");
+    assert_eq!(prompts.len(), 3);
+    assert_eq!(prompts[1]["params"]["prompt"][0]["text"], "/compact");
+    assert_eq!(
+        prompts[2]["params"]["prompt"][0]["text"],
+        "What was the word?"
+    );
+    h.stop();
+}

@@ -525,7 +525,7 @@ window does not follow, so a Codex session shows none either.
 
 ## Accounts
 
-With accounts named in the [settings](settings.md#accounts), a project
+With accounts named in the [settings](settings.md#agent-accounts), a project
 runs under one of them, and its header carries the account's name as a tag
 when that is not the harnesses' own. A new session's line in the palette
 then names the account it starts under, and Change asks for the account
@@ -823,7 +823,10 @@ nothing is fetched and no file of the project is read; any other shows as the
 text of its tag. A tag that is not one of these, or that carries anything more
 than they need, shows as the text it is, so a script, a style, a frame, a form
 or an event handler never runs, and HTML cannot make a code block's Copy or a
-command's Run. A link, in HTML or Markdown, is drawn only to an `http` or
+command's Run. A comment is left out, as a browser leaves it out, so a marker
+an agent writes for itself, such as the one Antigravity CLI ends a finished
+goal with, does not show; while the words stream in, a comment not yet closed
+is held back. A comment in a presented document shows as its letters. A link, in HTML or Markdown, is drawn only to an `http` or
 `https` address and says where it goes; any other Markdown link, an email
 address or a place in the text among them, shows as its words, and in HTML as
 the text of its tag. A `div`, a fold or preformatted text the agent opened
@@ -1255,9 +1258,17 @@ conversation is compacted through the harness's own compaction, with any
 words after the command for the summary to keep, and while a turn runs the
 composer says it waits for the turn to end. A compaction that fails says
 so in the thread, with the harness's reason, and words that could not be
-sent to compact go back in the composer. Antigravity CLI is not asked to
-compact: it compacts by itself, and its own compact command, which it
-lists, goes to it as any of its commands does.
+sent to compact go back in the composer. A compaction stopped with Esc is
+told as one that ended without compacting, though the harness may have
+finished its summary before the stop reached it. Antigravity CLI is asked
+by sending it its own compact command alone, which takes no words after
+it. It is asked only between turns, since a prompt sent while a turn runs
+goes into that turn, and only once the conversation has a turn done
+behind it, since in an empty conversation it hands the command to the
+model as words. A run that resumes a conversation nothing was said in has
+none until a turn of its own is done. A compact asked at any of these
+times is refused with the reason. A message sent while the compaction
+runs waits for it.
 
 An `@` typed at the start of the composer or after a space opens the
 project's files in the same kind of menu: the changed files first, with
@@ -1347,7 +1358,8 @@ goes on.
 A session at rest goes back to before one of the user's own messages, as
 [sessions in Chord](../integrated.md#going-back) describes, where its
 harness can go back; Antigravity CLI cannot, so its conversations offer
-none of what follows. Esc twice within a
+none of what follows, and Esc twice in its empty composer says for a few
+seconds, or until the next key, that going back is not available for it. Esc twice within a
 moment in its empty composer, or Go back to an earlier message in the
 palette, opens a list over the composer of the user's own messages the
 harness keeps, oldest first, with the newest marked; a first Esc says what a

@@ -1,5 +1,6 @@
 <script lang="ts">
   import HooksNotice from "$lib/components/HooksNotice.svelte";
+  import AccountOffer from "$lib/components/AccountOffer.svelte";
   import WorkflowTagButton from "$lib/components/WorkflowTagButton.svelte";
   import RunChip from "$lib/components/RunChip.svelte";
   import { onMount, tick, untrack } from "svelte";
@@ -245,6 +246,7 @@
       </p>
     {/if}
     <HooksNotice />
+    <AccountOffer />
     <!-- Every session that has started stays mounted. Only the active one
          is visible: a terminal stays laid out, so its PTY keeps its size
          and coming back to it costs no reflow, and a conversation is out

@@ -2486,6 +2486,120 @@ async fn styles_set(core: State<'_, Arc<Core>>, css: String) -> Result<Value, St
     blocking(move || core.styles_set(&css).and_then(value)).await
 }
 
+/// The Chord account on this machine, as the window shows it. Never
+/// routed: the account is this machine's, like the settings.
+#[tauri::command]
+async fn account_overview(core: State<'_, Arc<Core>>) -> Result<Value, String> {
+    let core = Arc::clone(&core);
+    blocking(move || value(core.account()?.overview())).await
+}
+
+/// Signs this machine in, opening the sign-in page in the user's browser,
+/// and waits for the browser to come back or the sign-in to be cancelled.
+#[tauri::command]
+async fn account_sign_in(app: AppHandle, core: State<'_, Arc<Core>>) -> Result<Value, String> {
+    use tauri_plugin_opener::OpenerExt;
+    let core = Arc::clone(&core);
+    blocking(move || {
+        let opened = core.account()?.sign_in(|link| {
+            if let Err(error) = app.opener().open_url(link, None::<&str>) {
+                eprintln!("account sign-in: {error}");
+            }
+        });
+        value(opened?)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn account_sign_in_cancel(core: State<'_, Arc<Core>>) -> Result<(), String> {
+    core.account()?.cancel_sign_in();
+    Ok(())
+}
+
+#[tauri::command]
+async fn account_sign_out(core: State<'_, Arc<Core>>) -> Result<Value, String> {
+    let core = Arc::clone(&core);
+    blocking(move || value(core.account()?.sign_out()?)).await
+}
+
+#[tauri::command]
+async fn account_machines(core: State<'_, Arc<Core>>) -> Result<Value, String> {
+    let core = Arc::clone(&core);
+    blocking(move || value(core.account()?.machines()?)).await
+}
+
+#[tauri::command]
+async fn account_machine_remove(core: State<'_, Arc<Core>>, id: String) -> Result<Value, String> {
+    let core = Arc::clone(&core);
+    blocking(move || value(core.account()?.remove_machine(&id)?)).await
+}
+
+#[tauri::command]
+async fn account_switch(
+    core: State<'_, Arc<Core>>,
+    part: chord_core::account_here::SyncPart,
+    on: bool,
+) -> Result<Value, String> {
+    let core = Arc::clone(&core);
+    blocking(move || value(core.account()?.switch(part, on)?)).await
+}
+
+#[tauri::command]
+async fn account_choose(
+    core: State<'_, Arc<Core>>,
+    side: chord_core::account_here::Side,
+    kept: Vec<chord_core::account_here::Kept>,
+) -> Result<Value, String> {
+    let core = Arc::clone(&core);
+    blocking(move || value(core.account()?.choose(side, &kept)?)).await
+}
+
+#[tauri::command]
+async fn account_approve(
+    core: State<'_, Arc<Core>>,
+    kind: String,
+    id: String,
+    digest: String,
+) -> Result<Value, String> {
+    let core = Arc::clone(&core);
+    blocking(move || value(core.account()?.approve(&kind, &id, &digest)?)).await
+}
+
+#[tauri::command]
+async fn account_decline(
+    core: State<'_, Arc<Core>>,
+    kind: String,
+    id: String,
+    digest: String,
+) -> Result<Value, String> {
+    let core = Arc::clone(&core);
+    blocking(move || value(core.account()?.decline(&kind, &id, &digest)?)).await
+}
+
+/// Takes back an approval or decline given since Settings opened, so the
+/// change waits again.
+#[tauri::command]
+async fn account_reopen(
+    core: State<'_, Arc<Core>>,
+    kind: String,
+    id: String,
+    digest: String,
+) -> Result<Value, String> {
+    let core = Arc::clone(&core);
+    blocking(move || value(core.account()?.reopen(&kind, &id, &digest)?)).await
+}
+
+#[tauri::command]
+async fn account_met_dismiss(
+    core: State<'_, Arc<Core>>,
+    kind: String,
+    id: String,
+) -> Result<Value, String> {
+    let core = Arc::clone(&core);
+    blocking(move || value(core.account()?.dismiss_met(&kind, &id)?)).await
+}
+
 /// The plugin sources on this machine, with their plugins and states.
 #[tauri::command]
 async fn plugin_sources(core: State<'_, Arc<Core>>) -> Result<Value, String> {
@@ -2882,6 +2996,10 @@ pub fn run() {
             if let Err(error) = core.watch_settings() {
                 eprintln!("settings: {error}");
             }
+            match core.account() {
+                Ok(account) => account.launch(),
+                Err(error) => eprintln!("account: {error}"),
+            }
             let local_daemon = Arc::new(ssh::LocalDaemon::default());
             if let Some(moved) = &moved {
                 // The entries the move renamed run the daemon under its new
@@ -2923,6 +3041,15 @@ pub fn run() {
         .on_window_event(|window, event| {
             leaving::on_window_event(window, event);
             welcome::on_window_event(window, event);
+            if let tauri::WindowEvent::Focused(true) = event {
+                // The account's changes are read when the window comes
+                // forward.
+                if let Some(core) = window.app_handle().try_state::<Arc<Core>>() {
+                    if let Ok(account) = core.account() {
+                        account.focused();
+                    }
+                }
+            }
         })
         .invoke_handler(tauri::generate_handler![
             setup_checks,
@@ -3011,6 +3138,18 @@ pub fn run() {
             settings_hand_over,
             styles_get,
             styles_set,
+            account_overview,
+            account_sign_in,
+            account_sign_in_cancel,
+            account_sign_out,
+            account_machines,
+            account_machine_remove,
+            account_switch,
+            account_choose,
+            account_approve,
+            account_decline,
+            account_reopen,
+            account_met_dismiss,
             plugin_sources,
             plugin_add,
             plugin_fetch,
