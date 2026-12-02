@@ -2480,7 +2480,15 @@ export async function installFakeCore(
           });
           return heldAccount.overview;
         },
-        accountMetDismiss: async () => heldAccount.overview,
+        accountMetDismiss: async (kind: string, id: string) => {
+          accountCalls.push(["metDismiss", kind, id]);
+          const met = heldAccount.overview.met as { kind: string; id: string }[];
+          heldAccount.set({
+            ...heldAccount.overview,
+            met: met.filter((item) => item.kind !== kind || item.id !== id),
+          });
+          return heldAccount.overview;
+        },
         onAccountChanged: async (handler: (overview: unknown) => void) => {
           heldAccount.handler = handler;
           return () => {};

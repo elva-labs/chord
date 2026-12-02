@@ -29,6 +29,15 @@ vi.mock("$lib/core", async (original) => ({
       calls.push(["decline", kind, id]);
       return without(kind, id);
     },
+    accountMetDismiss: async (kind: string, id: string) => {
+      calls.push(["metDismiss", kind, id]);
+      return { ...chordAccount.overview, met: chordAccount.overview.met.filter((met) => met.id !== id) };
+    },
+    pluginAdd: async (location: string, reference: string | null) => {
+      calls.push(["pluginAdd", location, reference]);
+      if (!location.includes("good")) throw new Error("repository not found");
+      return { id: "s", kind: "git", location, reference, commit: "c", newer: null, error: null, known: false, plugins: [] };
+    },
   }),
 }));
 
@@ -163,5 +172,47 @@ describe("the offer over the session", () => {
     await fireEvent.click(screen.getByTestId("account-offer-later"));
     expect(screen.queryByTestId("account-offer")).toBeNull();
     expect(settings.open).toBe(false);
+  });
+});
+
+describe("names merged, and plugins on elsewhere", () => {
+  it("says a name made on two machines apart was merged, until dismissed", async () => {
+    adoptOverview(signedIn({ met: [{ kind: "agent", id: "r", name: "Reviewer" }] }));
+    render(ChordAccountTab);
+    const row = screen.getByTestId("met-row");
+    expect(row).toHaveTextContent("Reviewer");
+    expect(row).toHaveTextContent("Made on two machines apart, and merged into one.");
+    await fireEvent.click(screen.getByTestId("met-dismiss"));
+    expect(calls).toEqual([["metDismiss", "agent", "r"]]);
+    expect(screen.queryByTestId("account-met")).toBeNull();
+  });
+
+  it("offers plugins to install by hand, from where the account says they come", async () => {
+    adoptOverview(
+      signedIn({
+        offeredPlugins: [
+          { id: "tools/lint", location: "https://good.example/tools", reference: "main" },
+          { id: "own/notes", location: null, reference: null },
+        ],
+      }),
+    );
+    render(ChordAccountTab);
+    const rows = screen.getAllByTestId("offered-plugin");
+    expect(rows[0]).toHaveTextContent("lint");
+    expect(rows[0]).toHaveTextContent("https://good.example/tools at main");
+    expect(within(rows[1]).queryByTestId("offered-install")).toBeNull();
+    expect(within(rows[1]).getByTestId("offered-not-found")).toHaveTextContent(
+      "own/notes is not found where Chord can fetch it.",
+    );
+    await fireEvent.click(within(rows[0]).getByTestId("offered-install"));
+    expect(calls).toEqual([["pluginAdd", "https://good.example/tools", "main"]]);
+    expect(screen.queryByTestId("offered-error")).toBeNull();
+  });
+
+  it("says why a plugin could not be installed", async () => {
+    adoptOverview(signedIn({ offeredPlugins: [{ id: "tools/lint", location: "https://bad.example", reference: null }] }));
+    render(ChordAccountTab);
+    await fireEvent.click(screen.getByTestId("offered-install"));
+    expect(await screen.findByTestId("offered-error")).toHaveTextContent("repository not found");
   });
 });

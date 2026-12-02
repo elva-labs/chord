@@ -8,6 +8,8 @@
     chordAccount,
     loadMachines,
     machineLine,
+    dismissMet,
+    installOffered,
     newerParts,
     openJoining,
     removeMachine,
@@ -22,6 +24,7 @@
   import AccountGlyph from "./AccountGlyph.svelte";
   import AccountPicture from "./AccountPicture.svelte";
   import AccountWaitingList from "./AccountWaitingList.svelte";
+  import { KIND_NAMES, pluginName } from "$lib/accountChanges";
 
   /**
    * The Settings page of the Chord account: the account card, the changes
@@ -181,6 +184,33 @@
     {/if}
   </div>
 
+  {#if overview.signedIn && overview.met.length > 0}
+    <div class="s-grp" data-testid="account-met">
+      <div class="s-card">
+        {#each overview.met as met (`${met.kind}:${met.id}`)}
+          <div class="s-row" data-testid="met-row" data-kind={met.kind}>
+            <span class="who">
+              <span class="ic info"><AccountGlyph name="info" size={14} /></span>
+              <span class="s-name"
+                ><span
+                  >{met.name}<span class="kind">{KIND_NAMES[met.kind] ?? met.kind}</span></span
+                ><small
+                  >Made on two machines apart, and merged into one. Where both changed the same part, the newer one
+                  is kept.</small
+                ></span
+              >
+            </span>
+            <div class="s-ctl">
+              <button class="s-quiet" onclick={() => void dismissMet(met.kind, met.id)} data-testid="met-dismiss"
+                >OK</button
+              >
+            </div>
+          </div>
+        {/each}
+      </div>
+    </div>
+  {/if}
+
   {#if overview.signedIn}
     <AccountWaitingList {now} />
   {/if}
@@ -234,6 +264,47 @@
       <p class="s-after" data-testid="chord-account-locked">
         All of it is locked on this machine before it leaves. Chord's server cannot read it.
       </p>
+    </div>
+  {/if}
+
+  {#if overview.signedIn && overview.offeredPlugins.length > 0}
+    <div class="s-grp" data-testid="account-offered">
+      <div class="s-head">
+        <h3 class="s-title">On your other machines</h3>
+        <span class="s-hint">Plugins to install by hand</span>
+      </div>
+      <div class="s-card">
+        {#each overview.offeredPlugins as plugin (plugin.id)}
+          <div class="s-row" data-testid="offered-plugin" data-plugin={plugin.id}>
+            <span class="s-name"
+              ><span>{pluginName(plugin.id)}</span>
+              {#if plugin.location !== null}
+                <small class="where">{plugin.location}{plugin.reference === null ? "" : ` at ${plugin.reference}`}</small>
+              {:else}
+                <small data-testid="offered-not-found"
+                  >{plugin.id} is not found where Chord can fetch it. Install it from where you got it.</small
+                >
+              {/if}</span
+            >
+            {#if plugin.location !== null}
+              <div class="s-ctl">
+                <button
+                  class="s-btn"
+                  disabled={chordAccount.installing !== null}
+                  onclick={() => void installOffered(plugin)}
+                  data-testid="offered-install"
+                  >{chordAccount.installing === plugin.id ? "Installing" : "Install"}</button
+                >
+              </div>
+            {/if}
+          </div>
+        {/each}
+      </div>
+      {#if chordAccount.installError !== null}
+        <p class="s-after bad" data-testid="offered-error">{chordAccount.installError}</p>
+      {:else}
+        <p class="s-after">Turned on elsewhere and not installed here. Plugins run code of their own, so each is yours to add.</p>
+      {/if}
     </div>
   {/if}
 
@@ -361,6 +432,30 @@
 
   .ic.turning {
     color: var(--accent);
+  }
+
+  .ic.info {
+    flex: none;
+    color: var(--accent);
+  }
+
+  .kind {
+    display: inline-flex;
+    align-items: center;
+    height: 17px;
+    margin-left: 8px;
+    padding: 0 5px;
+    border: 1px solid var(--rule-strong, var(--rule));
+    border-radius: var(--radius-tag, 4px);
+    font-size: 10.5px;
+    vertical-align: 1px;
+    color: var(--ink-3);
+  }
+
+  small.where {
+    font-family: var(--mono);
+    font-size: 11.5px;
+    overflow-wrap: anywhere;
   }
 
   .s-line.end {

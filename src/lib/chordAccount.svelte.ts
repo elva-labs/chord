@@ -4,10 +4,12 @@ import {
   type AccountOverview,
   type AccountSignOut,
   type AccountKept,
+  type AccountOfferedPlugin,
   type AccountSyncPart,
   type AccountWaiting,
 } from "$lib/core";
 import { openChordAccount } from "$lib/settings.svelte";
+import { addSource, plugins } from "$lib/plugins.svelte";
 
 /**
  * The Chord account on this machine, as the core tells it.
@@ -71,6 +73,10 @@ export const chordAccount = $state({
   choosing: false,
   /** Why the joining choice did not go through. */
   joinError: null as string | null,
+  /** The plugin from another machine being installed. */
+  installing: null as string | null,
+  /** Why the last plugin from another machine could not be installed. */
+  installError: null as string | null,
 });
 
 /** A change from another machine the user answered: what it was, whether
@@ -608,6 +614,30 @@ export function thisMachineName(): string {
   return chordAccount.machines?.find((machine) => machine.current)?.label ?? "this machine";
 }
 
+/** Forgets a name made on two machines apart once the user read that it
+    was merged. */
+export async function dismissMet(kind: string, id: string) {
+  chordAccount.error = null;
+  try {
+    adoptOverview(await core().accountMetDismiss(kind, id));
+  } catch (error) {
+    chordAccount.error = message(error);
+  }
+}
+
+/** Installs a plugin on another machine from where the account says it
+    comes. The core offers it no more once it is here. */
+export async function installOffered(plugin: AccountOfferedPlugin) {
+  if (plugin.location === null) return;
+  chordAccount.installError = null;
+  chordAccount.installing = plugin.id;
+  try {
+    if (!(await addSource(plugin.location, plugin.reference))) chordAccount.installError = plugins.error;
+  } finally {
+    chordAccount.installing = null;
+  }
+}
+
 /** The offer's "Look at them": the list, on the Chord account page. */
 export function lookAtWaiting() {
   offerTold();
@@ -629,4 +659,6 @@ export function reset() {
   chordAccount.joining = false;
   chordAccount.choosing = false;
   chordAccount.joinError = null;
+  chordAccount.installing = null;
+  chordAccount.installError = null;
 }
