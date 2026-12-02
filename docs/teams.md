@@ -224,7 +224,11 @@ changes, a change it covered moves on, or a folder it did not cover is
 judged, the gate stands as its verdicts have it, Out of date while it
 holds, and says the waiver was for an earlier plan or change. Building or
 handing over is held again until the gate is approved or the user waives
-it again. A waiver given before anything changed covers only that. A
+it again. A waiver given before anything changed covers only that. The
+window sends what it showed with the waiver, the plan's hash and the
+change in each folder, and a waiver is refused when the plan or a change
+the gate judges is no longer what was shown: the window reads the run
+again and says the work changed, so the user looks again first. A
 waiver recorded by a Chord from before waivers named what they cover
 covers nothing, and a Chord from before reads a waiver given since as
 none.

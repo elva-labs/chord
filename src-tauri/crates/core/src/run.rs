@@ -316,6 +316,30 @@ pub struct Waiver {
     pub covers: Vec<Covered>,
 }
 
+/// What the user was shown of a run when waiving one of its gates: the
+/// plan's hash, and the hash of the change in each folder, none where it
+/// could not be read.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Seen {
+    #[serde(default)]
+    pub plan: Option<String>,
+    #[serde(default)]
+    pub changes: Vec<SeenChange>,
+}
+
+/// The change the user was shown in one folder.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SeenChange {
+    pub folder: PathBuf,
+    pub change: Option<String>,
+}
+
+/// Why a waiver is refused when the run moved on from what the user was
+/// shown.
+pub const WORK_CHANGED: &str = "The work changed since the gates were read, so the gate is not waived. Look at it again, and waive it again if it still should pass.";
+
 /// One thing a waiver was given for: the plan by its hash, none while no
 /// plan was written, or with a folder, the change there by its hash, or
 /// its tree, counted from `base`, none while neither could be read.
@@ -607,6 +631,21 @@ pub struct State {
 }
 
 impl State {
+    /// What the user is shown of the run, which a waiver names.
+    pub fn seen(&self) -> Seen {
+        Seen {
+            plan: self.plan.as_ref().map(|plan| plan.hash.clone()),
+            changes: self
+                .places
+                .iter()
+                .map(|place| SeenChange {
+                    folder: place.folder.clone(),
+                    change: place.change.clone().ok(),
+                })
+                .collect(),
+        }
+    }
+
     /// The places a gate on the change is judged in; see
     /// [`judged_places`].
     pub(crate) fn judged(&self) -> Vec<&Place> {
@@ -1829,9 +1868,16 @@ pub fn gate_add(
 
 /// The user's waiver of one of the run's gates, with why. It covers what
 /// the gate judges as the run stands now: the plan, or the change in each
-/// place a gate on the change is judged in. Waiving a gate again replaces
-/// its waiver.
-pub fn waive(home: &Path, lead: &str, gate: i64, reason: &str) -> Result<Waiver, String> {
+/// place a gate on the change is judged in. It is refused when that is
+/// not what `seen` says the user was shown: the plan, or in each of those
+/// places, the change. Waiving a gate again replaces its waiver.
+pub fn waive(
+    home: &Path,
+    lead: &str,
+    gate: i64,
+    reason: &str,
+    seen: &Seen,
+) -> Result<Waiver, String> {
     let reason = reason.trim();
     if reason.is_empty() {
         return Err("A waiver says why.".into());
@@ -1861,6 +1907,17 @@ pub fn waive(home: &Path, lead: &str, gate: i64, reason: &str) -> Result<Waiver,
             })
             .collect(),
     };
+    let shown = match when {
+        When::Plan => seen.plan == now_state.plan.as_ref().map(|plan| plan.hash.clone()),
+        When::Change => now_state.judged().iter().all(|place| {
+            seen.changes.iter().any(|one| {
+                same(&one.folder, &place.folder) && one.change == place.change.clone().ok()
+            })
+        }),
+    };
+    if !shown {
+        return Err(WORK_CHANGED.into());
+    }
     let runs = Runs::existing(home)?.ok_or("That lead has no run.")?;
     runs.at_once(|runs| {
         runs.run(lead)?.ok_or("That lead has no run.")?;

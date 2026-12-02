@@ -1952,6 +1952,14 @@ export interface RunWaiver {
   at: number;
 }
 
+/** What the window showed of a run when the user waived one of its gates:
+    the plan's hash, and the change in each folder, null where it could not
+    be read. The core refuses the waiver when the run moved on from it. */
+export interface RunSeen {
+  plan: string | null;
+  changes: { folder: string; change: string | null }[];
+}
+
 /** The lead's keep of an approval that went out of date in one place, for
     the change there as it was kept. */
 export interface RunKeep {
@@ -2582,8 +2590,10 @@ export interface Core {
   runState(project: string, token: string): Promise<RunState | null>;
   /** The user's waiver of a gate of the run the session with this token
       is in, with why, for the plan or the change as it stands now. A
-      reason is required; a gate already waived takes the new one. */
-  runWaive(project: string, token: string, gate: number, reason: string): Promise<RunWaiver>;
+      reason is required; a gate already waived takes the new one. `seen`
+      is what the window showed of the run; the waiver is refused when the
+      plan or a change the gate judges moved on from it. */
+  runWaive(project: string, token: string, gate: number, reason: string, seen: RunSeen): Promise<RunWaiver>;
   /** Something was written to a team's run that can change how its gates
       stand, named by its lead's token: read it again with `runState`. A
       change to the files is not told; it shows on the next read. */
@@ -3229,8 +3239,8 @@ const tauriCore: Core = {
   teamCheck: (project, draft, editing, folders) =>
     invoke<TeamProblem[]>("team_check", { project, draft, editing, folders }),
   runState: (project, token) => invoke<RunState | null>("run_state", { project, token }),
-  runWaive: (project, token, gate, reason) =>
-    invoke<RunWaiver>("run_waive", { project, token, gate, reason }),
+  runWaive: (project, token, gate, reason, seen) =>
+    invoke<RunWaiver>("run_waive", { project, token, gate, reason, seen }),
   async onRunChanged(handler) {
     return listen<{ lead: string }>("run_changed", (event) => handler(event.payload));
   },

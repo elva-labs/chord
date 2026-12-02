@@ -106,6 +106,15 @@ fn given(
     }
 }
 
+/// The user's waiver of gate `gate` of the lead's run, given on what the
+/// run shows now.
+pub(crate) fn waived(home: &Path, gate: i64, reason: &str) -> Result<Waiver, String> {
+    let seen = state(home, "lead")?
+        .map(|now| now.seen())
+        .unwrap_or_default();
+    waive(home, "lead", gate, reason, &seen)
+}
+
 fn standing(home: &Path, who: &str, when: When) -> GateState {
     state(home, "lead")
         .unwrap()
@@ -134,7 +143,7 @@ fn a_lead_begun_again_with_its_runs_team_keeps_the_run_and_with_another_begins_a
     went_on(home.path(), "dev", JOINED).unwrap();
     went_on(home.path(), "dev", FRESH).unwrap();
     plan(home.path(), "lead", "Fix it.", &[]).unwrap();
-    waive(home.path(), "lead", 1, "Checked it myself.").unwrap();
+    waived(home.path(), 1, "Checked it myself.").unwrap();
     let again = begin(home.path(), "lead", &team(QUICK_FIX), &dir).unwrap();
     assert_eq!(again.team.name, QUICK_FIX);
     let kept = state(home.path(), "lead").unwrap().unwrap();
@@ -655,11 +664,11 @@ fn asking_for_changes_says_what_and_waits_for_the_user_after_its_rounds() {
     assert!(refused.contains("waits for the user"), "{refused}");
 
     assert_eq!(
-        waive(home.path(), "lead", 1, " ").unwrap_err(),
+        waived(home.path(), 1, " ").unwrap_err(),
         "A waiver says why."
     );
-    assert!(waive(home.path(), "lead", 9, "No.").is_err());
-    waive(home.path(), "lead", 1, "Checked it myself.").unwrap();
+    assert!(waived(home.path(), 9, "No.").is_err());
+    waived(home.path(), 1, "Checked it myself.").unwrap();
     let state_now = state(home.path(), "lead").unwrap().unwrap();
     assert_eq!(state_now.gates[0].standing, Standing::Waived);
     assert_eq!(state_now.handing_over_held(), None);
@@ -809,7 +818,7 @@ fn a_held_lead_goes_on_and_a_hand_over_is_refused_until_the_gates_pass() {
     );
     assert!(command_held(home.path(), "lead", "git push").is_some());
 
-    waive(home.path(), "lead", 1, "Checked it myself.").unwrap();
+    waived(home.path(), 1, "Checked it myself.").unwrap();
     assert_eq!(stop_held(home.path(), "lead"), None);
     let uncommitted = command_held(home.path(), "lead", "git push").unwrap();
     assert!(
@@ -1820,7 +1829,7 @@ fn an_ended_run_holds_nothing_and_its_lead_started_again_with_the_team_reopens_i
     let (home, dir) = started("end", QUICK_FIX, &[("dev", "Developer", false)]);
     plan(home.path(), "lead", "Fix it.", &[]).unwrap();
     assert!(command_held(home.path(), "lead", "git push").is_some());
-    waive(home.path(), "lead", 1, "Checked it myself.").unwrap();
+    waived(home.path(), 1, "Checked it myself.").unwrap();
     // A member's end ends nothing.
     assert!(!end(home.path(), "dev").unwrap());
     assert!(end(home.path(), "lead").unwrap());
@@ -3238,7 +3247,7 @@ fn no_approval_is_kept_that_was_never_given_was_kept_once_asked_for_changes_or_w
         kept(home.path(), "Tested.").unwrap_err(),
         "Reviewer's gate asked for changes as many times as its rounds and waits for the user, so the lead keeps none of it."
     );
-    waive(home.path(), "lead", 1, "Checked it myself.").unwrap();
+    waived(home.path(), 1, "Checked it myself.").unwrap();
     assert_eq!(
         kept(home.path(), "Tested.").unwrap_err(),
         "The user waived Reviewer's gate, so there is nothing to keep."
@@ -3790,7 +3799,7 @@ fn a_waiver_covers_the_change_it_was_given_for_and_a_new_commit_holds_again() {
     let (home, dir) = started("waive-commit", QUICK_FIX, &[("rev", "Reviewer", true)]);
     write(&dir, "src/main.rs", "fn main() { one() }\n");
     commit(&dir);
-    waive(home.path(), "lead", 1, "Checked it myself.").unwrap();
+    waived(home.path(), 1, "Checked it myself.").unwrap();
     assert_eq!(reviewer(home.path()).standing, Standing::Waived);
     assert_eq!(command_held(home.path(), "lead", "git push"), None);
 
@@ -3825,7 +3834,7 @@ fn a_waiver_does_not_cover_a_folder_that_joins_the_run_after_it() {
     let (home, dir) = started("waive-folder", QUICK_FIX, &[("rev", "Reviewer", true)]);
     write(&dir, "src/main.rs", "fn main() { lead() }\n");
     commit(&dir);
-    waive(home.path(), "lead", 1, "Checked it myself.").unwrap();
+    waived(home.path(), 1, "Checked it myself.").unwrap();
     assert_eq!(reviewer(home.path()).standing, Standing::Waived);
 
     let tree_dir = worktree(&dir, "joined");
@@ -3851,7 +3860,7 @@ fn a_waiver_does_not_cover_a_folder_that_joins_the_run_after_it() {
         .all(|place| place.reason.starts_with(EARLIER)));
     assert!(command_held(home.path(), "dev", "git push origin joined").is_some());
 
-    waive(home.path(), "lead", 1, "Both checked.").unwrap();
+    waived(home.path(), 1, "Both checked.").unwrap();
     assert_eq!(reviewer(home.path()).standing, Standing::Waived);
     assert_eq!(
         command_held(home.path(), "dev", "git push origin joined"),
@@ -3862,7 +3871,7 @@ fn a_waiver_does_not_cover_a_folder_that_joins_the_run_after_it() {
 #[test]
 fn a_waiver_given_before_anything_changed_covers_only_that_and_a_new_one_covers_the_change() {
     let (home, dir) = started("waive-empty", QUICK_FIX, &[("rev", "Reviewer", true)]);
-    waive(home.path(), "lead", 1, "Nothing to review yet.").unwrap();
+    waived(home.path(), 1, "Nothing to review yet.").unwrap();
     assert_eq!(reviewer(home.path()).standing, Standing::Waived);
 
     write(&dir, "src/main.rs", "fn main() { first() }\n");
@@ -3872,7 +3881,7 @@ fn a_waiver_given_before_anything_changed_covers_only_that_and_a_new_one_covers_
     commit(&dir);
     assert!(command_held(home.path(), "lead", "git push").is_some());
 
-    waive(home.path(), "lead", 1, "Checked it myself.").unwrap();
+    waived(home.path(), 1, "Checked it myself.").unwrap();
     let gate = reviewer(home.path());
     assert_eq!(gate.standing, Standing::Waived);
     assert_eq!(gate.waiver.unwrap().reason, "Checked it myself.");
@@ -3895,7 +3904,7 @@ fn a_waiver_on_the_plan_covers_the_plan_it_was_given_for() {
     let id = standing(home.path(), "Security reviewer", When::Plan)
         .gate
         .id;
-    waive(home.path(), "lead", id, "Planned it myself.").unwrap();
+    waived(home.path(), id, "Planned it myself.").unwrap();
     assert_eq!(
         state(home.path(), "lead").unwrap().unwrap().building_held(),
         None
@@ -3927,6 +3936,78 @@ fn a_waiver_recorded_without_what_it_covers_covers_nothing() {
     assert_eq!(gate.standing, Standing::OutOfDate);
     assert!(gate.reason.starts_with(EARLIER), "{}", gate.reason);
     assert_eq!(gate.waiver.unwrap().reason, "Long ago.");
-    waive(home.path(), "lead", 1, "Checked it myself.").unwrap();
+    waived(home.path(), 1, "Checked it myself.").unwrap();
     assert_eq!(reviewer(home.path()).standing, Standing::Waived);
+}
+
+#[test]
+fn a_waiver_is_refused_when_the_change_moved_since_the_user_was_shown_it() {
+    let (home, dir) = started("waive-seen", QUICK_FIX, &[("rev", "Reviewer", true)]);
+    write(&dir, "src/main.rs", "fn main() { shown() }\n");
+    let shown = state(home.path(), "lead").unwrap().unwrap().seen();
+    write(&dir, "src/main.rs", "fn main() { moved() }\n");
+    assert_eq!(
+        waive(home.path(), "lead", 1, "Checked it myself.", &shown).unwrap_err(),
+        WORK_CHANGED
+    );
+    assert_eq!(reviewer(home.path()).standing, Standing::Waiting);
+    assert!(Runs::open(home.path())
+        .unwrap()
+        .waivers("lead")
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        waive(
+            home.path(),
+            "lead",
+            1,
+            "Checked it myself.",
+            &Seen::default()
+        )
+        .unwrap_err(),
+        WORK_CHANGED,
+        "a waiver that names nothing shown is refused"
+    );
+    waived(home.path(), 1, "Checked it myself.").unwrap();
+    assert_eq!(reviewer(home.path()).standing, Standing::Waived);
+}
+
+#[test]
+fn a_waiver_is_refused_when_a_folder_joined_since_the_user_was_shown_the_run() {
+    let (home, dir) = started("waive-seen-folder", QUICK_FIX, &[("rev", "Reviewer", true)]);
+    write(&dir, "src/main.rs", "fn main() { lead() }\n");
+    let shown = state(home.path(), "lead").unwrap().unwrap().seen();
+    let tree_dir = worktree(&dir, "later");
+    join(
+        home.path(),
+        "lead",
+        "dev",
+        "Developer",
+        &tree_dir,
+        None,
+        false,
+        "",
+    )
+    .unwrap();
+    write(&tree_dir, "src/main.rs", "fn main() { later() }\n");
+    assert_eq!(
+        waive(home.path(), "lead", 1, "Checked it myself.", &shown).unwrap_err(),
+        WORK_CHANGED
+    );
+}
+
+#[test]
+fn a_waiver_on_the_plan_is_refused_when_the_plan_changed_since_the_user_was_shown_it() {
+    let (home, _dir) = started("waive-seen-plan", SHIP_WITH_CHECKS, &[]);
+    plan(home.path(), "lead", "Add a login.", &[]).unwrap();
+    let id = standing(home.path(), "Security reviewer", When::Plan)
+        .gate
+        .id;
+    let shown = state(home.path(), "lead").unwrap().unwrap().seen();
+    plan(home.path(), "lead", "Add a login and a logout.", &[]).unwrap();
+    assert_eq!(
+        waive(home.path(), "lead", id, "Planned it myself.", &shown).unwrap_err(),
+        WORK_CHANGED
+    );
+    waived(home.path(), id, "Planned it myself.").unwrap();
 }

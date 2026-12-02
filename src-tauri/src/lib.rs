@@ -1755,15 +1755,16 @@ async fn run_waive(
     token: String,
     gate: i64,
     reason: String,
+    seen: chord_core::run::Seen,
 ) -> Result<Value, String> {
-    let (sent, said) = (token.clone(), reason.clone());
+    let (sent, said, shown) = (token.clone(), reason.clone(), seen.clone());
     routed(
         Arc::clone(&core),
         Arc::clone(&remotes),
         route(&project),
         "run_waive",
-        move |_| json!({ "token": sent, "gate": gate, "reason": said }),
-        move |core, _| core.run_waive(&token, gate, &reason),
+        move |_| json!({ "token": sent, "gate": gate, "reason": said, "seen": shown }),
+        move |core, _| core.run_waive(&token, gate, &reason, &seen),
     )
     .await
 }

@@ -209,6 +209,47 @@ test("a waiver given for an earlier change shows the gate out of date and offers
   await expect(page.getByTestId("gate-record-foot")).toHaveCount(0);
 });
 
+test("a waiver of work that moved since the gates were read is refused, and the run read again", async ({ page }) => {
+  const own = await open(page);
+  await page.getByTestId("gate-line-toggle").click();
+  const waiting = page.getByTestId("gate-row").nth(1);
+  await waiting.hover();
+  await waiting.getByTestId("gate-waive").click();
+  await page.getByTestId("gate-waive-why").fill("Docs only, nothing to review");
+
+  // The work moves while the user writes why; nothing tells the window.
+  await page.evaluate((own) => {
+    const w = window as unknown as {
+      __runs: Record<string, { places: unknown[]; line: string; gates: { reason: string | null }[] }>;
+    };
+    const now = w.__runs[own];
+    now.places = [
+      {
+        folder: "/projects/demo",
+        base: "abc",
+        start: "abc",
+        head: null,
+        tree: { ok: "t2" },
+        change: { ok: "c2" },
+        changed: { ok: ["src/main.ts"] },
+        merged: false,
+      },
+    ];
+    now.line = "Gates 1 of 2 · Reviewer has not reviewed the new change";
+    now.gates[1].reason = "Reviewer has not reviewed the new change";
+  }, own);
+  await page.keyboard.press("Enter");
+  await expect(page.getByTestId("gate-waive-problem")).toContainText("The work changed since the gates were read");
+  await expect(page.getByTestId("gate-line-why")).toHaveText("Reviewer has not reviewed the new change");
+  const none = await page.evaluate(() => (window as unknown as { __waivers?: unknown[] }).__waivers ?? []);
+  expect(none).toEqual([]);
+
+  // Waived again on what the window shows now, it is given.
+  await page.getByTestId("gate-waive-confirm").click();
+  await expect(page.getByTestId("gate-waive-ask")).toHaveCount(0);
+  await expect(waiting.getByTestId("gate-standing")).toHaveText("Waived");
+});
+
 test("keeps a waiver's reason to the core's limit, and says why one is refused", async ({ page }) => {
   await open(page);
   await page.getByTestId("gate-line-toggle").click();
