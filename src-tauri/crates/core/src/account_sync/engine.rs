@@ -79,7 +79,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde_json::{Map, Value};
@@ -336,6 +336,9 @@ pub struct Engine {
     api: Arc<Api>,
     pub(super) local: Arc<dyn Local>,
     halted: AtomicBool,
+    /// How many `pairing` changes the feed has carried since the engine
+    /// was made, for the service to read the pairings when it moves.
+    pairing_changes: AtomicU64,
     /// Held through setting up the records, by the runner's start and the
     /// user's choice alike, so the runner does not finish a setup a
     /// choice is in the middle of.
@@ -798,8 +801,16 @@ impl Engine {
             api,
             local,
             halted: AtomicBool::new(false),
+            pairing_changes: AtomicU64::new(0),
             setting_up: Mutex::new(()),
         }
+    }
+
+    /// How many `pairing` changes the feed has carried since the engine
+    /// was made. A machine asking to join, or a pairing moving on, moves
+    /// it.
+    pub fn pairing_changes(&self) -> u64 {
+        self.pairing_changes.load(Ordering::SeqCst)
     }
 
     /// Makes the engine's reading and writing stop at the next page or
@@ -1445,8 +1456,8 @@ impl Engine {
     }
 
     /// Reads the change feed from the position kept and takes in each
-    /// record of a kind this build syncs whose switch is on. Everything else
-    /// is passed over. The position is kept after each page, once what the
+    /// record of a kind this build syncs whose switch is on, and counts the
+    /// `pairing` changes. Everything else is passed over. The position is kept after each page, once what the
     /// page holds has been applied. A change of keys or a record sealed
     /// under an epoch the machine does not hold ends the reading with
     /// [`Error::NewKeys`] before the position moves past it.
@@ -1486,6 +1497,9 @@ impl Engine {
                     } if device_id == device => return Err(Error::Removed),
                     Change::Keys { epoch, .. } if epoch > keys.latest().epoch() => {
                         return Err(self.wants_keys(epoch)?);
+                    }
+                    Change::Pairing { .. } => {
+                        self.pairing_changes.fetch_add(1, Ordering::SeqCst);
                     }
                     _ => {}
                 }

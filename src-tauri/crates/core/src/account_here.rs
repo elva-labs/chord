@@ -71,7 +71,7 @@ use serde_json::{Map, Value};
 use zeroize::Zeroizing;
 
 use crate::account_api::{self, Api, Http};
-use crate::account_crypto::wire::{Id, Platform};
+use crate::account_crypto::wire::{AccountKeys, Id, Platform};
 use crate::account_devices;
 use crate::account_keys::{self, Keys};
 use crate::account_signin::{self as signin, Cancel, Client, SignInOptions, UnkeptKey};
@@ -372,6 +372,18 @@ pub struct Overview {
     /// The epoch of keys the account has that this machine has not taken
     /// up yet; nothing syncs until it has.
     pub new_keys_wanted: Option<u32>,
+    /// This machine made the account key it holds, and the user has not
+    /// kept it yet.
+    pub key_unshown: bool,
+    /// The pairing this machine started to join with.
+    pub joining: Option<JoiningView>,
+    /// While too many pairings started here did not join, when one may be
+    /// started again, in seconds since the Unix epoch.
+    pub pairing_blocked_until: Option<u64>,
+    /// Machines asking to join, waiting for an answer here.
+    pub requests: Vec<RequestView>,
+    /// The answers given here to machines asking to join, until dismissed.
+    pub answers: Vec<AnswerView>,
     pub waiting: Vec<WaitingView>,
     pub met: Vec<MetView>,
     pub offered_plugins: Vec<OfferedPlugin>,
@@ -398,6 +410,11 @@ impl Overview {
             newer_kinds: Vec::new(),
             style_too_large: false,
             new_keys_wanted: None,
+            key_unshown: false,
+            joining: None,
+            pairing_blocked_until: None,
+            requests: Vec::new(),
+            answers: Vec::new(),
             waiting: Vec::new(),
             met: Vec::new(),
             offered_plugins: Vec::new(),
@@ -537,6 +554,9 @@ struct Seen {
     profile: Profile,
     /// It holds tokens.
     tokens: bool,
+    key_unshown: bool,
+    /// When a pairing may be started again, as of the read.
+    pairing_blocked_until: Option<u64>,
 }
 
 /// When settling the account's keys is tried again.
@@ -605,6 +625,9 @@ struct Slot {
     looked: Option<(Status, u64)>,
     emitted: Option<Overview>,
     watching: bool,
+    /// The account's keys, when it has keys this machine does not hold.
+    not_held: Option<Box<AccountKeys>>,
+    pairs: setup::Pairs,
 }
 
 impl AccountHere {
@@ -893,7 +916,7 @@ impl Inner {
             .load()
             .map_err(|error| error.to_string())?;
         let mut slot = self.slot();
-        slot.seen = record.as_ref().map(seen);
+        slot.seen = record.as_ref().map(|record| seen(record, self.time.now()));
         slot.loaded = true;
         Ok(record)
     }
@@ -909,7 +932,7 @@ impl Inner {
         };
         let mut slot = self.slot();
         if slot.generation == generation {
-            slot.seen = record.as_ref().map(seen);
+            slot.seen = record.as_ref().map(|record| seen(record, self.time.now()));
         }
     }
 
@@ -982,13 +1005,26 @@ impl Inner {
             .map(|seen| seen.account)
             .ok_or("this machine is not signed in".to_string())?;
         let api = wiring.api()?;
-        let keys = account_keys::ask(&api, &wiring.store, &account).map_err(|error| Failed {
+        let failed = |error: account_keys::Error| Failed {
             reason: match &error {
                 account_keys::Error::Api(error) => Reason::of_api(error),
                 _ => Reason::Other,
             },
             text: error.to_string(),
-        })?;
+        };
+        let mut keys = account_keys::ask(&api, &wiring.store, &account).map_err(failed)?;
+        if keys == Keys::None {
+            let id = wiring.client.device().map_err(|error| error.to_string())?;
+            let name = self.machine_name();
+            let device = account_keys::ThisDevice {
+                id,
+                name: &name,
+                platform: account_keys::this_platform(),
+            };
+            keys = account_keys::set_up(&api, &wiring.store, &account, &device).map_err(failed)?;
+            self.read()?;
+        }
+        self.keep_not_held(&keys);
         let here = match &keys {
             Keys::Held | Keys::Made => KeysHere::Held,
             Keys::NotHeld(_) => KeysHere::NotHere,
@@ -1155,6 +1191,8 @@ impl Inner {
             slot.labels.clear();
             slot.this_label = None;
             slot.answered.clear();
+            slot.not_held = None;
+            slot.pairs = setup::Pairs::default();
             slot.runner.take()
         };
         if let Some(before) = before {
@@ -1372,6 +1410,7 @@ impl Inner {
             }
         }
         self.retry_keys(false);
+        self.look_at_pairs();
         if !changed {
             return;
         }
@@ -1491,6 +1530,7 @@ impl Inner {
                 .get(sync::kinds::STYLE.kind)
                 .is_some_and(|mirrors| mirrors.values().any(|mirror| mirror.too_large))
         });
+        let (joining, requests, answers) = self.pairs_view();
         let mut overview = Overview {
             seq: 0,
             loaded,
@@ -1509,6 +1549,11 @@ impl Inner {
             newer_kinds: Vec::new(),
             style_too_large,
             new_keys_wanted: keys_wanted,
+            key_unshown: seen.key_unshown,
+            joining,
+            pairing_blocked_until: seen.pairing_blocked_until,
+            requests,
+            answers,
             waiting: Vec::new(),
             met: Vec::new(),
             offered_plugins: Vec::new(),
@@ -1564,11 +1609,13 @@ impl Inner {
 }
 
 /// What the overview needs of the account `record`.
-fn seen(record: &Account) -> Seen {
+fn seen(record: &Account, now: u64) -> Seen {
     Seen {
         account: *record.id(),
         profile: record.profile().cloned().unwrap_or_default(),
         tokens: record.tokens().is_some(),
+        key_unshown: record.key_unshown() && record.key().is_some(),
+        pairing_blocked_until: record.started_pairings().blocked_until(now / 1_000),
     }
 }
 
@@ -1678,6 +1725,14 @@ fn read_host_name() -> String {
         .filter(|name| !name.is_empty())
         .unwrap_or_else(|| "This machine".into())
 }
+
+#[path = "account_here/setup.rs"]
+mod setup;
+
+pub use setup::{
+    AnswerState, AnswerView, Code, JoiningStatus, JoiningView, KeyJoin, KeyRefused, LeftOutWhy,
+    NewKeyMade, PlanMachineView, RequestView, PAIRS_EVERY_MS,
+};
 
 #[cfg(test)]
 #[path = "account_here/tests.rs"]
