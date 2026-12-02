@@ -1,0 +1,372 @@
+//! What this machine keeps of its sync with one account, in a folder of
+//! that account's own under the app's folder, `account/<account id in
+//! hex>`, so signing out or switching accounts mixes nothing.
+//!
+//! The folder holds `sync.json`: the mirror, which is the last synced
+//! body and version of each record, the settings values last seen beside
+//! it, and which fields wait to be sent; this machine's position in the
+//! change feed; its clock; and its sync switches. Nothing in it is secret:
+//! the account key and the tokens stay in the keychain.
+//!
+//! The file is written whole to a file beside it and moved into place, so a
+//! reader finds the state before a change or after it. Every change is made
+//! under a lock on `sync.lock` in the same folder, which keeps apart every
+//! engine on the account, in this process and in any other.
+//!
+//! What a build does not know in the file, a newer build's, is kept as it
+//! came and written back. A file whose format is newer than this build's is
+//! not used and not written.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::fs::File;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+
+use super::body::Body;
+use super::clock::Clock;
+use super::kinds::SCHEMA;
+use crate::account_crypto::wire::Id;
+use crate::home;
+
+/// The form of `sync.json` this build writes. A form a build cannot read
+/// is a new number; adding a field is not.
+pub const FORMAT: u32 = 1;
+
+const STATE_FILE: &str = "sync.json";
+const LOCK_FILE: &str = "sync.lock";
+const ASIDE_FILE: &str = "set-aside.json";
+
+/// Why the state could not be read or kept.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Error {
+    /// The folder or a file in it could not be read, written or locked.
+    Io(String),
+    /// `sync.json` is not the state this build writes, or is damaged.
+    Corrupt,
+    /// `sync.json` was written by a newer build in a form this one does
+    /// not read.
+    Newer(u32),
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Error::Io(why) => write!(f, "the sync state could not be used: {why}"),
+            Error::Corrupt => f.write_str("the sync state is damaged"),
+            Error::Newer(format) => write!(
+                f,
+                "the sync state was written by a newer version of Chord (format {format})"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+/// The folder kept for an account.
+pub fn folder(home: &Path, account: &Id) -> PathBuf {
+    let hex: String = account
+        .as_bytes()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    home::dir(home).join("account").join(hex)
+}
+
+/// Whether the machine has set its single records up with the account.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Setup {
+    /// Nothing has been read from the account yet.
+    #[default]
+    Fresh,
+    /// The account holds single records that differ from this machine's,
+    /// and the user has not said which win.
+    Choosing,
+    /// Synced: records move both ways.
+    Done,
+}
+
+/// This machine's switches for what it syncs, each on unless turned off.
+/// The switches this build does not know are kept in `rest`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Switches {
+    #[serde(default = "on")]
+    pub look: bool,
+    #[serde(default = "on")]
+    pub agents_and_preferences: bool,
+    #[serde(flatten)]
+    pub rest: Map<String, Value>,
+}
+
+impl Default for Switches {
+    fn default() -> Self {
+        Switches {
+            look: true,
+            agents_and_preferences: true,
+            rest: Map::new(),
+        }
+    }
+}
+
+fn on() -> bool {
+    true
+}
+
+fn is_zero(number: &u32) -> bool {
+    *number == 0
+}
+
+fn is_false(flag: &bool) -> bool {
+    !flag
+}
+
+/// What is kept of one record.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Mirror {
+    /// The version last read or written, 0 for none.
+    #[serde(default)]
+    pub version: u64,
+    /// The body as last merged: what the account held with this machine's
+    /// changes laid over it.
+    #[serde(default)]
+    pub body: Body,
+    /// Each field's value in the settings when it was last synced, which a
+    /// change on this machine is told apart from.
+    #[serde(default)]
+    pub seen: BTreeMap<String, Value>,
+    /// The fields changed on this machine and not yet written.
+    #[serde(default)]
+    pub pending: BTreeSet<String>,
+    /// When the last of them was changed, in milliseconds.
+    #[serde(default)]
+    pub changed_at: u64,
+    /// The highest schema the account was found to hold this record at
+    /// above the one the build that read it writes, 0 for none. While it is
+    /// above [`SCHEMA`] the record is neither stamped nor written; once a
+    /// build writes it, the record is listed again.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub passed_schema: u32,
+    #[serde(flatten)]
+    pub rest: Map<String, Value>,
+}
+
+impl Mirror {
+    /// Whether the account holds this record at a schema newer than this
+    /// build writes.
+    pub fn held_newer(&self) -> bool {
+        self.passed_schema > SCHEMA
+    }
+
+    /// Whether the record was passed over for a schema this build writes.
+    pub fn passed_and_readable(&self) -> bool {
+        self.passed_schema != 0 && self.passed_schema <= SCHEMA
+    }
+}
+
+/// The whole of `sync.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct State {
+    pub format: u32,
+    #[serde(default)]
+    pub setup: Setup,
+    /// The position in the change feed everything before has been applied
+    /// up to.
+    #[serde(default)]
+    pub feed: u64,
+    #[serde(default)]
+    pub clock: Clock,
+    #[serde(default)]
+    pub switches: Switches,
+    /// The newest key epoch the feed announced. The feed is not read past
+    /// it, and nothing is written, until the machine holds its key.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub epoch_wanted: u32,
+    /// Whether the settings file was there when the records last met the
+    /// settings. A file missing after that was lost or moved aside, and
+    /// its defaults are not this machine's values.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub settings_file: bool,
+    /// By kind, and within a kind by record id.
+    #[serde(default)]
+    pub records: BTreeMap<String, BTreeMap<String, Mirror>>,
+    #[serde(flatten)]
+    pub rest: Map<String, Value>,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        State {
+            format: FORMAT,
+            setup: Setup::default(),
+            feed: 0,
+            clock: Clock::default(),
+            switches: Switches::default(),
+            epoch_wanted: 0,
+            settings_file: false,
+            records: BTreeMap::new(),
+            rest: Map::new(),
+        }
+    }
+}
+
+impl State {
+    pub fn mirror(&self, kind: &str, id: &str) -> Option<&Mirror> {
+        self.records.get(kind)?.get(id)
+    }
+
+    pub fn mirror_mut(&mut self, kind: &str, id: &str) -> &mut Mirror {
+        self.records
+            .entry(kind.to_string())
+            .or_default()
+            .entry(id.to_string())
+            .or_default()
+    }
+
+    /// Reads a state from the text of `sync.json`.
+    pub fn read(text: &str) -> Result<State, Error> {
+        let value: Value = serde_json::from_str(text).map_err(|_| Error::Corrupt)?;
+        let format = value
+            .get("format")
+            .and_then(Value::as_u64)
+            .ok_or(Error::Corrupt)?;
+        if format > u64::from(FORMAT) {
+            return Err(Error::Newer(u32::try_from(format).unwrap_or(u32::MAX)));
+        }
+        serde_json::from_value(value).map_err(|_| Error::Corrupt)
+    }
+
+    pub fn text(&self) -> String {
+        let text = serde_json::to_string_pretty(self).unwrap_or_default();
+        format!("{text}\n")
+    }
+}
+
+/// The state folder of one account, and the lock that keeps its changes
+/// apart.
+#[derive(Debug, Clone)]
+pub struct Folder {
+    path: PathBuf,
+}
+
+/// The state, read under the lock, which is held until this is dropped.
+pub struct Locked {
+    _file: File,
+    path: PathBuf,
+    pub state: State,
+}
+
+impl Folder {
+    pub fn new(home: &Path, account: &Id) -> Self {
+        Folder {
+            path: folder(home, account),
+        }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Takes the lock, waiting for whoever holds it, and reads the state:
+    /// the defaults when there is no file yet.
+    pub fn lock(&self) -> Result<Locked, Error> {
+        std::fs::create_dir_all(&self.path).map_err(io)?;
+        let file = File::options()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(self.path.join(LOCK_FILE))
+            .map_err(io)?;
+        file.lock().map_err(io)?;
+        let state = read_state(&self.path.join(STATE_FILE))?;
+        Ok(Locked {
+            _file: file,
+            path: self.path.clone(),
+            state,
+        })
+    }
+
+    /// The state as it is, without waiting for the lock.
+    pub fn peek(&self) -> Result<State, Error> {
+        read_state(&self.path.join(STATE_FILE))
+    }
+
+    /// What was set aside, oldest first.
+    pub fn aside(&self) -> Vec<Value> {
+        read_aside(&self.path)
+    }
+}
+
+impl Locked {
+    /// Writes the state whole and moves it into place.
+    pub fn save(&self) -> Result<(), Error> {
+        write_whole(&self.path.join(STATE_FILE), &self.state.text())
+    }
+
+    /// Adds what this machine held of the single records before taking
+    /// the account's, with the time it was set aside, to the list kept in
+    /// the folder.
+    pub fn set_aside(&self, at: u64, values: Value) -> Result<(), Error> {
+        let mut list = read_aside(&self.path);
+        list.push(serde_json::json!({ "at": at, "values": values }));
+        let text = serde_json::to_string_pretty(&list).unwrap_or_default();
+        write_whole(&self.path.join(ASIDE_FILE), &text)
+    }
+
+    /// Sets the state back to that of an account never set up, keeping
+    /// the clock, which never goes back, and the switches. Saves nothing.
+    pub fn start_over(&mut self) {
+        self.state = State {
+            clock: self.state.clock,
+            switches: self.state.switches.clone(),
+            ..State::default()
+        };
+    }
+}
+
+fn read_aside(folder: &Path) -> Vec<Value> {
+    std::fs::read_to_string(folder.join(ASIDE_FILE))
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
+fn read_state(path: &Path) -> Result<State, Error> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => State::read(&text),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(State::default()),
+        Err(error) => Err(io(error)),
+    }
+}
+
+/// Writes `text` to a file beside `path`, on to disk, and moves it into
+/// place.
+fn write_whole(path: &Path, text: &str) -> Result<(), Error> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(io)?;
+    }
+    let staged = path.with_extension("json.tmp");
+    let written = File::create(&staged).and_then(|mut file| {
+        file.write_all(text.as_bytes())?;
+        file.sync_all()
+    });
+    if let Err(error) = written {
+        let _ = std::fs::remove_file(&staged);
+        return Err(io(error));
+    }
+    std::fs::rename(&staged, path).map_err(|error| {
+        let _ = std::fs::remove_file(&staged);
+        io(error)
+    })
+}
+
+fn io(error: std::io::Error) -> Error {
+    Error::Io(error.to_string())
+}

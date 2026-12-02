@@ -1,8 +1,8 @@
 //! A stand-in for the account's API that keeps state: the keys, the
-//! devices, the marks removed devices leave, and pairings, with the moves
-//! between their states the design allows. Every machine of a test sends
-//! to the one server through the same [`Fake`], and is told apart by the
-//! `did` of its token.
+//! devices, the marks removed devices leave, pairings, with the moves
+//! between their states the design allows, and records with the change
+//! feed. Every machine of a test sends to the one server through the same
+//! [`Fake`], and is told apart by the `did` of its token.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
@@ -14,7 +14,8 @@ use super::{Fake, Scripted, Sent};
 use crate::account_crypto::device::verify_certificate;
 use crate::account_crypto::wire::{
     AccountKeys, AnswerPairing, CreateKeys, Device, DeviceList, ErrorBody, ErrorCode,
-    FinishPairing, Id, Pairing, PairingOutcome, PairingState, RegisterDevice, StartPairing,
+    FinishPairing, Id, Pairing, PairingOutcome, PairingState, PutRecord, Record, RecordPage,
+    RegisterDevice, StartPairing, WriteResult,
 };
 use crate::account_signin::http::Method;
 
@@ -39,6 +40,121 @@ pub(crate) struct State {
     pub tamper: Option<Tamper>,
     /// Paths whose next request is applied and its answer lost.
     pub lose: BTreeSet<String>,
+    /// Records by kind and id.
+    pub records: BTreeMap<(String, String), Record>,
+    /// The change feed, from position 1.
+    pub feed: Vec<FeedItem>,
+    /// Changes answered per page of the feed.
+    pub page: usize,
+}
+
+/// One change in the fake feed: a record, answered in its current form, or
+/// a change answered as written.
+#[derive(Debug, Clone)]
+pub(crate) enum FeedItem {
+    Record(String, String),
+    Raw(serde_json::Value),
+}
+
+/// The largest body a record holds.
+const MOST_BODY: usize = 256 * 1024;
+
+impl State {
+    /// Adds a change to the feed, answered as written, and answers its
+    /// position.
+    pub(crate) fn push_raw(&mut self, change: serde_json::Value) -> u64 {
+        self.feed.push(FeedItem::Raw(change));
+        self.feed.len() as u64
+    }
+
+    /// Puts a record in place as it is, with a change on the feed.
+    pub(crate) fn put_raw(&mut self, record: Record) {
+        let key = (record.kind.clone(), record.id.clone());
+        self.records.insert(key.clone(), record);
+        self.feed.push(FeedItem::Record(key.0, key.1));
+    }
+
+    fn write_record(&mut self, did: Id, kind: &str, id: &str, put: PutRecord) -> Scripted {
+        if put.body.as_slice().len() > MOST_BODY {
+            return refuse(ErrorCode::TooLarge);
+        }
+        let key = (kind.to_string(), id.to_string());
+        let current = self.records.get(&key);
+        let version = current.map_or(0, |record| record.version);
+        if current.is_some_and(|record| record.schema > put.schema) {
+            return refuse(ErrorCode::SchemaNewer);
+        }
+        if put.if_version != version {
+            let mut body = ErrorBody::new(ErrorCode::VersionConflict, "");
+            body.current = current.cloned();
+            return json(409, &body);
+        }
+        let record = Record {
+            kind: kind.to_string(),
+            id: id.to_string(),
+            version: version + 1,
+            schema: put.schema,
+            updated: self.now,
+            updated_by: did,
+            chord_version: String::new(),
+            size: put.body.as_slice().len() as u64,
+            deleted: false,
+            body: Some(put.body),
+        };
+        self.records.insert(key.clone(), record);
+        self.feed.push(FeedItem::Record(key.0, key.1));
+        json(
+            200,
+            &WriteResult {
+                version: version + 1,
+                feed: self.feed.len() as u64,
+            },
+        )
+    }
+
+    fn changes(&self, query: &str) -> Scripted {
+        let since: usize = query_value(query, "since")
+            .and_then(|since| since.parse().ok())
+            .unwrap_or(0);
+        if since > self.feed.len() {
+            return refuse(ErrorCode::CursorExpired);
+        }
+        let limit = if self.page == 0 { 200 } else { self.page };
+        let end = (since + limit).min(self.feed.len());
+        let mut changes = Vec::new();
+        let mut seen = BTreeSet::new();
+        for at in (since..end).rev() {
+            let feed = at as u64 + 1;
+            match &self.feed[at] {
+                FeedItem::Record(kind, id) => {
+                    if !seen.insert((kind.clone(), id.clone())) {
+                        continue;
+                    }
+                    let record = &self.records[&(kind.clone(), id.clone())];
+                    changes.push(serde_json::json!({
+                        "type": "record", "feed": feed, "record": record
+                    }));
+                }
+                FeedItem::Raw(change) => changes.push(change.clone()),
+            }
+        }
+        changes.reverse();
+        json(
+            200,
+            &serde_json::json!({
+                "changes": changes,
+                "next_since": end,
+                "more": end < self.feed.len(),
+            }),
+        )
+    }
+}
+
+/// The value of `name` in a query string.
+fn query_value(query: &str, name: &str) -> Option<String> {
+    url::form_urlencoded::parse(query.as_bytes())
+        .find(|(key, _)| key == name)
+        .map(|(_, value)| value.into_owned())
 }
 
 #[derive(Clone, Default)]
@@ -87,15 +203,10 @@ impl Server {
 
     fn answer(&self, sent: &Sent) -> Scripted {
         let mut state = self.state();
-        let path = sent
-            .path()
-            .split('?')
-            .next()
-            .unwrap()
-            .trim_start_matches("/v1/")
-            .to_string();
+        let (path, query) = sent.path().split_once('?').unwrap_or((sent.path(), ""));
+        let path = path.trim_start_matches("/v1/").to_string();
         state.calls.push((sent.method, path.clone()));
-        let answer = state.route(sent, &path);
+        let answer = state.route(sent, &path, query);
         if state.lose.remove(&path) {
             return Err(crate::account_signin::http::Failure("answer lost".into()));
         }
@@ -104,7 +215,7 @@ impl Server {
 }
 
 impl State {
-    fn route(&mut self, sent: &Sent, path: &str) -> Scripted {
+    fn route(&mut self, sent: &Sent, path: &str, query: &str) -> Scripted {
         let Some(did) = did(sent) else {
             return refuse(ErrorCode::Unauthorized);
         };
@@ -210,6 +321,34 @@ impl State {
                 json(200, &pairing)
             }
             (Method::Post, ["pairings", id, action]) => self.move_pairing(sent, did, id, action),
+            (Method::Put, ["records", kind, id]) => {
+                let put: PutRecord = serde_json::from_slice(sent.body.as_ref().unwrap()).unwrap();
+                self.write_record(did, kind, id, put)
+            }
+            (Method::Get, ["records", kind, id]) => {
+                match self.records.get(&(kind.to_string(), id.to_string())) {
+                    Some(record) => json(200, record),
+                    None => refuse(ErrorCode::NotFound),
+                }
+            }
+            (Method::Get, ["records"]) => {
+                let kind = query_value(query, "kind");
+                let records = self
+                    .records
+                    .values()
+                    .filter(|record| kind.as_deref().is_none_or(|kind| record.kind == kind))
+                    .cloned()
+                    .collect();
+                json(
+                    200,
+                    &RecordPage {
+                        records,
+                        next: None,
+                        feed: self.feed.len() as u64,
+                    },
+                )
+            }
+            (Method::Get, ["changes"]) => self.changes(query),
             _ => refuse(ErrorCode::NotFound),
         }
     }

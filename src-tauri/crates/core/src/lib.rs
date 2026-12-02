@@ -33,6 +33,11 @@ pub mod account_keys;
 ))]
 pub mod account_signin;
 pub mod account_store;
+#[cfg(all(
+    any(target_os = "macos", target_os = "windows", target_os = "linux"),
+    not(target_env = "musl")
+))]
+pub mod account_sync;
 pub mod acp;
 pub mod acp_profiles;
 pub mod acp_rpc;

@@ -23,6 +23,29 @@ pub(crate) fn api(fake: &Fake, tokens: &Tokens) -> Api {
     api
 }
 
+/// A client of the fake API that sends as device `n` of the fixtures in
+/// [`machine`], and pauses for nothing between attempts.
+pub(crate) fn api_as(fake: &Fake, device: u8) -> Api {
+    let mut api = Api::new(&format!("{BASE}/"), fake.clone(), Device(device)).unwrap();
+    api.pause = Arc::new(|_| {});
+    api
+}
+
+/// Hands out a token whose `did` is device `n`, and the same again at each
+/// renewal.
+#[derive(Clone, Copy)]
+pub(crate) struct Device(pub u8);
+
+impl TokenSource for Device {
+    fn access_token(&self) -> Result<Zeroizing<String>, signin::Error> {
+        Ok(machine::access(self.0))
+    }
+
+    fn renew_access_token(&self, _stale: &str) -> Result<Zeroizing<String>, signin::Error> {
+        Ok(machine::access(self.0))
+    }
+}
+
 /// A request as the fake transport saw it.
 #[derive(Debug, Clone)]
 pub(crate) struct Sent {
