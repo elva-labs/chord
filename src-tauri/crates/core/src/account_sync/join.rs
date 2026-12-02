@@ -53,6 +53,7 @@ use super::engine::{self, parts_on, switched_on, At, Engine, Error, Incoming, Li
 use super::items::{self, Fields, Here, Ids, Lay};
 use super::kinds::{self, Kind, Part, Shape, KINDS, MAIN};
 use super::state::Setup;
+use crate::settings::Settings;
 
 /// Which side wins when the account and this machine hold different single
 /// records.
@@ -308,7 +309,9 @@ impl Engine {
     }
 
     /// Gives this machine's copy of each clash kept both ways the
-    /// machine's name, in its place, so the account's can take the name.
+    /// machine's name, in its place, so the account's can take the name,
+    /// with what names it here naming it by its new name: see
+    /// [`references`].
     fn keep_both(
         &self,
         both: &[&Clash],
@@ -490,7 +493,7 @@ fn renamed_lay(
         let chars: Vec<char> = name.chars().collect();
         for keep in (1..=chars.len()).rev() {
             let base: String = chars[..keep].iter().collect();
-            let new_name = match kind.shape {
+            let new_name: String = match kind.shape {
                 Shape::Theme => {
                     let slug = slug(&mark);
                     format!("{}-{slug}", base.trim_end_matches('-'))
@@ -501,17 +504,105 @@ fn renamed_lay(
                 break;
             }
             let mut renamed = item.clone();
-            renamed.insert(field.to_string(), Value::String(new_name));
+            renamed.insert(field.to_string(), Value::String(new_name.clone()));
             if kind.shape == Shape::Theme {
                 let label = item.get("label").and_then(Value::as_str).unwrap_or(&name);
                 renamed.insert("label".into(), Value::String(format!("{label} ({mark})")));
             }
-            if let Ok(Some(lay)) = items::lay(kind, here, ids, id, Some(&renamed)) {
-                return Some(lay);
+            let laid = items::lay_checked(kind, here, ids, id, Some(&renamed), false);
+            let Ok(Some(Lay::Settings(Value::Object(mut change)))) = laid else {
+                continue;
+            };
+            references(kind, &here.settings, &name, &new_name, &mut change);
+            let change = Value::Object(change);
+            if crate::settings::apply(&here.settings, &change).is_ok() {
+                return Some(Lay::Settings(change));
             }
         }
     }
     None
+}
+
+/// Adds to `change`, which renames the thing of `kind` called `old` in
+/// `settings` to `new`, what makes what names it name it `new`: for an
+/// agent, the members and gates of the file's own teams; for a theme, the
+/// palette and the background and cards kept under its name; for a
+/// workflow, the default and the projects that choose it, in the
+/// `workflows` the change holds.
+fn references(
+    kind: &Kind,
+    settings: &Settings,
+    old: &str,
+    new: &str,
+    change: &mut Map<String, Value>,
+) {
+    let same = |text: &str| text.trim().eq_ignore_ascii_case(old.trim());
+    match kind.shape {
+        Shape::Agent => {
+            let Some(teams) = settings.teams.as_ref() else {
+                return;
+            };
+            let mut touched = false;
+            let mut teams = teams.clone();
+            for team in &mut teams {
+                for member in &mut team.members {
+                    if same(&member.agent) {
+                        member.agent = new.to_string();
+                        touched = true;
+                    }
+                }
+                for gate in &mut team.gates {
+                    if same(&gate.who) {
+                        gate.who = new.to_string();
+                        touched = true;
+                    }
+                }
+            }
+            if touched {
+                if let Ok(teams) = serde_json::to_value(&teams) {
+                    change.insert("teams".into(), teams);
+                }
+            }
+        }
+        Shape::Theme => {
+            if settings.palette == old {
+                change.insert("palette".into(), Value::String(new.to_string()));
+            }
+            for (field, map) in [
+                ("backgrounds", &settings.backgrounds),
+                ("cards", &settings.cards),
+            ] {
+                if let Some(value) = map.get(old) {
+                    let mut map = map.clone();
+                    map.remove(old);
+                    map.insert(new.to_string(), value.clone());
+                    if let Ok(map) = serde_json::to_value(&map) {
+                        change.insert(field.into(), map);
+                    }
+                }
+            }
+        }
+        Shape::Workflow => {
+            let Some(workflows) = change.get_mut("workflows").and_then(Value::as_object_mut) else {
+                return;
+            };
+            let names_it = |value: &Value| value.as_str().is_some_and(same);
+            if workflows.get("default").is_some_and(names_it) {
+                workflows.insert("default".into(), Value::String(new.to_string()));
+            }
+            if let Some(overrides) = workflows
+                .get_mut("overrides")
+                .and_then(Value::as_object_mut)
+            {
+                for chosen in overrides.values_mut() {
+                    if names_it(chosen) {
+                        *chosen = Value::String(new.to_string());
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
 }
 
 /// A machine's name as a theme's name may hold it: lowercase letters,

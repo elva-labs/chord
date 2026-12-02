@@ -15,8 +15,9 @@
 //! the single records (look, key chords, preferences, hooks on for every
 //! project and which plugins are on) and the named ones (themes, the style
 //! sheet, agents, teams and workflows); [`kinds`] lists them and [`items`]
-//! says what each holds. [`approval`] keeps a change to what agents do from
-//! being applied before the user approves it, [`join`] sets the records up
+//! says what each holds. [`approval`] keeps a change to what agents do,
+//! turning a plugin on among them, from being applied before the user
+//! approves it, [`join`] sets the records up
 //! with an account and holds the machine's switches, and a [`Runner`] keeps
 //! them in sync on a thread of its own.
 //!
@@ -33,10 +34,11 @@ pub mod run;
 pub mod state;
 
 pub use approval::Waiting;
-pub use engine::{Engine, Error, Local, Pulled, Skipped, Why};
+pub use engine::{trusted_location, Engine, Error, Local, Pulled, Skipped, Why};
 pub use items::Plugin;
 pub use join::{Choice, Clash, Differences, Keep, Names, Started};
 pub use run::{Runner, Status, SystemClock, Time};
+pub use state::Met;
 
 #[cfg(test)]
 #[path = "account_sync/tests.rs"]

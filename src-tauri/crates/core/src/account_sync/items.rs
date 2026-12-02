@@ -11,7 +11,8 @@
 //! - an agent of the user's own: its keys, a newer Chord's among them;
 //! - a team the settings file holds: its keys, a newer Chord's among them.
 //!   The teams made from the workflows for a file that holds none are not
-//!   synced, and a team laid over such a file is its first own team;
+//!   synced; the first team laid over such a file makes them its own,
+//!   beside the one laid;
 //! - a workflow: its `name`, `orchestrator`, `steps` and `startOnly`.
 //!
 //! A field a record holds that is none of these, for a kind that keeps no
@@ -21,15 +22,15 @@
 //! # Record ids
 //!
 //! A named thing's record id is drawn from its kind and its name, keyed
-//! with the account's first epoch key, which every machine of the account
+//! with the account's epoch 1 key, which every machine of the account
 //! holds for as long as the account has keys: 16 bytes of HKDF-SHA256,
-//! in hex. So a name has the same record on every machine, two machines
+//! in hex. A machine that does not hold epoch 1 draws no ids. So a name has the same record on every machine, two machines
 //! that create the same name write the one record and merge by field, and
 //! the server, which sees ids, cannot tell names apart from them. A rename
 //! is the old name's record deleted and the new name's created. Names are
 //! taken as the settings compare them: an agent's title, a team's name and
-//! a workflow's name without case or the space around them, a theme's name
-//! as it is.
+//! a workflow's name without ASCII case or the space around them, a
+//! theme's name as it is.
 
 use std::collections::BTreeMap;
 
@@ -85,13 +86,14 @@ pub struct Ids {
 }
 
 impl Ids {
-    pub fn new(keys: &EpochKeys, account: &Id) -> Self {
-        let first = keys.iter().next().unwrap_or(keys.latest());
+    /// None when `keys` do not hold epoch 1, which every id is drawn from.
+    pub fn new(keys: &EpochKeys, account: &Id) -> Option<Self> {
+        let first = keys.iter().find(|key| key.epoch() == 1)?;
         let mut key = [0u8; 32];
         Hkdf::<Sha256>::new(Some(account.as_bytes()), first.as_bytes())
             .expand(ID_INFO, &mut key)
             .expect("32 bytes is a valid HKDF-SHA256 length");
-        Ids { key }
+        Some(Ids { key })
     }
 
     /// The record id of the thing of `kind` called `name`.
@@ -118,11 +120,12 @@ impl Drop for Ids {
     }
 }
 
-/// A name as the settings compare it.
-fn same_name(kind: &Kind, name: &str) -> String {
+/// A name as the settings compare it: ASCII case only, so two names the
+/// settings tell apart draw two ids.
+pub fn same_name(kind: &Kind, name: &str) -> String {
     match kind.shape {
         Shape::Theme => name.to_string(),
-        _ => name.trim().to_lowercase(),
+        _ => name.trim().to_ascii_lowercase(),
     }
 }
 
@@ -279,13 +282,20 @@ pub fn same(kind: &Kind, a: Option<&Fields>, b: Option<&Fields>) -> bool {
 }
 
 /// The SHA-256 of an item of a record, in hex: what an approval is pinned
-/// to.
-pub fn digest(kind: &Kind, id: &str, item: Option<&Fields>) -> String {
-    let content = serde_json::json!({
-        "kind": kind.kind,
-        "id": id,
-        "item": item,
+/// to. Only the fields this build lays count. A removal is pinned to the
+/// version that deleted the record, `deleted`, so approving one removal
+/// approves no later one.
+pub fn digest(kind: &Kind, id: &str, item: Option<&Fields>, deleted: u64) -> String {
+    let item: Option<Fields> = item.map(|item| {
+        item.iter()
+            .filter(|(field, value)| owns(kind, field) && !value.is_null())
+            .map(|(field, value)| (field.clone(), value.clone()))
+            .collect()
     });
+    let content = match &item {
+        Some(item) => serde_json::json!({ "kind": kind.kind, "id": id, "item": item }),
+        None => serde_json::json!({ "kind": kind.kind, "id": id, "deleted": deleted }),
+    };
     let bytes = serde_json::to_vec(&content).unwrap_or_default();
     Sha256::digest(&bytes)
         .iter()
@@ -314,6 +324,19 @@ pub fn lay(
     id: &str,
     item: Option<&Fields>,
 ) -> Result<Option<Lay>, String> {
+    lay_checked(kind, here, ids, id, item, true)
+}
+
+/// [`lay`], with a settings change checked against the settings only when
+/// `check`: a caller that adds to the change checks the whole.
+pub fn lay_checked(
+    kind: &Kind,
+    here: &Here,
+    ids: &Ids,
+    id: &str,
+    item: Option<&Fields>,
+    check: bool,
+) -> Result<Option<Lay>, String> {
     let settings = &here.settings;
     let object = |item: &Fields, leave: &[&str]| -> Value {
         Value::Object(
@@ -327,7 +350,9 @@ pub fn lay(
         let mut change = Map::new();
         change.insert(field.to_string(), value);
         let change = Value::Object(change);
-        settings::apply(settings, &change)?;
+        if check {
+            settings::apply(settings, &change)?;
+        }
         Ok(Some(Lay::Settings(change)))
     };
     match kind.shape {
@@ -396,10 +421,12 @@ pub fn lay(
             change("agents", Value::Array(list))
         }
         Shape::Team => {
+            // A file with no teams of its own shows the ones its workflows
+            // give; they become its own with the first team laid, so none
+            // the user saw is lost.
             let list = settings
-                .teams
+                .teams_in_use()
                 .iter()
-                .flatten()
                 .map(|team| serde_json::to_value(team).unwrap_or_default())
                 .collect();
             let list = replaced(kind, ids, id, list, item, |_| true)?;
@@ -437,6 +464,74 @@ pub fn lay(
             object.insert("list".into(), Value::Array(list));
             change("workflows", workflows)
         }
+    }
+}
+
+/// A workflow's content without its name, which a rename keeps.
+fn content_key(item: &Fields) -> String {
+    let kind = &super::kinds::WORKFLOW;
+    let rest: Fields = item
+        .iter()
+        .filter(|(field, value)| *field != "name" && owns(kind, field) && !value.is_null())
+        .map(|(field, value)| (field.clone(), value.clone()))
+        .collect();
+    serde_json::to_string(&rest).unwrap_or_default()
+}
+
+/// Makes the default workflow follow a workflow renamed elsewhere, which
+/// arrives as the removal of one record and a new one, in either order.
+/// `change` is what [`lay`] made of the workflow record `id` and `item`
+/// over `settings`. A removal of the default with another workflow of the
+/// same content in the list makes that one the default; with none,
+/// `gone` keeps the content, and a new workflow of that content laid
+/// while there is no default becomes it.
+pub fn follow_default(
+    settings: &Settings,
+    ids: &Ids,
+    id: &str,
+    item: Option<&Fields>,
+    change: &mut Value,
+    gone: &mut Option<String>,
+) {
+    let kind = &super::kinds::WORKFLOW;
+    let Some(workflows) = change.get_mut("workflows").and_then(Value::as_object_mut) else {
+        return;
+    };
+    let before: Option<Fields> = settings
+        .workflows
+        .list
+        .iter()
+        .map(|workflow| keys_of(serde_json::to_value(workflow).unwrap_or_default()))
+        .find(|value| name_of(kind, value).is_some_and(|name| ids.id(kind, &name) == id));
+    let default = settings.workflows.default.as_deref();
+    match (item, before) {
+        (None, Some(before)) if name_of(kind, &before).as_deref() == default => {
+            let key = content_key(&before);
+            let twin = workflows
+                .get("list")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .map(|value| keys_of(value.clone()))
+                .find(|other| content_key(other) == key)
+                .and_then(|other| name_of(kind, &other));
+            match twin {
+                Some(name) => {
+                    workflows.insert("default".into(), Value::String(name));
+                }
+                None => *gone = Some(key),
+            }
+        }
+        (Some(item), None) => {
+            let no_default = workflows.get("default").is_none_or(Value::is_null);
+            if no_default && gone.as_deref() == Some(content_key(item).as_str()) {
+                if let Some(name) = name_of(kind, item) {
+                    workflows.insert("default".into(), Value::String(name));
+                    *gone = None;
+                }
+            }
+        }
+        _ => {}
     }
 }
 

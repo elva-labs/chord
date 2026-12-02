@@ -135,7 +135,7 @@ pub const PLUGINS: Kind = Kind {
     kind: "plugins",
     part: Part::AgentsAndPreferences,
     shape: Shape::Plugins,
-    approval: false,
+    approval: true,
 };
 
 pub const HOOKS: Kind = Kind {

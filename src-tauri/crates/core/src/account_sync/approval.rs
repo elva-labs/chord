@@ -1,6 +1,11 @@
 //! Approval: a record of a kind that changes what agents do (`agent`,
-//! `team`, `workflow` and `hooks`) is laid over this machine only when the
-//! user approved what it holds here.
+//! `team`, `workflow`, `hooks` and `plugins`) is laid over this machine
+//! only when the user approved what it holds here.
+//!
+//! For `plugins`, only turning on a plugin installed here waits: what is
+//! pinned is the set of plugins the record turns on here, each with what
+//! the record holds for it. Turning one off is laid at once, also while
+//! the rest waits or was declined.
 //!
 //! Every record taken in passes [`decide`], whatever way it came in. What
 //! it holds is laid when it is what this machine holds already, or when
@@ -14,8 +19,11 @@
 //! the user.
 //!
 //! A record removed on another machine waits in the same way, as an item
-//! of none. A change made on this machine needs no approval here: it is
-//! stamped whole, so the record holds what this machine holds. Declining
+//! of none pinned to the version that deleted it. A change made on this
+//! machine needs no approval here: it is stamped whole, so the record
+//! holds what this machine holds, and it stands approved in place of
+//! anything approved or declined before, which answers nothing after it.
+//! What waited for the record before the change no longer waits. Declining
 //! keeps this machine's item and writes nothing; once the user changes
 //! the thing here, this machine's item is written over the account's.
 
@@ -23,8 +31,8 @@ use serde_json::{json, Value};
 
 use super::engine::{self, switched_on, Engine, Error};
 use super::items::{self, Fields, Lay};
-use super::kinds::{self, Kind};
-use super::state::{Locked, Mirror, Setup};
+use super::kinds::{self, Kind, Shape};
+use super::state::{Locked, Mirror, Setup, State};
 use crate::account_crypto::wire::Id;
 
 /// A record that waits for the user's approval.
@@ -74,20 +82,31 @@ pub(super) fn decide(
     winning: Option<&Fields>,
     here: Option<&Fields>,
 ) -> Gate {
-    let digest = kind.approval.then(|| items::digest(kind, id, winning));
+    let digest = kind
+        .approval
+        .then(|| gate_digest(kind, id, mirror.version, winning, here));
     if items::same(kind, winning, here) {
         return Gate::Same(digest);
     }
     let Some(digest) = digest else {
         return Gate::Lay(winning.cloned(), None);
     };
+    let plugins = kind.shape == Shape::Plugins;
+    let on = turned_on(winning, here);
+    if plugins && on.is_empty() {
+        return Gate::Lay(winning.cloned(), Some(digest));
+    }
     if mirror.approved.as_deref() == Some(digest.as_str()) {
         return Gate::Lay(winning.cloned(), Some(digest));
     }
     if mirror.declined.as_deref() == Some(digest.as_str()) {
         return Gate::Declined;
     }
-    let changed = changed(kind, winning, here);
+    let changed = if plugins {
+        on.keys().cloned().collect()
+    } else {
+        changed(kind, winning, here)
+    };
     let newest = winning.and_then(|_| {
         mirror
             .body
@@ -106,11 +125,43 @@ pub(super) fn decide(
         name,
         from: newest.map(|entry| entry.device),
         at: newest.map(|entry| entry.stamp.ms),
-        incoming: winning.cloned(),
+        incoming: if plugins { Some(on) } else { winning.cloned() },
         here: here.cloned(),
         changed,
         digest,
     }))
+}
+
+/// For the plugins record, the plugins installed here, `here`, that
+/// `winning` turns on, each with what the record holds for it.
+pub(super) fn turned_on(winning: Option<&Fields>, here: Option<&Fields>) -> Fields {
+    let (Some(winning), Some(here)) = (winning, here) else {
+        return Fields::new();
+    };
+    here.iter()
+        .filter_map(|(plugin, value)| {
+            let was = value.get("on")?.as_bool()?;
+            let theirs = winning.get(plugin)?;
+            let on = theirs.get("on")?.as_bool()?;
+            (on && !was).then(|| (plugin.clone(), theirs.clone()))
+        })
+        .collect()
+}
+
+/// What an approval of record `id` of `kind` is pinned to, with the record
+/// at `version` holding `winning` and this machine `here`.
+pub(super) fn gate_digest(
+    kind: &Kind,
+    id: &str,
+    version: u64,
+    winning: Option<&Fields>,
+    here: Option<&Fields>,
+) -> String {
+    if kind.shape == Shape::Plugins {
+        let on = turned_on(winning, here);
+        return items::digest(kind, id, Some(&on), 0);
+    }
+    items::digest(kind, id, winning, version)
 }
 
 /// The fields this build lays in which two items differ.
@@ -157,6 +208,53 @@ pub(super) fn settle(
     Ok(())
 }
 
+/// Whether what waits for record `id` of `kind` with `digest` still does:
+/// the record as merged here still holds it, and no change made here since
+/// stands over it.
+fn still_waits(
+    state: &State,
+    ids: &items::Ids,
+    here: &items::Here,
+    kind: &Kind,
+    id: &str,
+    digest: &str,
+) -> bool {
+    let Some(mirror) = state.mirror(kind.kind, id) else {
+        return false;
+    };
+    if mirror.deleting || (mirror.gone && !mirror.pending.is_empty()) {
+        return false;
+    }
+    let winning = if mirror.gone {
+        None
+    } else {
+        match items::winning(kind, id, &mirror.body, ids) {
+            Some(item) => Some(item),
+            None => return false,
+        }
+    };
+    let items = items::items(kind, here, ids);
+    let here = items::item_of(&items, id);
+    gate_digest(kind, id, mirror.version, winning.as_ref(), here) == digest
+}
+
+/// Drops what waits for a record that no longer holds it, as after a
+/// change made here.
+pub(super) fn prune(locked: &Locked, ids: &items::Ids, here: &items::Here) -> Result<(), Error> {
+    for value in locked.pending() {
+        let Some(waiting) = read(&value) else {
+            continue;
+        };
+        let Some(kind) = kinds::find(waiting.kind) else {
+            continue;
+        };
+        if !still_waits(&locked.state, ids, here, kind, &waiting.id, &waiting.digest) {
+            locked.drop_pending(kind.kind, &waiting.id)?;
+        }
+    }
+    Ok(())
+}
+
 /// A waiting record as its file holds it.
 fn written(waiting: &Waiting) -> Value {
     json!({
@@ -189,7 +287,11 @@ fn read(value: &Value) -> Option<Waiting> {
             .and_then(Value::as_str)
             .and_then(|text| text.parse().ok()),
         at: value.get("at").and_then(Value::as_u64),
-        changed: changed(kind, incoming.as_ref(), here.as_ref()),
+        changed: if kind.shape == Shape::Plugins {
+            incoming.iter().flat_map(|on| on.keys().cloned()).collect()
+        } else {
+            changed(kind, incoming.as_ref(), here.as_ref())
+        },
         incoming,
         here,
         digest: value.get("digest")?.as_str()?.to_string(),
@@ -201,13 +303,20 @@ impl Engine {
     /// switch is on.
     pub fn waiting(&self) -> Result<Vec<Waiting>, Error> {
         let state = self.folder().peek()?;
+        let ids = self.ids()?;
+        let here = self.here().ok();
         Ok(self
             .folder()
             .pending()
             .iter()
             .filter_map(read)
             .filter(|waiting| {
-                kinds::find(waiting.kind).is_some_and(|kind| switched_on(&state, kind.part))
+                kinds::find(waiting.kind).is_some_and(|kind| {
+                    switched_on(&state, kind.part)
+                        && here.as_ref().is_none_or(|here| {
+                            still_waits(&state, &ids, here, kind, &waiting.id, &waiting.digest)
+                        })
+                })
             })
             .collect())
     }
@@ -270,11 +379,20 @@ impl Engine {
                 } else {
                     items::winning(kind, id, &mirror.body, &ids)
                 };
-                if items::digest(kind, id, winning.as_ref()) != digest || mirror.deleting {
+                let items_here = items::items(kind, &here, &ids);
+                let item_here = items::item_of(&items_here, id);
+                let current = gate_digest(kind, id, mirror.version, winning.as_ref(), item_here);
+                if current != digest || mirror.deleting {
                     superseded = true;
                     return Err("superseded".into());
                 }
-                let laid = items::lay(kind, &here, &ids, id, winning.as_ref())?;
+                let mut laid = items::lay(kind, &here, &ids, id, winning.as_ref())?;
+                if let (Some(Lay::Settings(change)), true) =
+                    (&mut laid, kind.shape == kinds::Shape::Workflow)
+                {
+                    let gone = &mut state.default_gone;
+                    items::follow_default(&here.settings, &ids, id, winning.as_ref(), change, gone);
+                }
                 let change = match &laid {
                     Some(Lay::Settings(change)) => change.clone(),
                     _ => json!({}),
@@ -292,16 +410,10 @@ impl Engine {
         let Some((mut state, laid)) = outcome else {
             return Err(Error::NotWaiting);
         };
-        match &laid {
-            Some(Lay::Style(css)) => self.local.set_style(css).map_err(Error::Settings)?,
-            Some(Lay::Plugins(turns)) => {
-                for (plugin, on) in turns {
-                    self.local
-                        .set_plugin(plugin, *on)
-                        .map_err(Error::Settings)?;
-                }
+        if let Some(other) = &laid {
+            if !self.lay_other(other, style.as_deref(), plugins.as_deref()) {
+                return Err(Error::NotWaiting);
             }
-            _ => {}
         }
         let after = self.here_with(written, true);
         let item = items::items(kind, &after, &ids).and_then(|items| items.get(id).cloned());

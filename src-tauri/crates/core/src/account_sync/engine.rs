@@ -7,16 +7,20 @@
 //! [`Engine::note_local`] compares each item this machine holds (see
 //! [`super::items`]) with the values last synced for it. A field that
 //! differs is stamped with the clock and marked to send. For a kind that
-//! waits for approval, a change here stamps every field in which the item
-//! differs from the record, so this machine's item wins whole. A named
-//! thing removed here marks its record to delete. [`Engine::flush`] writes
+//! waits for approval other than `plugins`, a change here stamps every
+//! field in which the item differs from the record, so this machine's item
+//! wins whole. A named thing removed here marks its record to delete, and
+//! a plugin removed here is written as removed. [`Engine::flush`] writes
 //! each record whose last change is at least [`DEBOUNCE_MS`] old: the body
 //! as merged, sealed for the version the write will give it, naming the
 //! version it replaces, or a delete naming that version. A `409` is merged
 //! into the mirror and applied, the account's current version is taken
 //! whatever its order, and the write is made again, at most [`ATTEMPTS`]
 //! times. A record that fails to write does not hold up the others; one
-//! over [`MOST_BODY`] is not tried again until it changes here. A kind the
+//! over [`MOST_BODY`], or a style sheet over [`MOST_STYLE`], is not tried
+//! again until it changes here. Deleting a record changed elsewhere since
+//! it was read, as a rename here that meets an edit there, first sets the
+//! account's copy aside. A kind the
 //! account holds at a newer schema than this build writes is neither
 //! stamped nor written until the build is updated.
 //!
@@ -36,7 +40,11 @@
 //! machine is never overwritten unstamped. What this build does not take
 //! is kept in the mirror and not applied. A named record deleted on the
 //! account removes its thing here, unless this machine changed it and has
-//! not yet written the change, which then writes the record again.
+//! not yet written the change, which then writes the record again. A thing
+//! made here, not yet written, whose name meets a record made elsewhere is
+//! merged by field and listed by [`Engine::met`] for the user to be told.
+//! The style sheet and plugins are laid only while they are still what
+//! they were when the record was merged.
 //!
 //! A record of a kind that waits for approval is laid over this machine
 //! only when what it holds is what this machine holds already, or what the
@@ -48,13 +56,14 @@
 //! listing or a conflict.
 //!
 //! Everything read from the account is untrusted. A record that does not
-//! open, does not read as a body, is over [`MOST_BODY`], has another id
-//! than a single record's, a newer schema or an older version than the one
+//! open, does not read as a body, is over [`MOST_BODY`], has an id that is
+//! not well formed or another than a single record's, a newer schema or an older version than the one
 //! kept is skipped and reported in a [`Skipped`], and never applied. A
 //! named record whose name does not draw its id is kept and never applied.
 //! A record of a newer schema is noted, and listed again once the build
 //! reads it; see [`Engine::catch_up`]. A deleted single record read from
-//! the feed changes nothing: its version is taken only from a conflict.
+//! the feed changes nothing: its version is taken only from a conflict. A
+//! deleted named record this machine never held changes nothing either.
 //!
 //! A record sealed under a key epoch this machine does not hold, or a
 //! feed change saying the account has new keys, stops the reading before
@@ -86,7 +95,7 @@ use crate::account_api::{self, Api};
 use crate::account_crypto;
 use crate::account_crypto::envelope::{open_record, seal_record, RecordPlace};
 use crate::account_crypto::keyring::EpochKeys;
-use crate::account_crypto::wire::{Change, Id, PutRecord, Record};
+use crate::account_crypto::wire::{is_valid_record_id, Change, Id, PutRecord, Record};
 use crate::account_store::{self, AccountStore};
 use crate::settings::{self, Settings};
 
@@ -94,6 +103,10 @@ use crate::settings::{self, Settings};
 pub const DEBOUNCE_MS: u64 = 2_000;
 /// The largest record body, as an envelope, written or taken in.
 pub const MOST_BODY: usize = 256 * 1024;
+/// The longest style sheet that syncs, in bytes. Its record holds it as
+/// JSON, where a quote, a backslash or a line break takes two bytes, with
+/// padding and the envelope around it, all under [`MOST_BODY`].
+pub const MOST_STYLE: usize = 96 * 1024;
 /// How many times a write is made at most when the record keeps changing
 /// under it.
 pub const ATTEMPTS: u32 = 5;
@@ -186,6 +199,12 @@ pub enum Error {
     NotWaiting,
     /// [`Engine::halt`] was called.
     Halted,
+    /// The machine does not hold the account's epoch 1 key, which named
+    /// records' ids are drawn from.
+    NoFirstKey,
+    /// The style sheet is over [`MOST_STYLE`] bytes, the most that syncs.
+    /// It stays on this machine.
+    StyleTooLarge,
 }
 
 impl fmt::Display for Error {
@@ -214,6 +233,12 @@ impl fmt::Display for Error {
             Error::NotChoosing => f.write_str("the account's records are not waiting for a choice"),
             Error::NotWaiting => f.write_str("that change no longer waits for approval"),
             Error::Halted => f.write_str("syncing was stopped"),
+            Error::NoFirstKey => f.write_str("this machine does not hold the account's first key"),
+            Error::StyleTooLarge => write!(
+                f,
+                "the style sheet is over {} KiB, the most that syncs; it stays on this machine",
+                MOST_STYLE / 1024
+            ),
         }
     }
 }
@@ -379,15 +404,20 @@ pub(super) fn stamp(
                 .entry(id.clone())
                 .or_default();
             let every = fresh(kind, &id);
-            stamped |= stamp_record(kind, mirror, clock, items.get(&id), device, now, every);
+            stamped |= stamp_record(kind, &id, mirror, clock, items.get(&id), device, now, every);
         }
     }
     stamped
 }
 
 /// Stamps one record's fields from this machine's item; see [`stamp`].
+/// For a kind that waits for approval, what this machine holds after a
+/// change here is what stands approved, and nothing stands declined: an
+/// approval or a decline given before the change answers nothing after it.
+#[allow(clippy::too_many_arguments)]
 fn stamp_record(
     kind: &Kind,
+    id: &str,
     mirror: &mut Mirror,
     clock: &mut Clock,
     item: Option<&Fields>,
@@ -404,18 +434,19 @@ fn stamp_record(
         mirror.deleting = true;
         mirror.too_large = false;
         mirror.changed_at = now;
+        mirror.approved = None;
+        mirror.declined = None;
         return true;
     };
     let mut fields: BTreeSet<String> = item.keys().cloned().collect();
-    if kind.shape != Shape::Plugins {
-        fields.extend(
-            mirror
-                .seen
-                .keys()
-                .filter(|field| items::owns(kind, field))
-                .cloned(),
-        );
-    }
+    // A plugin seen here and gone from the item was removed here.
+    fields.extend(
+        mirror
+            .seen
+            .keys()
+            .filter(|field| items::owns(kind, field))
+            .cloned(),
+    );
     if every {
         fields.extend(
             mirror
@@ -442,6 +473,13 @@ fn stamp_record(
     if !every && !changed_here && !mirror.deleting {
         return false;
     }
+    if kind.approval {
+        // A plugin approval is pinned to what is turned on, never to the
+        // whole list, so a change here leaves none standing.
+        mirror.approved =
+            (kind.shape != Shape::Plugins).then(|| items::digest(kind, id, Some(item), 0));
+        mirror.declined = None;
+    }
     if kind.approval || every || mirror.deleting {
         // This machine's item wins whole.
         fields.extend(
@@ -453,7 +491,9 @@ fn stamp_record(
                 .cloned(),
         );
     }
-    let whole = kind.approval || mirror.deleting;
+    // The plugins record is stamped by field: a plugin changed here is
+    // written, not every plugin this machine holds.
+    let whole = (kind.approval && kind.shape != Shape::Plugins) || mirror.deleting;
     mirror.deleting = false;
     let mut stamped = false;
     for field in &fields {
@@ -474,7 +514,7 @@ fn stamp_record(
         mirror
             .body
             .set(field, Entry::new(value.clone(), stamp, device));
-        if value.is_null() && kind.named() {
+        if value.is_null() && (kind.named() || kind.shape == Shape::Plugins) {
             mirror.seen.remove(field.as_str());
         } else {
             mirror.seen.insert(field.clone(), value);
@@ -517,8 +557,12 @@ fn merge_in(
 ) -> Decided {
     let mirror = state.mirror_mut(kind.kind, id);
     let local_wins = !mirror.pending.is_empty() || mirror.deleting;
+    let made_here = kind.named() && mirror.version == 0 && !mirror.pending.is_empty();
     match incoming {
         Incoming::Body(body) => {
+            if made_here {
+                met(state, kind, id, body, here, ids);
+            }
             for entry in body.fields.values() {
                 state.clock.observe(entry.stamp, now);
             }
@@ -589,12 +633,25 @@ fn merge_in(
     let gate = approval::decide(kind, id, mirror, winning.as_ref(), here_item);
     match &gate {
         Gate::Lay(item, _) => match items::lay(kind, here, ids, id, item.as_ref()) {
-            Ok(Some(Lay::Settings(change))) => Decided {
-                change,
-                whole: true,
-                gate: Some(gate),
-                ..nothing
-            },
+            Ok(Some(Lay::Settings(mut change))) => {
+                if kind.shape == Shape::Workflow {
+                    let gone = &mut state.default_gone;
+                    items::follow_default(
+                        &here.settings,
+                        ids,
+                        id,
+                        item.as_ref(),
+                        &mut change,
+                        gone,
+                    );
+                }
+                Decided {
+                    change,
+                    whole: true,
+                    gate: Some(gate),
+                    ..nothing
+                }
+            }
             Ok(Some(other)) => Decided {
                 other: Some(other),
                 whole: true,
@@ -617,6 +674,30 @@ fn merge_in(
                 }
             }
         },
+        Gate::Wait(_) | Gate::Declined if kind.shape == Shape::Plugins => {
+            // Turning a plugin off is laid while turning others on waits.
+            let mut offs = winning.clone().unwrap_or_default();
+            for (plugin, _) in approval::turned_on(winning.as_ref(), here_item) {
+                if let Some(value) = here_item.and_then(|item| item.get(&plugin)) {
+                    offs.insert(plugin, value.clone());
+                }
+            }
+            match items::lay(kind, here, ids, id, Some(&offs)) {
+                Ok(Some(other)) => Decided {
+                    other: Some(other),
+                    whole: true,
+                    gate: Some(gate),
+                    ..nothing
+                },
+                _ => {
+                    keep_seen(mirror);
+                    Decided {
+                        gate: Some(gate),
+                        ..nothing
+                    }
+                }
+            }
+        }
         _ => {
             keep_seen(mirror);
             Decided {
@@ -625,6 +706,34 @@ fn merge_in(
             }
         }
     }
+}
+
+/// Notes a thing made here, not yet written, whose name met a record made
+/// elsewhere holding something else: the two are merged by field, and the
+/// user is to be told.
+fn met(state: &mut State, kind: &Kind, id: &str, body: &Body, here: &Here, ids: &Ids) {
+    let Some(theirs) = items::winning(kind, id, body, ids) else {
+        return;
+    };
+    let ours = items::items(kind, here, ids).and_then(|items| items.get(id).cloned());
+    let Some(ours) = ours else {
+        return;
+    };
+    if items::same(kind, Some(&theirs), Some(&ours)) {
+        return;
+    }
+    if state
+        .met
+        .iter()
+        .any(|met| met.kind == kind.kind && met.id == id)
+    {
+        return;
+    }
+    state.met.push(state::Met {
+        kind: kind.kind.to_string(),
+        id: id.to_string(),
+        name: items::name_of(kind, &ours).unwrap_or_default(),
+    });
 }
 
 /// Lays the winning fields of a single record of settings fields over
@@ -758,7 +867,7 @@ impl Engine {
     /// What named records' ids are drawn with.
     pub(super) fn ids(&self) -> Result<Ids, Error> {
         let (_, keys) = self.keys()?;
-        Ok(Ids::new(&keys, &self.account))
+        Ids::new(&keys, &self.account).ok_or(Error::NoFirstKey)
     }
 
     /// The record id of the thing of `kind` called `name`.
@@ -803,9 +912,12 @@ impl Engine {
         };
         let device = self.this_device()?;
         let ids = self.ids()?;
-        let file_before = locked.state.settings_file;
+        let before = locked.state.text();
         let stamped = stamp(&mut locked.state, &here, &ids, device, now, &|_, _| false);
-        if stamped || locked.state.settings_file != file_before {
+        // A change here to what the record holds already stamps nothing to
+        // write, and still moves what was seen and what stands approved.
+        if locked.state.text() != before {
+            approval::prune(&locked, &ids, &here)?;
             locked.save()?;
         }
         Ok(stamped)
@@ -869,7 +981,7 @@ impl Engine {
                 Ok(false) => {}
                 Err(error) if stops(&error) => return Err(error),
                 Err(error) => {
-                    if error == Error::TooLarge(kind.kind) {
+                    if error == Error::TooLarge(kind.kind) || error == Error::StyleTooLarge {
                         let mut locked = self.folder.lock()?;
                         locked.state.mirror_mut(kind.kind, &id).too_large = true;
                         locked.save()?;
@@ -958,6 +1070,7 @@ impl Engine {
                     Err(account_api::Error::Conflict { current }) => {
                         let current = current.map(|current| current.into_record());
                         self.take_current(kind, id, current, now)?;
+                        self.set_aside_before_deleting(kind, id, now)?;
                         continue;
                     }
                     Err(account_api::Error::NotFound) => {
@@ -976,6 +1089,15 @@ impl Engine {
                 self.take_current(kind, id, None, now)?;
                 continue;
             };
+            if kind.shape == Shape::Style {
+                let css = body
+                    .fields
+                    .get("css")
+                    .and_then(|entry| entry.value.as_str());
+                if css.is_some_and(|css| css.len() > MOST_STYLE) {
+                    return Err(Error::StyleTooLarge);
+                }
+            }
             let place = RecordPlace {
                 account: &self.account,
                 kind: kind.kind,
@@ -1026,6 +1148,31 @@ impl Engine {
             }
         }
         Err(Error::KeepsChanging(kind.kind))
+    }
+
+    /// Keeps what the account's record of `kind` and `id` holds in the list
+    /// set aside, before this machine deletes it over a change made
+    /// elsewhere since it last read it, as when a rename here meets an
+    /// edit there: the edit is not lost.
+    fn set_aside_before_deleting(&self, kind: &Kind, id: &str, now: u64) -> Result<(), Error> {
+        let ids = self.ids()?;
+        let locked = self.folder.lock()?;
+        let Some(mirror) = locked.state.mirror(kind.kind, id) else {
+            return Ok(());
+        };
+        if !mirror.deleting || mirror.gone {
+            return Ok(());
+        }
+        let Some(item) = items::winning(kind, id, &mirror.body, &ids) else {
+            return Ok(());
+        };
+        let name = items::name_of(kind, &item).unwrap_or_else(|| id.to_string());
+        let mut named = Map::new();
+        named.insert(name, Value::Object(item));
+        let mut values = Map::new();
+        values.insert(kind.kind.to_string(), Value::Object(named));
+        locked.set_aside(now / 1000, Value::Object(values))?;
+        Ok(())
     }
 
     /// Takes in the account's current record of `kind` and `id` after a
@@ -1084,7 +1231,7 @@ impl Engine {
                 why,
             }))
         };
-        if !kind.named() && record.id != MAIN {
+        if (!kind.named() && record.id != MAIN) || !is_valid_record_id(&record.id) {
             return skipped(Why::WrongId);
         }
         if record.schema > SCHEMA {
@@ -1175,6 +1322,10 @@ impl Engine {
         let kept = mirror.map_or(0, |mirror| mirror.version);
         let gone_kept = mirror.is_some_and(|mirror| mirror.gone);
         let is_gone = matches!(incoming, Incoming::Gone);
+        if is_gone && mirror.is_none() {
+            // A deleted record this machine never held changes nothing.
+            return Ok(Some(false));
+        }
         let (version, incoming) = match at {
             At::Read(version) if version < kept => return Ok(None),
             At::Read(version) if version == kept && kept != 0 && (!is_gone || gone_kept) => {
@@ -1221,16 +1372,10 @@ impl Engine {
             return Ok(Some(false));
         };
         let mut laid = !decided.fields.is_empty();
-        let mut other_failed = false;
-        match &decided.other {
-            Some(Lay::Style(css)) => other_failed = self.local.set_style(css).is_err(),
-            Some(Lay::Plugins(turns)) => {
-                for (plugin, on) in turns {
-                    other_failed |= self.local.set_plugin(plugin, *on).is_err();
-                }
-            }
-            _ => {}
-        }
+        let other_failed = match &decided.other {
+            Some(other) => !self.lay_other(other, style.as_deref(), plugins.as_deref()),
+            None => false,
+        };
         let after = self.here_with(written.clone(), true);
         let mirror = state.mirror_mut(kind.kind, id);
         if let Shape::Fields(_) = kind.shape {
@@ -1240,17 +1385,54 @@ impl Engine {
                     mirror.seen.insert(field.to_string(), value.clone());
                 }
             }
-        } else if decided.whole {
+        } else if decided.whole && !other_failed {
             let item = items::items(kind, &after, &ids).and_then(|items| items.get(id).cloned());
             mirror.seen = item.unwrap_or_default().into_iter().collect();
-            laid = !other_failed;
+            laid = true;
         }
+        // A style sheet or plugin not laid keeps what was seen before, so
+        // a change made here meanwhile is stamped as one.
         if let Some(gate) = &decided.gate {
             approval::settle(&locked, kind, id, mirror, gate, laid)?;
         }
         locked.state = state;
+        approval::prune(&locked, &ids, &after)?;
         locked.save()?;
         Ok(Some(laid))
+    }
+
+    /// Lays the style sheet or plugins over this machine, each only while
+    /// it is still what it was when the record was merged, `style` and
+    /// `plugins`: one changed here meanwhile is left as it is. Answers
+    /// whether all of it was laid.
+    pub(super) fn lay_other(
+        &self,
+        other: &Lay,
+        style: Option<&str>,
+        plugins: Option<&[Plugin]>,
+    ) -> bool {
+        match other {
+            Lay::Style(css) => {
+                self.local.style().ok().as_deref() == style && self.local.set_style(css).is_ok()
+            }
+            Lay::Plugins(turns) => {
+                let now = self.local.plugins();
+                let was = |id: &str, list: Option<&[Plugin]>| {
+                    list.and_then(|list| list.iter().find(|plugin| plugin.id == id))
+                        .map(|plugin| plugin.on)
+                };
+                let mut all = true;
+                for (plugin, on) in turns {
+                    if was(plugin, now.as_deref()) != was(plugin, plugins) {
+                        all = false;
+                        continue;
+                    }
+                    all &= self.local.set_plugin(plugin, *on).is_ok();
+                }
+                all
+            }
+            Lay::Settings(_) => true,
+        }
     }
 
     /// Reads the change feed from the position kept and takes in each
@@ -1403,7 +1585,7 @@ impl Engine {
     /// skipped. A record of a newer schema is noted; one sealed under an
     /// epoch the machine does not hold is [`Error::NewKeys`].
     fn open(&self, kind: &Kind, record: &Record) -> Result<Opened, Error> {
-        if !kind.named() && record.id != MAIN {
+        if (!kind.named() && record.id != MAIN) || !is_valid_record_id(&record.id) {
             return Ok(Err(Why::WrongId));
         }
         if record.schema > SCHEMA {
@@ -1556,8 +1738,10 @@ impl Engine {
     }
 
     /// The plugins on in the account's record that are not installed
-    /// here, by id, with where to install each from when the record says.
-    /// They are offered, never installed.
+    /// here, by id, with where to install each from when the record says
+    /// so in a form this machine trusts: see [`trusted_location`]. One
+    /// whose location is not trusted is offered by id alone. They are
+    /// offered, never installed.
     pub fn offered_plugins(&self) -> Result<Vec<Plugin>, Error> {
         let state = self.folder.peek()?;
         if !switched_on(&state, Part::AgentsAndPreferences) {
@@ -1576,14 +1760,68 @@ impl Engine {
             .iter()
             .filter(|(id, _)| !installed.iter().any(|plugin| &plugin.id == *id))
             .filter(|(_, entry)| entry.value.get("on").and_then(Value::as_bool) == Some(true))
-            .map(|(id, entry)| Plugin {
-                id: id.clone(),
-                on: true,
-                location: text(&entry.value, "location"),
-                reference: text(&entry.value, "reference"),
+            .map(|(id, entry)| {
+                let location = text(&entry.value, "location")
+                    .filter(|location| trusted_location(id, location));
+                let reference = location
+                    .as_ref()
+                    .and_then(|_| text(&entry.value, "reference"));
+                Plugin {
+                    id: id.clone(),
+                    on: true,
+                    location,
+                    reference,
+                }
             })
             .collect())
     }
+
+    /// The names made on this machine and on another apart whose records
+    /// met and were merged by field, until [`dismiss_met`](Self::dismiss_met).
+    pub fn met(&self) -> Result<Vec<state::Met>, Error> {
+        Ok(self.folder.peek()?.met)
+    }
+
+    /// Forgets that the record of `kind` and `id` met another, once the
+    /// user was told.
+    pub fn dismiss_met(&self, kind: &str, id: &str) -> Result<(), Error> {
+        let mut locked = self.folder.lock()?;
+        let before = locked.state.met.len();
+        locked
+            .state
+            .met
+            .retain(|met| !(met.kind == kind && met.id == id));
+        if locked.state.met.len() != before {
+            locked.save()?;
+        }
+        Ok(())
+    }
+}
+
+/// Whether a plugin's location from the account is one an offer may name:
+/// an `https` or `ssh` URL with a host, nothing a shell or git reads as an
+/// option, and the source it makes the one the plugin's id names.
+pub fn trusted_location(id: &str, location: &str) -> bool {
+    let Some((source, name)) = id.split_once('/') else {
+        return false;
+    };
+    if source.is_empty() || name.is_empty() {
+        return false;
+    }
+    let Some(rest) = location
+        .strip_prefix("https://")
+        .or_else(|| location.strip_prefix("ssh://"))
+    else {
+        return false;
+    };
+    let host = rest.split('/').next().unwrap_or_default();
+    let host = host.rsplit('@').next().unwrap_or_default();
+    let clean = |c: char| c.is_ascii_alphanumeric() || "-._~:/@%+".contains(c);
+    !host.is_empty()
+        && !host.starts_with('-')
+        && rest.chars().all(clean)
+        && !rest.contains("..")
+        && crate::plugins::source_id(location) == source
 }
 
 /// The parts whose switch is on.
