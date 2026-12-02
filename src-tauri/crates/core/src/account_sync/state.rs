@@ -29,6 +29,7 @@ use serde_json::{Map, Value};
 use super::body::Body;
 use super::clock::Clock;
 use super::kinds::SCHEMA;
+use crate::account_crypto::wire::is_valid_record_id;
 use crate::account_crypto::wire::Id;
 use crate::home;
 
@@ -39,6 +40,7 @@ pub const FORMAT: u32 = 1;
 const STATE_FILE: &str = "sync.json";
 const LOCK_FILE: &str = "sync.lock";
 const ASIDE_FILE: &str = "set-aside.json";
+const PENDING_DIR: &str = "pending";
 
 /// Why the state could not be read or kept.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -153,6 +155,24 @@ pub struct Mirror {
     /// build writes it, the record is listed again.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub passed_schema: u32,
+    /// Whether the thing was removed on this machine and the record is yet
+    /// to be deleted.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub deleting: bool,
+    /// Whether the account's record is deleted.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub gone: bool,
+    /// Whether the record as it waits to be written is over the size limit.
+    /// It is not tried again until it changes on this machine.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub too_large: bool,
+    /// The digest of what was last approved or applied here, for a kind
+    /// that waits for approval.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approved: Option<String>,
+    /// The digest of what was last declined here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub declined: Option<String>,
     #[serde(flatten)]
     pub rest: Map<String, Value>,
 }
@@ -197,8 +217,26 @@ pub struct State {
     /// By kind, and within a kind by record id.
     #[serde(default)]
     pub records: BTreeMap<String, BTreeMap<String, Mirror>>,
+    /// The content of the default workflow removed by a record from
+    /// elsewhere, which a new workflow of the same content takes the
+    /// default from; see [`super::items::follow_default`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_gone: Option<String>,
+    /// Names made on this machine and on another apart, whose records met
+    /// and were merged, until the user is told.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub met: Vec<Met>,
     #[serde(flatten)]
     pub rest: Map<String, Value>,
+}
+
+/// A name made on this machine and on another apart, whose two things
+/// were merged into one record.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Met {
+    pub kind: String,
+    pub id: String,
+    pub name: String,
 }
 
 impl Default for State {
@@ -212,6 +250,8 @@ impl Default for State {
             epoch_wanted: 0,
             settings_file: false,
             records: BTreeMap::new(),
+            default_gone: None,
+            met: Vec::new(),
             rest: Map::new(),
         }
     }
@@ -302,6 +342,45 @@ impl Folder {
     pub fn aside(&self) -> Vec<Value> {
         read_aside(&self.path)
     }
+
+    /// Each record waiting for approval, as kept in `pending/`, by kind
+    /// and id. A file that does not read is passed over.
+    pub fn pending(&self) -> Vec<Value> {
+        read_pending(&self.path)
+    }
+
+    /// The record of `kind` and `id` waiting for approval, if one is.
+    pub fn waiting(&self, kind: &str, id: &str) -> Option<Value> {
+        let text = std::fs::read_to_string(pending_path(&self.path, kind, id)?).ok()?;
+        serde_json::from_str(&text).ok()
+    }
+}
+
+fn read_pending(folder: &Path) -> Vec<Value> {
+    let Ok(entries) = std::fs::read_dir(folder.join(PENDING_DIR)) else {
+        return Vec::new();
+    };
+    let mut files: Vec<PathBuf> = entries
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
+        .collect();
+    files.sort();
+    files
+        .iter()
+        .filter_map(|path| std::fs::read_to_string(path).ok())
+        .filter_map(|text| serde_json::from_str(&text).ok())
+        .collect()
+}
+
+/// The file a record waiting for approval is kept in, none for a kind or
+/// record id that is not well formed. Neither holds a dot or a slash, so
+/// the name is the record's alone.
+fn pending_path(folder: &Path, kind: &str, id: &str) -> Option<PathBuf> {
+    let kind_ok = !kind.is_empty() && kind.bytes().all(|b| b.is_ascii_lowercase() || b == b'-');
+    if !kind_ok || !is_valid_record_id(id) {
+        return None;
+    }
+    Some(folder.join(PENDING_DIR).join(format!("{kind}.{id}.json")))
 }
 
 impl Locked {
@@ -318,6 +397,42 @@ impl Locked {
         list.push(serde_json::json!({ "at": at, "values": values }));
         let text = serde_json::to_string_pretty(&list).unwrap_or_default();
         write_whole(&self.path.join(ASIDE_FILE), &text)
+    }
+
+    /// Keeps a record waiting for approval, in place of what waited for it
+    /// before.
+    pub fn keep_pending(&self, kind: &str, id: &str, waiting: &Value) -> Result<(), Error> {
+        let Some(path) = pending_path(&self.path, kind, id) else {
+            return Ok(());
+        };
+        let text = serde_json::to_string_pretty(waiting).unwrap_or_default();
+        write_whole(&path, &text)
+    }
+
+    /// Each record waiting for approval; see [`Folder::pending`].
+    pub fn pending(&self) -> Vec<Value> {
+        read_pending(&self.path)
+    }
+
+    /// Drops what waits for approval of a record, if anything does.
+    pub fn drop_pending(&self, kind: &str, id: &str) -> Result<(), Error> {
+        let Some(path) = pending_path(&self.path, kind, id) else {
+            return Ok(());
+        };
+        match std::fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(io(error)),
+        }
+    }
+
+    /// Drops everything that waits for approval.
+    pub fn drop_every_pending(&self) -> Result<(), Error> {
+        match std::fs::remove_dir_all(self.path.join(PENDING_DIR)) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(io(error)),
+        }
     }
 
     /// Sets the state back to that of an account never set up, keeping

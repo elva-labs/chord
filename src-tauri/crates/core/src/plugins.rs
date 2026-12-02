@@ -871,7 +871,7 @@ pub struct Plugins {
     inner: Arc<Inner>,
 }
 
-fn source_id(location: &str) -> String {
+pub(crate) fn source_id(location: &str) -> String {
     let digest = crc32(location.as_bytes());
     let stem = location
         .trim_end_matches('/')

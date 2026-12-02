@@ -1,24 +1,42 @@
-//! Setting the single records up with an account, and the machine's sync
+//! Setting the records up with an account, and the machine's sync
 //! switches.
 //!
 //! # The first machine and the next
 //!
-//! [`Engine::start`] lists the account's single records the first time the
-//! engine runs for an account. An account that holds none takes this
-//! machine's values, each stamped fresh. An account whose records hold
-//! what this machine holds is taken as it is. Otherwise nothing is merged
-//! by time, since the two sides were never the same thing: the engine
-//! waits until the caller asks the user and calls [`Engine::choose`]
-//! with the answer, which holds for every single kind at once.
+//! [`Engine::start`] lists the account's records the first time the
+//! engine runs for an account. An account that holds none takes what this
+//! machine holds, each field stamped fresh. Records that hold what this
+//! machine holds are taken as they are, and so are named things only one
+//! side has: this machine's are written, the account's are laid over this
+//! machine, or wait for approval for a kind that waits. Otherwise nothing
+//! is merged by time, since the two sides were never the same thing: the
+//! engine waits until the caller asks the user and calls
+//! [`Engine::choose`] with the answers. These are the [`Differences`]:
 //!
-//! - [`Choice::Account`]: the account's records are taken as they are, and
-//!   this machine's values are set aside in the account's folder first.
-//! - [`Choice::ThisMachine`]: this machine's values are written over the
-//!   account's, every field with a fresh time, so they win everywhere.
-//!   Fields this build does not know are left as the account holds them.
+//! - The single kinds whose records differ, with one [`Choice`] for all of
+//!   them at once. With [`Choice::Account`] the account's records are
+//!   taken as they are and this machine's values are set aside in the
+//!   account's folder first. With [`Choice::ThisMachine`] this machine's
+//!   values are written over the account's, every field with a fresh time,
+//!   so they win everywhere. Fields this build does not know are left as
+//!   the account holds them.
+//! - Each name both sides hold with different content, a [`Clash`], with a
+//!   [`Keep`] for each. [`Keep::Both`], the default, gives this machine's
+//!   copy the machine's name, as in "reviewer (MacBook Air)", and takes
+//!   the account's under its own name. [`Keep::Account`] sets this
+//!   machine's aside and takes the account's. [`Keep::ThisMachine`] writes
+//!   this machine's over the account's, every field fresh. The style sheet
+//!   is one per machine, so both is the account's, with this machine's set
+//!   aside.
+//!
+//! The account's things of a kind that waits for approval wait here as
+//! anywhere: what the account holds is laid only once approved, and this
+//! machine keeps its own until then.
 //!
 //! A field this machine syncs and the account's record does not hold is not
-//! a difference: with either choice it is written from this machine.
+//! a difference: with either choice it is written from this machine. A
+//! plugin on in the account's record and not installed here is offered,
+//! not a difference.
 //!
 //! # Switches
 //!
@@ -27,11 +45,15 @@
 //! merges them in by time, and what changed here meanwhile is stamped
 //! fresh, so it wins.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use serde_json::{Map, Value};
 
-use super::engine::{parts_on, stamp_every, switched_on, At, Engine, Error, Listing, Pulled};
-use super::kinds::{self, Part, MAIN, SINGLES};
+use super::engine::{self, parts_on, switched_on, At, Engine, Error, Incoming, Listing, Pulled};
+use super::items::{self, Fields, Here, Ids, Lay};
+use super::kinds::{self, Kind, Part, Shape, KINDS, MAIN};
 use super::state::Setup;
+use crate::settings::Settings;
 
 /// Which side wins when the account and this machine hold different single
 /// records.
@@ -43,19 +65,91 @@ pub enum Choice {
     ThisMachine,
 }
 
-/// Where setting the single records up stands.
+/// Which copy of a name both sides hold with different content is kept.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Keep {
+    /// Both: this machine's under the machine's name.
+    #[default]
+    Both,
+    /// The account's.
+    Account,
+    /// This machine's.
+    ThisMachine,
+}
+
+/// A name both sides hold with different content.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Clash {
+    pub kind: &'static str,
+    /// The record id the name draws.
+    pub id: String,
+    pub name: String,
+}
+
+/// What differs between the account and this machine.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Differences {
+    /// The single kinds whose records differ.
+    pub kinds: Vec<&'static str>,
+    pub names: Vec<Clash>,
+}
+
+impl Differences {
+    pub fn is_empty(&self) -> bool {
+        self.kinds.is_empty() && self.names.is_empty()
+    }
+}
+
+/// The user's answers for the names that clash.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Names {
+    /// This machine's name, which a copy kept beside the account's takes.
+    pub machine: String,
+    /// What to keep of each clash, by kind and record id. A clash not
+    /// named keeps both.
+    pub keep: BTreeMap<(String, String), Keep>,
+}
+
+impl Names {
+    pub fn new(machine: &str) -> Self {
+        Names {
+            machine: machine.to_string(),
+            keep: BTreeMap::new(),
+        }
+    }
+
+    /// Keeps `keep` for the clash of `kind` and record `id`.
+    pub fn with(mut self, kind: &str, id: &str, keep: Keep) -> Self {
+        self.keep.insert((kind.to_string(), id.to_string()), keep);
+        self
+    }
+
+    fn of(&self, clash: &Clash) -> Keep {
+        let keep = self
+            .keep
+            .get(&(clash.kind.to_string(), clash.id.clone()))
+            .copied()
+            .unwrap_or_default();
+        match (keep, kinds::find(clash.kind).map(|kind| kind.shape)) {
+            (Keep::Both, Some(Shape::Style)) => Keep::Account,
+            (keep, _) => keep,
+        }
+    }
+}
+
+/// Where setting the records up stands.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Started {
     /// Records move both ways.
     Ready,
-    /// The account's records of these kinds differ from this machine's, and
-    /// the user is to choose with [`Engine::choose`].
-    Choose(Vec<&'static str>),
+    /// The account's records differ from this machine's, and the user is
+    /// to choose with [`Engine::choose`].
+    Choose(Differences),
 }
 
 impl Engine {
-    /// Sets the single records up with the account when that has not been
-    /// done: see the module's doc.
+    /// Sets the records up with the account when that has not been done:
+    /// see the module's doc.
     pub fn start(&self, now: u64) -> Result<Started, Error> {
         if self.folder().peek()?.setup == Setup::Done {
             return Ok(Started::Ready);
@@ -63,85 +157,211 @@ impl Engine {
         let parts = self.parts_on()?;
         let mut skipped = Vec::new();
         let listing = self.list(&parts, &mut skipped)?;
-        let differing = self.differ(&listing)?;
-        if !differing.is_empty() {
+        let differences = self.differ(&listing)?;
+        if !differences.is_empty() {
             let mut locked = self.folder().lock()?;
             locked.state.setup = Setup::Choosing;
             locked.save()?;
-            return Ok(Started::Choose(differing));
+            return Ok(Started::Choose(differences));
         }
-        self.take_listing(&listing, now)?;
+        self.take_listing(&listing, &|_, _| true, now)?;
         self.finish_setup(listing.feed, now)?;
         self.flush(now, true)?;
         Ok(Started::Ready)
     }
 
-    fn take_listing(&self, listing: &Listing, now: u64) -> Result<(), Error> {
-        for (kind, (record, body)) in &listing.records {
-            if let Some(single) = kinds::single(kind) {
-                self.apply(single, At::Read(record.version), body, false, now)?;
+    /// Lays the listed records `take` names over this machine, as they
+    /// are.
+    fn take_listing(
+        &self,
+        listing: &Listing,
+        take: &dyn Fn(&Kind, &str) -> bool,
+        now: u64,
+    ) -> Result<(), Error> {
+        for (kind, id) in &listing.order {
+            if !take(kind, id) {
+                continue;
             }
+            let (record, body) = &listing.records[&(kind.kind, id.clone())];
+            let at = At::Read(record.version);
+            self.apply(kind, id, at, Incoming::Body(body), false, now)?;
         }
         Ok(())
     }
 
-    /// The single kinds whose records the account holds with a field whose
-    /// value is not this machine's.
-    pub fn differing(&self) -> Result<Vec<&'static str>, Error> {
+    /// What differs between the account's records and this machine's.
+    pub fn differing(&self) -> Result<Differences, Error> {
         let parts = self.parts_on()?;
         let listing = self.list(&parts, &mut Vec::new())?;
         self.differ(&listing)
     }
 
-    /// Takes the account's single records or this machine's, as the user
-    /// chose, and starts syncing them. Answers [`Error::NotChoosing`] when
-    /// the records are not waiting for a choice.
-    pub fn choose(&self, choice: Choice, now: u64) -> Result<(), Error> {
+    /// Takes the account's records or this machine's, as the user chose,
+    /// and starts syncing them. Answers [`Error::NotChoosing`] when the
+    /// records are not waiting for a choice.
+    pub fn choose(&self, choice: Choice, names: &Names, now: u64) -> Result<(), Error> {
         if self.folder().peek()?.setup != Setup::Choosing {
             return Err(Error::NotChoosing);
         }
         let parts = self.parts_on()?;
         let listing = self.list(&parts, &mut Vec::new())?;
-        let settings = self.local_settings()?;
-        match choice {
-            Choice::Account => {
-                let values = kinds::values(&settings);
-                let mut aside = Map::new();
-                for single in SINGLES.iter().filter(|s| parts.contains(&s.part)) {
-                    let fields: Map<String, Value> = single
-                        .fields
-                        .iter()
-                        .filter_map(|field| Some((field.to_string(), values.get(*field)?.clone())))
-                        .collect();
-                    aside.insert(single.kind.to_string(), Value::Object(fields));
-                }
-                {
-                    let locked = self.folder().lock()?;
-                    if locked.state.setup != Setup::Choosing {
-                        return Err(Error::NotChoosing);
-                    }
-                    locked.set_aside(now / 1000, Value::Object(aside))?;
-                }
-                self.take_listing(&listing, now)?;
+        let differences = self.differ(&listing)?;
+        let ids = self.ids()?;
+        let here = self.here()?;
+        let keep: BTreeMap<(&'static str, String), Keep> = differences
+            .names
+            .iter()
+            .map(|clash| ((clash.kind, clash.id.clone()), names.of(clash)))
+            .collect();
+        let kept = |kind: &Kind, id: &str| keep.get(&(kind.kind, id.to_string())).copied();
+        {
+            let locked = self.folder().lock()?;
+            if locked.state.setup != Setup::Choosing {
+                return Err(Error::NotChoosing);
             }
-            Choice::ThisMachine => {
-                let device = self.this_device()?;
-                let mut locked = self.folder().lock()?;
-                if locked.state.setup != Setup::Choosing {
-                    return Err(Error::NotChoosing);
-                }
-                for (kind, (record, body)) in &listing.records {
-                    let mirror = locked.state.mirror_mut(kind, MAIN);
+            let aside = self.aside(&here, &ids, &parts, choice, &kept);
+            if !aside.is_empty() {
+                locked.set_aside(now / 1000, Value::Object(aside))?;
+            }
+        }
+        let both: Vec<&Clash> = differences
+            .names
+            .iter()
+            .filter(|clash| names.of(clash) == Keep::Both)
+            .collect();
+        if !both.is_empty() {
+            self.keep_both(&both, &listing, &ids, &names.machine)?;
+        }
+        let take = |kind: &Kind, id: &str| {
+            if kind.named() {
+                kept(kind, id) != Some(Keep::ThisMachine)
+            } else {
+                choice == Choice::Account
+            }
+        };
+        self.take_listing(&listing, &take, now)?;
+        let fresh = |kind: &Kind, id: &str| {
+            if kind.named() {
+                kept(kind, id) == Some(Keep::ThisMachine)
+            } else {
+                choice == Choice::ThisMachine
+            }
+        };
+        {
+            let device = self.this_device()?;
+            let here = self.here()?;
+            let mut locked = self.folder().lock()?;
+            if locked.state.setup != Setup::Choosing {
+                return Err(Error::NotChoosing);
+            }
+            for (kind, id) in &listing.order {
+                if fresh(kind, id) {
+                    let (record, body) = &listing.records[&(kind.kind, id.clone())];
+                    let mirror = locked.state.mirror_mut(kind.kind, id);
                     mirror.body = body.clone();
                     mirror.version = record.version;
                 }
-                let state = &mut locked.state;
-                stamp_every(state, &settings, device, now);
-                locked.save()?;
             }
+            engine::stamp(&mut locked.state, &here, &ids, device, now, &fresh);
+            locked.save()?;
         }
         self.finish_setup(listing.feed, now)?;
         self.flush(now, true)?;
+        Ok(())
+    }
+
+    /// What this machine holds that the choice takes the account's in
+    /// place of, by kind: the single records' fields with
+    /// [`Choice::Account`], and each clash kept as the account's, by name.
+    fn aside(
+        &self,
+        here: &Here,
+        ids: &Ids,
+        parts: &[Part],
+        choice: Choice,
+        kept: &dyn Fn(&Kind, &str) -> Option<Keep>,
+    ) -> Map<String, Value> {
+        let mut aside = Map::new();
+        for kind in KINDS.iter().filter(|kind| parts.contains(&kind.part)) {
+            let Some(items) = items::items(kind, here, ids) else {
+                continue;
+            };
+            if !kind.named() {
+                if choice == Choice::Account {
+                    if let Some(item) = items.get(MAIN) {
+                        aside.insert(kind.kind.to_string(), Value::Object(item.clone()));
+                    }
+                }
+                continue;
+            }
+            let mut named = Map::new();
+            for (id, item) in &items {
+                if kept(kind, id) == Some(Keep::Account) {
+                    let name = items::name_of(kind, item).unwrap_or_else(|| id.clone());
+                    named.insert(name, Value::Object(item.clone()));
+                }
+            }
+            if !named.is_empty() {
+                aside.insert(kind.kind.to_string(), Value::Object(named));
+            }
+        }
+        aside
+    }
+
+    /// Gives this machine's copy of each clash kept both ways the
+    /// machine's name, in its place, so the account's can take the name,
+    /// with what names it here naming it by its new name: see
+    /// [`references`].
+    fn keep_both(
+        &self,
+        both: &[&Clash],
+        listing: &Listing,
+        ids: &Ids,
+        machine: &str,
+    ) -> Result<(), Error> {
+        let style = self.local.style().ok();
+        let plugins = self.local.plugins();
+        self.local
+            .update(&mut |current, stored| {
+                let mut here = Here {
+                    settings: current.clone(),
+                    stored,
+                    style: style.clone(),
+                    plugins: plugins.clone(),
+                };
+                let mut change = Map::new();
+                for clash in both {
+                    let Some(kind) = kinds::find(clash.kind) else {
+                        continue;
+                    };
+                    let Some(items) = items::items(kind, &here, ids) else {
+                        continue;
+                    };
+                    let Some(item) = items.get(&clash.id) else {
+                        continue;
+                    };
+                    let mut taken: BTreeSet<String> = items.keys().cloned().collect();
+                    taken.extend(
+                        listing
+                            .records
+                            .keys()
+                            .filter(|(listed, _)| *listed == kind.kind)
+                            .map(|(_, id)| id.clone()),
+                    );
+                    let Some(Lay::Settings(laid)) =
+                        renamed_lay(kind, &here, ids, &clash.id, item, machine, &taken)
+                    else {
+                        continue;
+                    };
+                    let next = crate::settings::apply(&here.settings, &laid)?;
+                    if let Value::Object(laid) = laid {
+                        change.extend(laid);
+                    }
+                    here.settings = next;
+                }
+                Ok(Value::Object(change))
+            })
+            .map_err(Error::Settings)?;
         Ok(())
     }
 
@@ -179,36 +399,58 @@ impl Engine {
         Ok(parts_on(&self.folder().peek()?))
     }
 
-    /// The settings as they are, the defaults when there is no file.
-    fn local_settings(&self) -> Result<crate::settings::Settings, Error> {
-        let read = self.local.read();
-        if read.unreadable {
-            return Err(Error::Settings("the settings file cannot be read".into()));
-        }
-        Ok(read.settings)
-    }
-
-    fn differ(&self, listing: &Listing) -> Result<Vec<&'static str>, Error> {
-        let values = kinds::values(&self.local_settings()?);
-        Ok(listing
-            .records
-            .iter()
-            .filter(|(kind, (_, body))| {
-                kinds::single(kind).is_some_and(|single| {
-                    single.fields.iter().any(|field| {
-                        body.fields.get(*field).is_some_and(|entry| {
-                            let theirs = if entry.value.is_null() {
-                                kinds::removed_value(field)
-                            } else {
-                                entry.value.clone()
-                            };
-                            values.get(*field) != Some(&theirs)
-                        })
+    fn differ(&self, listing: &Listing) -> Result<Differences, Error> {
+        let here = self.here()?;
+        let ids = self.ids()?;
+        let values = kinds::values(&here.settings);
+        let mut differences = Differences::default();
+        for (kind, id) in &listing.order {
+            let (_, body) = &listing.records[&(kind.kind, id.clone())];
+            let Some(items) = items::items(kind, &here, &ids) else {
+                continue;
+            };
+            if let Shape::Fields(fields) = kind.shape {
+                let differs = fields.iter().any(|field| {
+                    body.fields.get(*field).is_some_and(|entry| {
+                        let theirs = if entry.value.is_null() {
+                            kinds::removed_value(field)
+                        } else {
+                            entry.value.clone()
+                        };
+                        values.get(*field) != Some(&theirs)
                     })
-                })
-            })
-            .map(|(kind, _)| *kind)
-            .collect())
+                });
+                if differs {
+                    differences.kinds.push(kind.kind);
+                }
+                continue;
+            }
+            if !kind.named() {
+                let ours = items.get(MAIN).cloned().unwrap_or_default();
+                let differs = body.fields.iter().any(|(field, entry)| {
+                    items::owns(kind, field)
+                        && ours
+                            .get(field)
+                            .is_some_and(|value| *value != entry.value && !entry.value.is_null())
+                });
+                if differs {
+                    differences.kinds.push(kind.kind);
+                }
+                continue;
+            }
+            let Some(ours) = items.get(id) else {
+                continue;
+            };
+            let theirs: Option<Fields> = items::winning(kind, id, body, &ids);
+            if theirs.is_some() && !items::same(kind, theirs.as_ref(), Some(ours)) {
+                differences.names.push(Clash {
+                    kind: kind.kind,
+                    id: id.clone(),
+                    name: items::name_of(kind, ours).unwrap_or_default(),
+                });
+            }
+        }
+        Ok(differences)
     }
 
     /// Marks the records set up from a listing that began at `feed`, and
@@ -222,5 +464,162 @@ impl Engine {
         }
         self.note_local(now)?;
         Ok(())
+    }
+}
+
+/// How many copies of a name a machine's name is tried with a number.
+const MOST_COPIES: usize = 9;
+
+/// The change that gives this machine's `item`, the record `id` of
+/// `kind`, the machine's name in its place: the first name the settings
+/// take whose record id is not `taken`, shortened as it must be.
+fn renamed_lay(
+    kind: &Kind,
+    here: &Here,
+    ids: &Ids,
+    id: &str,
+    item: &Fields,
+    machine: &str,
+    taken: &BTreeSet<String>,
+) -> Option<Lay> {
+    let field = items::name_field(kind)?;
+    let name = items::name_of(kind, item)?;
+    for copy in 1..=MOST_COPIES {
+        let mark = if copy == 1 {
+            machine.trim().to_string()
+        } else {
+            format!("{} {copy}", machine.trim())
+        };
+        let chars: Vec<char> = name.chars().collect();
+        for keep in (1..=chars.len()).rev() {
+            let base: String = chars[..keep].iter().collect();
+            let new_name: String = match kind.shape {
+                Shape::Theme => {
+                    let slug = slug(&mark);
+                    format!("{}-{slug}", base.trim_end_matches('-'))
+                }
+                _ => format!("{} ({mark})", base.trim_end()),
+            };
+            if taken.contains(&ids.id(kind, &new_name)) {
+                break;
+            }
+            let mut renamed = item.clone();
+            renamed.insert(field.to_string(), Value::String(new_name.clone()));
+            if kind.shape == Shape::Theme {
+                let label = item.get("label").and_then(Value::as_str).unwrap_or(&name);
+                renamed.insert("label".into(), Value::String(format!("{label} ({mark})")));
+            }
+            let laid = items::lay_checked(kind, here, ids, id, Some(&renamed), false);
+            let Ok(Some(Lay::Settings(Value::Object(mut change)))) = laid else {
+                continue;
+            };
+            references(kind, &here.settings, &name, &new_name, &mut change);
+            let change = Value::Object(change);
+            if crate::settings::apply(&here.settings, &change).is_ok() {
+                return Some(Lay::Settings(change));
+            }
+        }
+    }
+    None
+}
+
+/// Adds to `change`, which renames the thing of `kind` called `old` in
+/// `settings` to `new`, what makes what names it name it `new`: for an
+/// agent, the members and gates of the file's own teams; for a theme, the
+/// palette and the background and cards kept under its name; for a
+/// workflow, the default and the projects that choose it, in the
+/// `workflows` the change holds.
+fn references(
+    kind: &Kind,
+    settings: &Settings,
+    old: &str,
+    new: &str,
+    change: &mut Map<String, Value>,
+) {
+    let same = |text: &str| text.trim().eq_ignore_ascii_case(old.trim());
+    match kind.shape {
+        Shape::Agent => {
+            let Some(teams) = settings.teams.as_ref() else {
+                return;
+            };
+            let mut touched = false;
+            let mut teams = teams.clone();
+            for team in &mut teams {
+                for member in &mut team.members {
+                    if same(&member.agent) {
+                        member.agent = new.to_string();
+                        touched = true;
+                    }
+                }
+                for gate in &mut team.gates {
+                    if same(&gate.who) {
+                        gate.who = new.to_string();
+                        touched = true;
+                    }
+                }
+            }
+            if touched {
+                if let Ok(teams) = serde_json::to_value(&teams) {
+                    change.insert("teams".into(), teams);
+                }
+            }
+        }
+        Shape::Theme => {
+            if settings.palette == old {
+                change.insert("palette".into(), Value::String(new.to_string()));
+            }
+            for (field, map) in [
+                ("backgrounds", &settings.backgrounds),
+                ("cards", &settings.cards),
+            ] {
+                if let Some(value) = map.get(old) {
+                    let mut map = map.clone();
+                    map.remove(old);
+                    map.insert(new.to_string(), value.clone());
+                    if let Ok(map) = serde_json::to_value(&map) {
+                        change.insert(field.into(), map);
+                    }
+                }
+            }
+        }
+        Shape::Workflow => {
+            let Some(workflows) = change.get_mut("workflows").and_then(Value::as_object_mut) else {
+                return;
+            };
+            let names_it = |value: &Value| value.as_str().is_some_and(same);
+            if workflows.get("default").is_some_and(names_it) {
+                workflows.insert("default".into(), Value::String(new.to_string()));
+            }
+            if let Some(overrides) = workflows
+                .get_mut("overrides")
+                .and_then(Value::as_object_mut)
+            {
+                for chosen in overrides.values_mut() {
+                    if names_it(chosen) {
+                        *chosen = Value::String(new.to_string());
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// A machine's name as a theme's name may hold it: lowercase letters,
+/// digits and single hyphens.
+fn slug(text: &str) -> String {
+    let mut out = String::new();
+    for c in text.chars().flat_map(char::to_lowercase) {
+        if c.is_ascii_lowercase() || c.is_ascii_digit() {
+            out.push(c);
+        } else if !out.ends_with('-') && !out.is_empty() {
+            out.push('-');
+        }
+    }
+    let out = out.trim_end_matches('-').to_string();
+    if out.is_empty() {
+        "copy".into()
+    } else {
+        out
     }
 }

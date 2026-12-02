@@ -11,24 +11,34 @@
 //! record, its feed position, its clock and its switches, is in a folder of
 //! that account's own; see [`state`].
 //!
-//! The [`Engine`] moves the look, key-chords and prefs records between the
-//! settings and the account, [`join`] sets them up with an account and
-//! holds the machine's switches, and a [`Runner`] keeps them in sync on a
-//! thread of its own.
+//! The [`Engine`] moves records between this machine and the account:
+//! the single records (look, key chords, preferences, hooks on for every
+//! project and which plugins are on) and the named ones (themes, the style
+//! sheet, agents, teams and workflows); [`kinds`] lists them and [`items`]
+//! says what each holds. [`approval`] keeps a change to what agents do,
+//! turning a plugin on among them, from being applied before the user
+//! approves it, [`join`] sets the records up
+//! with an account and holds the machine's switches, and a [`Runner`] keeps
+//! them in sync on a thread of its own.
 //!
 //! A build against musl, which is the daemon's, has none of this.
 
+pub mod approval;
 pub mod body;
 pub mod clock;
 pub mod engine;
+pub mod items;
 pub mod join;
 pub mod kinds;
 pub mod run;
 pub mod state;
 
-pub use engine::{Engine, Error, Local, Pulled, Skipped, Why};
-pub use join::{Choice, Started};
+pub use approval::Waiting;
+pub use engine::{trusted_location, Engine, Error, Local, Pulled, Skipped, Why};
+pub use items::Plugin;
+pub use join::{Choice, Clash, Differences, Keep, Names, Started};
 pub use run::{Runner, Status, SystemClock, Time};
+pub use state::Met;
 
 #[cfg(test)]
 #[path = "account_sync/tests.rs"]

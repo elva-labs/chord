@@ -16,7 +16,7 @@ use crate::account_crypto::wire::Record;
 use crate::account_store::{keychain::MemoryKeychain, AccountStore};
 use crate::account_sync::body::{Body, Entry, Stamp};
 use crate::account_sync::state::State;
-use crate::account_sync::Engine;
+use crate::account_sync::{Engine, Local, Plugin};
 use crate::events::testing::Recorder;
 use crate::scratch::Scratch;
 use crate::settings::{self, Settings};
@@ -36,7 +36,57 @@ pub(super) struct Machine {
     pub home: Scratch,
     pub store: AccountStore,
     pub settings: Arc<settings::Store>,
+    pub local: Arc<TestLocal>,
     pub engine: Engine,
+}
+
+/// A machine's settings store, with plugins installed when a test gives
+/// it some.
+pub(super) struct TestLocal {
+    pub settings: Arc<settings::Store>,
+    pub plugins: Mutex<Option<Vec<Plugin>>>,
+    /// A style sheet the user saves while the next change is laid, after
+    /// the engine read the sheet and before it lays one.
+    pub saved_meanwhile: Mutex<Option<String>>,
+}
+
+impl Local for TestLocal {
+    fn read(&self) -> settings::Stored {
+        self.settings.load()
+    }
+
+    fn update(
+        &self,
+        change: &mut dyn FnMut(&Settings, bool) -> Result<Value, String>,
+    ) -> Result<Settings, String> {
+        if let Some(css) = self.saved_meanwhile.lock().unwrap().take() {
+            self.settings.set_styles(&css)?;
+        }
+        self.settings.update(change)
+    }
+
+    fn style(&self) -> Result<String, String> {
+        Local::style(&*self.settings)
+    }
+
+    fn set_style(&self, css: &str) -> Result<(), String> {
+        Local::set_style(&*self.settings, css)
+    }
+
+    fn plugins(&self) -> Option<Vec<Plugin>> {
+        self.plugins.lock().unwrap().clone()
+    }
+
+    fn set_plugin(&self, id: &str, on: bool) -> Result<(), String> {
+        let mut plugins = self.plugins.lock().unwrap();
+        let plugin = plugins
+            .iter_mut()
+            .flatten()
+            .find(|plugin| plugin.id == id)
+            .ok_or("no such plugin")?;
+        plugin.on = on;
+        Ok(())
+    }
 }
 
 impl World {
@@ -100,12 +150,18 @@ impl World {
             })
             .unwrap();
         let settings = Arc::new(settings::Store::new(&home, Arc::new(Recorder::default())));
-        let engine = self.engine(&home, &store, &settings, device);
+        let local = Arc::new(TestLocal {
+            settings: settings.clone(),
+            plugins: Mutex::new(None),
+            saved_meanwhile: Mutex::new(None),
+        });
+        let engine = self.engine_over(&home, &store, local.clone(), device);
         Machine {
             device,
             home,
             store,
             settings,
+            local,
             engine,
         }
     }
@@ -126,6 +182,63 @@ impl World {
             Arc::new(api_as(&self.fake, device)),
             settings.clone(),
         )
+    }
+
+    /// An engine over a machine's own local, as after a restart.
+    pub fn engine_over(
+        &self,
+        home: &Scratch,
+        store: &AccountStore,
+        local: Arc<TestLocal>,
+        device: u8,
+    ) -> Engine {
+        Engine::new(
+            home,
+            id(1),
+            store.clone(),
+            Arc::new(api_as(&self.fake, device)),
+            local,
+        )
+    }
+
+    /// The record of `kind` and `record_id` the server holds, if any.
+    pub fn named(&self, kind: &str, record_id: &str) -> Option<Record> {
+        self.server
+            .state()
+            .records
+            .get(&(kind.to_string(), record_id.to_string()))
+            .cloned()
+    }
+
+    /// The fields of the live record of `kind` and `record_id`, opened.
+    pub fn held_named(&self, kind: &str, record_id: &str) -> Option<Body> {
+        let record = self.named(kind, record_id)?;
+        let body = record.body.filter(|_| !record.deleted)?;
+        let place = RecordPlace {
+            account: &id(1),
+            kind,
+            id: record_id,
+            version: record.version,
+            schema: record.schema,
+        };
+        let json = crate::account_crypto::envelope::open_record(
+            &self.epoch_keys(),
+            &place,
+            body.as_slice(),
+        )
+        .unwrap();
+        Some(Body::read(&json).unwrap())
+    }
+
+    /// The live records of `kind` the server holds, by id.
+    pub fn live(&self, kind: &str) -> Vec<String> {
+        self.server
+            .state()
+            .records
+            .values()
+            .filter(|record| record.kind == kind && !record.deleted)
+            .map(|record| record.id.clone())
+            .collect()
     }
 
     /// A record as a machine at `device` would write it, sealed for its
@@ -220,6 +333,23 @@ impl World {
 }
 
 impl Machine {
+    /// The same machine with a new engine, as after a restart.
+    pub fn restarted(self, world: &World) -> Self {
+        let engine = world.engine_over(&self.home, &self.store, self.local.clone(), self.device);
+        Machine { engine, ..self }
+    }
+
+    /// The record id of the thing of `kind` called `name`.
+    pub fn id_of(&self, kind: &str, name: &str) -> String {
+        self.engine.record_id(kind, name).unwrap().unwrap()
+    }
+
+    /// Changes the settings, stamps and writes the change.
+    pub fn send(&self, change: Value, now: u64) {
+        self.change(change, now);
+        self.engine.flush(now + 5_000, false).unwrap();
+    }
+
     pub fn settings(&self) -> Settings {
         self.settings.load().settings
     }

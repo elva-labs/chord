@@ -1,4 +1,4 @@
-//! Keeping the single records in sync on a thread of their own while the
+//! Keeping the records in sync on a thread of their own while the
 //! machine is signed in with the account's key.
 //!
 //! The [`Runner`] sets the records up with [`Engine::start`] and then, in
@@ -28,7 +28,7 @@ use crate::account_api;
 use crate::settings::Store;
 
 use super::engine::{Engine, Error};
-use super::join::Started;
+use super::join::{Differences, Started};
 use super::state::{self, Setup};
 
 /// How often the feed is read when nothing else asks for it.
@@ -67,10 +67,10 @@ pub enum Status {
     /// It has not finished its first pass.
     #[default]
     Starting,
-    /// The account's records of these kinds differ from this machine's,
-    /// and nothing syncs until the user chooses with [`Engine::choose`] and
-    /// the runner is woken.
-    Choosing(Vec<&'static str>),
+    /// The account's records differ from this machine's, and nothing
+    /// syncs until the user chooses with [`Engine::choose`] and the runner
+    /// is woken.
+    Choosing(Differences),
     /// Records move both ways.
     Running,
     /// A pass failed, and the next is tried at `until`.
@@ -80,7 +80,7 @@ pub enum Status {
     Stopped(Option<Error>),
 }
 
-/// The thread that keeps one account's single records in sync.
+/// The thread that keeps one account's records in sync.
 pub struct Runner {
     engine: Arc<Engine>,
     shared: Arc<Shared>,
@@ -357,15 +357,15 @@ impl Looping {
             Setup::Done => {}
             Setup::Fresh => match self.engine.start(now)? {
                 Started::Ready => self.next_feed = now,
-                Started::Choose(kinds) => {
-                    self.shared.inbox().status = Status::Choosing(kinds);
+                Started::Choose(differences) => {
+                    self.shared.inbox().status = Status::Choosing(differences);
                     return Ok(None);
                 }
             },
             Setup::Choosing => {
                 if !matches!(self.shared.inbox().status, Status::Choosing(_)) {
-                    let kinds = self.engine.differing()?;
-                    self.shared.inbox().status = Status::Choosing(kinds);
+                    let differences = self.engine.differing()?;
+                    self.shared.inbox().status = Status::Choosing(differences);
                 }
                 return Ok(None);
             }
