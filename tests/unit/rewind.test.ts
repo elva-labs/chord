@@ -18,6 +18,7 @@ import {
 import { Conversation, type Earlier, type Message } from "$lib/conversation.svelte";
 import { byKey, create, reset as resetSessions } from "$lib/sessions.svelte";
 import { FILES_BACK_HEAD, spoken } from "$lib/instructions";
+import { lineageOf, resetGoingOn, superseded } from "$lib/goingOn.svelte";
 import {
   allNamed,
   backCostOf,
@@ -90,6 +91,8 @@ async function said(key: string, words: string): Promise<string> {
 const own = (message: Message) => message.text !== "";
 
 beforeEach(async () => {
+  resetGoingOn();
+  localStorage.removeItem("chord.goneBack");
   resetSessions();
   resetIntegrated();
   resetBack();
@@ -417,6 +420,21 @@ describe("going back from the window", () => {
     expect(handleOf(key)).not.toBe(after);
     expect(conversation.entries.map((entry) => entry.kind)).toEqual(["user", "agent", "user", "agent"]);
     expect(linkFor(key).draft).toBe("");
+  });
+
+  it("going back to before the first message replaces the conversation, which is never listed, until undone", async () => {
+    const key = await started();
+    const first = await said(key, "One.");
+    const before = byKey(key)!.id!;
+    expect(await goBack(key, first, "conversation", [])).toBeNull();
+    const after = byKey(key)!.id!;
+    expect(after).not.toBe(before);
+    expect(superseded(before)).toBe(true);
+    expect(lineageOf(after)).toEqual([after]);
+    expect(await undoGoBack(key)).toBeNull();
+    expect(byKey(key)!.id).toBe(before);
+    expect(superseded(before)).toBe(false);
+    expect(superseded(after)).toBe(false);
   });
 
   it("puts back the files shown, and says so instead of offering undo", async () => {

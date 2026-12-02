@@ -56,6 +56,8 @@ import {
   forgetWent,
   identified,
   lostAt,
+  rejoinedRun,
+  replacedBy,
   spoke,
   takeUp,
   wentOn,
@@ -1380,6 +1382,9 @@ export function reattach(key: string, handle: string, spoken = true): Promise<Re
         if (capsOf(session.agent).defaultModelOnly)
           session.runsOn = snapshot.settings.model ?? snapshot.ready.defaultModel ?? null;
       }
+      // A fresh run from notes not briefed yet is briefed with its first
+      // message still.
+      if (session.id !== null) rejoinedRun(key, session.id);
       settle(session, snapshot.state, before, link, true);
       void rejoined(key);
       return "up";
@@ -2422,6 +2427,7 @@ export async function goBack(key: string, id: string, way: BackWay, shown: strin
   if (said === undefined) return "That message is not in the conversation.";
   if (link.goingBack !== null) return "It is going back already.";
   const handle = link.handle;
+  const was = session.id;
   const conversation = way !== "files";
   const restarts = conversation && capsOf(session.agent).restartsOnGoingBack;
   const asked = { message: { ...said, images: [...said.images] }, way };
@@ -2466,6 +2472,7 @@ export async function goBack(key: string, id: string, way: BackWay, shown: strin
     link.handle = went.id;
     byHandle.set(went.id, key);
     if (went.fallback !== null) missedBack(link);
+    replaceWith(key, was, went.sessionId);
     settleBack(key, link, claim(went.id));
     if (went.sessionId !== null) identify(session, went.sessionId);
   } else settleBack(key, link, held);
@@ -2494,6 +2501,13 @@ export async function goBack(key: string, id: string, way: BackWay, shown: strin
   // until anything is said from there.
   if (restarts && went.files.length === 0) link.conversation.undoable(true);
   return null;
+}
+
+/** The conversation a going back, or its undoing, started takes the
+    place of `was`, the one the row had when it was asked, before the new
+    run's first word names it to the row. */
+function replaceWith(key: string, was: string | null, id: string | null) {
+  if (was !== null && id !== null) replacedBy(key, was, id);
 }
 
 /** The name the agent goes by, for what the window says of it. */
@@ -2565,6 +2579,7 @@ export async function undoGoBack(key: string): Promise<string | null> {
   const session = byKey(key);
   if (link === undefined || session === null || link.handle === null) return "The session is not running.";
   const handle = link.handle;
+  const was = session.id;
   link.held = [];
   link.restarting = true;
   let went: Awaited<ReturnType<ReturnType<typeof core>["integratedRewindUndo"]>>;
@@ -2587,6 +2602,7 @@ export async function undoGoBack(key: string): Promise<string | null> {
   link.handle = went.id;
   byHandle.set(went.id, key);
   link.conversation.unrewound();
+  replaceWith(key, was, went.sessionId);
   settleBack(key, link, claim(went.id));
   if (went.sessionId !== null) identify(session, went.sessionId);
   putBackDraft(link);

@@ -1652,9 +1652,13 @@ another name the agent takes for one, or, before
 it has listed any, a name shaped as one, and carries no images. A
 command the agent answered or used a tool for counts as speaking to the
 fresh conversation; one that did neither, such as a rename, leaves resume
-whole going back to the old one. A briefing still waiting is kept with
-the fresh conversation, so a row stopped and resumed, or Chord
-started again, still briefs it, for 30 days from when it was last kept,
+whole going back to the old one. Going back to before the fresh
+conversation's first message takes the briefing back with that message,
+so it goes ahead of the next one, and undoing that takes it away again.
+Resumed whole, the old conversation takes the fresh one's place, which is
+then listed nowhere. A briefing still waiting is kept with
+the fresh conversation, so a row stopped and resumed, a window
+reloaded while it runs, or Chord started again, still briefs it, for 30 days from when it was last kept,
 and for at most 100 conversations. Codex takes no slash commands here, so
 its briefing goes with whatever is sent first. A
 terminal session is given it as its first prompt,
