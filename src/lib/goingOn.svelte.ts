@@ -10,7 +10,8 @@
  * menu. The core judges which from the transcript, or a Codex
  * conversation's rollout; the window acts on it.
  * A conversation that goes on by itself once a usage limit resets goes on
- * from its notes whatever its size and rest.
+ * from its notes whatever its size and rest, and so does a started one
+ * whose context reached its figure, as `integrated.svelte` says.
  *
  * The fresh conversation's id is kept as going on from the old one, so
  * its row draws the old conversation's messages above its own after a
@@ -31,7 +32,10 @@ import type { Session } from "$lib/sessions.svelte";
     not kept as going on from it. `alone` marks one whose row went on from
     nothing before it, so nothing kept by `from` moves to the fresh run.
     `id` is the fresh run's own, once known. `given` is the briefing
-    once it went, which a going back to before it gives back. */
+    once it went, which a going back to before it gives back. `sending`
+    is the briefing a message has taken and is still on its way with,
+    kept by the id until the message has gone, so a reload meanwhile
+    still briefs the run. */
 export interface Went {
   from: string;
   context: number | null;
@@ -42,6 +46,7 @@ export interface Went {
   alone?: boolean;
   id?: string;
   given?: string;
+  sending?: string;
 }
 
 const LINEAGE_KEY = "chord.wentOn";
@@ -153,14 +158,15 @@ function heldBriefings(): Record<string, Went> {
 function hold(went: Went) {
   if (went.id === undefined) return;
   const briefings = heldBriefings();
-  if (went.briefing === null) {
+  const briefing = went.briefing ?? went.sending ?? null;
+  if (briefing === null) {
     if (!(went.id in briefings)) return;
     delete briefings[went.id];
     delete heldAt[went.id];
   } else {
     delete briefings[went.id];
-    const { id: _, given: _given, ...kept } = went;
-    briefings[went.id] = kept;
+    const { id: _, given: _given, sending: __, ...kept } = went;
+    briefings[went.id] = { ...kept, briefing };
     heldAt[went.id] = Date.now();
   }
   const ids = Object.keys(briefings);
@@ -219,6 +225,7 @@ const lost: Record<string, Lost> = {};
 export interface TakingUp {
   always?: boolean;
   running?: boolean;
+  figure?: number;
 }
 
 /**
@@ -227,7 +234,9 @@ export interface TakingUp {
  * which goes on from the notes where `wentOn` holds a run. A judgement that
  * fails resumes whole. With `always` the conversation goes on from its
  * notes whatever its size and rest, and the id comes back only where it
- * cannot.
+ * cannot. With `figure`, the context a started conversation goes on from
+ * its notes at, one whose context has reached it goes on from them
+ * however warm, where the session keeps notes.
  *
  * Where the core looked and nothing is stored under the id, the row goes
  * on with the newest conversation of its chain that is stored, judged as
@@ -268,7 +277,14 @@ export async function takeUp(session: Session, how: TakingUp = {}): Promise<stri
     const missing = judged.missing === true && how.running !== true && known(session.account);
     if (kept !== undefined && !missing) return holding(kept);
     if (kept !== undefined) letGo({ ...kept, id: from });
-    if (judged.missing !== true) return took(session, from, judged, always);
+    if (judged.missing !== true) {
+      const goes = judged.goesOn && judged.briefing !== null;
+      if (!always && !goes && how.figure !== undefined && judged.context !== null && judged.context >= how.figure) {
+        const atFigure = await judgeAtFigure(session, from).catch(() => null);
+        if (atFigure?.notes === true) return took(session, from, atFigure.judged, false, { atFigure: true });
+      }
+      return took(session, from, judged, always);
+    }
     if (missing) return await takeUpStored(session, from, judged, always);
     logUsage(session, "resume", { from, whole: true, missing: true, ...(always ? { afterLimit: true } : {}) });
     return from;
@@ -303,6 +319,31 @@ function took(session: Session, from: string, judged: GoingOn, always: boolean, 
   if (!goes) return from;
   going.runs[session.key] = { from, context: judged.context, briefing: judged.briefing, spoken: false };
   return null;
+}
+
+/** What the core judges of the conversation `id` of a row whose run
+    reached its figure: the briefing to go on with whatever its size and
+    rest, and whether the session keeps notes to go on from, a brief, a
+    note or an item. One that keeps none compacts instead. */
+export async function judgeAtFigure(session: Session, id: string): Promise<{ judged: GoingOn; notes: boolean }> {
+  const [kept, judged] = await Promise.all([
+    core().notesKept(session.project, session.token, false),
+    judge(session, id, true),
+  ]);
+  const notes = kept.brief || kept.standing > 0 || kept.open > 0;
+  return { judged, notes: notes && judged.missing !== true && judged.briefing !== null };
+}
+
+/** The row's run goes on from its notes now, from the conversation `from`
+    whose context reached its figure, with what the core judged of it. */
+export function goOnAtFigure(session: Session, from: string, judged: GoingOn) {
+  going.runs[session.key] = { from, context: judged.context, briefing: judged.briefing, spoken: false };
+}
+
+/** The fresh run the row went on with at its figure is up: the usage log
+    counts the conversation `from` as gone on from. */
+export function wentOnAtFigure(session: Session, from: string, judged: GoingOn) {
+  logUsage(session, "resume", { from, whole: false, context: judged.context, idle: judged.idle, atFigure: true });
 }
 
 /** Takes up the newest stored conversation of the chain `missing` ends,
@@ -380,16 +421,36 @@ export function wholeOf(session: { key: string }): Went | null {
 
 /** The briefing to send ahead of the run's first message that is not a
     command, given once. `said` is whether a message goes with it, which
-    the fresh run is then spoken to with. */
-export function briefingFor(key: string, said = true): string | null {
+    the fresh run is then spoken to with. With `sending` the briefing is
+    kept until `briefingGone` says the message carrying it has gone. */
+export function briefingFor(key: string, said = true, sending = false): string | null {
   const went = going.runs[key];
   if (went === undefined || went.briefing === null) return null;
   const briefing = went.briefing;
   went.briefing = null;
   went.given = briefing;
+  if (sending) went.sending = briefing;
   if (said) went.spoken = true;
   hold(went);
   return briefing;
+}
+
+/** The message that carried the row's briefing has gone to the agent, so
+    the briefing is no longer kept for it. */
+export function briefingGone(key: string, briefing: string) {
+  const went = going.runs[key];
+  if (went === undefined || went.sending !== briefing) return;
+  delete went.sending;
+  hold(went);
+}
+
+/** A row taken up again after a reload, on the run of the fresh
+    conversation `id`, holds again the briefing kept by that id while the
+    message that was to carry it had not gone. */
+export function briefingKept(key: string, id: string) {
+  if (going.runs[key] !== undefined) return;
+  const kept = heldBriefings()[id];
+  if (kept !== undefined) going.runs[key] = { ...kept, id };
 }
 
 /** Puts the briefing back for a message that carried it and never reached
@@ -398,6 +459,7 @@ export function briefingBack(key: string, briefing: string) {
   const went = going.runs[key];
   if (went !== undefined && went.briefing === null) {
     went.briefing = briefing;
+    delete went.sending;
     went.spoken = went.heard === true;
     hold(went);
   }
