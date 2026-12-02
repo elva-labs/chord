@@ -30,6 +30,7 @@ jobs:
   draft:
     name: Draft release
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     needs: checks
     steps:
       - uses: actions/checkout@v7
@@ -76,6 +77,7 @@ jobs:
   daemon:
     name: Daemon (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     needs: draft
     strategy:
       fail-fast: false
@@ -96,7 +98,11 @@ jobs:
             target: x86_64-apple-darwin
     steps:
       - uses: actions/checkout@v7
+      - name: Fail fast on a hung apt mirror
+        if: runner.os == 'Linux'
+        run: scripts/apt-fail-fast.sh
       - if: runner.os == 'Linux'
+        timeout-minutes: 10
         run: sudo apt-get update && sudo apt-get install -y musl-tools
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -176,6 +182,7 @@ jobs:
   build:
     name: Build (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     needs: daemon
     strategy:
       fail-fast: false
@@ -212,8 +219,12 @@ jobs:
             esac
           fi
 
+      - name: Fail fast on a hung apt mirror
+        if: runner.os == 'Linux'
+        run: scripts/apt-fail-fast.sh
       - name: Linux build dependencies
         if: runner.os == 'Linux'
+        timeout-minutes: 10
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file \
