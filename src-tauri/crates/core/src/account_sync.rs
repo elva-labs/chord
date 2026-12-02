@@ -15,7 +15,13 @@
 
 pub mod body;
 pub mod clock;
+pub mod engine;
+pub mod join;
+pub mod kinds;
 pub mod state;
+
+pub use engine::{Engine, Error, Local, Pulled, Skipped, Why};
+pub use join::Started;
 
 #[cfg(test)]
 #[path = "account_sync/tests.rs"]

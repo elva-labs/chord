@@ -1,0 +1,242 @@
+//! Machines signed in to one account over one fake server.
+
+use std::sync::Arc;
+
+use serde_json::{json, Value};
+
+use crate::account_api::fake::machine::{id, tokens};
+use crate::account_api::fake::server::Server;
+use crate::account_api::fake::{api_as, Fake};
+use crate::account_crypto::device::DeviceKeys;
+use crate::account_crypto::envelope::{seal_record, RecordPlace};
+use crate::account_crypto::key::AccountKey;
+use crate::account_crypto::keyring::{EpochKey, EpochKeys};
+use crate::account_crypto::rotation::ChainEnd;
+use crate::account_crypto::wire::Record;
+use crate::account_store::{keychain::MemoryKeychain, AccountStore};
+use crate::account_sync::body::{Body, Entry, Stamp};
+use crate::account_sync::state::State;
+use crate::account_sync::Engine;
+use crate::events::testing::Recorder;
+use crate::scratch::Scratch;
+use crate::settings::{self, Settings};
+
+/// A moment to start every test's time from, in milliseconds.
+pub(super) const T0: u64 = 1_764_316_800_000;
+
+pub(super) struct World {
+    pub fake: Fake,
+    pub server: Server,
+    key: [u8; 16],
+    epoch: [u8; 32],
+}
+
+pub(super) struct Machine {
+    pub device: u8,
+    pub home: Scratch,
+    pub store: AccountStore,
+    pub settings: Arc<settings::Store>,
+    pub engine: Engine,
+}
+
+impl World {
+    pub fn new() -> Self {
+        let fake = Fake::default();
+        let server = Server::default();
+        server.serve(&fake);
+        let key = *AccountKey::generate().as_bytes();
+        let epoch = *EpochKeys::first().latest().as_bytes();
+        World {
+            fake,
+            server,
+            key,
+            epoch,
+        }
+    }
+
+    pub fn epoch_keys(&self) -> EpochKeys {
+        let mut bytes = self.epoch;
+        EpochKeys::from_keys(vec![EpochKey::from_bytes(1, &mut bytes)]).unwrap()
+    }
+
+    /// A machine signed in as device `device`, with the account's keys.
+    pub fn machine(&self, device: u8) -> Machine {
+        let home = Scratch::new(&format!("account-sync-{device}"));
+        let store = AccountStore::new(MemoryKeychain::default(), &home);
+        store.enter(&id(1)).unwrap();
+        let mut key_bytes = self.key;
+        let key = AccountKey::from_bytes(&mut key_bytes);
+        let aspk = key.derive(&id(1)).aspk();
+        let keys = self.epoch_keys();
+        store
+            .update(&id(1), |record| {
+                record.set_key(key);
+                record.set_chain(ChainEnd { epoch: 1, aspk }, keys)?;
+                record.set_device(id(device), DeviceKeys::generate());
+                record.set_tokens(tokens(device));
+                Ok(())
+            })
+            .unwrap();
+        let settings = Arc::new(settings::Store::new(&home, Arc::new(Recorder::default())));
+        let engine = self.engine(&home, &store, &settings, device);
+        Machine {
+            device,
+            home,
+            store,
+            settings,
+            engine,
+        }
+    }
+
+    /// Another engine over the same machine, as after a restart or beside
+    /// the first in one process.
+    pub fn engine(
+        &self,
+        home: &Scratch,
+        store: &AccountStore,
+        settings: &Arc<settings::Store>,
+        device: u8,
+    ) -> Engine {
+        Engine::new(
+            home,
+            id(1),
+            store.clone(),
+            Arc::new(api_as(&self.fake, device)),
+            settings.clone(),
+        )
+    }
+
+    /// A record as a machine at `device` would write it, sealed for its
+    /// place, with `fields` as `(name, value, time)`.
+    pub fn record(
+        &self,
+        kind: &str,
+        record_id: &str,
+        version: u64,
+        device: u8,
+        fields: &[(&str, Value, Stamp)],
+    ) -> Record {
+        let mut body = Body::default();
+        for (name, value, stamp) in fields {
+            body.fields.insert(
+                name.to_string(),
+                Entry::new(value.clone(), *stamp, id(device)),
+            );
+        }
+        self.sealed(kind, record_id, version, device, &body.to_json())
+    }
+
+    /// A record holding `json`, sealed for its place.
+    pub fn sealed(
+        &self,
+        kind: &str,
+        record_id: &str,
+        version: u64,
+        device: u8,
+        json: &[u8],
+    ) -> Record {
+        let place = RecordPlace {
+            account: &id(1),
+            kind,
+            id: record_id,
+            version,
+            schema: 1,
+        };
+        let body = seal_record(&self.epoch_keys(), &place, json).unwrap();
+        Record {
+            kind: kind.into(),
+            id: record_id.into(),
+            version,
+            schema: 1,
+            updated: 0,
+            updated_by: id(device),
+            chord_version: String::new(),
+            size: body.len() as u64,
+            deleted: false,
+            body: Some(body.into()),
+        }
+    }
+
+    /// The fields of the record the server holds, opened.
+    pub fn held(&self, kind: &str) -> Body {
+        let record = self.server.state().records[&(kind.to_string(), "main".to_string())].clone();
+        let place = RecordPlace {
+            account: &id(1),
+            kind,
+            id: "main",
+            version: record.version,
+            schema: record.schema,
+        };
+        let json = crate::account_crypto::envelope::open_record(
+            &self.epoch_keys(),
+            &place,
+            record.body.unwrap().as_slice(),
+        )
+        .unwrap();
+        Body::read(&json).unwrap()
+    }
+
+    pub fn version(&self, kind: &str) -> u64 {
+        self.server
+            .state()
+            .records
+            .get(&(kind.to_string(), "main".to_string()))
+            .map_or(0, |record| record.version)
+    }
+
+    /// How many writes of records the server has had.
+    pub fn puts(&self) -> usize {
+        self.server
+            .state()
+            .calls
+            .iter()
+            .filter(|(method, path)| {
+                *method == crate::account_signin::http::Method::Put && path.starts_with("records/")
+            })
+            .count()
+    }
+}
+
+impl Machine {
+    pub fn settings(&self) -> Settings {
+        self.settings.load().settings
+    }
+
+    pub fn set(&self, change: Value) {
+        self.settings.set(&change).unwrap();
+    }
+
+    /// Changes a setting and stamps it.
+    pub fn change(&self, change: Value, now: u64) {
+        self.set(change);
+        assert!(self.engine.note_local(now).unwrap(), "a change was stamped");
+    }
+
+    pub fn state(&self) -> State {
+        self.engine.folder().peek().unwrap()
+    }
+
+    /// Sets the machine up as the first or as one whose values match.
+    pub fn started(self, now: u64) -> Self {
+        assert_eq!(
+            self.engine.start(now).unwrap(),
+            crate::account_sync::Started::Ready
+        );
+        self
+    }
+}
+
+pub(super) fn palette(machine: &Machine) -> String {
+    machine.settings().palette
+}
+
+#[allow(dead_code)]
+pub(super) fn stamp(ms: u64) -> Stamp {
+    Stamp::new(ms, 0)
+}
+
+pub(super) fn value_of(body: &Body, field: &str) -> Value {
+    body.fields
+        .get(field)
+        .map_or(json!("absent"), |entry| entry.value.clone())
+}
