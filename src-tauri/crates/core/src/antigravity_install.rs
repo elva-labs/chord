@@ -764,19 +764,101 @@ fn agents_may_name_servers(dir: &Path) -> bool {
     false
 }
 
-/// Whether a custom agent's file names servers of its own, an `mcpServers`
-/// anywhere in it in any case, or other agents, an `agents` key at the
-/// start of a line.
+/// Whether a custom agent's file may name servers of its own or other
+/// agents. `agy` reads an agent's fields only from frontmatter opened by a
+/// `---` first line and skips a file without it, so such a file names
+/// none. Frontmatter names none only where every line keeps to the plain
+/// subset [`plain_frontmatter_line`] reads with certainty, all lines end
+/// alike, and a `---` line closes it. Anything else may name some.
 fn names_servers(text: &str) -> bool {
-    text.to_ascii_lowercase().contains("mcpservers")
-        || text.lines().any(|line| {
-            line.trim_start_matches(['"', '\''])
-                .strip_prefix("agents")
-                .is_some_and(|rest| {
-                    rest.trim_start_matches(['"', '\'', ' ', '\t'])
-                        .starts_with(':')
-                })
-        })
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let mut lines = text.split('\n').peekable();
+    let opening = lines.next().unwrap_or_default();
+    let crlf = opening.ends_with('\r');
+    if opening.strip_suffix('\r').unwrap_or(opening) != "---" {
+        return text
+            .split('\n')
+            .map(|line| line.trim_start_matches(|c: char| c.is_whitespace() || c == '\u{feff}'))
+            .find(|line| !line.is_empty())
+            .is_some_and(|line| line.starts_with("---"));
+    }
+    let mut keyed = false;
+    while let Some(line) = lines.next() {
+        let last = lines.peek().is_none();
+        let line = match line.strip_suffix('\r') {
+            Some(bare) if crlf => bare,
+            None if !crlf || last => line,
+            _ => return true,
+        };
+        if line == "---" {
+            return false;
+        }
+        if !plain_frontmatter_line(line, &mut keyed) {
+            return true;
+        }
+    }
+    true
+}
+
+/// Whether a line of a custom agent's frontmatter is plain YAML that sets
+/// no `mcpServers` or `agents` key, in any case and with `_` and `-` left
+/// out, at any depth. A plain line is blank, a top-level `key: value` or
+/// `key:` whose key is ASCII letters, digits, `_` and `-` from column 0,
+/// or, after one, an indented line or a `- ` list item. It holds no
+/// control character or other line break, backslash, `{`, `&`, `<<`,
+/// quoted key, unclosed `[`, document marker, `?` key or `*` alias at the
+/// start of a value. `keyed` is whether a top-level key came before.
+/// `inheritMcp`, `inheritScopes`, `inheritCustomizations` and `plugins`
+/// are plain keys: what they bring is the parent's servers, read already,
+/// or a plugin's, named `<plugin>_<server>`.
+fn plain_frontmatter_line(line: &str, keyed: &mut bool) -> bool {
+    if line.chars().any(|c| {
+        c.is_control() || matches!(c, '\u{2028}' | '\u{2029}' | '\u{feff}' | '\\' | '{' | '&')
+    }) || line.contains("<<")
+        || line.starts_with("---")
+        || line.starts_with("...")
+        || line.matches('[').count() != line.matches(']').count()
+    {
+        return false;
+    }
+    if line.trim().is_empty() {
+        return true;
+    }
+    let item = line == "-" || line.starts_with("- ");
+    let value = if line.starts_with(' ') || item {
+        if !*keyed {
+            return false;
+        }
+        let rest = line.trim_start_matches([' ', '-']);
+        if rest.starts_with('?') {
+            return false;
+        }
+        rest.split_once(": ").map_or(rest, |(_, value)| value)
+    } else {
+        let key_end = line
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+            .unwrap_or(line.len());
+        let rest = &line[key_end..];
+        if key_end == 0 || !(rest == ":" || rest.starts_with(": ")) {
+            return false;
+        }
+        *keyed = true;
+        &rest[1..]
+    };
+    if value.trim_start().starts_with('*') {
+        return false;
+    }
+    line.match_indices(':').all(|(at, _)| {
+        let before = line[..at].trim_end_matches(' ');
+        if before.ends_with(['"', '\'']) {
+            return false;
+        }
+        let start = before
+            .trim_end_matches(|c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+            .len();
+        let key = before[start..].replace(['_', '-'], "").to_ascii_lowercase();
+        key != "mcpservers" && key != "agents"
+    })
 }
 
 /// Whether a read failed because the file, or a folder on its way, is not

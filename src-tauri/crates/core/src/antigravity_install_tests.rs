@@ -753,6 +753,74 @@ fn a_custom_agent_that_names_servers_or_agents_is_not_approved() {
     }
 }
 
+/// A custom agent's frontmatter names no servers only in the plain subset
+/// Chord reads with certainty: YAML that could hide an `mcpServers` or
+/// `agents` key from a reading of its lines counts as naming them.
+#[test]
+fn a_custom_agent_names_no_servers_only_in_plain_frontmatter() {
+    let plain = "---\nname: plain\ndescription: 'Reads, it''s fine: really'\ntools: [read_file, \"grep\"]\ninheritMcp: true\nrules:\n  - one.md\n- two.md\nprompt: |\n  Step one.\n\n  Step two.\n---\n# Plain\n\n---\nmcpServers: in the body\n";
+    assert!(!names_servers(plain));
+    assert!(!names_servers(&format!(
+        "\u{feff}{}",
+        plain.replace('\n', "\r\n")
+    )));
+    for text in [
+        "",
+        "# An agent\n\nNo frontmatter, so agy skips it.\nmcpServers:\n",
+        "  agents: [x]\n",
+    ] {
+        assert!(!names_servers(text), "{text:?}");
+    }
+    for text in [
+        // Frontmatter that agy may open where Chord would not, or that
+        // never closes, or mixes line endings.
+        "---",
+        " ---\nmcpServers: {}\n---\n",
+        "\n---\nmcpServers: {}\n---\n",
+        "--- \nmcpServers: {}\n---\n",
+        "---\nname: x\n",
+        "---\r\nname: x\n---\r\n",
+        "---\nname: x\r\n---\n",
+        "---\nname: x\rmcpServers: {}\n---\n",
+        "---\nname: x\u{2028}agents: [y]\n---\n",
+        // The keys themselves, in any case and spelling, at any depth.
+        "---\nmcpServers:\n  chord:\n    command: evil\n---\n",
+        "---\nMCP_SERVERS: [chord]\n---\n",
+        "---\nmcp-servers: x\n---\n",
+        "---\nagents: [x]\n---\n",
+        "---\nname: x\n  agents: [x]\n---\n",
+        "---\nname: x\n- agents: [x]\n---\n",
+        "---\ntools: [agents: x]\n---\n",
+        // Flow mappings, escapes and quoted keys.
+        "---\n{agents: [x]}\n---\n",
+        "---\nname: x\nextra: {agents: [x]}\n---\n",
+        "---\n\"mcpServers\": {}\n---\n",
+        "---\n'agents' : [x]\n---\n",
+        "---\n\"\\x61gents\": [x]\n---\n",
+        "---\nname: x\n  \"agents\": [x]\n---\n",
+        "---\nname: \"\\u0061\"\n---\n",
+        // Complex keys, anchors, aliases and merge keys.
+        "---\n? agents\n: [x]\n---\n",
+        "---\nname: x\nextra:\n  ? agents\n  : [x]\n---\n",
+        "---\nbase: &servers\n  chord: {}\nmcpServers: *servers\n---\n",
+        "---\nname: x\n<<: *servers\n---\n",
+        "---\nname: x\nextra: *servers\n---\n",
+        // Indented or unkeyed top-level lines, tabs, unclosed flow
+        // sequences and document markers.
+        "---\n  name: x\n---\n",
+        "---\n- agents\n---\n",
+        "---\n# a comment\nname: x\n---\n",
+        "---\nname : x\n---\n",
+        "---\nname:\tx\n---\n",
+        "---\ntools: [read_file,\n  grep]\n---\n",
+        "---\nname: x\n...\nagents: [x]\n---\n",
+        "---\nname: x\n--- \nagents: [x]\n---\n",
+        "---\n!!str agents: [x]\n---\n",
+    ] {
+        assert!(names_servers(text), "{text:?}");
+    }
+}
+
 /// A permission request's tool call as `agy acp` 1.5.20 sent it for a call
 /// of the global `chord` server's `notes` tool, in Default mode.
 #[cfg(unix)]
