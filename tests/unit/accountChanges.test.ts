@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
-import type { AccountWaiting } from "$lib/core";
+import type { AccountClash, AccountWaiting } from "$lib/core";
 import {
+  bothName,
+  clashLede,
+  clashLines,
+  singleWords,
   answerWords,
   answeredWords,
   happened,
@@ -175,5 +179,36 @@ describe("what a row opens to", () => {
       changed: ["tools/lint"],
     });
     expect(shown(plugins).plugins).toEqual([{ id: "tools/lint", location: "https://example.com/tools" }]);
+  });
+});
+
+describe("joining", () => {
+  const clash: AccountClash = {
+    kind: "agent",
+    id: "r",
+    name: "Reviewer",
+    here: { title: "Reviewer", description: "One\nTwo\nThree\nFour\nFive\nSix\nSeven\n" },
+    account: { title: "Reviewer", description: "One\nLeave style to the formatter." },
+  };
+
+  it("names the settings that differ", () => {
+    expect(singleWords(["look", "key-chords", "prefs"])).toBe("look, key chords and preferences");
+  });
+
+  it("names this machine's copy as the core renames it", () => {
+    expect(bothName(clash, "MacBook Air")).toBe("Reviewer (MacBook Air)");
+  });
+
+  it("shows a copy in a few lines", () => {
+    expect(clashLines(clash, "account")).toEqual(["One", "Leave style to the formatter."]);
+    expect(clashLines(clash, "here", 4)).toEqual(["One", "Two", "Three", "and 4 more lines"]);
+  });
+
+  it("says one clash by name and more by count", () => {
+    expect(clashLede([clash])).toEqual({
+      title: "A name is used on both sides",
+      line: "This machine and your account each have an agent called Reviewer, and they differ. Everything else from both sides is kept as it is.",
+    });
+    expect(clashLede([clash, { ...clash, id: "s" }]).title).toBe("Names are used on both sides");
   });
 });

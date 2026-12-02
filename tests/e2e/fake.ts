@@ -2455,7 +2455,12 @@ export async function installFakeCore(
           held.set({ ...held.overview, switches: { ...(held.overview.switches as object), [part]: on } });
           return held.overview;
         },
-        accountChoose: async () => heldAccount.overview,
+        // The joining choice starts the sync, as the core does.
+        accountChoose: async (side: string, kept: unknown[]) => {
+          accountCalls.push(["choose", side, kept]);
+          heldAccount.set({ ...heldAccount.overview, sync: { state: "running" } });
+          return heldAccount.overview;
+        },
         // An answer takes the change out of the list, as the core does.
         accountApprove: async (kind: string, id: string, digest: string) => {
           accountCalls.push(["approve", kind, id, digest]);

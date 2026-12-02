@@ -3,6 +3,7 @@ import {
   type AccountMachine,
   type AccountOverview,
   type AccountSignOut,
+  type AccountKept,
   type AccountSyncPart,
   type AccountWaiting,
 } from "$lib/core";
@@ -64,6 +65,12 @@ export const chordAccount = $state({
   offered: [] as string[],
   /** An answer to a change is on its way. */
   answering: null as string | null,
+  /** The joining dialog is open, for the choice syncing waits on. */
+  joining: false,
+  /** The joining choice is on its way. */
+  choosing: false,
+  /** Why the joining choice did not go through. */
+  joinError: null as string | null,
 });
 
 /** A change from another machine the user answered: what it was, whether
@@ -303,7 +310,7 @@ export type AccountTone = "none" | "quiet" | "warn" | "accent";
 export type AccountIcon = "check" | "turning" | "offline" | "warn" | "info" | "none";
 
 /** What can be done about the state, from the popover and the card. */
-export type AccountAction = "signInAgain" | "review" | "update" | null;
+export type AccountAction = "signInAgain" | "review" | "update" | "choose" | null;
 
 export interface AccountSaid {
   state: AccountState;
@@ -416,6 +423,7 @@ export function said(overview: AccountOverview, now: number): AccountSaid {
       line: "Syncing waits for your choice",
       icon: "warn",
       body: "This machine and your account both have settings. Syncing starts once you choose which to keep.",
+      action: "choose",
     };
   const count = waitingCount(overview);
   if (count > 0)
@@ -554,6 +562,52 @@ export function offerTold() {
   }
 }
 
+/** Opens the joining dialog, for the choice syncing waits on. */
+export function openJoining() {
+  chordAccount.joinError = null;
+  chordAccount.joining = true;
+}
+
+export function closeJoining() {
+  chordAccount.joining = false;
+}
+
+/** Whether the joining dialog is up: opened, and syncing still waits for
+    the choice. */
+export function joiningShown(overview: AccountOverview): boolean {
+  return chordAccount.joining && overview.signedIn && overview.sync.state === "choosing";
+}
+
+/** The pages of the joining dialog that apply: which settings go on, when
+    any single kind differs, and the names both sides hold, when any do. */
+export function joiningPages(overview: AccountOverview): ("settings" | "names")[] {
+  if (overview.sync.state !== "choosing") return [];
+  const pages: ("settings" | "names")[] = [];
+  if (overview.sync.kinds.length > 0) pages.push("settings");
+  if (overview.sync.clashes.length > 0) pages.push("names");
+  return pages;
+}
+
+/** Answers the joining choice: `side` for the settings, and what to keep
+    of each name both sides hold. The dialog closes once it went through. */
+export async function chooseJoining(side: "account" | "thisMachine", kept: AccountKept[]) {
+  chordAccount.joinError = null;
+  chordAccount.choosing = true;
+  try {
+    adoptOverview(await core().accountChoose(side, kept));
+    chordAccount.joining = false;
+  } catch (error) {
+    chordAccount.joinError = message(error);
+  } finally {
+    chordAccount.choosing = false;
+  }
+}
+
+/** This machine's name, as the account's machines list it. */
+export function thisMachineName(): string {
+  return chordAccount.machines?.find((machine) => machine.current)?.label ?? "this machine";
+}
+
 /** The offer's "Look at them": the list, on the Chord account page. */
 export function lookAtWaiting() {
   offerTold();
@@ -572,4 +626,7 @@ export function reset() {
   chordAccount.answered = [];
   chordAccount.offered = [];
   chordAccount.answering = null;
+  chordAccount.joining = false;
+  chordAccount.choosing = false;
+  chordAccount.joinError = null;
 }

@@ -9,6 +9,7 @@
     loadMachines,
     machineLine,
     newerParts,
+    openJoining,
     removeMachine,
     said,
     setPart,
@@ -168,6 +169,8 @@
               >
             {:else if told.action === "update"}
               <button class="s-btn pri" onclick={updateChord} data-testid="chord-account-update">Update Chord</button>
+            {:else if told.action === "choose"}
+              <button class="s-btn pri" onclick={openJoining} data-testid="chord-account-choose">Choose</button>
             {/if}
           </div>
         {/if}

@@ -1,10 +1,11 @@
-import type { AccountWaiting } from "$lib/core";
+import type { AccountClash, AccountWaiting } from "$lib/core";
 import { lineDiff } from "$lib/lineDiff";
 
 /**
  * What the window says of a change from another machine that waits for
  * the user's yes: the row's name and line, the offer over the session,
- * what a row opens to, and the row once answered. The core hands each thing over as the record's
+ * what a row opens to, and the row once answered; and what the joining
+ * dialog says of the settings and the names both sides hold. The core hands each thing over as the record's
  * fields; this reads them as the settings hold them, and says nothing of a
  * field it does not know.
  */
@@ -52,6 +53,16 @@ export const KIND_NAMES: Record<string, string> = {
   plugins: "plugins",
   theme: "theme",
   style: "style sheet",
+};
+
+/** The single kinds a joining choice covers, as a sentence names them. */
+const SINGLE_NAMES: Record<string, string> = {
+  look: "look",
+  "key-chords": "key chords",
+  prefs: "preferences",
+  hooks: "hooks",
+  "project-hooks": "project hooks",
+  plugins: "plugins",
 };
 
 /** A field of a kind, as a sentence names it. */
@@ -365,4 +376,41 @@ export function shown(item: AccountWaiting): ChangeShown {
       ? null
       : `${capital(listWords(same.map((field) => FIELD_NAMES.agent[field])))} did not change`;
   return { lines, facts, plugins: [], note };
+}
+
+/** The single kinds a joining choice covers, as a sentence names them. */
+export function singleWords(kinds: string[]): string {
+  return listWords(kinds.map((kind) => SINGLE_NAMES[kind] ?? kind));
+}
+
+/** The name this machine's copy of a clash takes when both are kept, as
+    the core renames it. */
+export function bothName(clash: AccountClash, machine: string): string {
+  return `${clash.name} (${machine})`;
+}
+
+/** A clash's copy as at most `most` lines, for the two sides shown
+    together. */
+export function clashLines(clash: AccountClash, side: "here" | "account", most = 6): string[] {
+  const lines = itemLines(clash.kind, clash[side]);
+  while (lines.length > 0 && lines[lines.length - 1].trim() === "") lines.pop();
+  if (lines.length <= most) return lines;
+  return [...lines.slice(0, most - 1), `and ${lines.length - most + 1} more lines`];
+}
+
+/** What the page of clashes says above them. */
+export function clashLede(clashes: AccountClash[]): { title: string; line: string } {
+  if (clashes.length === 1) {
+    const clash = clashes[0];
+    const kind = KIND_NAMES[clash.kind] ?? clash.kind;
+    const article = /^[aeiou]/.test(kind) ? "an" : "a";
+    return {
+      title: "A name is used on both sides",
+      line: `This machine and your account each have ${article} ${kind} called ${clash.name}, and they differ. Everything else from both sides is kept as it is.`,
+    };
+  }
+  return {
+    title: "Names are used on both sides",
+    line: `This machine and your account each have ${clashes.length} things of the same name, and they differ. Everything else from both sides is kept as it is.`,
+  };
 }

@@ -24,6 +24,11 @@ import {
   offerTold,
   unoffered,
   waitingRows,
+  chooseJoining,
+  joiningPages,
+  joiningShown,
+  openJoining,
+  thisMachineName,
 } from "$lib/chordAccount.svelte";
 import { settings } from "$lib/settings.svelte";
 
@@ -67,6 +72,12 @@ vi.mock("$lib/core", async (original) => ({
     accountSwitch: async (part: string, on: boolean) => {
       fake.calls.push(["switch", part, on]);
       return { ...fake.overview, switches: { ...fake.overview.switches, [part]: on } };
+    },
+    accountChoose: async (side: string, kept: unknown[]) => {
+      fake.calls.push(["choose", side, kept]);
+      if (fake.failing) throw new Error("the account moved on");
+      fake.overview = { ...fake.overview, sync: { state: "running" } };
+      return fake.overview;
     },
     accountApprove: async (kind: string, id: string, digest: string) => answered("approve", kind, id, digest),
     accountDecline: async (kind: string, id: string, digest: string) => answered("decline", kind, id, digest),
@@ -392,5 +403,62 @@ describe("the changes waiting for a yes", () => {
   it("offers nothing signed out", () => {
     adoptOverview({ ...SIGNED_OUT, waiting: [change("a")] });
     expect(unoffered(chordAccount.overview)).toEqual([]);
+  });
+});
+
+describe("the joining choice", () => {
+  const clash = { kind: "agent", id: "r", name: "Reviewer", here: {}, account: {} };
+
+  beforeEach(() => {
+    reset();
+    fake.calls = [];
+    fake.failing = false;
+  });
+
+  it("is a way out of the state that waits for it", () => {
+    const told = said(signedIn({ sync: { state: "choosing", kinds: ["look"], clashes: [] } }), NOW);
+    expect(told.state).toBe("choosing");
+    expect(told.action).toBe("choose");
+  });
+
+  it("shows only the pages that apply", () => {
+    expect(joiningPages(signedIn({ sync: { state: "choosing", kinds: ["look"], clashes: [clash] } }))).toEqual([
+      "settings",
+      "names",
+    ]);
+    expect(joiningPages(signedIn({ sync: { state: "choosing", kinds: [], clashes: [clash] } }))).toEqual(["names"]);
+    expect(joiningPages(signedIn({ sync: { state: "choosing", kinds: ["prefs"], clashes: [] } }))).toEqual(["settings"]);
+    expect(joiningPages(signedIn())).toEqual([]);
+  });
+
+  it("opens while the sync waits for it, and closes once answered", async () => {
+    fake.overview = signedIn({ sync: { state: "choosing", kinds: ["look"], clashes: [clash] } });
+    adoptOverview(fake.overview);
+    expect(joiningShown(chordAccount.overview)).toBe(false);
+    openJoining();
+    expect(joiningShown(chordAccount.overview)).toBe(true);
+    await chooseJoining("thisMachine", [{ kind: "agent", id: "r", keep: "both" }]);
+    expect(fake.calls).toEqual([["choose", "thisMachine", [{ kind: "agent", id: "r", keep: "both" }]]]);
+    expect(chordAccount.joining).toBe(false);
+    expect(joiningShown(chordAccount.overview)).toBe(false);
+  });
+
+  it("stays open and says why when the choice did not go through", async () => {
+    fake.overview = signedIn({ sync: { state: "choosing", kinds: ["look"], clashes: [] } });
+    adoptOverview(fake.overview);
+    openJoining();
+    fake.failing = true;
+    await chooseJoining("account", []);
+    expect(chordAccount.joining).toBe(true);
+    expect(chordAccount.joinError).toBe("the account moved on");
+    expect(chordAccount.choosing).toBe(false);
+  });
+
+  it("names this machine as the account's machines do", () => {
+    expect(thisMachineName()).toBe("this machine");
+    chordAccount.machines = [
+      { id: "a", label: "MacBook Air", platform: "macos", version: "1", registered: 0, lastSeen: 0, current: true },
+    ];
+    expect(thisMachineName()).toBe("MacBook Air");
   });
 });

@@ -4,6 +4,7 @@
     askSignOut,
     cancelSignIn,
     chordAccount,
+    openJoining,
     said,
     signIn,
     updateChord,
@@ -47,6 +48,7 @@
     signInAgain: "Sign in again",
     review: "Review",
     update: "Update Chord",
+    choose: "Choose",
   };
 
   function place() {
@@ -92,6 +94,7 @@
   function act(action: Exclude<AccountAction, null>) {
     if (action === "signInAgain") void signIn();
     else if (action === "update") updateChord();
+    else if (action === "choose") openJoining();
     else openChordAccount();
     close();
   }
