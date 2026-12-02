@@ -4962,7 +4962,7 @@ mod tests {
             );
         }
         let (mut stream, home, _folder) = in_a_run("stream-push-waived", "lead");
-        crate::run::waive(&home, "lead", 1, "Checked it myself.").unwrap();
+        crate::run::tests::waived(&home, 1, "Checked it myself.").unwrap();
         assert_eq!(
             called_back(&mut stream, READS_ONLY_HOOK, bash("gh pr create --fill")),
             json!({}),
@@ -5025,7 +5025,7 @@ mod tests {
             json!({}),
             "a command that hands nothing over is left to the mode"
         );
-        crate::run::waive(&home, "lead", 1, "Checked it myself.").unwrap();
+        crate::run::tests::waived(&home, 1, "Checked it myself.").unwrap();
         assert_eq!(
             called_back(&mut stream, READS_ONLY_HOOK, bash("git push origin main")),
             json!({}),
@@ -5062,7 +5062,7 @@ mod tests {
             called_back(&mut member, TEAM_HOLD_HOOK, stop(false)),
             json!({})
         );
-        crate::run::waive(&home, "lead", 1, "Checked it myself.").unwrap();
+        crate::run::tests::waived(&home, 1, "Checked it myself.").unwrap();
         assert_eq!(
             called_back(&mut stream, TEAM_HOLD_HOOK, stop(false)),
             json!({})

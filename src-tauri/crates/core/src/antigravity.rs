@@ -114,8 +114,8 @@ pub(crate) const ANTIGRAVITY_MODES: &[PermissionMode] = &[
 /// moved home the login keychain is not found at all.
 ///
 /// Of the capabilities, `mints_own_id`, `resumable`, `integrated`, `acp`,
-/// `titles`, `turn_models`, `commands`, `lists_models`, `goes_on_from_notes`
-/// and `heard` are true, `heard` only off Windows, where Chord installs no
+/// `titles`, `turn_models`, `commands`, `compacts_when_asked`,
+/// `lists_models`, `goes_on_from_notes` and `heard` are true, `heard` only off Windows, where Chord installs no
 /// hooks for it, as [`crate::antigravity_install`] says, and `send_now`
 /// steers. Every other is false, or the side [`Caps::NONE`] takes:
 ///
@@ -141,10 +141,11 @@ pub(crate) const ANTIGRAVITY_MODES: &[PermissionMode] = &[
 ///   ready and runs one sent as a prompt that begins with it, as ACP has
 ///   it, so `commands` is true. It lists its models in its config options
 ///   and they go by the names given there, so `lists_models` is true.
-/// - A conversation cannot go back, so `goes_back` is false. Chord does not
-///   ask it to compact, so `compacts_when_asked` is false: it compacts on
-///   its own, or when sent its own `/compact` command, and takes no figure
-///   to compact at from Chord, so `compacts_at_figure` is false. A
+/// - A conversation cannot go back, so `goes_back` is false. Chord asks it
+///   to compact by sending its own `/compact` command alone between turns,
+///   once the conversation has a turn to compact, so `compacts_when_asked`
+///   is true. It takes no words with it, and no figure to compact at from
+///   Chord, so `compacts_at_figure` is false. A
 ///   question it asks is answered through the question alone, so a message
 ///   sent meanwhile does not settle it and `message_closes_questions` is
 ///   false.
@@ -182,6 +183,7 @@ pub static ANTIGRAVITY_HARNESS: Harness = Harness {
         titles: true,
         turn_models: true,
         commands: true,
+        compacts_when_asked: true,
         lists_models: true,
         goes_on_from_notes: true,
         send_now: SendNow::Steers,

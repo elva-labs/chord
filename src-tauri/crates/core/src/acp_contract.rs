@@ -394,7 +394,9 @@ impl Checked {
 
     fn sending(&mut self, sending: &Sending) {
         match sending {
-            Sending::Request { line, .. } | Sending::Line { line } => self.sent(line),
+            Sending::Request { line, .. }
+            | Sending::Line { line }
+            | Sending::Begun { line, .. } => self.sent(line),
             Sending::Local { .. } => {}
         }
     }

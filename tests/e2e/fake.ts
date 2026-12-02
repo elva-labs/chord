@@ -772,6 +772,68 @@ export async function installFakeCore(
         (w.__settingsWrites ??= []).push(next);
         w.__settingsChanged?.(next);
       };
+      // The Chord account's overview and the window's handler for it. A
+      // test sets an overview, or fields of one over the signed-out
+      // default, with `__setAccountOverview`, the account's machines with
+      // `__setAccountMachines`, and what the next sign-out answers with
+      // `__setAccountSignOut`. The calls made are kept in `__accountCalls`.
+      // Every overview told is stamped with the next sequence number, as
+      // the core's are.
+      const signedOut = (): Record<string, unknown> => ({
+        loaded: true,
+        noKeychain: false,
+        signedIn: false,
+        signingIn: false,
+        login: null,
+        name: null,
+        picture: null,
+        machineName: "MacBook Air",
+        keys: "unknown",
+        keysError: null,
+        signInRanOut: false,
+        sync: { state: "off" },
+        lastSynced: null,
+        newerKinds: [],
+        styleTooLarge: false,
+        newKeysWanted: null,
+        waiting: [],
+        met: [],
+        offeredPlugins: [],
+        switches: { look: true, agentsAndPreferences: true },
+      });
+      type HeldAccount = {
+        overview: Record<string, unknown>;
+        machines: { id: string; current?: boolean }[];
+        signOut: Record<string, unknown>;
+        seq: number;
+        /** The changes answered, by digest, so an answer can be taken back. */
+        answered: Map<string, unknown>;
+        handler?: (overview: unknown) => void;
+        set: (overview: Record<string, unknown>) => void;
+      };
+      const heldAccount: HeldAccount = {
+        overview: { ...signedOut(), seq: 0 },
+        machines: [],
+        signOut: { outcome: "signedOut", removed: true, revoked: true },
+        seq: 0,
+        answered: new Map(),
+        set(overview) {
+          heldAccount.seq += 1;
+          heldAccount.overview = { ...overview, seq: heldAccount.seq };
+          heldAccount.handler?.(heldAccount.overview);
+        },
+      };
+      (window as unknown as Record<string, unknown>).__setAccountOverview = (
+        overview: Record<string, unknown>,
+      ) => heldAccount.set({ ...signedOut(), ...overview });
+      (window as unknown as Record<string, unknown>).__setAccountMachines = (
+        machines: { id: string }[],
+      ) => (heldAccount.machines = machines);
+      (window as unknown as Record<string, unknown>).__setAccountSignOut = (
+        answer: Record<string, unknown>,
+      ) => (heldAccount.signOut = answer);
+      const accountCalls: unknown[][] = [];
+      (window as unknown as Record<string, unknown>).__accountCalls = accountCalls;
 
       (
         window as unknown as { __CHORD_CORE__: unknown }
@@ -1651,7 +1713,7 @@ export async function installFakeCore(
           if (led) delete w.__runs![token];
           return led;
         },
-        runWaive: async (_project: string, token: string, gate: number, reason: string) => {
+        runWaive: async (_project: string, token: string, gate: number, reason: string, seen: unknown) => {
           const w = window as unknown as {
             __runs?: Record<string, unknown>;
             __waivers?: { token: string; gate: number; reason: string }[];
@@ -1659,6 +1721,25 @@ export async function installFakeCore(
           if (w.__runs?.[token] === undefined) throw new Error("That session is in no run.");
           if (reason.trim() === "") throw new Error("A waiver says why.");
           if ([...reason.trim()].length > 500) throw new Error("A waiver's reason is 500 characters at most.");
+          // Refused, as the core refuses it, when the run moved on from
+          // what the window showed.
+          type Shown = {
+            plan: { hash: string } | null;
+            places: { folder: string; base: string | null; change: { ok: string } | { error: string } }[];
+          };
+          const now = w.__runs[token] as Shown;
+          const showing = {
+            plan: now.plan?.hash ?? null,
+            changes: now.places.map((place) => ({
+              folder: place.folder,
+              change: "ok" in place.change ? place.change.ok : null,
+              base: place.base,
+            })),
+          };
+          if (JSON.stringify(showing) !== JSON.stringify(seen))
+            throw new Error(
+              "The work changed since the gates were read, so the gate is not waived. Look at it again, and waive it again if it still should pass.",
+            );
           (w.__waivers ??= []).push({ token, gate, reason: reason.trim() });
           const waiver = { gate, reason: reason.trim(), at: Math.floor(Date.now() / 1000) };
           // The run stands as the core would have it: the gate waived, and
@@ -2378,6 +2459,89 @@ export async function installFakeCore(
         },
         onStylesChanged: async (handler: (styles: unknown) => void) => {
           (window as unknown as Record<string, unknown>).__stylesChanged = handler;
+          return () => {};
+        },
+        // The Chord account: signed out, until a test sets an overview
+        // with `window.__setAccountOverview`, which tells the window too.
+        accountOverview: async () => heldAccount.overview,
+        accountSignIn: async () => {
+          accountCalls.push(["signIn"]);
+          return heldAccount.overview;
+        },
+        accountSignInCancel: async () => {
+          accountCalls.push(["signInCancel"]);
+        },
+        accountSignOut: async () => {
+          accountCalls.push(["signOut"]);
+          if (heldAccount.signOut.outcome === "signedOut") heldAccount.set(signedOut());
+          return heldAccount.signOut;
+        },
+        accountMachines: async () => heldAccount.machines,
+        accountMachineRemove: async (id: string) => {
+          accountCalls.push(["machineRemove", id]);
+          if (heldAccount.machines.some((machine) => machine.id === id && machine.current === true))
+            throw new Error("this machine cannot be removed from here");
+          heldAccount.machines = heldAccount.machines.filter((machine) => machine.id !== id);
+          return heldAccount.machines;
+        },
+        accountSwitch: async (part: "look" | "agentsAndPreferences", on: boolean) => {
+          const held = heldAccount;
+          held.set({ ...held.overview, switches: { ...(held.overview.switches as object), [part]: on } });
+          return held.overview;
+        },
+        // The joining choice starts the sync, as the core does.
+        accountChoose: async (side: string, kept: unknown[]) => {
+          accountCalls.push(["choose", side, kept]);
+          heldAccount.set({ ...heldAccount.overview, sync: { state: "running" } });
+          return heldAccount.overview;
+        },
+        // An answer takes the change out of the list, as the core does,
+        // and an approval says whether the change still waited.
+        accountApprove: async (kind: string, id: string, digest: string) => {
+          accountCalls.push(["approve", kind, id, digest]);
+          const waiting = heldAccount.overview.waiting as { kind: string; id: string; digest: string }[];
+          const found = waiting.find((item) => item.digest === digest);
+          if (found !== undefined) heldAccount.answered.set(digest, found);
+          heldAccount.set({
+            ...heldAccount.overview,
+            waiting: waiting.filter((item) => item.kind !== kind || item.id !== id),
+          });
+          return { applied: found !== undefined, overview: heldAccount.overview };
+        },
+        accountDecline: async (kind: string, id: string, digest: string) => {
+          accountCalls.push(["decline", kind, id, digest]);
+          const waiting = heldAccount.overview.waiting as { kind: string; id: string; digest: string }[];
+          const found = waiting.find((item) => item.digest === digest);
+          if (found !== undefined) heldAccount.answered.set(digest, found);
+          heldAccount.set({
+            ...heldAccount.overview,
+            waiting: waiting.filter((item) => item.kind !== kind || item.id !== id),
+          });
+          return heldAccount.overview;
+        },
+        // Taking an answer back puts the change back in the list.
+        accountReopen: async (kind: string, id: string, digest: string) => {
+          accountCalls.push(["reopen", kind, id, digest]);
+          const found = heldAccount.answered.get(digest);
+          if (found === undefined) throw new Error("no answer to take back");
+          heldAccount.answered.delete(digest);
+          heldAccount.set({
+            ...heldAccount.overview,
+            waiting: [...(heldAccount.overview.waiting as unknown[]), found],
+          });
+          return heldAccount.overview;
+        },
+        accountMetDismiss: async (kind: string, id: string) => {
+          accountCalls.push(["metDismiss", kind, id]);
+          const met = heldAccount.overview.met as { kind: string; id: string }[];
+          heldAccount.set({
+            ...heldAccount.overview,
+            met: met.filter((item) => item.kind !== kind || item.id !== id),
+          });
+          return heldAccount.overview;
+        },
+        onAccountChanged: async (handler: (overview: unknown) => void) => {
+          heldAccount.handler = handler;
           return () => {};
         },
         // A test edits the file behind the window's back through this.

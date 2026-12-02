@@ -2182,7 +2182,11 @@ mod tests {
             move || {
                 let mut torn = 0;
                 while !done.load(std::sync::atomic::Ordering::SeqCst) {
-                    let text = std::fs::read_to_string(&state).unwrap_or_default();
+                    // A read that fails to open the file, as one does on
+                    // Windows while a rename replaces it, saw no content.
+                    let Ok(text) = std::fs::read_to_string(&state) else {
+                        continue;
+                    };
                     if serde_json::from_str::<Value>(&text).is_err() {
                         torn += 1;
                     }

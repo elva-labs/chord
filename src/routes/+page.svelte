@@ -19,6 +19,8 @@
   import AsksSaid from "$lib/components/AsksSaid.svelte";
   import ConductAsk from "$lib/components/ConductAsk.svelte";
   import LeaveAsk from "$lib/components/LeaveAsk.svelte";
+  import JoinAccount from "$lib/components/JoinAccount.svelte";
+  import { chordAccount, joiningShown } from "$lib/chordAccount.svelte";
   import RefusalBanner from "$lib/components/RefusalBanner.svelte";
   import ChatsNotice from "$lib/components/ChatsNotice.svelte";
   import SettingsAsk from "$lib/components/SettingsAsk.svelte";
@@ -1350,6 +1352,9 @@
 {/if}
 {#if conductor.asking !== null}
   <ConductAsk />
+{/if}
+{#if joiningShown(chordAccount.overview)}
+  <JoinAccount />
 {/if}
 <SettingsAsk />
 <AsksSaid />

@@ -3,7 +3,7 @@ import { PROJECT, installFakeCore, startWith } from "./fake";
 
 // The window offers a conversation only what its agent can do, as the
 // harness's description says. Antigravity CLI cannot go back, compacts
-// through its own command, lists its commands and its models; Claude Code
+// when Chord asks, lists its commands and its models; Claude Code
 // beside it, given the same thread, still offers all of it. The fake starts
 // Antigravity CLI's conversation as int-1 and Claude Code's as int-2.
 
@@ -85,6 +85,16 @@ test("an Antigravity CLI conversation offers what it can do, and Claude Code bes
   await expect(shown(page, "composer-esc")).toHaveCount(0);
   await field.press("Escape");
   await expect(page.getByTestId("back-menu")).toHaveCount(0);
+  const noBack = shown(page, "composer-no-back");
+  await expect(noBack).toHaveText("Going back to an earlier message is not available for Antigravity CLI.");
+  // It says so for a moment, and gives way to the next key.
+  await field.press("a");
+  await expect(noBack).toHaveCount(0);
+  await field.press("Backspace");
+  await field.press("Escape");
+  await field.press("Escape");
+  await expect(noBack).toBeVisible();
+  await expect(noBack).toHaveCount(0, { timeout: 6000 });
   expect(await paletteGoesBack(page)).toBe(false);
 
   // Its own commands are listed, and go to it as typed.
@@ -98,15 +108,16 @@ test("an Antigravity CLI conversation offers what it can do, and Claude Code bes
   await expect.poll(() => sent(page, AGY)).toContain("/goal Ship the retry");
   await agent(page, `f.turn("${AGY}", "Goal set.");`);
 
-  // Compaction is its own command, sent as one, never Chord's.
+  // Compaction is asked of it through Chord, which sends its own command.
   await field.fill("/compact");
   await field.press("Escape");
   await field.press("Enter");
-  await expect.poll(() => sent(page, AGY)).toContain("/compact");
+  await expect
+    .poll(async () => (await calls(page)).filter((call) => call.method === "compact" && call.id === AGY))
+    .toHaveLength(1);
   await expect(field).toHaveValue("");
   await expect(shown(page, "compact-error")).toHaveCount(0);
-  expect((await calls(page)).filter((call) => call.method === "compact")).toHaveLength(0);
-  await agent(page, `f.turn("${AGY}", "Compacted.");`);
+  expect(await sent(page, AGY)).not.toContain("/compact");
 
   // The model menu holds the models the conversation listed, and switches.
   const chip = shown(page, "model-chip");
@@ -141,7 +152,9 @@ test("an Antigravity CLI conversation offers what it can do, and Claude Code bes
   await other.fill("/compact");
   await other.press("Escape");
   await other.press("Enter");
-  await expect.poll(async () => (await calls(page)).filter((call) => call.method === "compact")).toHaveLength(1);
+  await expect
+    .poll(async () => (await calls(page)).filter((call) => call.method === "compact" && call.id === CLAUDE))
+    .toHaveLength(1);
   expect(await sent(page, CLAUDE)).not.toContain("/compact");
 });
 

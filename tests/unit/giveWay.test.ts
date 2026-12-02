@@ -55,6 +55,21 @@ describe("what gives way in a row", () => {
     node.remove();
   });
 
+  it("takes no step for a last part whose negative margin bleeds its hover into the padding", () => {
+    const node = row(() => 940, parts, 400);
+    const last = document.createElement("span");
+    last.style.marginRight = "-5px";
+    node.append(last);
+    node.getBoundingClientRect = () => ({ right: 952 }) as DOMRect;
+    last.getBoundingClientRect = () => ({ right: 945 }) as DOMRect;
+    node.style.paddingRight = "12px";
+    document.body.append(node);
+    const action = fits(node, steps);
+    expect(node.dataset.fit).toBe("");
+    action.destroy();
+    node.remove();
+  });
+
   it("gives parts back when the row has room again", () => {
     let width = 450;
     const node = row(() => width, parts, 400);

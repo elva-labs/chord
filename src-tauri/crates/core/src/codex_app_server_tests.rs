@@ -5035,7 +5035,7 @@ fn a_push_asked_for_in_a_held_run_is_declined_and_the_user_told_why() {
     assert!(asked.writes.is_empty());
     assert!(matches!(&asked.events[0], Event::PermissionAsked { .. }));
 
-    crate::run::waive(&home, "lead", 1, "Checked it myself.").unwrap();
+    crate::run::tests::waived(&home, 1, "Checked it myself.").unwrap();
     let asked = read(&mut driver, ask(2, "gh pr create --fill"));
     assert!(asked.writes.is_empty(), "a waived gate holds nothing");
     assert!(matches!(&asked.events[0], Event::PermissionAsked { .. }));
@@ -5136,7 +5136,7 @@ fn a_lead_whose_run_holds_the_hand_over_goes_on_once_in_a_turn_of_its_own() {
         "a turn that does not start leaves the held one ended"
     );
 
-    crate::run::waive(&home, "lead", 1, "Checked it myself.").unwrap();
+    crate::run::tests::waived(&home, 1, "Checked it myself.").unwrap();
     begun(&mut driver, "turn-5");
     let reading = read(&mut driver, done("turn-5", "completed"));
     assert_eq!(ended(&reading.events), 1, "a waived gate holds nothing");

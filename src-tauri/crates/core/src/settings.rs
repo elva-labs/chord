@@ -2051,10 +2051,10 @@ impl Store {
         }
     }
 
-    /// Calls `listener` each time new settings are announced, whether a
-    /// change made them or the watcher read them from the file. It runs
-    /// with the write lock held, so it must return at once and must not
-    /// call the store. Answers the number to stop it with in
+    /// Calls `listener` each time new settings or a new stylesheet are
+    /// announced, whether a change made them or the watcher read them from
+    /// the file. It runs with the write lock held, so it must return at
+    /// once and must not call the store. Answers the number to stop it with in
     /// [`unlisten`](Self::unlisten).
     pub fn listen(&self, listener: Listener) -> u64 {
         let number = self.next_listener.fetch_add(1, Ordering::SeqCst);
@@ -2109,6 +2109,8 @@ impl Store {
         }
         *announced = Some(styles.clone());
         events::emit(&self.sink, USER_STYLES_CHANGED, styles);
+        drop(announced);
+        self.tell_listeners();
     }
 
     pub fn path(&self) -> &Path {
@@ -2454,6 +2456,10 @@ impl Store {
         *announced = Some(settings.clone());
         events::emit(&self.sink, SETTINGS_CHANGED, settings);
         drop(announced);
+        self.tell_listeners();
+    }
+
+    fn tell_listeners(&self) {
         let listeners = self
             .listeners
             .lock()

@@ -5,7 +5,8 @@
  * not open it twice.
  *
  * The composer's agent list opens them on a new agent, on the Agents tab,
- * and "Check setup" in the palette opens them on the Setup tab.
+ * "Check setup" in the palette opens them on the Setup tab, and the
+ * status bar's account mark on the Chord account tab.
  */
 export const settings = $state({
   open: false,
@@ -13,6 +14,8 @@ export const settings = $state({
   newAgent: false,
   /** The settings open on the Setup tab. */
   setup: false,
+  /** The settings open on the Chord account tab. */
+  chordAccount: false,
 });
 
 export function openSettings() {
@@ -26,6 +29,11 @@ export function openNewAgent() {
 
 export function openSetup() {
   settings.setup = true;
+  settings.open = true;
+}
+
+export function openChordAccount() {
+  settings.chordAccount = true;
   settings.open = true;
 }
 

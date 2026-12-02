@@ -144,7 +144,9 @@ export function keeps(node: HTMLElement) {
 export function fits(node: HTMLElement, steps: string[]) {
   /** The row's parts run past its inner edge. `scrollWidth` is a whole
       number, so a part over by a fraction of a pixel, which would still
-      cut a part short, is found by the parts' own edges. */
+      cut a part short, is found by the parts' own edges. A part with a
+      negative right margin, whose hover bleeds into the padding past it,
+      reaches that far into the padding by design. */
   function over(): boolean {
     if (node.scrollWidth > node.clientWidth) return true;
     const style = getComputedStyle(node);
@@ -152,7 +154,10 @@ export function fits(node: HTMLElement, steps: string[]) {
       node.getBoundingClientRect().right -
       (parseFloat(style.paddingRight) || 0) -
       (parseFloat(style.borderRightWidth) || 0);
-    return [...node.children].some((part) => part.getBoundingClientRect().right > inner + 0.01);
+    return [...node.children].some((part) => {
+      const bleed = Math.min(0, parseFloat(getComputedStyle(part).marginRight) || 0);
+      return part.getBoundingClientRect().right + bleed > inner + 0.01;
+    });
   }
 
   function measure() {

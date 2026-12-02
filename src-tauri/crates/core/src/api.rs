@@ -115,6 +115,12 @@ pub struct Core {
     plugins: Option<crate::plugins::Plugins>,
     /// None without a home directory, for the same reason.
     settings: Option<Arc<crate::settings::Store>>,
+    /// The Chord account on this machine, none without a home directory.
+    #[cfg(all(
+        any(target_os = "macos", target_os = "windows", target_os = "linux"),
+        not(target_env = "musl")
+    ))]
+    account: Option<crate::account_here::AccountHere>,
     /// The prompt calls the window has yet to answer, each with the time
     /// its hook stops waiting.
     deadlines: Arc<crate::show::Deadlines>,
@@ -326,6 +332,21 @@ impl Core {
         let settings = home
             .as_deref()
             .map(|home| Arc::new(crate::settings::Store::new(home, Arc::clone(&sink))));
+        #[cfg(all(
+            any(target_os = "macos", target_os = "windows", target_os = "linux"),
+            not(target_env = "musl")
+        ))]
+        let account = home
+            .as_deref()
+            .zip(settings.clone())
+            .map(|(home, settings)| {
+                crate::account_here::AccountHere::new(
+                    home,
+                    settings,
+                    plugins.clone(),
+                    Arc::clone(&sink),
+                )
+            });
         Self {
             sessions: Arc::new(Sessions::default()),
             integrated: Arc::new(crate::integrated::Sessions::default()),
@@ -334,6 +355,11 @@ impl Core {
             sink,
             plugins,
             settings,
+            #[cfg(all(
+                any(target_os = "macos", target_os = "windows", target_os = "linux"),
+                not(target_env = "musl")
+            ))]
+            account,
             deadlines: Arc::default(),
             limits: Arc::new(crate::limits::Limits::new(home.as_deref())),
             runs: Arc::default(),
@@ -348,6 +374,31 @@ impl Core {
             .ok_or_else(|| "no home directory".to_string())
     }
 
+    /// The Chord account on this machine.
+    #[cfg(all(
+        any(target_os = "macos", target_os = "windows", target_os = "linux"),
+        not(target_env = "musl")
+    ))]
+    pub fn account(&self) -> Result<&crate::account_here::AccountHere, String> {
+        self.account
+            .as_ref()
+            .ok_or_else(|| "no home directory".to_string())
+    }
+
+    /// Tells the account's sync that the plugins changed, after `result`
+    /// says the change was made. The sync hears of the stylesheet from the
+    /// settings store.
+    fn synced<T>(&self, result: Result<T, String>) -> Result<T, String> {
+        #[cfg(all(
+            any(target_os = "macos", target_os = "windows", target_os = "linux"),
+            not(target_env = "musl")
+        ))]
+        if let (Ok(_), Some(account)) = (&result, &self.account) {
+            account.changed();
+        }
+        result
+    }
+
     /// Every plugin source, with its plugins and their states.
     pub fn plugin_sources(&self) -> Result<Vec<crate::plugins::SourceInfo>, String> {
         Ok(self.plugins()?.list())
@@ -358,17 +409,17 @@ impl Core {
         location: &str,
         reference: Option<&str>,
     ) -> Result<crate::plugins::SourceInfo, String> {
-        self.plugins()?.add(location, reference)
+        self.synced(self.plugins()?.add(location, reference))
     }
 
     /// Clones a source the app's own list names, so its plugins can be
     /// turned on.
     pub fn plugin_fetch(&self, id: &str) -> Result<crate::plugins::SourceInfo, String> {
-        self.plugins()?.fetch(id)
+        self.synced(self.plugins()?.fetch(id))
     }
 
     pub fn plugin_remove(&self, id: &str) -> Result<(), String> {
-        self.plugins()?.remove(id)
+        self.synced(self.plugins()?.remove(id))
     }
 
     pub fn plugin_check(&self, id: &str) -> Result<Option<String>, String> {
@@ -376,7 +427,7 @@ impl Core {
     }
 
     pub fn plugin_update(&self, id: &str) -> Result<crate::plugins::SourceInfo, String> {
-        self.plugins()?.update(id)
+        self.synced(self.plugins()?.update(id))
     }
 
     pub fn plugin_enable(
@@ -385,7 +436,7 @@ impl Core {
         name: &str,
         on: bool,
     ) -> Result<crate::plugins::SourceInfo, String> {
-        self.plugins()?.enable(id, name, on)
+        self.synced(self.plugins()?.enable(id, name, on))
     }
 
     /// The projects open on this machine, for the running plugins to be
@@ -2339,16 +2390,18 @@ impl Core {
     }
 
     /// The user's waiver of a gate of the run the session with this token
-    /// is in, with why. See [`crate::run::waive`].
+    /// is in, with why, on what the window showed of it. See
+    /// [`crate::run::waive`].
     pub fn run_waive(
         &self,
         token: &str,
         gate: i64,
         reason: &str,
+        seen: &crate::run::Seen,
     ) -> Result<crate::run::Waiver, String> {
         let home = self.home.as_deref().ok_or("no home directory")?;
         let lead = crate::run::lead_of(home, token)?.ok_or("That session is in no run.")?;
-        let waiver = crate::run::waive(home, &lead, gate, reason)?;
+        let waiver = crate::run::waive(home, &lead, gate, reason, seen)?;
         self.run_changed(&lead);
         Ok(waiver)
     }
@@ -3009,6 +3062,11 @@ mod tests {
             home: Some(home.to_path_buf()),
             plugins: None,
             settings: None,
+            #[cfg(all(
+                any(target_os = "macos", target_os = "windows", target_os = "linux"),
+                not(target_env = "musl")
+            ))]
+            account: None,
             deadlines: Arc::default(),
             limits: Arc::new(crate::limits::Limits::new(Some(home))),
             runs: Arc::default(),
@@ -4589,17 +4647,18 @@ mod tests {
         );
         let recorder = Arc::new(Recorder::default());
         let core = Core::at_home(recorder.clone(), Some(home.to_path_buf()));
-        let gate = core.run_state("rev").unwrap().unwrap().state.gates[0]
-            .gate
-            .id;
-        assert!(core.run_waive("rev", gate, " ").is_err());
-        let waiver = core.run_waive("rev", gate, "Checked it myself.").unwrap();
+        let shown = core.run_state("rev").unwrap().unwrap().state;
+        let (gate, seen) = (shown.gates[0].gate.id, shown.seen());
+        assert!(core.run_waive("rev", gate, " ", &seen).is_err());
+        let waiver = core
+            .run_waive("rev", gate, "Checked it myself.", &seen)
+            .unwrap();
         assert_eq!(waiver.reason, "Checked it myself.");
         let view = core.run_state("lead").unwrap().unwrap();
         assert_eq!(view.state.gates[0].standing, crate::run::Standing::Waived);
         assert!(core.run_end("lead").unwrap());
         assert!(core.run_state("lead").unwrap().is_none());
-        assert!(core.run_waive("lead", gate, "Again.").is_err());
+        assert!(core.run_waive("lead", gate, "Again.", &seen).is_err());
         let heard: Vec<_> = recorder
             .events
             .lock()

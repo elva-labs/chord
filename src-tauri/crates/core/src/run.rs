@@ -50,8 +50,19 @@
 //! commits alone, so they are held too while a place they may send from
 //! holds work that is not committed. A gate that asked for changes as
 //! many times as its rounds waits for the user, whose waiver, with a
-//! reason, is the only way past it, and lasts for this run. A gate on the
-//! change counts its rounds in each place on its own: one at its limit in
+//! reason, is the only way past it. A waiver records what the gate judged
+//! when it was given: the plan's hash, or the change in each place a gate
+//! on the change is judged in, as a verdict records it. It passes the gate
+//! while that is what the gate judges, and once the plan or a change it
+//! recorded moves, or a place it did not record is judged, the gate stands
+//! as its verdicts have it, waiting or out of date. A waiver given before
+//! anything changed covers only that. A waiver is refused while a change
+//! the gate judges cannot be read, and when the plan or a change moved on
+//! from what the window showed the user. Waivers are a table of their
+//! own, so a build that knows nothing of what they cover reads a gate
+//! waived since as not waived, and each names the run and the gate it was
+//! given in, so one such a build leaves behind holds no later run. A gate
+//! on the change counts its rounds in each place on its own: one at its limit in
 //! a place waits for the user there and takes no verdict there, and goes
 //! on in the others. A place it judges no more, gone or with nothing
 //! changed, adds its rounds to every place it judges, unless its last
@@ -96,13 +107,14 @@ pub const BRIEF_MOST: usize = 8_000;
 pub const REASON_MOST: usize = 500;
 
 /// The tables that keep a run, by its lead, the run's own last.
-const RUN_TABLES: [&str; 8] = [
+const RUN_TABLES: [&str; 9] = [
     "members",
     "earlier_sessions",
     "gates",
     "plans",
     "verdicts",
     "waivers",
+    "waived",
     "keeps",
     "runs",
 ];
@@ -293,13 +305,61 @@ pub struct Verdict {
     pub at: i64,
 }
 
-/// The user's waiver of a gate, for this run.
+/// The user's waiver of a gate, for what it judged when it was given.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Waiver {
     pub gate: i64,
     pub reason: String,
     pub at: i64,
+    /// What it was given for: the plan, or the change in each folder the
+    /// gate judged. Empty for a waiver recorded without them, which covers
+    /// nothing.
+    #[serde(skip)]
+    pub covers: Vec<Covered>,
+}
+
+/// What the user was shown of a run when waiving one of its gates: the
+/// plan's hash, and in each folder, the hash of the change, none where it
+/// could not be read, with the commit it counts from.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Seen {
+    #[serde(default)]
+    pub plan: Option<String>,
+    #[serde(default)]
+    pub changes: Vec<SeenChange>,
+}
+
+/// The change the user was shown in one folder.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SeenChange {
+    pub folder: PathBuf,
+    pub change: Option<String>,
+    #[serde(default)]
+    pub base: Option<String>,
+}
+
+/// Why a waiver is refused when the run moved on from what the user was
+/// shown.
+pub const WORK_CHANGED: &str = "The work changed since the gates were read, so the gate is not waived. Look at it again, and waive it again if it still should pass.";
+
+/// Why a waiver is refused when the window says nothing of what it showed.
+pub const NOT_SHOWN: &str = "The window did not say what it showed of the run, so the gate is not waived. Update Chord, read the gates again and waive it again.";
+
+/// One thing a waiver was given for: the plan by its hash, none while no
+/// plan was written, or with a folder, the change there by its hash,
+/// counted from `base`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Covered {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<PathBuf>,
+    #[serde(default)]
+    pub on: Option<String>,
+    #[serde(default)]
+    pub base: Option<String>,
 }
 
 /// The lead's keep of an approval that went out of date in one place,
@@ -579,6 +639,22 @@ pub struct State {
 }
 
 impl State {
+    /// What the user is shown of the run, which a waiver names.
+    pub fn seen(&self) -> Seen {
+        Seen {
+            plan: self.plan.as_ref().map(|plan| plan.hash.clone()),
+            changes: self
+                .places
+                .iter()
+                .map(|place| SeenChange {
+                    folder: place.folder.clone(),
+                    change: place.change.clone().ok(),
+                    base: place.base.clone(),
+                })
+                .collect(),
+        }
+    }
+
     /// The places a gate on the change is judged in; see
     /// [`judged_places`].
     pub(crate) fn judged(&self) -> Vec<&Place> {
@@ -960,6 +1036,18 @@ impl Runs {
                 at INTEGER NOT NULL,
                 PRIMARY KEY (lead, gate)
             );
+            CREATE TABLE IF NOT EXISTS waived (
+                lead TEXT NOT NULL,
+                gate INTEGER NOT NULL,
+                reason TEXT NOT NULL,
+                at INTEGER NOT NULL,
+                covers TEXT NOT NULL,
+                run_at INTEGER NOT NULL,
+                who TEXT NOT NULL,
+                time TEXT NOT NULL,
+                touches TEXT,
+                PRIMARY KEY (lead, gate)
+            );
             CREATE TABLE IF NOT EXISTS keeps (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 lead TEXT NOT NULL,
@@ -1329,21 +1417,50 @@ impl Runs {
         rows.collect::<Result<_, _>>().map_err(failed)
     }
 
+    /// The user's waivers, one for each gate waived, the latest given,
+    /// one in `waived` over one in `waivers` given the same second. Those
+    /// in `waived` name what they were given for, and the run and the gate
+    /// they were given in: a Chord that knows only `waivers` leaves them
+    /// when it removes a run, and one that names another run or gate is
+    /// not read. Those in `waivers` were recorded by a Chord that kept none
+    /// of it, and cover nothing; a Chord that knows only `waivers` reads a
+    /// gate waived in `waived` as not waived. A run such a Chord ended and
+    /// began again keeps the run it was, so the waivers given in `waived`
+    /// before it ended stand for it, each still only for what it covers.
     pub fn waivers(&self, lead: &str) -> Result<Vec<Waiver>, String> {
         let mut statement = self
             .conn
-            .prepare("SELECT gate, reason, at FROM waivers WHERE lead = ?1 ORDER BY gate")
+            .prepare(
+                "SELECT w.gate, w.reason, w.at, w.covers, 1 FROM waived w
+                 JOIN runs r ON r.lead = w.lead AND r.at = w.run_at
+                 JOIN gates g ON g.lead = w.lead AND g.id = w.gate AND g.who = w.who
+                     AND g.time = w.time AND g.touches IS w.touches
+                 WHERE w.lead = ?1
+                 UNION ALL
+                 SELECT gate, reason, at, '[]', 0 FROM waivers WHERE lead = ?1
+                 ORDER BY 1, 3, 5",
+            )
             .map_err(failed)?;
         let rows = statement
             .query_map(params![lead], |row| {
+                let covers: String = row.get(3)?;
                 Ok(Waiver {
                     gate: row.get(0)?,
                     reason: row.get(1)?,
                     at: row.get(2)?,
+                    covers: serde_json::from_str(&covers).unwrap_or_default(),
                 })
             })
             .map_err(failed)?;
-        rows.collect::<Result<_, _>>().map_err(failed)
+        let mut waivers: Vec<Waiver> = Vec::new();
+        for waiver in rows {
+            let waiver = waiver.map_err(failed)?;
+            match waivers.last_mut() {
+                Some(last) if last.gate == waiver.gate => *last = waiver,
+                _ => waivers.push(waiver),
+            }
+        }
+        Ok(waivers)
     }
 }
 
@@ -1374,10 +1491,8 @@ fn plan_from(row: &rusqlite::Row<'_>) -> rusqlite::Result<Plan> {
 /// Begins the run of a lead started with a team, in its folder, with the
 /// team's gates. A lead started again with the team its run has goes on
 /// with that run's record, an ended run's too, which holds again from then
-/// on without the waivers the user gave it before it ended: a waiver is
-/// bound to no plan or change, as a verdict or a keep is, so it could
-/// stand for work it never saw. A
-/// lead started with any other team, or the same team since changed, ends
+/// on without the waivers the user gave it before it ended. A lead
+/// started with any other team, or the same team since changed, ends
 /// the run it had: its record is removed, its members are in no run, and a
 /// run begins with the team as it is now.
 pub fn begin(home: &Path, lead: &str, team: &Team, folder: &Path) -> Result<Run, String> {
@@ -1397,9 +1512,14 @@ pub fn begin(home: &Path, lead: &str, team: &Team, folder: &Path) -> Result<Run,
         if let Some(run) = runs.run(lead)? {
             if run.team == *team {
                 if ended {
-                    runs.conn
-                        .execute("DELETE FROM waivers WHERE lead = ?1", params![lead])
-                        .map_err(failed)?;
+                    for table in ["waivers", "waived"] {
+                        runs.conn
+                            .execute(
+                                &format!("DELETE FROM {table} WHERE lead = ?1"),
+                                params![lead],
+                            )
+                            .map_err(failed)?;
+                    }
                 }
                 return Ok(run);
             }
@@ -1775,14 +1895,79 @@ pub fn gate_add(
     })
 }
 
-/// The user's waiver of one of the run's gates, with why. It lasts for
-/// this run.
-pub fn waive(home: &Path, lead: &str, gate: i64, reason: &str) -> Result<Waiver, String> {
+/// The user's waiver of one of the run's gates, with why. It covers what
+/// the gate judges as the run stands now: the plan, or the change in each
+/// place a gate on the change is judged in. It is refused when `seen`
+/// names no folder, as a window that says nothing of what it showed sends
+/// it; when what the gate judges is not what `seen` says the user was
+/// shown: the plan, or in each of those places, the change, a rebase that
+/// keeps its lines keeping it; and for a gate on the change, while the
+/// change in one of those places cannot be read, as the waiver could not
+/// name it. Waiving a gate again replaces its waiver. It is recorded with
+/// the run and the gate it was given in.
+pub fn waive(
+    home: &Path,
+    lead: &str,
+    gate: i64,
+    reason: &str,
+    seen: &Seen,
+) -> Result<Waiver, String> {
     let reason = reason.trim();
     if reason.is_empty() {
         return Err("A waiver says why.".into());
     }
     too_long("reason", reason, REASON_MOST)?;
+    if seen.changes.is_empty() {
+        return Err(NOT_SHOWN.into());
+    }
+    let now_state = state(home, lead)?.ok_or("That lead has no run.")?;
+    let when = now_state
+        .gates
+        .iter()
+        .find(|known| known.gate.id == gate)
+        .ok_or_else(|| format!("The run has no gate {gate}."))?
+        .gate
+        .when;
+    let covers: Vec<Covered> = match when {
+        When::Plan => {
+            let plan = now_state.plan.as_ref().map(|plan| plan.hash.clone());
+            if seen.plan != plan {
+                return Err(WORK_CHANGED.into());
+            }
+            vec![Covered {
+                folder: None,
+                on: plan,
+                base: None,
+            }]
+        }
+        When::Change => {
+            let mut covers = Vec::new();
+            for place in now_state.judged() {
+                let change = place.change.clone().map_err(|_| {
+                    format!(
+                        "The change in {} cannot be read, so the gate is not waived: a waiver covers only a change it can name. Waive it again once the change there can be read.",
+                        place.folder.display()
+                    )
+                })?;
+                let shown = seen.changes.iter().any(|one| {
+                    same(&one.folder, &place.folder)
+                        && one
+                            .change
+                            .as_deref()
+                            .is_some_and(|on| place.holds(on, one.base.as_deref()))
+                });
+                if !shown {
+                    return Err(WORK_CHANGED.into());
+                }
+                covers.push(Covered {
+                    folder: Some(place.folder.clone()),
+                    on: Some(change),
+                    base: place.base.clone(),
+                });
+            }
+            covers
+        }
+    };
     let runs = Runs::existing(home)?.ok_or("That lead has no run.")?;
     runs.at_once(|runs| {
         runs.run(lead)?.ok_or("That lead has no run.")?;
@@ -1793,16 +1978,49 @@ pub fn waive(home: &Path, lead: &str, gate: i64, reason: &str) -> Result<Waiver,
             gate,
             reason: reason.to_string(),
             at: now(),
+            covers,
         };
+        let covers = serde_json::to_string(&waiver.covers).map_err(|e| e.to_string())?;
         runs.conn
             .execute(
-                "INSERT INTO waivers (lead, gate, reason, at) VALUES (?1, ?2, ?3, ?4)
-                 ON CONFLICT (lead, gate) DO UPDATE SET reason = ?3, at = ?4",
-                params![lead, gate, waiver.reason, waiver.at],
+                "INSERT INTO waived (lead, gate, reason, at, covers, run_at, who, time, touches)
+                 SELECT ?1, ?2, ?3, ?4, ?5, r.at, g.who, g.time, g.touches
+                 FROM runs r JOIN gates g ON g.lead = r.lead AND g.id = ?2
+                 WHERE r.lead = ?1
+                 ON CONFLICT (lead, gate) DO UPDATE SET reason = excluded.reason,
+                     at = excluded.at, covers = excluded.covers, run_at = excluded.run_at,
+                     who = excluded.who, time = excluded.time, touches = excluded.touches",
+                params![lead, gate, waiver.reason, waiver.at, covers],
             )
             .map_err(failed)?;
         Ok(waiver)
     })
+}
+
+/// Whether a waiver covers what a gate judges now: the plan it was given
+/// for, or in each place a gate on the change is judged in, the change it
+/// was given for there, a rebase that keeps its lines keeping it as it
+/// keeps an approval. A place whose change it does not name is not
+/// covered. A place it was given for that is no longer judged leaves it
+/// standing.
+fn covers(waiver: &Waiver, when: When, plan: Option<&Plan>, judged: &[&Place]) -> bool {
+    match when {
+        When::Plan => waiver.covers.iter().any(|covered| {
+            covered.folder.is_none() && covered.on.as_deref() == plan.map(|plan| plan.hash.as_str())
+        }),
+        When::Change => judged.iter().all(|place| {
+            waiver.covers.iter().any(|covered| {
+                covered
+                    .folder
+                    .as_deref()
+                    .is_some_and(|folder| same(folder, &place.folder))
+                    && covered
+                        .on
+                        .as_deref()
+                        .is_some_and(|on| place.holds(on, covered.base.as_deref()))
+            })
+        }),
+    }
 }
 
 /// The lead's keep of an approval on gate `gate` that went out of date,
@@ -2222,9 +2440,12 @@ fn asks_left_in(verdicts: &[&Verdict], judged: &[&Place], places: &[Place]) -> u
 }
 
 /// How a gate stands, by its verdicts, the lead's keeps of them and the
-/// user's waiver. A place where the last verdict was an approval that is
-/// out of date stands kept while a keep of that verdict names the change
-/// there as it is now. Its rounds count on the plan, or in each place on
+/// user's waiver. A waiver that covers what the gate judges passes it; see
+/// [`covers`]. One that does not leaves the gate as its verdicts and keeps
+/// have it, and where that holds, its reason says the waiver was for an
+/// earlier plan or change. A place where the last
+/// verdict was an approval that is out of date stands kept while a keep
+/// of that verdict names the change there as it is now. Its rounds count on the plan, or in each place on
 /// its own, with those of places it judges no more added, so a place at
 /// its limit waits for the user while the others go on; the gate gives
 /// the reason of a place it holds in that does not wait for the user
@@ -2251,14 +2472,48 @@ fn stand(
         folders,
     };
     if let Some(waiver) = &waiver {
-        return state(
-            Standing::Waived,
-            asks_in(verdicts, None),
-            false,
-            format!("the user waived {who}'s gate: {}", waiver.reason),
-            Vec::new(),
-        );
+        if covers(waiver, gate.when, plan, &judged_places(places)) {
+            return state(
+                Standing::Waived,
+                asks_in(verdicts, None),
+                false,
+                format!("the user waived {who}'s gate: {}", waiver.reason),
+                Vec::new(),
+            );
+        }
     }
+    let mut stood = by_verdicts(&gate, verdicts, keeps, plan, places, state);
+    if waiver.is_some() && stood.standing.open() {
+        let what = match gate.when {
+            When::Plan => "plan",
+            When::Change => "change",
+        };
+        let earlier = |reason: &str| {
+            format!("the user waived {who}'s gate for an earlier {what}, and {reason}")
+        };
+        stood.reason = earlier(&stood.reason);
+        for place in stood
+            .folders
+            .iter_mut()
+            .filter(|place| place.standing.open())
+        {
+            place.reason = earlier(&place.reason);
+        }
+    }
+    stood
+}
+
+/// How a gate stands by its verdicts and the lead's keeps of them alone,
+/// its line made by `state`.
+fn by_verdicts(
+    gate: &RunGate,
+    verdicts: &[&Verdict],
+    keeps: &[&Keep],
+    plan: Option<&Plan>,
+    places: &[Place],
+    state: impl Fn(Standing, u32, bool, String, Vec<FolderStanding>) -> GateState,
+) -> GateState {
+    let who = gate.who.clone();
     let planned: &[String] = plan.map_or(&[], |plan| &plan.paths);
     // A gate on some paths holds for a place when the plan or the change
     // there touches one of them.

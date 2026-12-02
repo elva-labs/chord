@@ -218,7 +218,7 @@ alone. They are read only from an account without `directories`, which is
 what an earlier version leaves when it saves the file. That save keeps only
 those two keys, so a directory for any other harness is lost then. An entry
 for a harness this version does not know is kept as written. The
-[settings reference](reference/settings.md#accounts) says which key to edit
+[settings reference](reference/settings.md#agent-accounts) says which key to edit
 by hand.
 
 ## Codex profiles
