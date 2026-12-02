@@ -177,6 +177,38 @@ test("waives a gate, asking only why", async ({ page }) => {
   await expect(page.getByTestId("gate-record-waiver")).toContainText("Docs only, nothing to review");
 });
 
+test("a waiver given for an earlier change shows the gate out of date and offers Waive again", async ({ page }) => {
+  const own = await open(page);
+  const state = run(own, "Gates 1 of 2 · The user waived Reviewer's gate for an earlier change");
+  const reason = "the user waived Reviewer's gate for an earlier change, and Reviewer has not approved the change yet";
+  Object.assign(state.gates[1], {
+    standing: "outOfDate",
+    reason,
+    waiver: { gate: 2, reason: "Docs only, nothing to review", at: 1_790_000_000 },
+  });
+  await page.evaluate(
+    ([own, state]) => {
+      const w = window as unknown as {
+        __runs: Record<string, unknown>;
+        __runChanged: (changed: { lead: string }) => void;
+      };
+      w.__runs[own] = state;
+      w.__runChanged({ lead: own });
+    },
+    [own, state] as const,
+  );
+  await page.getByTestId("gate-line-toggle").click();
+  const row = page.getByTestId("gate-row").nth(1);
+  await expect(row.getByTestId("gate-standing")).toHaveText("Out of date");
+  await expect(row.getByTestId("gate-waive")).toBeVisible();
+  await row.getByTestId("gate-open").click();
+  const record = page.getByTestId("gate-record");
+  await expect(record.locator("h2")).toHaveText("Reviewer before handing over: waived for an earlier change");
+  await expect(page.getByTestId("gate-record-waiver")).toContainText("Waived by you for an earlier change");
+  await expect(record).toContainText(reason);
+  await expect(page.getByTestId("gate-record-foot")).toHaveCount(0);
+});
+
 test("keeps a waiver's reason to the core's limit, and says why one is refused", async ({ page }) => {
   await open(page);
   await page.getByTestId("gate-line-toggle").click();

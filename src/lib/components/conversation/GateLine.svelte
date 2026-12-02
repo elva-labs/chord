@@ -208,6 +208,7 @@
     const who = gate.gate.who;
     const plan = gate.gate.when === "plan";
     if (gate.standing === "waived") return `${who} ${when(gate)}: waived`;
+    if (gate.standing === "outOfDate" && gate.waiver !== null) return `${who} ${when(gate)}: waived for an earlier ${plan ? "plan" : "change"}`;
     if (gate.standing === "notNeeded") return `${who} ${when(gate)}: not needed`;
     if (gate.verdict === null) return `${who} ${when(gate)}: waiting`;
     if (gate.verdict.approved && gate.standing === "kept") return `${who} approved an earlier change, kept by the lead`;
@@ -222,6 +223,10 @@
     return gate.verdict?.plan != null ? `Plan v${gate.verdict.plan}` : "The plan";
   }
 
+  /** Whether the gate's waiver was given for an earlier plan or change, so
+      it no longer passes the gate. */
+  const earlier = (gate: RunGateState) => gate.waiver !== null && gate.standing !== "waived";
+
   function summary(gate: RunGateState): string {
     const lines = [title(gate)];
     if (gate.verdict !== null) {
@@ -229,7 +234,7 @@
       if (gate.verdict.findings.trim() !== "") lines.push("", gate.verdict.findings.trim());
       if (gate.verdict.followUps.trim() !== "") lines.push("", "Follow-ups:", gate.verdict.followUps.trim());
       if (gate.kept !== null) lines.push("", `${keptBy(gate)}: ${gate.kept.reason}`);
-    } else if (gate.waiver !== null) {
+    } else if (gate.waiver !== null && !earlier(gate)) {
       lines.push(`Waived: ${gate.waiver.reason}`);
     } else {
       lines.push(gate.reason);
@@ -243,7 +248,7 @@
   /** The record's foot: how often the gate asked for changes, in the folder it asked most in where it is judged in several, and what puts its approval out of date. */
   let foot = $derived.by(() => {
     if (shown === null) return "";
-    if (shown.waiver !== null) return "For this run only";
+    if (shown.standing === "waived") return `Out of date if ${shown.gate.when === "plan" ? "the plan" : "the work"} changes`;
     const asked = shown.folders.length > 1 ? `Asked for changes at most ${times(shown.asks)} in one folder` : `Asked for changes ${times(shown.asks)}`;
     const said = shown.asks > 0 ? [asked] : [];
     if (shown.standing === "approved") said.push(`Out of date if ${shown.gate.when === "plan" ? "the plan" : "the work"} changes`);
@@ -372,7 +377,10 @@
         >
       </div>
       {#if shown.waiver !== null}
-        <p class="note" data-testid="gate-record-waiver"><b>Waived by you, {at(shown.waiver.at)}.</b> {sentence(shown.waiver.reason)}</p>
+        <p class="note" data-testid="gate-record-waiver">
+          <b>Waived by you{earlier(shown) ? ` for an earlier ${shown.gate.when === "plan" ? "plan" : "change"}` : ""}, {at(shown.waiver.at)}.</b>
+          {sentence(shown.waiver.reason)}
+        </p>
       {/if}
       {#if shown.kept !== null}
         <p class="note" data-testid="gate-record-keep"><b>Kept by the lead, {at(shown.kept.at)}.</b> {sentence(shown.kept.reason)}</p>
@@ -422,7 +430,7 @@
             </tbody>
           </table>
         {/if}
-      {:else if shown.waiver === null}
+      {:else if shown.standing !== "waived"}
         <p class="vd">{shown.reason}</p>
       {/if}
       {#if shown.gate.added}

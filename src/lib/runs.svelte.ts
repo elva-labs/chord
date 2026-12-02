@@ -89,7 +89,7 @@ export function leadGone(state: RunState): boolean {
   return byToken(state.run.lead) === null;
 }
 
-/** Waives a gate of the session's run, for this run, saying why. Answers
+/** Waives a gate of the session's run, for what it judges now, saying why. Answers
     why the core refused, or null. */
 export async function waive(key: string, gate: number, reason: string): Promise<string | null> {
   const session = byKey(key);

@@ -193,7 +193,8 @@ A gate stands as one of:
 - **Approved, kept**: approved, then changed, and the lead kept the
   approval for the change as it is now, with a reason;
 - **Out of date**: approved, then changed;
-- **Waived**: the user let it pass, with a reason, for this run;
+- **Waived**: the user let it pass, with a reason, for the plan or the
+  change as it was then;
 - **Not needed**: it names paths, and neither the plan nor the change
   touches any of them. A gate whose change cannot be read stays needed.
 
@@ -215,6 +216,18 @@ say which folder waits.
 Gates are never taken away from a run, and none of the run's tools waives
 one: the user waives a gate in the window, with a reason, as
 [in the window](#in-the-window) describes.
+
+A waiver covers what the gate judged when it was given, the way an
+approval does: the plan, or the change in each folder the gate judged
+then, a rebase that keeps the work's lines keeping it. Once the plan
+changes, a change it covered moves on, or a folder it did not cover is
+judged, the gate stands as its verdicts have it, Out of date while it
+holds, and says the waiver was for an earlier plan or change. Building or
+handing over is held again until the gate is approved or the user waives
+it again. A waiver given before anything changed covers only that. A
+waiver recorded by a Chord from before waivers named what they cover
+covers nothing, and a Chord from before reads a waiver given since as
+none.
 
 ### Keeping an approval
 
@@ -283,7 +296,9 @@ A session in a run, its lead or a member, shows one line above the
 composer: how many of the gates needed stand, and why the next one holds,
 or, when none holds and the lead kept an approval, that it did and why.
 The line opens to each gate with its standing. A gate that holds offers
-Waive, which asks only why, in 500 characters at most. A kept gate reads
+Waive, which asks only why, in 500 characters at most. A gate whose
+waiver was for an earlier plan or change reads Out of date, offers Waive
+again, and its record says the waiver was for an earlier one. A kept gate reads
 Approved, kept, beside a check in a shield rather than an approval's bare
 check and not in its colour. The lead's reason for a keep shows under the
 gate, naming the folder kept in where the gate is judged in more than one. A

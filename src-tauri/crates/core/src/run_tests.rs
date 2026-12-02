@@ -3777,3 +3777,156 @@ fn a_keep_whose_verdict_is_gone_is_pruned_and_one_whose_run_is_removed_goes_with
     runs.remove("lead").unwrap();
     assert_eq!(count("SELECT COUNT(*) FROM keeps WHERE lead = 'lead'"), 0);
 }
+
+/// Gate 1 of a quick fix: the Reviewer's, on the change.
+fn reviewer(home: &Path) -> GateState {
+    standing(home, REVIEWER, When::Change)
+}
+
+const EARLIER: &str = "the user waived Reviewer's gate for an earlier change, and ";
+
+#[test]
+fn a_waiver_covers_the_change_it_was_given_for_and_a_new_commit_holds_again() {
+    let (home, dir) = started("waive-commit", QUICK_FIX, &[("rev", "Reviewer", true)]);
+    write(&dir, "src/main.rs", "fn main() { one() }\n");
+    commit(&dir);
+    waive(home.path(), "lead", 1, "Checked it myself.").unwrap();
+    assert_eq!(reviewer(home.path()).standing, Standing::Waived);
+    assert_eq!(command_held(home.path(), "lead", "git push"), None);
+
+    write(&dir, "src/main.rs", "fn main() { two() }\n");
+    commit(&dir);
+    let gate = reviewer(home.path());
+    assert_eq!(gate.standing, Standing::OutOfDate);
+    assert_eq!(
+        gate.reason,
+        format!("{EARLIER}Reviewer has not approved the change yet")
+    );
+    assert_eq!(gate.waiver.unwrap().reason, "Checked it myself.");
+    let held = command_held(home.path(), "lead", "git push").unwrap();
+    assert!(held.contains(EARLIER), "{held}");
+    assert!(state(home.path(), "lead")
+        .unwrap()
+        .unwrap()
+        .handing_over_held()
+        .is_some());
+
+    let gates = given(home.path(), "rev", When::Change, true, "", None).unwrap();
+    assert_eq!(
+        gates[0].standing,
+        Standing::Approved,
+        "a review passes it as well as a new waiver"
+    );
+    assert_eq!(command_held(home.path(), "lead", "git push"), None);
+}
+
+#[test]
+fn a_waiver_does_not_cover_a_folder_that_joins_the_run_after_it() {
+    let (home, dir) = started("waive-folder", QUICK_FIX, &[("rev", "Reviewer", true)]);
+    write(&dir, "src/main.rs", "fn main() { lead() }\n");
+    commit(&dir);
+    waive(home.path(), "lead", 1, "Checked it myself.").unwrap();
+    assert_eq!(reviewer(home.path()).standing, Standing::Waived);
+
+    let tree_dir = worktree(&dir, "joined");
+    join(
+        home.path(),
+        "lead",
+        "dev",
+        "Developer",
+        &tree_dir,
+        None,
+        false,
+        "",
+    )
+    .unwrap();
+    write(&tree_dir, "src/main.rs", "fn main() { joined() }\n");
+    commit(&tree_dir);
+    let gate = reviewer(home.path());
+    assert_eq!(gate.standing, Standing::OutOfDate, "{}", gate.reason);
+    assert_eq!(gate.folders.len(), 2);
+    assert!(gate
+        .folders
+        .iter()
+        .all(|place| place.reason.starts_with(EARLIER)));
+    assert!(command_held(home.path(), "dev", "git push origin joined").is_some());
+
+    waive(home.path(), "lead", 1, "Both checked.").unwrap();
+    assert_eq!(reviewer(home.path()).standing, Standing::Waived);
+    assert_eq!(
+        command_held(home.path(), "dev", "git push origin joined"),
+        None
+    );
+}
+
+#[test]
+fn a_waiver_given_before_anything_changed_covers_only_that_and_a_new_one_covers_the_change() {
+    let (home, dir) = started("waive-empty", QUICK_FIX, &[("rev", "Reviewer", true)]);
+    waive(home.path(), "lead", 1, "Nothing to review yet.").unwrap();
+    assert_eq!(reviewer(home.path()).standing, Standing::Waived);
+
+    write(&dir, "src/main.rs", "fn main() { first() }\n");
+    let gate = reviewer(home.path());
+    assert_eq!(gate.standing, Standing::OutOfDate);
+    assert!(gate.reason.starts_with(EARLIER), "{}", gate.reason);
+    commit(&dir);
+    assert!(command_held(home.path(), "lead", "git push").is_some());
+
+    waive(home.path(), "lead", 1, "Checked it myself.").unwrap();
+    let gate = reviewer(home.path());
+    assert_eq!(gate.standing, Standing::Waived);
+    assert_eq!(gate.waiver.unwrap().reason, "Checked it myself.");
+    assert_eq!(command_held(home.path(), "lead", "git push"), None);
+    assert_eq!(
+        Runs::open(home.path())
+            .unwrap()
+            .waivers("lead")
+            .unwrap()
+            .len(),
+        1,
+        "waiving again replaces the waiver"
+    );
+}
+
+#[test]
+fn a_waiver_on_the_plan_covers_the_plan_it_was_given_for() {
+    let (home, _dir) = started("waive-plan", SHIP_WITH_CHECKS, &[]);
+    plan(home.path(), "lead", "Add a login.", &[]).unwrap();
+    let id = standing(home.path(), "Security reviewer", When::Plan)
+        .gate
+        .id;
+    waive(home.path(), "lead", id, "Planned it myself.").unwrap();
+    assert_eq!(
+        state(home.path(), "lead").unwrap().unwrap().building_held(),
+        None
+    );
+    plan(home.path(), "lead", "Add a login and a logout.", &[]).unwrap();
+    let held = state(home.path(), "lead")
+        .unwrap()
+        .unwrap()
+        .building_held()
+        .unwrap();
+    assert!(
+        held.contains("the user waived Security reviewer's gate for an earlier plan, and "),
+        "{held}"
+    );
+}
+
+#[test]
+fn a_waiver_recorded_without_what_it_covers_covers_nothing() {
+    let (home, _dir) = started("waive-legacy", QUICK_FIX, &[("rev", "Reviewer", true)]);
+    Runs::open(home.path())
+        .unwrap()
+        .conn
+        .execute(
+            "INSERT INTO waivers (lead, gate, reason, at) VALUES ('lead', 1, 'Long ago.', 1)",
+            [],
+        )
+        .unwrap();
+    let gate = reviewer(home.path());
+    assert_eq!(gate.standing, Standing::OutOfDate);
+    assert!(gate.reason.starts_with(EARLIER), "{}", gate.reason);
+    assert_eq!(gate.waiver.unwrap().reason, "Long ago.");
+    waive(home.path(), "lead", 1, "Checked it myself.").unwrap();
+    assert_eq!(reviewer(home.path()).standing, Standing::Waived);
+}
