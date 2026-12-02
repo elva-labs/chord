@@ -321,8 +321,11 @@ describe("a row at rest whose conversation went cold and large", () => {
   });
 
   it("never asks for a harness whose records do not go on from notes", async () => {
+    const harness = madeUp("unnoted", { integrated: true, goesOnFromNotes: false });
+    describeHarnesses([harness]);
+    await install({ harnesses: [harness] });
     judging();
-    const session = create(PROJECT, null, "antigravity" as HarnessId, null, null, null, null, undefined, "integrated");
+    const session = create(PROJECT, null, harness.id, null, null, null, null, undefined, "integrated");
     await launch(session.key);
     const handle = handleOf(session.key)!;
     fake.emit(handle, { type: "context", used: 400_000, size: 1_000_000 });

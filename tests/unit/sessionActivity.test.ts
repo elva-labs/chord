@@ -7,6 +7,7 @@ import {
   GREEN_FOR,
   YELLOW_FOR,
   activeShown,
+  awaitingTime,
   create,
   dotAge,
   ended,
@@ -210,6 +211,24 @@ describe("a row left from the last quit", () => {
     const turn = Math.floor((Date.now() - 9 * DAY) / 1000);
     write("one", Math.floor(Date.now() / 1000), turn);
     expect(lastActive(row("one"))).toBe(turn * 1000);
+  });
+
+  it("waits for a time only while its record kept none and its history is unread", () => {
+    const one = create(A);
+    started(one.key, "pty-1", "one");
+    const two = create(A);
+    started(two.key, "pty-2", "two");
+    two.activeAt = Date.now() - 3 * DAY;
+    quit();
+    const record = JSON.parse(localStorage.getItem("chord.open")!);
+    for (const entry of record.open) if (entry.id === "one") delete entry.active;
+    localStorage.setItem("chord.open", JSON.stringify(record));
+    open();
+    expect(awaitingTime(row("one"))).toBe(true);
+    expect(awaitingTime(row("two"))).toBe(false);
+
+    sessions.history[A] = [];
+    expect(awaitingTime(row("one"))).toBe(false);
   });
 
   it("is woken before its history is read without taking the window's start for its time", () => {

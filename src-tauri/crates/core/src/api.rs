@@ -1565,6 +1565,21 @@ impl Core {
         crate::codex_models::read(&environment.vars, config_dir.as_deref(), project)
     }
 
+    /// The models Antigravity CLI offers the user's own login, read by an
+    /// `agy` of its own in the project, for a window that has heard no
+    /// conversation list them.
+    pub fn antigravity_models(
+        &self,
+        project: &Path,
+    ) -> Result<crate::codex_models::ModelCatalog, String> {
+        let environment = env::environment();
+        crate::antigravity_models::read(
+            &environment.vars,
+            project,
+            std::time::Instant::now() + crate::limits::READ_WAIT,
+        )
+    }
+
     /// The Codex profiles of the account whose configuration directory is
     /// given, or of Codex's own home.
     pub fn codex_profiles(&self, config_dir: Option<&str>) -> Vec<crate::codex_profiles::Profile> {
@@ -3065,6 +3080,81 @@ mod tests {
         );
     }
 
+    /// An Antigravity CLI conversation of 240,000 tokens under the user's
+    /// own home that last changed on 2026-01-02, with the record that holds
+    /// its steps whole beside it. Answers the readable record.
+    fn antigravity_record(home: &Scratch, id: &str) -> PathBuf {
+        let logs = home
+            .path()
+            .join(".gemini")
+            .join("antigravity-cli")
+            .join("brain")
+            .join(id)
+            .join(".system_generated")
+            .join("logs");
+        std::fs::create_dir_all(&logs).unwrap();
+        let path = logs.join("transcript.jsonl");
+        let lines = [
+            r#"{"step_index":0,"type":"USER_INPUT","created_at":"2026-01-02T08:00:00Z","content":"<USER_REQUEST>Build the importer.</USER_REQUEST>"}"#,
+            r#"{"step_index":1,"type":"PLANNER_RESPONSE","created_at":"2026-01-02T08:00:05Z","content":"Importer built.","input_tokens":9600,"cache_read_tokens":230000,"output_tokens":400}"#,
+        ];
+        std::fs::write(&path, lines.join("\n") + "\n").unwrap();
+        std::fs::write(logs.join("transcript_full.jsonl"), lines.join("\n") + "\n").unwrap();
+        let rested = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_767_340_805);
+        for file in [&path, &logs.join("transcript_full.jsonl")] {
+            std::fs::File::options()
+                .write(true)
+                .open(file)
+                .unwrap()
+                .set_modified(rested)
+                .unwrap();
+        }
+        path
+    }
+
+    /// A cold and large Antigravity CLI conversation goes on from its
+    /// readable record, its briefing naming the record that holds every
+    /// step whole; one with no record in the CLI's folder is missing, and
+    /// none is judged while the CLI has no folder of conversations.
+    #[test]
+    fn an_antigravity_conversation_is_taken_up_from_its_record() {
+        let home = Scratch::new("api-antigravity-taken-up");
+        let core = core_at(&home);
+        let take = |session: &str, always: bool| {
+            core.taken_up(
+                "antigravity",
+                home.path(),
+                None,
+                session,
+                None,
+                "token",
+                always,
+            )
+            .unwrap()
+        };
+        let before = take("thread", false);
+        assert!(!before.missing, "no folder of conversations says nothing");
+        assert!(!before.goes_on);
+        let record = antigravity_record(&home, "thread");
+        let judged = take("thread", false);
+        assert!(judged.goes_on);
+        assert_eq!(judged.context, Some(240_000));
+        let briefing = judged.briefing.unwrap();
+        assert!(briefing.contains("How it began, the user's first message:\n> Build the importer."));
+        assert!(briefing.contains("You:\n> Importer built."));
+        let full = record.with_file_name("transcript_full.jsonl");
+        assert!(briefing.contains(&dunce::simplified(&full).display().to_string()));
+        let unknown = take("other", false);
+        assert!(unknown.missing);
+        assert!(!unknown.goes_on);
+        let settings = crate::settings::settings_path(home.path());
+        std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+        std::fs::write(&settings, r#"{ "notesOn": false }"#).unwrap();
+        let whole = take("thread", true);
+        assert!(!whole.goes_on, "notes switched off resume it whole");
+        assert_eq!(whole.briefing, None);
+    }
+
     fn judged_missing(core: &Core, session: &str, dir: Option<&str>) -> bool {
         core.taken_up("codex", Path::new("/p"), None, session, dir, "token", false)
             .unwrap()
@@ -3281,6 +3371,7 @@ mod tests {
             r#"{"type":"user","timestamp":"2026-01-02T08:00:00.000Z","message":{"role":"user","content":"Build the importer."}}"#.to_string() + "\n",
         )
         .unwrap();
+        antigravity_record(&home, "thread");
         let core = core_at(&home);
         for harness in adapter::harnesses() {
             let dir = (harness.id == "codex").then(|| codex.to_str().unwrap());

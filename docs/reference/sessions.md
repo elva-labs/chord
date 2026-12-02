@@ -1580,12 +1580,13 @@ A conversation that is needed again after a pause is read again whole by
 its agent, and once its prompt cache has lapsed, that read costs as much
 as writing all of it to the cache afresh: for a conversation of hundreds
 of thousands of tokens, far more than anything said after it. So a Claude
-Code or Codex conversation that is cold and large goes on from its notes
-instead. Cold is past the lifetime of its last cache write, an hour or five
-minutes as its transcript records, less two minutes of an hour or thirty
-seconds of five minutes; large is a context of a hundred thousand tokens
-or more, as its last request read it. Warm or small, it is resumed whole,
-as before, and so is one whose last request does not say when it was.
+Code, Codex or Antigravity CLI conversation that is cold and large goes on
+from its notes instead. Cold is past the lifetime of its last cache
+write, an hour or five minutes as its transcript records, less two
+minutes of an hour or thirty seconds of five minutes; large is a context
+of a hundred thousand tokens or more, as its last request read it. Warm
+or small, it is resumed whole, as before, and so is one whose last
+request does not say when it was.
 A Codex conversation is read from the file Codex writes its thread to,
 which stands for its transcript here. Its rest is counted from the end of
 the last request Codex recorded there, or the start or end of its last
@@ -1595,6 +1596,15 @@ not record how long its cache lasts, so the cautious reading is taken: an
 hour, longer than the half hour its provider keeps one at the least. Its
 context is the one Codex last counted; a Codex conversation compacted
 after its last count, or with no count at all, is resumed whole.
+An Antigravity CLI conversation is read from the readable record the CLI
+keeps of it, one line for each step. Its context is what the last of the
+model's steps read, fresh and from the cache, and wrote; one with no such
+step is resumed whole. Its rest is counted from the later of the last
+step's time and the record's last change, since a step's time is when it
+began. The CLI does not record how long its cache lasts either, so an hour
+is taken here too, and it records no compaction, which the next request's
+count takes in. Its briefing names the record that holds every step whole,
+where it is there.
 A conversation held at a point it went back to is judged as it stands
 there, not by the turns it went back on. The same rule holds for the
 user's own sessions, the one on screen included, and for sessions another
@@ -1628,11 +1638,11 @@ item opened before that point and closed after it is given again among
 the open ones, marked as closed on such a turn, since its work may be
 undone; it does not count toward the twelve. The briefing goes ahead of the first message the fresh
 conversation is sent, the user's, a line from the session's starter, or
-Chord's own. A message Claude Code would run as a slash command
-goes alone, as typed, and the briefing waits for the next message that
-is not one. Such a message starts with a slash as its very first
-character, followed by the name of a command the agent lists or another
-name the agent takes for one, or, before
+Chord's own. A message Claude Code or Antigravity CLI would run as a
+slash command goes alone, as typed, and the briefing waits for the next
+message that is not one. Such a message starts with a slash as its very
+first character, followed by the name of a command the agent lists or
+another name the agent takes for one, or, before
 it has listed any, a name shaped as one, and carries no images. A
 command the agent answered or used a tool for counts as speaking to the
 fresh conversation; one that did neither, such as a rename, leaves resume
@@ -1681,13 +1691,14 @@ nothing is kept under, and so does one whose transcript or Codex thread
 was deleted. The core says nothing is stored only where it looked and
 found nothing: no transcript in the account's folders for the project,
 or for Codex, no thread in its index and no rollout under `sessions/` or
-`archived_sessions/`. Claude Code names a project's folder after its
-path, and where that name runs past 200 characters, by its first 200, a
-dash and a short hash of the path; the core looks under both, and
-where the shortened folder is not there it cannot tell it looked in the
-right place, so it says nothing. A folder it could not read says nothing
-either way, and the conversation is resumed whole as before, so the
-failure shows and the next start can find it.
+`archived_sessions/`, or for Antigravity CLI, no record of it in the
+folder the CLI keeps its conversations in. Claude Code names a project's
+folder after its path, and where that name runs past 200 characters, by
+its first 200, a dash and a short hash of the path; the core looks under
+both, and where the shortened folder is not there it cannot tell it
+looked in the right place, so it says nothing. A folder it could not
+read says nothing either way, and the conversation is resumed whole as
+before, so the failure shows and the next start can find it.
 
 Where nothing is stored under the id, the row goes on with the newest
 conversation it went on through that is stored, judged as its own would

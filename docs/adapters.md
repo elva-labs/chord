@@ -117,7 +117,8 @@ goes back, and the tokens of the last turn of a session in a terminal for
 its usage log. Each harness checks these in its own order: Claude Code
 finds the transcript first and judges the conversation as it stands at the
 point it is held at, Codex asks its index whether the thread exists before
-it reads the rollout. The core asks them through the adapter and never
+it reads the rollout, and Antigravity CLI looks for the conversation's
+readable record by its id. The core asks them through the adapter and never
 chooses a reader by the harness's name. Every call is
 given the harness's directory under the account it names, resolved from the
 harness's description as [accounts](#accounts) says, and the account's
@@ -133,9 +134,9 @@ turns to the usage log; a reader leaves out what its harness does not keep.
 The installed agents a session can be started as are read the same way, by
 a reader of the harness's own agents that its adapter gives, harness by
 harness in the order harnesses are offered: Claude Code's own and the
-project's, then Codex's roles. The call that asks for them gives the
-account's directories by harness id; a harness the account names none for
-reads its own.
+project's, then Codex's roles, then Antigravity CLI's. The call that asks
+for them gives the account's directories by harness id; a harness the
+account names none for reads its own.
 
 ## Hooks and the tool server
 

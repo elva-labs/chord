@@ -1,0 +1,152 @@
+//! The models Antigravity CLI offers its login, read by asking `agy`
+//! itself where no conversation of it has said them.
+//!
+//! An Antigravity conversation lists its models when it is ready, each a
+//! family such as `gemini-4-neon`, and the efforts of the one it is on. A
+//! window that has run no conversation of it, such as the settings choosing
+//! an agent's model, asks for the list here. `agy models` prints it with no
+//! turn, so no model is reached and no quota is spent: on its output one
+//! line for each model as its command line takes it, the slug, a tab and
+//! the name, such as `gemini-4-neon-high` and `Gemini 4 Neon (High)`. It
+//! writes a line of its own on its errors first. A slug that is a family
+//! and an effort, whose name says that effort in brackets, is read as that
+//! effort of the family, which is the model a conversation offers; every
+//! other slug is a model of its own that takes no effort. The families are
+//! in the order the CLI first lists each, their efforts from the least to
+//! the most.
+//!
+//! Without its login, `agy models` says so on one line and ends; the read
+//! ends then too, as soon as the line comes. The read runs on the machine
+//! the project is on, in the project's folder, under the user's own home,
+//! since a session of the CLI runs on the user's own login whatever the
+//! project's account.
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::time::Instant;
+
+use crate::adapter::{prepare_process, process};
+use crate::antigravity::ANTIGRAVITY_HARNESS;
+use crate::codex_models::ModelCatalog;
+use crate::env::find_on_path;
+use crate::integrated::ModelInfo;
+use crate::short_lived::{Gone, Line, ShortLived};
+
+/// What `agy` is asked.
+const ARGS: &[&str] = &["models"];
+/// The efforts a slug may end with, from the least to the most.
+const EFFORTS: &[&str] = &["minimal", "low", "medium", "high", "xhigh", "max"];
+/// What `agy` writes when it has no login, in either case.
+const SIGN_IN_ASKED: [&str; 3] = ["authentication required", "please sign in", "please log in"];
+
+/// The family and effort a slug names, where it ends with an effort, as
+/// `gemini-4-neon-high` is `gemini-4-neon` at `high`.
+pub(crate) fn effort_of(slug: &str) -> Option<(&str, &str)> {
+    let (family, effort) = slug.rsplit_once('-')?;
+    (!family.is_empty() && EFFORTS.contains(&effort)).then_some((family, effort))
+}
+
+/// The family and effort a listed model is, where its slug ends with an
+/// effort and its name says the same effort in brackets: the family's
+/// slug, its name, and the effort.
+fn family_of<'a>(slug: &'a str, name: &'a str) -> Option<(&'a str, &'a str, &'a str)> {
+    let (family, effort) = effort_of(slug)?;
+    let (bare, said) = name.trim_end().strip_suffix(')')?.rsplit_once('(')?;
+    let said: String = said.chars().filter(|c| !c.is_whitespace()).collect();
+    let bare = bare.trim_end();
+    (said.eq_ignore_ascii_case(effort) && !bare.is_empty()).then_some((family, bare, effort))
+}
+
+/// Whether a word is a slug as `agy` writes one: lowercase letters,
+/// digits, dots, dashes and underscores.
+fn is_slug(word: &str) -> bool {
+    !word.is_empty()
+        && word
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '-' | '_'))
+}
+
+/// The models the lines of `agy models` list, as a conversation offers
+/// them. A line that is not two columns, a slug and a name, is passed
+/// over.
+pub(crate) fn listed(lines: &[String]) -> Vec<ModelInfo> {
+    let mut models: Vec<ModelInfo> = Vec::new();
+    for line in lines {
+        let Some((slug, name)) = line.split_once('\t') else {
+            continue;
+        };
+        let (slug, name) = (slug.trim(), name.trim());
+        if !is_slug(slug) || name.is_empty() || name.contains('\t') {
+            continue;
+        }
+        let (value, name, effort) = match family_of(slug, name) {
+            Some((family, bare, effort)) => (family, bare, Some(effort)),
+            None => (slug, name, None),
+        };
+        let at = match models.iter().position(|held| held.value == value) {
+            Some(at) => at,
+            None => {
+                models.push(ModelInfo {
+                    value: value.to_string(),
+                    name: (!name.is_empty()).then(|| name.to_string()),
+                    description: None,
+                    efforts: Vec::new(),
+                    effort_descriptions: Default::default(),
+                    resolved: None,
+                    is_default: false,
+                });
+                models.len() - 1
+            }
+        };
+        if let Some(effort) = effort {
+            let efforts = &mut models[at].efforts;
+            if !efforts.iter().any(|held| held == effort) {
+                efforts.push(effort.to_string());
+                efforts.sort_by_key(|held| EFFORTS.iter().position(|known| known == held));
+            }
+        }
+    }
+    models
+}
+
+/// Antigravity CLI's models, asked of the `agy` on the PATH of `env`,
+/// started in `project`. An error where `agy` is not there, has no login,
+/// or lists none by `deadline`.
+pub fn read(
+    env: &HashMap<String, String>,
+    project: &Path,
+    deadline: Instant,
+) -> Result<ModelCatalog, String> {
+    let product = ANTIGRAVITY_HARNESS.product;
+    let binary = find_on_path(env, ANTIGRAVITY_HARNESS.binary)
+        .ok_or_else(|| format!("{product} is not on the PATH"))?;
+    let mut command = process(&binary, env);
+    command.args(ARGS);
+    prepare_process(&mut command, project, env);
+    let mut agy = ShortLived::start_with_errors(command, deadline)?;
+    agy.close_input();
+    let mut lines = Vec::new();
+    loop {
+        match agy.next() {
+            Ok(Line::Whole(line)) => {
+                let lower = line.to_lowercase();
+                if SIGN_IN_ASKED.iter().any(|asked| lower.contains(asked)) {
+                    return Err(format!("{product} is not signed in"));
+                }
+                lines.push(line);
+            }
+            Ok(Line::Long(_)) => {}
+            Err(Gone::Late) => return Err(format!("{product} did not list its models in time")),
+            Err(Gone::Ended) => break,
+        }
+    }
+    let models = listed(&lines);
+    if models.is_empty() {
+        return Err(format!("{product} listed no models"));
+    }
+    Ok(ModelCatalog { models })
+}
+
+#[cfg(test)]
+#[path = "antigravity_models_tests.rs"]
+mod tests;

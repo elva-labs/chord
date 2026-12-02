@@ -16,6 +16,10 @@
 //! the whole is read from the same step in `transcript_full.jsonl` beside
 //! it; where that cannot be found, a result says it was cut short.
 //!
+//! The same record says how the conversation stands for taking it up
+//! again: the tokens each of the model's steps read and wrote, when it last
+//! rested, how it began and its last exchanges.
+//!
 //! The format is the CLI's own and not promised, so it is read as the other
 //! records are: a step of a kind not known here is passed over, a line too
 //! long is passed over without being held, only the end of a very long
@@ -31,7 +35,9 @@ use std::path::Path;
 
 use serde_json::{json, Value};
 
-use crate::claude_history::{keep_within, lines, millis};
+use crate::claude_history::{
+    keep_within, last_exchanges, lines, millis, Quoted, Span, Standing, HEAD_KEEP, TAIL_KEEP,
+};
 use crate::integrated::{Event, History, MessageState, NoticeLevel, Outcome, Said, ToolKind};
 
 /// The record beside the readable one that holds every step's content
@@ -373,7 +379,7 @@ impl Reader {
             .is_some_and(|fields| fields.iter().any(|field| field == "content"))
             .then(|| step["step_index"].as_u64())
             .flatten();
-        let error = step["status"] == "ERROR" || step["error"].is_string();
+        let error = failed(&step);
         match step["type"].as_str() {
             Some("USER_INPUT") => self.prompt(&index, content),
             Some("PLANNER_RESPONSE") => self.response(&step, &index, content, error),
@@ -610,6 +616,126 @@ pub fn read(path: &Path) -> History {
         .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
         .map_or(0, |since| since.as_millis() as u64);
     reader.finish(fallback, span.start > 0)
+}
+
+/// The record beside the readable one that a briefing names, where it is
+/// there, since it holds every step whole: a detail is searched for there.
+/// The readable record otherwise.
+pub fn searched(path: &Path) -> std::path::PathBuf {
+    let full = path.with_file_name(FULL);
+    if full.is_file() {
+        full
+    } else {
+        path.to_path_buf()
+    }
+}
+
+/// How the conversation stands at the end of its record: the tokens of
+/// context its last request held, by the counts the CLI wrote on the last
+/// of the model's steps that has them, and when its last request ended.
+/// None where the end of the record holds no such step.
+///
+/// A step of the model's counts the tokens it read fresh, those it read
+/// from the cache and those it wrote, and all of them are the context the
+/// next request reads. A step's time is when it began, and the CLI writes
+/// the model's step once it has its counts, so the conversation rested
+/// from the later of the last step's time and the record's own last change.
+/// The record says nothing of how long the cache lasts, so an hour is
+/// taken, the reading that keeps context where in doubt. What the records
+/// show agrees with it: a conversation of 205k tokens taken up after 2.8
+/// hours read nothing from the cache, and conversations taken up after 23
+/// to 32 minutes still read from it. It says nothing of a compaction
+/// either, which the next request's counts take in.
+pub fn standing(path: &Path) -> Option<Standing> {
+    let meta = std::fs::metadata(path).ok()?;
+    let span = Span {
+        start: meta.len().saturating_sub(TAIL_KEEP),
+        end: meta.len(),
+    };
+    let mut context = None;
+    let mut at = None;
+    lines(path, Some(span), |line| {
+        let Ok(step) = serde_json::from_slice::<Value>(line) else {
+            return;
+        };
+        if let Some(time) = step["created_at"].as_str().and_then(millis) {
+            at = Some(at.map_or(time, |at: u64| at.max(time)));
+        }
+        if step["type"] == "PLANNER_RESPONSE" {
+            let counts = ["input_tokens", "cache_read_tokens", "output_tokens"]
+                .map(|count| step[count].as_u64());
+            if counts.iter().any(Option::is_some) {
+                context = Some(counts.iter().flatten().sum::<u64>());
+            }
+        }
+    });
+    let changed = meta
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|since| since.as_millis() as u64);
+    Some(Standing {
+        context: context?,
+        at: at.max(changed)?,
+        hour: true,
+    })
+}
+
+/// Whether a step failed: a model response the CLI marks errored, such as
+/// one a safety filter blocked half-written.
+fn failed(step: &Value) -> bool {
+    step["status"] == "ERROR" || step["error"].is_string()
+}
+
+/// What a step says, when it is the user's words or the model's text. A
+/// failed step's text is never the model's words.
+fn said_in(step: &Value) -> Option<Quoted> {
+    if failed(step) {
+        return None;
+    }
+    let content = step["content"].as_str()?;
+    let (user, text) = match step["type"].as_str()? {
+        "USER_INPUT" => (true, request(content)),
+        "PLANNER_RESPONSE" => (false, content.trim().to_string()),
+        _ => return None,
+    };
+    (!text.is_empty()).then_some(Quoted { user, text })
+}
+
+fn said(path: &Path, span: Span) -> Vec<Quoted> {
+    let mut said = Vec::new();
+    lines(path, Some(span), |line| {
+        if let Ok(step) = serde_json::from_slice::<Value>(line) {
+            said.extend(said_in(&step));
+        }
+    });
+    said
+}
+
+/// The last `most` messages of the user's, each with the model's words
+/// after it, oldest first.
+pub fn last_said(path: &Path, most: usize) -> Vec<Quoted> {
+    let Some(length) = std::fs::metadata(path).ok().map(|meta| meta.len()) else {
+        return Vec::new();
+    };
+    let span = Span {
+        start: length.saturating_sub(TAIL_KEEP),
+        end: length,
+    };
+    last_exchanges(said(path, span), most)
+}
+
+/// The first message of the user's, which began the conversation.
+pub fn first_said(path: &Path) -> Option<String> {
+    let length = std::fs::metadata(path).ok()?.len();
+    let span = Span {
+        start: 0,
+        end: length.min(HEAD_KEEP),
+    };
+    said(path, span)
+        .into_iter()
+        .find(|said| said.user)
+        .map(|said| said.text)
 }
 
 #[cfg(test)]

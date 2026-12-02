@@ -43,6 +43,7 @@
     markUnread,
     shownName,
     lastActive,
+    awaitingTime,
     activeShown,
     turnAt,
     readsLikeAnother,
@@ -830,11 +831,14 @@
       unread never goes behind the fold, nor does one with a session it
       started that is live, asking or unread:
       it stands, and counts toward the quiet rows that stand. Past
-      sessions are listed under the project on screen alone. */
+      sessions are listed under the project on screen alone. A quiet row
+      left from the last quit with no time yet is drawn once its project's
+      history gives it one, so it is never placed by when it was made. */
   function bodyOf(path: string): { entries: Entry[]; tail: Entry[] } {
-    const own = byActivity(ownFor(path)).map(
-      (session): Entry => ({ kind: "session", id: `session:${session.key}`, session, at: lastActive(session) }),
-    );
+    const own = byActivity(ownFor(path)).flatMap((session): Entry[] => {
+      const entry: Entry = { kind: "session", id: `session:${session.key}`, session, at: lastActive(session) };
+      return awaitingTime(session) && !isUnread(entry) && !holdsOne(entry) ? [] : [entry];
+    });
     const past = (screenProject === path ? historyFor(path) : [])
       .map((transcript): Entry => ({ kind: "past", id: `past:${transcript.id}`, transcript, at: turnAt(transcript) }))
       .sort((a, b) => b.at - a.at);

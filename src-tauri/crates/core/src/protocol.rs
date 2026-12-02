@@ -252,6 +252,11 @@ struct CodexModelsParams {
 }
 
 #[derive(Deserialize)]
+struct AntigravityModelsParams {
+    project: PathBuf,
+}
+
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct CodexProfilesParams {
     #[serde(default)]
@@ -890,6 +895,10 @@ pub fn dispatch(
         "codex_models" => {
             let p: CodexModelsParams = parse(params)?;
             value(core.codex_models(&p.project, p.config_dir.as_deref())?)
+        }
+        "antigravity_models" => {
+            let p: AntigravityModelsParams = parse(params)?;
+            value(core.antigravity_models(&p.project)?)
         }
         "codex_profiles" => {
             let p: CodexProfilesParams = parse(params)?;
