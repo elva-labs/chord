@@ -125,3 +125,53 @@ fn a_record_written_meanwhile_elsewhere_is_looked_at_again() {
     assert!(epochs(&world).iter().all(|epoch| *epoch == 2));
     assert_eq!(marked(&a), None);
 }
+
+#[test]
+fn a_local_edit_waiting_to_be_written_goes_out_after_the_rewrite() {
+    let world = World::new();
+    let a = world.machine(2);
+    a.set(json!({"palette": "amber"}));
+    let a = a.started(T0);
+    let versions = world.version("look");
+    world.rotate();
+    world.learn(&a);
+    // The edit is stamped and waits for its debounce while the records
+    // are written again.
+    a.change(json!({"palette": "rose"}), T0 + 10_000);
+    mark(&a, Some(2));
+    assert!(a.engine.rewrite().unwrap());
+    assert_eq!(value_of(&world.held("look"), "palette"), json!("amber"));
+
+    let puts = world.puts();
+    assert_eq!(a.engine.flush(T0 + 20_000, false).unwrap(), vec!["look"]);
+    assert_eq!(world.puts(), puts + 1, "no conflict on the way");
+    assert_eq!(world.version("look"), versions + 2);
+    assert_eq!(value_of(&world.held("look"), "palette"), json!("rose"));
+    assert!(epochs(&world).iter().all(|epoch| *epoch == 2));
+}
+
+#[test]
+fn a_record_of_a_kind_this_build_does_not_know_is_written_again_as_it_is() {
+    let world = World::new();
+    let a = world.machine(2).started(T0);
+    let unknown = world.record(
+        "from-a-later-build",
+        "main",
+        4,
+        3,
+        &[("shape", json!("round"), stamp(T0 + 50))],
+    );
+    world.server.state().put_raw(unknown);
+    world.rotate();
+    world.learn(&a);
+    mark(&a, Some(2));
+
+    assert!(a.engine.rewrite().unwrap());
+    assert_eq!(world.version("from-a-later-build"), 5);
+    assert_eq!(
+        value_of(&world.held("from-a-later-build"), "shape"),
+        json!("round")
+    );
+    assert!(epochs(&world).iter().all(|epoch| *epoch == 2));
+    assert_eq!(marked(&a), None);
+}

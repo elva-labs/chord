@@ -14,9 +14,9 @@
 //! [`Engine::catch_up`]. After a new account key made here, each pass
 //! writes the records again under the new epoch until none is left (see
 //! [`Engine::rewrite`]), looking again after [`FIRST_BACKOFF_MS`] while
-//! some were written meanwhile elsewhere. The runner stops for good when the machine is
-//! signed out, removed from the account, or no longer holds its keys, and
-//! when [`Runner::stop`] is called or it is dropped.
+//! some were written meanwhile elsewhere. The runner stops for good when
+//! the machine is signed out, removed from the account, or no longer
+//! holds its keys, and when [`Runner::stop`] is called or it is dropped.
 //!
 //! While the records wait for the user's choice, the differences are
 //! listed again whenever this machine's settings change, and once nothing

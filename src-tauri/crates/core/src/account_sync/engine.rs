@@ -1029,9 +1029,10 @@ impl Engine {
     /// made here leaves records to write again. Each is written as it is,
     /// whatever its kind or schema, naming the version it replaces; one
     /// written meanwhile elsewhere is left to the next pass, and one that
-    /// does not open or is refused for good is left as it is. Once a whole
-    /// listing leaves none to write, the keychain's mark is cleared, so
-    /// that a run cut short goes on after a restart. Transcript segments
+    /// does not open or is refused for good is left as it is. The listing
+    /// is walked to its end, however long, unless the run stops. Once a
+    /// whole listing leaves none to write, the keychain's mark is cleared,
+    /// so that a run cut short goes on after a restart. Transcript segments
     /// and assets stay on their epoch. Answers whether it is done.
     pub fn rewrite(&self) -> Result<bool, Error> {
         let Some(marked) = self
@@ -1045,8 +1046,7 @@ impl Engine {
         let newest = keys.latest().epoch();
         let mut done = newest >= marked;
         let mut after: Option<String> = None;
-        let mut whole = false;
-        for _ in 0..MOST_PAGES * 16 {
+        loop {
             self.go_on()?;
             let page = self.api.records(None, after.as_deref())?;
             for record in page.records {
@@ -1057,13 +1057,10 @@ impl Engine {
             }
             match page.next {
                 Some(next) => after = Some(next),
-                None => {
-                    whole = true;
-                    break;
-                }
+                None => break,
             }
         }
-        if !(done && whole) {
+        if !done {
             return Ok(false);
         }
         self.store.update_waiting(&self.account, |record| {
@@ -1579,9 +1576,10 @@ impl Engine {
     /// Reads the change feed from the position kept and takes in each
     /// record of a kind this build syncs whose switch is on, and counts the
     /// `pairing` changes. Everything else is passed over. The position is
-    /// kept after each page, once what the page holds has been applied. A change of keys or a record sealed
-    /// under an epoch the machine does not hold ends the reading with
-    /// [`Error::NewKeys`] before the position moves past it.
+    /// kept after each page, once what the page holds has been applied. A
+    /// change of keys or a record sealed under an epoch the machine does
+    /// not hold ends the reading with [`Error::NewKeys`] before the
+    /// position moves past it.
     pub fn pull(&self, now: u64) -> Result<Pulled, Error> {
         let mut pulled = Pulled::default();
         let (device, keys) = self.keys()?;
