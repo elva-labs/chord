@@ -8,12 +8,20 @@ const answers: Record<string, GoingOn> = {};
 const asked: GoingOnOptions[] = [];
 /** The conversations whose judgement fails. */
 const failing = new Set<string>();
+/** What the session keeps of its notes. */
+let notes = { brief: true, standing: 1, open: 0, page: null };
+/** The answer to a judging with `always`, ahead of the others, where set. */
+let always: GoingOn | null = null;
 
 vi.mock("$lib/core", () => ({
   core: () => ({
+    async notesKept() {
+      return notes;
+    },
     async goingOn(options: GoingOnOptions) {
       asked.push(options);
       if (failing.has(options.session)) throw new Error("core restarted");
+      if ((options as { always?: boolean }).always === true && always !== null) return always;
       return answers[options.session] ?? answer;
     },
   }),
@@ -29,6 +37,8 @@ const {
   askWhole,
   forgetWent,
   briefingBack,
+  briefingGone,
+  briefingKept,
   going,
   briefingFor,
   identified,
@@ -37,12 +47,16 @@ const {
   lineageOf,
   lostAt,
   onWentOn,
+  rejoinedRun,
+  replacedBy,
   resetGoingOn,
   spoke,
+  superseded,
   takeUp,
   tokensText,
   wentOn,
   wentOnFrom,
+  wholeLineageOf,
   wholeOf,
 } = await import("$lib/goingOn.svelte");
 
@@ -69,7 +83,52 @@ beforeEach(() => {
   adopted.clear();
   for (const id of Object.keys(answers)) delete answers[id];
   answer = { context: 40_000, idle: 60, goesOn: false, briefing: null };
+  notes = { brief: true, standing: 1, open: 0, page: null };
+  always = null;
   onWentOn(null);
+});
+
+describe("a started conversation taken up at its figure", () => {
+  const WARM: GoingOn = { context: 310_000, idle: 60, goesOn: false, briefing: null };
+
+  it("goes on from its notes however warm once its context has reached the figure", async () => {
+    answer = WARM;
+    // Asked again with always, the core writes the briefing.
+    always = { ...WARM, goesOn: true, briefing: "BRIEFING" };
+    expect(await takeUp(row(), { figure: 300_000 })).toBeNull();
+    expect(asked.map((options) => (options as { always?: boolean }).always === true)).toEqual([false, true]);
+    expect(wentOn("row-1")).toMatchObject({ from: "old-id", briefing: "BRIEFING" });
+  });
+
+  it("resumes whole one below the figure, or whose session keeps no notes", async () => {
+    answer = { ...WARM, context: 290_000 };
+    expect(await takeUp(row(), { figure: 300_000 })).toBe("old-id");
+    expect(asked).toHaveLength(1);
+    answer = WARM;
+    always = { ...WARM, goesOn: true, briefing: "BRIEFING" };
+    notes = { brief: false, standing: 0, open: 0, page: null };
+    expect(await takeUp(row(), { figure: 300_000 })).toBe("old-id");
+    expect(wentOn("row-1")).toBeNull();
+  });
+});
+
+describe("a briefing on its way", () => {
+  it("is kept by the fresh run's id until the message carrying it has gone, and taken up again after a reload", async () => {
+    answer = COLD;
+    expect(await takeUp(row())).toBeNull();
+    expect(briefingFor("row-1", true, true)).toBe("BRIEFING");
+    identified("row-1", "fresh-id");
+    const stored = () => JSON.parse(localStorage.getItem("chord.briefings") ?? "{}");
+    expect(stored()).toMatchObject({ "fresh-id": { from: "old-id", briefing: "BRIEFING", spoken: true } });
+    // A reload: the run is taken up again under the fresh id.
+    delete going.runs["row-1"];
+    briefingKept("row-1", "fresh-id");
+    expect(wentOn("row-1")).toMatchObject({ briefing: "BRIEFING", id: "fresh-id" });
+    expect(briefingFor("row-1", true, true)).toBe("BRIEFING");
+    briefingGone("row-1", "BRIEFING");
+    expect(stored()).toEqual({});
+    expect(wentOn("row-1")?.sending).toBeUndefined();
+  });
 });
 
 describe("taking a conversation up again", () => {
@@ -430,5 +489,147 @@ describe("taking a conversation up again", () => {
     expect(tokensText(412_345)).toBe("412k tokens");
     expect(tokensText(1_000_000)).toBe("1M tokens");
     expect(tokensText(1_250_000)).toBe("1.3M tokens");
+  });
+});
+
+const keptBriefings = () => JSON.parse(localStorage.getItem("chord.briefings") ?? "{}");
+
+describe("a conversation replaced by going back to before its first message", () => {
+  /** old-id went on from its notes as new-id, which was briefed. */
+  async function wentOnAndBriefed(moved: [string, string][] = []) {
+    onWentOn((from, to) => moved.push([from, to]));
+    answer = COLD;
+    await takeUp(row());
+    identified("row-1", "new-id");
+    expect(briefingFor("row-1")).toBe("BRIEFING");
+    moved.length = 0;
+    return moved;
+  }
+
+  it("takes the gone-back-from conversation's place in the lineage, hidden and never listed", async () => {
+    const moved = await wentOnAndBriefed();
+    replacedBy("row-1", "new-id", "back-id");
+    identified("row-1", "back-id");
+    expect(lineage()).toEqual({ "back-id": "old-id" });
+    // The row's earlier messages are old-id's alone, not what was cut.
+    expect(lineageOf("back-id")).toEqual(["old-id", "back-id"]);
+    expect(superseded("new-id")).toBe(true);
+    expect(superseded("old-id")).toBe(true);
+    expect(superseded("back-id")).toBe(false);
+    expect(moved).toEqual([["new-id", "back-id"]]);
+    expect(wentOnFrom("old-id")).toBe("back-id");
+    expect(wentOnFrom("new-id")).toBe("back-id");
+    // What belongs to the session for as long as it exists keeps new-id.
+    expect(wholeLineageOf("back-id")).toEqual(["old-id", "new-id", "back-id"]);
+    expect(JSON.parse(localStorage.getItem("chord.goneBack") ?? "{}")).toEqual({ "back-id": "new-id" });
+  });
+
+  it("hides the first conversation of a row that never went on from notes", () => {
+    const moved: [string, string][] = [];
+    onWentOn((from, to) => moved.push([from, to]));
+    replacedBy("row-1", "first-id", "back-id");
+    identified("row-1", "back-id");
+    expect(lineage()).toEqual({});
+    expect(superseded("first-id")).toBe(true);
+    expect(lineageOf("back-id")).toEqual(["back-id"]);
+    expect(moved).toEqual([["first-id", "back-id"]]);
+    // Read again after a restart.
+    resetGoingOn();
+    expect(superseded("first-id")).toBe(true);
+  });
+
+  it("replaces the conversation whether or not the row's run is still known", async () => {
+    await wentOnAndBriefed();
+    // A reload, or a run forgotten, leaves no run in this window.
+    forgetWent("row-1");
+    replacedBy("row-1", "new-id", "back-id");
+    identified("row-1", "back-id");
+    expect(lineage()).toEqual({ "back-id": "old-id" });
+    expect(superseded("new-id")).toBe(true);
+  });
+
+  it("gives the briefing back with what was cut, and takes it again on undo", async () => {
+    await wentOnAndBriefed();
+    expect(wentOn("row-1")).toMatchObject({ briefing: null, spoken: true });
+    replacedBy("row-1", "new-id", "back-id");
+    expect(wentOn("row-1")).toMatchObject({ id: "back-id", briefing: "BRIEFING", spoken: false });
+    expect(Object.keys(keptBriefings())).toEqual(["back-id"]);
+    replacedBy("row-1", "back-id", "new-id");
+    expect(wentOn("row-1")).toMatchObject({ id: "new-id", briefing: null, spoken: true });
+    expect(keptBriefings()).toEqual({});
+  });
+
+  it("undoes it as it was, with no cycle, however often it goes back", async () => {
+    const moved = await wentOnAndBriefed();
+    replacedBy("row-1", "new-id", "back-id");
+    identified("row-1", "back-id");
+    replacedBy("row-1", "back-id", "new-id");
+    identified("row-1", "new-id");
+    expect(lineage()).toEqual({ "new-id": "old-id" });
+    expect(JSON.parse(localStorage.getItem("chord.goneBack") ?? "{}")).toEqual({});
+    expect(superseded("old-id")).toBe(true);
+    expect(superseded("new-id")).toBe(false);
+    expect(superseded("back-id")).toBe(false);
+    expect(lineageOf("new-id")).toEqual(["old-id", "new-id"]);
+    expect(moved).toEqual([
+      ["new-id", "back-id"],
+      ["back-id", "new-id"],
+    ]);
+    // Going back again and again never lengthens the chain.
+    let at = "new-id";
+    for (let step = 0; step < 10; step += 1) {
+      replacedBy("row-1", at, `back-${step}`);
+      identified("row-1", `back-${step}`);
+      at = `back-${step}`;
+    }
+    expect(lineageOf(at)).toEqual(["old-id", at]);
+    expect(wentOnFrom("old-id")).toBe(at);
+  });
+
+  it("never writes a conversation as going on from one that went on from it", async () => {
+    answer = COLD;
+    await takeUp(row());
+    identified("row-1", "new-id");
+    going.lineage["old-id"] = "older-id";
+    // A run going on from old-id named by an id already behind it.
+    wentOn("row-1")!.id = undefined;
+    identified("row-1", "older-id");
+    expect(lineage()).toEqual({ "new-id": "old-id", "old-id": "older-id" });
+  });
+});
+
+describe("a fresh run taken up again after a reload", () => {
+  it("holds its briefing again where it has not gone", async () => {
+    answer = COLD;
+    await takeUp(row());
+    identified("row-1", "new-id");
+    resetGoingOn();
+    rejoinedRun("row-1", "new-id");
+    expect(wentOn("row-1")).toMatchObject({ from: "old-id", briefing: "BRIEFING", spoken: false, id: "new-id" });
+    expect(wholeOf({ key: "row-1" })).toMatchObject({ from: "old-id" });
+    expect(briefingFor("row-1")).toBe("BRIEFING");
+    expect(keptBriefings()).toEqual({});
+    // One with nothing held stays as it is.
+    resetGoingOn();
+    rejoinedRun("row-1", "new-id");
+    expect(wentOn("row-1")).toBeNull();
+  });
+});
+
+describe("resuming whole", () => {
+  it("lets the fresh run left go of the lineage, hides it, and moves what it kept back", async () => {
+    const moved: [string, string][] = [];
+    onWentOn((from, to) => moved.push([from, to]));
+    answer = COLD;
+    await takeUp(row());
+    identified("row-1", "new-id");
+    moved.length = 0;
+    askWhole("row-1");
+    expect(lineage()).toEqual({});
+    expect(superseded("new-id")).toBe(true);
+    expect(superseded("old-id")).toBe(false);
+    expect(wentOnFrom("old-id")).toBeNull();
+    expect(wentOnFrom("new-id")).toBe("old-id");
+    expect(moved).toEqual([["new-id", "old-id"]]);
   });
 });

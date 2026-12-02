@@ -1632,6 +1632,50 @@ goes on from its notes whatever its size and rest, unless
 user's that the limit left unanswered go with it as the user's own, as
 [sessions in Chord](../integrated.md#going-on-after-a-limit) describes.
 
+A Claude Code conversation in Chord that another session started goes on
+from its notes in place of compacting, once its context reaches the
+figure for started sessions under Claude Code context in the
+[settings](settings.md#sessions), 300,000 tokens unless the user set
+another. Each time its run comes to rest with that context or more, with
+no turn, subagent, question or message open, and again once a subagent
+that held the rest is done, the core is asked for its briefing whatever
+its size and rest, and its notes are counted. Nothing is started then:
+the next message sent to it that is not a command, a line from its
+starter, the user's own or Chord's, ends the run first, and goes to the
+fresh conversation with the briefing ahead of it, while the message
+waits. A message sent while the rest is still being weighed waits for
+the weighing, and one sent more than half a minute after it is weighed
+again first, so the briefing holds the notes as they are. A command goes
+to the run as it is. A session that is done is sent nothing and is put
+away as any finished session is; a line that brings it back later goes
+on from its notes, however warm, where its context has reached the
+figure. After a reload of the window, a run taken up at rest is weighed
+by the context its transcript says, and a briefing whose message had not
+gone yet is kept for the next one.
+
+Where it does not go on from its notes at a rest at or past the figure,
+Chord asks Claude Code to compact it then: a conversation whose session
+has no brief, note or item, one the core finds nothing stored for or
+cannot judge, and one with a shell running in its background or a
+wake-up or timed prompt pending, which a stop would end and a compaction
+keeps. It is asked once, until its context is seen below the figure
+again. Claude Code's own compaction stays the fallback for a turn that
+runs on past the figure. For that, Claude Code is told to compact
+100,000 tokens above the figure, at most 1,000,000: it compacts some
+30,000 tokens below the figure it is given, so it does not compact
+before a turn that crossed the figure has ended. Close to the top the
+margin shrinks: from a figure of about 970,000 the cap leaves Claude Code
+compacting below the figure. A run on another machine is told the figure
+itself until that machine's core has said what a run there was started
+with, since an older core does not, and such a run compacts there. A run
+started on the figure itself is not started again for the figure above
+it, and takes it at its next start. The user's own sessions, started
+sessions in a terminal, Codex and Antigravity CLI, a conversation started
+under the user's own Claude Code figure, and every session while notes
+are switched off compact where their figure says. Where a fresh run fails
+to start, the row fails, and a wait of its starter's says why and that
+the line sent meanwhile did not reach it.
+
 Going on, the row starts a fresh conversation of the harness's, with the
 same row, name and token, on the same model and effort, so the notes and everything Chord
 keeps of the session follow it. The core writes a briefing, a few
@@ -1664,9 +1708,13 @@ another name the agent takes for one, or, before
 it has listed any, a name shaped as one, and carries no images. A
 command the agent answered or used a tool for counts as speaking to the
 fresh conversation; one that did neither, such as a rename, leaves resume
-whole going back to the old one. A briefing still waiting is kept with
-the fresh conversation, so a row stopped and resumed, or Chord
-started again, still briefs it, for 30 days from when it was last kept,
+whole going back to the old one. Going back to before the fresh
+conversation's first message takes the briefing back with that message,
+so it goes ahead of the next one, and undoing that takes it away again.
+Resumed whole, the old conversation takes the fresh one's place, which is
+then listed nowhere. A briefing still waiting is kept with
+the fresh conversation, so a row stopped and resumed, a window
+reloaded while it runs, or Chord started again, still briefs it, for 30 days from when it was last kept,
 and for at most 100 conversations. Codex takes no slash commands here, so
 its briefing goes with whatever is sent first. A
 terminal session is given it as its first prompt,

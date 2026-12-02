@@ -27,12 +27,15 @@ impl Sink for Silent {
 }
 
 /// Writes its arguments and its environment into the folder named by
-/// `STAND_IN_OUT`, numbered by start, and ends.
+/// `STAND_IN_OUT`, numbered by start, and ends. The arguments are written
+/// to a scratch name and moved into place, so `args.<n>` is whole once it
+/// exists.
 const STAND_IN: &str = r#"#!/bin/sh
 out="$(dirname "$0")/out"
 n=$(( $(ls "$out" | grep -c '^args\.') + 1 ))
 env > "$out/env.$n"
-printf '%s\n' "$@" > "$out/args.$n"
+printf '%s\n' "$@" > "$out/writing.$n"
+mv "$out/writing.$n" "$out/args.$n"
 "#;
 
 /// Variables the spending measures and the compaction read from the
