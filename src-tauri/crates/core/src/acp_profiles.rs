@@ -8,6 +8,11 @@ use crate::acp::{Acp, Busy, Meta, OwnTools, Profile, ReadsOnly, Trust, Uses};
 /// steers that turn. It updates itself only when the user asks, so that a
 /// session's binary does not change under it.
 ///
+/// `agy acp` opens every conversation, a resumed one too, in Default,
+/// whatever the user's `agentMode` says, where its terminal starts in that
+/// setting. So a session given no mode is put in the one the setting
+/// gives, Auto where it holds none, as the terminal would start.
+///
 /// Its Plan mode never edits the project (it writes only its own plan,
 /// under its own folder), so reading only is held by it. It asks before a
 /// command in Default and in Accept edits, but for a command the user's own
@@ -49,6 +54,7 @@ pub static ANTIGRAVITY: Profile = Profile {
         system_prompt_append: Some(&["antigravity", "systemPrompt", "append"]),
     },
     modes: crate::antigravity::ANTIGRAVITY_MODES,
+    settings_mode: Some(crate::antigravity::user_mode),
     reads_only: ReadsOnly::Mode("plan"),
     asks_commands: &["default", "accept-edits"],
     path_keys: &["Path"],

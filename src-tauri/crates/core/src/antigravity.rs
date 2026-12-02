@@ -89,12 +89,10 @@ pub const ANTIGRAVITY_NO_RUNS: &str = "Antigravity CLI cannot take part in a tea
 /// through the session's own settings, as `agentMode` `""`, the value the
 /// setting holds for it.
 ///
-/// What is not known of `agy` 1.5.20:
-///
-/// - The standings hold for the user's `toolPermission` setting left as it
-///   comes, `request-review`. Whether `always-proceed` lets a mode go
-///   further than its standing, so that Default would ask nothing, is not
-///   known.
+/// The standings hold for the user's `toolPermission` setting left as it
+/// comes, `request-review`. Under `always-proceed`, `agy` 1.5.21 runs a
+/// command in Default without asking, so Default then asks no more than
+/// Auto does. Chord does not read that setting.
 pub(crate) const ANTIGRAVITY_MODES: &[PermissionMode] = &[
     PermissionMode {
         asks_first: true,
@@ -313,6 +311,33 @@ pub fn user_trusts(home: &Path, folder: &Path) -> bool {
         .filter_map(serde_json::Value::as_str)
         .filter(|listed| !listed.trim().is_empty())
         .any(|listed| wanted.contains(&resolve(Path::new(listed))))
+}
+
+/// The mode `agy` starts a conversation in when none is named, by the
+/// user's own settings: their `agentMode`, the empty string standing for
+/// Default, and Auto where they hold none or there is no settings file,
+/// as `agy` itself starts. A value that is not a mode a session starts in,
+/// or a file that is not JSON, gives none. The file is only read.
+pub fn user_mode(home: &Path) -> Option<&'static str> {
+    let text = match std::fs::read_to_string(user_settings_path(home)) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Some("auto"),
+        Err(_) => return None,
+    };
+    let settings =
+        serde_json::from_str::<serde_json::Value>(text.strip_prefix('\u{feff}').unwrap_or(&text))
+            .ok()?;
+    let mode = match settings.get("agentMode") {
+        None | Some(serde_json::Value::Null) => "auto",
+        Some(value) => match value.as_str()?.trim() {
+            "" => "default",
+            mode => mode,
+        },
+    };
+    ANTIGRAVITY_MODES
+        .iter()
+        .find(|known| known.id == mode && known.startable)
+        .map(|known| known.id)
 }
 
 /// The flags for the mode a session starts in: the session's own settings,

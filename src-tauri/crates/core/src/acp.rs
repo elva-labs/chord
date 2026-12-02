@@ -185,6 +185,13 @@ pub struct Profile {
     /// The harness's mode table: the agent's modes Chord knows, which of
     /// them it starts and switches to, and in what words.
     pub modes: &'static [PermissionMode],
+    /// The mode the agent's own terminal starts a conversation in when
+    /// none is named, as the user's settings under the home give it, where
+    /// the agent's ACP server opens in another whatever those settings
+    /// say. A session given no mode is put in it where the agent offers
+    /// and takes it, and goes on in the mode the agent opened on, unasked,
+    /// where not. None where the server opens as the terminal would.
+    pub settings_mode: Option<fn(&Path) -> Option<&'static str>>,
     pub reads_only: ReadsOnly,
     /// The modes in which the agent asks before it runs a command, so that
     /// a push a gate of the team's run holds reaches the permission path.
@@ -542,6 +549,10 @@ struct AcpDriver {
     wanted_model: Option<String>,
     wanted_mode: Option<String>,
     wanted_effort: Option<String>,
+    /// Whether the mode Chord holds is the one the user's settings give
+    /// the agent's terminal, the start having named none, until the
+    /// session is ready: one the agent does not offer or take is let go.
+    mode_from_settings: bool,
     /// The efforts each model takes, as the agent said them while on it.
     efforts: HashMap<String, Vec<String>>,
     /// The settings as last told to the window.
@@ -596,6 +607,14 @@ impl AcpDriver {
     fn new(profile: &'static Profile, launch: &Launch) -> Self {
         let own_tools = profile.own_tools.is_some();
         let given_tools = launch.tool_server.is_some();
+        let startable = |mode: &&str| table(profile, mode).is_some_and(|mode| mode.startable);
+        let named_mode = launch.mode.filter(startable).map(str::to_string);
+        let from_settings = profile
+            .settings_mode
+            .zip(launch.home)
+            .and_then(|(read, home)| read(home))
+            .filter(startable)
+            .map(str::to_string);
         Self {
             profile,
             project: dunce::canonicalize(launch.project)
@@ -623,10 +642,8 @@ impl AcpDriver {
             mode_refused: None,
             config: Config::default(),
             wanted_model: launch.model.map(str::to_string),
-            wanted_mode: launch
-                .mode
-                .filter(|mode| table(profile, mode).is_some_and(|mode| mode.startable))
-                .map(str::to_string),
+            wanted_mode: named_mode.clone().or_else(|| from_settings.clone()),
+            mode_from_settings: named_mode.is_none() && from_settings.is_some(),
             wanted_effort: launch.effort.map(str::to_string),
             efforts: HashMap::new(),
             told: None,
@@ -801,14 +818,22 @@ impl AcpDriver {
     /// Whether the session may go on in the mode the agent opened on. One
     /// other than the mode it is to be on goes on with a notice where it
     /// allows less; one that allows more, or that the profile's table does
-    /// not hold, ends the start, naming both.
+    /// not hold, ends the start, naming both. Where the mode it is to be on
+    /// came from the user's settings, the session goes on in the agent's
+    /// own unasked, as the agent's terminal would where it cannot be put
+    /// in that mode.
     fn opened_mode(&mut self, out: &mut Reading) -> bool {
         let refused = self.mode_refused.take();
         let Some(wanted) = self.mode_for_agent() else {
             return true;
         };
         let current = self.config.current(Setting::Mode);
+        let from_settings = std::mem::take(&mut self.mode_from_settings);
         if current.as_deref() == Some(wanted.as_str()) {
+            return true;
+        }
+        if from_settings && self.held_by_mode().is_none() {
+            self.wanted_mode = None;
             return true;
         }
         let label = self.profile.label;

@@ -316,6 +316,13 @@ the user allows in those settings apply before anything is asked of the
 window. A Codex session takes the approval policy and the sandbox of the
 user's configuration.
 
+Antigravity CLI's terminal starts in the `agentMode` of the user's settings,
+which is Auto where they name none, but its ACP server opens every
+conversation, a resumed one too, in Default. So an Antigravity CLI session
+that names no mode is put in the mode that setting gives, where the agent
+offers and takes it, and goes on in Default without a notice where it does
+not, as the terminal does for an account that has no Auto.
+
 The window keeps the mode each conversation last ran in by the
 conversation's id, only while it is one the harness offers to switch to. A
 terminal session that resumes the conversation starts in that mode, as
