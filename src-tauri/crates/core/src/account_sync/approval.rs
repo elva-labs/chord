@@ -350,12 +350,15 @@ fn read(value: &Value) -> Option<Waiting> {
 
 impl Engine {
     /// The records that wait for the user's approval, in the parts whose
-    /// switch is on.
+    /// switch is on, in the order their changes were made, those of no
+    /// known time last. Changes made at the same time go by kind, then
+    /// name, then record id, since record ids are drawn from the account's
+    /// key and say nothing of order.
     pub fn waiting(&self) -> Result<Vec<Waiting>, Error> {
         let state = self.folder().peek()?;
         let ids = self.ids()?;
         let here = self.here().ok();
-        Ok(self
+        let mut waiting: Vec<Waiting> = self
             .folder()
             .pending()
             .iter()
@@ -368,7 +371,20 @@ impl Engine {
                         })
                 })
             })
-            .collect())
+            .collect();
+        waiting.sort_by(|one, other| {
+            let order = |waiting: &Waiting| {
+                (
+                    waiting.at.is_none(),
+                    waiting.at,
+                    waiting.kind,
+                    waiting.name.clone(),
+                    waiting.id.clone(),
+                )
+            };
+            order(one).cmp(&order(other))
+        });
+        Ok(waiting)
     }
 
     /// The record of `kind` and `id` that waits with `digest`, and its
