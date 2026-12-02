@@ -138,6 +138,22 @@ test.describe("the first machine", () => {
     expect(await page.evaluate(() => (window as unknown as { __clipboard: string | null }).__clipboard)).toBeNull();
   });
 
+  test("hands the keyboard from Show on to Copy, and keeps it in the dialog", async ({ page }) => {
+    await open(page);
+    await signIn(page, { keys: "held", keyUnshown: true, sync: { state: "running" } });
+    const dialog = page.getByTestId("account-set-up");
+    await expect(page.getByTestId("set-up-key-show")).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("set-up-key")).toHaveText("CHORD-7KQ2-M9XD-4TPH-W3NB-R8NC-5VJY-P6GA");
+    await expect(page.getByTestId("set-up-key-copy")).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(page.getByTestId("set-up-key-save")).toBeFocused();
+    for (let step = 0; step < 4; step++) {
+      await page.keyboard.press("Tab");
+      expect(await dialog.evaluate((node) => node.contains(document.activeElement))).toBe(true);
+    }
+  });
+
   test("keeps the key hidden when the check is cancelled", async ({ page }) => {
     await open(page);
     await setKey(page, { passes: false });
@@ -162,6 +178,9 @@ test.describe("a machine joining", () => {
     // The keyboard is on the dialog, not on the way to leave the pairing.
     await expect(dialog).toBeFocused();
     await shoot(page, dialog, "approve-waiting");
+    await page.keyboard.press("Enter");
+    await expect(dialog).toHaveAttribute("data-page", "approve");
+    await expect(page.getByTestId("set-up-code")).toHaveText("482 913");
 
     await setOverview(page, {
       signedIn: true,
@@ -577,6 +596,23 @@ test.describe("approving a machine from here", () => {
     await shootCorner(page, "answer-declined");
   });
 
+  test("says a request that ran out after Approve may have taken the key, and offers a new one", async ({ page }) => {
+    await asked(page);
+    await answered(page, { state: "expired" });
+    await expect(page.getByTestId("account-answer-title")).toHaveText("The request ran out");
+    await expect(page.getByTestId("account-answer-body")).toContainText("it may have your account key");
+    await expect(page.getByTestId("account-answer-button")).toHaveText(["Later", "Make a new key"]);
+    await shootCorner(page, "answer-expired");
+  });
+
+  test("gives no time for an answer already joined when the window first saw it", async ({ page }) => {
+    await open(page);
+    await answered(page, { state: "joined", label: "MacBook Air" });
+    await page.getByTestId("account-mark").click();
+    await expect(page.getByTestId("account-answer-title")).toHaveText("MacBook Air has joined your account");
+    await expect(page.getByTestId("account-answer")).toContainText("Approved on this machine");
+  });
+
   test("the Chord account page shows the request above the waiting list", async ({ page }) => {
     await asked(page);
     await page.keyboard.press("Escape");
@@ -655,6 +691,23 @@ test.describe("the account key on the Chord account page", () => {
     await expect(page.getByTestId("settings")).toHaveCount(0);
     await openAccountTab(page);
     await expect(page.getByTestId("account-key-text")).toHaveText("CHORD-····-····-····-····-····-····-····");
+  });
+
+  test("takes a copy that ends after the key hid off the clipboard", async ({ page }) => {
+    await onPage(page);
+    await setKey(page, { copyWaits: true });
+    await page.getByTestId("account-key-show").click();
+    await page.getByTestId("account-key-copy").click();
+    await page.getByTestId("account-key-hide").click();
+    await expect(page.getByTestId("account-key-text")).toHaveText("CHORD-····-····-····-····-····-····-····");
+    await page.evaluate(() => (window as unknown as { __finishCopy: () => void }).__finishCopy());
+    await expect.poll(async () => (await accountCalls(page)).map((call) => call[0])).toEqual([
+      "keyShow",
+      "keyCopy",
+      "keyCopyEnd",
+      "keyCopyEnd",
+    ]);
+    expect(await page.evaluate(() => (window as unknown as { __clipboard: string | null }).__clipboard)).toBeNull();
   });
 
   test("makes a new key: the ask, the machines it goes to, a list changed meanwhile, the key made", async ({ page }) => {
