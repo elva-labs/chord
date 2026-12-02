@@ -77,13 +77,18 @@ pub enum Keep {
     ThisMachine,
 }
 
-/// A name both sides hold with different content.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+/// A name both sides hold with different content, with both sides' copies
+/// for the user to compare.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Clash {
     pub kind: &'static str,
     /// The record id the name draws.
     pub id: String,
     pub name: String,
+    /// This machine's copy.
+    pub here: Fields,
+    /// The account's copy.
+    pub account: Fields,
 }
 
 /// What differs between the account and this machine.
@@ -441,12 +446,16 @@ impl Engine {
             let Some(ours) = items.get(id) else {
                 continue;
             };
-            let theirs: Option<Fields> = items::winning(kind, id, body, &ids);
-            if theirs.is_some() && !items::same(kind, theirs.as_ref(), Some(ours)) {
+            let Some(theirs) = items::winning(kind, id, body, &ids) else {
+                continue;
+            };
+            if !items::same(kind, Some(&theirs), Some(ours)) {
                 differences.names.push(Clash {
                     kind: kind.kind,
                     id: id.clone(),
                     name: items::name_of(kind, ours).unwrap_or_default(),
+                    here: ours.clone(),
+                    account: theirs,
                 });
             }
         }

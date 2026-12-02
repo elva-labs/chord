@@ -1,0 +1,1314 @@
+//! The Chord account on this machine, as one service the core holds: who
+//! is signed in, signing in and out, the account's machines, and keeping
+//! the records in sync while the machine holds the account's keys.
+//!
+//! # Starting and stopping the sync
+//!
+//! The sync runs whenever the machine is in an account, holds its tokens
+//! and holds the account's key, epoch keys and a device registered under
+//! the tokens' device id: at launch and after a sign-in. A sign-in asks the
+//! account for its keys first ([`account_keys::ask`]) and registers the
+//! machine again when it holds them; a machine that does not is reported
+//! as not set up here, and nothing syncs.
+//!
+//! Beside the account's sync state the service keeps the id the account's
+//! style sheet record draws, which follows from the account's epoch 1 key.
+//! A reset makes a new epoch 1 key and a rotation keeps it, so when the id
+//! drawn now differs from the one kept, the account was reset and joined
+//! again, and the sync state is set back with [`Engine::start_over`] before
+//! the runner starts.
+//!
+//! The runner hears every change to the settings through the store, and
+//! is told of the style sheet and plugins changing by the core, and of the
+//! window gaining focus by the app. It is stopped on a thread of its own:
+//! on sign-out, when a new sign-in replaces it, and once it has stopped for
+//! good, as when the machine was removed or its sign-in ran out.
+//!
+//! When the runner waits for keys of a newer epoch, the account's keys are
+//! asked for and the runner woken once the keyring holds that epoch. Until
+//! the client takes up a new epoch the overview says which one is wanted.
+//!
+//! # The overview
+//!
+//! [`Overview`] is all the window shows of the account. A watcher thread
+//! looks at the runner every [`WATCH_EVERY`] and after every call, and
+//! emits [`ACCOUNT_CHANGED`] with the overview whenever it differs from the
+//! one emitted last.
+//!
+//! A build against musl, which is the daemon's, has none of this.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use zeroize::Zeroizing;
+
+use crate::account_api::{self, Api, Http};
+use crate::account_crypto::wire::{Id, Platform};
+use crate::account_devices;
+use crate::account_keys::{self, Keys};
+use crate::account_signin::{self as signin, Cancel, Client, SignInOptions, UnkeptKey};
+use crate::account_store::{Account, AccountStore, Profile};
+use crate::account_sync::items::STYLE_NAME;
+use crate::account_sync::kinds::Part;
+use crate::account_sync::state::Folder;
+use crate::account_sync::{
+    self as sync, Choice, Engine, Keep, Local, Names, Plugin, Runner, Status, SystemClock, Time,
+};
+use crate::events::{self, Sink};
+use crate::plugins::{Plugins, SourceInfo};
+use crate::settings::{self, Settings};
+
+/// The event the window hears the overview by, whenever it changes.
+pub const ACCOUNT_CHANGED: &str = "account_changed";
+
+/// How often the watcher looks at the runner.
+pub const WATCH_EVERY: Duration = Duration::from_millis(500);
+
+/// The file beside the account's sync state that holds the id the style
+/// sheet's record drew when the state was last used.
+const KEYS_FILE: &str = "keys-of";
+
+/// This machine as the engine reads and changes it: the settings store,
+/// the user's style sheet and the plugins of the sources cloned here.
+pub struct HereLocal {
+    settings: Arc<settings::Store>,
+    plugins: Option<Plugins>,
+}
+
+impl HereLocal {
+    pub fn new(settings: Arc<settings::Store>, plugins: Option<Plugins>) -> Self {
+        HereLocal { settings, plugins }
+    }
+}
+
+impl Local for HereLocal {
+    fn read(&self) -> settings::Stored {
+        self.settings.load()
+    }
+
+    fn update(
+        &self,
+        change: &mut dyn FnMut(&Settings, bool) -> Result<Value, String>,
+    ) -> Result<Settings, String> {
+        self.settings.update(change)
+    }
+
+    fn style(&self) -> Result<String, String> {
+        Local::style(&*self.settings)
+    }
+
+    fn set_style(&self, css: &str) -> Result<(), String> {
+        Local::set_style(&*self.settings, css)
+    }
+
+    fn plugins(&self) -> Option<Vec<Plugin>> {
+        self.plugins
+            .as_ref()
+            .map(|plugins| installed(&plugins.stored()))
+    }
+
+    fn set_plugin(&self, id: &str, on: bool) -> Result<(), String> {
+        let plugins = self.plugins.as_ref().ok_or("plugins are not synced here")?;
+        let (source, name) = id
+            .split_once('/')
+            .ok_or_else(|| format!("{id} is not a plugin's id"))?;
+        plugins.enable(source, name, on).map(|_| ())
+    }
+}
+
+/// The plugins of `sources` that sync, by `<source id>/<name>`: those of
+/// sources cloned from a repository. A source that is a folder on the
+/// machine is not synced. The repository and ref are named for a source
+/// the app's own list does not name, so another machine can be offered it.
+pub fn installed(sources: &[SourceInfo]) -> Vec<Plugin> {
+    sources
+        .iter()
+        .filter(|source| source.kind == "git")
+        .flat_map(|source| {
+            source.plugins.iter().map(move |plugin| Plugin {
+                id: format!("{}/{}", source.id, plugin.declared.name),
+                on: plugin.enabled,
+                location: (!source.known).then(|| source.location.clone()),
+                reference: if source.known {
+                    None
+                } else {
+                    source.reference.clone()
+                },
+            })
+        })
+        .collect()
+}
+
+/// Whether the account's keys are held on this machine.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum KeysHere {
+    /// Not known yet: the account has not been asked.
+    #[default]
+    Unknown,
+    /// Held, and the records sync.
+    Held,
+    /// The account has keys this machine does not hold: it is not set up
+    /// on this machine.
+    NotHere,
+    /// The account has no keys yet.
+    None,
+    /// The account has no keys and this machine holds a key it held
+    /// before: it was reset elsewhere.
+    Gone,
+}
+
+/// Why the sync waits or stopped, as the window words it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Reason {
+    /// The account could not be reached.
+    Offline,
+    /// The sign-in ran out or was refused: the user is to sign in again.
+    SignInRanOut,
+    /// This machine was removed from the account.
+    Removed,
+    /// The account needs a newer Chord.
+    Upgrade,
+    /// The account has keys of a newer epoch than this machine holds.
+    NewKeys,
+    /// This machine does not hold the account's keys.
+    KeysNotHeld,
+    Other,
+}
+
+impl Reason {
+    fn of(error: &sync::Error) -> Reason {
+        use account_api::Error as Api;
+        match error {
+            sync::Error::Api(Api::Unreachable(_)) => Reason::Offline,
+            sync::Error::Api(
+                Api::NotSignedIn | Api::SignedOut | Api::Unauthorized | Api::SignedOutEverywhere,
+            ) => Reason::SignInRanOut,
+            sync::Error::Removed | sync::Error::Api(Api::DeviceRemoved) => Reason::Removed,
+            sync::Error::Api(Api::UpgradeRequired { .. }) => Reason::Upgrade,
+            sync::Error::NewKeys(_) => Reason::NewKeys,
+            sync::Error::KeysNotHeld | sync::Error::NoFirstKey | sync::Error::Api(Api::NoKeys) => {
+                Reason::KeysNotHeld
+            }
+            _ => Reason::Other,
+        }
+    }
+}
+
+/// Where the sync stands.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "state", rename_all = "camelCase")]
+pub enum SyncView {
+    /// Not running: signed out, or the keys are not held here.
+    Off,
+    /// The first pass has not ended.
+    Starting,
+    /// The account's records differ from this machine's, and nothing syncs
+    /// until the user chooses: one choice for `kinds`, a keep per clash.
+    Choosing {
+        kinds: Vec<String>,
+        clashes: Vec<ClashView>,
+    },
+    Running,
+    /// A pass failed, and the next is tried at `until`, in milliseconds.
+    Waiting {
+        until: u64,
+        reason: Reason,
+        error: String,
+    },
+    /// The sync stopped for good, with why, none when it was asked to.
+    Stopped {
+        reason: Option<Reason>,
+        error: Option<String>,
+    },
+}
+
+/// A name both sides hold with different content.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClashView {
+    pub kind: String,
+    pub id: String,
+    pub name: String,
+    /// This machine's copy, its fields as the record holds them.
+    pub here: Map<String, Value>,
+    /// The account's copy.
+    pub account: Map<String, Value>,
+}
+
+/// A change from another machine that waits for the user's approval.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WaitingView {
+    pub kind: String,
+    pub id: String,
+    pub name: Option<String>,
+    /// The device whose change it is.
+    pub from: Option<String>,
+    /// That device's name, when the machines were listed.
+    pub from_label: Option<String>,
+    /// When the change was made, in milliseconds.
+    pub at: Option<u64>,
+    /// What arrived, none when the thing was removed. For plugins, the set
+    /// turned on.
+    pub incoming: Option<Map<String, Value>>,
+    /// What this machine holds, none when it holds nothing of the name.
+    pub here: Option<Map<String, Value>>,
+    pub changed: Vec<String>,
+    /// What approving or declining names.
+    pub digest: String,
+}
+
+/// A name made here and on another machine apart, merged by field.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MetView {
+    pub kind: String,
+    pub id: String,
+    pub name: String,
+}
+
+/// A plugin on elsewhere and not installed here, offered to install by
+/// hand: from `location` at `reference` when the account names a place
+/// this machine trusts, otherwise by id alone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OfferedPlugin {
+    pub id: String,
+    pub location: Option<String>,
+    pub reference: Option<String>,
+}
+
+/// The machine's sync switches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Switches {
+    pub look: bool,
+    pub agents_and_preferences: bool,
+}
+
+impl Default for Switches {
+    fn default() -> Self {
+        Switches {
+            look: true,
+            agents_and_preferences: true,
+        }
+    }
+}
+
+/// The account on this machine, as the window shows it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Overview {
+    /// Whether the machine is in an account, whether or not its sign-in
+    /// still holds.
+    pub signed_in: bool,
+    /// A sign-in waits for the browser.
+    pub signing_in: bool,
+    pub login: Option<String>,
+    pub picture: Option<String>,
+    pub keys: KeysHere,
+    /// The machine is in an account whose sign-in ran out or was refused.
+    pub sign_in_ran_out: bool,
+    pub sync: SyncView,
+    /// When the account's changes were last read, in milliseconds, since
+    /// the app started.
+    pub last_synced: Option<u64>,
+    /// The kinds the account holds in a form only a newer Chord writes.
+    pub newer_kinds: Vec<String>,
+    /// The style sheet is over the most that syncs, and stays here.
+    pub style_too_large: bool,
+    /// The epoch of keys the account has that this machine has not taken
+    /// up yet; nothing syncs until it has.
+    pub new_keys_wanted: Option<u32>,
+    pub waiting: Vec<WaitingView>,
+    pub met: Vec<MetView>,
+    pub offered_plugins: Vec<OfferedPlugin>,
+    pub switches: Switches,
+}
+
+impl Overview {
+    fn signed_out(signing_in: bool) -> Self {
+        Overview {
+            signed_in: false,
+            signing_in,
+            login: None,
+            picture: None,
+            keys: KeysHere::Unknown,
+            sign_in_ran_out: false,
+            sync: SyncView::Off,
+            last_synced: None,
+            newer_kinds: Vec::new(),
+            style_too_large: false,
+            new_keys_wanted: None,
+            waiting: Vec::new(),
+            met: Vec::new(),
+            offered_plugins: Vec::new(),
+            switches: Switches::default(),
+        }
+    }
+}
+
+/// One of the account's machines.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MachineView {
+    pub id: String,
+    /// Its name, none when its label does not open.
+    pub label: Option<String>,
+    /// `macos`, `linux`, `windows` or `unknown`.
+    pub platform: String,
+    pub version: String,
+    /// When it was registered and last seen, in seconds.
+    pub registered: u64,
+    pub last_seen: u64,
+    /// Whether it is this machine.
+    pub current: bool,
+}
+
+/// How a sign-out went.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "outcome", rename_all = "camelCase")]
+pub enum SignOut {
+    /// Signed out: the account's records are gone from this machine.
+    #[serde(rename_all = "camelCase")]
+    SignedOut {
+        /// The account removed this machine.
+        removed: bool,
+        /// The issuer took the sign-in back.
+        revoked: bool,
+    },
+    /// Refused, with nothing changed: the account key may exist only on
+    /// this machine, as it has not been shown to the user yet.
+    KeyNotKept,
+}
+
+/// A part of what syncs, which one switch turns on and off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SyncPart {
+    Look,
+    AgentsAndPreferences,
+}
+
+impl From<SyncPart> for Part {
+    fn from(part: SyncPart) -> Part {
+        match part {
+            SyncPart::Look => Part::Look,
+            SyncPart::AgentsAndPreferences => Part::AgentsAndPreferences,
+        }
+    }
+}
+
+/// Which side wins for the single records when joining.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Side {
+    Account,
+    ThisMachine,
+}
+
+/// Which copy of a clash is kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum KeepSide {
+    Both,
+    Account,
+    ThisMachine,
+}
+
+/// What the user keeps of one clash.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Kept {
+    pub kind: String,
+    pub id: String,
+    pub keep: KeepSide,
+}
+
+/// The account on this machine. Clones are the same service.
+#[derive(Clone)]
+pub struct AccountHere {
+    inner: Arc<Inner>,
+}
+
+struct Inner {
+    home: PathBuf,
+    sink: Arc<dyn Sink>,
+    settings: Arc<settings::Store>,
+    local: Arc<HereLocal>,
+    time: Arc<dyn Time>,
+    wiring: OnceLock<Wiring>,
+    slot: Mutex<Slot>,
+    poked: Condvar,
+}
+
+/// The keychain and the network, set once.
+#[derive(Clone)]
+struct Wiring {
+    store: AccountStore,
+    client: Client,
+    http: Arc<dyn Http>,
+}
+
+impl Wiring {
+    fn api(&self) -> Result<Api, String> {
+        Api::of_sign_in(Arc::new(self.client.clone()), self.http.clone())
+            .map_err(|error| error.to_string())
+    }
+}
+
+/// The account the machine is in, as last read from the keychain.
+#[derive(Debug, Clone)]
+struct Seen {
+    account: Id,
+    profile: Profile,
+    /// It holds tokens.
+    tokens: bool,
+}
+
+#[derive(Default)]
+struct Slot {
+    seen: Option<Seen>,
+    engine: Option<Arc<Engine>>,
+    runner: Option<Arc<Runner>>,
+    /// Why the last runner stopped for good, until another starts.
+    ended: Option<sync::Error>,
+    keys: KeysHere,
+    /// The epoch the runner waits for that the keyring lacks.
+    keys_wanted: Option<u32>,
+    /// The epoch the account's keys were last asked for.
+    asked: Option<u32>,
+    signing_in: Option<Cancel>,
+    /// Machines' names by device id, from the last listing.
+    labels: HashMap<Id, String>,
+    /// Look again at once.
+    poked: bool,
+    /// The runner's status and passes when last looked at.
+    looked: Option<(Status, u64)>,
+    emitted: Option<Overview>,
+    watching: bool,
+}
+
+impl AccountHere {
+    /// The service over the settings store and plugins of `home`, telling
+    /// `sink` of the overview. Nothing is read until [`launch`](Self::launch).
+    pub fn new(
+        home: &Path,
+        settings: Arc<settings::Store>,
+        plugins: Option<Plugins>,
+        sink: Arc<dyn Sink>,
+    ) -> Self {
+        Self::with_time(home, settings, plugins, sink, Arc::new(SystemClock))
+    }
+
+    pub(crate) fn with_time(
+        home: &Path,
+        settings: Arc<settings::Store>,
+        plugins: Option<Plugins>,
+        sink: Arc<dyn Sink>,
+        time: Arc<dyn Time>,
+    ) -> Self {
+        AccountHere {
+            inner: Arc::new(Inner {
+                home: home.to_path_buf(),
+                sink,
+                local: Arc::new(HereLocal::new(settings.clone(), plugins)),
+                settings,
+                time,
+                wiring: OnceLock::new(),
+                slot: Mutex::new(Slot::default()),
+                poked: Condvar::new(),
+            }),
+        }
+    }
+
+    /// Uses `store` and the issuer at `issuer` over `http`, in place of
+    /// the system's keychain and the network.
+    #[cfg(test)]
+    pub(crate) fn connect(
+        &self,
+        store: AccountStore,
+        http: Arc<dyn Http>,
+        issuer: &str,
+    ) -> Result<(), String> {
+        let client =
+            Client::new(issuer, http.clone(), store.clone()).map_err(|error| error.to_string())?;
+        self.inner
+            .wiring
+            .set(Wiring {
+                store,
+                client,
+                http,
+            })
+            .map_err(|_| "the account is connected already".to_string())
+    }
+
+    /// Reads the account the machine is in and starts syncing when it
+    /// holds the keys, on a thread of its own, and starts watching. Returns
+    /// at once.
+    pub fn launch(&self) {
+        let inner = self.inner.clone();
+        let _ = thread::Builder::new()
+            .name("account-launch".into())
+            .spawn(move || {
+                if let Err(error) = inner.wiring() {
+                    eprintln!("account: {error}");
+                    return;
+                }
+                inner.watch();
+                if let Err(error) = inner.resume() {
+                    eprintln!("account: {error}");
+                }
+                inner.poke();
+            });
+    }
+
+    /// The account on this machine as it is now.
+    pub fn overview(&self) -> Overview {
+        self.inner.overview()
+    }
+
+    /// Signs the machine in, handing `open` the link to open in the user's
+    /// browser, and waits for the browser until the link expires or
+    /// [`cancel_sign_in`](Self::cancel_sign_in). Then asks the account for
+    /// its keys and, when the machine holds them, registers it again and
+    /// starts syncing. A sign-in cancelled answers the overview as it is.
+    pub fn sign_in(&self, open: impl FnOnce(&str)) -> Result<Overview, String> {
+        self.inner.sign_in(open)
+    }
+
+    /// Ends the wait of a sign-in under way.
+    pub fn cancel_sign_in(&self) {
+        if let Some(cancel) = &self.inner.slot().signing_in {
+            cancel.cancel();
+        }
+    }
+
+    /// Signs the machine out, stopping the sync first. Refused with
+    /// nothing changed while the account key may exist only here.
+    pub fn sign_out(&self) -> Result<SignOut, String> {
+        self.inner.sign_out()
+    }
+
+    /// The account's machines.
+    pub fn machines(&self) -> Result<Vec<MachineView>, String> {
+        self.inner.machines()
+    }
+
+    /// Removes another machine from the account, and lists them again.
+    pub fn remove_machine(&self, id: &str) -> Result<Vec<MachineView>, String> {
+        let device: Id = id
+            .parse()
+            .map_err(|_| format!("{id} is not a machine's id"))?;
+        let wiring = self.inner.wiring()?;
+        account_devices::remove(&wiring.client, &device).map_err(|error| error.to_string())?;
+        self.inner.machines()
+    }
+
+    /// Turns a part of what syncs on or off.
+    pub fn switch(&self, part: SyncPart, on: bool) -> Result<Overview, String> {
+        self.inner
+            .with_engine(|engine, now| engine.switch(part.into(), on, now).map(|_| ()))
+    }
+
+    /// Answers the joining choice: `side` for the single records, and
+    /// what to keep of each clash, both kept for one not named.
+    pub fn choose(&self, side: Side, kept: &[Kept]) -> Result<Overview, String> {
+        let machine = self.inner.machine_name();
+        let mut names = Names::new(&machine);
+        for kept in kept {
+            let keep = match kept.keep {
+                KeepSide::Both => Keep::Both,
+                KeepSide::Account => Keep::Account,
+                KeepSide::ThisMachine => Keep::ThisMachine,
+            };
+            names = names.with(&kept.kind, &kept.id, keep);
+        }
+        let choice = match side {
+            Side::Account => Choice::Account,
+            Side::ThisMachine => Choice::ThisMachine,
+        };
+        self.inner
+            .with_engine(|engine, now| engine.choose(choice, &names, now))
+    }
+
+    /// Lays a change that waits over this machine. One that no longer
+    /// waits answers the overview as it is.
+    pub fn approve(&self, kind: &str, id: &str, digest: &str) -> Result<Overview, String> {
+        self.inner
+            .with_engine(|engine, now| match engine.approve(kind, id, digest, now) {
+                Err(sync::Error::NotWaiting) => Ok(()),
+                other => other,
+            })
+    }
+
+    /// Keeps this machine's own in place of a change that waits. One that
+    /// no longer waits answers the overview as it is.
+    pub fn decline(&self, kind: &str, id: &str, digest: &str) -> Result<Overview, String> {
+        self.inner
+            .with_engine(|engine, _| match engine.decline(kind, id, digest) {
+                Err(sync::Error::NotWaiting) => Ok(()),
+                other => other,
+            })
+    }
+
+    /// Forgets a name made apart once the user was told.
+    pub fn dismiss_met(&self, kind: &str, id: &str) -> Result<Overview, String> {
+        self.inner
+            .with_engine(|engine, _| engine.dismiss_met(kind, id))
+    }
+
+    /// The style sheet or the plugins changed on this machine.
+    pub fn changed(&self) {
+        if let Some(runner) = self.inner.runner() {
+            runner.changed();
+        }
+    }
+
+    /// The app's window gained focus.
+    pub fn focused(&self) {
+        if let Some(runner) = self.inner.runner() {
+            runner.focused(self.inner.time.now());
+        }
+    }
+
+    #[cfg(test)]
+    fn inner(&self) -> &Arc<Inner> {
+        &self.inner
+    }
+}
+
+impl Inner {
+    fn slot(&self) -> MutexGuard<'_, Slot> {
+        self.slot
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn poke(&self) {
+        self.slot().poked = true;
+        self.poked.notify_all();
+    }
+
+    fn runner(&self) -> Option<Arc<Runner>> {
+        self.slot().runner.clone()
+    }
+
+    /// The keychain and the network, the system's unless connected first.
+    fn wiring(&self) -> Result<&Wiring, String> {
+        if let Some(wiring) = self.wiring.get() {
+            return Ok(wiring);
+        }
+        let store = AccountStore::system().map_err(|error| error.to_string())?;
+        let http: Arc<dyn Http> = Arc::new(account_api::Ureq::new());
+        let client = Client::new(&signin::configured_issuer(), http.clone(), store.clone())
+            .map_err(|error| error.to_string())?;
+        let _ = self.wiring.set(Wiring {
+            store,
+            client,
+            http,
+        });
+        self.wiring
+            .get()
+            .ok_or_else(|| "the account is not connected".to_string())
+    }
+
+    /// Reads the account the machine is in again.
+    fn read(&self) -> Result<Option<Account>, String> {
+        let record = self
+            .wiring()?
+            .store
+            .load()
+            .map_err(|error| error.to_string())?;
+        self.slot().seen = record.as_ref().map(|record| Seen {
+            account: *record.id(),
+            profile: record.profile().cloned().unwrap_or_default(),
+            tokens: record.tokens().is_some(),
+        });
+        Ok(record)
+    }
+
+    /// Starts syncing when the machine holds what it needs, asking the
+    /// account for its keys and registering the machine again first when
+    /// the keychain alone does not say.
+    fn resume(&self) -> Result<(), String> {
+        let Some(record) = self.read()? else {
+            return Ok(());
+        };
+        if record.tokens().is_none() {
+            return Ok(());
+        }
+        let registered = self.wiring()?.client.device().ok() == record.device().copied()
+            && record.pending_device.is_none();
+        if holds_keys(&record) && registered {
+            return self.start();
+        }
+        self.settle_keys()
+    }
+
+    /// Asks the account for its keys, and registers the machine and starts
+    /// syncing when it holds them.
+    fn settle_keys(&self) -> Result<(), String> {
+        let wiring = self.wiring()?;
+        let account = self
+            .slot()
+            .seen
+            .as_ref()
+            .map(|seen| seen.account)
+            .ok_or("this machine is not signed in")?;
+        let api = wiring.api()?;
+        let keys =
+            account_keys::ask(&api, &wiring.store, &account).map_err(|error| error.to_string())?;
+        let here = match &keys {
+            Keys::Held | Keys::Made => KeysHere::Held,
+            Keys::NotHeld(_) => KeysHere::NotHere,
+            Keys::None => KeysHere::None,
+            Keys::Gone => KeysHere::Gone,
+        };
+        self.slot().keys = here;
+        self.poke();
+        if here != KeysHere::Held {
+            return Ok(());
+        }
+        account_devices::register_again(
+            &wiring.client,
+            &keys,
+            &self.machine_name(),
+            account_keys::this_platform(),
+        )
+        .map_err(|error| error.to_string())?;
+        self.read()?;
+        self.start()
+    }
+
+    /// Starts the runner for the account the machine is in, in place of
+    /// any running.
+    fn start(&self) -> Result<(), String> {
+        let wiring = self.wiring()?;
+        let account = self
+            .slot()
+            .seen
+            .as_ref()
+            .map(|seen| seen.account)
+            .ok_or("this machine is not signed in")?;
+        let engine = Arc::new(Engine::new(
+            &self.home,
+            account,
+            wiring.store.clone(),
+            Arc::new(wiring.api()?),
+            self.local.clone(),
+        ));
+        keys_of(&engine)?;
+        let runner = Arc::new(
+            Runner::start(engine.clone(), self.time.clone()).map_err(|error| error.to_string())?,
+        );
+        runner.listen(&self.settings);
+        let before = {
+            let mut slot = self.slot();
+            slot.engine = Some(engine);
+            slot.ended = None;
+            slot.keys = KeysHere::Held;
+            slot.keys_wanted = None;
+            slot.asked = None;
+            slot.looked = None;
+            slot.runner.replace(runner)
+        };
+        if let Some(before) = before {
+            stop_apart(before);
+        }
+        self.poke();
+        Ok(())
+    }
+
+    fn sign_in(&self, open: impl FnOnce(&str)) -> Result<Overview, String> {
+        let wiring = self.wiring()?.clone();
+        let cancel = Cancel::new();
+        {
+            let mut slot = self.slot();
+            if slot.signing_in.is_some() {
+                return Err("a sign-in is under way".into());
+            }
+            slot.signing_in = Some(cancel.clone());
+        }
+        self.poke();
+        let options = SignInOptions {
+            max_age: None,
+            device_token: wiring.store.load().ok().flatten().and_then(|record| {
+                record
+                    .tokens()
+                    .map(|tokens| Zeroizing::new(tokens.access().to_string()))
+            }),
+        };
+        let signed = wiring.client.sign_in(&options, &cancel, open);
+        self.slot().signing_in = None;
+        self.poke();
+        match signed {
+            Ok(_) => {}
+            Err(signin::Error::Cancelled) => return Ok(self.overview()),
+            Err(error) => return Err(error.to_string()),
+        }
+        let before = {
+            let mut slot = self.slot();
+            slot.engine = None;
+            slot.ended = None;
+            slot.keys = KeysHere::Unknown;
+            slot.labels.clear();
+            slot.runner.take()
+        };
+        if let Some(before) = before {
+            let _ = stop_apart(before).join();
+        }
+        self.read()?;
+        let settled = self.settle_keys();
+        self.poke();
+        settled.map(|()| self.overview())
+    }
+
+    fn sign_out(&self) -> Result<SignOut, String> {
+        let wiring = self.wiring()?.clone();
+        let record = wiring.store.load().map_err(|error| error.to_string())?;
+        if record.as_ref().is_some_and(Account::key_only_here) {
+            return Ok(SignOut::KeyNotKept);
+        }
+        let runner = {
+            let mut slot = self.slot();
+            slot.engine = None;
+            slot.runner.take()
+        };
+        if let Some(runner) = runner {
+            let _ = stop_apart(runner).join();
+        }
+        let signed_out = wiring.client.sign_out(UnkeptKey::Refuse);
+        let answer = match signed_out {
+            Ok(out) => {
+                let mut slot = self.slot();
+                let watching = slot.watching;
+                let emitted = slot.emitted.take();
+                *slot = Slot {
+                    watching,
+                    emitted,
+                    ..Slot::default()
+                };
+                Ok(SignOut::SignedOut {
+                    removed: out.removed,
+                    revoked: out.revoked,
+                })
+            }
+            Err(signin::Error::KeyNotKept) => {
+                self.resume()?;
+                Ok(SignOut::KeyNotKept)
+            }
+            Err(error) => {
+                let _ = self.resume();
+                Err(error.to_string())
+            }
+        };
+        self.poke();
+        answer
+    }
+
+    fn machines(&self) -> Result<Vec<MachineView>, String> {
+        let wiring = self.wiring()?;
+        let listed = account_devices::list(&wiring.client).map_err(|error| error.to_string())?;
+        let machines: Vec<MachineView> = listed
+            .devices
+            .iter()
+            .map(|machine| MachineView {
+                id: machine.id.to_string(),
+                label: machine.label.as_ref().ok().map(|label| label.to_string()),
+                platform: platform_name(machine.platform),
+                version: machine.chord_version.clone(),
+                registered: machine.registered,
+                last_seen: machine.last_seen,
+                current: machine.current,
+            })
+            .collect();
+        let mut slot = self.slot();
+        slot.labels = listed
+            .devices
+            .iter()
+            .filter_map(|machine| {
+                let label = machine.label.as_ref().ok()?;
+                Some((machine.id, label.to_string()))
+            })
+            .collect();
+        slot.poked = true;
+        drop(slot);
+        self.poked.notify_all();
+        Ok(machines)
+    }
+
+    /// Runs `call` with the engine and the time, then wakes the runner and
+    /// answers the overview.
+    fn with_engine(
+        &self,
+        call: impl FnOnce(&Engine, u64) -> Result<(), sync::Error>,
+    ) -> Result<Overview, String> {
+        let (engine, runner) = {
+            let slot = self.slot();
+            (slot.engine.clone(), slot.runner.clone())
+        };
+        let engine = engine.ok_or("the records do not sync on this machine")?;
+        call(&engine, self.time.now()).map_err(|error| error.to_string())?;
+        if let Some(runner) = runner {
+            runner.wake();
+        }
+        self.poke();
+        Ok(self.overview())
+    }
+
+    /// This machine's name: its name in the account when the machines were
+    /// listed, otherwise the operating system's.
+    fn machine_name(&self) -> String {
+        let device = self
+            .wiring
+            .get()
+            .and_then(|wiring| wiring.client.device().ok());
+        let slot = self.slot();
+        device
+            .and_then(|device| slot.labels.get(&device).cloned())
+            .unwrap_or_else(host_name)
+    }
+
+    /// Watches the runner on a thread of its own, once.
+    fn watch(self: &Arc<Self>) {
+        {
+            let mut slot = self.slot();
+            if slot.watching {
+                return;
+            }
+            slot.watching = true;
+        }
+        let weak: Weak<Inner> = Arc::downgrade(self);
+        let _ = thread::Builder::new()
+            .name("account-watch".into())
+            .spawn(move || {
+                while let Some(inner) = weak.upgrade() {
+                    inner.look();
+                    let slot = inner.slot();
+                    if slot.poked {
+                        continue;
+                    }
+                    let _ = inner.poked.wait_timeout(slot, WATCH_EVERY);
+                }
+            });
+    }
+
+    /// Looks at the runner: ends one stopped for good, asks for keys it
+    /// waits for, and emits the overview when it changed.
+    fn look(self: &Arc<Self>) {
+        let (runner, poked) = {
+            let mut slot = self.slot();
+            (slot.runner.clone(), std::mem::take(&mut slot.poked))
+        };
+        let mut changed = poked;
+        if let Some(runner) = runner {
+            let status = runner.status();
+            let passes = runner.passes();
+            match &status {
+                Status::Stopped(error) => {
+                    let ended = {
+                        let mut slot = self.slot();
+                        let ours = slot
+                            .runner
+                            .as_ref()
+                            .is_some_and(|held| Arc::ptr_eq(held, &runner));
+                        if ours {
+                            slot.runner = None;
+                            slot.engine = None;
+                            slot.ended = error.clone();
+                        }
+                        ours
+                    };
+                    if ended {
+                        stop_apart(runner);
+                        let _ = self.read();
+                    }
+                    changed = true;
+                }
+                Status::Waiting {
+                    error: sync::Error::NewKeys(epoch),
+                    ..
+                } => {
+                    let epoch = *epoch;
+                    let ask = {
+                        let mut slot = self.slot();
+                        let ask = slot.asked != Some(epoch);
+                        slot.asked = Some(epoch);
+                        ask
+                    };
+                    if ask {
+                        let inner = self.clone();
+                        let _ = thread::Builder::new()
+                            .name("account-keys".into())
+                            .spawn(move || inner.fetch_keys(epoch));
+                    }
+                }
+                _ => {}
+            }
+            let mut slot = self.slot();
+            let looked = Some((status, passes));
+            if slot.looked != looked {
+                slot.looked = looked;
+                changed = true;
+            }
+        }
+        if !changed {
+            return;
+        }
+        let overview = self.overview();
+        let mut slot = self.slot();
+        if slot.emitted.as_ref() != Some(&overview) {
+            slot.emitted = Some(overview.clone());
+            drop(slot);
+            events::emit(&self.sink, ACCOUNT_CHANGED, &overview);
+        }
+    }
+
+    /// Asks the account for its keys, which the runner waits for at
+    /// `epoch`, and wakes the runner once the keyring holds them.
+    fn fetch_keys(&self, epoch: u32) {
+        let held = self.wiring().ok().and_then(|wiring| {
+            let account = self.slot().seen.as_ref()?.account;
+            let api = wiring.api().ok()?;
+            let _ = account_keys::ask(&api, &wiring.store, &account);
+            let record = wiring.store.account(&account).ok().flatten()?;
+            Some(
+                record
+                    .epoch_keys()
+                    .is_some_and(|keys| keys.latest().epoch() >= epoch),
+            )
+        });
+        let runner = {
+            let mut slot = self.slot();
+            slot.keys_wanted = (held != Some(true)).then_some(epoch);
+            slot.runner.clone()
+        };
+        if held == Some(true) {
+            if let Some(runner) = runner {
+                runner.wake();
+            }
+        }
+        self.poke();
+    }
+
+    fn overview(&self) -> Overview {
+        let (seen, engine, runner, ended, keys, keys_wanted, signing_in, labels) = {
+            let slot = self.slot();
+            (
+                slot.seen.clone(),
+                slot.engine.clone(),
+                slot.runner.clone(),
+                slot.ended.clone(),
+                slot.keys,
+                slot.keys_wanted,
+                slot.signing_in.is_some(),
+                slot.labels.clone(),
+            )
+        };
+        let Some(seen) = seen else {
+            return Overview::signed_out(signing_in);
+        };
+        let sync = match (&runner, &ended) {
+            (Some(runner), _) => sync_view(runner.status()),
+            (None, Some(error)) => SyncView::Stopped {
+                reason: Some(Reason::of(error)),
+                error: Some(error.to_string()),
+            },
+            (None, None) => SyncView::Off,
+        };
+        let ran_out = !seen.tokens
+            || ended
+                .as_ref()
+                .is_some_and(|error| Reason::of(error) == Reason::SignInRanOut);
+        let state = Folder::new(&self.home, &seen.account).peek().ok();
+        let switches = state
+            .as_ref()
+            .map_or_else(Switches::default, |state| Switches {
+                look: state.switches.look,
+                agents_and_preferences: state.switches.agents_and_preferences,
+            });
+        let style_too_large = state.as_ref().is_some_and(|state| {
+            state
+                .records
+                .get(sync::kinds::STYLE.kind)
+                .is_some_and(|mirrors| mirrors.values().any(|mirror| mirror.too_large))
+        });
+        let mut overview = Overview {
+            signed_in: true,
+            signing_in,
+            login: seen.profile.login.clone(),
+            picture: seen.profile.picture.clone(),
+            keys,
+            sign_in_ran_out: ran_out,
+            sync,
+            last_synced: runner.as_ref().and_then(|runner| runner.last_synced()),
+            newer_kinds: Vec::new(),
+            style_too_large,
+            new_keys_wanted: keys_wanted,
+            waiting: Vec::new(),
+            met: Vec::new(),
+            offered_plugins: Vec::new(),
+            switches,
+        };
+        if let Some(engine) = engine {
+            overview.newer_kinds = engine
+                .newer_kinds()
+                .unwrap_or_default()
+                .into_iter()
+                .map(str::to_string)
+                .collect();
+            overview.waiting = engine
+                .waiting()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|waiting| WaitingView {
+                    kind: waiting.kind.to_string(),
+                    id: waiting.id,
+                    name: waiting.name,
+                    from: waiting.from.map(|from| from.to_string()),
+                    from_label: waiting.from.and_then(|from| labels.get(&from).cloned()),
+                    at: waiting.at,
+                    incoming: waiting.incoming,
+                    here: waiting.here,
+                    changed: waiting.changed,
+                    digest: waiting.digest,
+                })
+                .collect();
+            overview.met = engine
+                .met()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|met| MetView {
+                    kind: met.kind,
+                    id: met.id,
+                    name: met.name,
+                })
+                .collect();
+            overview.offered_plugins = engine
+                .offered_plugins()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|plugin| OfferedPlugin {
+                    id: plugin.id,
+                    location: plugin.location,
+                    reference: plugin.reference,
+                })
+                .collect();
+        }
+        overview
+    }
+}
+
+/// Whether the record holds the account's key, its epoch keys, and the
+/// device keys registered under a device id.
+fn holds_keys(record: &Account) -> bool {
+    record.key().is_some()
+        && record.epoch_keys().is_some()
+        && record.device().is_some()
+        && record.device_keys().is_some()
+}
+
+/// The runner's status as the window reads it.
+fn sync_view(status: Status) -> SyncView {
+    match status {
+        Status::Starting => SyncView::Starting,
+        Status::Running => SyncView::Running,
+        Status::Choosing(differences) => SyncView::Choosing {
+            kinds: differences
+                .kinds
+                .iter()
+                .map(|kind| kind.to_string())
+                .collect(),
+            clashes: differences
+                .names
+                .into_iter()
+                .map(|clash| ClashView {
+                    kind: clash.kind.to_string(),
+                    id: clash.id,
+                    name: clash.name,
+                    here: clash.here,
+                    account: clash.account,
+                })
+                .collect(),
+        },
+        Status::Waiting { until, error } => SyncView::Waiting {
+            until,
+            reason: Reason::of(&error),
+            error: error.to_string(),
+        },
+        Status::Stopped(error) => SyncView::Stopped {
+            reason: error.as_ref().map(Reason::of),
+            error: error.map(|error| error.to_string()),
+        },
+    }
+}
+
+/// Sets the account's sync state back when the account's keys are not
+/// the ones it was used with, and keeps the mark of the keys used now.
+/// The mark is the id the style sheet's record draws, which follows from
+/// the account's epoch 1 key alone. State with no mark is taken as the
+/// keys' own.
+fn keys_of(engine: &Engine) -> Result<(), String> {
+    let mark = engine
+        .record_id(sync::kinds::STYLE.kind, STYLE_NAME)
+        .map_err(|error| error.to_string())?
+        .ok_or("the style sheet draws no record id")?;
+    let folder = engine.folder().path();
+    let path = folder.join(KEYS_FILE);
+    let kept = std::fs::read_to_string(&path).ok();
+    if kept.as_deref().map(str::trim) == Some(mark.as_str()) {
+        return Ok(());
+    }
+    if kept.is_some() {
+        engine.start_over().map_err(|error| error.to_string())?;
+    }
+    std::fs::create_dir_all(folder).map_err(|error| error.to_string())?;
+    let staged = folder.join(format!("{KEYS_FILE}.new"));
+    std::fs::write(&staged, &mark).map_err(|error| error.to_string())?;
+    std::fs::rename(&staged, &path).map_err(|error| error.to_string())
+}
+
+/// Stops `runner` on a thread of its own, so a caller never waits on the
+/// settings' write lock where it holds it.
+fn stop_apart(runner: Arc<Runner>) -> JoinHandle<()> {
+    thread::spawn(move || runner.stop())
+}
+
+fn platform_name(platform: Platform) -> String {
+    serde_json::to_value(platform)
+        .ok()
+        .and_then(|value| value.as_str().map(str::to_string))
+        .unwrap_or_else(|| "unknown".into())
+}
+
+/// The machine's name as the operating system gives it.
+pub fn host_name() -> String {
+    let given = if cfg!(target_os = "macos") {
+        std::process::Command::new("scutil")
+            .args(["--get", "ComputerName"])
+            .output()
+            .ok()
+            .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
+    } else if cfg!(windows) {
+        std::env::var("COMPUTERNAME").ok()
+    } else {
+        std::fs::read_to_string("/etc/hostname")
+            .ok()
+            .map(|name| name.trim().to_string())
+    };
+    given
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "This machine".into())
+}
+
+#[cfg(test)]
+#[path = "account_here/tests.rs"]
+mod tests;

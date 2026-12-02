@@ -98,7 +98,7 @@ impl Declared {
     /// A plugin the app's own list names and no manifest has been read
     /// for yet: the name and the line the list carries, and nothing else
     /// until the source is fetched.
-    fn listed(name: &str, description: &str) -> Self {
+    pub(crate) fn listed(name: &str, description: &str) -> Self {
         Self {
             name: name.to_string(),
             path: String::new(),
@@ -1369,6 +1369,22 @@ impl Plugins {
     /// Every source, as the window lists them, manifests read afresh.
     pub fn list(&self) -> Vec<SourceInfo> {
         self.inner.list()
+    }
+
+    /// The sources on this machine, as [`list`](Self::list) describes them,
+    /// without those the app offers and has not fetched.
+    pub fn stored(&self) -> Vec<SourceInfo> {
+        let sources = self
+            .inner
+            .stored
+            .lock()
+            .expect("plugins lock")
+            .sources
+            .clone();
+        sources
+            .iter()
+            .map(|source| self.inner.describe(source))
+            .collect()
     }
 
     /// Adds a source: clones a repository, or takes a directory as it is,

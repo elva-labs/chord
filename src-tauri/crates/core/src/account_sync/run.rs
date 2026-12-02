@@ -235,10 +235,16 @@ impl Runner {
         }
     }
 
-    /// How many passes the runner has ended.
-    #[cfg(test)]
-    pub(crate) fn passes(&self) -> u64 {
+    /// How many passes the runner has ended, which moves each time it may
+    /// have taken something in or written something out.
+    pub fn passes(&self) -> u64 {
         self.shared.inbox().passes
+    }
+
+    /// When the runner last read the account's feed, in milliseconds, none
+    /// before its first reading.
+    pub fn last_synced(&self) -> Option<u64> {
+        self.shared.inbox().last_feed
     }
 }
 
