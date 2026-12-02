@@ -444,7 +444,12 @@ What a terminal session does:
   above it outside a repository. None of them may name a server `chord`
   in any case, and none of them, nor the global configuration, may hold a
   custom agent that names servers or agents of its own. A file there that
-  cannot be read counts as naming one.
+  cannot be read counts as naming one, and so does an agent whose
+  frontmatter strays from plain YAML: top-level `key: value` lines with
+  indented or listed lines under them, and no flow mapping, escape,
+  quoted or complex key, anchor, alias, merge key, tab or unclosed `[`.
+  A file that opens with no `---` line has no frontmatter, and `agy`
+  skips it.
 - A call of a server's tool goes through `agy`'s own `call_mcp_tool`,
   which names the server and the tool in its arguments, after the model
   reads the tool's description with `read_file`. Chord reads it as a call
