@@ -465,9 +465,11 @@ calls them through `call_mcp_tool` too, which the window draws as Chord's
 own tools, as it does for the other harnesses. A server given to a
 conversation over the protocol is called by a name of `agy`'s own,
 `mcp_<server>_<tool>`, which Chord reads the same way where the server is
-its own. A permission request for a server's tool names the tool and
-shows the arguments the tool itself is given, while what Chord allows
-without asking is decided by the call as `agy` makes it.
+its own. A permission request for a server's tool called through
+`call_mcp_tool` names the tool and shows the arguments the tool itself is
+given. One for a call by `agy`'s own name shows that name, since the request
+does not say which server the tool is of. What Chord allows without asking
+is decided by the call as `agy` makes it.
 
 ## Detection
 

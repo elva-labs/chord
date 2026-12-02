@@ -104,10 +104,13 @@ pub(crate) fn mcp_call(name: &str, args: &Value) -> Option<(String, Value)> {
 /// the tool's arguments, with the input's other keys under [`BESIDE`],
 /// unless an argument has that name.
 ///
-/// A call named `mcp_chord_<tool>` is renamed only where that name can be
-/// of Chord's own server alone, as
-/// [`crate::antigravity_install::own_server_tool`] says, and `<tool>` is
-/// one of Chord's.
+/// A call by a tool's own name, `mcp_<server>_<tool>`, is shown as `agy`
+/// gives it, `mcp_chord_<tool>` among them. The request does not say
+/// which server the tool is of, and the servers `agy` loaded when the
+/// conversation started come from more places than Chord can read: the
+/// home's and the folders' servers files as they were then, plugins,
+/// whose servers are named `<plugin>_<server>`, and custom agents. So a
+/// server `chord_browser` with a tool `click` could be the one called.
 pub(crate) fn asked_call(
     home: Option<&Path>,
     name: &str,
@@ -116,8 +119,7 @@ pub(crate) fn asked_call(
 ) -> Option<(String, Value)> {
     let own_server = crate::adapter::SERVER_NAME;
     if name != crate::antigravity_install::CALL_TOOL {
-        let tool = crate::antigravity_install::own_server_tool(home?, name, folder)?;
-        return own_tool(tool).then(|| (format!("mcp__{own_server}__{tool}"), args.clone()));
+        return None;
     }
     const NAMING: [&str; 3] = ["ServerName", "ToolName", "Arguments"];
     let input = args.as_object()?;
