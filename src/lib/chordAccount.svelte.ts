@@ -1,5 +1,10 @@
 import {
   core,
+  type AccountAnswer,
+  type AccountKeyRefused,
+  type AccountLeftOut,
+  type AccountPlanMachine,
+  type AccountRequest,
   type AccountMachine,
   type AccountOverview,
   type AccountSignOut,
@@ -53,6 +58,11 @@ function signedOut(): AccountOverview {
     newerKinds: [],
     styleTooLarge: false,
     newKeysWanted: null,
+    keyUnshown: false,
+    joining: null,
+    pairingBlockedUntil: null,
+    requests: [],
+    answers: [],
     waiting: [],
     met: [],
     offeredPlugins: [],
@@ -99,7 +109,50 @@ export const chordAccount = $state({
   installing: null as string | null,
   /** Why the last plugin from another machine could not be installed. */
   installError: null as string | null,
+  /** The setting-up dialog is open. */
+  setUp: false,
+  /** The page of the setting-up dialog the user went to over the one the
+      overview says: entering the account key, or starting again. */
+  setUpAsk: null as SetUpAsk | null,
+  /** A sign-in went through in this window and the setting-up dialog has
+      not been offered for it yet. */
+  setUpAfterSignIn: false,
+  /** The request to join was declined on another machine. Kept past the
+      sign-out that follows it, until the dialog is left. */
+  declined: false,
+  /** A call of the setting-up dialog is on its way. */
+  setUpBusy: false,
+  /** Why the last call of the setting-up dialog did not go through. */
+  setUpError: null as string | null,
+  /** Why the account key typed was not taken. */
+  keyRefused: null as AccountKeyRefused | null,
+  /** The account key, once the operating system's check passed, until it
+      is hidden again. */
+  shownKey: null as string | null,
+  /** Why showing or saving the account key did not go through. */
+  keyError: null as string | null,
+  /** The machine asking to join whose answer is on its way. */
+  answeringRequest: null as string | null,
+  /** Why the last answer to a machine asking to join did not go through. */
+  requestError: null as { pairing: string; text: string } | null,
+  /** Making a new account key, from the ask to the key made. */
+  newKey: null as NewKeyFlow | null,
 });
+
+/** A page of the setting-up dialog the user goes to by hand. */
+export type SetUpAsk = "key" | "reset";
+
+/** Making a new account key: the ask in its row, the machines it goes to,
+    and the key once made. `changed` says the machines changed while the
+    list was open, so it was read again. */
+export interface NewKeyFlow {
+  stage: "ask" | "plan" | "done";
+  machines: AccountPlanMachine[];
+  takeOut: string[];
+  changed: boolean;
+  busy: boolean;
+  error: string | null;
+}
 
 /** A change from another machine the user answered: what it was, whether
     it is used here, whether the core laid it, and where it stood in the
@@ -113,7 +166,20 @@ export interface AnsweredChange {
 
 /** What a call to the account was for, which says where its failure is
     shown and how it is worded. */
-export type AccountErrorAt = "signIn" | "signOut" | "switch" | "met" | "approve" | "decline" | "reopen";
+export type AccountErrorAt =
+  | "signIn"
+  | "signOut"
+  | "switch"
+  | "met"
+  | "approve"
+  | "decline"
+  | "reopen"
+  | "setUp"
+  | "showKey"
+  | "copyKey"
+  | "saveKey"
+  | "request"
+  | "newKey";
 
 export interface AccountError {
   at: AccountErrorAt;
@@ -155,6 +221,12 @@ const FAILED: Record<AccountErrorAt, string> = {
   approve: "The change could not be used here.",
   decline: "The change could not be answered.",
   reopen: "The answer could not be taken back.",
+  setUp: "It did not go through.",
+  showKey: "The key could not be shown.",
+  copyKey: "The key could not be copied.",
+  saveKey: "The key could not be saved.",
+  request: "The answer did not go through.",
+  newKey: "No new key was made.",
 };
 
 /** The words of a failure that look like the network. */
@@ -182,13 +254,39 @@ function failed(at: AccountErrorAt, error: unknown) {
 export function adoptOverview(overview: AccountOverview): boolean {
   const held = chordAccount.overview;
   if (overview.seq <= held.seq) return false;
-  if (held.loaded && !held.signedIn && overview.signedIn) chordAccount.joinAfterSignIn = true;
+  if (held.loaded && !held.signedIn && overview.signedIn) {
+    chordAccount.joinAfterSignIn = true;
+    chordAccount.setUpAfterSignIn = true;
+  }
+  if (overview.joining?.status === "declined") chordAccount.declined = true;
   chordAccount.overview = overview;
   if (!overview.signedIn) {
     chordAccount.machines = null;
     chordAccount.signOutAsked = false;
     chordAccount.joinAfterSignIn = false;
-  } else if (chordAccount.joinAfterSignIn) {
+    chordAccount.setUpAfterSignIn = false;
+    chordAccount.newKey = null;
+    hideKey();
+    if (!chordAccount.declined) closeSetUp();
+    return true;
+  }
+  if (chordAccount.setUpAfterSignIn) {
+    // The setting-up dialog opens by itself once after a sign-in that
+    // ends without the keys, or with a key made here to save.
+    if (overview.keys === "notHere" || overview.keyUnshown) {
+      chordAccount.setUpAfterSignIn = false;
+      openSetUp();
+    } else if (overview.keys === "held") {
+      chordAccount.setUpAfterSignIn = false;
+    }
+  }
+  if (chordAccount.setUp && held.keys !== "held" && overview.keys === "held" && !overview.keyUnshown) {
+    // Joined: the dialog closes, and the joining choice opens by itself
+    // if syncing comes to wait on it.
+    closeSetUp();
+    chordAccount.joinAfterSignIn = true;
+  }
+  if (chordAccount.joinAfterSignIn) {
     // The joining dialog opens by itself once after a sign-in, when the
     // sync settles on waiting for the choice.
     const state = overview.sync.state;
@@ -378,8 +476,11 @@ export type AccountState =
   | "signInAgain"
   | "removed"
   | "update"
+  | "request"
   | "newKeys"
   | "notSetUp"
+  | "settingUp"
+  | "saveKey"
   | "choosing"
   | "approve"
   | "offline"
@@ -397,7 +498,16 @@ export type AccountTone = "none" | "quiet" | "warn" | "accent";
 export type AccountIcon = "check" | "turning" | "offline" | "warn" | "info" | "none";
 
 /** What can be done about the state, from the popover and the card. */
-export type AccountAction = "signInAgain" | "cancel" | "review" | "update" | "choose" | "signOut" | null;
+export type AccountAction =
+  | "signInAgain"
+  | "cancel"
+  | "review"
+  | "update"
+  | "choose"
+  | "setUp"
+  | "saveKey"
+  | "signOut"
+  | null;
 
 export interface AccountSaid {
   state: AccountState;
@@ -413,15 +523,11 @@ export interface AccountSaid {
   action: AccountAction;
 }
 
-const KEYS_BODY: Record<"notHere" | "none" | "gone", string> = {
-  notHere: "Your account syncs on another machine, and it is not set up on this one yet.",
-  none: "Syncing is not set up on this machine yet.",
-  gone: "Your account was reset on another machine, so it is not set up on this one yet.",
-};
-
-/** What a machine without the keys can do now, after why it has none. */
-const NOT_SET_UP_YET =
-  "Setting it up comes in a later version of Chord. Nothing here is sent until then, and you can sign out meanwhile.";
+/** Why a machine signed in syncs nothing yet, and what it can do. */
+const NOT_HERE_BODY =
+  "Your account syncs on another machine, and it is not set up on this one yet. Approve it from a machine that is signed in, or enter your account key.";
+const GONE_BODY =
+  "Your account was started again on another machine, so it is not set up on this one. Setting it up again from here comes in a later version of Chord, and you can sign out meanwhile.";
 
 /** Where the account stands and what the mark, the popover and the card
     say of it, the most pressing first. */
@@ -466,6 +572,15 @@ export function said(overview: AccountOverview, now: number): AccountSaid {
   const sync = overview.sync;
   const reason = (sync.state === "waiting" || sync.state === "stopped" ? sync.reason : null) ?? overview.keysError;
   const last = overview.lastSynced;
+  if (overview.requests.length > 0)
+    return {
+      ...base,
+      state: "request",
+      tone: "accent",
+      words: "A machine asks to join",
+      line: "A machine asks to join your account",
+      icon: "info",
+    };
   if (overview.signInRanOut || reason === "signInRanOut")
     return {
       ...base,
@@ -517,7 +632,7 @@ export function said(overview: AccountOverview, now: number): AccountSaid {
       icon: "warn",
       body: "Your account has a new key, made on another machine, and this machine does not have it yet. Nothing is lost.",
     };
-  if (overview.keys === "notHere" || overview.keys === "none" || overview.keys === "gone" || reason === "keysNotHeld")
+  if (overview.keys === "gone")
     return {
       ...base,
       state: "notSetUp",
@@ -525,8 +640,32 @@ export function said(overview: AccountOverview, now: number): AccountSaid {
       words: "Not set up",
       line: "Not set up on this machine",
       icon: "info",
-      body: `${KEYS_BODY[overview.keys === "notHere" || overview.keys === "gone" ? overview.keys : "none"]} ${NOT_SET_UP_YET}`,
+      body: GONE_BODY,
       action: "signOut",
+    };
+  if (overview.keys === "notHere" || (reason === "keysNotHeld" && overview.keys !== "none"))
+    return {
+      ...base,
+      state: "notSetUp",
+      tone: "quiet",
+      words: "Not set up",
+      line: "Not set up on this machine",
+      icon: "info",
+      body: NOT_HERE_BODY,
+      action: "setUp",
+    };
+  if (overview.keys === "none" && overview.keysError === null)
+    return { ...base, state: "settingUp", tone: "none", words: null, line: "Setting up this machine", icon: "turning" };
+  if (overview.keyUnshown)
+    return {
+      ...base,
+      state: "saveKey",
+      tone: "warn",
+      words: "Save your key",
+      line: "Your account key is not saved yet",
+      icon: "warn",
+      body: "It was made on this machine and nobody else has it. Save it somewhere safe, such as a password manager.",
+      action: "saveKey",
     };
   if (sync.state === "choosing")
     return {
@@ -804,6 +943,499 @@ export function lookAtWaiting() {
   openChordAccount();
 }
 
+// ---- Setting this machine up ----
+
+/** How long the account key stays shown before it hides itself. */
+export const KEY_HIDES_MS = 60_000;
+
+/** The account key as shown before the operating system's check: its
+    prefix, and a dot for each of its characters. */
+export const MASKED_KEY = `CHORD-${Array.from({ length: 7 }, () => "····").join("-")}`;
+
+let keyTimer: ReturnType<typeof setTimeout> | null = null;
+
+/** The pages of the setting-up dialog. */
+export type SetUpPage = "saveKey" | "approve" | "mismatch" | "expired" | "blocked" | "enterKey" | "reset" | "declined";
+
+/** The page of the setting-up dialog the overview and the user's asks
+    call for, or none when nothing is left to set up. `now` is in
+    milliseconds. A key made here waits to be saved before anything else;
+    a pairing declined elsewhere is said even once signed out. */
+export function setUpPage(
+  overview: AccountOverview,
+  ask: SetUpAsk | null,
+  declined: boolean,
+  now: number,
+): SetUpPage | null {
+  if (declined || overview.joining?.status === "declined") return "declined";
+  if (!overview.signedIn) return null;
+  if (overview.keyUnshown) return "saveKey";
+  if (overview.keys !== "notHere") return null;
+  if (ask === "reset") return "reset";
+  if (ask === "key") return "enterKey";
+  if (overview.joining?.status === "mismatch") return "mismatch";
+  if (overview.joining?.status === "expired") return "expired";
+  if (overview.joining === null && pairingBlocked(overview, now)) return "blocked";
+  return "approve";
+}
+
+/** Whether too many pairings started here did not join, so only the key
+    is offered for now. */
+export function pairingBlocked(overview: AccountOverview, now: number): boolean {
+  return overview.pairingBlockedUntil !== null && overview.pairingBlockedUntil * 1000 > now;
+}
+
+/** Whether the setting-up dialog is up: opened, with a page to show. */
+export function setUpShown(overview: AccountOverview, now: number): boolean {
+  return chordAccount.setUp && setUpPage(overview, chordAccount.setUpAsk, chordAccount.declined, now) !== null;
+}
+
+/** A pairing code as it is read out: two groups of three digits. */
+export function codeWords(code: string): string {
+  const digits = codeDigits(code);
+  return digits.length > 3 ? `${digits.slice(0, 3)} ${digits.slice(3)}` : digits;
+}
+
+/** The digits of a code as typed, at most six. */
+export function codeDigits(text: string): string {
+  return text.replace(/\D/g, "").slice(0, 6);
+}
+
+/** When pairing works again, from seconds since the epoch. */
+export function blockedWords(until: number): string {
+  return `For now this machine can join with your account key only. Approving from another machine works again after ${clock(until * 1000)}.`;
+}
+
+/** The line under a machine asking to join: platform, Chord version and
+    when it asked. */
+export function requestLine(request: AccountRequest, now: number): string {
+  const platform = PLATFORM_NAMES[request.platform as AccountMachine["platform"]] ?? null;
+  return [platform, request.version === "" ? null : `Chord ${request.version}`, `Asked ${agoWords(request.created * 1000, now)}`]
+    .filter((part) => part !== null)
+    .join(" · ");
+}
+
+/** Why a typed key was not taken, in words. */
+export function refusedWords(why: AccountKeyRefused): string {
+  switch (why) {
+    case "shape":
+    case "checksum":
+      return "This is not a whole account key: a character is wrong or missing. Nothing was sent. Check it, or paste it again.";
+    case "wrongKey":
+      return "This key does not open your account. If you saved more than one, try another.";
+    case "reset":
+      return "Your account was started again on another machine, so this machine cannot take its keys yet.";
+    case "pending":
+      return "This machine is still setting up your account's keys. Try again in a moment.";
+  }
+}
+
+/** What the window does with an answer once read. */
+export type AnswerButton = "close" | "openGitHub" | "later" | "makeNewKey";
+
+export interface AnswerSaid {
+  icon: "turning" | "check" | "warn" | "info";
+  title: string;
+  sub: string;
+  body: string | null;
+  buttons: AnswerButton[];
+}
+
+/** Where GitHub's own sign-ins are seen and ended. */
+export const GITHUB_SECURITY_URL = "https://github.com/settings/security";
+
+/** How an answer given here to a machine asking to join stands, in words. */
+export function answerSaid(answer: AccountAnswer): AnswerSaid {
+  switch (answer.state) {
+    case "waiting":
+      return {
+        icon: "turning",
+        title: "Letting the machine in",
+        sub: "Waiting for it to finish joining",
+        body: null,
+        buttons: [],
+      };
+    case "joined":
+      return {
+        icon: "check",
+        title: `${answer.label ?? "The machine"} has joined your account`,
+        sub: "Just now",
+        body: null,
+        buttons: ["close"],
+      };
+    case "unverified":
+      return {
+        icon: "warn",
+        title: "The machine could not be checked",
+        sub: "Its certificate does not verify",
+        body: "Your account says it joined, but Chord could not check that it is the machine you approved. If you do not know it, remove it under Machines and make a new key.",
+        buttons: ["close"],
+      };
+    case "mismatch":
+      return {
+        icon: "info",
+        title: "The code did not match",
+        sub: "The machine was not let in",
+        body: "Nothing was shared. If it is yours, it can try again and will show a new code.",
+        buttons: ["close"],
+      };
+    case "declined":
+      return {
+        icon: "info",
+        title: "The machine was turned away",
+        sub: "Another of your machines answered first",
+        body: "Nothing was shared. If it is yours, it can try again and will show a new code.",
+        buttons: ["close"],
+      };
+    case "expired":
+      return {
+        icon: "info",
+        title: "The request ran out",
+        sub: "The machine was not let in",
+        body: "Nothing was shared. If it is yours, it can ask again and will show a new code.",
+        buttons: ["close"],
+      };
+    case "notMe":
+      return answer.suggestNewKey
+        ? {
+            icon: "warn",
+            title: "Someone else signed in to your GitHub account",
+            sub: "That machine was turned away",
+            body: "Another of your machines had already answered it, so it may have your account key. Make a new key to keep it out, and change your GitHub password.",
+            buttons: ["later", "makeNewKey"],
+          }
+        : {
+            icon: "warn",
+            title: "Someone else signed in to your GitHub account",
+            sub: "That machine was turned away",
+            body: "It cannot open anything you sync. Change your GitHub password and sign out its other sessions, so it cannot sign in again.",
+            buttons: ["close", "openGitHub"],
+          };
+  }
+}
+
+/** When a machine was added to the account, from the time in its
+    certificate in seconds since the epoch: the date, with the year when it
+    is not this one. */
+export function addedWords(seconds: number, now: number): string {
+  const date = new Date(seconds * 1000);
+  const sameYear = date.getFullYear() === new Date(now).getFullYear();
+  const shown: Intl.DateTimeFormatOptions = sameYear
+    ? { day: "numeric", month: "long" }
+    : { day: "numeric", month: "long", year: "numeric" };
+  return `Added ${date.toLocaleDateString([], shown)}`;
+}
+
+/** Why a machine gets no new key, in words. */
+export function leftOutWords(why: AccountLeftOut): string {
+  switch (why) {
+    case "certificate":
+      return "Its certificate does not verify";
+    case "removed":
+      return 'Removed with "Remove"';
+    case "byUser":
+      return "Taken out, so it is removed";
+  }
+}
+
+/** The machines a new key goes to: those not left out nor taken out,
+    this machine first. */
+export function newKeyGoesTo(flow: NewKeyFlow): AccountPlanMachine[] {
+  return flow.machines
+    .filter((machine) => machine.leftOut === null && !flow.takeOut.includes(machine.id))
+    .sort((a, b) => Number(b.current) - Number(a.current));
+}
+
+/** The machines a new key leaves out, with why: left out by the plan, or
+    taken out by the user. */
+export function newKeyLeavesOut(flow: NewKeyFlow): { machine: AccountPlanMachine; why: AccountLeftOut }[] {
+  return flow.machines.flatMap((machine) =>
+    machine.leftOut !== null
+      ? [{ machine, why: machine.leftOut }]
+      : flow.takeOut.includes(machine.id)
+        ? [{ machine, why: "byUser" as const }]
+        : [],
+  );
+}
+
+/** Opens the setting-up dialog at the page the overview calls for. */
+export function openSetUp() {
+  chordAccount.setUpAsk = null;
+  chordAccount.setUpError = null;
+  chordAccount.keyRefused = null;
+  chordAccount.setUp = true;
+}
+
+export function closeSetUp() {
+  chordAccount.setUp = false;
+  chordAccount.setUpAsk = null;
+  chordAccount.setUpError = null;
+  chordAccount.keyRefused = null;
+  chordAccount.declined = false;
+}
+
+/** Goes to a page of the setting-up dialog by hand, or back to the one
+    the overview calls for. */
+export function askSetUp(ask: SetUpAsk | null) {
+  chordAccount.setUpError = null;
+  chordAccount.keyRefused = null;
+  chordAccount.setUpAsk = ask;
+}
+
+/** Runs a call of the setting-up dialog: one at a time, its failure said
+    in the dialog. Answers whether it went through. */
+async function setUpCall(call: () => Promise<void>): Promise<boolean> {
+  if (chordAccount.setUpBusy) return false;
+  chordAccount.setUpBusy = true;
+  chordAccount.setUpError = null;
+  try {
+    await call();
+    return true;
+  } catch (error) {
+    chordAccount.setUpError = failedWords("setUp", error);
+    return false;
+  } finally {
+    chordAccount.setUpBusy = false;
+  }
+}
+
+/** Shows the account key once the operating system's check passed; it
+    hides itself again after a minute. A check the user cancelled leaves
+    it hidden. */
+export async function showKey(): Promise<boolean> {
+  chordAccount.keyError = null;
+  try {
+    const key = await core().accountKeyShow();
+    if (key === null) return false;
+    chordAccount.shownKey = key;
+    if (keyTimer !== null) clearTimeout(keyTimer);
+    keyTimer = setTimeout(hideKey, KEY_HIDES_MS);
+    return true;
+  } catch (error) {
+    chordAccount.keyError = failedWords("showKey", error);
+    return false;
+  }
+}
+
+export function hideKey() {
+  if (keyTimer !== null) clearTimeout(keyTimer);
+  keyTimer = null;
+  chordAccount.shownKey = null;
+}
+
+/** Puts the account key on the clipboard, while it is shown. */
+export async function copyKey() {
+  const key = chordAccount.shownKey;
+  if (key === null) return;
+  chordAccount.keyError = null;
+  try {
+    await core().copyText(key);
+  } catch (error) {
+    chordAccount.keyError = failedWords("copyKey", error);
+  }
+}
+
+/** Saves the account key to a file the user picks. Answers whether it
+    was saved. */
+export async function saveKey(): Promise<boolean> {
+  chordAccount.keyError = null;
+  try {
+    return await core().accountKeySave();
+  } catch (error) {
+    chordAccount.keyError = failedWords("saveKey", error);
+    return false;
+  }
+}
+
+/** "I have saved it": the key made here is kept, and hides. */
+export async function keyKept() {
+  const done = await setUpCall(async () => {
+    adoptOverview(await core().accountKeyKept());
+  });
+  if (!done) {
+    if (!chordAccount.setUp) chordAccount.keyError = chordAccount.setUpError;
+    return;
+  }
+  hideKey();
+  if (chordAccount.setUp) closeSetUp();
+  if (chordAccount.newKey?.stage === "done") chordAccount.newKey = null;
+}
+
+/** Starts a pairing to join with, in place of any started before. */
+export async function startPairing() {
+  await setUpCall(async () => {
+    adoptOverview(await core().accountPairStart());
+  });
+}
+
+/** Ends the pairing started here, or forgets how it ended. */
+export async function cancelPairing() {
+  try {
+    adoptOverview(await core().accountPairCancel());
+  } catch {
+    // Nothing to end: the pairing runs out by itself.
+  }
+}
+
+/** Cancel: the pairing started here ends and the dialog closes. Setting
+    up stays open from the account card and the mark. */
+export async function leaveSetUp() {
+  const joining = chordAccount.overview.joining !== null;
+  closeSetUp();
+  if (joining) await cancelPairing();
+}
+
+/** Joins the account with the key typed. A key refused says why and
+    changes nothing. */
+export async function joinWithKey(key: string) {
+  chordAccount.keyRefused = null;
+  await setUpCall(async () => {
+    const answer = await core().accountJoinKey(key);
+    if (answer.result === "refused") {
+      chordAccount.keyRefused = answer.why;
+      return;
+    }
+    const joining = chordAccount.overview.joining !== null;
+    adoptOverview(answer.overview);
+    closeSetUp();
+    chordAccount.joinAfterSignIn = true;
+    if (joining) await cancelPairing();
+  });
+}
+
+/** "Start again": the account starts again from this machine, whose new
+    key is then shown to save. */
+export async function startAgain() {
+  const done = await setUpCall(async () => {
+    adoptOverview(await core().accountReset());
+  });
+  if (done) chordAccount.setUpAsk = null;
+}
+
+/** After a decline, Not now: the dialog closes. */
+export async function declinedNotNow() {
+  closeSetUp();
+  await cancelPairing();
+}
+
+/** After a decline, Try again: signed out, the sign-in starts again and
+    the dialog comes back after it; still signed in, a new pairing. */
+export async function declinedTryAgain() {
+  chordAccount.declined = false;
+  await cancelPairing();
+  if (!chordAccount.overview.signedIn) {
+    closeSetUp();
+    await signIn();
+  }
+}
+
+/** Approves a machine asking to join with the code it shows. */
+export async function approveRequest(pairing: string, code: string) {
+  await requestCall(pairing, async () => {
+    adoptOverview(await core().accountRequestApprove(pairing, codeDigits(code)));
+  });
+}
+
+/** Not me: turns a machine asking to join away. */
+export async function notMe(pairing: string) {
+  await requestCall(pairing, async () => {
+    adoptOverview(await core().accountRequestNotMe(pairing));
+  });
+}
+
+/** Forgets an answer once read. */
+export async function dismissAnswer(pairing: string) {
+  await requestCall(pairing, async () => {
+    adoptOverview(await core().accountAnswerDismiss(pairing));
+  });
+}
+
+async function requestCall(pairing: string, call: () => Promise<void>) {
+  chordAccount.requestError = null;
+  chordAccount.answeringRequest = pairing;
+  try {
+    await call();
+  } catch (error) {
+    chordAccount.requestError = { pairing, text: failedWords("request", error) };
+  } finally {
+    chordAccount.answeringRequest = null;
+  }
+}
+
+/** Opens the ask before making a new key, in its row. */
+export function askNewKey() {
+  chordAccount.newKey = { stage: "ask", machines: [], takeOut: [], changed: false, busy: false, error: null };
+}
+
+export function cancelNewKey() {
+  chordAccount.newKey = null;
+  hideKey();
+}
+
+/** Reads the machines a new key would go to, and shows the list. */
+export async function planNewKey() {
+  const flow = chordAccount.newKey ?? { stage: "ask", machines: [], takeOut: [], changed: false, busy: false, error: null };
+  chordAccount.newKey = { ...flow, busy: true, error: null };
+  try {
+    const machines = await core().accountNewKeyPlan();
+    chordAccount.newKey = { stage: "plan", machines, takeOut: [], changed: false, busy: false, error: null };
+  } catch (error) {
+    chordAccount.newKey = { ...flow, busy: false, error: failedWords("newKey", error) };
+  }
+}
+
+/** Takes a machine out of the new key's list, or puts it back. */
+export function takeOut(id: string, out: boolean) {
+  const flow = chordAccount.newKey;
+  if (flow === null) return;
+  const rest = flow.takeOut.filter((taken) => taken !== id);
+  chordAccount.newKey = { ...flow, takeOut: out ? [...rest, id] : rest };
+}
+
+/** Makes the new key for the machines in the list. Made, the key is
+    shown once the operating system's check passed; when the machines
+    changed meanwhile, the list is shown again as it now stands. */
+export async function makeNewKey() {
+  const flow = chordAccount.newKey;
+  if (flow === null || flow.busy) return;
+  chordAccount.newKey = { ...flow, busy: true, error: null };
+  try {
+    const answer = await core().accountNewKeyMake(flow.takeOut);
+    if (answer.result === "changed") {
+      const ids = new Set(answer.machines.map((machine) => machine.id));
+      chordAccount.newKey = {
+        stage: "plan",
+        machines: answer.machines,
+        takeOut: flow.takeOut.filter((id) => ids.has(id)),
+        changed: true,
+        busy: false,
+        error: null,
+      };
+      return;
+    }
+    adoptOverview(answer.overview);
+    chordAccount.newKey = { ...flow, stage: "done", busy: false, error: null };
+    await showKey();
+  } catch (error) {
+    chordAccount.newKey = { ...flow, busy: false, error: failedWords("newKey", error) };
+  }
+}
+
+/** "Make a new key" after Not me: the answer is put away and the list of
+    machines the new key goes to opens on the Chord account page. */
+export async function newKeyAfterNotMe(pairing: string) {
+  await dismissAnswer(pairing);
+  openChordAccount();
+  await planNewKey();
+}
+
+/** Opens where GitHub's own sign-ins are seen and ended. */
+export function openGitHubSecurity() {
+  void core()
+    .openUrl(GITHUB_SECURITY_URL)
+    .catch(() => {});
+}
+
 /** Test seam. */
 export function reset() {
   chordAccount.overview = signedOut();
@@ -823,4 +1455,16 @@ export function reset() {
   chordAccount.joinError = null;
   chordAccount.installing = null;
   chordAccount.installError = null;
+  chordAccount.setUp = false;
+  chordAccount.setUpAsk = null;
+  chordAccount.setUpAfterSignIn = false;
+  chordAccount.declined = false;
+  chordAccount.setUpBusy = false;
+  chordAccount.setUpError = null;
+  chordAccount.keyRefused = null;
+  hideKey();
+  chordAccount.keyError = null;
+  chordAccount.answeringRequest = null;
+  chordAccount.requestError = null;
+  chordAccount.newKey = null;
 }

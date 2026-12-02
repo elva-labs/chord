@@ -1,15 +1,26 @@
 <script lang="ts">
   import { tick } from "svelte";
   import {
+    answerSaid,
+    approveRequest,
     askSignOut,
     cancelSignIn,
     chordAccount,
+    codeDigits,
+    codeWords,
     countWords,
+    dismissAnswer,
+    newKeyAfterNotMe,
+    notMe,
+    openGitHubSecurity,
     openJoining,
+    openSetUp,
+    requestLine,
     said,
     signIn,
     updateChord,
     type AccountAction,
+    type AnswerButton,
   } from "$lib/chordAccount.svelte";
   import { chordFor, describe } from "$lib/keys.svelte";
   import { putAway } from "$lib/popover";
@@ -27,9 +38,15 @@
    * settings and to signing out; signed out, the way to sign in. The count
    * of changes waiting for a yes stays beside the words of any other
    * state. Until the core has read the keychain the mark is a plain disc.
+   *
+   * A machine asking to join takes the popover over: it opens by itself
+   * while the window has focus, and asks for the code the machine shows.
+   * How an answer given here ended is said in it until it is put away.
    */
 
   const WIDTH = 300;
+  /** A machine asking to join, and how an answer ended, are a little wider. */
+  const WIDE = 316;
   const EDGE = 8;
 
   let now = $state(Date.now());
@@ -56,14 +73,81 @@
     review: "Review",
     update: "Update Chord",
     choose: "Choose",
+    setUp: "Set up",
+    saveKey: "Save your key",
     signOut: "Sign out",
   };
+
+  const ANSWER_BUTTONS: Record<AnswerButton, string> = {
+    close: "Close",
+    openGitHub: "Open GitHub",
+    later: "Later",
+    makeNewKey: "Make a new key",
+  };
+
+  /** The machine asking to join that the popover asks about, and else the
+      answer given here it says the end of. */
+  let request = $derived(overview.signedIn ? (overview.requests[0] ?? null) : null);
+  let answer = $derived(overview.signedIn && request === null ? (overview.answers[0] ?? null) : null);
+  let answerTold = $derived(answer === null ? null : answerSaid(answer));
+  let width = $derived(request !== null || answer !== null ? WIDE : WIDTH);
+  /** The code typed for the request, as digits. */
+  let code = $state("");
+  let codeFor = $state<string | null>(null);
+  $effect(() => {
+    const pairing = request?.pairing ?? null;
+    if (pairing === codeFor) return;
+    codeFor = pairing;
+    code = "";
+  });
+  let requestError = $derived(
+    chordAccount.requestError !== null &&
+      (chordAccount.requestError.pairing === request?.pairing || chordAccount.requestError.pairing === answer?.pairing)
+      ? chordAccount.requestError.text
+      : null,
+  );
+
+  /** The requests already seen, so each new one opens the popover once. */
+  let seenRequests = new Set<string>();
+  $effect(() => {
+    const ids = overview.requests.map((asking) => asking.pairing);
+    const fresh = ids.some((id) => !seenRequests.has(id));
+    seenRequests = new Set(ids);
+    if (!fresh || open || !overview.signedIn || !document.hasFocus()) return;
+    now = Date.now();
+    place();
+    open = true;
+    void tick().then(() => popover?.querySelector<HTMLElement>("input")?.focus());
+  });
+
+  function typed(event: Event) {
+    const field = event.currentTarget as HTMLInputElement;
+    code = codeDigits(field.value);
+    field.value = codeWords(code);
+  }
+
+  function approve() {
+    if (request === null || code.length < 6 || chordAccount.answeringRequest !== null) return;
+    void approveRequest(request.pairing, code);
+  }
+
+  function press(button: AnswerButton) {
+    if (answer === null) return;
+    const pairing = answer.pairing;
+    if (button === "openGitHub") {
+      openGitHubSecurity();
+      return;
+    }
+    close();
+    if (button === "makeNewKey") void newKeyAfterNotMe(pairing);
+    else void dismissAnswer(pairing);
+  }
 
   function place() {
     if (button === null) return;
     const box = button.getBoundingClientRect();
     const foot = button.closest("footer")?.getBoundingClientRect().top ?? box.top;
-    const right = Math.max(EDGE, Math.min(window.innerWidth - box.right - 5, window.innerWidth - EDGE - WIDTH));
+    const right = Math.max(EDGE, Math.min(window.innerWidth - box.right - 5, window.innerWidth - EDGE - width));
     at = { right, bottom: window.innerHeight - foot + 6 };
   }
 
@@ -118,6 +202,7 @@
     }
     if (action === "update") updateChord();
     else if (action === "choose") openJoining();
+    else if (action === "setUp" || action === "saveKey") openSetUp();
     else openChordAccount();
     close();
   }
@@ -186,7 +271,7 @@
     {onfocusout}
     style:right="{at.right}px"
     style:bottom="{at.bottom}px"
-    style:width="{WIDTH}px"
+    style:width="{width}px"
     data-testid="account-popover"
   >
     {#if !overview.signedIn}
@@ -220,6 +305,79 @@
               ><AccountGlyph name="github" size={13} />Sign in with GitHub</button
             >
           {/if}
+        </div>
+      {/if}
+    {:else if request !== null}
+      <div class="hd" data-testid="account-request">
+        <span class="ic big accent"><AccountGlyph name="laptop" size={22} /></span>
+        <div class="who wrap">
+          <b>A machine wants to join your account</b>
+          <span data-testid="account-request-line">{requestLine(request, now)}</span>
+        </div>
+      </div>
+      <div class="bd">
+        Type the code it shows. Do this only if you are signing in there now.
+        <input
+          class="codefield"
+          value={codeWords(code)}
+          oninput={typed}
+          onkeydown={(event) => {
+            if (event.key === "Enter") approve();
+          }}
+          inputmode="numeric"
+          autocomplete="off"
+          spellcheck="false"
+          aria-label="The code the machine shows"
+          data-testid="account-request-code"
+        />
+      </div>
+      {#if requestError !== null}
+        <p class="bd bad" role="alert" data-testid="account-request-error">{requestError}</p>
+      {/if}
+      <div class="ft">
+        <button
+          class="btn"
+          onclick={() => request !== null && void notMe(request.pairing)}
+          disabled={chordAccount.answeringRequest !== null}
+          data-testid="account-request-not-me">Not me</button
+        >
+        <button
+          class="btn pri"
+          onclick={approve}
+          disabled={code.length < 6 || chordAccount.answeringRequest !== null}
+          data-testid="account-request-approve">Approve</button
+        >
+      </div>
+    {:else if answer !== null && answerTold !== null}
+      <div class="hd" data-testid="account-answer" data-state={answer.state}>
+        <span class="ic big {answerTold.icon}"
+          ><AccountGlyph
+            name={answerTold.icon === "warn" ? "caution" : answerTold.icon}
+            size={22}
+          /></span
+        >
+        <div class="who wrap">
+          <b data-testid="account-answer-title">{answerTold.title}</b>
+          <span>{answerTold.sub}</span>
+        </div>
+      </div>
+      {#if answerTold.body !== null}
+        <p class="bd" data-testid="account-answer-body">{answerTold.body}</p>
+      {/if}
+      {#if requestError !== null}
+        <p class="bd bad" role="alert" data-testid="account-request-error">{requestError}</p>
+      {/if}
+      {#if answerTold.buttons.length > 0}
+        <div class="ft">
+          {#each answerTold.buttons as button (button)}
+            <button
+              class="btn"
+              class:pri={button === "makeNewKey"}
+              onclick={() => press(button)}
+              data-testid="account-answer-button"
+              data-button={button}>{ANSWER_BUTTONS[button]}</button
+            >
+          {/each}
         </div>
       {/if}
     {:else}
@@ -395,6 +553,47 @@
     color: var(--ink-3);
   }
 
+  .who.wrap b {
+    white-space: normal;
+  }
+
+  .ic.big {
+    flex: none;
+    align-self: flex-start;
+    margin-top: 1px;
+  }
+
+  .ic.accent,
+  .ic.big.turning {
+    color: var(--accent);
+  }
+
+  .ic.big.warn,
+  .ic.big.info {
+    color: var(--dormant);
+  }
+
+  .codefield {
+    box-sizing: border-box;
+    display: block;
+    width: 100%;
+    height: 40px;
+    margin-top: 10px;
+    padding: 0 11px;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: var(--field-bg);
+    font: 600 19px var(--mono);
+    letter-spacing: 0.1em;
+    text-align: center;
+    color: var(--ink);
+    outline: none;
+  }
+
+  .codefield:focus {
+    box-shadow: 0 0 0 1.5px var(--accent);
+  }
+
   .st {
     display: flex;
     align-items: center;
@@ -449,6 +648,7 @@
 
   .ft {
     display: flex;
+    gap: 8px;
     padding: 10px 14px 12px;
     border-top: 1px solid var(--divider, var(--rule));
   }
@@ -472,8 +672,13 @@
     cursor: pointer;
   }
 
-  .btn:hover {
+  .btn:hover:not(:disabled) {
     background: color-mix(in srgb, var(--ink) 6%, transparent);
+  }
+
+  .btn:disabled {
+    opacity: 0.45;
+    cursor: default;
   }
 
   .btn.pri {
@@ -482,7 +687,8 @@
     color: var(--on-accent, var(--surface));
   }
 
-  .btn.pri:hover {
+  .btn.pri:hover:not(:disabled) {
+    background: var(--accent);
     filter: brightness(1.06);
   }
 

@@ -170,13 +170,15 @@ describe("the account card", () => {
     expect(fake.calls).toEqual([["signIn"]]);
   });
 
-  it("says a machine without the keys is not set up, and shows no switches", () => {
-    adoptOverview(signedIn({ keys: "none", sync: { state: "off" } }));
+  it("says a machine without the keys is not set up, and shows no switches", async () => {
+    adoptOverview(signedIn({ keys: "notHere", sync: { state: "off" } }));
     render(ChordAccountTab);
     expect(screen.getByTestId("chord-account-state")).toHaveTextContent("Not set up on this machine");
-    expect(screen.getByTestId("chord-account-more")).toHaveTextContent("not set up on this machine yet");
-    expect(screen.getByTestId("chord-account-more")).toHaveTextContent("comes in a later version");
+    expect(screen.getByTestId("chord-account-more")).toHaveTextContent("not set up on this one yet");
     expect(screen.getByTestId("chord-account-more-sign-out")).toBeInTheDocument();
+    expect(screen.queryByTestId("account-key")).toBeNull();
+    await fireEvent.click(screen.getByTestId("chord-account-set-up"));
+    expect(chordAccount.setUp).toBe(true);
     expect(screen.queryByTestId("chord-account-syncs")).toBeNull();
     expect(screen.getByTestId("chord-account-machines")).toBeInTheDocument();
   });

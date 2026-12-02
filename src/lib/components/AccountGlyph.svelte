@@ -1,9 +1,23 @@
 <script lang="ts">
   /** The Chord account's small marks, on a 16 by 16 grid in the current
       colour: the person signed out, the sync line's marks, the machines'
-      laptop, the read-only lock and GitHub's own mark. `turning` turns
-      unless motion is reduced. */
-  type Name = "person" | "check" | "turning" | "offline" | "warn" | "info" | "laptop" | "lock" | "github";
+      laptop, the read-only lock, the account key with its copy and save,
+      the triangle of a warning that weighs more than a line's, and
+      GitHub's own mark. `turning` turns unless motion is reduced. */
+  type Name =
+    | "person"
+    | "check"
+    | "turning"
+    | "offline"
+    | "warn"
+    | "info"
+    | "laptop"
+    | "lock"
+    | "key"
+    | "copy"
+    | "save"
+    | "caution"
+    | "github";
 
   let { name, size = 14 }: { name: Name; size?: number } = $props();
 </script>
@@ -32,6 +46,16 @@
     <circle cx="8" cy="8" r="6.2" /><path d="M8 4.9v3.6M8 10.9v.1" />
   {:else if name === "laptop"}
     <rect x="3" y="3.5" width="10" height="7" rx="1.2" /><path d="M1.5 12.8h13" />
+  {:else if name === "key"}
+    <circle cx="5.2" cy="10.8" r="2.6" /><path d="m7.1 8.9 5.6-5.6M10.6 5.4l1.6 1.6M12.2 3.8l1.2 1.2" />
+  {:else if name === "copy"}
+    <rect x="5.5" y="5.5" width="8" height="8" rx="1.5" /><path
+      d="M10.5 5.5v-2a1 1 0 0 0-1-1h-6a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2"
+    />
+  {:else if name === "save"}
+    <path d="M8 2.5V10M5 7.2l3 3 3-3M3 13.2h10" />
+  {:else if name === "caution"}
+    <path d="M8 2.2l6.2 11H1.8z" /><path d="M8 6.6v3M8 11.6v.1" />
   {:else if name === "lock"}
     <path d="M4.5 7.5h7v5.5h-7zM6 7.5V5.8a2 2 0 0 1 4 0v1.7" />
   {:else if name === "github"}
