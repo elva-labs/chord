@@ -126,6 +126,7 @@
   import AgentsTab from "$lib/components/AgentsTab.svelte";
   import SetupChecks from "$lib/components/SetupChecks.svelte";
   import ChordAccountTab from "$lib/components/ChordAccountTab.svelte";
+  import { chordAccount, forgetAnswered, waitingCount } from "$lib/chordAccount.svelte";
 
   /**
    * The settings, over the workbench. Reached from the native menu or its
@@ -238,6 +239,10 @@
     }
     if (tab === "setup") void checkSetup();
   });
+
+  /** The changes answered while the settings were open leave the list
+      as they close. */
+  onMount(() => forgetAnswered);
 
   /** Opened on the Chord account tab, from the status bar's mark. */
   onMount(() => {
@@ -613,7 +618,11 @@
           tabindex={tab === item.name ? 0 : -1}
           onclick={() => show(item.name)}
           onkeydown={(e) => onTabKeys(e, index)}
-          data-testid="settings-tab-{item.name}">{item.label}</button
+          data-testid="settings-tab-{item.name}"
+          >{item.label}{#if item.name === "chordAccount" && waitingCount(chordAccount.overview) > 0}<span
+              class="count"
+              data-testid="settings-tab-count">{waitingCount(chordAccount.overview)}</span
+            >{/if}</button
         >
       {/each}
     </nav>
@@ -1694,6 +1703,23 @@
   .tab.on {
     background: var(--accent-soft);
     color: var(--accent);
+  }
+
+  /* How many changes wait for a yes, at the tab's end. */
+  .count {
+    display: inline-grid;
+    place-items: center;
+    min-width: 18px;
+    height: 18px;
+    margin-left: auto;
+    padding: 0 5px;
+    box-sizing: border-box;
+    border-radius: 9px;
+    background: var(--accent);
+    font-size: 11px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    color: var(--on-accent, var(--surface));
   }
 
   .tab:focus-visible,

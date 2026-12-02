@@ -4,6 +4,7 @@ import {
   type AccountOverview,
   type AccountSignOut,
   type AccountSyncPart,
+  type AccountWaiting,
 } from "$lib/core";
 import { openChordAccount } from "$lib/settings.svelte";
 
@@ -55,7 +56,31 @@ export const chordAccount = $state({
   signOutAsked: false,
   /** A sign-out is on its way. */
   signingOut: false,
+  /** The changes answered since the settings opened, which stay in the
+      list until they close. */
+  answered: [] as AnsweredChange[],
+  /** The digests of the changes the offer over the session has told of,
+      so it tells of each once. */
+  offered: [] as string[],
+  /** An answer to a change is on its way. */
+  answering: null as string | null,
 });
+
+/** A change from another machine the user answered: what it was, whether
+    it is used here, and where it stood in the list. */
+export interface AnsweredChange {
+  item: AccountWaiting;
+  used: boolean;
+  at: number;
+}
+
+/** One row of the list of changes waiting for a yes: one that waits, or
+    one answered since the settings opened. */
+export interface WaitingRow {
+  key: string;
+  item: AccountWaiting;
+  answered: AnsweredChange | null;
+}
 
 /** Where a newer Chord is fetched from. */
 export const UPDATE_URL = "https://github.com/elva-labs/chord/releases/latest";
@@ -87,6 +112,7 @@ export function adoptOverview(overview: AccountOverview) {
 
 /** Follows the account for as long as the window is open. */
 export async function followChordAccount(): Promise<() => void> {
+  chordAccount.offered = loadOffered();
   let stop = () => {};
   try {
     stop = await core().onAccountChanged(adoptOverview);
@@ -447,6 +473,93 @@ export function cardLine(told: AccountSaid): string {
   return told.line;
 }
 
+/** The key of a change in the list: its kind and its record. */
+export function changeKey(item: { kind: string; id: string }): string {
+  return `${item.kind}:${item.id}`;
+}
+
+/** The list of changes waiting for a yes: those that wait, in the core's
+    order, with those answered since the settings opened back where they
+    stood. A change answered and waiting again is shown as waiting. */
+export function waitingRows(waiting: AccountWaiting[], answered: AnsweredChange[]): WaitingRow[] {
+  const keys = new Set(waiting.map(changeKey));
+  const rows: WaitingRow[] = waiting.map((item) => ({ key: changeKey(item), item, answered: null }));
+  for (const done of [...answered].sort((a, b) => a.at - b.at)) {
+    const key = changeKey(done.item);
+    if (keys.has(key)) continue;
+    rows.splice(Math.min(done.at, rows.length), 0, { key, item: done.item, answered: done });
+  }
+  return rows;
+}
+
+/** Uses a change from another machine here, or keeps this machine's. The
+    core answers the overview, without the change once answered, also when
+    the change no longer waited. */
+export async function answerChange(item: AccountWaiting, used: boolean) {
+  const key = changeKey(item);
+  const at = waitingRows(chordAccount.overview.waiting, chordAccount.answered).findIndex((row) => row.key === key);
+  chordAccount.error = null;
+  chordAccount.answering = key;
+  try {
+    adoptOverview(
+      used
+        ? await core().accountApprove(item.kind, item.id, item.digest)
+        : await core().accountDecline(item.kind, item.id, item.digest),
+    );
+    chordAccount.answered = [
+      ...chordAccount.answered.filter((done) => changeKey(done.item) !== key),
+      { item, used, at: Math.max(0, at) },
+    ];
+  } catch (error) {
+    chordAccount.error = message(error);
+  } finally {
+    chordAccount.answering = null;
+  }
+}
+
+/** The settings closed: the answered changes leave the list. */
+export function forgetAnswered() {
+  chordAccount.answered = [];
+}
+
+const OFFERED_KEY = "chord.account.offered";
+
+function loadOffered(): string[] {
+  try {
+    const raw = localStorage.getItem(OFFERED_KEY);
+    const parsed: unknown = raw === null ? [] : JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((digest): digest is string => typeof digest === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+/** The changes the offer over the session has not told of yet. Each is
+    told of once; after that the count on the mark and the Chord account
+    tab stays until the list is empty. */
+export function unoffered(overview: AccountOverview): AccountWaiting[] {
+  if (!overview.signedIn) return [];
+  return overview.waiting.filter((item) => !chordAccount.offered.includes(item.digest));
+}
+
+/** The offer was answered: every change it told of is told. Only the
+    digests that still wait are kept. */
+export function offerTold() {
+  const waiting = chordAccount.overview.waiting.map((item) => item.digest);
+  chordAccount.offered = waiting;
+  try {
+    localStorage.setItem(OFFERED_KEY, JSON.stringify(waiting));
+  } catch {
+    // Non-fatal: the offer comes back after a restart.
+  }
+}
+
+/** The offer's "Look at them": the list, on the Chord account page. */
+export function lookAtWaiting() {
+  offerTold();
+  openChordAccount();
+}
+
 /** Test seam. */
 export function reset() {
   chordAccount.overview = signedOut();
@@ -456,4 +569,7 @@ export function reset() {
   chordAccount.keyNotKept = false;
   chordAccount.signOutAsked = false;
   chordAccount.signingOut = false;
+  chordAccount.answered = [];
+  chordAccount.offered = [];
+  chordAccount.answering = null;
 }

@@ -2456,8 +2456,25 @@ export async function installFakeCore(
           return held.overview;
         },
         accountChoose: async () => heldAccount.overview,
-        accountApprove: async () => heldAccount.overview,
-        accountDecline: async () => heldAccount.overview,
+        // An answer takes the change out of the list, as the core does.
+        accountApprove: async (kind: string, id: string, digest: string) => {
+          accountCalls.push(["approve", kind, id, digest]);
+          const waiting = heldAccount.overview.waiting as { kind: string; id: string }[];
+          heldAccount.set({
+            ...heldAccount.overview,
+            waiting: waiting.filter((item) => item.kind !== kind || item.id !== id),
+          });
+          return heldAccount.overview;
+        },
+        accountDecline: async (kind: string, id: string, digest: string) => {
+          accountCalls.push(["decline", kind, id, digest]);
+          const waiting = heldAccount.overview.waiting as { kind: string; id: string }[];
+          heldAccount.set({
+            ...heldAccount.overview,
+            waiting: waiting.filter((item) => item.kind !== kind || item.id !== id),
+          });
+          return heldAccount.overview;
+        },
         accountMetDismiss: async () => heldAccount.overview,
         onAccountChanged: async (handler: (overview: unknown) => void) => {
           heldAccount.handler = handler;

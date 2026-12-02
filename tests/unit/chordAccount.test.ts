@@ -18,6 +18,12 @@ import {
   signIn,
   signOut,
   waitingCount,
+  answerChange,
+  forgetAnswered,
+  lookAtWaiting,
+  offerTold,
+  unoffered,
+  waitingRows,
 } from "$lib/chordAccount.svelte";
 import { settings } from "$lib/settings.svelte";
 
@@ -62,8 +68,18 @@ vi.mock("$lib/core", async (original) => ({
       fake.calls.push(["switch", part, on]);
       return { ...fake.overview, switches: { ...fake.overview.switches, [part]: on } };
     },
+    accountApprove: async (kind: string, id: string, digest: string) => answered("approve", kind, id, digest),
+    accountDecline: async (kind: string, id: string, digest: string) => answered("decline", kind, id, digest),
   }),
 }));
+
+/** The core's answer to a change: the overview without it. */
+function answered(call: string, kind: string, id: string, digest: string): AccountOverview {
+  fake.calls.push([call, kind, id, digest]);
+  if (fake.failing) throw new Error("the record moved on");
+  fake.overview = { ...fake.overview, waiting: fake.overview.waiting.filter((item) => item.kind !== kind || item.id !== id) };
+  return fake.overview;
+}
 
 function signedIn(fields: Partial<AccountOverview> = {}): AccountOverview {
   return {
@@ -293,5 +309,88 @@ describe("the calls", () => {
     await setPart("look", false);
     expect(fake.calls).toEqual([["switch", "look", false]]);
     expect(chordAccount.overview.switches.look).toBe(false);
+  });
+});
+
+describe("the changes waiting for a yes", () => {
+  const change = (id: string, fields: Partial<AccountWaiting> = {}): AccountWaiting => ({
+    kind: "agent",
+    id,
+    name: id,
+    from: null,
+    fromLabel: "Mac mini",
+    at: null,
+    incoming: { title: id },
+    here: null,
+    changed: [],
+    digest: `d-${id}`,
+    ...fields,
+  });
+
+  beforeEach(() => {
+    reset();
+    localStorage.clear();
+    fake.calls = [];
+    fake.failing = false;
+  });
+
+  it("answers a change and keeps it where it stood until the settings close", async () => {
+    fake.overview = signedIn({ waiting: [change("a"), change("b"), change("c")] });
+    adoptOverview(fake.overview);
+    await answerChange(change("b"), true);
+    expect(fake.calls).toEqual([["approve", "agent", "b", "d-b"]]);
+    expect(chordAccount.overview.waiting.map((item) => item.id)).toEqual(["a", "c"]);
+    let rows = waitingRows(chordAccount.overview.waiting, chordAccount.answered);
+    expect(rows.map((row) => [row.item.id, row.answered?.used ?? null])).toEqual([
+      ["a", null],
+      ["b", true],
+      ["c", null],
+    ]);
+    await answerChange(change("a"), false);
+    expect(fake.calls[1]).toEqual(["decline", "agent", "a", "d-a"]);
+    rows = waitingRows(chordAccount.overview.waiting, chordAccount.answered);
+    expect(rows.map((row) => [row.item.id, row.answered?.used ?? null])).toEqual([
+      ["a", false],
+      ["b", true],
+      ["c", null],
+    ]);
+    forgetAnswered();
+    expect(waitingRows(chordAccount.overview.waiting, chordAccount.answered).map((row) => row.item.id)).toEqual(["c"]);
+  });
+
+  it("shows a change answered and waiting again as waiting", () => {
+    const rows = waitingRows([change("a", { digest: "new" })], [{ item: change("a"), used: true, at: 0 }]);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].answered).toBeNull();
+    expect(rows[0].item.digest).toBe("new");
+  });
+
+  it("keeps a change that could not be answered in the list, and says why", async () => {
+    fake.overview = signedIn({ waiting: [change("a")] });
+    adoptOverview(fake.overview);
+    fake.failing = true;
+    await answerChange(change("a"), true);
+    expect(chordAccount.error).toBe("the record moved on");
+    expect(chordAccount.answered).toEqual([]);
+    expect(chordAccount.answering).toBeNull();
+  });
+
+  it("offers each change once, and again for a new one", () => {
+    adoptOverview(signedIn({ waiting: [change("a"), change("b")] }));
+    expect(unoffered(chordAccount.overview).map((item) => item.id)).toEqual(["a", "b"]);
+    offerTold();
+    expect(unoffered(chordAccount.overview)).toEqual([]);
+    expect(JSON.parse(localStorage.getItem("chord.account.offered")!)).toEqual(["d-a", "d-b"]);
+    adoptOverview(signedIn({ waiting: [change("a"), change("c")] }));
+    expect(unoffered(chordAccount.overview).map((item) => item.id)).toEqual(["c"]);
+    lookAtWaiting();
+    expect(unoffered(chordAccount.overview)).toEqual([]);
+    expect(settings.open).toBe(true);
+    expect(settings.chordAccount).toBe(true);
+  });
+
+  it("offers nothing signed out", () => {
+    adoptOverview({ ...SIGNED_OUT, waiting: [change("a")] });
+    expect(unoffered(chordAccount.overview)).toEqual([]);
   });
 });

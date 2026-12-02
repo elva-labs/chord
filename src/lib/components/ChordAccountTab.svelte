@@ -20,10 +20,12 @@
   import Switch from "./Switch.svelte";
   import AccountGlyph from "./AccountGlyph.svelte";
   import AccountPicture from "./AccountPicture.svelte";
+  import AccountWaitingList from "./AccountWaitingList.svelte";
 
   /**
-   * The Settings page of the Chord account: the account card, what syncs
-   * and the account's machines. Signed out it is the card alone, with the
+   * The Settings page of the Chord account: the account card, the changes
+   * from other machines waiting for a yes, what syncs and the account's
+   * machines. Signed out it is the card alone, with the
    * way to sign in. A state with more to it than a line, such as a
    * sign-in that ran out, opens under the card with its way out. Sign out
    * and removing a machine each ask first, in the row they start from.
@@ -175,6 +177,10 @@
       <p class="s-after bad" data-testid="chord-account-error">{chordAccount.error}</p>
     {/if}
   </div>
+
+  {#if overview.signedIn}
+    <AccountWaitingList {now} />
+  {/if}
 
   {#if overview.signedIn && overview.keys === "held"}
     <div class="s-grp" data-testid="chord-account-syncs">

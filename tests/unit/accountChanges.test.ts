@@ -1,0 +1,179 @@
+import { describe, expect, it } from "vitest";
+import type { AccountWaiting } from "$lib/core";
+import {
+  answerWords,
+  answeredWords,
+  happened,
+  offerWords,
+  rowLine,
+  rowName,
+  shown,
+  teamLines,
+  whenWords,
+  withContext,
+  workflowLines,
+} from "$lib/accountChanges";
+
+const NOW = Date.UTC(2026, 11, 2, 12, 0, 0);
+
+function waiting(fields: Partial<AccountWaiting>): AccountWaiting {
+  return {
+    kind: "agent",
+    id: "r1",
+    name: "Reviewer",
+    from: "d1",
+    fromLabel: "Mac mini",
+    at: NOW - 20 * 60_000,
+    incoming: null,
+    here: null,
+    changed: [],
+    digest: "x",
+    ...fields,
+  };
+}
+
+const AGENT = { title: "Reviewer", model: null, effort: null, readsOnly: true };
+const PROMPT_HERE = [
+  "You review a change before it is merged.",
+  "Read the whole diff before you comment.",
+  "Point out style problems as well as bugs.",
+  "End with one line: merge, or what must change first.",
+].join("\n");
+const PROMPT_THERE = [
+  "You review a change before it is merged.",
+  "Read the whole diff before you comment.",
+  "Leave style to the formatter. Point out bugs, missing tests",
+  "and anything that would surprise the next reader.",
+  "End with one line: merge, or what must change first.",
+].join("\n");
+
+const prompt = waiting({
+  here: { ...AGENT, description: PROMPT_HERE },
+  incoming: { ...AGENT, description: PROMPT_THERE },
+  changed: ["description"],
+});
+
+describe("a change's row", () => {
+  it("names what happened, where and when", () => {
+    expect(rowName(prompt)).toBe("Reviewer");
+    expect(rowLine(prompt, NOW)).toBe("Its description changed on Mac mini, 20 minutes ago");
+    const flow = waiting({ kind: "workflow", name: "Ship a release", incoming: { name: "Ship a release" }, at: NOW - 30 * 3_600_000 });
+    expect(rowLine(flow, NOW)).toBe("New on Mac mini, yesterday");
+    expect(rowLine(waiting({ here: AGENT, at: null, fromLabel: null }), NOW)).toBe("Removed on another machine");
+  });
+
+  it("names hooks and plugins, which have no name of their own", () => {
+    const hooks = waiting({ kind: "hooks", id: "main", name: null, incoming: { everywhere: true }, here: { everywhere: false }, changed: ["everywhere"] });
+    expect(happened(hooks)).toBe("on");
+    expect(rowName(hooks)).toBe("Hooks in every project");
+    expect(rowLine(hooks, NOW)).toBe("Turned on from Mac mini, 20 minutes ago");
+    expect(answerWords(hooks)).toEqual({ use: "Turn them on here", keep: "Leave them off" });
+    const plugins = waiting({ kind: "plugins", id: "main", name: null, incoming: { "tools/lint": { on: true } }, here: {}, changed: ["tools/lint"] });
+    expect(rowName(plugins)).toBe("lint");
+    expect(answerWords(plugins)).toEqual({ use: "Turn it on here", keep: "Leave it off" });
+  });
+
+  it("says a removal as removed on that machine", () => {
+    const gone = waiting({ here: AGENT, incoming: null });
+    expect(happened(gone)).toBe("removed");
+    expect(answerWords(gone)).toEqual({ use: "Remove it here", keep: "Keep mine" });
+    expect(answeredWords(gone, false)).toEqual({ line: "Reviewer stays here", sub: "It is gone on Mac mini" });
+  });
+
+  it("says what was kept once answered", () => {
+    expect(answeredWords(prompt, true)).toEqual({ line: "Reviewer uses Mac mini's description", sub: null });
+    expect(answeredWords(prompt, false)).toEqual({ line: "Reviewer stays as it was here", sub: "Mac mini keeps its own" });
+  });
+
+  it("counts time in words", () => {
+    expect(whenWords(NOW, NOW)).toBe("just now");
+    expect(whenWords(NOW - 60_000, NOW)).toBe("a minute ago");
+    expect(whenWords(NOW - 3 * 3_600_000, NOW)).toBe("3 hours ago");
+    expect(whenWords(NOW - 3 * 86_400_000, NOW)).toBe("3 days ago");
+  });
+});
+
+describe("the offer", () => {
+  it("names the machine when every change is from one", () => {
+    const flow = waiting({ kind: "workflow", id: "w", name: "Ship", incoming: { name: "Ship" } });
+    const hooks = waiting({ kind: "hooks", id: "main", name: null, incoming: { everywhere: true }, here: { everywhere: false } });
+    expect(offerWords([prompt, flow, hooks])).toEqual({
+      what: "3 changes from Mac mini wait for you",
+      fact: "An agent's description, a new workflow and hooks turned on. This machine keeps what it had until you say yes.",
+    });
+  });
+
+  it("says other machines when they differ", () => {
+    expect(offerWords([prompt, waiting({ id: "b", fromLabel: "Air" })]).what).toBe(
+      "2 changes from your other machines wait for you",
+    );
+    expect(offerWords([prompt]).what).toBe("A change from Mac mini waits for you");
+  });
+});
+
+describe("what a row opens to", () => {
+  it("shows a prompt's lines taken out and put in, with a little around them", () => {
+    const change = shown(prompt);
+    expect(change.lines.map((line) => line.kind)).toEqual(["ctx", "ctx", "del", "add", "add", "ctx"]);
+    expect(change.facts).toEqual([]);
+    expect(change.note).toBe("Model, effort and files did not change");
+  });
+
+  it("leaves out the kept lines far from a change", () => {
+    const before = "a\nb\nc\nd\ne\nf\ng\nh";
+    const after = "a\nb\nc\nd\ne\nf\ng\nH";
+    expect(withContext(before, after, 1)).toEqual([
+      { kind: "gap", text: "" },
+      { kind: "ctx", text: "g" },
+      { kind: "del", text: "h" },
+      { kind: "add", text: "H" },
+    ]);
+  });
+
+  it("shows a changed model beside the one here", () => {
+    const model = waiting({
+      here: { ...AGENT, description: "x" },
+      incoming: { ...AGENT, description: "x", model: { harness: "claude", model: "opus" } },
+      changed: ["model"],
+    });
+    const change = shown(model);
+    expect(change.lines).toEqual([]);
+    expect(change.facts).toEqual([{ label: "Model", here: "Session's model", incoming: "opus (claude)" }]);
+    expect(change.note).toBe("Effort and files did not change");
+  });
+
+  it("lays a workflow's steps out as lines", () => {
+    const flow = {
+      name: "Ship",
+      orchestrator: { agent: "claude", model: "opus" },
+      steps: [
+        { kind: "work", name: "Build", models: [{ agent: "codex", model: "gpt" }], parallel: 2 },
+        { kind: "review", name: "Check", models: [], backTo: "Build", limit: 3 },
+      ],
+    };
+    expect(workflowLines(flow)).toEqual([
+      "Starts on opus (claude)",
+      "1. Build: work on gpt (codex), 2 at once",
+      "2. Check: review on any model, back to Build at most 3 times",
+    ]);
+    const change = shown(waiting({ kind: "workflow", name: "Ship", incoming: flow }));
+    expect(change.lines.every((line) => line.kind === "add")).toBe(true);
+  });
+
+  it("lays a team out as members and gates", () => {
+    expect(
+      teamLines({ name: "T", members: [{ agent: "Reviewer" }], gates: [{ who: "Reviewer", when: "plan", touches: ["src"] }] }),
+    ).toEqual(["Member: Reviewer", "Gate: Reviewer approves the plan touching src"]);
+  });
+
+  it("lists plugins turned on by id with where they come from", () => {
+    const plugins = waiting({
+      kind: "plugins",
+      name: null,
+      incoming: { "tools/lint": { on: true, location: "https://example.com/tools" } },
+      here: {},
+      changed: ["tools/lint"],
+    });
+    expect(shown(plugins).plugins).toEqual([{ id: "tools/lint", location: "https://example.com/tools" }]);
+  });
+});
