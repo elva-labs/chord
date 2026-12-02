@@ -33,6 +33,11 @@
 //! key so leaves the key pending in the keychain, and the next read of
 //! the account's keys takes it.
 //!
+//! A read of the keys while [`make`] sends leaves the request to it. The
+//! same request sent from another process beside it is applied once; the
+//! one refused finds the rotation settled and the new key in the record,
+//! and answers it as made.
+//!
 //! # Taking it up
 //!
 //! Every other machine learns of the new epoch from the feed or the next
@@ -46,7 +51,10 @@
 
 use zeroize::Zeroizing;
 
-use super::{Error, Keys};
+use std::path::PathBuf;
+use std::sync::{Mutex, PoisonError};
+
+use super::Error;
 use crate::account_api::{self as api, Api};
 use crate::account_crypto::envelope::{open_label, seal_label};
 use crate::account_crypto::keyring::{self, EpochKeys};
@@ -156,6 +164,7 @@ pub fn make(client: &Client, plan: &Plan, take_out: &[Id], now: u64) -> Result<(
     if account != plan.account {
         return Err(api::Error::SessionChanged.into());
     }
+    let _making = Making::start(client.store(), account);
     if record.pending_rotation().is_some() {
         drop(record);
         return match send_pending(&api, client.store(), &account)? {
@@ -219,6 +228,43 @@ pub fn make(client: &Client, plan: &Plan, take_out: &[Id], now: u64) -> Result<(
     }
 }
 
+/// The accounts, each with the folder of the store it is kept in, that a
+/// [`make`] in this process is sending a new key for. A read of the keys
+/// meanwhile leaves the pending rotation to it rather than sending the
+/// same request beside it.
+static MAKING: Mutex<Vec<(PathBuf, Id)>> = Mutex::new(Vec::new());
+
+/// An account in [`MAKING`] for as long as it lives.
+struct Making((PathBuf, Id));
+
+impl Making {
+    fn start(store: &AccountStore, account: Id) -> Self {
+        let entry = (store.home().to_path_buf(), account);
+        MAKING
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(entry.clone());
+        Making(entry)
+    }
+
+    fn under_way(store: &AccountStore, account: &Id) -> bool {
+        MAKING
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .any(|(home, making)| making == account && home == store.home())
+    }
+}
+
+impl Drop for Making {
+    fn drop(&mut self) {
+        let mut making = MAKING.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(at) = making.iter().position(|entry| *entry == self.0) {
+            making.swap_remove(at);
+        }
+    }
+}
+
 /// Where a pending rotation stands once settled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Settled {
@@ -255,8 +301,7 @@ pub(super) fn settle(
             .is_some_and(|trusted| trusted.epoch.checked_add(1) == Some(to));
         if ours && follows {
             let Some(held) = record.epoch_keys() else {
-                record.take_pending_rotation();
-                return Ok(Change::Save(Settled::Dropped));
+                return Err(not_held());
             };
             let mut epochs: Vec<_> = held.iter().cloned().collect();
             let pending = record.take_pending_rotation().expect("looked at above");
@@ -285,23 +330,25 @@ pub(super) fn settle(
 /// Sends `request`, the pending rotation's, and settles it from the
 /// answer. A refusal settles it from the keys read again, and drops it
 /// when they are still the ones it replaces. A failure to reach the
-/// account keeps it pending.
+/// account keeps it pending. When the rotation was settled elsewhere
+/// meanwhile, by the same request sent beside this one, it is
+/// [`Settled::Made`] while the record's key derives the request's ASPK.
 fn send(
     api: &Api,
     store: &AccountStore,
     account: &Id,
     request: &RotateKeys,
 ) -> Result<Settled, Error> {
-    match api.rotate_account_keys(request) {
+    let settled = match api.rotate_account_keys(request) {
         Ok(answer) => {
             if answer.keyring.latest != request.statement.to_epoch
                 || answer.aspk != request.statement.aspk
             {
                 return Err(api::Error::Invalid("keys other than the ones sent").into());
             }
-            settle(store, account, &answer)
+            settle(store, account, &answer)?
         }
-        Err(error) if kept_pending(&error) => Err(error.into()),
+        Err(error) if kept_pending(&error) => return Err(error.into()),
         Err(refused) => {
             let keys = api.account_keys(None)?;
             match settle(store, account, &keys)? {
@@ -310,12 +357,27 @@ fn send(
                         record.take_pending_rotation();
                         Ok::<_, Error>(Change::Save(()))
                     })?;
-                    Err(refused.into())
+                    return Err(refused.into());
                 }
-                settled => Ok(settled),
+                Settled::None if !holds(store, account, request)? => return Err(refused.into()),
+                settled => settled,
             }
         }
+    };
+    if settled == Settled::None && holds(store, account, request)? {
+        return Ok(Settled::Made);
     }
+    Ok(settled)
+}
+
+/// Whether the record's account key derives the ASPK `request` rotates to.
+fn holds(store: &AccountStore, account: &Id, request: &RotateKeys) -> Result<bool, Error> {
+    let record = store
+        .account(account)?
+        .ok_or(store::Error::UnknownAccount)?;
+    Ok(record
+        .key()
+        .is_some_and(|key| key.derive(account).aspk() == request.statement.aspk))
 }
 
 /// Whether a failed rotation request may still have been applied, or may
@@ -365,9 +427,10 @@ pub(super) fn send_pending(
 }
 
 /// Settles the pending rotation against `keys`, read from the account,
-/// sending it again while the account still holds the keys it replaces.
-/// A failure to send leaves it pending for the next read. Answers whether
-/// it was sent and settled, so that `keys` are out of date.
+/// sending it again while the account still holds the keys it replaces
+/// and no [`make`] in this process is sending it. A failure to send
+/// leaves it pending for the next read. Answers whether it was sent and
+/// settled, so that `keys` are out of date.
 pub(super) fn settle_read(
     api: &Api,
     store: &AccountStore,
@@ -375,6 +438,7 @@ pub(super) fn settle_read(
     keys: &AccountKeys,
 ) -> Result<bool, Error> {
     let (settled, sent) = match settle(store, account, keys)? {
+        Settled::Waiting if Making::under_way(store, account) => (Settled::Waiting, false),
         Settled::Waiting => (
             send_pending(api, store, account).unwrap_or(Settled::Waiting),
             true,
@@ -400,35 +464,46 @@ fn relabel_here(api: &Api, store: &AccountStore, account: &Id) {
     relabel(api, account, &device, &keys);
 }
 
+/// What [`take_up`] did with the keys the account holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum TakenUp {
+    /// They are kept.
+    Held,
+    /// They are not newer keys a chain leads to.
+    NotSuch,
+    /// The record moved on while they were opened, and nothing was kept;
+    /// the keys are to be read again.
+    Moved,
+}
+
 /// Takes up the newer keys the account holds when a chain of statements
-/// leads to them from the ASPK this machine trusts: answers [`Keys::Held`]
-/// once they are kept, and `None` when `keys` are not such keys. A machine
-/// a later rotation left out answers that it was removed.
+/// leads to them from the ASPK this machine trusts. A machine a later
+/// rotation left out answers that it was removed.
 pub(super) fn take_up(
     api: &Api,
     store: &AccountStore,
     account: &Id,
     keys: &AccountKeys,
-) -> Result<Option<Keys>, Error> {
+) -> Result<TakenUp, Error> {
     let record = store
         .account(account)?
         .ok_or(store::Error::UnknownAccount)?;
     let (Some(trusted), Some(device), Some(device_keys)) =
         (record.trusted(), record.device(), record.device_keys())
     else {
-        return Ok(None);
+        return Ok(TakenUp::NotSuch);
     };
     if record.key().is_none()
         || record.pending_keys().is_some()
         || record.pending_rotation().is_some()
     {
-        return Ok(None);
+        return Ok(TakenUp::NotSuch);
     }
     let Ok(end) = account_join::trusted_end(&record, account, keys) else {
-        return Ok(None);
+        return Ok(TakenUp::NotSuch);
     };
     if end.epoch <= trusted.epoch {
-        return Ok(None);
+        return Ok(TakenUp::NotSuch);
     }
     let before = *trusted;
     let device = *device;
@@ -453,11 +528,10 @@ pub(super) fn take_up(
         Ok(Change::Save(true))
     })?;
     if !taken {
-        // The record moved on meanwhile: the next read looks again.
-        return Err(api::Error::SessionChanged.into());
+        return Ok(TakenUp::Moved);
     }
     relabel(api, account, &device, &new_keys);
-    Ok(Some(Keys::Held))
+    Ok(TakenUp::Held)
 }
 
 /// Writes this machine's label again under the newest epoch, best effort:

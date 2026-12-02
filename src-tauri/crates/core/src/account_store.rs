@@ -183,6 +183,11 @@ struct Held<'a> {
 }
 
 impl AccountStore {
+    /// The folder the store keeps its files in, which names it.
+    pub(crate) fn home(&self) -> &Path {
+        &self.shared.home
+    }
+
     /// A store over `keychain`, whose calls lock a file in the app's folder
     /// under `home`.
     pub fn new(keychain: impl Keychain + 'static, home: &Path) -> Self {

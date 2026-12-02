@@ -5,7 +5,7 @@ use crate::account_api::fake::{Fake, BASE};
 use crate::account_crypto::device::{certify, verify_certificate, DeviceKeys};
 use crate::account_crypto::key::AccountKey;
 use crate::account_crypto::wire::{Device, Platform};
-use crate::account_keys::ask;
+use crate::account_keys::{ask, Keys};
 use crate::account_store::keychain::MemoryKeychain;
 use crate::scratch::Scratch;
 
@@ -442,4 +442,55 @@ fn a_sealed_key_that_does_not_derive_the_new_aspk_is_refused() {
     let record = mini.record();
     assert_eq!(record.key().unwrap().as_bytes(), keyed.key.as_bytes());
     assert_eq!(record.trusted().unwrap().epoch, 1);
+}
+
+/// Runs `then` once, the moment the rotation request reaches the server
+/// and before it is answered.
+fn on_rotate(server: &Server, then: impl Fn() + Send + Sync + 'static) {
+    let once = std::sync::atomic::AtomicBool::new(false);
+    server.hook(move |sent| {
+        if sent.path().ends_with("/account/keys/rotate")
+            && !once.swap(true, std::sync::atomic::Ordering::SeqCst)
+        {
+            then();
+        }
+    });
+}
+
+#[test]
+fn a_read_while_a_new_key_is_made_leaves_the_sending_to_make() {
+    let (fake, server, keyed) = world();
+    let here = Machine::holder(2, "Studio", &fake, &server, &keyed);
+    let plan = plan(&here.client).unwrap();
+    let api = here.api(&fake);
+    let store = here.store.clone();
+    let read = std::sync::Arc::new(Mutex::new(None));
+    let seen = read.clone();
+    on_rotate(&server, move || {
+        *seen.lock().unwrap() = Some(ask(&api, &store, &account()));
+    });
+
+    make(&here.client, &plan, &[], 2_000).unwrap();
+    assert_eq!(*read.lock().unwrap(), Some(Ok(Keys::Held)));
+    assert_new_key_taken(&here, &server, &keyed);
+}
+
+#[test]
+fn a_new_key_sent_twice_at_once_is_made_for_both() {
+    let (fake, server, keyed) = world();
+    let here = Machine::holder(2, "Studio", &fake, &server, &keyed);
+    let plan = plan(&here.client).unwrap();
+    // Another process sends the same pending rotation beside this one's,
+    // and its request is the one applied.
+    let api = here.api(&fake);
+    let store = here.store.clone();
+    let beside = std::sync::Arc::new(Mutex::new(None));
+    let seen = beside.clone();
+    on_rotate(&server, move || {
+        *seen.lock().unwrap() = Some(send_pending(&api, &store, &account()));
+    });
+
+    make(&here.client, &plan, &[], 2_000).unwrap();
+    assert_eq!(*beside.lock().unwrap(), Some(Ok(Settled::Made)));
+    assert_new_key_taken(&here, &server, &keyed);
 }

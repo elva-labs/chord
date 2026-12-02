@@ -215,8 +215,11 @@ pub fn ask(api: &Api, store: &AccountStore, account: &Id) -> Result<Keys, Error>
                     continue;
                 }
                 return match settle(store, account, keys)? {
-                    Keys::NotHeld(keys) => Ok(new_key::take_up(api, store, account, &keys)?
-                        .unwrap_or(Keys::NotHeld(keys))),
+                    Keys::NotHeld(keys) => match new_key::take_up(api, store, account, &keys)? {
+                        new_key::TakenUp::Held => Ok(Keys::Held),
+                        new_key::TakenUp::NotSuch => Ok(Keys::NotHeld(keys)),
+                        new_key::TakenUp::Moved => continue,
+                    },
                     answer => Ok(answer),
                 };
             }
