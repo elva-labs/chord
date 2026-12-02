@@ -121,8 +121,10 @@ stopped with Escape is "stopped: the user interrupted its turn"; and one
 the agent ended with work still running in the background, a command or
 a call of its tools it put there, says so, quotes their descriptions, and
 says that when it finishes the session takes it up in a turn of its own,
-which a dev server or a watch may never do. Claude Code reports a turn an
-error ended through its hooks. Where nothing reports how a turn ended, as
+which a dev server or a watch may never do. A session whose run could not
+start "failed to start", with the error quoted, and where a line sent to it
+while it started never reached it, the answer says so. Claude Code reports
+a turn an error ended through its hooks. Where nothing reports how a turn ended, as
 when only the agent's idle notice says it is waiting, and the window saw
 that turn begin, the last lines of its screen are read for the lines
 Claude Code itself draws for a usage limit or an API error: the last
