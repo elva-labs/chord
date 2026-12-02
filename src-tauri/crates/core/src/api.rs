@@ -2382,16 +2382,18 @@ impl Core {
     }
 
     /// The user's waiver of a gate of the run the session with this token
-    /// is in, with why. See [`crate::run::waive`].
+    /// is in, with why, on what the window showed of it. See
+    /// [`crate::run::waive`].
     pub fn run_waive(
         &self,
         token: &str,
         gate: i64,
         reason: &str,
+        seen: &crate::run::Seen,
     ) -> Result<crate::run::Waiver, String> {
         let home = self.home.as_deref().ok_or("no home directory")?;
         let lead = crate::run::lead_of(home, token)?.ok_or("That session is in no run.")?;
-        let waiver = crate::run::waive(home, &lead, gate, reason)?;
+        let waiver = crate::run::waive(home, &lead, gate, reason, seen)?;
         self.run_changed(&lead);
         Ok(waiver)
     }
@@ -4631,17 +4633,18 @@ mod tests {
         );
         let recorder = Arc::new(Recorder::default());
         let core = Core::at_home(recorder.clone(), Some(home.to_path_buf()));
-        let gate = core.run_state("rev").unwrap().unwrap().state.gates[0]
-            .gate
-            .id;
-        assert!(core.run_waive("rev", gate, " ").is_err());
-        let waiver = core.run_waive("rev", gate, "Checked it myself.").unwrap();
+        let shown = core.run_state("rev").unwrap().unwrap().state;
+        let (gate, seen) = (shown.gates[0].gate.id, shown.seen());
+        assert!(core.run_waive("rev", gate, " ", &seen).is_err());
+        let waiver = core
+            .run_waive("rev", gate, "Checked it myself.", &seen)
+            .unwrap();
         assert_eq!(waiver.reason, "Checked it myself.");
         let view = core.run_state("lead").unwrap().unwrap();
         assert_eq!(view.state.gates[0].standing, crate::run::Standing::Waived);
         assert!(core.run_end("lead").unwrap());
         assert!(core.run_state("lead").unwrap().is_none());
-        assert!(core.run_waive("lead", gate, "Again.").is_err());
+        assert!(core.run_waive("lead", gate, "Again.", &seen).is_err());
         let heard: Vec<_> = recorder
             .events
             .lock()

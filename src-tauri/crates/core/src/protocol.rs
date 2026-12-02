@@ -441,6 +441,11 @@ struct RunWaiveParams {
     token: String,
     gate: i64,
     reason: String,
+    /// What the window showed of the run when the user was asked why. A
+    /// window that sends none names no folder, and its waiver is refused;
+    /// see [`crate::run::waive`] for what else is checked.
+    #[serde(default)]
+    seen: crate::run::Seen,
 }
 
 #[derive(Deserialize)]
@@ -1188,7 +1193,7 @@ pub fn dispatch(
         }
         "run_waive" => {
             let p: RunWaiveParams = parse(params)?;
-            value(core.run_waive(&p.token, p.gate, &p.reason)?)
+            value(core.run_waive(&p.token, p.gate, &p.reason, &p.seen)?)
         }
         "usage_log" => {
             let p: UsageLogParams = parse(params)?;
