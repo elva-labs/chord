@@ -80,7 +80,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use serde_json::{Map, Value};
 
@@ -336,6 +336,10 @@ pub struct Engine {
     api: Arc<Api>,
     pub(super) local: Arc<dyn Local>,
     halted: AtomicBool,
+    /// Held through setting up the records, by the runner's start and the
+    /// user's choice alike, so the runner does not finish a setup a
+    /// choice is in the middle of.
+    pub(super) setting_up: Mutex<()>,
 }
 
 impl fmt::Debug for Engine {
@@ -794,6 +798,7 @@ impl Engine {
             api,
             local,
             halted: AtomicBool::new(false),
+            setting_up: Mutex::new(()),
         }
     }
 

@@ -156,6 +156,7 @@ impl Engine {
     /// Sets the records up with the account when that has not been done:
     /// see the module's doc.
     pub fn start(&self, now: u64) -> Result<Started, Error> {
+        let _setting_up = self.setting_up();
         if self.folder().peek()?.setup == Setup::Done {
             return Ok(Started::Ready);
         }
@@ -194,6 +195,14 @@ impl Engine {
         Ok(())
     }
 
+    /// Waits for and holds setting up the records, which the runner's
+    /// start and the user's choice each do whole.
+    fn setting_up(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.setting_up
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
     /// What differs between the account's records and this machine's.
     pub fn differing(&self) -> Result<Differences, Error> {
         let parts = self.parts_on()?;
@@ -205,6 +214,7 @@ impl Engine {
     /// and starts syncing them. Answers [`Error::NotChoosing`] when the
     /// records are not waiting for a choice.
     pub fn choose(&self, choice: Choice, names: &Names, now: u64) -> Result<(), Error> {
+        let _setting_up = self.setting_up();
         if self.folder().peek()?.setup != Setup::Choosing {
             return Err(Error::NotChoosing);
         }
