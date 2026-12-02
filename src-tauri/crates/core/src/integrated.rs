@@ -1131,6 +1131,10 @@ pub enum Sending {
     /// A line for the agent that it answers with events alone: done once
     /// it is written.
     Line { line: String },
+    /// A line for the agent, as [`Sending::Line`], that begins what the
+    /// events say, such as a turn: they are taken before the line is
+    /// written, so nothing is sent meanwhile as if the session were idle.
+    Begun { line: String, events: Vec<Event> },
     /// Settled without asking the agent, such as a setting the agent takes
     /// with the next message: the reply, and the events it makes, which go
     /// out before the reply does.
@@ -4188,6 +4192,13 @@ fn request(
                 (None, Some((None, local)))
             }
             Sending::Line { line } => {
+                live.emit(&out);
+                (Some(live.enqueue(line)?), None)
+            }
+            Sending::Begun { line, events } => {
+                for event in events {
+                    machine.tracker.observe(bounded(event), &mut out);
+                }
                 live.emit(&out);
                 (Some(live.enqueue(line)?), None)
             }

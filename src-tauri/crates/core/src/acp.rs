@@ -536,7 +536,7 @@ struct AcpDriver {
     /// The conversation to go on with, where the start resumes one.
     resume: Option<String>,
     /// Whether the conversation has a turn behind it to compact: it is one
-    /// gone on with, or a turn of it ended in this run.
+    /// gone on with, or a turn of it ended done in this run.
     spoken: bool,
     rpc: Rpc<Sent>,
     caps: Caps,
@@ -1570,7 +1570,8 @@ impl AcpDriver {
                 },
             });
         }
-        self.spoken = true;
+        // A turn stopped or failed may have left the agent nothing to keep.
+        self.spoken |= outcome == Outcome::Done;
         out.events.push(Event::TurnEnded {
             outcome,
             error: said,
@@ -1651,13 +1652,20 @@ impl AcpDriver {
             ));
         }
         if !self.spoken {
-            return Err("there is nothing to compact yet".into());
+            return Err(format!("{label} has nothing to compact yet"));
         }
         let prompt = vec![json!({ "type": "text", "text": command })];
         let line = self
             .open_turn(vec![], prompt, true)
             .ok_or("there is no conversation")?;
-        Ok(Sending::Line { line })
+        // The turn is told as it goes, not at the agent's first word, which
+        // may come only once the summary is done.
+        let mut out = Reading::default();
+        self.begin(&mut out);
+        Ok(Sending::Begun {
+            line,
+            events: out.events,
+        })
     }
 
     /// A message as a prompt's content blocks: its text, then its images.

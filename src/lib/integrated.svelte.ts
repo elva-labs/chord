@@ -2129,9 +2129,16 @@ export async function resumeWhole(key: string): Promise<boolean> {
     for it, and false when it could not, saying why. */
 export async function compact(key: string, instructions = ""): Promise<boolean> {
   const link = links.get(key);
-  if (link === undefined || link.handle === null) return false;
+  const session = byKey(key);
+  if (link === undefined || link.handle === null || session === null) return false;
   const words = instructions.trim();
   link.compactError = null;
+  // A run that resumes a conversation nothing was said in has nothing to
+  // compact until a turn of its own is done.
+  if (link.unspoken && !Object.values(link.conversation.turns).some((turn) => turn.messages.length > 0 && turn.outcome === "done")) {
+    link.compactError = `${harnessLabel(session.agent)} has nothing to compact yet`;
+    return false;
+  }
   link.compactAsked = link.conversation.current !== null;
   try {
     await core().integratedCompact(link.handle, words === "" ? undefined : words);

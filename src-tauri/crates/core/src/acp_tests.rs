@@ -655,8 +655,9 @@ fn a_mode_that_runs_commands_unasked_while_the_run_holds_a_push_is_warned_of_onc
 }
 
 /// Antigravity CLI's description says what its driver and records do: a
-/// compact asked of a conversation is refused exactly where
-/// `compacts_when_asked` is false; going back is refused, and the records
+/// compact asked of a conversation with a turn done behind it, which any
+/// agent refuses with none, is refused exactly where `compacts_when_asked`
+/// is false; going back is refused, and the records
 /// give no point to go back to, exactly where `goes_back` is false; and
 /// the commands it lists reach the window exactly where `commands` is
 /// true.
@@ -1155,22 +1156,24 @@ fn refused(sending: Result<Sending, String>) -> String {
 }
 
 /// Asked to compact, the driver sends the agent's own `/compact` alone as
-/// a prompt that opens a turn of its own, which the window is told is a
-/// compaction: never into a running turn, which it would steer, and never
-/// before the conversation has a turn to compact, where the agent takes the
+/// a prompt that opens a turn of its own, told as a compaction as it goes:
+/// never into a running turn, which it would steer, and never before the
+/// conversation has a turn done to compact, where the agent takes the
 /// command as words for the model.
 #[test]
 fn compacting_sends_the_agent_s_own_command_alone_between_turns() {
     let mut driver = driver();
     open(&mut driver);
     let compact = Control::Compact { instructions: None };
-    assert_eq!(
-        refused(driver.control(&compact)),
-        "there is nothing to compact yet"
-    );
+    let nothing = "Antigravity CLI has nothing to compact yet";
+    assert_eq!(refused(driver.control(&compact)), nothing);
+    // A first turn stopped before it was done leaves nothing either.
     driver.message("m1", "hello", &[]).unwrap();
     assert!(refused(driver.control(&compact)).contains("between turns"));
-    driver.read(r#"{"jsonrpc":"2.0","result":{"stopReason":"end_turn"},"id":3}"#);
+    driver.read(r#"{"jsonrpc":"2.0","result":{"stopReason":"cancelled"},"id":3}"#);
+    assert_eq!(refused(driver.control(&compact)), nothing);
+    driver.message("m2", "hello again", &[]).unwrap();
+    driver.read(r#"{"jsonrpc":"2.0","result":{"stopReason":"end_turn"},"id":4}"#);
     let with_words = Control::Compact {
         instructions: Some("keep the plan".into()),
     };
@@ -1179,12 +1182,17 @@ fn compacting_sends_the_agent_s_own_command_alone_between_turns() {
         "Antigravity CLI compacts without instructions"
     );
 
-    let Ok(Sending::Line { line }) = driver.control(&compact) else {
-        panic!("a line");
+    let Ok(Sending::Begun { line, events }) = driver.control(&compact) else {
+        panic!("a line that begins a turn");
     };
+    // The turn and the compaction are told before the agent says anything.
+    assert_eq!(
+        events,
+        [Event::TurnStarted { messages: vec![] }, Event::Compacting]
+    );
     let line: Value = serde_json::from_str(&line).unwrap();
     assert_eq!(line["method"], "session/prompt");
-    assert_eq!(line["id"], 4);
+    assert_eq!(line["id"], 5);
     assert_eq!(
         line["params"],
         json!({"sessionId": "s", "prompt": [{"type": "text", "text": "/compact"}]})
@@ -1196,11 +1204,15 @@ fn compacting_sends_the_agent_s_own_command_alone_between_turns() {
     .events;
     events.extend(
         driver
-            .read(r#"{"jsonrpc":"2.0","result":{"stopReason":"end_turn","usage":{"inputTokens":2995,"outputTokens":280}},"id":4}"#)
+            .read(r#"{"jsonrpc":"2.0","result":{"stopReason":"end_turn","usage":{"inputTokens":2995,"outputTokens":280}},"id":5}"#)
             .events,
     );
-    assert_eq!(events[0], Event::TurnStarted { messages: vec![] });
-    assert_eq!(events[1], Event::Compacting);
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, Event::TurnStarted { .. } | Event::Compacting)),
+        "told once: {events:?}"
+    );
     let compacted = events.iter().position(|event| {
         *event
             == Event::Compacted {
@@ -1221,10 +1233,10 @@ fn compacting_sends_the_agent_s_own_command_alone_between_turns() {
     assert!(compacted.is_some() && compacted < ended, "{events:?}");
 
     // One the agent turns down is a compaction that failed.
-    let Ok(Sending::Line { .. }) = driver.control(&compact) else {
-        panic!("a line");
+    let Ok(Sending::Begun { .. }) = driver.control(&compact) else {
+        panic!("a line that begins a turn");
     };
-    let out = driver.read(r#"{"jsonrpc":"2.0","error":{"code":-32603,"message":"busy"},"id":5}"#);
+    let out = driver.read(r#"{"jsonrpc":"2.0","error":{"code":-32603,"message":"busy"},"id":6}"#);
     assert!(
         out.events
             .iter()
