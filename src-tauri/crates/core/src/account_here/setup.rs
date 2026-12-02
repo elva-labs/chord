@@ -232,6 +232,16 @@ impl AccountHere {
             .map_err(|error| error.to_string())
     }
 
+    /// The account key made here in its written form, while it waits to be
+    /// shown, for the window to show once the operating system has asked
+    /// who is there; none once the user has kept it.
+    pub fn key_to_show(&self) -> Result<Option<Zeroizing<String>>, String> {
+        let inner = &self.inner;
+        let account = inner.account()?;
+        account_keys::show::key_to_show(&inner.wiring()?.store, &account)
+            .map_err(|error| error.to_string())
+    }
+
     /// The user has kept the account key.
     pub fn key_kept(&self) -> Result<Overview, String> {
         let inner = &self.inner;

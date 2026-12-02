@@ -2605,15 +2605,42 @@ async fn account_met_dismiss(
 #[tauri::command]
 async fn account_key_show(core: State<'_, Arc<Core>>) -> Result<Option<String>, String> {
     let core = Arc::clone(&core);
-    blocking(move || account_key::show(core.account()?)).await
+    blocking(move || account_key::show(core.account()?, false)).await
 }
 
-/// Saves the account key to a file the user picks. Answers whether it was
-/// saved.
+/// The account key made here while it waits to be shown, once the
+/// operating system's check passed; null when it did not, or once the
+/// user has kept it.
 #[tauri::command]
-async fn account_key_save(app: AppHandle, core: State<'_, Arc<Core>>) -> Result<bool, String> {
+async fn account_key_first_show(core: State<'_, Arc<Core>>) -> Result<Option<String>, String> {
     let core = Arc::clone(&core);
-    blocking(move || account_key::save(&app, core.account()?)).await
+    blocking(move || account_key::show(core.account()?, true)).await
+}
+
+/// Saves the account key to a file the user picks; with `first`, only the
+/// key made here while it waits to be shown. Answers whether it was saved.
+#[tauri::command]
+async fn account_key_save(
+    app: AppHandle,
+    core: State<'_, Arc<Core>>,
+    first: bool,
+) -> Result<bool, String> {
+    let core = Arc::clone(&core);
+    blocking(move || account_key::save(&app, core.account()?, first)).await
+}
+
+/// Puts the shown account key on the clipboard, concealed where the
+/// system can say so.
+#[tauri::command]
+async fn account_key_copy(app: AppHandle, text: String) -> Result<(), String> {
+    let text = zeroize::Zeroizing::new(text);
+    blocking(move || account_key::copy(&app, &text)).await
+}
+
+/// Takes the copied account key off the clipboard if it is still there.
+#[tauri::command]
+async fn account_key_copy_end(app: AppHandle) -> Result<(), String> {
+    blocking(move || account_key::end_copy(&app, None)).await
 }
 
 #[tauri::command]
@@ -3249,7 +3276,10 @@ pub fn run() {
             account_reopen,
             account_met_dismiss,
             account_key_show,
+            account_key_first_show,
             account_key_save,
+            account_key_copy,
+            account_key_copy_end,
             account_key_kept,
             account_join_key,
             account_pair_start,

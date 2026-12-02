@@ -3,8 +3,20 @@
 //!
 //! On macOS every showing asks for the user's password or Touch ID
 //! (LocalAuthentication's device owner policy). Saving the key to a file
-//! asks again unless the last answer is under a minute old. Elsewhere no
-//! such check is made yet and the key shows at once.
+//! asks again unless the last answer is under a minute old. A machine with
+//! no password set has nothing to ask, and the key shows at once; any
+//! other reason the policy cannot be asked refuses. Elsewhere no such
+//! check is made yet and the key shows at once.
+//!
+//! The key made here while it waits to be shown is handed out through the
+//! core's shown-once mark, so that once the user has kept it the setting
+//! up never shows it again; the account key group shows it whatever the
+//! mark says.
+//!
+//! A copied key is marked concealed on macOS, so that clipboard history
+//! tools pass it over. It is taken off the clipboard when the window hides
+//! it, and at the latest a minute after it was copied, if the clipboard
+//! still holds it.
 
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -45,9 +57,17 @@ fn ask_owner(reason: &str) -> Result<bool, String> {
     let (send, receive) = std::sync::mpsc::channel::<bool>();
     let context = unsafe { LAContext::new() };
     let policy = LAPolicy::DeviceOwnerAuthentication;
-    if unsafe { context.canEvaluatePolicy_error(policy) }.is_err() {
-        // No password is set on the machine: nothing can be asked.
-        return Ok(true);
+    if let Err(error) = unsafe { context.canEvaluatePolicy_error(policy) } {
+        // LAErrorPasscodeNotSet: no password is set, so nothing can be
+        // asked.
+        const PASSCODE_NOT_SET: isize = -5;
+        if error.code() == PASSCODE_NOT_SET {
+            return Ok(true);
+        }
+        return Err(format!(
+            "the system cannot ask who is at the machine: {}",
+            error.localizedDescription()
+        ));
     }
     let reply = RcBlock::new(move |passed: Bool, _error: *mut NSError| {
         let _ = send.send(passed.as_bool());
@@ -65,20 +85,36 @@ fn ask_owner(_reason: &str) -> Result<bool, String> {
 }
 
 /// The account key in its written form once the user passed the check;
-/// none when they did not or this machine holds no key.
-pub fn show(account: &chord_core::account_here::AccountHere) -> Result<Option<String>, String> {
+/// none when they did not or this machine holds no key. With `first`, only
+/// the key made here while it waits to be shown.
+pub fn show(
+    account: &chord_core::account_here::AccountHere,
+    first: bool,
+) -> Result<Option<String>, String> {
     if !ask_owner("show your Chord account key")? {
         return Ok(None);
     }
     note_answer();
-    Ok(account.key_text()?.map(|text| text.to_string()))
+    Ok(key(account, first)?.map(|text| text.to_string()))
 }
 
-/// Saves the account key to a file the user picks. Answers whether it was
-/// saved.
+fn key(
+    account: &chord_core::account_here::AccountHere,
+    first: bool,
+) -> Result<Option<Zeroizing<String>>, String> {
+    if first {
+        account.key_to_show()
+    } else {
+        account.key_text()
+    }
+}
+
+/// Saves the account key to a file the user picks. With `first`, only the
+/// key made here while it waits to be shown. Answers whether it was saved.
 pub fn save(
     app: &AppHandle,
     account: &chord_core::account_here::AccountHere,
+    first: bool,
 ) -> Result<bool, String> {
     use tauri_plugin_dialog::DialogExt;
     if !answered_lately() {
@@ -87,7 +123,7 @@ pub fn save(
         }
         note_answer();
     }
-    let Some(text) = account.key_text()? else {
+    let Some(text) = key(account, first)? else {
         return Ok(false);
     };
     let Some(path) = app
@@ -113,6 +149,113 @@ pub fn save(
     Ok(true)
 }
 
+/// How long a copied key stays on the clipboard at most.
+const COPY_HOLDS: Duration = Duration::from_secs(60);
+
+/// What was copied, to tell whether the clipboard still holds it: the
+/// pasteboard's change count on macOS, the text elsewhere. Each copy has
+/// a number, so a later copy is not cleared by an earlier one's timer.
+struct Copied {
+    number: u64,
+    #[cfg(target_os = "macos")]
+    change_count: isize,
+    #[cfg(not(target_os = "macos"))]
+    text: Zeroizing<String>,
+}
+
+static COPIED: Mutex<Option<Copied>> = Mutex::new(None);
+static COPIES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Puts `text`, the account key the window shows, on the clipboard, and
+/// takes it off again after [`COPY_HOLDS`] if it is still there.
+pub fn copy(app: &AppHandle, text: &str) -> Result<(), String> {
+    let number = COPIES.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+    let copied = put_on_clipboard(app, text, number)?;
+    if let Ok(mut held) = COPIED.lock() {
+        *held = Some(copied);
+    }
+    let app = app.clone();
+    let _ = std::thread::Builder::new()
+        .name("account-key-copy".into())
+        .spawn(move || {
+            std::thread::sleep(COPY_HOLDS);
+            let _ = end_copy(&app, Some(number));
+        });
+    Ok(())
+}
+
+/// Takes the copied key off the clipboard if the clipboard still holds
+/// it; with `number`, only that copy's.
+pub fn end_copy(app: &AppHandle, number: Option<u64>) -> Result<(), String> {
+    let copied = {
+        let Ok(mut held) = COPIED.lock() else {
+            return Ok(());
+        };
+        if number.is_some_and(|number| held.as_ref().is_some_and(|c| c.number != number)) {
+            return Ok(());
+        }
+        held.take()
+    };
+    match copied {
+        Some(copied) => clear_if_held(app, &copied),
+        None => Ok(()),
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn put_on_clipboard(_app: &AppHandle, text: &str, number: u64) -> Result<Copied, String> {
+    use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString};
+    use objc2_foundation::{NSArray, NSString};
+
+    let board = NSPasteboard::generalPasteboard();
+    let concealed = NSString::from_str("org.nspasteboard.ConcealedType");
+    let string_type: &NSString = unsafe { NSPasteboardTypeString };
+    let types = NSArray::from_slice(&[string_type, &*concealed]);
+    board.clearContents();
+    unsafe { board.declareTypes_owner(&types, None) };
+    let put = board.setString_forType(&NSString::from_str(text), string_type);
+    let marked = board.setString_forType(&NSString::from_str(""), &concealed);
+    if !put || !marked {
+        return Err("the clipboard did not take the key".to_string());
+    }
+    Ok(Copied {
+        number,
+        change_count: board.changeCount(),
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn clear_if_held(_app: &AppHandle, copied: &Copied) -> Result<(), String> {
+    use objc2_app_kit::NSPasteboard;
+    let board = NSPasteboard::generalPasteboard();
+    if board.changeCount() == copied.change_count {
+        board.clearContents();
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn put_on_clipboard(app: &AppHandle, text: &str, number: u64) -> Result<Copied, String> {
+    use tauri_plugin_clipboard_manager::ClipboardExt;
+    app.clipboard()
+        .write_text(text.to_string())
+        .map_err(|error| error.to_string())?;
+    Ok(Copied {
+        number,
+        text: Zeroizing::new(text.to_string()),
+    })
+}
+
+#[cfg(not(target_os = "macos"))]
+fn clear_if_held(app: &AppHandle, copied: &Copied) -> Result<(), String> {
+    use tauri_plugin_clipboard_manager::ClipboardExt;
+    let held = app.clipboard().read_text().map(Zeroizing::new);
+    if held.is_ok_and(|held| *held == *copied.text) {
+        app.clipboard().clear().map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
 /// Writes `bytes` to `path`, readable by the user alone where the system
 /// has such permissions.
 fn write_private(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -125,6 +268,12 @@ fn write_private(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
         options.mode(0o600);
     }
     let mut file = options.open(path)?;
+    // A file that was there keeps its mode through the open: set it.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    }
     file.write_all(bytes)?;
     file.sync_all()
 }
