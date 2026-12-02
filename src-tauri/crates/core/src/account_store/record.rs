@@ -65,6 +65,9 @@ mod tag {
     /// The device ids of pending registrations a later one replaced, still
     /// to be deleted. Absent for none.
     pub const SUPERSEDED: u8 = 17;
+    /// The display name of the profile, beside [`PROFILE`]. Absent for
+    /// none.
+    pub const PROFILE_NAME: u8 = 18;
 }
 
 /// The length of a retired entry before its epoch keys.
@@ -267,6 +270,9 @@ pub(super) fn encode_account(account: &Account) -> Zeroizing<Vec<u8>> {
             value.extend_from_slice(part.as_bytes());
         }
         fields.push((tag::PROFILE, value));
+        if let Some(name) = profile.name.as_deref().filter(|name| !name.is_empty()) {
+            fields.push((tag::PROFILE_NAME, Zeroizing::new(name.as_bytes().to_vec())));
+        }
     }
     if account.key_unshown {
         fields.push((tag::KEY_UNSHOWN, Zeroizing::new(Vec::new())));
@@ -319,6 +325,7 @@ pub(super) fn encode_account(account: &Account) -> Zeroizing<Vec<u8>> {
 pub(super) fn decode_account(expected: &Id, bytes: &[u8]) -> Result<Account, Unreadable> {
     let mut account = Account::empty(*expected);
     let (mut named, mut seen) = (false, false);
+    let mut profile_name = None;
     for (tag, value) in decode(ACCOUNT, bytes)? {
         match tag {
             tag::PENDING_DEVICE => {
@@ -399,7 +406,15 @@ pub(super) fn decode_account(expected: &Id, bytes: &[u8]) -> Result<Account, Unr
                 if !rest.is_empty() {
                     return Err(Unreadable::Corrupt);
                 }
-                account.profile = Some(Profile { login, picture });
+                account.profile = Some(Profile {
+                    login,
+                    picture,
+                    name: None,
+                });
+            }
+            tag::PROFILE_NAME => {
+                let name = std::str::from_utf8(value).map_err(|_| Unreadable::Corrupt)?;
+                profile_name = (!name.is_empty()).then(|| name.to_string());
             }
             tag::KEY_UNSHOWN => {
                 if !value.is_empty() {
@@ -445,6 +460,9 @@ pub(super) fn decode_account(expected: &Id, bytes: &[u8]) -> Result<Account, Unr
             }
             other => account.unknown.push((other, secret(value))),
         }
+    }
+    if let Some(profile) = &mut account.profile {
+        profile.name = profile_name;
     }
     let newest = [
         account.trusted.map(|end| end.epoch),

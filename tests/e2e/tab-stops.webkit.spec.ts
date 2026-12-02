@@ -545,7 +545,8 @@ test("reaches the terminal panel's own controls before its shell", async ({ page
   await page.keyboard.press(`${MOD}+J`);
   await expect(page.getByTestId("terminal-row")).toHaveCount(1);
   await page.locator(TREE).focus();
-  expect(await walk(page, "Tab", 7)).toEqual([
+  expect(await walk(page, "Tab", 8)).toEqual([
+    "account-mark",
     "Resize the terminal",
     "new-terminal",
     "split-terminal",
@@ -678,9 +679,11 @@ for (const platform of PLATFORMS)
     await expect(page.getByTestId("unfold-sessions")).toBeDisabled();
     await page.getByTestId("start-chat").focus();
     // Once round the window: the agent pane alone, its header then its
-    // body, with no sessions and no search. Past the last stop the
-    // browser's own window has the keyboard for one press.
+    // body, with no sessions and no search. The Chord account's mark at
+    // the status bar's end is the last stop; past it the browser's own
+    // window has the keyboard for one press.
     const round = [
+      "account-mark",
       null,
       ...platform.menu,
       "toggle-right",

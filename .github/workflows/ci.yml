@@ -92,26 +92,37 @@ jobs:
       - run: npm run test:unit
 
   # The browser tests take a quarter of an hour on one runner, so they run
-  # as four parts side by side, each a share of the same suite.
+  # as four parts side by side, each a share of the same suite. They run in
+  # the Playwright image, which carries the browsers and their system
+  # libraries, so nothing is fetched from an apt mirror. The image tag must
+  # equal the Playwright version package-lock.json resolves; the first step
+  # fails when they differ, so bump the tag with @playwright/test.
   browser:
     name: Browser tests (${{ matrix.part }} of 4)
     runs-on: ubuntu-24.04
     timeout-minutes: 40
+    container:
+      image: mcr.microsoft.com/playwright:v1.65.1-noble
+      options: --init --ipc=host
     strategy:
       fail-fast: false
       matrix:
         part: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v7
+      - name: Image matches the locked Playwright version
+        run: |
+          locked=$(node -p "require('./package-lock.json').packages['node_modules/playwright-core'].version")
+          image=$(grep -oE 'mcr.microsoft.com/playwright:v[0-9.]+' .github/workflows/ci.yml | head -1 | sed 's/.*:v//')
+          if [ "$locked" != "$image" ]; then
+            echo "::error::package-lock.json resolves Playwright $locked but the browser job runs image v$image. Change the image tag in this job to v$locked-noble."
+            exit 1
+          fi
       - uses: actions/setup-node@v7
         with:
           node-version: 26
           cache: npm
       - run: npm ci
-      - name: Fail fast on a hung apt mirror
-        run: scripts/apt-fail-fast.sh
-      - run: npx playwright install --with-deps chromium webkit
-        timeout-minutes: 10
       - run: npm run test:e2e -- --shard=${{ matrix.part }}/4
         env:
           CI: true

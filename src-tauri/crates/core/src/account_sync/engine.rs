@@ -80,7 +80,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use serde_json::{Map, Value};
 
@@ -197,6 +197,9 @@ pub enum Error {
     /// Nothing of that kind, id and digest waits for approval: it was
     /// approved, declined or changed since.
     NotWaiting,
+    /// An answer to a change that waited can no longer be taken back: the
+    /// change or this machine's copy moved since.
+    NotAnswered,
     /// [`Engine::halt`] was called.
     Halted,
     /// The machine does not hold the account's epoch 1 key, which named
@@ -232,6 +235,7 @@ impl fmt::Display for Error {
             ),
             Error::NotChoosing => f.write_str("the account's records are not waiting for a choice"),
             Error::NotWaiting => f.write_str("that change no longer waits for approval"),
+            Error::NotAnswered => f.write_str("that answer can no longer be taken back"),
             Error::Halted => f.write_str("syncing was stopped"),
             Error::NoFirstKey => f.write_str("this machine does not hold the account's first key"),
             Error::StyleTooLarge => write!(
@@ -332,6 +336,10 @@ pub struct Engine {
     api: Arc<Api>,
     pub(super) local: Arc<dyn Local>,
     halted: AtomicBool,
+    /// Held through setting up the records, by the runner's start and the
+    /// user's choice alike, so the runner does not finish a setup a
+    /// choice is in the middle of.
+    pub(super) setting_up: Mutex<()>,
 }
 
 impl fmt::Debug for Engine {
@@ -790,6 +798,7 @@ impl Engine {
             api,
             local,
             halted: AtomicBool::new(false),
+            setting_up: Mutex::new(()),
         }
     }
 

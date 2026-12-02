@@ -525,7 +525,7 @@ window does not follow, so a Codex session shows none either.
 
 ## Accounts
 
-With accounts named in the [settings](settings.md#accounts), a project
+With accounts named in the [settings](settings.md#agent-accounts), a project
 runs under one of them, and its header carries the account's name as a tag
 when that is not the harnesses' own. A new session's line in the palette
 then names the account it starts under, and Change asks for the account

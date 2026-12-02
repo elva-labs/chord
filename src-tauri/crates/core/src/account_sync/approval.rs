@@ -26,6 +26,15 @@
 //! What waited for the record before the change no longer waits. Declining
 //! keeps this machine's item and writes nothing; once the user changes
 //! the thing here, this machine's item is written over the account's.
+//!
+//! An answer can be taken back with [`Engine::reopen`] while nothing has
+//! moved since: the record is at the version answered, nothing newer
+//! waits for it, the answer still stands, and after an approval this
+//! machine still holds what was laid.
+//! The change then waits again under the same digest, and after an
+//! approval this machine holds what it held before.
+
+use std::collections::BTreeMap;
 
 use serde_json::{json, Value};
 
@@ -55,6 +64,47 @@ pub struct Waiting {
     pub changed: Vec<String>,
     /// What approving or declining names.
     pub digest: String,
+}
+
+/// A change that waited and was answered here, as [`Engine::approve`] and
+/// [`Engine::decline`] answer it, which [`Engine::reopen`] puts back to
+/// waiting.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Answered {
+    kind: &'static str,
+    id: String,
+    digest: String,
+    /// The record's version when it was answered.
+    version: u64,
+    /// What waited, as its file held it.
+    waiting: Value,
+    /// The record's `seen`, `approved` and `declined` before the answer.
+    seen: BTreeMap<String, Value>,
+    approved: Option<String>,
+    declined: Option<String>,
+    default_gone: Option<String>,
+    /// For an approval, the thing as this machine held it before it was
+    /// laid, and as laid.
+    laid: Option<(Option<Fields>, Option<Fields>)>,
+}
+
+impl Answered {
+    pub fn kind(&self) -> &str {
+        self.kind
+    }
+
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub fn digest(&self) -> &str {
+        &self.digest
+    }
+
+    /// Whether the change was approved rather than declined.
+    pub fn approved(&self) -> bool {
+        self.laid.is_some()
+    }
 }
 
 /// What [`decide`] came to for a record.
@@ -337,14 +387,15 @@ impl Engine {
         Ok(waiting)
     }
 
-    /// The record of `kind` and `id` that waits with `digest`, as kept.
+    /// The record of `kind` and `id` that waits with `digest`, and its
+    /// file as kept.
     fn waiting_one(
         &self,
         locked: &Locked,
         kind: &str,
         id: &str,
         digest: &str,
-    ) -> Result<&'static Kind, Error> {
+    ) -> Result<(&'static Kind, Value), Error> {
         let kind = kinds::find(kind)
             .filter(|kind| kind.approval)
             .ok_or(Error::NotWaiting)?;
@@ -358,22 +409,48 @@ impl Engine {
         if waiting.get("digest").and_then(Value::as_str) != Some(digest) {
             return Err(Error::NotWaiting);
         }
-        Ok(kind)
+        Ok((kind, waiting))
+    }
+
+    /// What answering the record `id` of `kind` that waits as `waiting`
+    /// takes the place of, in `state` as it was before the answer.
+    fn answered(
+        state: &State,
+        kind: &'static Kind,
+        id: &str,
+        digest: &str,
+        waiting: Value,
+    ) -> Answered {
+        let mirror = state.mirror(kind.kind, id).cloned().unwrap_or_default();
+        Answered {
+            kind: kind.kind,
+            id: id.to_string(),
+            digest: digest.to_string(),
+            version: mirror.version,
+            waiting,
+            seen: mirror.seen,
+            approved: mirror.approved,
+            declined: mirror.declined,
+            default_gone: state.default_gone.clone(),
+            laid: None,
+        }
     }
 
     /// Lays the record of `kind` and `id` that waits with `digest` over
     /// this machine, and keeps its digest as approved. Answers
     /// [`Error::NotWaiting`] when nothing of that digest waits, as when a
     /// newer version arrived since or this machine changed the thing.
-    pub fn approve(&self, kind: &str, id: &str, digest: &str, now: u64) -> Result<(), Error> {
+    /// Answers what [`reopen`](Self::reopen) takes back.
+    pub fn approve(&self, kind: &str, id: &str, digest: &str, now: u64) -> Result<Answered, Error> {
         let mut locked = self.folder().lock()?;
-        let kind = self.waiting_one(&locked, kind, id, digest)?;
+        let (kind, waiting) = self.waiting_one(&locked, kind, id, digest)?;
+        let mut answered = Self::answered(&locked.state, kind, id, digest, waiting);
         let device = self.this_device()?;
         let ids = self.ids()?;
         let base = locked.state.clone();
         let style = self.local.style().ok();
         let plugins = self.local.plugins();
-        let mut outcome: Option<(super::state::State, Option<Lay>)> = None;
+        let mut outcome: Option<(super::state::State, Option<Lay>, Option<Fields>)> = None;
         let mut superseded = false;
         let written = self
             .local
@@ -413,7 +490,7 @@ impl Engine {
                     Some(Lay::Settings(change)) => change.clone(),
                     _ => json!({}),
                 };
-                outcome = Some((state, laid));
+                outcome = Some((state, laid, item_here.cloned()));
                 Ok(change)
             })
             .map_err(|why| {
@@ -423,7 +500,7 @@ impl Engine {
                     Error::Settings(why)
                 }
             })?;
-        let Some((mut state, laid)) = outcome else {
+        let Some((mut state, laid, before)) = outcome else {
             return Err(Error::NotWaiting);
         };
         if let Some(other) = &laid {
@@ -433,6 +510,7 @@ impl Engine {
         }
         let after = self.here_with(written, true);
         let item = items::items(kind, &after, &ids).and_then(|items| items.get(id).cloned());
+        answered.laid = Some((before, item.clone()));
         let mirror = state.mirror_mut(kind.kind, id);
         mirror.seen = item.unwrap_or_default().into_iter().collect();
         mirror.approved = Some(digest.to_string());
@@ -440,17 +518,122 @@ impl Engine {
         locked.drop_pending(kind.kind, id)?;
         locked.state = state;
         locked.save()?;
-        Ok(())
+        Ok(answered)
     }
 
     /// Declines the record of `kind` and `id` that waits with `digest`:
     /// this machine keeps its own item, and that version is not asked
-    /// about again.
-    pub fn decline(&self, kind: &str, id: &str, digest: &str) -> Result<(), Error> {
+    /// about again. Answers what [`reopen`](Self::reopen) takes back.
+    pub fn decline(&self, kind: &str, id: &str, digest: &str) -> Result<Answered, Error> {
         let mut locked = self.folder().lock()?;
-        let kind = self.waiting_one(&locked, kind, id, digest)?;
+        let (kind, waiting) = self.waiting_one(&locked, kind, id, digest)?;
+        let answered = Self::answered(&locked.state, kind, id, digest, waiting);
         locked.state.mirror_mut(kind.kind, id).declined = Some(digest.to_string());
         locked.drop_pending(kind.kind, id)?;
+        locked.save()?;
+        Ok(answered)
+    }
+
+    /// Puts a change answered with [`approve`](Self::approve) or
+    /// [`decline`](Self::decline) back to waiting under the same digest,
+    /// and after an approval lays back what this machine held before.
+    /// Answers [`Error::NotAnswered`] when anything moved since: a newer
+    /// version arrived, the answer was replaced, or this machine changed
+    /// the thing.
+    pub fn reopen(&self, answered: &Answered, now: u64) -> Result<(), Error> {
+        let mut locked = self.folder().lock()?;
+        let kind = kinds::find(answered.kind)
+            .filter(|kind| kind.approval)
+            .ok_or(Error::NotAnswered)?;
+        let id = answered.id.as_str();
+        if !switched_on(&locked.state, kind.part) || locked.state.setup != Setup::Done {
+            return Err(Error::NotAnswered);
+        }
+        let stands = locked.state.mirror(kind.kind, id).is_some_and(|mirror| {
+            let answer = if answered.approved() {
+                &mirror.approved
+            } else {
+                &mirror.declined
+            };
+            mirror.version == answered.version
+                && !mirror.deleting
+                && answer.as_deref() == Some(answered.digest.as_str())
+        });
+        if !stands || self.folder().waiting(kind.kind, id).is_some() {
+            return Err(Error::NotAnswered);
+        }
+        let mut state = locked.state.clone();
+        if let Some((before, laid_then)) = &answered.laid {
+            let device = self.this_device()?;
+            let ids = self.ids()?;
+            let base = locked.state.clone();
+            let style = self.local.style().ok();
+            let plugins = self.local.plugins();
+            let mut outcome: Option<(State, Option<Lay>)> = None;
+            let mut moved = false;
+            self.local
+                .update(&mut |current, stored| {
+                    if base.settings_file && !stored {
+                        return Err("the settings file is missing".into());
+                    }
+                    let here = items::Here {
+                        settings: current.clone(),
+                        stored,
+                        style: style.clone(),
+                        plugins: plugins.clone(),
+                    };
+                    let items_here = items::items(kind, &here, &ids);
+                    if items::item_of(&items_here, id) != laid_then.as_ref() {
+                        moved = true;
+                        return Err("changed here".into());
+                    }
+                    let mut state = base.clone();
+                    engine::stamp(&mut state, &here, &ids, device, now, &|_, _| false);
+                    let mut laid = items::lay(kind, &here, &ids, id, before.as_ref())?;
+                    if let (Some(Lay::Settings(change)), true) =
+                        (&mut laid, kind.shape == kinds::Shape::Workflow)
+                    {
+                        let gone = &mut state.default_gone;
+                        items::follow_default(
+                            &here.settings,
+                            &ids,
+                            id,
+                            before.as_ref(),
+                            change,
+                            gone,
+                        );
+                    }
+                    let change = match &laid {
+                        Some(Lay::Settings(change)) => change.clone(),
+                        _ => json!({}),
+                    };
+                    outcome = Some((state, laid));
+                    Ok(change)
+                })
+                .map_err(|why| {
+                    if moved {
+                        Error::NotAnswered
+                    } else {
+                        Error::Settings(why)
+                    }
+                })?;
+            let Some((laid_state, laid)) = outcome else {
+                return Err(Error::NotAnswered);
+            };
+            if let Some(other) = &laid {
+                if !self.lay_other(other, style.as_deref(), plugins.as_deref()) {
+                    return Err(Error::NotAnswered);
+                }
+            }
+            state = laid_state;
+            state.default_gone = answered.default_gone.clone();
+        }
+        let mirror = state.mirror_mut(kind.kind, id);
+        mirror.seen = answered.seen.clone();
+        mirror.approved = answered.approved.clone();
+        mirror.declined = answered.declined.clone();
+        locked.keep_pending(kind.kind, id, &answered.waiting)?;
+        locked.state = state;
         locked.save()?;
         Ok(())
     }

@@ -232,7 +232,10 @@ test("reaches the bar by Tab before the terminal panel, with the panel open", as
   expect(await focused(page)).toBe("account-group");
   expect(walked).not.toContain("new-terminal");
   expect(walked).not.toContain("Terminal input");
-  // Then the panel, its own controls before its shell.
+  // Then the Chord account's mark at the bar's end, then the panel, its
+  // own controls before its shell.
+  await page.keyboard.press("Tab");
+  expect(await focused(page)).toBe("account-mark");
   await page.keyboard.press("Tab");
   expect(await label(page)).toBe("Resize the terminal");
   await page.keyboard.press("Tab");
@@ -267,6 +270,9 @@ test("says so when the bar has nothing to reach", async ({ page }) => {
   await installFakeCore(page, { open: [PROJECT] });
   await page.goto("/");
   await expect(page.locator("section[data-pane='agent']")).toBeVisible();
+  // The dev build always shows the Chord account's mark; a build without
+  // the account has no mark.
+  await page.getByTestId("account-mark").evaluate((mark) => mark.remove());
   await page.keyboard.press(`${MOD}+5`);
   await expect(page.getByTestId("flash-readout")).toHaveText("Nothing to change in the status bar");
 });

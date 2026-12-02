@@ -67,9 +67,13 @@ A team names the agents a lead may call and the gates their work passes: which a
 
 What Chord found on the machine: Claude Code, Codex and Antigravity CLI, one of which it needs, and git, each looked for on the login shell's PATH with its version, and whether each agent is signed in. An Antigravity CLI too old for Chord's conversations says so. What is missing shows how to install it, and Check again reads the shell afresh, so a program installed meanwhile is found. A session that cannot start for want of its agent links here. The same checks open in the welcome at the first launch, and at a later one that finds no agent; Show welcome opens it again, and About opens from the app menu, or the menu button on Windows and Linux. Nothing the checks do spends usage or reaches the network. See [setup](reference/settings.md#setup).
 
-## Accounts
+## Chord account
 
-An account is a separate login: a directory of its own for each harness, such as `~/.claude-work` for Claude Code and `~/.codex-work` for Codex. Naming an account logs nothing in. Run the harness once in a terminal with `CLAUDE_CONFIG_DIR` or `CODEX_HOME` set to the directory, and it asks for a login and keeps it there. Each project then runs under the account chosen for it. Antigravity CLI always runs on the login of your own home, whatever the account. See [accounts](reference/settings.md#accounts).
+An optional account, signed in with GitHub, that keeps your look, agents and preferences in step on every machine you sign in on, encrypted on the machine before they leave it. It shows only in a development build and in a build made with `VITE_CHORD_ACCOUNT=1`. The Chord account tab, at the foot of the Settings sidebar, holds the account, the changes from other machines that wait for your yes, a switch for each part of what syncs and the account's machines; the mark at the right end of the status bar shows where the sync stands. See [Chord account](reference/settings.md#chord-account).
+
+## Agent accounts
+
+An agent account is a separate login: a directory of its own for each harness, such as `~/.claude-work` for Claude Code and `~/.codex-work` for Codex. Naming an account logs nothing in. Run the harness once in a terminal with `CLAUDE_CONFIG_DIR` or `CODEX_HOME` set to the directory, and it asks for a login and keeps it there. Each project then runs under the account chosen for it. Antigravity CLI always runs on the login of your own home, whatever the account. See [agent accounts](reference/settings.md#agent-accounts).
 
 ## Plugins
 

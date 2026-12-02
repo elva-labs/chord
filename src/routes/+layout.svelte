@@ -30,6 +30,7 @@
   import { loadHooks, startChecks } from "$lib/hook.svelte";
   import { followSettings } from "$lib/preferences.svelte";
   import { loadUserStyles } from "$lib/userStyles.svelte";
+  import { followChordAccount } from "$lib/chordAccount.svelte";
   import { loadLayout } from "$lib/layout.svelte";
   import { loadCompact } from "$lib/compact.svelte";
   import { loadWrap } from "$lib/wrap.svelte";
@@ -85,6 +86,12 @@
       if (closed) stop();
       else stopSettings = stop;
     });
+    // The Chord account, as the core tells it.
+    let stopAccount = () => {};
+    void followChordAccount().then((stop) => {
+      if (closed) stop();
+      else stopAccount = stop;
+    });
     // The sessions that were open come back into the projects on this
     // machine, and only then are the folders asked for from outside opened
     // in front. A project on another machine brings its sessions back when
@@ -115,6 +122,7 @@
     return () => {
       closed = true;
       stopSettings();
+      stopAccount();
       stopStops();
       stopStray();
       stopMoves();
