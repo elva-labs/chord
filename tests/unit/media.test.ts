@@ -1443,6 +1443,22 @@ describe("the HTML a reply may draw", () => {
     expect(box.querySelector("a[href] + .goes")?.textContent).toBe(" (https://evil.example)");
   });
 
+  it("leaves out a comment, such as the marker Antigravity CLI ends a finished goal with", () => {
+    for (const [markdown, shown] of [
+      ["done\n<!-- GOAL_COMPLETE -->", "done"],
+      ["done\n\n<!-- GOAL_COMPLETE -->", "done"],
+      ["before <!-- a > b --> after", "before  after"],
+      ["<b>kept</b><!-- gone -->", "kept"],
+    ]) {
+      expect(drawn(markdown).textContent?.trim(), markdown).toBe(shown);
+    }
+    expect(drawn("done\n<!-- GOAL_COMPLETE -->").querySelector("b")).toBeNull();
+    // A document shows a comment as the letters it is.
+    const document_ = document.createElement("div");
+    document_.innerHTML = render("<!-- note -->", EVERY);
+    expect(document_.textContent).toContain("<!-- note -->");
+  });
+
   it("holds a fold's blocks inside it, and closes one left open at the end", () => {
     for (const markdown of ["<details>\n\none\n\ntwo\n\n</details>\n\nafter", "<details>\n\none\n\ntwo"]) {
       const box = drawn(markdown);
@@ -1519,6 +1535,18 @@ describe("the HTML a reply may draw", () => {
       const kept = settled(now);
       expect([...saidBlocks(now.slice(0, kept)), ...saidBlocks(now.slice(kept))], now).toEqual(saidBlocks(now));
     }
+  });
+});
+
+describe("a comment half arrived", () => {
+  it("is held back until it is closed, as a reply leaves it out", () => {
+    for (const half of ["<!", "<!-", "<!--", "<!-- GOAL_COMP", "<!-- GOAL_COMPLETE --", "<!-- a > b"])
+      expect(arrived(`done\n${half}`), half).toBe("done\n");
+    expect(arrived("done\n<!-- GOAL_COMPLETE -->")).toBe("done\n<!-- GOAL_COMPLETE -->");
+  });
+
+  it("is left in code, where it is its letters", () => {
+    for (const text of ["in `<!-- x", "```\n<!-- x", "    <!-- x"]) expect(arrived(text), text).toBe(text);
   });
 });
 

@@ -823,7 +823,10 @@ nothing is fetched and no file of the project is read; any other shows as the
 text of its tag. A tag that is not one of these, or that carries anything more
 than they need, shows as the text it is, so a script, a style, a frame, a form
 or an event handler never runs, and HTML cannot make a code block's Copy or a
-command's Run. A link, in HTML or Markdown, is drawn only to an `http` or
+command's Run. A comment is left out, as a browser leaves it out, so a marker
+an agent writes for itself, such as the one Antigravity CLI ends a finished
+goal with, does not show; while the words stream in, a comment not yet closed
+is held back. A comment in a presented document shows as its letters. A link, in HTML or Markdown, is drawn only to an `http` or
 `https` address and says where it goes; any other Markdown link, an email
 address or a place in the text among them, shows as its words, and in HTML as
 the text of its tag. A `div`, a fold or preformatted text the agent opened
