@@ -38,7 +38,8 @@ fn the_first_machine_sends_every_synced_field_and_nothing_local() {
         .state()
         .records
         .values()
-        .all(|ids| ids["main"].pending.is_empty()));
+        .flat_map(|ids| ids.values())
+        .all(|mirror| mirror.pending.is_empty()));
 }
 
 #[test]

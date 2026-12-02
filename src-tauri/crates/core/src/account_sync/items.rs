@@ -1,0 +1,476 @@
+//! What a record of each kind holds of this machine, and how a record's
+//! values are laid back over it.
+//!
+//! An item is a record's fields as this machine holds them: a map from
+//! field name to value. A single kind has one item, under `main`. A named
+//! kind has one per thing, each a JSON object's keys as the settings file
+//! holds the thing, with keys of no value left out:
+//!
+//! - a theme: its `name` and its `label`, `light`, `dark` and `shape`;
+//! - the style sheet: the `name` `user` and its `css`, when there is one;
+//! - an agent of the user's own: its keys, a newer Chord's among them;
+//! - a team: its keys, a newer Chord's among them, when the settings hold
+//!   teams of their own;
+//! - a workflow: its `name`, `orchestrator`, `steps` and `startOnly`.
+//!
+//! A field a record holds that is none of these, for a kind that keeps no
+//! fields it does not know, stays in the record and is never laid over the
+//! machine.
+//!
+//! # Record ids
+//!
+//! A named thing's record id is drawn from its kind and its name, keyed
+//! with the account's first epoch key, which every machine of the account
+//! holds for as long as the account has keys: 16 bytes of HKDF-SHA256,
+//! in hex. So a name has the same record on every machine, two machines
+//! that create the same name write the one record and merge by field, and
+//! the server, which sees ids, cannot tell names apart from them. A rename
+//! is the old name's record deleted and the new name's created. Names are
+//! taken as the settings compare them: an agent's title, a team's name and
+//! a workflow's name without case or the space around them, a theme's name
+//! as it is.
+
+use std::collections::BTreeMap;
+
+use hkdf::Hkdf;
+use serde_json::{Map, Value};
+use sha2::{Digest, Sha256};
+
+use super::body::Body;
+use super::kinds::{Kind, Shape, MAIN};
+use crate::account_crypto::keyring::EpochKeys;
+use crate::account_crypto::wire::Id;
+use crate::settings::{self, Settings};
+
+/// A record's fields as this machine holds them.
+pub type Fields = Map<String, Value>;
+
+/// What a record id is drawn with.
+const ID_INFO: &[u8] = b"chord record id v1";
+
+/// The name the one style sheet goes by.
+pub const STYLE_NAME: &str = "user";
+
+/// A plugin installed on this machine.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Plugin {
+    /// Its source's id and its name, as `<source>/<name>`.
+    pub id: String,
+    pub on: bool,
+    /// The repository its source was cloned from, for a source the app's
+    /// list does not name. A source that is a folder on the machine is not
+    /// synced.
+    pub location: Option<String>,
+    pub reference: Option<String>,
+}
+
+/// What this machine holds of everything that syncs.
+#[derive(Debug, Clone)]
+pub struct Here {
+    pub settings: Settings,
+    /// Whether the settings are the file's rather than the defaults.
+    pub stored: bool,
+    /// The style sheet, empty for none, or none when this machine does not
+    /// offer it to sync.
+    pub style: Option<String>,
+    /// The plugins installed, or none when this machine does not offer
+    /// them to sync.
+    pub plugins: Option<Vec<Plugin>>,
+}
+
+/// Draws named records' ids.
+pub struct Ids {
+    key: [u8; 32],
+}
+
+impl Ids {
+    pub fn new(keys: &EpochKeys, account: &Id) -> Self {
+        let first = keys.iter().next().unwrap_or(keys.latest());
+        let mut key = [0u8; 32];
+        Hkdf::<Sha256>::new(Some(account.as_bytes()), first.as_bytes())
+            .expand(ID_INFO, &mut key)
+            .expect("32 bytes is a valid HKDF-SHA256 length");
+        Ids { key }
+    }
+
+    /// The record id of the thing of `kind` called `name`.
+    pub fn id(&self, kind: &Kind, name: &str) -> String {
+        let name = same_name(kind, name);
+        let mut info = Vec::with_capacity(ID_INFO.len() + kind.kind.len() + name.len() + 8);
+        info.extend_from_slice(ID_INFO);
+        for part in [kind.kind.as_bytes(), name.as_bytes()] {
+            info.extend_from_slice(&(part.len() as u32).to_be_bytes());
+            info.extend_from_slice(part);
+        }
+        let mut out = [0u8; 16];
+        Hkdf::<Sha256>::from_prk(&self.key)
+            .expect("32 bytes is a valid HKDF-SHA256 key")
+            .expand(&info, &mut out)
+            .expect("16 bytes is a valid HKDF-SHA256 length");
+        out.iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+}
+
+impl Drop for Ids {
+    fn drop(&mut self) {
+        self.key = [0u8; 32];
+    }
+}
+
+/// A name as the settings compare it.
+fn same_name(kind: &Kind, name: &str) -> String {
+    match kind.shape {
+        Shape::Theme => name.to_string(),
+        _ => name.trim().to_lowercase(),
+    }
+}
+
+/// The field a named kind's name is in.
+pub fn name_field(kind: &Kind) -> Option<&'static str> {
+    match kind.shape {
+        Shape::Theme | Shape::Style | Shape::Team | Shape::Workflow => Some("name"),
+        Shape::Agent => Some("title"),
+        _ => None,
+    }
+}
+
+/// Whether this build lays `field` of a record of `kind` over the machine.
+pub fn owns(kind: &Kind, field: &str) -> bool {
+    match kind.shape {
+        Shape::Fields(fields) => fields.contains(&field),
+        Shape::Hooks => field == "everywhere",
+        Shape::Plugins => true,
+        Shape::Theme => matches!(field, "name" | "label" | "light" | "dark" | "shape"),
+        Shape::Style => matches!(field, "name" | "css"),
+        Shape::Agent => field != "shipped",
+        Shape::Team => true,
+        Shape::Workflow => matches!(field, "name" | "orchestrator" | "steps" | "startOnly"),
+    }
+}
+
+/// The name of an item, for a named kind.
+pub fn name_of(kind: &Kind, item: &Fields) -> Option<String> {
+    let field = name_field(kind)?;
+    item.get(field).and_then(Value::as_str).map(str::to_string)
+}
+
+/// An object's keys that hold a value.
+fn keys_of(value: Value) -> Fields {
+    match value {
+        Value::Object(object) => object.into_iter().filter(|(_, v)| !v.is_null()).collect(),
+        _ => Fields::new(),
+    }
+}
+
+/// The items of `kind` this machine holds, by record id. None when this
+/// machine does not offer the kind to sync.
+pub fn items(kind: &Kind, here: &Here, ids: &Ids) -> Option<BTreeMap<String, Fields>> {
+    let settings = &here.settings;
+    let mut items = BTreeMap::new();
+    let mut named = |item: Fields| {
+        if let Some(name) = name_of(kind, &item) {
+            items.insert(ids.id(kind, &name), item);
+        }
+    };
+    match kind.shape {
+        Shape::Fields(fields) => {
+            let values = super::kinds::values(settings);
+            let item = fields
+                .iter()
+                .map(|field| {
+                    let value = values.get(*field).cloned().unwrap_or(Value::Null);
+                    (field.to_string(), value)
+                })
+                .collect();
+            items.insert(MAIN.to_string(), item);
+        }
+        Shape::Hooks => {
+            let mut item = Fields::new();
+            item.insert("everywhere".into(), Value::Bool(settings.hooks.everywhere));
+            items.insert(MAIN.to_string(), item);
+        }
+        Shape::Plugins => {
+            let plugins = here.plugins.as_ref()?;
+            let item = plugins
+                .iter()
+                .map(|plugin| (plugin.id.clone(), plugin_value(plugin)))
+                .collect();
+            items.insert(MAIN.to_string(), item);
+        }
+        Shape::Theme => {
+            for (name, theme) in &settings.themes {
+                let mut item = keys_of(serde_json::to_value(theme).unwrap_or_default());
+                item.insert("name".into(), Value::String(name.clone()));
+                named(item);
+            }
+        }
+        Shape::Style => {
+            let css = here.style.as_ref()?;
+            if !css.trim().is_empty() {
+                let mut item = Fields::new();
+                item.insert("name".into(), Value::String(STYLE_NAME.into()));
+                item.insert("css".into(), Value::String(css.clone()));
+                named(item);
+            }
+        }
+        Shape::Agent => {
+            for agent in settings.agents.iter().filter(|a| a.shipped.is_none()) {
+                named(keys_of(serde_json::to_value(agent).unwrap_or_default()));
+            }
+        }
+        Shape::Team => {
+            for team in settings.teams.iter().flatten() {
+                named(keys_of(serde_json::to_value(team).unwrap_or_default()));
+            }
+        }
+        Shape::Workflow => {
+            for workflow in &settings.workflows.list {
+                named(keys_of(serde_json::to_value(workflow).unwrap_or_default()));
+            }
+        }
+    }
+    Some(items)
+}
+
+/// A plugin's value in the `plugins` record.
+pub fn plugin_value(plugin: &Plugin) -> Value {
+    let mut value = Map::new();
+    value.insert("on".into(), Value::Bool(plugin.on));
+    if let Some(location) = &plugin.location {
+        value.insert("location".into(), Value::String(location.clone()));
+    }
+    if let Some(reference) = &plugin.reference {
+        value.insert("reference".into(), Value::String(reference.clone()));
+    }
+    Value::Object(value)
+}
+
+/// The item a record's body holds for this machine: its fields this build
+/// lays over the machine that hold a value. None for a named record with
+/// no name, or whose name is not the one its id is drawn from.
+pub fn winning(kind: &Kind, id: &str, body: &Body, ids: &Ids) -> Option<Fields> {
+    let item: Fields = body
+        .fields
+        .iter()
+        .filter(|(field, entry)| owns(kind, field) && !entry.value.is_null())
+        .map(|(field, entry)| (field.clone(), entry.value.clone()))
+        .collect();
+    if kind.named() {
+        let name = name_of(kind, &item)?;
+        if ids.id(kind, &name) != id {
+            return None;
+        }
+    }
+    Some(item)
+}
+
+/// Whether two items are the same as this build lays them.
+pub fn same(kind: &Kind, a: Option<&Fields>, b: Option<&Fields>) -> bool {
+    let owned = |item: Option<&Fields>| -> Option<Fields> {
+        item.map(|item| {
+            item.iter()
+                .filter(|(field, value)| owns(kind, field) && !value.is_null())
+                .map(|(field, value)| (field.clone(), value.clone()))
+                .collect()
+        })
+    };
+    owned(a) == owned(b)
+}
+
+/// The SHA-256 of an item of a record, in hex: what an approval is pinned
+/// to.
+pub fn digest(kind: &Kind, id: &str, item: Option<&Fields>) -> String {
+    let content = serde_json::json!({
+        "kind": kind.kind,
+        "id": id,
+        "item": item,
+    });
+    let bytes = serde_json::to_vec(&content).unwrap_or_default();
+    Sha256::digest(&bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// How a record's item is laid over the machine.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Lay {
+    /// A change of the settings, as [`settings::apply`] takes it.
+    Settings(Value),
+    /// The style sheet, empty to take it away.
+    Style(String),
+    /// Plugins to turn on or off, by id.
+    Plugins(Vec<(String, bool)>),
+}
+
+/// How `item`, or its absence, as the record `id` of `kind`, is laid over
+/// the machine `here`. None when there is nothing this machine can lay;
+/// an error when the settings do not take it.
+pub fn lay(
+    kind: &Kind,
+    here: &Here,
+    ids: &Ids,
+    id: &str,
+    item: Option<&Fields>,
+) -> Result<Option<Lay>, String> {
+    let settings = &here.settings;
+    let object = |item: &Fields, leave: &[&str]| -> Value {
+        Value::Object(
+            item.iter()
+                .filter(|(field, _)| !leave.contains(&field.as_str()))
+                .map(|(field, value)| (field.clone(), value.clone()))
+                .collect(),
+        )
+    };
+    let change = |field: &str, value: Value| -> Result<Option<Lay>, String> {
+        let mut change = Map::new();
+        change.insert(field.to_string(), value);
+        let change = Value::Object(change);
+        settings::apply(settings, &change)?;
+        Ok(Some(Lay::Settings(change)))
+    };
+    match kind.shape {
+        Shape::Fields(_) => Ok(None),
+        Shape::Hooks => {
+            let Some(everywhere) = item.and_then(|item| item.get("everywhere")) else {
+                return Ok(None);
+            };
+            let mut hooks = serde_json::to_value(&settings.hooks).unwrap_or_default();
+            if let Some(object) = hooks.as_object_mut() {
+                object.insert("everywhere".into(), everywhere.clone());
+            }
+            change("hooks", hooks)
+        }
+        Shape::Plugins => {
+            let Some(plugins) = &here.plugins else {
+                return Ok(None);
+            };
+            let item = item.cloned().unwrap_or_default();
+            let turns: Vec<(String, bool)> = plugins
+                .iter()
+                .filter_map(|plugin| {
+                    let on = item.get(&plugin.id)?.get("on")?.as_bool()?;
+                    (on != plugin.on).then(|| (plugin.id.clone(), on))
+                })
+                .collect();
+            Ok((!turns.is_empty()).then_some(Lay::Plugins(turns)))
+        }
+        Shape::Style => {
+            if here.style.is_none() {
+                return Ok(None);
+            }
+            let css = item
+                .and_then(|item| item.get("css"))
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            if let Some(problem) = crate::styles::problem(css) {
+                return Err(problem);
+            }
+            Ok(Some(Lay::Style(css.to_string())))
+        }
+        Shape::Theme => {
+            let mut themes = Map::new();
+            for (name, theme) in &settings.themes {
+                if ids.id(kind, name) != id {
+                    themes.insert(name.clone(), serde_json::to_value(theme).unwrap_or_default());
+                }
+            }
+            if let Some(item) = item {
+                let name = name_of(kind, item).ok_or("a theme has a name")?;
+                themes.insert(name, object(item, &["name"]));
+            }
+            change("themes", Value::Object(themes))
+        }
+        Shape::Agent => {
+            let list = settings
+                .agents
+                .iter()
+                .map(|agent| serde_json::to_value(agent).unwrap_or_default())
+                .collect();
+            let own = |value: &Value| value.get("shipped").is_none_or(Value::is_null);
+            let list = replaced(kind, ids, id, list, item, own)?;
+            change("agents", Value::Array(list))
+        }
+        Shape::Team => {
+            let list = settings
+                .teams_in_use()
+                .iter()
+                .map(|team| serde_json::to_value(team).unwrap_or_default())
+                .collect();
+            let list = replaced(kind, ids, id, list, item, |_| true)?;
+            change("teams", Value::Array(list))
+        }
+        Shape::Workflow => {
+            let mut workflows = serde_json::to_value(&settings.workflows).unwrap_or_default();
+            let list = workflows
+                .get("list")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let named_before: Option<String> = list
+                .iter()
+                .find(|value| value_id(kind, ids, value).as_deref() == Some(id))
+                .and_then(|value| value.get("name")?.as_str().map(str::to_string));
+            let list = replaced(kind, ids, id, list, item, |_| true)?;
+            let Some(object) = workflows.as_object_mut() else {
+                return Ok(None);
+            };
+            let default_gone = item.is_none()
+                && named_before.is_some()
+                && object.get("default").and_then(Value::as_str) == named_before.as_deref();
+            if default_gone {
+                object.insert("default".into(), Value::Null);
+            }
+            if let (Some(item), Some(before)) = (item, &named_before) {
+                // The default follows a change of case in the name.
+                if object.get("default").and_then(Value::as_str) == Some(before.as_str()) {
+                    if let Some(name) = name_of(kind, item) {
+                        object.insert("default".into(), Value::String(name));
+                    }
+                }
+            }
+            object.insert("list".into(), Value::Array(list));
+            change("workflows", workflows)
+        }
+    }
+}
+
+/// The id of a thing as the settings file holds it.
+fn value_id(kind: &Kind, ids: &Ids, value: &Value) -> Option<String> {
+    let field = name_field(kind)?;
+    Some(ids.id(kind, value.get(field)?.as_str()?))
+}
+
+/// `list` with the thing whose record is `id` replaced by `item` where it
+/// stands, taken out when there is no item, or added at the end when it
+/// was not there. Only the entries `own` says are synced are matched.
+fn replaced(
+    kind: &Kind,
+    ids: &Ids,
+    id: &str,
+    list: Vec<Value>,
+    item: Option<&Fields>,
+    own: impl Fn(&Value) -> bool,
+) -> Result<Vec<Value>, String> {
+    let mut out = Vec::with_capacity(list.len() + 1);
+    let mut placed = false;
+    for value in list {
+        if own(&value) && value_id(kind, ids, &value).as_deref() == Some(id) {
+            if let (Some(item), false) = (item, placed) {
+                out.push(Value::Object(item.clone()));
+                placed = true;
+            }
+        } else {
+            out.push(value);
+        }
+    }
+    if let (Some(item), false) = (item, placed) {
+        out.push(Value::Object(item.clone()));
+    }
+    Ok(out)
+}
+
+/// The item of record `id` in `items`, as a reference.
+pub fn item_of<'a>(items: &'a Option<BTreeMap<String, Fields>>, id: &str) -> Option<&'a Fields> {
+    items.as_ref()?.get(id)
+}

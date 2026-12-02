@@ -112,6 +112,37 @@ impl State {
         )
     }
 
+    fn delete_record(&mut self, did: Id, kind: &str, id: &str, if_version: u64) -> Scripted {
+        let key = (kind.to_string(), id.to_string());
+        let Some(current) = self.records.get(&key) else {
+            return refuse(ErrorCode::NotFound);
+        };
+        if if_version != current.version {
+            let mut body = ErrorBody::new(ErrorCode::VersionConflict, "");
+            body.current = Some(current.clone());
+            return json(409, &body);
+        }
+        let record = Record {
+            version: current.version + 1,
+            updated: self.now,
+            updated_by: did,
+            size: 0,
+            deleted: true,
+            body: None,
+            ..current.clone()
+        };
+        let version = record.version;
+        self.records.insert(key.clone(), record);
+        self.feed.push(FeedItem::Record(key.0, key.1));
+        json(
+            200,
+            &WriteResult {
+                version,
+                feed: self.feed.len() as u64,
+            },
+        )
+    }
+
     fn changes(&self, query: &str) -> Scripted {
         let since: usize = query_value(query, "since")
             .and_then(|since| since.parse().ok())
@@ -324,6 +355,12 @@ impl State {
             (Method::Put, ["records", kind, id]) => {
                 let put: PutRecord = serde_json::from_slice(sent.body.as_ref().unwrap()).unwrap();
                 self.write_record(did, kind, id, put)
+            }
+            (Method::Delete, ["records", kind, id]) => {
+                let if_version = query_value(query, "if_version")
+                    .and_then(|version| version.parse().ok())
+                    .unwrap_or(0);
+                self.delete_record(did, kind, id, if_version)
             }
             (Method::Get, ["records", kind, id]) => {
                 match self.records.get(&(kind.to_string(), id.to_string())) {

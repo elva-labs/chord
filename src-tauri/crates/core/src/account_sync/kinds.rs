@@ -1,12 +1,21 @@
 //! The kinds of record this build syncs, which part of the machine's sync
-//! switches each falls under, and the settings fields each single record
-//! holds.
+//! switches each falls under, whether a change to it from another machine
+//! waits for the user's approval, and what of the machine each holds.
 //!
-//! A single record's field is the settings field of the same name, with
-//! the value the settings file holds for it. Every other field of the
-//! settings stays on the machine: the last choices of model and mode, the
-//! harness accounts, everything kept for a project by its folder, and
-//! what is synced as records of other kinds.
+//! A single kind has one record per account, whose id is `main`. The
+//! `look`, `key-chords` and `prefs` records hold settings fields by their
+//! names in the settings file, with the values the file holds for them;
+//! `hooks` holds whether hooks are on for every project, and `plugins`
+//! which plugins are on, by plugin id. A named kind has one record per
+//! thing the user names: a saved theme, the style sheet, an agent of the
+//! user's own, a team or a workflow. How each maps onto the machine is in
+//! [`super::items`].
+//!
+//! Everything else stays on the machine: the last choices of model and
+//! mode, the harness accounts, everything kept for a project by its folder
+//! (hook and workflow choices among them), the default workflow, plugin
+//! sources and their paths, the shipped agents, and the entries the
+//! settings file holds that do not read.
 
 use serde_json::{Map, Value};
 
@@ -23,23 +32,65 @@ pub enum Part {
     AgentsAndPreferences,
 }
 
-/// A kind of record with one record per account, whose id is `main`.
+/// What a kind's records hold of the machine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Single {
+pub enum Shape {
+    /// One record of these settings fields, by their names in the file.
+    Fields(&'static [&'static str]),
+    /// One record of whether hooks are on for every project.
+    Hooks,
+    /// One record of which plugins are on, by plugin id.
+    Plugins,
+    /// A record per saved theme.
+    Theme,
+    /// A record per style sheet.
+    Style,
+    /// A record per agent of the user's own.
+    Agent,
+    /// A record per team.
+    Team,
+    /// A record per workflow.
+    Workflow,
+}
+
+/// A kind of record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Kind {
     pub kind: &'static str,
     pub part: Part,
-    /// The settings fields it holds, by their names in the settings file.
-    pub fields: &'static [&'static str],
+    pub shape: Shape,
+    /// Whether a change from another machine is applied only once the
+    /// user approves it here.
+    pub approval: bool,
+}
+
+impl Kind {
+    /// Whether the kind has a record per named thing rather than one.
+    pub fn named(&self) -> bool {
+        matches!(
+            self.shape,
+            Shape::Theme | Shape::Style | Shape::Agent | Shape::Team | Shape::Workflow
+        )
+    }
+
+    /// The settings fields of a kind of [`Shape::Fields`], none for the
+    /// others.
+    pub fn fields(&self) -> &'static [&'static str] {
+        match self.shape {
+            Shape::Fields(fields) => fields,
+            _ => &[],
+        }
+    }
 }
 
 /// The schema number this build writes each kind it knows at. A record of
 /// a higher one is left alone.
 pub const SCHEMA: u32 = 1;
 
-pub const LOOK: Single = Single {
+pub const LOOK: Kind = Kind {
     kind: "look",
     part: Part::Look,
-    fields: &[
+    shape: Shape::Fields(&[
         "appearance",
         "look",
         "palette",
@@ -48,19 +99,21 @@ pub const LOOK: Single = Single {
         "backgrounds",
         "cards",
         "userStyles",
-    ],
+    ]),
+    approval: false,
 };
 
-pub const KEY_CHORDS: Single = Single {
+pub const KEY_CHORDS: Kind = Kind {
     kind: "key-chords",
     part: Part::AgentsAndPreferences,
-    fields: &["keys"],
+    shape: Shape::Fields(&["keys"]),
+    approval: false,
 };
 
-pub const PREFS: Single = Single {
+pub const PREFS: Kind = Kind {
     kind: "prefs",
     part: Part::AgentsAndPreferences,
-    fields: &[
+    shape: Shape::Fields(&[
         "notifications",
         "chime",
         "pastSessions",
@@ -74,14 +127,68 @@ pub const PREFS: Single = Single {
         "autoResume",
         "askEveryStart",
         "compact",
-    ],
+    ]),
+    approval: false,
 };
 
-pub const SINGLES: [Single; 3] = [LOOK, KEY_CHORDS, PREFS];
+pub const PLUGINS: Kind = Kind {
+    kind: "plugins",
+    part: Part::AgentsAndPreferences,
+    shape: Shape::Plugins,
+    approval: false,
+};
 
-/// The single kind called `kind`, when this build knows it.
-pub fn single(kind: &str) -> Option<&'static Single> {
-    SINGLES.iter().find(|single| single.kind == kind)
+pub const HOOKS: Kind = Kind {
+    kind: "hooks",
+    part: Part::AgentsAndPreferences,
+    shape: Shape::Hooks,
+    approval: true,
+};
+
+pub const THEME: Kind = Kind {
+    kind: "theme",
+    part: Part::Look,
+    shape: Shape::Theme,
+    approval: false,
+};
+
+pub const STYLE: Kind = Kind {
+    kind: "style",
+    part: Part::Look,
+    shape: Shape::Style,
+    approval: false,
+};
+
+pub const AGENT: Kind = Kind {
+    kind: "agent",
+    part: Part::AgentsAndPreferences,
+    shape: Shape::Agent,
+    approval: true,
+};
+
+pub const TEAM: Kind = Kind {
+    kind: "team",
+    part: Part::AgentsAndPreferences,
+    shape: Shape::Team,
+    approval: true,
+};
+
+pub const WORKFLOW: Kind = Kind {
+    kind: "workflow",
+    part: Part::AgentsAndPreferences,
+    shape: Shape::Workflow,
+    approval: true,
+};
+
+/// Every kind this build syncs. Themes come before the look, so a palette
+/// that names a theme finds it, and agents before teams and workflows.
+pub const KINDS: [Kind; 10] = [
+    THEME, STYLE, LOOK, KEY_CHORDS, PREFS, PLUGINS, HOOKS, AGENT, TEAM, WORKFLOW,
+];
+
+/// The kind called `kind`, when this build knows it.
+pub fn find(kind: &str) -> Option<&'static Kind> {
+    KINDS.iter().find(|known| known.kind == kind)
 }
 
 /// The id every single record has.

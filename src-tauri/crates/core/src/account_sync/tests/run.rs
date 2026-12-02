@@ -167,11 +167,14 @@ fn the_runner_waits_for_the_users_choice() {
     let clock = Clock::at(T0);
     let runner = runner(&world, &b, &clock);
     until("choosing", || {
-        runner.status() == Status::Choosing(vec!["look"])
+        runner.status() == Status::Choosing(crate::account_sync::Differences {
+                kinds: vec!["look"],
+                names: Vec::new(),
+            })
     });
     runner
         .engine()
-        .choose(Choice::Account, clock.now())
+        .choose(Choice::Account, &crate::account_sync::Names::new("Laptop"), clock.now())
         .unwrap();
     runner.wake();
     running(&runner);
