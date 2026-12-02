@@ -1,0 +1,567 @@
+//! Named records: themes, the style sheet, agents, teams and workflows,
+//! created, renamed and deleted on one machine and met on another.
+
+use serde_json::{json, Value};
+
+use super::world::{value_of, Machine, World, T0};
+use crate::account_sync::engine::Error;
+use crate::account_sync::{Choice, Keep, Names, Plugin};
+
+pub(super) fn theme(label: &str) -> Value {
+    json!({
+        "label": label,
+        "light": { "accent": "#7a4a8c" },
+        "dark": { "accent": "#c39ad4" },
+        "shape": { "radius": "10px" }
+    })
+}
+
+pub(super) fn agent(title: &str, description: &str) -> Value {
+    json!({ "title": title, "description": description, "model": null, "effort": null })
+}
+
+pub(super) fn team(name: &str, count: u32) -> Value {
+    json!({ "name": name, "members": [{ "agent": "Developer", "count": count }] })
+}
+
+pub(super) fn workflow(name: &str, parallel: u32) -> Value {
+    json!({
+        "name": name,
+        "orchestrator": { "agent": "claude-code", "model": "opus" },
+        "steps": [{ "kind": "work", "name": "Build", "models": [], "parallel": parallel }]
+    })
+}
+
+/// Approves everything that waits on `machine`, and answers how many.
+pub(super) fn approve_all(machine: &Machine, now: u64) -> usize {
+    let waiting = machine.engine.waiting().unwrap();
+    for one in &waiting {
+        machine
+            .engine
+            .approve(one.kind, &one.id, &one.digest, now)
+            .unwrap();
+    }
+    waiting.len()
+}
+
+pub(super) fn titles(machine: &Machine) -> Vec<String> {
+    machine
+        .settings()
+        .agents
+        .iter()
+        .map(|agent| agent.title.clone())
+        .collect()
+}
+
+pub(super) fn workflow_names(machine: &Machine) -> Vec<String> {
+    machine
+        .settings()
+        .workflows
+        .list
+        .iter()
+        .map(|workflow| workflow.name.clone())
+        .collect()
+}
+
+fn team_names(machine: &Machine) -> Vec<String> {
+    machine
+        .settings()
+        .teams
+        .unwrap_or_default()
+        .iter()
+        .map(|team| team.name.clone())
+        .collect()
+}
+
+fn two(world: &World) -> (Machine, Machine) {
+    let a = world.machine(2).started(T0);
+    let b = world.machine(3).started(T0 + 1);
+    (a, b)
+}
+
+#[test]
+fn a_theme_and_the_style_sheet_made_on_one_machine_reach_the_other() {
+    let world = World::new();
+    let (a, b) = two(&world);
+    a.send(
+        json!({ "themes": { "dusk": theme("Dusk") }, "palette": "dusk" }),
+        T0 + 100,
+    );
+    a.settings.set_styles(".pane { color: red; }").unwrap();
+    assert!(a.engine.note_local(T0 + 200).unwrap());
+    a.engine.flush(T0 + 5_000, false).unwrap();
+    let dusk = a.id_of("theme", "dusk");
+    assert_eq!(
+        value_of(&world.held_named("theme", &dusk).unwrap(), "label"),
+        json!("Dusk")
+    );
+    assert_eq!(world.live("style").len(), 1);
+    let pulled = b.engine.pull(T0 + 6_000).unwrap();
+    for kind in ["theme", "style", "look"] {
+        assert!(pulled.applied.contains(&kind), "{kind}: {pulled:?}");
+    }
+    assert_eq!(b.settings().themes["dusk"].label, "Dusk");
+    assert_eq!(b.settings().palette, "dusk", "the palette finds its theme");
+    assert_eq!(b.settings.styles().css, ".pane { color: red; }");
+    assert!(b.engine.waiting().unwrap().is_empty(), "neither waits");
+}
+
+#[test]
+fn renaming_and_deleting_a_theme_and_the_style_sheet_follow() {
+    let world = World::new();
+    let (a, b) = two(&world);
+    a.send(json!({ "themes": { "dusk": theme("Dusk") } }), T0 + 100);
+    a.settings.set_styles(".a { color: red; }").unwrap();
+    a.engine.note_local(T0 + 200).unwrap();
+    a.engine.flush(T0 + 5_000, false).unwrap();
+    b.engine.pull(T0 + 6_000).unwrap();
+    assert!(b.settings().themes.contains_key("dusk"));
+
+    a.send(json!({ "themes": { "night": theme("Dusk") } }), T0 + 7_000);
+    a.settings.set_styles("").unwrap();
+    a.engine.note_local(T0 + 7_100).unwrap();
+    a.engine.flush(T0 + 12_000, false).unwrap();
+    let dusk = a.id_of("theme", "dusk");
+    let night = a.id_of("theme", "night");
+    assert!(
+        world.named("theme", &dusk).unwrap().deleted,
+        "the old name's record"
+    );
+    assert!(world.held_named("theme", &night).is_some());
+    assert!(world.live("style").is_empty());
+
+    b.engine.pull(T0 + 13_000).unwrap();
+    let themes: Vec<String> = b.settings().themes.keys().cloned().collect();
+    assert_eq!(themes, ["night"]);
+    assert_eq!(b.settings.styles().css, "");
+    assert!(
+        !b.engine.note_local(T0 + 14_000).unwrap(),
+        "nothing to send back"
+    );
+}
+
+#[test]
+fn each_kind_that_waits_is_created_renamed_and_deleted_across_machines() {
+    let world = World::new();
+    let (a, b) = two(&world);
+    a.send(
+        json!({
+            "agents": [agent("Scout", "Looks around.")],
+            "teams": [team("Pair", 2)],
+            "workflows": { "list": [workflow("Quick", 2)], "default": "Quick" },
+        }),
+        T0 + 100,
+    );
+    b.engine.pull(T0 + 6_000).unwrap();
+    assert!(titles(&b).is_empty(), "nothing is applied before approval");
+    assert_eq!(
+        approve_all(&b, T0 + 6_100),
+        3 + 2,
+        "with the shipped workflows' removal"
+    );
+    assert_eq!(titles(&b), ["Scout"]);
+    assert_eq!(team_names(&b), ["Pair"]);
+    assert_eq!(workflow_names(&b), ["Quick"]);
+    assert_eq!(
+        b.settings().workflows.default,
+        None,
+        "the default stays on the machine"
+    );
+
+    a.send(
+        json!({
+            "agents": [agent("Seeker", "Looks around.")],
+            "teams": [team("Trio", 3)],
+            "workflows": { "list": [workflow("Slow", 1)], "default": "Slow" },
+        }),
+        T0 + 7_000,
+    );
+    b.engine.pull(T0 + 13_000).unwrap();
+    let waiting = b.engine.waiting().unwrap();
+    assert_eq!(
+        waiting.len(),
+        6,
+        "a removal and a new name each: {waiting:?}"
+    );
+    assert!(waiting
+        .iter()
+        .any(|one| one.name.as_deref() == Some("Scout") && one.incoming.is_none()));
+    assert_eq!(titles(&b), ["Scout"]);
+    approve_all(&b, T0 + 13_100);
+    assert_eq!(titles(&b), ["Seeker"]);
+    assert_eq!(team_names(&b), ["Trio"]);
+    assert_eq!(workflow_names(&b), ["Slow"]);
+
+    a.send(
+        json!({ "agents": [], "teams": [], "workflows": { "list": [] } }),
+        T0 + 14_000,
+    );
+    b.engine.pull(T0 + 20_000).unwrap();
+    assert_eq!(titles(&b), ["Seeker"], "a removal waits too");
+    approve_all(&b, T0 + 20_100);
+    assert!(titles(&b).is_empty());
+    assert!(team_names(&b).is_empty());
+    assert!(workflow_names(&b).is_empty());
+    assert!(world.live("agent").is_empty());
+}
+
+#[test]
+fn the_same_name_made_on_two_machines_is_one_record() {
+    let world = World::new();
+    let (a, b) = two(&world);
+    a.change(json!({ "themes": { "dusk": theme("Dusk") } }), T0 + 100);
+    b.change(json!({ "themes": { "dusk": theme("Evening") } }), T0 + 200);
+    a.engine.flush(T0 + 5_000, false).unwrap();
+    b.engine.flush(T0 + 5_000, false).unwrap();
+    a.engine.pull(T0 + 6_000).unwrap();
+    assert_eq!(world.live("theme").len(), 1, "one record for the name");
+    let dusk = a.id_of("theme", "dusk");
+    assert_eq!(dusk, b.id_of("theme", "dusk"));
+    assert_eq!(world.named("theme", &dusk).unwrap().version, 2);
+    assert_eq!(
+        a.settings().themes["dusk"].label,
+        "Evening",
+        "the later wins"
+    );
+    assert_eq!(b.settings().themes["dusk"].label, "Evening");
+}
+
+#[test]
+fn a_thing_changed_here_while_deleted_elsewhere_is_written_again() {
+    let world = World::new();
+    let (a, b) = two(&world);
+    a.send(json!({ "themes": { "dusk": theme("Dusk") } }), T0 + 100);
+    b.engine.pull(T0 + 6_000).unwrap();
+    a.send(json!({ "themes": {} }), T0 + 7_000);
+    b.change(
+        json!({ "themes": { "dusk": theme("Late dusk") } }),
+        T0 + 7_500,
+    );
+    b.engine.pull(T0 + 13_000).unwrap();
+    assert_eq!(b.settings().themes["dusk"].label, "Late dusk", "kept here");
+    b.engine.flush(T0 + 13_000, true).unwrap();
+    let dusk = a.id_of("theme", "dusk");
+    let held = world.held_named("theme", &dusk).expect("written again");
+    assert_eq!(value_of(&held, "label"), json!("Late dusk"));
+    assert_eq!(value_of(&held, "light"), json!({ "accent": "#7a4a8c" }));
+    a.engine.pull(T0 + 14_000).unwrap();
+    assert_eq!(a.settings().themes["dusk"].label, "Late dusk");
+}
+
+#[test]
+fn a_listing_after_the_feed_expired_finds_what_was_deleted_elsewhere() {
+    let world = World::new();
+    let (a, b) = two(&world);
+    a.send(json!({ "themes": { "dusk": theme("Dusk") } }), T0 + 100);
+    b.engine.pull(T0 + 6_000).unwrap();
+    a.send(json!({ "themes": {} }), T0 + 7_000);
+    let dusk = a.id_of("theme", "dusk");
+    world
+        .server
+        .state()
+        .records
+        .remove(&("theme".to_string(), dusk.clone()));
+    {
+        let mut locked = b.engine.folder().lock().unwrap();
+        locked.state.feed = world.server.state().feed.len() as u64 + 100;
+        locked.save().unwrap();
+    }
+    b.engine.pull(T0 + 13_000).unwrap();
+    assert!(b.settings().themes.is_empty(), "swept from the account");
+    assert!(b.state().mirror("theme", &dusk).unwrap().gone);
+}
+
+#[test]
+fn fields_a_newer_chord_adds_are_kept_and_laid_where_the_settings_keep_them() {
+    let world = World::new();
+    let (a, b) = two(&world);
+    let mut scout = agent("Scout", "Looks around.");
+    scout["colour"] = json!("teal");
+    let mut quick = workflow("Quick", 2);
+    a.send(
+        json!({ "agents": [scout], "workflows": { "list": [quick.clone()] } }),
+        T0 + 100,
+    );
+    let id = a.id_of("workflow", "Quick");
+    {
+        // A newer Chord adds a field to the workflow, which this build's
+        // workflows do not hold.
+        let version = world.named("workflow", &id).unwrap().version;
+        let mut body = world.held_named("workflow", &id).unwrap();
+        body.set(
+            "retries",
+            crate::account_sync::body::Entry::new(
+                json!(3),
+                super::world::stamp(T0 + 200),
+                crate::account_api::fake::machine::id(4),
+            ),
+        );
+        let record = world.sealed("workflow", &id, version + 1, 4, &body.to_json());
+        world.server.state().put_raw(record);
+    }
+    b.engine.pull(T0 + 6_000).unwrap();
+    approve_all(&b, T0 + 6_100);
+    assert_eq!(b.settings().agents[0].later["colour"], json!("teal"));
+    assert_eq!(workflow_names(&b), ["Quick"]);
+
+    quick["steps"][0]["parallel"] = json!(4);
+    b.send(json!({ "workflows": { "list": [quick] } }), T0 + 7_000);
+    let held = world.held_named("workflow", &id).unwrap();
+    assert_eq!(
+        value_of(&held, "retries"),
+        json!(3),
+        "kept through the write"
+    );
+    assert_eq!(value_of(&held, "steps")[0]["parallel"], json!(4));
+    let mut scout = agent("Scout", "Looks further.");
+    scout["colour"] = json!("teal");
+    b.send(json!({ "agents": [scout] }), T0 + 8_000);
+    let held = world
+        .held_named("agent", &b.id_of("agent", "scout"))
+        .unwrap();
+    assert_eq!(value_of(&held, "colour"), json!("teal"));
+    assert_eq!(value_of(&held, "description"), json!("Looks further."));
+}
+
+#[test]
+fn shipped_agents_and_project_choices_stay_on_the_machine() {
+    let world = World::new();
+    let (a, _b) = two(&world);
+    a.send(
+        json!({
+            "agents": [
+                { "shipped": "Reviewer", "title": "Reviewer", "description": "Mine." },
+                agent("Scout", "Looks around."),
+            ],
+            "hooks": { "everywhere": true, "overrides": { "/work/app": false } },
+            "workflows": { "list": [workflow("Quick", 2)], "default": "Quick", "overrides": { "/work/app": null } },
+        }),
+        T0 + 100,
+    );
+    assert_eq!(world.live("agent").len(), 1);
+    let hooks = world.held("hooks");
+    assert_eq!(hooks.fields.keys().collect::<Vec<_>>(), ["everywhere"]);
+    let held = world
+        .held_named("workflow", &a.id_of("workflow", "Quick"))
+        .unwrap();
+    for local in ["default", "overrides"] {
+        assert!(!held.fields.contains_key(local), "{local}");
+    }
+}
+
+#[test]
+fn a_style_sheet_over_the_bound_stays_here_and_holds_up_nothing() {
+    let world = World::new();
+    let (a, _b) = two(&world);
+    let css = format!(".a {{ content: \"{}\"; }}", "x".repeat(255 * 1024));
+    a.settings.set_styles(&css).unwrap();
+    a.change(json!({ "chime": true }), T0 + 100);
+    assert_eq!(
+        a.engine.flush(T0 + 5_000, false).unwrap_err(),
+        Error::TooLarge("style")
+    );
+    assert_eq!(world.held("prefs").fields["chime"].value, json!(true));
+    assert!(world.live("style").is_empty());
+    assert_eq!(a.engine.next_write().unwrap(), None, "not tried again");
+    assert!(a.engine.flush(T0 + 6_000, true).unwrap().is_empty());
+    a.settings.set_styles(".a { color: red; }").unwrap();
+    assert!(a.engine.note_local(T0 + 7_000).unwrap());
+    a.engine.flush(T0 + 12_000, false).unwrap();
+    assert_eq!(world.live("style").len(), 1, "a sheet that fits is sent");
+}
+
+#[test]
+fn a_plugin_on_elsewhere_is_offered_and_one_here_follows() {
+    let world = World::new();
+    let plugin = |id: &str, on: bool| Plugin {
+        id: id.into(),
+        on,
+        location: Some("https://example.com/tools.git".into()),
+        reference: None,
+    };
+    let a = world.machine(2);
+    *a.local.plugins.lock().unwrap() = Some(vec![
+        plugin("tools-1/lint", true),
+        plugin("tools-1/fmt", false),
+    ]);
+    let a = a.started(T0);
+    let b = world.machine(3);
+    *b.local.plugins.lock().unwrap() = Some(vec![plugin("tools-1/fmt", false)]);
+    let b = b.started(T0 + 1);
+    let offered = b.engine.offered_plugins().unwrap();
+    assert_eq!(offered.len(), 1);
+    assert_eq!(offered[0].id, "tools-1/lint");
+    assert_eq!(
+        offered[0].location.as_deref(),
+        Some("https://example.com/tools.git")
+    );
+    assert!(
+        !b.local
+            .plugins
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .iter()
+            .any(|p| p.id == "tools-1/lint"),
+        "offered, never installed"
+    );
+
+    a.local.plugins.lock().unwrap().as_mut().unwrap()[1].on = true;
+    assert!(a.engine.note_local(T0 + 100).unwrap());
+    a.engine.flush(T0 + 5_000, false).unwrap();
+    b.engine.pull(T0 + 6_000).unwrap();
+    assert!(
+        b.local.plugins.lock().unwrap().as_ref().unwrap()[0].on,
+        "turned on here"
+    );
+
+    b.local.plugins.lock().unwrap().as_mut().unwrap().clear();
+    assert!(
+        !b.engine.note_local(T0 + 7_000).unwrap(),
+        "removing one here turns it off nowhere"
+    );
+}
+
+/// A starts with a theme and an agent, and B, before joining, holds the
+/// same names with other content, the same agent as A's, and one of its
+/// own.
+fn holding_named_things(world: &World) -> (Machine, Machine) {
+    let a = world.machine(2).started(T0);
+    a.send(
+        json!({
+            "themes": { "dusk": theme("Dusk") },
+            "agents": [agent("Scout", "Theirs."), agent("Twin", "Alike.")]
+        }),
+        T0 + 100,
+    );
+    let b = world.machine(3);
+    b.set(json!({
+        "themes": { "dusk": theme("Evening") },
+        "agents": [agent("Scout", "Mine."), agent("Twin", "Alike."), agent("Solo", "Only here.")]
+    }));
+    (a, b)
+}
+
+fn clashes(b: &Machine) -> Vec<(&'static str, String)> {
+    match b.engine.start(T0 + 6_000).unwrap() {
+        crate::account_sync::Started::Choose(differences) => {
+            assert!(differences.kinds.is_empty(), "{differences:?}");
+            differences
+                .names
+                .iter()
+                .map(|clash| (clash.kind, clash.name.clone()))
+                .collect()
+        }
+        started => panic!("{started:?}"),
+    }
+}
+
+#[test]
+fn joining_reports_each_name_both_sides_hold_differently() {
+    let world = World::new();
+    let (_a, b) = holding_named_things(&world);
+    let mut found = clashes(&b);
+    found.sort();
+    assert_eq!(
+        found,
+        [
+            ("agent", "Scout".to_string()),
+            ("theme", "dusk".to_string())
+        ]
+    );
+}
+
+#[test]
+fn keeping_both_names_this_machines_after_the_machine() {
+    let world = World::new();
+    let (a, b) = holding_named_things(&world);
+    clashes(&b);
+    b.engine
+        .choose(Choice::Account, &Names::new("Laptop"), T0 + 6_100)
+        .unwrap();
+    let themes = b.settings().themes;
+    assert_eq!(themes["dusk"].label, "Dusk", "the account's keeps the name");
+    assert_eq!(themes["dusk-laptop"].label, "Evening (Laptop)");
+    let mut mine = titles(&b);
+    mine.sort();
+    assert_eq!(mine, ["Scout (Laptop)", "Solo", "Twin"]);
+    let waiting = b.engine.waiting().unwrap();
+    assert_eq!(waiting.len(), 1, "the account's Scout waits here");
+    assert_eq!(waiting[0].name.as_deref(), Some("Scout"));
+    approve_all(&b, T0 + 6_200);
+    assert_eq!(titles(&b).len(), 4);
+
+    a.engine.pull(T0 + 12_000).unwrap();
+    assert_eq!(a.settings().themes["dusk-laptop"].label, "Evening (Laptop)");
+    let mut names: Vec<String> = a
+        .engine
+        .waiting()
+        .unwrap()
+        .into_iter()
+        .filter_map(|waiting| waiting.name)
+        .collect();
+    names.sort();
+    assert_eq!(names, ["Scout (Laptop)", "Solo"]);
+    assert_eq!(titles(&a), ["Scout", "Twin"], "nothing laid unapproved");
+}
+
+#[test]
+fn keeping_the_accounts_sets_this_machines_aside() {
+    let world = World::new();
+    let (a, b) = holding_named_things(&world);
+    clashes(&b);
+    let ids = (b.id_of("theme", "dusk"), b.id_of("agent", "Scout"));
+    let names = Names::new("Laptop")
+        .with("theme", &ids.0, Keep::Account)
+        .with("agent", &ids.1, Keep::Account);
+    b.engine
+        .choose(Choice::Account, &names, T0 + 6_100)
+        .unwrap();
+    assert_eq!(b.settings().themes["dusk"].label, "Dusk");
+    assert_eq!(b.settings().themes.len(), 1);
+    let aside = b.engine.folder().aside();
+    assert_eq!(aside[0]["values"]["theme"]["dusk"]["label"], "Evening");
+    assert_eq!(aside[0]["values"]["agent"]["Scout"]["description"], "Mine.");
+    assert_eq!(b.engine.waiting().unwrap().len(), 1, "the account's Scout");
+    a.engine.pull(T0 + 12_000).unwrap();
+    assert_eq!(a.settings().themes["dusk"].label, "Dusk");
+    let waiting = a.engine.waiting().unwrap();
+    assert_eq!(waiting.len(), 1);
+    assert_eq!(waiting[0].name.as_deref(), Some("Solo"));
+}
+
+#[test]
+fn keeping_this_machines_writes_it_over_the_accounts() {
+    let world = World::new();
+    let (a, b) = holding_named_things(&world);
+    clashes(&b);
+    let ids = (b.id_of("theme", "dusk"), b.id_of("agent", "Scout"));
+    let names = Names::new("Laptop")
+        .with("theme", &ids.0, Keep::ThisMachine)
+        .with("agent", &ids.1, Keep::ThisMachine);
+    b.engine
+        .choose(Choice::Account, &names, T0 + 6_100)
+        .unwrap();
+    assert_eq!(b.settings().themes["dusk"].label, "Evening");
+    assert!(b.engine.waiting().unwrap().is_empty());
+    a.engine.pull(T0 + 12_000).unwrap();
+    assert_eq!(a.settings().themes["dusk"].label, "Evening");
+    let scout = a
+        .engine
+        .waiting()
+        .unwrap()
+        .into_iter()
+        .find(|waiting| waiting.name.as_deref() == Some("Scout"))
+        .expect("B's Scout waits on A");
+    assert_eq!(scout.incoming.unwrap()["description"], json!("Mine."));
+    assert_eq!(
+        a.settings()
+            .agents
+            .iter()
+            .find(|agent| agent.title == "Scout")
+            .unwrap()
+            .description,
+        "Theirs."
+    );
+}

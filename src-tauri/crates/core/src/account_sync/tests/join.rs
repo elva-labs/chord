@@ -43,7 +43,9 @@ fn using_the_accounts_takes_its_records_and_sets_this_machines_aside() {
         b.engine.start(T0 + 10).unwrap(),
         Started::Choose(_)
     ));
-    b.engine.choose(Choice::Account, &Names::new("Laptop"), T0 + 20).unwrap();
+    b.engine
+        .choose(Choice::Account, &Names::new("Laptop"), T0 + 20)
+        .unwrap();
     let settings = b.settings();
     assert_eq!(settings.palette, "amber");
     assert!(settings.chime);
@@ -90,7 +92,9 @@ fn keeping_this_machines_writes_every_field_over_the_accounts() {
         b.engine.start(T0 - 60_000).unwrap(),
         Started::Choose(_)
     ));
-    b.engine.choose(Choice::ThisMachine, &Names::new("Laptop"), T0 - 60_000).unwrap();
+    b.engine
+        .choose(Choice::ThisMachine, &Names::new("Laptop"), T0 - 60_000)
+        .unwrap();
     assert_eq!(palette(&b), "rose");
     assert!(!b.settings().chime);
     let look = world.held("look");
@@ -208,7 +212,9 @@ fn starting_over_after_a_reset_sets_up_with_the_account_again() {
         Started::Choose(kinds(&["look"])),
         "the user is asked again"
     );
-    a.engine.choose(Choice::Account, &Names::new("Laptop"), T0 + 30).unwrap();
+    a.engine
+        .choose(Choice::Account, &Names::new("Laptop"), T0 + 30)
+        .unwrap();
     assert_eq!(palette(&a), "rose");
     assert_eq!(
         a.state().records["look"]["main"].version,
@@ -223,7 +229,9 @@ fn choosing_when_nothing_waits_for_a_choice_is_refused() {
     let before = a.state();
     for choice in [Choice::Account, Choice::ThisMachine] {
         assert_eq!(
-            a.engine.choose(choice, &Names::new("Laptop"), T0 + 10).unwrap_err(),
+            a.engine
+                .choose(choice, &Names::new("Laptop"), T0 + 10)
+                .unwrap_err(),
             crate::account_sync::Error::NotChoosing
         );
     }

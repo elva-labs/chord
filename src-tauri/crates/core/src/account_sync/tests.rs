@@ -1,9 +1,13 @@
+#[path = "tests/approval.rs"]
+mod approval;
 #[path = "tests/body.rs"]
 mod body;
 #[path = "tests/incoming.rs"]
 mod incoming;
 #[path = "tests/join.rs"]
 mod join;
+#[path = "tests/named.rs"]
+mod named;
 #[path = "tests/outgoing.rs"]
 mod outgoing;
 #[path = "tests/run.rs"]
