@@ -293,6 +293,7 @@ pub(super) fn check_id_token(
         nonce: Option<String>,
         preferred_username: Option<String>,
         picture: Option<String>,
+        name: Option<String>,
     }
     let claims: Claims = payload(token, "an ID token that does not parse")?;
     if claims.iss != issuer {
@@ -326,6 +327,7 @@ pub(super) fn check_id_token(
         profile: Profile {
             login: shown(claims.preferred_username),
             picture: shown(claims.picture),
+            name: shown(claims.name),
         },
     })
 }

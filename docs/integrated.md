@@ -262,7 +262,7 @@ so its git identity, SSH keys and `gh` login would change with it.
 All projects run on the one login of the user's own home, whatever account a
 project is on. Nothing but `HOME` moves `agy`'s folder, and a second sign-in
 is one keychain item under a fixed name, which a second sign-in may
-overwrite. [Accounts](reference/settings.md#accounts) says what the settings
+overwrite. [Accounts](reference/settings.md#agent-accounts) says what the settings
 show for it. The user signs in by running `agy` in a terminal; Chord never
 drives a sign-in, and a session that finds none says so as an error.
 

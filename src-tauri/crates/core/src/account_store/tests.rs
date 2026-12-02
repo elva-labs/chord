@@ -79,6 +79,7 @@ fn fill(account: &mut Account, epoch: u32, mark: char) -> Result<(), Error> {
     account.set_profile(Profile {
         login: Some(format!("user-{mark}")),
         picture: None,
+        name: Some(format!("User {mark}")),
     });
     Ok(())
 }
@@ -137,7 +138,30 @@ fn everything_comes_back_after_a_restart() {
         let profile = account.profile().unwrap();
         assert_eq!(profile.login.as_deref(), Some("user-a"));
         assert_eq!(profile.picture, None);
+        assert_eq!(profile.name.as_deref(), Some("User a"));
     }
+}
+
+#[test]
+fn a_profile_without_a_name_writes_no_name_and_reads_none() {
+    let (_, store) = filled(usize::MAX);
+    store
+        .update(&id(1), |account| {
+            account.set_profile(Profile {
+                login: Some("ada".into()),
+                picture: None,
+                name: None,
+            });
+            Ok(())
+        })
+        .unwrap();
+    let account = store.load().unwrap().unwrap();
+    assert!(record::fields(&record::encode_account(&account))
+        .iter()
+        .all(|(tag, _)| *tag != 18));
+    let profile = account.profile().unwrap();
+    assert_eq!(profile.login.as_deref(), Some("ada"));
+    assert_eq!(profile.name, None);
 }
 
 #[test]

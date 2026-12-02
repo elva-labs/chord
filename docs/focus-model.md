@@ -222,7 +222,7 @@ as any other in Chord. While a session that another started in a
 different project is on screen, the project on screen is the starter's, as
 [sessions](reference/sessions.md) describes, both here and for the command that starts
 a session in the project on screen. Change asks the account, when accounts are named in the
-[settings](reference/settings.md#accounts), with the project's own under the cursor;
+[settings](reference/settings.md#agent-accounts), with the project's own under the cursor;
 then how it runs, when there is a workflow or more than one harness to pick
 between: with agents and teams off, the workflows under one heading, offered once a workflow has been
 turned on for new sessions or for a project, the project's own first and
