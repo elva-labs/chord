@@ -88,7 +88,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use serde_json::{Map, Value};
 
@@ -351,6 +351,19 @@ pub struct Engine {
     /// user's choice alike, so the runner does not finish a setup a
     /// choice is in the middle of.
     pub(super) setting_up: Mutex<()>,
+    /// Where the rewrite goes on from in the next pass, once a pass read
+    /// its most pages.
+    rewriting: Mutex<Option<Rewriting>>,
+}
+
+/// A rewrite part way through the listing.
+struct Rewriting {
+    /// The epoch the keychain's mark names.
+    marked: u32,
+    /// The cursor of the next page.
+    after: String,
+    /// Whether every record listed so far was written or left for good.
+    done: bool,
 }
 
 impl fmt::Debug for Engine {
@@ -811,6 +824,7 @@ impl Engine {
             halted: AtomicBool::new(false),
             pairing_changes: AtomicU64::new(0),
             setting_up: Mutex::new(()),
+            rewriting: Mutex::new(None),
         }
     }
 
@@ -1029,10 +1043,11 @@ impl Engine {
     /// made here leaves records to write again. Each is written as it is,
     /// whatever its kind or schema, naming the version it replaces; one
     /// written meanwhile elsewhere is left to the next pass, and one that
-    /// does not open or is refused for good is left as it is. The listing
-    /// is walked to its end, however long, unless the run stops. Once a
-    /// whole listing leaves none to write, the keychain's mark is cleared,
-    /// so that a run cut short goes on after a restart. Transcript segments
+    /// does not open or is refused for good is left as it is. A pass reads
+    /// at most `MOST_PAGES * 16` pages, and the next pass goes on from the
+    /// page after. Once a whole listing leaves none to write, the
+    /// keychain's mark is cleared, so that a run cut short goes on after a
+    /// restart. Transcript segments
     /// and assets stay on their epoch. Answers whether it is done.
     pub fn rewrite(&self) -> Result<bool, Error> {
         let Some(marked) = self
@@ -1044,9 +1059,18 @@ impl Engine {
         };
         let keys = self.keys_for_writing()?;
         let newest = keys.latest().epoch();
-        let mut done = newest >= marked;
-        let mut after: Option<String> = None;
-        loop {
+        let rewriting = || {
+            self.rewriting
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+        };
+        let went = rewriting()
+            .as_ref()
+            .filter(|went| went.marked == marked)
+            .map(|went| (Some(went.after.clone()), went.done));
+        let (mut after, mut done) = went.unwrap_or((None, newest >= marked));
+        let mut whole = false;
+        for _ in 0..MOST_PAGES * 16 {
             self.go_on()?;
             let page = self.api.records(None, after.as_deref())?;
             for record in page.records {
@@ -1055,11 +1079,21 @@ impl Engine {
                     Again::Later => done = false,
                 }
             }
-            match page.next {
-                Some(next) => after = Some(next),
-                None => break,
-            }
+            let Some(next) = page.next else {
+                whole = true;
+                break;
+            };
+            *rewriting() = Some(Rewriting {
+                marked,
+                after: next.clone(),
+                done,
+            });
+            after = Some(next);
         }
+        if !whole {
+            return Ok(false);
+        }
+        *rewriting() = None;
         if !done {
             return Ok(false);
         }
