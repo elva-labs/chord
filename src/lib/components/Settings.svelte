@@ -1,6 +1,15 @@
 <script module lang="ts">
   /** The columns of settings, one on screen at a time. */
-  type Tab = "appearance" | "sessions" | "agents" | "setup" | "accounts" | "plugins" | "keys" | "notifications";
+  type Tab =
+    | "appearance"
+    | "sessions"
+    | "agents"
+    | "setup"
+    | "chordAccount"
+    | "accounts"
+    | "plugins"
+    | "keys"
+    | "notifications";
 
   /** The tab last chosen. It belongs to the module rather than the dialog, so
       closing the settings and opening them again lands where you were; a new
@@ -116,6 +125,7 @@
   import UnreadEntries from "$lib/components/UnreadEntries.svelte";
   import AgentsTab from "$lib/components/AgentsTab.svelte";
   import SetupChecks from "$lib/components/SetupChecks.svelte";
+  import ChordAccountTab from "$lib/components/ChordAccountTab.svelte";
 
   /**
    * The settings, over the workbench. Reached from the native menu or its
@@ -136,7 +146,8 @@
     { name: "sessions", label: "Sessions" },
     { name: "agents", label: "Agents" },
     { name: "setup", label: "Setup" },
-    { name: "accounts", label: "Accounts" },
+    { name: "chordAccount", label: "Chord account" },
+    { name: "accounts", label: "Agent accounts" },
     { name: "plugins", label: "Plugins" },
     { name: "keys", label: "Keys" },
     { name: "notifications", label: "Notifications" },
@@ -156,7 +167,11 @@
   let problem = $state<{ action: ActionKey; text: string } | null>(null);
 
   let tabs: HTMLElement;
-  let tab = $state<Tab>(landing(settings.setup ? "setup" : settings.newAgent ? "agents" : remembered));
+  let tab = $state<Tab>(
+    landing(
+      settings.setup ? "setup" : settings.chordAccount ? "chordAccount" : settings.newAgent ? "agents" : remembered,
+    ),
+  );
 
   /** The tab to land on for the one wanted: Sessions for the Agents tab
       while agents are switched off. */
@@ -222,6 +237,13 @@
       remembered = "setup";
     }
     if (tab === "setup") void checkSetup();
+  });
+
+  /** Opened on the Chord account tab, from the status bar's mark. */
+  onMount(() => {
+    if (!settings.chordAccount) return;
+    settings.chordAccount = false;
+    remembered = "chordAccount";
   });
 
   /** What stands between the machine and a session, once read, or that
@@ -1117,6 +1139,8 @@
                 <p class="s-after" role="status" data-testid="setup-demand">{setupDemand}</p>
               {/if}
             </section>
+          {:else if tab === "chordAccount"}
+            <ChordAccountTab />
           {:else if tab === "accounts"}
             <section data-testid="settings-accounts">
               <p class="s-lede">Each account keeps its own sign-in.</p>

@@ -1,0 +1,255 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
+import ChordAccountTab from "$lib/components/ChordAccountTab.svelte";
+import Settings from "$lib/components/Settings.svelte";
+import { SIGNED_OUT, type AccountMachine, type AccountOverview } from "$lib/core";
+import { adoptOverview, askSignOut, chordAccount, reset, UPDATE_URL } from "$lib/chordAccount.svelte";
+import { closeSettings, settings } from "$lib/settings.svelte";
+import { reset as resetHook } from "$lib/hook.svelte";
+import { reset as resetWorkspace } from "$lib/workspace.svelte";
+
+vi.mock("$lib/platform", () => ({ isMac: () => true, isWindows: () => false }));
+vi.mock("$lib/persist", () => ({ persist: () => {} }));
+
+const DAY = 86_400;
+const nowSeconds = () => Math.floor(Date.now() / 1000);
+
+const fake = {
+  calls: [] as unknown[][],
+  machines: [] as AccountMachine[],
+  signOut: { outcome: "signedOut", removed: true, revoked: true } as unknown,
+};
+
+vi.mock("$lib/core", async (original) => ({
+  ...(await original<typeof import("$lib/core")>()),
+  core: () => ({
+    hookStatus: async () => ({ installed: false, settings: "", events: "" }),
+    hookStatusMany: async (projects: string[]) => projects.map(() => ({ installed: false, settings: "", events: "" })),
+    accountSignIn: async () => {
+      fake.calls.push(["signIn"]);
+      return chordAccount.overview;
+    },
+    accountSignInCancel: async () => {
+      fake.calls.push(["cancel"]);
+    },
+    accountSignOut: async () => {
+      fake.calls.push(["signOut"]);
+      return fake.signOut;
+    },
+    accountOverview: async () => SIGNED_OUT,
+    accountMachines: async () => fake.machines,
+    accountMachineRemove: async (id: string) => {
+      fake.calls.push(["remove", id]);
+      fake.machines = fake.machines.filter((machine) => machine.id !== id);
+      return fake.machines;
+    },
+    accountSwitch: async (part: "look" | "agentsAndPreferences", on: boolean) => {
+      fake.calls.push(["switch", part, on]);
+      return { ...chordAccount.overview, switches: { ...chordAccount.overview.switches, [part]: on } };
+    },
+    openUrl: async (url: string) => {
+      fake.calls.push(["openUrl", url]);
+    },
+  }),
+}));
+
+function signedIn(fields: Partial<AccountOverview> = {}): AccountOverview {
+  return {
+    ...SIGNED_OUT,
+    signedIn: true,
+    login: "maja-lind",
+    keys: "held",
+    sync: { state: "running" },
+    lastSynced: Date.now() - 2 * 60_000,
+    ...fields,
+  };
+}
+
+const MACHINES: AccountMachine[] = [
+  { id: "here", label: "Studio MacBook", platform: "macos", version: "1.0.0", registered: 0, lastSeen: nowSeconds(), current: true },
+  { id: "mini", label: "Mac mini", platform: "macos", version: "1.0.0", registered: 0, lastSeen: nowSeconds() - 3 * DAY, current: false },
+  { id: "air", label: null, platform: "linux", version: "0.9.4", registered: 0, lastSeen: nowSeconds() - 5 * DAY, current: false },
+];
+
+beforeEach(() => {
+  reset();
+  resetHook();
+  resetWorkspace();
+  closeSettings();
+  settings.chordAccount = false;
+  fake.calls = [];
+  fake.machines = MACHINES.map((machine) => ({ ...machine }));
+  fake.signOut = { outcome: "signedOut", removed: true, revoked: true };
+});
+
+describe("the Chord account tab in the settings", () => {
+  it("sits before the agents' accounts, which it is told apart from", () => {
+    render(Settings);
+    const tabs = [...document.querySelectorAll("nav button")].map((tab) => tab.textContent);
+    expect(tabs.indexOf("Chord account")).toBe(tabs.indexOf("Agent accounts") - 1);
+    expect(tabs).not.toContain("Accounts");
+  });
+
+  it("is where the settings open from the mark's sign-out", async () => {
+    adoptOverview(signedIn());
+    askSignOut();
+    render(Settings);
+    expect(screen.getByTestId("settings-heading")).toHaveTextContent("Chord account");
+    expect(screen.getByTestId("settings-tab-chordAccount")).toHaveAttribute("aria-current", "page");
+    expect(screen.getByTestId("chord-account-sign-out-ask")).toHaveTextContent("Sign out on this machine?");
+    expect(settings.chordAccount).toBe(false);
+  });
+});
+
+describe("the account card", () => {
+  it("signed out, is one card and one button", async () => {
+    render(ChordAccountTab);
+    expect(screen.getByTestId("chord-account-name")).toHaveTextContent("Not signed in");
+    expect(screen.queryByTestId("chord-account-syncs")).toBeNull();
+    expect(screen.queryByTestId("chord-account-machines")).toBeNull();
+    await fireEvent.click(screen.getByTestId("chord-account-sign-in"));
+    expect(fake.calls).toEqual([["signIn"]]);
+  });
+
+  it("while signing in, offers to cancel", async () => {
+    adoptOverview({ ...SIGNED_OUT, signingIn: true });
+    render(ChordAccountTab);
+    expect(screen.getByTestId("chord-account-name")).toHaveTextContent("Signing in");
+    await fireEvent.click(screen.getByTestId("chord-account-cancel"));
+    expect(fake.calls).toEqual([["cancel"]]);
+  });
+
+  it("signed in, says who and where the sync stands", () => {
+    adoptOverview(signedIn());
+    render(ChordAccountTab);
+    expect(screen.getByTestId("chord-account-name")).toHaveTextContent("maja-lind");
+    expect(screen.getByTestId("chord-account-state")).toHaveTextContent("Up to date, synced 2 min ago");
+    expect(screen.queryByTestId("chord-account-more")).toBeNull();
+  });
+
+  it("opens a sign-in that ran out under the card, with the way out", async () => {
+    adoptOverview(signedIn({ signInRanOut: true }));
+    render(ChordAccountTab);
+    expect(screen.getByTestId("chord-account-state")).toHaveTextContent("Syncing is paused here");
+    expect(screen.getByTestId("chord-account-state")).toHaveAttribute("data-tone", "warn");
+    expect(screen.getByTestId("chord-account-more")).toHaveTextContent("Your sign-in on this machine has run out.");
+    await fireEvent.click(screen.getByTestId("chord-account-sign-in-again"));
+    expect(fake.calls).toEqual([["signIn"]]);
+  });
+
+  it("says a machine without the keys is not set up, and shows no switches", () => {
+    adoptOverview(signedIn({ keys: "none", sync: { state: "off" } }));
+    render(ChordAccountTab);
+    expect(screen.getByTestId("chord-account-state")).toHaveTextContent("Not set up on this machine");
+    expect(screen.getByTestId("chord-account-more")).toHaveTextContent("not set up on this machine yet");
+    expect(screen.queryByTestId("chord-account-syncs")).toBeNull();
+    expect(screen.getByTestId("chord-account-machines")).toBeInTheDocument();
+  });
+
+  it("asks before signing out, and signs out on yes", async () => {
+    adoptOverview(signedIn());
+    render(ChordAccountTab);
+    await fireEvent.click(screen.getByTestId("chord-account-sign-out"));
+    expect(screen.getByTestId("chord-account-sign-out")).toBeDisabled();
+    await fireEvent.click(screen.getByTestId("chord-account-sign-out-cancel"));
+    expect(screen.queryByTestId("chord-account-sign-out-ask")).toBeNull();
+    await fireEvent.click(screen.getByTestId("chord-account-sign-out"));
+    await fireEvent.click(screen.getByTestId("chord-account-sign-out-confirm"));
+    await waitFor(() => expect(screen.getByTestId("chord-account-name")).toHaveTextContent("Not signed in"));
+    expect(fake.calls).toEqual([["signOut"]]);
+  });
+
+  it("says why a sign-out was refused", async () => {
+    fake.signOut = { outcome: "keyNotKept" };
+    adoptOverview(signedIn());
+    render(ChordAccountTab);
+    await fireEvent.click(screen.getByTestId("chord-account-sign-out"));
+    await fireEvent.click(screen.getByTestId("chord-account-sign-out-confirm"));
+    await waitFor(() =>
+      expect(screen.getByTestId("chord-account-key-not-kept")).toHaveTextContent(
+        "Your account key exists only on this machine",
+      ),
+    );
+    expect(screen.getByTestId("chord-account-name")).toHaveTextContent("maja-lind");
+    await fireEvent.click(screen.getByTestId("chord-account-key-ok"));
+    expect(screen.queryByTestId("chord-account-key-not-kept")).toBeNull();
+  });
+});
+
+describe("what syncs", () => {
+  const part = (name: string) => screen.getByTestId("chord-account-syncs").querySelector(`[data-part="${name}"]`)!;
+
+  it("has a switch for the look and for agents and preferences, and the word on encryption", async () => {
+    adoptOverview(signedIn());
+    render(ChordAccountTab);
+    expect(screen.getAllByTestId("sync-part").map((row) => row.getAttribute("data-part"))).toEqual([
+      "look",
+      "agentsAndPreferences",
+    ]);
+    expect(part("look")).toHaveTextContent("Theme, palette, fonts and background");
+    expect(screen.getByTestId("chord-account-locked")).toHaveTextContent("Chord's server cannot read it.");
+    await fireEvent.click(within(part("look") as HTMLElement).getByTestId("sync-part-switch"));
+    expect(fake.calls).toEqual([["switch", "look", false]]);
+    await waitFor(() =>
+      expect(within(part("look") as HTMLElement).getByTestId("sync-part-switch")).toHaveAttribute(
+        "aria-checked",
+        "false",
+      ),
+    );
+  });
+
+  it("reads a part a newer Chord saved only, and offers the update", async () => {
+    adoptOverview(signedIn({ newerKinds: ["agent"] }));
+    render(ChordAccountTab);
+    const row = part("agentsAndPreferences") as HTMLElement;
+    expect(within(row).getByTestId("sync-part-read-only")).toHaveTextContent("Read only");
+    expect(within(row).getByTestId("sync-part-switch")).toBeDisabled();
+    expect(part("look").getAttribute("data-read-only")).toBeNull();
+    await fireEvent.click(within(row).getByTestId("sync-part-update"));
+    expect(fake.calls).toEqual([["openUrl", UPDATE_URL]]);
+  });
+
+  it("says a style sheet too large stays on this machine", () => {
+    adoptOverview(signedIn({ styleTooLarge: true }));
+    render(ChordAccountTab);
+    expect(within(part("look") as HTMLElement).getByTestId("sync-style-too-large")).toHaveTextContent(
+      "over 96 KiB, so it stays on this machine",
+    );
+  });
+});
+
+describe("the machines", () => {
+  it("lists this machine first, with each one's platform, version and when it was last seen", async () => {
+    adoptOverview(signedIn());
+    render(ChordAccountTab);
+    await waitFor(() => expect(screen.getAllByTestId("machine-row")).toHaveLength(3));
+    expect(screen.getByTestId("machines-count")).toHaveTextContent("3 on this account");
+    const [here, mini, air] = screen.getAllByTestId("machine-row");
+    expect(here).toHaveTextContent("Studio MacBookThis machine");
+    expect(here).toHaveTextContent("macOS · Chord 1.0.0 · Active now");
+    expect(within(here).queryByTestId("machine-remove")).toBeNull();
+    expect(mini).toHaveTextContent("Last seen 3 days ago");
+    expect(air).toHaveTextContent("Unnamed machine");
+    expect(air).toHaveTextContent("Linux · Chord 0.9.4");
+  });
+
+  it("asks in the row before removing one, and removes it on yes", async () => {
+    adoptOverview(signedIn());
+    render(ChordAccountTab);
+    await waitFor(() => expect(screen.getAllByTestId("machine-row")).toHaveLength(3));
+    const mini = screen.getAllByTestId("machine-row")[1];
+    await fireEvent.click(within(mini).getByTestId("machine-remove"));
+    expect(screen.getByTestId("machine-remove-ask")).toHaveTextContent(
+      "Remove Mac mini? It is signed out and gets nothing more from your account.",
+    );
+    expect(mini.nextElementSibling).toBe(screen.getByTestId("machine-remove-ask"));
+    await fireEvent.click(screen.getByTestId("machine-remove-cancel"));
+    expect(screen.queryByTestId("machine-remove-ask")).toBeNull();
+    expect(fake.calls).toEqual([]);
+
+    await fireEvent.click(within(mini).getByTestId("machine-remove"));
+    await fireEvent.click(screen.getByTestId("machine-remove-confirm"));
+    await waitFor(() => expect(screen.getAllByTestId("machine-row")).toHaveLength(2));
+    expect(fake.calls).toEqual([["remove", "mini"]]);
+  });
+});

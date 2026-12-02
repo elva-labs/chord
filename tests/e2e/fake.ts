@@ -774,7 +774,9 @@ export async function installFakeCore(
       };
       // The Chord account's overview and the window's handler for it. A
       // test sets an overview, or fields of one over the signed-out
-      // default, with `__setAccountOverview`.
+      // default, with `__setAccountOverview`, the account's machines with
+      // `__setAccountMachines`, and what the next sign-out answers with
+      // `__setAccountSignOut`. The calls made are kept in `__accountCalls`.
       const signedOut = (): Record<string, unknown> => ({
         signedIn: false,
         signingIn: false,
@@ -794,11 +796,15 @@ export async function installFakeCore(
       });
       type HeldAccount = {
         overview: Record<string, unknown>;
+        machines: { id: string }[];
+        signOut: Record<string, unknown>;
         handler?: (overview: unknown) => void;
         set: (overview: Record<string, unknown>) => void;
       };
       const heldAccount: HeldAccount = {
         overview: signedOut(),
+        machines: [],
+        signOut: { outcome: "signedOut", removed: true, revoked: true },
         set(overview) {
           heldAccount.overview = overview;
           heldAccount.handler?.(overview);
@@ -807,6 +813,14 @@ export async function installFakeCore(
       (window as unknown as Record<string, unknown>).__setAccountOverview = (
         overview: Record<string, unknown>,
       ) => heldAccount.set({ ...signedOut(), ...overview });
+      (window as unknown as Record<string, unknown>).__setAccountMachines = (
+        machines: { id: string }[],
+      ) => (heldAccount.machines = machines);
+      (window as unknown as Record<string, unknown>).__setAccountSignOut = (
+        answer: Record<string, unknown>,
+      ) => (heldAccount.signOut = answer);
+      const accountCalls: unknown[][] = [];
+      (window as unknown as Record<string, unknown>).__accountCalls = accountCalls;
 
       (
         window as unknown as { __CHORD_CORE__: unknown }
@@ -2418,14 +2432,24 @@ export async function installFakeCore(
         // The Chord account: signed out, until a test sets an overview
         // with `window.__setAccountOverview`, which tells the window too.
         accountOverview: async () => heldAccount.overview,
-        accountSignIn: async () => heldAccount.overview,
-        accountSignInCancel: async () => {},
-        accountSignOut: async () => {
-          heldAccount.set(signedOut());
-          return { outcome: "signedOut", removed: true, revoked: true };
+        accountSignIn: async () => {
+          accountCalls.push(["signIn"]);
+          return heldAccount.overview;
         },
-        accountMachines: async () => [],
-        accountMachineRemove: async () => [],
+        accountSignInCancel: async () => {
+          accountCalls.push(["signInCancel"]);
+        },
+        accountSignOut: async () => {
+          accountCalls.push(["signOut"]);
+          if (heldAccount.signOut.outcome === "signedOut") heldAccount.set(signedOut());
+          return heldAccount.signOut;
+        },
+        accountMachines: async () => heldAccount.machines,
+        accountMachineRemove: async (id: string) => {
+          accountCalls.push(["machineRemove", id]);
+          heldAccount.machines = heldAccount.machines.filter((machine) => machine.id !== id);
+          return heldAccount.machines;
+        },
         accountSwitch: async (part: "look" | "agentsAndPreferences", on: boolean) => {
           const held = heldAccount;
           held.set({ ...held.overview, switches: { ...(held.overview.switches as object), [part]: on } });

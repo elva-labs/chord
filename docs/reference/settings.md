@@ -770,9 +770,17 @@ While the system asks for reduced motion, the mark is there at once in both the 
 
 About is a small window of its own over the main window, with the mark, which draws itself after the same pause, the version, and a link to the project's page. The button beside the version copies it with the commit it was built from, the system with its version, and the processor, as `Chord 1.0.0 (130ca02e), macOS 27.2, arm64`, for an issue. On macOS About opens from the app menu, and on Windows and Linux from the menu button at the start of the sessions pane's header. <kbd>Esc</kbd> closes it.
 
+## Chord account
+
+The Chord account is optional and signed in with GitHub through the browser. It keeps the look (the theme, palette, fonts, background and custom styles) and the agents and preferences (agents, teams, workflows, settings, hooks, key chords and which plugins are on) the same on every machine signed in to it. Everything is encrypted on the machine before it is sent, so the server cannot read it. A machine syncs once it holds the account's keys; a machine signed in without them says it is not set up yet.
+
+The Chord account tab shows who is signed in and where the sync stands, a switch for each of the two parts, and the account's machines with the platform, the Chord version and when each was last seen. Another machine can be removed from there, after a question in its row. A part last saved by a newer Chord is read only here, with a way to update. A custom style sheet over 96 KiB stays on the machine while the rest of the look syncs. Sign out asks first, and is refused while the account key exists only on this machine.
+
+The mark at the right end of the status bar is a person in outline signed out and the account's picture signed in. It has words beside it only while sync is not happening or something waits for you: Offline, Sign in again, a count of changes to approve, Update to sync, Not set up. A turning ring shows while it syncs. Its popover says who is signed in and where the sync stands, and leads to the Chord account tab.
+
 ## Accounts
 
-An account is a login kept apart from the others. Claude Code keeps its
+The Agent accounts tab. An account is a login kept apart from the others. Claude Code keeps its
 login, its settings and its past sessions in a configuration directory,
 `~/.claude` unless `CLAUDE_CONFIG_DIR` names another; Codex keeps its own
 in a home, `~/.codex` unless `CODEX_HOME` names another, as an absolute
