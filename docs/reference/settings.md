@@ -388,7 +388,11 @@ takes, to 1,000,000. Typing none in either field chooses Claude Code's
 own limit, which the field shows as None and the file keeps as `"none"`.
 An empty field is no choice, written as null, and a file from before has
 neither, which reads as empty. A session takes the figure when it starts
-or is resumed, through Claude Code's `--autocompact` flag. A conversation
+or is resumed, through Claude Code's `--autocompact` flag. A started
+conversation in Chord goes on from its notes at its figure rather than
+compacting, and Claude Code is given a figure 100,000 tokens above it, as
+[going on from the notes](sessions.md#going-on-from-the-notes)
+describes. A conversation
 running in Chord whose figure changed takes the new one with the next
 message sent to it while it rests: before the message goes, its Claude
 Code is ended, and once it has ended it is started again as a resume of

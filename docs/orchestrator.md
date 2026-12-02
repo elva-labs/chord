@@ -269,7 +269,11 @@ A session another started compacts its conversation at 300,000 tokens of
 context, or at the figure the user set for started sessions under Claude
 Code context in the [settings](reference/settings.md#sessions), or where
 Claude Code's own limit says where the user chose none. The figure reaches
-it through Claude Code's own setting for when it compacts. The user's own
+it through Claude Code's own setting for when it compacts. A Claude Code
+conversation in Chord goes on from its notes at the figure instead, before
+the next message sent to it, and Claude Code compacts only a turn that runs
+on past it, as [going on from the
+notes](reference/sessions.md#going-on-from-the-notes) describes. The user's own
 sessions compact where Claude Code says unless the user set a figure of
 their own. A started session keeps Claude Code's prompt cache for five
 minutes, whose writes cost less than an hour's, unless the user set a

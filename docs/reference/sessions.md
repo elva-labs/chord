@@ -1620,6 +1620,31 @@ goes on from its notes whatever its size and rest, unless
 user's that the limit left unanswered go with it as the user's own, as
 [sessions in Chord](../integrated.md#going-on-after-a-limit) describes.
 
+A Claude Code conversation in Chord that another session started goes on
+from its notes in place of compacting, once its context reaches the
+figure for started sessions under Claude Code context in the
+[settings](settings.md#sessions), 300,000 tokens unless the user set
+another. Each time its run comes to rest with that context or more, with
+no turn, subagent, background task, question or scheduled wake-up open,
+the core is asked for its briefing whatever its size and rest, and its
+notes are counted. Nothing is started then: the next message sent to it
+that is not a command, a line from its starter, the user's own or
+Chord's, ends the run first, and goes to the fresh conversation with the
+briefing ahead of it, while the message waits. A command goes to the run
+as it is. A session that is done is sent nothing and is put away as any
+finished session is; a line that brings it back later finds it cold and
+large and goes on from its notes by the rule above. Claude Code's own
+compaction stays the fallback, and it compacts as before a conversation
+whose session has no brief, note or item, one the core finds nothing
+stored for or cannot judge, and a turn that runs on past the figure. For
+that, Claude Code is told to compact 100,000 tokens above the figure, at
+most 1,000,000: it compacts some 30,000 tokens below the figure it is
+given, so it does not compact before a turn that crossed the figure has
+ended. The user's own sessions, started sessions in a terminal, Codex
+and Antigravity CLI, a conversation started under the user's own Claude
+Code figure, and every session while notes are switched off compact where
+their figure says.
+
 Going on, the row starts a fresh conversation of the harness's, with the
 same row, name and token, on the same model and effort, so the notes and everything Chord
 keeps of the session follow it. The core writes a briefing, a few
