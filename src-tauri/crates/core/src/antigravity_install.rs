@@ -621,51 +621,6 @@ pub fn own_server(home: &Path, workspaces: &[PathBuf]) -> bool {
             .any(|workspace| names_own_server(workspace))
 }
 
-/// The tool a call named `mcp_chord_<tool>` is of, where that name can be
-/// of Chord's own server alone, for a session that runs in the resolved
-/// folder `folder` under the core's home `home`: the `chord` server it
-/// reaches is Chord's own, as [`approves_call`] judges it, and no other
-/// server the home's servers file or the folder's names begins with
-/// `chord` once [`server_key`] has made it comparable, as a server
-/// `chord_browser` with a tool `click` is called `mcp_chord_browser_click`
-/// and `agy` may write `chord-browser` the same. A servers file that cannot
-/// be read to say so leaves the name unsure. None for any other name, and
-/// where it is unsure.
-pub fn own_server_tool<'a>(home: &Path, name: &'a str, folder: &Path) -> Option<&'a str> {
-    let tool = name
-        .strip_prefix("mcp_")?
-        .strip_prefix(SET)?
-        .strip_prefix('_')
-        .filter(|tool| !tool.is_empty())?;
-    if !own_server(home, &[folder.to_path_buf()]) {
-        return None;
-    }
-    let home_file = servers_path(home);
-    for file in [
-        home_file.clone(),
-        folder.join(".agents").join("mcp_config.json"),
-    ] {
-        let names = server_names(&file)?;
-        let other = names.iter().any(|server| {
-            let own = file == home_file && server == SET;
-            !own && server_key(server).starts_with(SET)
-        });
-        if other {
-            return None;
-        }
-    }
-    Some(tool)
-}
-
-/// A server's name as names are compared: in lower case, every character
-/// but an ASCII letter or digit as `_`.
-fn server_key(name: &str) -> String {
-    name.to_lowercase()
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
-        .collect()
-}
-
 /// Whether the `PreToolUse` payload `input` is a call Chord approves for
 /// the session, so that `agy` runs it without asking in any mode: one
 /// [`approves_call`] approves, of a session Chord started and draws in a
