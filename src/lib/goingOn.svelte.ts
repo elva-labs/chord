@@ -10,7 +10,8 @@
  * menu. The core judges which from the transcript, or a Codex
  * conversation's rollout; the window acts on it.
  * A conversation that goes on by itself once a usage limit resets goes on
- * from its notes whatever its size and rest.
+ * from its notes whatever its size and rest, and so does a started one
+ * whose context reached its figure, as `integrated.svelte` says.
  *
  * The fresh conversation's id is kept as going on from the old one, so
  * its row draws the old conversation's messages above its own after a
@@ -278,6 +279,20 @@ function took(session: Session, from: string, judged: GoingOn, always: boolean, 
   if (!goes) return from;
   going.runs[session.key] = { from, context: judged.context, briefing: judged.briefing, spoken: false };
   return null;
+}
+
+/** What the core judges of the conversation `id` of a row whose run
+    reached its figure at rest: the briefing to go on with whatever its
+    size and rest. */
+export function judgeAtFigure(session: Session, id: string): Promise<GoingOn> {
+  return judge(session, id, true);
+}
+
+/** The row's run goes on from its notes now, from the conversation `from`
+    whose context reached its figure, with what the core judged of it. */
+export function goOnAtFigure(session: Session, from: string, judged: GoingOn) {
+  logUsage(session, "resume", { from, whole: false, context: judged.context, idle: judged.idle, atFigure: true });
+  going.runs[session.key] = { from, context: judged.context, briefing: judged.briefing, spoken: false };
 }
 
 /** Takes up the newest stored conversation of the chain `missing` ends,

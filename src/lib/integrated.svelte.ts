@@ -39,6 +39,7 @@ import { hostOf, pathOn } from "$lib/remote.svelte";
 import {
   core,
   isUntrusted,
+  type GoingOn,
   type IntegratedEvent,
   type IntegratedEventBody,
   type IntegratedImage,
@@ -54,7 +55,9 @@ import {
   briefingBack,
   briefingFor,
   forgetWent,
+  goOnAtFigure,
   identified,
+  judgeAtFigure,
   lostAt,
   spoke,
   takeUp,
@@ -103,6 +106,7 @@ import {
   toldAtStart,
   toldFor,
   compactsAt,
+  goesOnAt,
   originOf,
   starterTokenOf,
   NAME_LENGTH,
@@ -511,6 +515,8 @@ function deliver(key: string, link: Link, body: IntegratedEventBody) {
     link.compactAsked = false;
   if (body.type === "message" || body.type === "turnStarted" || body.type === "ended")
     settleNotes(key, link);
+  // What was weighed of a rest no longer holds once a turn starts.
+  if (body.type === "turnStarted" || body.type === "ended") reached.delete(key);
   const session = byKey(key);
   if (session === null) return;
   switch (body.type) {
@@ -561,6 +567,7 @@ function deliver(key: string, link: Link, body: IntegratedEventBody) {
       break;
     case "state":
       settle(session, body.state, before, link);
+      if (body.state === "idle") void weighFigure(key);
       break;
     case "turnStarted":
       session.turnEnd = null;
@@ -1516,13 +1523,16 @@ export function send(
   const session = byKey(key);
   if (link === undefined || session === null || !takesMessage(key)) return null;
   if (words.trim() === "" && images.length === 0) return null;
-  // Decided before the message counts as on its way.
-  const anew = newFigure(key);
-  touched(session);
   // A message the harness runs as a command goes alone, as typed: nothing
   // joined ahead of it would leave it a command. What waits to go ahead of
   // a message waits on for the next one that is not a command.
   const command = asCommand(session, link)({ text: words, images });
+  // Decided before the message counts as on its way. A run at its figure
+  // goes on from its notes before a message that is not a command, which
+  // then carries the briefing; a command goes to the run as it is.
+  const fresh = !command && goOnAtFigureNow(key);
+  const anew = fresh ? null : newFigure(key);
+  touched(session);
   const note = from === null && !command ? noteFor(key) : null;
   // Files put back while the conversation stayed are told ahead of the
   // user's own next message, and again where it never reaches the agent or
@@ -2065,6 +2075,80 @@ export async function goOnAfterLimit(key: string, resetAt: number): Promise<bool
     return false;
   }
   return startFresh(key, link, row, id, handle, resetAt);
+}
+
+/** Each row whose run reached its figure at rest, by key: the id of the
+    conversation weighed, and once the core has answered, the judgement
+    it goes on from its notes with, or null where it compacts instead. Let
+    go as a turn starts or the run ends. */
+const reached = new Map<string, { id: string; judged: GoingOn | null }>();
+
+/** A row whose run goes on from its notes before its next message: a
+    started Claude Code conversation in Chord at rest, with nothing on its
+    way, nothing in its background and no wake-up pending, whose context
+    has reached its figure, started on Chord's figure rather than the
+    user's own, and not already gone on with a briefing still to give. */
+function atFigure(key: string): { session: Session; link: Link } | null {
+  const found = atRest(key);
+  if (found === null || found.link.restarting || found.link.queued.length > 0) return null;
+  const { session, link } = found;
+  const figure = goesOnAt(session);
+  const used = link.conversation.context?.used ?? null;
+  if (figure === null || used === null || used < figure) return null;
+  if (link.ranWith?.compactsAsSet !== false) return null;
+  if (link.conversation.tasks.some((task) => task.status === "running" && !task.ambient)) return null;
+  if (wakeUpPending(link.conversation)) return null;
+  if (wentOn(key)?.briefing != null) return null;
+  return found;
+}
+
+/**
+ * Weighs a row whose run has come to rest: where it has reached its
+ * figure, the core is asked for the briefing it goes on with and the
+ * session's notes are read, once for each rest. One with no brief, no
+ * note and no item is left to compact as Claude Code does. Nothing is
+ * started here: the run goes on from its notes only before a message is
+ * sent to it, so a session that is done is never started again for
+ * nothing.
+ */
+async function weighFigure(key: string): Promise<void> {
+  const found = atFigure(key);
+  const id = found?.session.id ?? null;
+  if (found === null || id === null || reached.get(key)?.id === id) return;
+  const { session } = found;
+  const weighing: { id: string; judged: GoingOn | null } = { id, judged: null };
+  reached.set(key, weighing);
+  let judged: GoingOn | null;
+  try {
+    const [kept, judging] = await Promise.all([
+      core().notesKept(session.project, session.token, false),
+      judgeAtFigure(session, id),
+    ]);
+    const notes = kept.brief || kept.standing > 0 || kept.open > 0;
+    judged = notes && judging.missing !== true && judging.briefing !== null ? judging : null;
+  } catch {
+    judged = null;
+  }
+  if (reached.get(key) === weighing) weighing.judged = judged;
+}
+
+/** Goes on from its notes with a row weighed at its figure, before the
+    message about to be sent goes: the run is stopped and a fresh one
+    started in its place, which the message waits for and carries the
+    briefing to. False, with the run left as it is, where the row is not
+    at its figure, was not weighed, or compacts instead. */
+function goOnAtFigureNow(key: string): boolean {
+  const weighed = reached.get(key);
+  const found = atFigure(key);
+  if (weighed?.judged == null || found === null || found.session.id !== weighed.id) return false;
+  const { session, link } = found;
+  const handle = link.handle;
+  if (handle === null) return false;
+  reached.delete(key);
+  link.restarting = true;
+  goOnAtFigure(session, weighed.id, weighed.judged);
+  void startFresh(key, link, session, weighed.id, handle, null);
+  return true;
 }
 
 setHands({
@@ -2800,6 +2884,7 @@ onAgentsSwitched((on) => {
 function stop(session: Session) {
   const link = links.get(session.key);
   links.delete(session.key);
+  reached.delete(session.key);
   forgetAgentRow(session.key);
   settleNotes(session.key, undefined);
   if (link?.handle === null || link === undefined) return;
@@ -2862,5 +2947,6 @@ export function resetIntegrated(time: () => number = Date.now) {
   toldBy.clear();
   looked.clear();
   warmAt.clear();
+  reached.clear();
   clock = time;
 }

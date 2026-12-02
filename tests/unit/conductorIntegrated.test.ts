@@ -654,9 +654,10 @@ describe("the orchestrator's tools with an integrated session", () => {
       });
 
       it("is woken though another session started it, and not again until a turn it did not start once it has been woken WAKES_MAX times", async () => {
-        // Started on the figure a started session compacts at, so counting
-        // it as started changes nothing its run was given.
-        compactAt.own = 300_000;
+        // Started on the figure Claude Code is given for a started
+        // conversation, so counting it as started changes nothing its run
+        // was given.
+        compactAt.own = 400_000;
         onTestFinished(resetCompactAt);
         const { key, kid, handle: core } = await idle();
         const top = create(A, null, "claude-code", null);

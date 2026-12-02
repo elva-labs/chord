@@ -10,7 +10,9 @@
  * the others for the machine, and the user's alone to change. A session
  * takes the figure when it starts or is resumed, and a running one before
  * the next message sent to it while it rests, as `integrated.svelte`
- * says.
+ * says. A started conversation in Chord goes on from its notes at its
+ * figure rather than compacting, and Claude Code is told a figure above
+ * it, for a turn that runs on past it.
  */
 
 import type { Settings } from "$lib/core";
@@ -23,6 +25,12 @@ export const FEWEST_COMPACT_AT = 100_000;
 export const MOST_COMPACT_AT = 1_000_000;
 /** Where a started session compacts while the user has not chosen. */
 export const STARTED_COMPACT_AT = 300_000;
+/** How far above the figure a conversation that goes on from its notes
+    there has Claude Code compact on its own. Claude Code compacts some
+    30,000 to 35,000 tokens below the figure it is given, so this leaves
+    the turn that crosses the figure room to end before Claude Code
+    compacts it, as it still does a turn that runs on past that. */
+export const BACKSTOP_ABOVE = 100_000;
 /** The choice of the agent's own limit, as the settings keep it. */
 export const NO_COMPACT_AT = "none";
 
@@ -53,6 +61,13 @@ export function compactFigure(which: "own" | "started"): number | null {
   const chosen = compactAt[which];
   if (chosen === null) return which === "started" ? STARTED_COMPACT_AT : null;
   return chosen === NO_COMPACT_AT ? null : chosen;
+}
+
+/** Where Claude Code is told to compact a conversation that goes on from
+    its notes at `figure`: above it, never past the largest context a
+    model holds. */
+export function backstopFor(figure: number): number {
+  return Math.min(figure + BACKSTOP_ABOVE, MOST_COMPACT_AT);
 }
 
 /** What the core says a Claude Code run was started with: the figure it

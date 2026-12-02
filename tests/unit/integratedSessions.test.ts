@@ -91,6 +91,8 @@ import {
   wake,
   sessionModelName,
   lastActive,
+  compactsAt,
+  goesOnAt,
 } from "$lib/sessions.svelte";
 import { keepMode, modeOf, resetModes } from "$lib/sessionModes";
 import { adoptLastChosen, anyChosen, chosenFor, lastChosen, resetLastChosen } from "$lib/lastChosen.svelte";
@@ -104,7 +106,7 @@ import { adoptAccounts, reset as resetAccounts } from "$lib/accounts.svelte";
 import { orchestratorPrompt } from "$lib/workflowInstructions";
 import { limitsOf, resetLimits } from "$lib/limits.svelte";
 import { catalogName, catalogOf, resetCatalogs } from "$lib/modelCatalog.svelte";
-import { compactAt, resetCompactAt } from "$lib/compactAt.svelte";
+import { backstopFor, compactAt, resetCompactAt } from "$lib/compactAt.svelte";
 import { fakeIntegrated, type FakeIntegrated, type FakeIntegratedOptions } from "../fakeIntegrated";
 
 const PROJECT = "/home/ada/dev/demo";
@@ -4121,7 +4123,9 @@ describe("a running Claude Code session whose figure to compact at changed", () 
     conductor.startedBy[row.key] = byKey(starter.key)!.token;
     await launch(row.key);
     const handle = handleOf(row.key)!;
-    expect(starts()[0].options.compactAt).toBe(300_000);
+    // It goes on from its notes at the figure, and Claude Code compacts
+    // above it.
+    expect(starts()[0].options.compactAt).toBe(400_000);
     send(row.key, "first", [], "Starter");
     fake.turn(handle, "done");
     await settled();
@@ -4135,7 +4139,7 @@ describe("a running Claude Code session whose figure to compact at changed", () 
     compactAt.started = 200_000;
     send(row.key, "after", [], "Starter");
     await vi.waitFor(() => expect(sends().at(-1)?.text).toContain("after"));
-    expect(starts()[1].options).toMatchObject({ session: byKey(row.key)!.id, compactAt: 200_000 });
+    expect(starts()[1].options).toMatchObject({ session: byKey(row.key)!.id, compactAt: 300_000 });
   });
 
   it("starts the run again on what a resume of it starts on", async () => {
@@ -4529,6 +4533,259 @@ describe("a running Claude Code session whose figure to compact at changed", () 
       expect(starts()).toHaveLength(before);
       expect(sends().at(-1)!.text).toContain("BRIEFING");
     });
+  });
+});
+
+describe("a started Claude Code conversation whose context reached its figure", () => {
+  const starts = () =>
+    fake.calls.filter((call) => call.method === "start") as unknown as { options: Record<string, unknown>; id: string }[];
+  const sends = () => fake.calls.filter((call) => call.method === "send") as { id: string; text: string }[];
+  const stops = () => fake.calls.filter((call) => call.method === "stop");
+  const BRIEFING = `${GOING_ON_HEAD}\n\nThe brief and the notes.\n${GOING_ON_END}`;
+  let kept = { standing: 2, brief: true, open: 1, page: null };
+  let judged: Record<string, unknown>[] = [];
+  let judgement: Record<string, unknown> = {};
+
+  beforeEach(() => {
+    resetCompactAt();
+    resetConductor();
+    kept = { standing: 2, brief: true, open: 1, page: null };
+    judged = [];
+    judgement = { context: 310_000, idle: 4, goesOn: true, briefing: BRIEFING, missing: false };
+    const core = (window as unknown as { __CHORD_CORE__: Record<string, unknown> }).__CHORD_CORE__;
+    core.notesKept = async () => kept;
+    core.goingOn = async (options: Record<string, unknown>) => {
+      judged.push(options);
+      return judgement;
+    };
+    core.usageLog = async () => {};
+  });
+
+  afterEach(() => {
+    resetCompactAt();
+    switches.notes = true;
+  });
+
+  /** A Claude Code conversation in Chord that a session in a terminal
+      started, sent its first line. */
+  async function startedRow(agent: "claude-code" | "codex" = "claude-code") {
+    const starter = create(PROJECT, "conversation-0", "claude-code", null, null, null, null, undefined, "terminal");
+    startedTerminal(starter.key, "pty-7", "conversation-0");
+    const row = create(PROJECT, null, agent, null, null, null, null, undefined, "integrated");
+    conductor.startedBy[row.key] = byKey(starter.key)!.token;
+    await launch(row.key);
+    send(row.key, "first", [], "Starter");
+    return { key: row.key, handle: handleOf(row.key)! };
+  }
+
+  /** The run's turn ends with its context at `used`, and the window has
+      weighed the rest. */
+  async function endsAt(handle: string, used: number) {
+    fake.emit(handle, { type: "context", used, size: 1_000_000 });
+    fake.turn(handle, "done");
+    await settled();
+    await settled();
+  }
+
+  /** Says whether the next line went to the run as it was, unbriefed. */
+  async function wentAsItWas(key: string, handle: string, words = "next") {
+    const [started, stopped] = [starts().length, stops().length];
+    send(key, words, [], "Starter");
+    await settled();
+    await settled();
+    const last = sends().at(-1)!;
+    return (
+      starts().length === started && stops().length === stopped && last.id === handle && !last.text.includes(BRIEFING)
+    );
+  }
+
+  it("tells Claude Code to compact above the figure, the user's own sessions and terminals at theirs", async () => {
+    expect(backstopFor(300_000)).toBe(400_000);
+    expect(backstopFor(950_000)).toBe(1_000_000);
+    const { key } = await startedRow();
+    expect(starts()[0].options.compactAt).toBe(400_000);
+    expect(goesOnAt(byKey(key)!)).toBe(300_000);
+    compactAt.started = 200_000;
+    expect(compactsAt(byKey(key)!)).toBe(300_000);
+    // With notes off it compacts at the figure itself.
+    switches.notes = false;
+    expect(goesOnAt(byKey(key)!)).toBeNull();
+    expect(compactsAt(byKey(key)!)).toBe(200_000);
+    switches.notes = true;
+    // The user's own conversation compacts where theirs says.
+    compactAt.own = 500_000;
+    const own = create(PROJECT, null, "claude-code", null, null, null, null, undefined, "integrated");
+    expect(goesOnAt(own)).toBeNull();
+    expect(compactsAt(own)).toBe(500_000);
+    // A started session in a terminal cannot be started fresh under its row.
+    const terminal = create(PROJECT, null, "claude-code", null, null, null, null, undefined, "terminal");
+    conductor.startedBy[terminal.key] = conductor.startedBy[key];
+    expect(goesOnAt(terminal)).toBeNull();
+    expect(compactsAt(terminal)).toBe(200_000);
+  });
+
+  it("goes on from its notes before its starter's next line, which carries the briefing", async () => {
+    const { key, handle } = await startedRow();
+    const before = byKey(key)!;
+    const from = before.id!;
+    const { token, title } = before;
+    await endsAt(handle, 310_000);
+    // Nothing is started again while nothing is sent.
+    expect(judged).toMatchObject([{ session: from, always: true, token }]);
+    expect(starts()).toHaveLength(1);
+    expect(stops()).toHaveLength(0);
+    send(key, "next", [], "Starter");
+    expect(linkFor(key).restarting).toBe(true);
+    await vi.waitFor(() => expect(linkFor(key).restarting).toBe(false));
+    expect(stops()).toMatchObject([{ id: handle }]);
+    expect(starts()).toHaveLength(2);
+    expect(starts()[1].options).toMatchObject({ session: undefined, token, compactAt: 400_000 });
+    const last = sends().at(-1)!;
+    expect(last.id).toBe(handleOf(key));
+    expect(last.text.startsWith(`${BRIEFING}\n\n`)).toBe(true);
+    expect(last.text.endsWith("next")).toBe(true);
+    // The same row, which says it went on from its notes, above the line.
+    const row = byKey(key)!;
+    expect(row.token).toBe(token);
+    expect(row.title).toBe(title);
+    expect(row.resumedFrom).toBe(from);
+    const conversation = conversationOf(key);
+    expect(conversation.wentOn).toBe(true);
+    expect(conversation.afterLimit).toBeNull();
+    const entries = conversation.entries;
+    expect(entries.findIndex((entry) => entry.key === conversation.began?.after)).toBe(entries.length - 2);
+    expect(wentOn(key)).toMatchObject({ from, briefing: null, spoken: true });
+    expect(wholeOf(row)).toBeNull();
+    // The fresh run is weighed afresh: its context is not known yet.
+    fake.turn(handleOf(key)!, "ok");
+    await settled();
+    expect(await wentAsItWas(key, handleOf(key)!, "after")).toBe(true);
+    expect(starts()).toHaveLength(2);
+  });
+
+  it("briefs the user's message and Chord's own as it does the starter's", async () => {
+    const { key, handle } = await startedRow();
+    await endsAt(handle, 400_000);
+    send(key, "From me");
+    await vi.waitFor(() => expect(sends().at(-1)?.text).toBe(`${BRIEFING}\n\nFrom me`));
+    expect(starts()).toHaveLength(2);
+  });
+
+  it("sends a slash command to the run as it is, and goes on before the next line", async () => {
+    const { key, handle } = await startedRow();
+    await endsAt(handle, 310_000);
+    send(key, "/context");
+    expect(sends().at(-1)).toMatchObject({ id: handle, text: "/context" });
+    fake.turn(handle, "", { output: 0 });
+    await settled();
+    await settled();
+    send(key, "next", [], "Starter");
+    await vi.waitFor(() => expect(sends().at(-1)?.text.startsWith(BRIEFING)).toBe(true));
+    expect(stops()).toMatchObject([{ id: handle }]);
+  });
+
+  it("is never started again for a session that is done", async () => {
+    const { handle } = await startedRow();
+    await endsAt(handle, 500_000);
+    await settled();
+    expect(starts()).toHaveLength(1);
+    expect(stops()).toHaveLength(0);
+  });
+
+  it("compacts as Claude Code does below the figure", async () => {
+    const { key, handle } = await startedRow();
+    await endsAt(handle, 299_999);
+    expect(judged).toHaveLength(0);
+    expect(await wentAsItWas(key, handle)).toBe(true);
+  });
+
+  it("compacts as Claude Code does with no brief, note or item", async () => {
+    kept = { standing: 0, brief: false, open: 0, page: null };
+    const { key, handle } = await startedRow();
+    await endsAt(handle, 310_000);
+    expect(await wentAsItWas(key, handle)).toBe(true);
+  });
+
+  it("compacts as Claude Code does where the core finds nothing to go on from or cannot judge", async () => {
+    judgement = { ...judgement, missing: true };
+    const first = await startedRow();
+    await endsAt(first.handle, 310_000);
+    expect(await wentAsItWas(first.key, first.handle)).toBe(true);
+    const core = (window as unknown as { __CHORD_CORE__: Record<string, unknown> }).__CHORD_CORE__;
+    core.goingOn = async () => {
+      throw new Error("unreadable");
+    };
+    fake.turn(first.handle, "done");
+    await settled();
+    await settled();
+    expect(await wentAsItWas(first.key, first.handle, "again")).toBe(true);
+  });
+
+  it("leaves a turn under way to Claude Code's own compaction, and goes on once it has ended", async () => {
+    const { key, handle } = await startedRow();
+    fake.startTurn(handle);
+    fake.emit(handle, { type: "context", used: 350_000, size: 1_000_000 });
+    await settled();
+    send(key, "while it works", [], "Starter");
+    await settled();
+    expect(judged).toHaveLength(0);
+    expect(sends().at(-1)).toMatchObject({ id: handle, text: "while it works" });
+    fake.endTurn(handle);
+    await settled();
+    await settled();
+    // The message that waited opened a turn of its own.
+    fake.turn(handle, "done");
+    await settled();
+    await settled();
+    send(key, "next", [], "Starter");
+    await vi.waitFor(() => expect(sends().at(-1)?.text.startsWith(BRIEFING)).toBe(true));
+  });
+
+  it("leaves a run with a subagent at work as it is", async () => {
+    const { key, handle } = await startedRow();
+    const call = fake.startTool(handle, "Agent", {});
+    fake.task(handle, call, { kind: "agent", background: true });
+    await endsAt(handle, 310_000);
+    expect(await wentAsItWas(key, handle)).toBe(true);
+  });
+
+  it("leaves the user's own sessions, a Codex session, notes off and the user's own Claude Code figure as they are", async () => {
+    // The user's own.
+    const own = await started();
+    send(own.key, "first");
+    await endsAt(own.handle, 900_000);
+    send(own.key, "next");
+    await settled();
+    expect(starts()).toHaveLength(1);
+    expect(judged).toHaveLength(0);
+    // A Codex session another started.
+    const codex = await startedRow("codex");
+    await endsAt(codex.handle, 900_000);
+    expect(await wentAsItWas(codex.key, codex.handle)).toBe(true);
+    expect(judged).toHaveLength(0);
+  });
+
+  it("leaves a run as it is with notes off", async () => {
+    switches.notes = false;
+    const { key, handle } = await startedRow();
+    expect(starts()[0].options.compactAt).toBe(300_000);
+    await endsAt(handle, 310_000);
+    expect(await wentAsItWas(key, handle)).toBe(true);
+    expect(judged).toHaveLength(0);
+  });
+
+  it("leaves a run as it is where the user's own Claude Code figure wins", async () => {
+    await install({ compactsAsSet: true });
+    const core = (window as unknown as { __CHORD_CORE__: Record<string, unknown> }).__CHORD_CORE__;
+    core.notesKept = async () => kept;
+    core.goingOn = async (options: Record<string, unknown>) => {
+      judged.push(options);
+      return judgement;
+    };
+    const { key, handle } = await startedRow();
+    await endsAt(handle, 310_000);
+    expect(await wentAsItWas(key, handle)).toBe(true);
+    expect(judged).toHaveLength(0);
   });
 });
 
