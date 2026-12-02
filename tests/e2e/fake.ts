@@ -1663,7 +1663,7 @@ export async function installFakeCore(
           // what the window showed.
           type Shown = {
             plan: { hash: string } | null;
-            places: { folder: string; change: { ok: string } | { error: string } }[];
+            places: { folder: string; base: string | null; change: { ok: string } | { error: string } }[];
           };
           const now = w.__runs[token] as Shown;
           const showing = {
@@ -1671,6 +1671,7 @@ export async function installFakeCore(
             changes: now.places.map((place) => ({
               folder: place.folder,
               change: "ok" in place.change ? place.change.ok : null,
+              base: place.base,
             })),
           };
           if (JSON.stringify(showing) !== JSON.stringify(seen))

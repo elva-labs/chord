@@ -441,8 +441,9 @@ struct RunWaiveParams {
     token: String,
     gate: i64,
     reason: String,
-    /// What the window showed of the run; a window that sends none was
-    /// shown nothing, and its waiver is refused.
+    /// What the window showed of the run when the user was asked why. A
+    /// window that sends none names no folder, and its waiver is refused;
+    /// see [`crate::run::waive`] for what else is checked.
     #[serde(default)]
     seen: crate::run::Seen,
 }

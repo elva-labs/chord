@@ -1953,11 +1953,12 @@ export interface RunWaiver {
 }
 
 /** What the window showed of a run when the user waived one of its gates:
-    the plan's hash, and the change in each folder, null where it could not
-    be read. The core refuses the waiver when the run moved on from it. */
+    the plan's hash, and in each folder, the change, null where it could not
+    be read, with the commit it counts from. The core refuses the waiver
+    when the run moved on from it. */
 export interface RunSeen {
   plan: string | null;
-  changes: { folder: string; change: string | null }[];
+  changes: { folder: string; change: string | null; base: string | null }[];
 }
 
 /** The lead's keep of an approval that went out of date in one place, for
@@ -2021,7 +2022,7 @@ export interface RunGateState {
   verdict: RunVerdict | null;
   /** The user's waiver. A gate it no longer covers, as the plan or the
       change moved on or another folder joined, stands as its verdicts
-      have it, out of date where that holds. */
+      have it, waiting or out of date. */
   waiver: RunWaiver | null;
   /** The lead's keep in the first place it stands kept in. */
   kept: RunKeep | null;

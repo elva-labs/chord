@@ -2,9 +2,9 @@
   import { tick } from "svelte";
   import { coversBrowser } from "$lib/browser.svelte";
   import type { Conversation } from "$lib/conversation.svelte";
-  import { core, type GateStanding, type RunGateState } from "$lib/core";
+  import { core, type GateStanding, type RunGateState, type RunSeen } from "$lib/core";
   import { clock } from "$lib/limits.svelte";
-  import { endRun, followRun, leadGone, readRun, runs, waive } from "$lib/runs.svelte";
+  import { endRun, followRun, leadGone, readRun, runs, seenOf, waive } from "$lib/runs.svelte";
   import { byToken, select } from "$lib/sessions.svelte";
   import Icon from "./Icon.svelte";
 
@@ -42,6 +42,9 @@
   let waiving = $state<number | null>(null);
   let reason = $state("");
   let refused = $state<string | null>(null);
+  /** What the gates showed when the user was asked why, which the waiver
+      names: work that moves while they write is refused, and read again. */
+  let seen: RunSeen | null = null;
   /** The gate whose record is open, by id. */
   let record = $state<number | null>(null);
   /** Whether ending the run is being asked, and why the core refused it. */
@@ -100,6 +103,7 @@
     waiving = gate;
     reason = "";
     refused = null;
+    seen = run === null ? null : seenOf(run);
     await tick();
     field?.focus();
   }
@@ -157,10 +161,11 @@
 
   async function submitWaive(event: SubmitEvent) {
     event.preventDefault();
-    if (waiving === null || reason.trim() === "") return;
-    const said = await waive(sessionKey, waiving, reason.trim());
+    if (waiving === null || seen === null || reason.trim() === "") return;
+    const said = await waive(sessionKey, waiving, reason.trim(), seen);
     if (said !== null) {
       refused = said;
+      seen = run === null ? null : seenOf(run);
       return;
     }
     waiving = null;
@@ -208,7 +213,7 @@
     const who = gate.gate.who;
     const plan = gate.gate.when === "plan";
     if (gate.standing === "waived") return `${who} ${when(gate)}: waived`;
-    if (gate.standing === "outOfDate" && gate.waiver !== null) return `${who} ${when(gate)}: waived for an earlier ${plan ? "plan" : "change"}`;
+    if (earlier(gate)) return `${who} ${when(gate)}: waived for an earlier ${plan ? "plan" : "change"}`;
     if (gate.standing === "notNeeded") return `${who} ${when(gate)}: not needed`;
     if (gate.verdict === null) return `${who} ${when(gate)}: waiting`;
     if (gate.verdict.approved && gate.standing === "kept") return `${who} approved an earlier change, kept by the lead`;
@@ -225,7 +230,7 @@
 
   /** Whether the gate's waiver was given for an earlier plan or change, so
       it no longer passes the gate. */
-  const earlier = (gate: RunGateState) => gate.waiver !== null && gate.standing !== "waived";
+  const earlier = (gate: RunGateState) => gate.waiver !== null && holds(gate);
 
   function summary(gate: RunGateState): string {
     const lines = [title(gate)];
@@ -322,7 +327,8 @@
             >
             {#if gate.gate.added}<span class="gsub">Added by the lead</span>{/if}
             {#if gate.kept !== null}<span class="gsub" title={gate.kept.reason} data-testid="gate-kept">{keptBy(gate)}: {gate.kept.reason}</span>{/if}
-            {#if holds(gate) && gate.atLimit}<span class="gsub">{gate.reason}</span>{/if}
+            {#if holds(gate) && gate.atLimit}<span class="gsub">{gate.reason}</span>
+            {:else if earlier(gate)}<span class="gsub" data-testid="gate-earlier">Waived by you for an earlier {gate.gate.when === "plan" ? "plan" : "change"}</span>{/if}
             {#if gate.folders.length > 1}
               {#each gate.folders as place (place.folder)}
                 <span class="gsub" title={place.folder}><span class="place">{base(place.folder)}</span>: {place.atLimit ? "waits for you" : WORDS[place.standing].toLowerCase()}</span>

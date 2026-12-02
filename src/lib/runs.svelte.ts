@@ -97,22 +97,23 @@ export function seenOf(state: RunState): RunSeen {
     changes: state.places.map((place) => ({
       folder: place.folder,
       change: "ok" in place.change ? place.change.ok : null,
+      base: place.base,
     })),
   };
 }
 
-/** Waives a gate of the session's run, for what the window shows of it,
-    saying why. Answers why the core refused, or null. A refusal reads the
-    run again, so what moved on is shown, and keeps the gates in view when
-    the run is gone, so the refusal is read where it was asked. */
-export async function waive(key: string, gate: number, reason: string): Promise<string | null> {
+/** Waives a gate of the session's run, for `seen`, what the window showed
+    of it when the user was asked why, saying why. Answers why the core
+    refused, or null. A refusal reads the run again before it answers, so
+    what moved on is shown, and keeps the gates in view when the run is
+    gone, so the refusal is read where it was asked. */
+export async function waive(key: string, gate: number, reason: string, seen: RunSeen): Promise<string | null> {
   const session = byKey(key);
-  const state = runs.of[key];
-  if (session === null || state == null) return "That session is gone.";
+  if (session === null) return "That session is gone.";
   try {
-    await core().runWaive(session.project, session.token, gate, reason, seenOf(state));
+    await core().runWaive(session.project, session.token, gate, reason, seen);
   } catch (error) {
-    void readRun(key, true);
+    await readRun(key, true);
     return error instanceof Error ? error.message : String(error);
   }
   await readRun(key);
