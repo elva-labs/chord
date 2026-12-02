@@ -382,8 +382,9 @@ impl Core {
             .ok_or_else(|| "no home directory".to_string())
     }
 
-    /// Tells the account's sync that the style sheet or the plugins
-    /// changed, after `result` says the change was made.
+    /// Tells the account's sync that the plugins changed, after `result`
+    /// says the change was made. The sync hears of the stylesheet from the
+    /// settings store.
     fn synced<T>(&self, result: Result<T, String>) -> Result<T, String> {
         #[cfg(all(
             any(target_os = "macos", target_os = "windows", target_os = "linux"),
@@ -578,7 +579,7 @@ impl Core {
     /// Writes the user's own stylesheet once it passes; an empty one takes
     /// the file away. Every window hears of it.
     pub fn styles_set(&self, css: &str) -> Result<crate::styles::Styles, String> {
-        self.synced(self.settings()?.set_styles(css))
+        self.settings()?.set_styles(css)
     }
 
     /// Watches the settings file, so an edit to it reaches the window. The
