@@ -44,8 +44,8 @@
    * for the code the machine shows. Opened by itself it leaves the
    * keyboard where it was, and Escape with it while something such as an
    * agent's terminal has it; a press in the popover gives its code field
-   * the keyboard. How an answer
-   * given here ended is said in it until it is put away.
+   * the keyboard. How an answer given here ended is said in it until it is
+   * put away.
    */
 
   const WIDTH = 300;

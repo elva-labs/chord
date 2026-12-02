@@ -1264,7 +1264,11 @@ export function hideKey() {
   if (keyTimer !== null) clearTimeout(keyTimer);
   keyTimer = null;
   chordAccount.shownKey = null;
-  if (!chordAccount.keyCopied) return;
+  if (chordAccount.keyCopied) endCopy();
+}
+
+/** Takes the copied key off the clipboard if it is still there. */
+function endCopy() {
   chordAccount.keyCopied = false;
   void core()
     .accountKeyCopyEnd()
@@ -1276,10 +1280,13 @@ export async function copyKey() {
   const key = chordAccount.shownKey;
   if (key === null) return;
   chordAccount.keyError = null;
+  chordAccount.keyCopied = true;
   try {
     await core().accountKeyCopy(key);
-    chordAccount.keyCopied = chordAccount.shownKey !== null;
+    // Hidden while it was being copied: the clipboard is cleared now.
+    if (chordAccount.shownKey === null) endCopy();
   } catch (error) {
+    chordAccount.keyCopied = false;
     chordAccount.keyError = failedWords("copyKey", error);
   }
 }
@@ -1524,7 +1531,6 @@ export function reset() {
   chordAccount.setUpBusy = false;
   chordAccount.setUpError = null;
   chordAccount.keyRefused = null;
-  chordAccount.keyCopied = false;
   hideKey();
   chordAccount.pairingLooked = false;
   chordAccount.answersSeen = {};
