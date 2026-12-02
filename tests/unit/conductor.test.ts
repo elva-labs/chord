@@ -1,5 +1,6 @@
 import { isStartedFolded, resetStartedFolds, setStartedFolded } from "$lib/startedFolds.svelte";
 import { describeMadeUp, madeUp } from "../madeUpHarness";
+import { heardCatalog, resetCatalogs } from "$lib/modelCatalog.svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { flushSync } from "svelte";
 import { pluginStarted, pluginStartOf, resetPluginStarts } from "$lib/pluginStarts.svelte";
@@ -7933,6 +7934,28 @@ describe("a start that names an agent to work as", () => {
     await handle(call("start", { project: A, prompt: "Go", harness: "claude-code", effort: "fast" }, { session: "caller-1" }));
     expect(last().error).toContain("The efforts are low, medium, high, xhigh, max.");
     expect(forProject(A)).toHaveLength(0);
+  });
+
+  it("takes an effort on Antigravity CLI from those its models list, read where none was heard", async () => {
+    const antigravity = "antigravity" as HarnessId;
+    const before = harnesses.installed;
+    harnesses.installed = ["claude-code", "codex", antigravity];
+    harnesses.integrable = ["claude-code", "codex", antigravity];
+    sessionKinds.integrated = ["claude-code", "codex", antigravity];
+    try {
+      await handle(call("start", { project: A, prompt: "Go", harness: "antigravity", effort: "high" }, { session: "caller-1" }));
+      expect(last().error).toContain("has not said which efforts its models take");
+      heardCatalog(antigravity, null, null, [
+        { value: "model-a", name: "Model A", efforts: ["low", "medium", "high"] },
+        { value: "model-b", name: "Model B", efforts: ["low", "high", "xhigh"] },
+      ]);
+      await handle(call("start", { project: A, prompt: "Go", harness: "antigravity", effort: "max" }, { session: "caller-1" }));
+      expect(last().error).toBe('"max" is no effort on Antigravity CLI. The efforts are low, medium, high, xhigh.');
+      expect(forProject(A)).toHaveLength(0);
+    } finally {
+      harnesses.installed = before;
+      resetCatalogs();
+    }
   });
 
   it("refuses an effort for a start that runs in a terminal", async () => {

@@ -246,6 +246,16 @@ describe("the installed agents", () => {
       text: "Map the code.\nThen say what you found.",
       path: "/home/work/codex/agents/explorer.toml",
     },
+    {
+      source: "antigravity",
+      name: "planner",
+      description: "Plans the work.",
+      model: "gemini-4-neon-high",
+      effort: null,
+      readsOnly: false,
+      text: "You plan.",
+      path: "/work/.agents/agents/planner.md",
+    },
   ];
 
   it("are read for a project under its account, and listed after the shipped and own", async () => {
@@ -258,6 +268,7 @@ describe("the installed agents", () => {
       "own:Mine",
       "claude:migrations",
       "codex:explorer",
+      "antigravity:planner",
     ]);
     expect(allAgents("/elsewhere")).toHaveLength(SHIPPED.length + 1);
     const codex = agentByKey("codex:explorer", "/work")!;
@@ -265,6 +276,10 @@ describe("the installed agents", () => {
     expect(codex.model).toBeNull();
     expect(agentFacts(codex)).toEqual(["Session's model", "Low", "Changes files"]);
     expect(agentByKey("claude:migrations", "/work")!.model).toEqual({ harness: "claude-code", model: "opus" });
+    expect(agentByKey("antigravity:planner", "/work")!.model).toEqual({
+      harness: "antigravity",
+      model: "gemini-4-neon-high",
+    });
   });
 
   it("are read under the harnesses' own login where the project has no account", async () => {

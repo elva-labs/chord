@@ -557,6 +557,33 @@ impl Records for AntigravityRecords {
             })?;
         Ok(crate::antigravity_history::read(&path))
     }
+
+    /// Judged from the conversation's readable record. Missing where the
+    /// CLI's folder of conversations is there and holds no record of it;
+    /// whole where that folder cannot be read, which says nothing either way.
+    fn going_on(
+        &self,
+        ctx: &RecordsCtx,
+        _project: &Path,
+        _cwd: Option<&Path>,
+        session: &str,
+        take: &TakeUp,
+    ) -> GoingOn {
+        let Some(path) = crate::antigravity_index::transcript_path(&ctx.dir, session) else {
+            return crate::going_on::whole();
+        };
+        if !path.is_file() {
+            return if crate::antigravity_index::conversations_kept(&ctx.dir) {
+                crate::going_on::missing(take.notes)
+            } else {
+                crate::going_on::whole()
+            };
+        }
+        if !take.notes_on {
+            return crate::going_on::whole();
+        }
+        crate::going_on::judge_transcript(&path, take.notes, take.now, take.always)
+    }
 }
 
 #[cfg(test)]

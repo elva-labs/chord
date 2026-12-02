@@ -673,6 +673,25 @@ async fn codex_models(
     .await
 }
 
+/// The models Antigravity CLI offers the user's own login, read on the
+/// machine the project is on.
+#[tauri::command]
+async fn antigravity_models(
+    core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    project: String,
+) -> Result<Value, String> {
+    let core = Arc::clone(&core);
+    let remotes = Arc::clone(&remotes);
+    blocking(move || match route(&project) {
+        Route::Local(project) => value(core.antigravity_models(Path::new(&project))?),
+        Route::Remote { host, rest } => remotes
+            .connection(&host)?
+            .call("antigravity_models", json!({ "project": rest })),
+    })
+    .await
+}
+
 /// The Codex profiles of the account whose configuration directory is
 /// given, read on the machine the project is on.
 #[tauri::command]
@@ -2976,6 +2995,7 @@ pub fn run() {
             integrated_snapshot,
             integrated_history,
             codex_models,
+            antigravity_models,
             codex_profiles,
             account_limits,
             refresh_limits,

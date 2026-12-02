@@ -53,7 +53,7 @@ See [sessions](reference/settings.md#sessions).
 
 ## Agents
 
-An agent is a role: a title, a description whose first line is what lists show, and the model, effort and whether it reads only. The Agents tab lists your teams first, then the agents Chord ships, which you can change and reset, then your own, which you make, change and remove there, and under them the agents you installed for Claude Code or Codex, read from where those keep them and never written. See [agents](reference/settings.md#agents).
+An agent is a role: a title, a description whose first line is what lists show, and the model, effort and whether it reads only. The Agents tab lists your teams first, then the agents Chord ships, which you can change and reset, then your own, which you make, change and remove there, and under them the agents you installed for Claude Code, Codex or Antigravity CLI, read from where those keep them and never written. See [agents](reference/settings.md#agents).
 
 ## Workflows
 

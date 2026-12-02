@@ -183,7 +183,7 @@ fn it_is_described_and_found_by_its_id() {
     assert!(adapter.records().is_some());
     assert!(adapter.installer().is_some());
     assert!(adapter.limits().is_some());
-    assert!(adapter.agents().is_none());
+    assert!(adapter.agents().is_some());
     let caps = adapter.caps();
     // Its hooks tell Chord the id it minted, so what it starts resumes.
     assert!(caps.mints_own_id && caps.resumable);

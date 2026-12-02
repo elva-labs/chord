@@ -1446,6 +1446,19 @@ export function knownActive(session: Session): number | null {
   return session.id === null ? null : transcriptAt(session.project, session.id);
 }
 
+/** Whether a row left from the last quit has no time to be placed by yet:
+    its record kept none, and its project's history, which holds the
+    conversation's time and title, has not been read. Until then its time
+    would be when the row was made, which says nothing of the session. */
+export function awaitingTime(session: Session): boolean {
+  return (
+    session.status === "dormant" &&
+    session.id !== null &&
+    sessions.history[session.project] === undefined &&
+    knownActive(session) === null
+  );
+}
+
 /** When a row last changed what it says, in milliseconds, which orders the
     sessions a chord goes to: a session that rang rises. A row left from the
     last quit changed when it was last active. */

@@ -1,12 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { describeMadeUp } from "../madeUpHarness";
+import type { HarnessId } from "$lib/core";
 import { adoptAccounts, reset as resetAccounts } from "$lib/accounts.svelte";
-import { askCodexCatalog, catalogName, catalogOf, heardCatalog, resetCatalogs, resolvedModel } from "$lib/modelCatalog.svelte";
-import { modelLabel } from "$lib/models";
+import { askCatalog, catalogEfforts, catalogsOf, catalogName, catalogOf, heardCatalog, resetCatalogs, resolvedModel } from "$lib/modelCatalog.svelte";
+import { modelLabel, offeredModels } from "$lib/models";
+import { effortScale } from "$lib/integrated.svelte";
 import { fullModelName, sessionModelName } from "$lib/sessions.svelte";
 
 const SOL = { value: "gpt-6.2-sol", name: "GPT-6.2-Sol" };
 const LUNA = { value: "gpt-6.1-luna", name: "GPT-6.1-Luna (preview)" };
+const askCodexCatalog = (project: string, host: string | null, again = false) => askCatalog("codex", project, host, again);
 
 beforeEach(() => resetCatalogs());
 
@@ -110,21 +113,23 @@ describe("reading Codex's models where no session has listed them", () => {
     );
   });
 
-  it("asks again where Codex listed no models", async () => {
+  it("asks again where Codex listed no models, only when the user asks", async () => {
     answer = async () => ({ models: [] });
     await askCodexCatalog("/w", null);
     answer = async () => ({ models: [SOL] });
     await askCodexCatalog("/w", null);
+    expect(asked).toHaveLength(1);
+    await askCodexCatalog("/w", null, true);
     expect(asked).toHaveLength(2);
     expect(catalogOf("codex", null, "work")).not.toBeNull();
   });
 
-  it("asks again where Codex could not say", async () => {
+  it("asks again where Codex could not say, only when the user asks", async () => {
     answer = () => Promise.reject(new Error("codex: not found"));
     await askCodexCatalog("/w", null);
     expect(catalogOf("codex", null, "work")).toBeNull();
     answer = async () => ({ models: [SOL] });
-    await askCodexCatalog("/w", null);
+    await askCodexCatalog("/w", null, true);
     expect(asked).toHaveLength(2);
     expect(catalogOf("codex", null, "work")).not.toBeNull();
   });
@@ -156,5 +161,92 @@ describe("a harness the window knows by its description alone", () => {
     expect(modelLabel(plain, "gpt-6.2-sol")).toBe("gpt-6.2-sol");
     expect(catalogName(listing, "gpt-6.2-sol")).toBe("GPT-6.2-Sol");
     expect(modelLabel(listing, "gpt-6.2-sol")).toBe("GPT-6.2-Sol");
+  });
+});
+
+describe("reading Antigravity CLI's models where no conversation has listed them", () => {
+  const antigravity = "antigravity" as HarnessId;
+  const asked: string[] = [];
+  let answer: () => Promise<{ models: { value: string; name: string | null; efforts: string[] }[] }>;
+
+  beforeEach(() => {
+    asked.length = 0;
+    answer = async () => ({ models: [{ value: "model-a", name: "Model A", efforts: ["low", "high"] }] });
+    (window as unknown as { __CHORD_CORE__: unknown }).__CHORD_CORE__ = {
+      antigravityModels: (project: string) => {
+        asked.push(project);
+        return answer();
+      },
+    };
+  });
+
+  afterEach(() => {
+    delete (window as unknown as { __CHORD_CORE__?: unknown }).__CHORD_CORE__;
+  });
+
+  it("asks once in the project, and names the models and their efforts from it", async () => {
+    await Promise.all([askCatalog(antigravity, "/w", null), askCatalog(antigravity, "/w", null)]);
+    expect(asked).toEqual(["/w"]);
+    expect(catalogName(antigravity, "model-a")).toBe("Model A");
+    expect(catalogEfforts(antigravity, "model-a")).toEqual(["low", "high"]);
+  });
+
+  it("asks again where it could not say only when the user asks, not for each start", async () => {
+    answer = async () => {
+      throw new Error("Antigravity CLI is not signed in");
+    };
+    await askCatalog(antigravity, "/w", null);
+    expect(catalogOf(antigravity, null, null)).toBeNull();
+    answer = async () => ({ models: [{ value: "model-a", name: "Model A", efforts: [] }] });
+    await askCatalog(antigravity, "/w", null);
+    await askCatalog(antigravity, "/w", null);
+    expect(asked).toHaveLength(1);
+    await askCatalog(antigravity, "/w", null, true);
+    expect(asked).toHaveLength(2);
+    expect(catalogOf(antigravity, null, null)?.map((model) => model.value)).toEqual(["model-a"]);
+  });
+
+  it("asks after a conversation's list, which hides none of the efforts the CLI's list gives", async () => {
+    answer = async () => ({ models: [{ value: "gemini-4-neon", name: "Gemini 4 Neon", efforts: ["low", "medium", "high", "xhigh"] }] });
+    // A conversation on carbon lists efforts for carbon alone.
+    heardCatalog(antigravity, null, null, [
+      { value: "gemini-4-neon", name: "Gemini 4 Neon", efforts: [] },
+      { value: "gemini-4-carbon", name: "Gemini 4 Carbon", efforts: ["low", "medium", "high"] },
+      { value: "gemini-pro-orchestrator", name: "Orchestrator", efforts: [] },
+    ]);
+    await askCatalog(antigravity, "/w", null);
+    expect(asked).toEqual(["/w"]);
+    expect(catalogEfforts(antigravity, "gemini-4-neon")).toEqual(["low", "medium", "high", "xhigh"]);
+    const scale = () => effortScale(catalogsOf(antigravity).map((model) => ({ efforts: [...(model.efforts ?? [])] })));
+    expect(scale()).toContain("xhigh");
+    // A later conversation's list keeps what the CLI's said.
+    heardCatalog(antigravity, null, null, [
+      { value: "gemini-4-neon", name: "Gemini 4 Neon", efforts: [] },
+      { value: "gemini-4-carbon", name: "Gemini 4 Carbon", efforts: ["low", "medium", "high"] },
+    ]);
+    expect(catalogEfforts(antigravity, "gemini-4-neon")).toEqual(["low", "medium", "high", "xhigh"]);
+    expect(scale()).toContain("xhigh");
+    await askCatalog(antigravity, "/w", null);
+    expect(asked).toHaveLength(1);
+  });
+
+  it("tells apart models whose names differ only in brackets", () => {
+    heardCatalog(antigravity, null, null, [
+      { value: "gemini-4-neon", name: "Gemini 4 Neon", efforts: ["low", "high"] },
+      { value: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)", efforts: [] },
+      { value: "gemini-pro-orchestrator", name: "Orchestrator (Carbon)", efforts: [] },
+      { value: "gemini-pro-orchestrator-argon", name: "Orchestrator (Argon)", efforts: [] },
+    ]);
+    expect(offeredModels(antigravity).map((model) => model.label)).toEqual([
+      "Gemini 4 Neon",
+      "Orchestrator (Neon)",
+      "Orchestrator (Carbon)",
+      "Orchestrator (Argon)",
+    ]);
+  });
+
+  it("is not asked of a harness the core reads no models for", async () => {
+    await askCatalog("claude-code", "/w", null);
+    expect(asked).toEqual([]);
   });
 });
