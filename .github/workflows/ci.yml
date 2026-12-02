@@ -31,6 +31,7 @@ jobs:
   gate:
     name: Gate
     runs-on: ubuntu-24.04
+    timeout-minutes: 5
     outputs:
       other: ${{ steps.decide.outputs.other }}
     steps:
@@ -51,6 +52,7 @@ jobs:
   signing:
     name: Signing secrets
     runs-on: ubuntu-24.04
+    timeout-minutes: 5
     if: github.event_name != 'pull_request'
     steps:
       - env:
@@ -75,6 +77,7 @@ jobs:
   frontend:
     name: Frontend
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -93,6 +96,7 @@ jobs:
   browser:
     name: Browser tests (${{ matrix.part }} of 4)
     runs-on: ubuntu-24.04
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
@@ -104,7 +108,10 @@ jobs:
           node-version: 26
           cache: npm
       - run: npm ci
+      - name: Fail fast on a hung apt mirror
+        run: scripts/apt-fail-fast.sh
       - run: npx playwright install --with-deps chromium webkit
+        timeout-minutes: 10
       - run: npm run test:e2e -- --shard=${{ matrix.part }}/4
         env:
           CI: true
@@ -121,14 +128,19 @@ jobs:
   core:
     name: Core (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, windows-latest, macos-latest]
     steps:
       - uses: actions/checkout@v7
+      - name: Fail fast on a hung apt mirror
+        if: runner.os == 'Linux'
+        run: scripts/apt-fail-fast.sh
       - name: Linux build dependencies
         if: runner.os == 'Linux'
+        timeout-minutes: 10
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file \
@@ -152,9 +164,13 @@ jobs:
   driver:
     name: Real app (Linux)
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
+      - name: Fail fast on a hung apt mirror
+        run: scripts/apt-fail-fast.sh
       - name: Build and driver dependencies
+        timeout-minutes: 10
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file \
@@ -197,6 +213,7 @@ jobs:
   driver-windows:
     name: Real app (Windows)
     runs-on: windows-latest
+    timeout-minutes: 30
     needs: gate
     if: needs.gate.outputs.other == 'true'
     steps:
