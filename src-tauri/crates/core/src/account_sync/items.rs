@@ -9,8 +9,9 @@
 //! - a theme: its `name` and its `label`, `light`, `dark` and `shape`;
 //! - the style sheet: the `name` `user` and its `css`, when there is one;
 //! - an agent of the user's own: its keys, a newer Chord's among them;
-//! - a team: its keys, a newer Chord's among them, when the settings hold
-//!   teams of their own;
+//! - a team the settings file holds: its keys, a newer Chord's among them.
+//!   The teams made from the workflows for a file that holds none are not
+//!   synced, and a team laid over such a file is its first own team;
 //! - a workflow: its `name`, `orchestrator`, `steps` and `startOnly`.
 //!
 //! A field a record holds that is none of these, for a kind that keeps no
@@ -372,7 +373,10 @@ pub fn lay(
             let mut themes = Map::new();
             for (name, theme) in &settings.themes {
                 if ids.id(kind, name) != id {
-                    themes.insert(name.clone(), serde_json::to_value(theme).unwrap_or_default());
+                    themes.insert(
+                        name.clone(),
+                        serde_json::to_value(theme).unwrap_or_default(),
+                    );
                 }
             }
             if let Some(item) = item {
@@ -393,8 +397,9 @@ pub fn lay(
         }
         Shape::Team => {
             let list = settings
-                .teams_in_use()
+                .teams
                 .iter()
+                .flatten()
                 .map(|team| serde_json::to_value(team).unwrap_or_default())
                 .collect();
             let list = replaced(kind, ids, id, list, item, |_| true)?;

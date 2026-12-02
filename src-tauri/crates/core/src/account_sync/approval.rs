@@ -74,9 +74,7 @@ pub(super) fn decide(
     winning: Option<&Fields>,
     here: Option<&Fields>,
 ) -> Gate {
-    let digest = kind
-        .approval
-        .then(|| items::digest(kind, id, winning));
+    let digest = kind.approval.then(|| items::digest(kind, id, winning));
     if items::same(kind, winning, here) {
         return Gate::Same(digest);
     }
@@ -182,7 +180,10 @@ fn read(value: &Value) -> Option<Waiting> {
     Some(Waiting {
         kind: kind.kind,
         id: value.get("id")?.as_str()?.to_string(),
-        name: value.get("name").and_then(Value::as_str).map(str::to_string),
+        name: value
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::to_string),
         from: value
             .get("from")
             .and_then(Value::as_str)
@@ -295,7 +296,9 @@ impl Engine {
             Some(Lay::Style(css)) => self.local.set_style(css).map_err(Error::Settings)?,
             Some(Lay::Plugins(turns)) => {
                 for (plugin, on) in turns {
-                    self.local.set_plugin(plugin, *on).map_err(Error::Settings)?;
+                    self.local
+                        .set_plugin(plugin, *on)
+                        .map_err(Error::Settings)?;
                 }
             }
             _ => {}

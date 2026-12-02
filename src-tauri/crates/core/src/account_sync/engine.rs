@@ -1505,16 +1505,15 @@ impl Engine {
             if locked.state.setup != Setup::Done {
                 return Ok(pulled);
             }
-            let readable: Vec<&'static Kind> = KINDS
-                .iter()
-                .filter(|kind| {
-                    locked
-                        .state
-                        .records
-                        .get(kind.kind)
-                        .is_some_and(|mirrors| mirrors.values().any(Mirror::passed_and_readable))
-                })
-                .collect();
+            let readable: Vec<&'static Kind> =
+                KINDS
+                    .iter()
+                    .filter(|kind| {
+                        locked.state.records.get(kind.kind).is_some_and(|mirrors| {
+                            mirrors.values().any(Mirror::passed_and_readable)
+                        })
+                    })
+                    .collect();
             for kind in &readable {
                 if let Some(mirrors) = locked.state.records.get_mut(kind.kind) {
                     for mirror in mirrors.values_mut() {
