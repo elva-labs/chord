@@ -149,7 +149,11 @@ test.describe("the session on screen", () => {
     const waiting = (await page.getByTestId("waiting-readout").boundingBox())!;
     const figures = (await page.getByTestId("limits-readout").boundingBox())!;
     expect(waiting.x).toBeGreaterThan(figures.x + figures.width);
-    expect(foot.x + foot.width - (waiting.x + waiting.width)).toBeLessThan(40);
+    // Only the Chord account's mark comes after it, at the bar's end.
+    const mark = (await page.getByTestId("account-mark").boundingBox())!;
+    expect(mark.x).toBeGreaterThan(waiting.x + waiting.width);
+    expect(mark.x - (waiting.x + waiting.width)).toBeLessThan(20);
+    expect(foot.x + foot.width - (mark.x + mark.width)).toBeLessThan(40);
     // A word in passing stands just before what waits, which stays put.
     await page.keyboard.press("ControlOrMeta+=");
     await expect(page.getByTestId("flash-readout")).not.toHaveText("");
