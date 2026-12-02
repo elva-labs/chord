@@ -434,7 +434,16 @@ What a terminal session does:
 - It reaches Chord's tools through the global server entry. `agy` asks
   before every call of a server's tool, in every mode, so Chord's hook
   approves the calls of Chord's tools that run without asking under
-  Codex too, and every other call asks as `agy` would.
+  Codex too, and every other call asks as `agy` would. It approves them
+  only where the `chord` server the session reaches is Chord's own: the
+  global entry runs this machine's Chord, and no project folder `agy`
+  reads a session's servers from may hold another. Those are the folders
+  `.agents`, `.agent`, `_agents` and `_agent` in the session's folder and
+  in each folder above it up to the repository's root, or every folder
+  above it outside a repository. None of them may name a server `chord`
+  in any case, and none of them, nor the global configuration, may hold a
+  custom agent that names servers or agents of its own. A file there that
+  cannot be read counts as naming one.
 - A call of a server's tool goes through `agy`'s own `call_mcp_tool`,
   which names the server and the tool in its arguments, after the model
   reads the tool's description with `read_file`. Chord reads it as a call
