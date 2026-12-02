@@ -11,11 +11,12 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use serde::Serialize;
 
 use super::{Fake, Scripted, Sent};
-use crate::account_crypto::device::verify_certificate;
+use crate::account_crypto::device::{verify_certificate, verify_strict};
 use crate::account_crypto::wire::{
     AccountKeys, AnswerPairing, CreateKeys, Device, DeviceList, ErrorBody, ErrorCode,
-    FinishPairing, Id, Pairing, PairingOutcome, PairingState, PutRecord, Record, RecordPage,
-    RegisterDevice, StartPairing, WriteResult,
+    FinishPairing, Id, Pairing, PairingList, PairingOutcome, PairingState, PutRecord, Record,
+    RecordPage, RegisterDevice, RotateKeys, SealedAccountKey, StartPairing, UpdateDevice,
+    WriteResult,
 };
 use crate::account_signin::http::Method;
 
@@ -46,6 +47,12 @@ pub(crate) struct State {
     pub feed: Vec<FeedItem>,
     /// Changes answered per page of the feed.
     pub page: usize,
+    /// Moves each time a device registers or is removed, and at each
+    /// rotation.
+    pub devices_version: u64,
+    /// The account key sealed to each device by the last rotation that
+    /// kept it.
+    pub sealed: BTreeMap<Id, SealedAccountKey>,
 }
 
 /// One change in the fake feed: a record, answered in its current form, or
@@ -256,9 +263,61 @@ impl State {
         let parts: Vec<&str> = path.split('/').collect();
         match (sent.method, parts.as_slice()) {
             (Method::Get, ["account", "keys"]) => match &self.keys {
-                Some(keys) => json(200, keys),
+                Some(keys) => {
+                    let after: u32 = query_value(query, "after_epoch")
+                        .and_then(|after| after.parse().ok())
+                        .unwrap_or(0);
+                    let mut keys = keys.clone();
+                    keys.rotations
+                        .retain(|statement| statement.to_epoch > after);
+                    json(200, &keys)
+                }
                 None => refuse(ErrorCode::NoKeys),
             },
+            (Method::Post, ["account", "keys", "rotate"]) => {
+                let rotate: RotateKeys =
+                    serde_json::from_slice(sent.body.as_ref().unwrap()).unwrap();
+                self.rotate(rotate)
+            }
+            (Method::Get, ["devices", "me", "sealed-key"]) => match self.sealed.get(&did) {
+                Some(sealed) => json(200, sealed),
+                None => refuse(ErrorCode::NotFound),
+            },
+            (Method::Patch, ["devices", "me"]) => {
+                let update: UpdateDevice =
+                    serde_json::from_slice(sent.body.as_ref().unwrap()).unwrap();
+                let Some(device) = self.devices.get_mut(&did) else {
+                    return refuse(ErrorCode::DeviceRequired);
+                };
+                if let Some(label) = update.label {
+                    device.label = label;
+                }
+                if let Some(version) = update.chord_version {
+                    device.chord_version = version;
+                }
+                json(200, &device.clone())
+            }
+            (Method::Get, ["pairings"]) => {
+                let ids: Vec<Id> = self.pairings.keys().copied().collect();
+                let pairings = ids
+                    .iter()
+                    .filter_map(|id| self.pairing(&id.to_string()))
+                    .filter(|pairing| {
+                        matches!(
+                            pairing.state,
+                            PairingState::Pending | PairingState::Answered
+                        )
+                    })
+                    .map(|mut pairing| {
+                        if pairing.joiner_device_id != did {
+                            pairing.msg_b = None;
+                            pairing.sealed = None;
+                        }
+                        pairing
+                    })
+                    .collect();
+                json(200, &PairingList { pairings })
+            }
             (Method::Put, ["account", "keys"]) => {
                 if self.keys.is_some() {
                     return refuse(ErrorCode::KeysExist);
@@ -301,17 +360,19 @@ impl State {
                     200,
                     &DeviceList {
                         devices: self.devices.values().cloned().collect(),
-                        version: 1,
+                        version: self.devices_version,
                     },
                 )
             }
             (Method::Delete, ["devices", "me"]) => {
+                self.devices_version += 1;
                 self.removed.insert(did);
                 self.devices.remove(&did);
                 json(204, &())
             }
             (Method::Delete, ["devices", id]) => {
                 let id: Id = id.parse().unwrap();
+                self.devices_version += 1;
                 self.removed.insert(id);
                 match self.devices.remove(&id) {
                     Some(_) => json(204, &()),
@@ -335,6 +396,7 @@ impl State {
                     sealed: None,
                 };
                 self.pairings.insert(pairing.id, pairing.clone());
+                self.push_pairing(pairing.id);
                 json(201, &pairing)
             }
             (Method::Get, ["pairings", id]) => {
@@ -420,7 +482,9 @@ impl State {
             ("decline", PairingState::Pending | PairingState::Answered) if registered => {
                 pairing.state = PairingState::Declined;
                 self.removed.insert(pairing.joiner_device_id);
-                self.devices.remove(&pairing.joiner_device_id);
+                if self.devices.remove(&pairing.joiner_device_id).is_some() {
+                    self.devices_version += 1;
+                }
             }
             ("finish", PairingState::Answered) if did == pairing.joiner_device_id => {
                 let finish: FinishPairing =
@@ -435,6 +499,7 @@ impl State {
             _ => return refuse(ErrorCode::PairingClosed),
         }
         self.pairings.insert(pairing.id, pairing.clone());
+        self.push_pairing(pairing.id);
         let mut shown = pairing;
         if shown.joiner_device_id != did {
             shown.msg_b = None;
@@ -464,7 +529,81 @@ impl State {
             current: true,
         };
         self.devices.insert(did, device.clone());
+        self.devices_version += 1;
         json(201, &device)
+    }
+
+    fn push_pairing(&mut self, pairing: Id) {
+        let feed = self.feed.len() as u64 + 1;
+        self.push_raw(serde_json::json!({
+            "type": "pairing", "feed": feed, "pairing_id": pairing
+        }));
+    }
+
+    /// A new account key: the statement checked against the ASPK held, the
+    /// devices version against the one held, and every new certificate
+    /// against the new ASPK. Devices left out are removed.
+    fn rotate(&mut self, rotate: RotateKeys) -> Scripted {
+        let Some(keys) = self.keys.clone() else {
+            return refuse(ErrorCode::NoKeys);
+        };
+        let statement = &rotate.statement;
+        if rotate.devices_version != self.devices_version {
+            return refuse(ErrorCode::DevicesChanged);
+        }
+        let signed = verify_strict(&keys.aspk, &statement.signing_bytes(), &statement.signature);
+        if signed.is_err()
+            || statement.from_epoch != keys.keyring.latest
+            || statement.to_epoch != keys.keyring.latest + 1
+            || rotate.keyring.latest != statement.to_epoch
+        {
+            return refuse(ErrorCode::BadRequest);
+        }
+        let account = statement.account_id;
+        for certificate in &rotate.certificates {
+            let id = certificate.device_id;
+            if verify_certificate(&statement.aspk, &account, &id, certificate).is_err() {
+                return refuse(ErrorCode::BadRequest);
+            }
+        }
+        let kept: BTreeSet<Id> = rotate.certificates.iter().map(|c| c.device_id).collect();
+        let gone: Vec<Id> = self
+            .devices
+            .keys()
+            .copied()
+            .filter(|id| !kept.contains(id))
+            .collect();
+        for id in gone {
+            self.devices.remove(&id);
+            self.removed.insert(id);
+        }
+        for certificate in rotate.certificates {
+            if let Some(device) = self.devices.get_mut(&certificate.device_id) {
+                device.certificate = certificate;
+            }
+        }
+        for sealed in rotate.sealed {
+            self.sealed.insert(sealed.device_id, sealed.key);
+        }
+        let mut rotations = keys.rotations;
+        rotations.push(rotate.statement.clone());
+        self.keys = Some(AccountKeys {
+            aspk: rotate.statement.aspk,
+            keyring: rotate.keyring.clone(),
+            rotations,
+        });
+        self.devices_version += 1;
+        let feed = self.feed.len() as u64 + 1;
+        let epoch = rotate.statement.to_epoch;
+        self.push_raw(serde_json::json!({"type": "keys", "feed": feed, "epoch": epoch}));
+        json(
+            200,
+            &AccountKeys {
+                aspk: rotate.statement.aspk,
+                keyring: rotate.keyring,
+                rotations: vec![rotate.statement],
+            },
+        )
     }
 }
 

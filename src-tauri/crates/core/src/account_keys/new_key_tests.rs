@@ -1,0 +1,268 @@
+use super::*;
+use crate::account_api::fake::machine::{id, tokens};
+use crate::account_api::fake::server::Server;
+use crate::account_api::fake::{Fake, BASE};
+use crate::account_crypto::device::{certify, verify_certificate, DeviceKeys};
+use crate::account_crypto::key::AccountKey;
+use crate::account_crypto::wire::{Device, Platform};
+use crate::account_keys::ask;
+use crate::account_store::keychain::MemoryKeychain;
+use crate::scratch::Scratch;
+
+fn account() -> Id {
+    id(1)
+}
+
+struct Keyed {
+    key: AccountKey,
+    keys: AccountKeys,
+    epochs: EpochKeys,
+}
+
+fn world() -> (Fake, Server, Keyed) {
+    let fake = Fake::default();
+    let server = Server::default();
+    server.serve(&fake);
+    let key = AccountKey::generate();
+    let secrets = key.derive(&account());
+    let epochs = EpochKeys::first();
+    let keys = AccountKeys {
+        aspk: secrets.aspk(),
+        keyring: keyring::seal(&secrets.kek, &account(), &epochs),
+        rotations: Vec::new(),
+    };
+    server.state().keys = Some(keys.clone());
+    server.state().now = 1_000;
+    (fake, server, Keyed { key, keys, epochs })
+}
+
+/// A machine registered as device `n`, named `name`, holding the key.
+struct Machine {
+    _home: Scratch,
+    store: AccountStore,
+    client: Client,
+}
+
+impl Machine {
+    fn holder(n: u8, name: &str, fake: &Fake, server: &Server, keyed: &Keyed) -> Self {
+        let home = Scratch::new("account-new-key");
+        let store = AccountStore::new(MemoryKeychain::default(), home.path());
+        store.enter(&account()).unwrap();
+        let device_keys = DeviceKeys::generate();
+        let secrets = keyed.key.derive(&account());
+        let certificate = certify(
+            &secrets.ask,
+            &account(),
+            &id(n),
+            &device_keys.dsk_public(),
+            &device_keys.dxk_public(),
+            100 + u64::from(n),
+        );
+        store
+            .update(&account(), |r| {
+                r.set_tokens(tokens(n));
+                r.set_key(AccountKey::from_bytes(&mut keyed.key.as_bytes().clone()));
+                r.set_chain(
+                    ChainEnd {
+                        epoch: 1,
+                        aspk: keyed.keys.aspk,
+                    },
+                    keyed.epochs.clone(),
+                )?;
+                r.set_device(id(n), device_keys);
+                Ok(())
+            })
+            .unwrap();
+        server.state().devices.insert(
+            id(n),
+            Device {
+                id: id(n),
+                certificate,
+                platform: Platform::Macos,
+                chord_version: "1.0.0".into(),
+                label: Bytes::from(seal_label(&keyed.epochs, &account(), &id(n), name)),
+                registered: 10,
+                last_seen: 10,
+                current: false,
+            },
+        );
+        let client = Client::new(BASE, fake.clone(), store.clone()).unwrap();
+        Machine {
+            _home: home,
+            store,
+            client,
+        }
+    }
+
+    fn record(&self) -> crate::account_store::Account {
+        self.store.account(&account()).unwrap().unwrap()
+    }
+
+    fn api(&self, fake: &Fake) -> Api {
+        Api::of_sign_in(std::sync::Arc::new(self.client.clone()), fake.clone()).unwrap()
+    }
+}
+
+fn names(plan: &Plan) -> Vec<(String, Option<LeftOut>)> {
+    plan.machines
+        .iter()
+        .map(|machine| {
+            let name = machine
+                .label
+                .as_ref()
+                .map_or("?".to_string(), |l| l.to_string());
+            (name, machine.left_out)
+        })
+        .collect()
+}
+
+#[test]
+fn the_plan_names_each_machine_and_why_one_is_left_out() {
+    let (fake, server, keyed) = world();
+    let here = Machine::holder(2, "Studio", &fake, &server, &keyed);
+    Machine::holder(3, "Mini", &fake, &server, &keyed);
+    Machine::holder(4, "Old", &fake, &server, &keyed);
+    here.store
+        .update(&account(), |r| {
+            let mut removed = RemovedDevices::default();
+            removed.insert(id(4));
+            r.remember_removed(&removed);
+            Ok(())
+        })
+        .unwrap();
+    // A device the server added, with a certificate the account never signed.
+    let stranger = Machine::holder(5, "Stranger", &fake, &server, &keyed);
+    let other = AccountKey::generate().derive(&account());
+    server.state().devices.get_mut(&id(5)).unwrap().certificate = certify(
+        &other.ask,
+        &account(),
+        &id(5),
+        &stranger.record().device_keys().unwrap().dsk_public(),
+        &stranger.record().device_keys().unwrap().dxk_public(),
+        1,
+    );
+
+    let plan = plan(&here.client).unwrap();
+    assert_eq!(
+        names(&plan),
+        vec![
+            ("Studio".into(), None),
+            ("Mini".into(), None),
+            ("Old".into(), Some(LeftOut::Removed)),
+            ("Stranger".into(), Some(LeftOut::Certificate)),
+        ]
+    );
+    let studio = &plan.machines[0];
+    assert!(studio.current);
+    assert_eq!(studio.added, 102);
+}
+
+#[test]
+fn a_new_key_is_kept_here_and_taken_up_on_the_other_machines() {
+    let (fake, server, keyed) = world();
+    let here = Machine::holder(2, "Studio", &fake, &server, &keyed);
+    let mini = Machine::holder(3, "Mini", &fake, &server, &keyed);
+    let air = Machine::holder(4, "Air", &fake, &server, &keyed);
+
+    let plan = plan(&here.client).unwrap();
+    make(&here.client, &plan, &[id(4)], 2_000).unwrap();
+
+    let record = here.record();
+    let key = record.key().unwrap();
+    assert_ne!(key.as_bytes(), keyed.key.as_bytes());
+    let aspk = key.derive(&account()).aspk();
+    assert_eq!(server.state().keys.as_ref().unwrap().aspk, aspk);
+    assert_eq!(record.trusted().unwrap().epoch, 2);
+    assert_eq!(record.epoch_keys().unwrap().latest().epoch(), 2);
+    assert!(record.key_unshown(), "the new key waits to be shown");
+    assert!(record.removed().contains(&id(4)));
+    assert!(server.state().removed.contains(&id(4)));
+    assert!(!server.state().devices.contains_key(&id(4)));
+
+    // The machine kept takes it up the next time it asks for the keys.
+    let taken = ask(&mini.api(&fake), &mini.store, &account()).unwrap();
+    assert_eq!(taken, Keys::Held);
+    let mini_record = mini.record();
+    assert_eq!(mini_record.key().unwrap().as_bytes(), key.as_bytes());
+    assert_eq!(mini_record.trusted().unwrap().aspk, aspk);
+    assert_eq!(mini_record.epoch_keys().unwrap().latest().epoch(), 2);
+    assert!(!mini_record.key_unshown());
+    // Its certificate is the new key's, and its label was written again
+    // under the new epoch.
+    let state = server.state();
+    let device = &state.devices[&id(3)];
+    verify_certificate(&aspk, &account(), &id(3), &device.certificate).unwrap();
+    let label = device.label.as_slice();
+    assert!(open_label(&EpochKeys::first(), &account(), &id(3), label).is_err());
+    let label = open_label(mini_record.epoch_keys().unwrap(), &account(), &id(3), label);
+    assert_eq!(label.unwrap(), "Mini");
+    drop(state);
+
+    // The machine taken out is removed.
+    let left = ask(&air.api(&fake), &air.store, &account());
+    assert!(matches!(left, Err(Error::Api(_))), "{left:?}");
+}
+
+#[test]
+fn a_machine_left_out_reads_as_removed_when_the_server_still_answers_it() {
+    let (fake, server, keyed) = world();
+    let here = Machine::holder(2, "Studio", &fake, &server, &keyed);
+    let air = Machine::holder(4, "Air", &fake, &server, &keyed);
+    let plan = plan(&here.client).unwrap();
+    // A key sealed for the first epoch, as a later rotation that left the
+    // machine out leaves it.
+    make(&here.client, &plan, &[], 2_000).unwrap();
+    let plan = plan_again(&here);
+    make(&here.client, &plan, &[id(4)], 3_000).unwrap();
+    let mut state = server.state();
+    state.removed.remove(&id(4));
+    drop(state);
+    let left = ask(&air.api(&fake), &air.store, &account());
+    assert_eq!(left, Err(Error::Api(api::Error::DeviceRemoved)));
+    assert_eq!(air.record().trusted().unwrap().epoch, 1);
+}
+
+fn plan_again(machine: &Machine) -> Plan {
+    plan(&machine.client).unwrap()
+}
+
+#[test]
+fn a_list_that_changed_meanwhile_keeps_nothing() {
+    let (fake, server, keyed) = world();
+    let here = Machine::holder(2, "Studio", &fake, &server, &keyed);
+    let plan = plan(&here.client).unwrap();
+    Machine::holder(3, "Mini", &fake, &server, &keyed);
+    server.state().devices_version += 1;
+    assert_eq!(
+        make(&here.client, &plan, &[], 2_000),
+        Err(Error::Api(api::Error::DevicesChanged))
+    );
+    let record = here.record();
+    assert_eq!(record.key().unwrap().as_bytes(), keyed.key.as_bytes());
+    assert_eq!(record.trusted().unwrap().epoch, 1);
+    assert!(!record.key_unshown());
+}
+
+#[test]
+fn this_machine_is_never_taken_out() {
+    let (fake, server, keyed) = world();
+    let here = Machine::holder(2, "Studio", &fake, &server, &keyed);
+    let plan = plan(&here.client).unwrap();
+    make(&here.client, &plan, &[id(2)], 2_000).unwrap();
+    assert!(server.state().devices.contains_key(&id(2)));
+    assert_eq!(here.record().trusted().unwrap().epoch, 2);
+}
+
+#[test]
+fn the_key_shows_again_after_it_was_kept() {
+    let (fake, server, keyed) = world();
+    let here = Machine::holder(2, "Studio", &fake, &server, &keyed);
+    assert_eq!(
+        crate::account_keys::show::key_to_show(&here.store, &account()).unwrap(),
+        None
+    );
+    let text = crate::account_keys::show::key_text(&here.store, &account())
+        .unwrap()
+        .unwrap();
+    assert_eq!(*text, *keyed.key.to_text());
+}

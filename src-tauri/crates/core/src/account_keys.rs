@@ -71,13 +71,18 @@
 //!   showing, the first included, and hides the key again after a minute;
 //!   see [`show`].
 //!
+//! - A new account key, made here or taken up from another machine: see
+//!   [`new_key`]. Asking for the keys takes up newer ones whose chain
+//!   leads from the ASPK this machine trusts.
+//!
 //! Device registration after a new sign-in and device removal live in
-//! [`crate::account_devices`]. Making a new account key is a later step.
+//! [`crate::account_devices`].
 //! Signing out refuses, unless told to go ahead, while the account key may
 //! exist nowhere but this machine's record.
 //!
 //! A build against musl, which is the daemon's, has none of this.
 
+pub mod new_key;
 pub mod show;
 
 use std::fmt;
@@ -204,7 +209,13 @@ pub fn ask(api: &Api, store: &AccountStore, account: &Id) -> Result<Keys, Error>
             .ok_or(store::Error::UnknownAccount)?;
         let revision = before.revision();
         match api.account_keys(None) {
-            Ok(keys) => return settle(store, account, keys),
+            Ok(keys) => {
+                return match settle(store, account, keys)? {
+                    Keys::NotHeld(keys) => Ok(new_key::take_up(api, store, account, &keys)?
+                        .unwrap_or(Keys::NotHeld(keys))),
+                    answer => Ok(answer),
+                }
+            }
             Err(api::Error::NoKeys) => {
                 let (answer, _) = store.update_waiting(account, |record| {
                     if record.revision() != revision {
