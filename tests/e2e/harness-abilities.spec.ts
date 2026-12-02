@@ -85,9 +85,16 @@ test("an Antigravity CLI conversation offers what it can do, and Claude Code bes
   await expect(shown(page, "composer-esc")).toHaveCount(0);
   await field.press("Escape");
   await expect(page.getByTestId("back-menu")).toHaveCount(0);
-  await expect(shown(page, "composer-back")).toHaveText(
-    "Going back to an earlier message is not available for Antigravity CLI.",
-  );
+  const noBack = shown(page, "composer-no-back");
+  await expect(noBack).toHaveText("Going back to an earlier message is not available for Antigravity CLI.");
+  // It says so for a moment, and gives way to the next key.
+  await field.press("a");
+  await expect(noBack).toHaveCount(0);
+  await field.press("Backspace");
+  await field.press("Escape");
+  await field.press("Escape");
+  await expect(noBack).toBeVisible();
+  await expect(noBack).toHaveCount(0, { timeout: 6000 });
   expect(await paletteGoesBack(page)).toBe(false);
 
   // Its own commands are listed, and go to it as typed.

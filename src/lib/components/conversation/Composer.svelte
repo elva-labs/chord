@@ -123,9 +123,10 @@
    * composer of a session at rest, open the list of the user's own
    * messages over the composer, to go back to before one: the first says
    * what a second does. For an agent that cannot go back, the second says
-   * that going back is not available for it. A burst in which an Escape did
-   * anything else, such as stopping a turn or closing a menu, opens nothing. While the list is
-   * open the arrows mark a message, Enter turns it into the choices for
+   * for a moment that going back is not available for it, until another
+   * key. A burst in which an Escape did anything else, such as stopping a
+   * turn or closing a menu, opens nothing. While the list is open the
+   * arrows mark a message, Enter turns it into the choices for
    * that message, which the digits and Enter take, and Escape goes back a
    * step. Typing closes the list and types.
    *
@@ -259,6 +260,12 @@
       does, while it counts. */
   let pairing = $state(false);
   let pairTimer: ReturnType<typeof setTimeout> | null = null;
+  /** How long the hint that the agent cannot go back stays. */
+  const NO_BACK_MS = 4000;
+  /** A pair of Escapes asked an agent that cannot go back to: the hint
+      says so for a moment, or until another key. */
+  let noBack = $state(false);
+  let noBackTimer: ReturnType<typeof setTimeout> | null = null;
 
   /** An Escape: `did` when it did something else, which spends the burst
       it is in. A second plain one within the moment opens the list, or,
@@ -278,7 +285,7 @@
     if (burst.plain >= 2 && !burst.spent) {
       unpair();
       burst = { at: 0, plain: 0, spent: false };
-      if (never) link.backSaid = `Going back to an earlier message is not available for ${harnessLabel(harness)}.`;
+      if (never) sayNoBack();
       else void openBack(sessionKey);
       return;
     }
@@ -294,8 +301,21 @@
     pairTimer = null;
   }
 
+  function sayNoBack() {
+    noBack = true;
+    if (noBackTimer !== null) clearTimeout(noBackTimer);
+    noBackTimer = setTimeout(unsayNoBack, NO_BACK_MS);
+  }
+
+  function unsayNoBack() {
+    noBack = false;
+    if (noBackTimer !== null) clearTimeout(noBackTimer);
+    noBackTimer = null;
+  }
+
   $effect(() => () => {
     if (pairTimer !== null) clearTimeout(pairTimer);
+    if (noBackTimer !== null) clearTimeout(noBackTimer);
   });
 
   /** What the list holds, for a screen reader, as it opens and turns. */
@@ -857,7 +877,10 @@
     const pressed = e.key === "Escape" && !e.isComposing && !e.repeat;
     keydown(e);
     if (pressed) escaped(e.defaultPrevented);
-    else if (e.key !== "Shift") unpair();
+    else if (e.key !== "Shift") {
+      unpair();
+      unsayNoBack();
+    }
   }
 
   function keydown(e: KeyboardEvent) {
@@ -1634,6 +1657,10 @@
   </div>
   {#if pairing}
     <p class="hint" data-testid="composer-esc"><kbd>esc</kbd> again to go back to an earlier message.</p>
+  {:else if noBack}
+    <p class="hint" data-testid="composer-no-back">
+      Going back to an earlier message is not available for {harnessLabel(harness)}.
+    </p>
   {:else if link.goingBack !== null && link.goingBack.way !== "files" && capsOf(harness).restartsOnGoingBack}
     <p class="hint" data-testid="composer-going-back">
       {harnessLabel(harness)} is starting again from here. What you send waits for it.

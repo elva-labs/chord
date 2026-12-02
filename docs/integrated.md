@@ -1103,7 +1103,8 @@ cannot be undone.
 Antigravity CLI cannot go back through Chord: it offers no way back over
 ACP, and its own rewind is in its terminal alone. Its harness says so in its
 description, so the window offers no going back in its conversations, Esc
-twice in the empty composer says that going back is not available for it,
+twice in the empty composer says for a moment that going back is not
+available for it,
 and the core answers a request for its points with none.
 
 For a session on another machine, the files a preview names and those put

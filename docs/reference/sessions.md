@@ -1358,8 +1358,8 @@ goes on.
 A session at rest goes back to before one of the user's own messages, as
 [sessions in Chord](../integrated.md#going-back) describes, where its
 harness can go back; Antigravity CLI cannot, so its conversations offer
-none of what follows, and Esc twice in its empty composer says that going
-back is not available for it. Esc twice within a
+none of what follows, and Esc twice in its empty composer says for a few
+seconds, or until the next key, that going back is not available for it. Esc twice within a
 moment in its empty composer, or Go back to an earlier message in the
 palette, opens a list over the composer of the user's own messages the
 harness keeps, oldest first, with the newest marked; a first Esc says what a
