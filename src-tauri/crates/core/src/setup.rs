@@ -46,6 +46,10 @@ pub struct Check {
     /// for git, for an agent that was not found, and for one whose
     /// credentials are kept where they cannot be looked for.
     pub signed_in: Option<bool>,
+    /// The oldest version Chord's conversations need, for a found agent
+    /// whose version is older than that. None otherwise, and for an agent no
+    /// oldest version is held to.
+    pub older_than: Option<String>,
     /// How to install it on this platform.
     pub install: Install,
 }
@@ -160,6 +164,7 @@ fn check_with(
                     path: None,
                     version: None,
                     signed_in: None,
+                    older_than: None,
                     install: install(wanted.id),
                 })
             })
@@ -187,6 +192,13 @@ fn one(
         (Some(_), "antigravity") => antigravity_signed_in(home, vars, keychain),
         _ => None,
     };
+    let older_than = match (&version, wanted.id) {
+        (Some(found), "antigravity") if crate::antigravity::older_than_oldest(found) => {
+            let (major, minor, patch) = crate::antigravity::ANTIGRAVITY_OLDEST;
+            Some(format!("{major}.{minor}.{patch}"))
+        }
+        _ => None,
+    };
     Check {
         id: wanted.id.to_string(),
         name: wanted.name.to_string(),
@@ -195,6 +207,7 @@ fn one(
         path: path.map(|path| path.to_string_lossy().to_string()),
         version,
         signed_in,
+        older_than,
         install: install(wanted.id),
     }
 }
@@ -802,6 +815,37 @@ mod tests {
         let mut blank = vars(&bin);
         blank.insert(ANTIGRAVITY_KEY_VAR.to_string(), " ".to_string());
         assert_eq!(signed(&blank, &no_keychain), macos(false));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_antigravity_older_than_the_oldest_run_against_says_so() {
+        let home = Scratch::new("setup-antigravity-oldest");
+        for (printed, says) in [
+            ("1.5.19", Some("1.5.20")),
+            ("0.9.0", Some("1.5.20")),
+            ("1.5.20", None),
+            ("1.5.21", None),
+            ("1.6.0", None),
+            ("2.0.0", None),
+            // A version that cannot be read is not held against it.
+            ("agy dev build", None),
+        ] {
+            let bin = Scratch::new("setup-antigravity-oldest-bin");
+            program(&bin, "agy", &format!("echo '{printed}'"));
+            let setup = check_with(&home, &vars(&bin), true, &no_keychain);
+            assert_eq!(
+                by_id(&setup, "antigravity").older_than.as_deref(),
+                says,
+                "{printed}"
+            );
+        }
+        // Nothing else is held to a version, and an agent not found has none.
+        let bin = Scratch::new("setup-antigravity-oldest-others");
+        program(&bin, "codex", "echo 'codex-cli 0.1.0'");
+        program(&bin, "claude", "echo '0.0.1 (Claude Code)'");
+        let setup = check_with(&home, &vars(&bin), true, &no_keychain);
+        assert!(setup.checks.iter().all(|check| check.older_than.is_none()));
     }
 
     #[test]

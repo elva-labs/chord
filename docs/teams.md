@@ -369,11 +369,18 @@ it, and any other at every folder. Commit the work, or remove what should
 not go out, and the hand-over is free. Uncommitted work does not hold the
 lead's stop.
 
-| Hold | Claude Code in Chord | Codex in Chord | Either in a terminal |
-| --- | --- | --- | --- |
-| A start or a send that would change files | refused | refused | refused |
-| A push or a pull request | refused before it runs | turned down when Codex asks to run it | not held |
-| The lead's stop | sent back to work | sent back to work | not held |
+| Hold | Claude Code in Chord | Codex in Chord | Claude Code or Codex in a terminal | Antigravity CLI in a terminal |
+| --- | --- | --- | --- | --- |
+| A start or a send that would change files | refused | refused | refused | refused |
+| A push or a pull request | refused before it runs | turned down when Codex asks to run it | not held | the user is asked first, whatever the mode |
+| The lead's stop | sent back to work | sent back to work | not held | sent back to work once |
+
+The last column's second and third rows need Chord's daemon on the machine,
+and nothing is installed for Antigravity CLI on Windows.
+An Antigravity CLI conversation cannot take part in a team at all: Chord
+refuses to start one as a lead with a team, as a member, or under a run's
+token, since a push it runs in Auto would go past the gate. Start it in a
+terminal for the team, or choose another agent.
 
 A Codex session in Auto review sends its approvals to the user rather than
 to Codex's reviewer while it is in a run, so the reviewer never allows a
@@ -485,8 +492,8 @@ What the holds do not see:
   with no approvals, with full access, once the user has allowed it for
   the session, or when its sandbox allows network access;
 - the lead's own edits, when the team lets it change files;
-- a push or a pull request in a terminal session, and a terminal lead's
-  stop;
+- a push or a pull request in a terminal session of Claude Code or Codex,
+  and the stop of a lead in one;
 - the run's database itself. Every session runs as the user, so one with
   a shell can write the database directly: add a verdict, a keep or a
   waiver, or act as another session of the run. Only the run's tools are

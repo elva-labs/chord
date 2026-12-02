@@ -164,6 +164,50 @@ when asked walks the real road against `sshd` on the local machine. See
 [remote](remote.md). What runs on which machines in CI is in
 [CI and releases](release.md).
 
+## After an Antigravity CLI upgrade
+
+The Rust tests hold the ACP driver to the protocol's published schema and to a
+capture of what Antigravity CLI said, so they need no `agy` and pass whatever
+is installed. They cannot say whether a newer `agy` still behaves as that
+capture does. After upgrading `agy`, a maintainer runs two checks against it,
+signed in with their own login:
+
+```
+cargo test -p chord-core --lib agy_upgrade_check -- --ignored --test-threads=1 --nocapture
+```
+
+They are ignored, so no ordinary run, and no run in CI, starts them or needs a
+login. Each runs Chord's own driver, the one a conversation uses, against the
+installed `agy` in a scratch folder under the temp folder, with the hooks and
+the server it needs in that folder's own `.agents`, so nothing is written to
+`~/.gemini` by them; `agy` records each conversation there, as it does for any
+use. Each holds every line either side writes to the schema. Each spends model
+turns on the user's own account. An `agy` that is not signed in stops the
+check with a message saying so, and none starts a sign-in. Whatever session of
+Chord they are run from, every process they start runs without
+`CHORD_SESSION`, `CHORD_ROLE`, `CHORD_WAKE` and `CHORD_VIEW`, so Chord's hooks
+and tool entry in `~/.gemini` take the conversation for no session's.
+
+- `agy_upgrade_check_session` takes about a minute. It answers a Stop hook
+  `continue` once and checks the second Stop carries an `executionNum` above
+  0, which is how Chord tells a held stop's second round. It checks that the
+  transcript Chord reads was written where Chord reads it.
+- `agy_upgrade_check_mcp_negative_timeout` holds an MCP tool call of 200
+  seconds on a server entry whose `timeoutSeconds` is -1, and expects it to get
+  through, which Chord's waiting tools depend on. It needs `python3` on the
+  PATH for the stand-in server and takes about four minutes.
+
+A check fails with a message that says what the capture's `agy` did, what the
+installed one does, and what to look at, and the session check lists every
+difference it found. Each such difference is something Chord depends on, so it
+needs a change in Chord, or a new capture and a change to [the oldest version
+Chord's conversations need](integrated.md#versions) once a newer `agy` passes.
+
+`real_agy_takes_a_turn_and_closes` in the driver's stand-in tests runs one
+turn of the real `agy` through the driver and closes it, with every line held
+to the schema. It is ignored too, and is run alone with
+`cargo test -p chord-core --lib real_agy -- --ignored`.
+
 ## The placement probe
 
 A native view's place on screen cannot be read from the page it sits over,

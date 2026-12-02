@@ -47,6 +47,54 @@ fn open(driver: &mut AcpDriver) {
     assert!(matches!(out.events[..], [Event::Ready { .. }]));
 }
 
+fn handshake_of(version: Option<&str>) -> String {
+    let info = version.map_or(String::new(), |version| {
+        format!(r#","agentInfo":{{"name":"Antigravity ACP Server","version":"{version}"}}"#)
+    });
+    format!(
+        r#"{{"jsonrpc":"2.0","id":1,"result":{{"protocolVersion":1,"agentCapabilities":{{"loadSession":true}}{info}}}}}"#
+    )
+}
+
+#[test]
+fn an_agent_older_than_the_oldest_run_against_does_not_start_a_conversation() {
+    for version in ["1.5.19", "v1.5.19", "1.4.0", "0.9.9"] {
+        let mut driver = driver();
+        driver.opening();
+        let out = driver.read(&handshake_of(Some(version)));
+        assert!(out.writes.is_empty(), "{version}");
+        let (kind, message) = out.fatal.expect(version);
+        assert_eq!(kind, ErrorKind::Protocol);
+        assert_eq!(
+            message,
+            format!(
+                "Antigravity CLI {version} is older than 1.5.20, which Chord's conversations \
+                 need. Update Antigravity CLI."
+            )
+        );
+    }
+}
+
+#[test]
+fn an_agent_as_old_as_the_oldest_or_of_no_known_version_starts_a_conversation() {
+    for version in [
+        Some("1.5.20"),
+        Some("1.6.0"),
+        Some("2.0.0"),
+        Some("v1.5.20"),
+        Some("1.5.21rc1"),
+        Some("1.5.x"),
+        Some("dev"),
+        None,
+    ] {
+        let mut driver = driver();
+        driver.opening();
+        let out = driver.read(&handshake_of(version));
+        assert!(out.fatal.is_none(), "{version:?}");
+        assert_eq!(out.writes.len(), 1, "{version:?}");
+    }
+}
+
 /// A driver with a conversation open and a turn running, its prompt the
 /// third request.
 fn in_turn() -> AcpDriver {
@@ -1050,4 +1098,40 @@ fn a_request_whose_inputs_differ_is_refused_by_the_agent_s_own_name() {
         .events
         .iter()
         .any(|event| matches!(event, Event::PermissionAsked { .. })));
+}
+
+/// A command `agy` runs gives its command line as `CommandLine`, which the
+/// call's input also carries as `command`, where a window and the plugins
+/// that hear commands read it.
+#[test]
+fn a_command_agy_runs_is_told_under_command() {
+    let mut driver = in_turn();
+    let out = update(
+        &mut driver,
+        r#"{"sessionUpdate":"tool_call","toolCallId":"call_1413","name":"run_command","args":{"CommandLine":"sleep 12","toolSummary":"Sleep 12 seconds"},"status":"in_progress","kind":"execute","title":"sleep 12","rawInput":{"CommandLine":"sleep 12","toolSummary":"Sleep 12 seconds"}}"#,
+    );
+    let input = out
+        .events
+        .iter()
+        .find_map(|event| match event {
+            Event::ToolInput { input, .. } => input.clone(),
+            _ => None,
+        })
+        .expect("the call's input");
+    assert_eq!(input["command"], "sleep 12");
+    assert_eq!(input["CommandLine"], "sleep 12");
+    // A call that is not a command gains none.
+    let out = update(
+        &mut driver,
+        r#"{"sessionUpdate":"tool_call","toolCallId":"call_2","name":"write_file","status":"in_progress","kind":"edit","title":"File a","rawInput":{"Path":"/w/a","Content":"x"}}"#,
+    );
+    let input = out
+        .events
+        .iter()
+        .find_map(|event| match event {
+            Event::ToolInput { input, .. } => input.clone(),
+            _ => None,
+        })
+        .expect("the call's input");
+    assert!(input.get("command").is_none(), "{input}");
 }

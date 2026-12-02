@@ -173,6 +173,10 @@ pub struct Profile {
     pub binary: &'static str,
     /// The arguments that start it speaking ACP.
     pub args: &'static [&'static str],
+    /// The oldest version of the agent the driver has been run against,
+    /// as the agent says it in the handshake. A conversation on an older
+    /// one does not start. None where no version is held to.
+    pub oldest: Option<(u64, u64, u64)>,
     /// Variables set for it beside the user's environment.
     pub env: &'static [(&'static str, &'static str)],
     pub busy: Busy,
@@ -684,6 +688,19 @@ impl AcpDriver {
             image: agent["promptCapabilities"]["image"] == true,
         };
         self.version = text(&result["agentInfo"]["version"]);
+        if let (Some((major, minor, patch)), Some(version)) = (self.profile.oldest, &self.version) {
+            if crate::version::older_than(version, (major, minor, patch)) {
+                out.fatal = Some((
+                    ErrorKind::Protocol,
+                    format!(
+                        "{} {version} is older than {major}.{minor}.{patch}, which Chord's \
+                         conversations need. Update {}.",
+                        self.profile.label, self.profile.label
+                    ),
+                ));
+                return;
+            }
+        }
         let opening = match &self.resume {
             None => Opening::New,
             Some(_) if self.caps.resume => Opening::Resume,
@@ -2367,6 +2384,19 @@ fn tool_input(call: &Call, update: &Value, names: Option<NamesCall>) -> Value {
             .entry("locations")
             .or_insert_with(|| locations.clone());
     }
+    // A command the agent runs itself is under `command` for whatever reads
+    // the call, as a window and the plugins that hear commands do, wherever
+    // the agent keeps it. A call the profile renames is a tool's, not a
+    // command.
+    if call.kind.as_deref() == Some("execute")
+        && renamed(names, call).is_none()
+        && !input.get("command").is_some_and(Value::is_string)
+    {
+        let fields = Value::Object(input.clone());
+        if let Some(command) = command_of(&fields, None, None) {
+            input.insert("command".into(), json!(command));
+        }
+    }
     Value::Object(input)
 }
 
@@ -2780,3 +2810,7 @@ mod contract;
 #[cfg(all(test, unix))]
 #[path = "acp_stand_in.rs"]
 mod stand_in;
+
+#[cfg(all(test, unix))]
+#[path = "acp_upgrade_check.rs"]
+mod upgrade_check;

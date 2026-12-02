@@ -47,19 +47,19 @@ which has one entry for each mode described.
 | Auto               | 4        | Auto review | 4        | Auto            | 4        |
 | Bypass permissions | 5        | Full access | 5        |                 |          |
 
-|               | Claude Code                                                        | Codex CLI                                                |
-| ------------- | ------------------------------------------------------------------ | -------------------------------------------------------- |
-| Binary        | `claude`, on the login shell's PATH                                | `codex`, likewise                                        |
-| Start         | `claude --session-id <uuid>`                                       | `codex`                                                  |
-| Resume        | `claude --resume <id>`                                             | `codex resume <id>`                                      |
-| Session id    | Chosen by Chord, known from the first byte                 | Minted by Codex; the core watches for it                 |
-| Past sessions | Its transcripts under its configuration directory                  | Its SQLite index under its home                          |
-| Earlier messages | Read from the session's transcript                              | Read through its own app-server, from the thread's turns and items |
-| Account       | `CLAUDE_CONFIG_DIR`, its configuration directory                   | `CODEX_HOME`, its home                                   |
-| Session name  | The terminal title, stripped of the glyph and its own name        | The thread's name, else its title, else the first prompt |
-| Fewer tokens  | `ENABLE_TOOL_SEARCH=true`, see [tokens](tokens.md#tool-search)      | Nothing                                                  |
-| Workflow      | `--append-system-prompt-file`, `--disallowedTools`                 | `-c developer_instructions=…`, `-c features.multi_agent=false`, `-c features.multi_agent_v2.disable_native_tools=true`; in Chord, the same in the thread's start |
-| Mode          | `--permission-mode <mode>`                                         | `--ask-for-approval <policy> --sandbox <sandbox>`, with `-c approvals_reviewer="auto_review"` for Auto review |
+|               | Claude Code                                                        | Codex CLI                                                | Antigravity CLI |
+| ------------- | ------------------------------------------------------------------ | -------------------------------------------------------- | --- |
+| Binary        | `claude`, on the login shell's PATH                                | `codex`, likewise                                        | `agy`, likewise |
+| Start         | `claude --session-id <uuid>`                                       | `codex`                                                  | `agy` |
+| Resume        | `claude --resume <id>`                                             | `codex resume <id>`                                      | `agy --conversation=<id>` |
+| Session id    | Chosen by Chord, known from the first byte                 | Minted by Codex; the core watches for it                 | Minted by `agy`; Chord's hook hands it over with the first prompt |
+| Past sessions | Its transcripts under its configuration directory                  | Its SQLite index under its home                          | Its SQLite index under its folder |
+| Earlier messages | Read from the session's transcript                              | Read through its own app-server, from the thread's turns and items | Read from the conversation's transcript |
+| Account       | `CLAUDE_CONFIG_DIR`, its configuration directory                   | `CODEX_HOME`, its home                                   | None; it runs on the login of the user's own home |
+| Session name  | The terminal title, stripped of the glyph and its own name        | The thread's name, else its title, else the first prompt | The conversation's title, else its preview |
+| Fewer tokens  | `ENABLE_TOOL_SEARCH=true`, see [tokens](tokens.md#tool-search)      | Nothing                                                  | Nothing |
+| Workflow      | `--append-system-prompt-file`, `--disallowedTools`                 | `-c developer_instructions=…`, `-c features.multi_agent=false`, `-c features.multi_agent_v2.disable_native_tools=true`; in Chord, the same in the thread's start | A new conversation's system message from its first-prompt hook; in Chord, appended to its system prompt through the message that opens the conversation |
+| Mode          | `--permission-mode <mode>`                                         | `--ask-for-approval <policy> --sandbox <sandbox>`, with `-c approvals_reviewer="auto_review"` for Auto review | `--mode=<mode>`, or `agentMode` in the session's own `--settings` for Default |
 
 ## What a harness can do
 
@@ -68,24 +68,25 @@ what the harness's own code in the core knows to be true of it. The window
 decides by these, never by a harness's id, how it treats a session. Each
 capability, with what the window does with it:
 
-| Capability | What it means | What the window does with it | Claude Code | Codex |
-| --- | --- | --- | --- | --- |
-| `mintsOwnId` | It mints a new session's id itself. | Takes a terminal session's tool calls at its token's word until the id is learned, and carries what was started from its folder over to it once it is. The core asks no id of it. | no | yes |
-| `turnSource` | Where a terminal session's turns are heard from: the hooks, or a log of its own the core reads. | With the hooks, a session at rest is idle only once they are heard, its output marks activity, and quitting one whose hooks are not heard may stay. With a log, output counts only after a permission request, and a turn the log said was cut stays cut. | hooks | log |
-| `reportsMode` | Its hooks say a terminal session's mode. | Holds a start from the terminal to the mode the hooks last said, rather than the one the session started in. | yes | no |
-| `filesBack` | Going back can put files back. | Offers putting files back and shows what would change, or says the files stay and going back cannot be undone. | yes | no |
-| `restartsOnGoingBack` | A conversation goes back, and goes on after a limit, by starting its run again, and is held at the point until it does. | Asks whether a conversation is held, says the run is starting again, and starts a run at rest again for a new compaction figure or after a limit. | yes | no |
-| `goesOnAfterLimit` | A conversation a usage limit cut short can go on by itself. | Offers going on by itself once the limit resets, where the harness also has `restartsOnGoingBack`, since the conversation goes on by starting its run at rest again. | yes | no |
-| `hasProfiles` | A session can run under a named profile of its configuration. | Asks which profile when a session starts, and hands a starter's profile to a session it starts on the same harness and account. | no | yes |
-| `listsModels` | It lists its models at run time, under names of its own. | Reads its list and shows its models by the list's names. | no | yes |
-| `defaultModelOnly` | The one model Chord names for it is `default`, its own configured one. | Starts a session on `default` with no model, and names on a row the model the harness says it runs on. | no | yes |
-| `knowsSubagents` | Its conversations say what their subagents do. | Lists a conversation's subagents under its row. | yes | no |
-| `titleFromTerminal` | It names a terminal session in the terminal's title. | Names the row from the terminal's title, and takes a title in its records as one the user gave. | yes | no |
-| `commands` | A conversation takes slash commands, listed once ready. | Offers them in the composer and sends one as a command. | yes | no |
-| `turnModels` | Its record of a conversation names each turn's model. | Shows each turn under its model rather than the harness's name. | yes | no |
-| `sendNow` | What sending waiting messages now does: interrupts the turn or steers it. | Says so on the button that sends them. | interrupts | steers |
-| `turnUsage` | Its records give a terminal turn's tokens and context. | Asks the core to read them into the usage log at each turn's end. | yes | no |
-| `forgetsInstructions` | Resumed afresh, it lets go of the instructions it was first given. | Tells the user where a resumed session keeps the instructions of its start. | yes | no |
+| Capability | What it means | What the window does with it | Claude Code | Codex | Antigravity CLI |
+| --- | --- | --- | --- | --- | --- |
+| `mintsOwnId` | It mints a new session's id itself. | Takes a terminal session's tool calls at its token's word until the id is learned, and carries what was started from its folder over to it once it is. The core asks no id of it. | no | yes | yes |
+| `turnSource` | Where a terminal session's turns are heard from: the hooks, or a log of its own the core reads. | With the hooks, a session at rest is idle only once they are heard, its output marks activity, and quitting one whose hooks are not heard may stay. With a log, output counts only after a permission request, and a turn the log said was cut stays cut. | hooks | log | hooks |
+| `reportsMode` | Its hooks say a terminal session's mode. | Holds a start from the terminal to the mode the hooks last said, rather than the one the session started in. | yes | no | no |
+| `filesBack` | Going back can put files back. | Offers putting files back and shows what would change, or says the files stay and going back cannot be undone. | yes | no | no |
+| `restartsOnGoingBack` | A conversation goes back, and goes on after a limit, by starting its run again, and is held at the point until it does. | Asks whether a conversation is held, says the run is starting again, and starts a run at rest again for a new compaction figure or after a limit. | yes | no | no |
+| `goesOnAfterLimit` | A conversation a usage limit cut short can go on by itself. | Offers going on by itself once the limit resets, where the harness also has `restartsOnGoingBack`, since the conversation goes on by starting its run at rest again. | yes | no | no |
+| `goesOnFromNotes` | Its records judge whether a conversation that rested cold and large goes on from its notes. | Asks, before the next message, whether the conversation goes on from its notes in a fresh one; one whose records cannot judge is always taken up whole. | yes | yes | yes |
+| `hasProfiles` | A session can run under a named profile of its configuration. | Asks which profile when a session starts, and hands a starter's profile to a session it starts on the same harness and account. | no | yes | no |
+| `listsModels` | It lists its models at run time, under names of its own. | Reads its list and shows its models by the list's names. | no | yes | yes |
+| `defaultModelOnly` | The one model Chord names for it is `default`, its own configured one. | Starts a session on `default` with no model, and names on a row the model the harness says it runs on. | no | yes | no |
+| `knowsSubagents` | Its conversations say what their subagents do. | Lists a conversation's subagents under its row. | yes | no | no |
+| `titleFromTerminal` | It names a terminal session in the terminal's title. | Names the row from the terminal's title, and takes a title in its records as one the user gave. | yes | no | no |
+| `commands` | A conversation takes slash commands, listed once ready. | Offers them in the composer and sends one as a command. | yes | no | yes |
+| `turnModels` | Its record of a conversation names each turn's model. | Shows each turn under its model rather than the harness's name. | yes | no | yes |
+| `sendNow` | What sending waiting messages now does: interrupts the turn or steers it. | Says so on the button that sends them. | interrupts | steers | steers |
+| `turnUsage` | Its records give a terminal turn's tokens and context. | Asks the core to read them into the usage log at each turn's end. | yes | no | no |
+| `forgetsInstructions` | Resumed afresh, it lets go of the instructions it was first given. | Tells the user where a resumed session keeps the instructions of its start. | yes | no | no |
 
 A harness's installed agents are read per harness in the core and shown in
 groups that hide when empty, so no capability decides them.
@@ -101,7 +102,7 @@ families when one session starts another, the Ctrl-C that quits its
 terminal, its compaction figure and the bullet that marks its turns, a
 message answering its questions, and that Codex asks before a session
 starts another in each of its modes but full access. The core reads profiles
-and lists models for Codex alone, so the window asks those of Codex by name.
+for Codex alone, so the window asks those of Codex by name.
 
 ## Past sessions and history
 
@@ -193,14 +194,16 @@ on what every harness shares.
 
 ## Accounts
 
-Each harness keeps its login, its settings and its record of past sessions in
-one directory, `~/.claude` and `~/.codex` by default, and reads another
-from the variable named above. An account in the settings names a
-directory for either harness or both, and a session under it is started with
-the harness's variable set to the account's directory for that harness, so the
+Claude Code and Codex keep their login, their settings and their record of
+past sessions in one directory, `~/.claude` and `~/.codex` by default, and
+read another from the variable named above. An account in the settings names
+a directory for either or both, and a session under it is started with the
+harness's variable set to the account's directory for that harness, so the
 harness logs in, reads its settings and files its transcript there. An
 account with no directory for the harness leaves the variable as it is, and
-the harness uses its own. The past sessions a project lists are read from
+the harness uses its own. Antigravity CLI has no such variable, so no account
+names a directory for it and every session of it runs on the login of the
+user's own home. The past sessions a project lists are read from
 the same directory. The core is given directories rather than names, so a
 session on a remote machine runs under directories on that machine.
 
@@ -359,8 +362,9 @@ with, a changed workflow or none, says so over the session in one line,
 Resumed as it began, until it is put away; a new session starts as the
 workflow is now.
 
-Where the workflow delegates only through Chord, each harness loses
-its own ways of handing work to agents the user cannot see. Claude Code is
+Where the workflow delegates only through Chord, Claude Code and Codex
+lose their own ways of handing work to agents the user cannot see, and
+Antigravity CLI's launch turns none of its own off. Claude Code is
 started without `Agent`, its subagents, `Workflow`, its multi-agent
 workflows, `SendMessage` and `ListAgents`, which reach other agents, and
 `RemoteTrigger`, which runs agents in the cloud. Codex is started with its
@@ -369,7 +373,7 @@ multi-agent features off and its native collaboration tools turned off:
 `interrupt_agent` and `followup_task`, which a model on its newer
 multi-agent version is given whatever the multi-agent features say. A
 Codex from before that version passes over the second setting without a
-word, and the first takes its multi-agent tools away. What remains is the shell, from which either harness could run
+word, and the first takes its multi-agent tools away. What remains is the shell, from which any harness could run
 another copy of itself, and Claude Code's skills, some of which run in a
 subagent of their own; the instructions tell the orchestrator to hand out
 every piece with `start`.
@@ -434,17 +438,17 @@ What a terminal session does:
   for its policy ends like a finished turn.
 - It reaches Chord's tools through the global server entry. `agy` asks
   before every call of a server's tool, in every mode, so Chord's hook
-  approves the calls of Chord's tools that run without asking under
-  Codex too, and every other call asks as `agy` would. It approves them
-  only where the `chord` server the session reaches is Chord's own: the
-  global entry runs this machine's Chord, and no project folder `agy`
-  reads a session's servers from may hold another. Those are the folders
-  `.agents`, `.agent`, `_agents` and `_agent` in the session's folder and
-  in each folder above it up to the repository's root, or every folder
-  above it outside a repository. None of them may name a server `chord`
-  in any case, and none of them, nor the global configuration, may hold a
-  custom agent that names servers or agents of its own. A file there that
-  cannot be read counts as naming one.
+  approves the calls of Chord's tools that run without asking, and every
+  other call asks as `agy` would. It approves them only where the `chord`
+  server the session reaches is Chord's own: the global entry runs this
+  machine's Chord, and no project folder `agy` reads a session's servers
+  from may hold another. Those are the folders `.agents`, `.agent`,
+  `_agents` and `_agent` in the session's folder and in each folder above
+  it up to the repository's root, or every folder above it outside a
+  repository. None of them may name a server `chord` in any case, and none
+  of them, nor the global configuration, may hold a custom agent that names
+  servers or agents of its own. A file there that cannot be read counts as
+  naming one.
 - A call of a server's tool goes through `agy`'s own `call_mcp_tool`,
   which names the server and the tool in its arguments, after the model
   reads the tool's description with `read_file`. Chord reads it as a call
@@ -483,9 +487,9 @@ is decided by the call as `agy` makes it.
 ## Detection
 
 Each harness is looked for once, on the login shell's PATH. A machine with one
-of them shows no sign of the other, and a new session starts it. With
-both, a new session opens the choice in place under the project's name, a
-row per harness, and the
+of them shows no sign of the others, and a new session starts it. With
+more than one, a new session opens the choice in place under the project's
+name, a row per harness, and the
 list of earlier sessions to resume says whose each one is; the session
 rows themselves carry no harness tag. The cursor starts on
 the harness last started in the project, marked `last used`, else the first
@@ -512,8 +516,8 @@ id when the conversation opens.
 
 ## What is quarantined
 
-Both indexes and Codex's session log are the harnesses' own and move with their
-versions. Every line that reads one is kept apart, and every failure there
+The indexes and Codex's session log, and Antigravity CLI's transcripts, are
+the harnesses' own and move with their versions. Every line that reads one is kept apart, and every failure there
 is an empty answer: a
 project with no history, never a pane that will not open. Codex leaves an
 old index behind when its schema moves; the newest is read.
@@ -529,3 +533,10 @@ shape of an answer, is listed with the code, and a test checks each
 against the schema the Codex installed on a developer's machine
 generates, so what moved shows when Codex is upgraded. What Chord
 does not use may come and go.
+
+Antigravity CLI's protocol is the published Agent Client Protocol, whose
+schema is kept with the code, and Chord's driver is held to it by tests that
+need no network. What `agy` says and takes beyond the schema is held to a
+capture of what the oldest version [Chord's conversations
+need](integrated.md#versions) said. A newer `agy` is checked by [a run a
+maintainer makes](testing.md#after-an-antigravity-cli-upgrade).
