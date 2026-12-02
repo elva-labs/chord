@@ -776,9 +776,14 @@ export async function installFakeCore(
       // test sets an overview, or fields of one over the signed-out
       // default, with `__setAccountOverview`, the account's machines with
       // `__setAccountMachines`, and what the next sign-out answers with
-      // `__setAccountSignOut`. The calls made are kept in `__accountCalls`.
-      // Every overview told is stamped with the next sequence number, as
-      // the core's are.
+      // `__setAccountSignOut`. How setting up and the account key answer
+      // is set with `__setAccountKey`: the key, whether the system's check
+      // passes, whether saving does, what typing a key answers, the code a
+      // pairing shows or until when pairing is blocked, whether Not me
+      // suggests a new key, the machines a new key goes to and whether
+      // making it finds them changed. The calls made are kept in
+      // `__accountCalls`. Every overview told is stamped with the next
+      // sequence number, as the core's are.
       const signedOut = (): Record<string, unknown> => ({
         loaded: true,
         noKeychain: false,
@@ -796,11 +801,31 @@ export async function installFakeCore(
         newerKinds: [],
         styleTooLarge: false,
         newKeysWanted: null,
+        keyUnshown: false,
+        joining: null,
+        pairingBlockedUntil: null,
+        requests: [],
+        answers: [],
         waiting: [],
         met: [],
         offeredPlugins: [],
         switches: { look: true, agentsAndPreferences: true },
       });
+      type AccountKey = {
+        key: string;
+        /** The system's check passes; otherwise the user cancelled it. */
+        passes: boolean;
+        saves: boolean;
+        /** What typing a key answers: joined, or why it was refused. */
+        join: string;
+        code: string;
+        /** Pairing works again after this, in seconds; null when it works. */
+        blockedUntil: number | null;
+        suggestNewKey: boolean;
+        plan: Record<string, unknown>[];
+        /** The machines making a new key finds instead, once. */
+        changed: Record<string, unknown>[] | null;
+      };
       type HeldAccount = {
         overview: Record<string, unknown>;
         machines: { id: string; current?: boolean }[];
@@ -810,6 +835,7 @@ export async function installFakeCore(
         answered: Map<string, unknown>;
         handler?: (overview: unknown) => void;
         set: (overview: Record<string, unknown>) => void;
+        key: AccountKey;
       };
       const heldAccount: HeldAccount = {
         overview: { ...signedOut(), seq: 0 },
@@ -822,6 +848,17 @@ export async function installFakeCore(
           heldAccount.overview = { ...overview, seq: heldAccount.seq };
           heldAccount.handler?.(heldAccount.overview);
         },
+        key: {
+          key: "CHORD-7KQ2-M9XD-4TPH-W3NB-R8NC-5VJY-P6GA",
+          passes: true,
+          saves: true,
+          join: "joined",
+          code: "482 913",
+          blockedUntil: null,
+          suggestNewKey: false,
+          plan: [],
+          changed: null,
+        },
       };
       (window as unknown as Record<string, unknown>).__setAccountOverview = (
         overview: Record<string, unknown>,
@@ -829,6 +866,8 @@ export async function installFakeCore(
       (window as unknown as Record<string, unknown>).__setAccountMachines = (
         machines: { id: string }[],
       ) => (heldAccount.machines = machines);
+      (window as unknown as Record<string, unknown>).__setAccountKey = (fields: Partial<AccountKey>) =>
+        (heldAccount.key = { ...heldAccount.key, ...fields });
       (window as unknown as Record<string, unknown>).__setAccountSignOut = (
         answer: Record<string, unknown>,
       ) => (heldAccount.signOut = answer);
@@ -2520,6 +2559,98 @@ export async function installFakeCore(
             met: met.filter((item) => item.kind !== kind || item.id !== id),
           });
           return heldAccount.overview;
+        },
+        accountKeyShow: async () => {
+          accountCalls.push(["keyShow"]);
+          return heldAccount.key.passes ? heldAccount.key.key : null;
+        },
+        accountKeySave: async () => {
+          accountCalls.push(["keySave"]);
+          return heldAccount.key.saves;
+        },
+        accountKeyKept: async () => {
+          accountCalls.push(["keyKept"]);
+          heldAccount.set({ ...heldAccount.overview, keyUnshown: false });
+          return heldAccount.overview;
+        },
+        // A key typed joins, as the core's does, unless the test says why
+        // it is refused.
+        accountJoinKey: async (key: string) => {
+          accountCalls.push(["joinKey", key]);
+          if (heldAccount.key.join !== "joined") return { result: "refused", why: heldAccount.key.join };
+          heldAccount.set({ ...heldAccount.overview, keys: "held", joining: null, sync: { state: "starting" } });
+          return { result: "joined", overview: heldAccount.overview };
+        },
+        accountPairStart: async () => {
+          accountCalls.push(["pairStart"]);
+          const blocked = heldAccount.key.blockedUntil;
+          heldAccount.set({
+            ...heldAccount.overview,
+            joining:
+              blocked === null
+                ? { status: "waiting", code: heldAccount.key.code, expires: Math.floor(Date.now() / 1000) + 600 }
+                : null,
+            pairingBlockedUntil: blocked,
+          });
+          return heldAccount.overview;
+        },
+        accountPairCancel: async () => {
+          accountCalls.push(["pairCancel"]);
+          heldAccount.set({ ...heldAccount.overview, joining: null });
+          return heldAccount.overview;
+        },
+        accountReset: async () => {
+          accountCalls.push(["reset"]);
+          heldAccount.set({ ...heldAccount.overview, keys: "held", keyUnshown: true, joining: null });
+          return heldAccount.overview;
+        },
+        accountRequestApprove: async (pairing: string, code: string) => {
+          accountCalls.push(["requestApprove", pairing, code]);
+          const requests = heldAccount.overview.requests as { pairing: string }[];
+          heldAccount.set({
+            ...heldAccount.overview,
+            requests: requests.filter((request) => request.pairing !== pairing),
+            answers: [
+              ...(heldAccount.overview.answers as unknown[]),
+              { pairing, state: "waiting", label: null, suggestNewKey: false },
+            ],
+          });
+          return heldAccount.overview;
+        },
+        accountRequestNotMe: async (pairing: string) => {
+          accountCalls.push(["requestNotMe", pairing]);
+          const requests = heldAccount.overview.requests as { pairing: string }[];
+          heldAccount.set({
+            ...heldAccount.overview,
+            requests: requests.filter((request) => request.pairing !== pairing),
+            answers: [
+              ...(heldAccount.overview.answers as unknown[]),
+              { pairing, state: "notMe", label: null, suggestNewKey: heldAccount.key.suggestNewKey },
+            ],
+          });
+          return heldAccount.overview;
+        },
+        accountAnswerDismiss: async (pairing: string) => {
+          accountCalls.push(["answerDismiss", pairing]);
+          const answers = heldAccount.overview.answers as { pairing: string }[];
+          heldAccount.set({ ...heldAccount.overview, answers: answers.filter((answer) => answer.pairing !== pairing) });
+          return heldAccount.overview;
+        },
+        accountNewKeyPlan: async () => {
+          accountCalls.push(["newKeyPlan"]);
+          return heldAccount.key.plan;
+        },
+        // Making a new key finds the machines changed once when the test
+        // says so, and otherwise makes it, to be shown.
+        accountNewKeyMake: async (takeOut: string[]) => {
+          accountCalls.push(["newKeyMake", takeOut]);
+          const changed = heldAccount.key.changed;
+          if (changed !== null) {
+            heldAccount.key = { ...heldAccount.key, changed: null, plan: changed };
+            return { result: "changed", machines: changed };
+          }
+          heldAccount.set({ ...heldAccount.overview, keyUnshown: true });
+          return { result: "made", overview: heldAccount.overview };
         },
         onAccountChanged: async (handler: (overview: unknown) => void) => {
           heldAccount.handler = handler;
