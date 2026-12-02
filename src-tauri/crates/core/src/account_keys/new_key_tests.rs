@@ -404,3 +404,42 @@ fn a_pending_new_key_comes_back_after_a_restart() {
     assert_eq!(pending.epoch_key.epoch(), 2);
     assert!(serde_json::from_slice::<RotateKeys>(&pending.request).is_ok());
 }
+
+#[test]
+fn a_new_key_whose_chain_does_not_verify_is_not_taken_up() {
+    let (fake, server, keyed) = world();
+    let here = Machine::holder(2, "Studio", &fake, &server, &keyed);
+    let mini = Machine::holder(3, "Mini", &fake, &server, &keyed);
+    let plan = plan(&here.client).unwrap();
+    make(&here.client, &plan, &[], 2_000).unwrap();
+    // The statement is not signed by the key the machine trusts.
+    let mut state = server.state();
+    let statement = &mut state.keys.as_mut().unwrap().rotations[0];
+    statement.created += 1;
+    drop(state);
+
+    let asked = ask(&mini.api(&fake), &mini.store, &account()).unwrap();
+    assert!(matches!(asked, Keys::NotHeld(_)), "{asked:?}");
+    let record = mini.record();
+    assert_eq!(record.key().unwrap().as_bytes(), keyed.key.as_bytes());
+    assert_eq!(record.trusted().unwrap().epoch, 1);
+}
+
+#[test]
+fn a_sealed_key_that_does_not_derive_the_new_aspk_is_refused() {
+    let (fake, server, keyed) = world();
+    let here = Machine::holder(2, "Studio", &fake, &server, &keyed);
+    let mini = Machine::holder(3, "Mini", &fake, &server, &keyed);
+    let plan = plan(&here.client).unwrap();
+    make(&here.client, &plan, &[], 2_000).unwrap();
+    // Another key, sealed to the machine as a rotation seals one.
+    let dxk = mini.record().device_keys().unwrap().dxk_public();
+    let other = AccountKey::generate();
+    let sealed = rotation::seal_key_to(&other, &account(), &id(3), &dxk, 2).unwrap();
+    server.state().sealed.insert(id(3), sealed);
+
+    assert!(ask(&mini.api(&fake), &mini.store, &account()).is_err());
+    let record = mini.record();
+    assert_eq!(record.key().unwrap().as_bytes(), keyed.key.as_bytes());
+    assert_eq!(record.trusted().unwrap().epoch, 1);
+}
