@@ -1035,7 +1035,9 @@ model, the effort and the mode it runs on, the mode only where it is one a
 session can switch to. The session started again has an id of its own,
 which the answer gives, and the one gone back from has ended by then.
 Going back to before the first message starts a new conversation, and
-leaves the old one as it was. Where the start fails, or does not come up,
+leaves the old one as it was. The row goes on under the new one in the
+old one's place: it is listed in History as the row, and the old one is
+not listed at all. Undoing it puts the old one back in its place. Where the start fails, or does not come up,
 the harness having ended before it was ready, the conversation is started
 again whole, and the answer says why.
 
