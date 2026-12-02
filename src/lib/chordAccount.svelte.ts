@@ -1290,12 +1290,13 @@ export async function leaveSetUp() {
 export async function joinWithKey(key: string) {
   chordAccount.keyRefused = null;
   await setUpCall(async () => {
+    // Read first: the overview told as the machine joins says no pairing.
+    const joining = chordAccount.overview.joining !== null;
     const answer = await core().accountJoinKey(key);
     if (answer.result === "refused") {
       chordAccount.keyRefused = answer.why;
       return;
     }
-    const joining = chordAccount.overview.joining !== null;
     adoptOverview(answer.overview);
     closeSetUp();
     chordAccount.joinAfterSignIn = true;
