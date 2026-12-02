@@ -88,6 +88,101 @@ pub(crate) fn mcp_call(name: &str, args: &Value) -> Option<(String, Value)> {
     }
 }
 
+/// A call of an MCP server's tool as a permission request shows it, by the
+/// name [`mcp_call`] gives it, where the call is unambiguous; None where it
+/// is shown as `agy` gives it. `home` is the core's home where it allows
+/// Chord's own tools, and `folder` the resolved folder the session runs
+/// in.
+///
+/// A call of `call_mcp_tool` is renamed where its input names the server
+/// and the tool as plain names, [`plain_names`] says which, holds the
+/// tool's own arguments under `Arguments` as an object or not at all, and
+/// every key of it is ASCII and none but the three is one of them in
+/// another case. A server named `chord`, in any case, is renamed only where
+/// it is `chord` and Chord's own, as
+/// [`crate::antigravity_install::own_server`] judges it. What is shown is
+/// the tool's arguments, with the input's other keys under [`BESIDE`],
+/// unless an argument has that name.
+///
+/// A call named `mcp_chord_<tool>` is renamed only where that name can be
+/// of Chord's own server alone, as
+/// [`crate::antigravity_install::own_server_tool`] says, and `<tool>` is
+/// one of Chord's.
+pub(crate) fn asked_call(
+    home: Option<&Path>,
+    name: &str,
+    args: &Value,
+    folder: &Path,
+) -> Option<(String, Value)> {
+    let own_server = crate::adapter::SERVER_NAME;
+    if name != crate::antigravity_install::CALL_TOOL {
+        let tool = crate::antigravity_install::own_server_tool(home?, name, folder)?;
+        return own_tool(tool).then(|| (format!("mcp__{own_server}__{tool}"), args.clone()));
+    }
+    const NAMING: [&str; 3] = ["ServerName", "ToolName", "Arguments"];
+    let input = args.as_object()?;
+    let server = input.get("ServerName")?.as_str()?;
+    let tool = input.get("ToolName")?.as_str()?;
+    let shown_name = plain_names(server, tool)?;
+    if server.eq_ignore_ascii_case(own_server)
+        && (server != own_server
+            || !crate::antigravity_install::own_server(home?, &[folder.to_path_buf()]))
+    {
+        return None;
+    }
+    let mut shown = match input.get("Arguments") {
+        None => serde_json::Map::new(),
+        Some(Value::Object(arguments)) => arguments.clone(),
+        Some(_) => return None,
+    };
+    let mut beside = serde_json::Map::new();
+    for (key, value) in input {
+        if !key.is_ascii() {
+            return None;
+        }
+        if NAMING.contains(&key.as_str()) {
+            continue;
+        }
+        if NAMING.iter().any(|naming| naming.eq_ignore_ascii_case(key)) {
+            return None;
+        }
+        beside.insert(key.clone(), value.clone());
+    }
+    if !beside.is_empty()
+        && shown
+            .insert(BESIDE.to_string(), Value::Object(beside))
+            .is_some()
+    {
+        return None;
+    }
+    Some((shown_name, Value::Object(shown)))
+}
+
+/// The key a renamed request shows the keys of a `call_mcp_tool` input
+/// under that are beside the server, the tool and its arguments, which
+/// `agy` reads and the tool is not given.
+pub(crate) const BESIDE: &str = "not given to the tool";
+
+/// The name `mcp__<server>__<tool>` where it can be read back as this
+/// server and this tool alone, and is shown whole: both are made of ASCII
+/// letters, digits, `_`, `.` and `-`, neither is empty, holds `__` or
+/// begins or ends with `_`, and the name is no longer than a shown tool's
+/// name is kept. None otherwise.
+fn plain_names(server: &str, tool: &str) -> Option<String> {
+    let plain = |part: &str| {
+        !part.is_empty()
+            && part
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
+            && !part.contains("__")
+            && !part.starts_with('_')
+            && !part.ends_with('_')
+    };
+    let name = format!("mcp__{server}__{tool}");
+    (plain(server) && plain(tool) && name.len() <= crate::transcripts::TITLE_MAX_CHARS)
+        .then_some(name)
+}
+
 /// A call of `call_mcp_tool`, whose arguments name the server and the tool
 /// and hold the tool's own under `Arguments`: an object, else text that
 /// holds one, as a model may write it. Any other value is the tool's input

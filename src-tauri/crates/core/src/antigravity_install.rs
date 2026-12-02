@@ -602,9 +602,14 @@ pub fn server_tool<'a>(name: &Value, args: &'a Value) -> Option<(&'a str, &'a st
 /// So a tool of any other server, a tool of Chord's that asks, and a
 /// `chord` server Chord did not start each ask as `agy` would.
 pub fn approves_call(home: &Path, server: &str, tool: &str, workspaces: &[PathBuf]) -> bool {
-    if server != SET || !crate::mcp::RUN_UNASKED.contains(&tool) {
-        return false;
-    }
+    server == SET && crate::mcp::RUN_UNASKED.contains(&tool) && own_server(home, workspaces)
+}
+
+/// Whether the `chord` server a session whose workspaces are `workspaces`
+/// reaches is Chord's own, as [`approves_call`] judges it: the entry under
+/// the home runs this home's daemon, and no workspace names a server
+/// `chord` of its own.
+pub fn own_server(home: &Path, workspaces: &[PathBuf]) -> bool {
     let daemon = daemon_path(home).to_string_lossy().to_string();
     let env = HashMap::new();
     if !ANTIGRAVITY_INSTALLER.points_at(home, &env, home, None, &daemon) {
@@ -614,6 +619,51 @@ pub fn approves_call(home: &Path, server: &str, tool: &str, workspaces: &[PathBu
         && !workspaces
             .iter()
             .any(|workspace| names_own_server(workspace))
+}
+
+/// The tool a call named `mcp_chord_<tool>` is of, where that name can be
+/// of Chord's own server alone, for a session that runs in the resolved
+/// folder `folder` under the core's home `home`: the `chord` server it
+/// reaches is Chord's own, as [`approves_call`] judges it, and no other
+/// server the home's servers file or the folder's names begins with
+/// `chord` once [`server_key`] has made it comparable, as a server
+/// `chord_browser` with a tool `click` is called `mcp_chord_browser_click`
+/// and `agy` may write `chord-browser` the same. A servers file that cannot
+/// be read to say so leaves the name unsure. None for any other name, and
+/// where it is unsure.
+pub fn own_server_tool<'a>(home: &Path, name: &'a str, folder: &Path) -> Option<&'a str> {
+    let tool = name
+        .strip_prefix("mcp_")?
+        .strip_prefix(SET)?
+        .strip_prefix('_')
+        .filter(|tool| !tool.is_empty())?;
+    if !own_server(home, &[folder.to_path_buf()]) {
+        return None;
+    }
+    let home_file = servers_path(home);
+    for file in [
+        home_file.clone(),
+        folder.join(".agents").join("mcp_config.json"),
+    ] {
+        let names = server_names(&file)?;
+        let other = names.iter().any(|server| {
+            let own = file == home_file && server == SET;
+            !own && server_key(server).starts_with(SET)
+        });
+        if other {
+            return None;
+        }
+    }
+    Some(tool)
+}
+
+/// A server's name as names are compared: in lower case, every character
+/// but an ASCII letter or digit as `_`.
+fn server_key(name: &str) -> String {
+    name.to_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect()
 }
 
 /// Whether the `PreToolUse` payload `input` is a call Chord approves for
@@ -676,17 +726,26 @@ pub fn approves_in_conversation(home: &Path, call: &Value, folder: &Path) -> boo
 /// Whether a workspace's own servers file names a `chord` server, in any
 /// case, or cannot be read to say it does not.
 fn names_own_server(workspace: &Path) -> bool {
-    let file = workspace.join(".agents").join("mcp_config.json");
-    match std::fs::read_to_string(&file) {
-        Ok(text) => serde_json::from_str::<Value>(text.strip_prefix('\u{feff}').unwrap_or(&text))
-            .map_or(true, |value| match value.get("mcpServers") {
-                Some(Value::Object(servers)) => {
-                    servers.keys().any(|name| name.eq_ignore_ascii_case(SET))
-                }
-                Some(Value::Null) | None => false,
-                Some(_) => true,
-            }),
-        Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+    server_names(&workspace.join(".agents").join("mcp_config.json"))
+        .is_none_or(|names| names.iter().any(|name| name.eq_ignore_ascii_case(SET)))
+}
+
+/// The servers a servers file names: none where there is no file or it
+/// names no `mcpServers`. None where it cannot be read to say which.
+fn server_names(file: &Path) -> Option<Vec<String>> {
+    match std::fs::read_to_string(file) {
+        Ok(text) => {
+            let value =
+                serde_json::from_str::<Value>(text.strip_prefix('\u{feff}').unwrap_or(&text))
+                    .ok()?;
+            match value.get("mcpServers") {
+                Some(Value::Object(servers)) => Some(servers.keys().cloned().collect()),
+                Some(Value::Null) | None => Some(vec![]),
+                Some(_) => None,
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(vec![]),
+        Err(_) => None,
     }
 }
 

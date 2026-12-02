@@ -29,7 +29,7 @@ const TITLE_SCAN_BYTES: usize = 64 * 1024;
 /// is reached.
 const TURN_SCAN_BYTES: usize = 1024 * 1024;
 /// A title is a row in a narrow pane, not a paragraph.
-const TITLE_MAX_CHARS: usize = 80;
+pub(crate) const TITLE_MAX_CHARS: usize = 80;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
