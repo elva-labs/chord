@@ -2576,6 +2576,19 @@ async fn account_decline(
     blocking(move || value(core.account()?.decline(&kind, &id, &digest)?)).await
 }
 
+/// Takes back an approval or decline given since Settings opened, so the
+/// change waits again.
+#[tauri::command]
+async fn account_reopen(
+    core: State<'_, Arc<Core>>,
+    kind: String,
+    id: String,
+    digest: String,
+) -> Result<Value, String> {
+    let core = Arc::clone(&core);
+    blocking(move || value(core.account()?.reopen(&kind, &id, &digest)?)).await
+}
+
 #[tauri::command]
 async fn account_met_dismiss(
     core: State<'_, Arc<Core>>,
@@ -3134,6 +3147,7 @@ pub fn run() {
             account_choose,
             account_approve,
             account_decline,
+            account_reopen,
             account_met_dismiss,
             plugin_sources,
             plugin_add,

@@ -283,3 +283,121 @@ fn joining_with_a_differing_single_record_takes_no_agent_unapproved() {
     assert!(titles(&b).is_empty());
     assert_eq!(b.engine.waiting().unwrap().len(), 1);
 }
+
+#[test]
+fn an_approval_taken_back_puts_back_what_was_here_and_waits_again() {
+    let world = World::new();
+    let (a, b) = two(&world);
+    a.send(json!({ "agents": [agent("Scout", "One.")] }), T0 + 100);
+    b.engine.pull(T0 + 6_000).unwrap();
+    approve_all(&b, T0 + 6_100);
+    a.send(json!({ "agents": [agent("Scout", "Two.")] }), T0 + 7_000);
+    b.engine.pull(T0 + 13_000).unwrap();
+    let two = b.engine.waiting().unwrap().remove(0);
+    let answered = b
+        .engine
+        .approve("agent", &two.id, &two.digest, T0 + 13_100)
+        .unwrap();
+    assert!(answered.approved());
+    assert_eq!(description(&b).as_deref(), Some("Two."));
+    let puts = world.puts();
+
+    b.engine.reopen(&answered, T0 + 13_200).unwrap();
+    assert_eq!(description(&b).as_deref(), Some("One."));
+    assert_eq!(b.engine.waiting().unwrap(), vec![two.clone()]);
+    assert!(
+        !b.engine.note_local(T0 + 13_300).unwrap(),
+        "what was put back is not a change here"
+    );
+    b.engine.flush(T0 + 20_000, true).unwrap();
+    assert_eq!(world.puts(), puts, "nothing written back");
+    b.engine.pull(T0 + 20_100).unwrap();
+    assert_eq!(b.engine.waiting().unwrap(), vec![two.clone()]);
+    assert_eq!(
+        b.engine.reopen(&answered, T0 + 20_200),
+        Err(Error::NotAnswered),
+        "taken back once"
+    );
+
+    b.engine
+        .approve("agent", &two.id, &two.digest, T0 + 20_300)
+        .unwrap();
+    assert_eq!(description(&b).as_deref(), Some("Two."));
+}
+
+#[test]
+fn a_new_thing_approved_and_taken_back_is_gone_again() {
+    let world = World::new();
+    let (a, b) = two(&world);
+    a.send(json!({ "agents": [agent("Scout", "One.")] }), T0 + 100);
+    b.engine.pull(T0 + 6_000).unwrap();
+    let scout = b.engine.waiting().unwrap().remove(0);
+    let answered = b
+        .engine
+        .approve("agent", &scout.id, &scout.digest, T0 + 6_100)
+        .unwrap();
+    assert_eq!(titles(&b), ["Scout"]);
+    b.engine.reopen(&answered, T0 + 6_200).unwrap();
+    assert!(titles(&b).is_empty());
+    assert_eq!(b.engine.waiting().unwrap(), vec![scout]);
+    assert!(!b.engine.note_local(T0 + 6_300).unwrap());
+}
+
+#[test]
+fn a_decline_taken_back_waits_again() {
+    let world = World::new();
+    let (a, b) = two(&world);
+    a.send(
+        json!({ "hooks": { "everywhere": false, "overrides": {} } }),
+        T0 + 100,
+    );
+    b.engine.pull(T0 + 6_000).unwrap();
+    let off = b.engine.waiting().unwrap().remove(0);
+    let answered = b.engine.decline("hooks", &off.id, &off.digest).unwrap();
+    assert!(!answered.approved());
+    assert!(b.engine.waiting().unwrap().is_empty());
+    b.engine.reopen(&answered, T0 + 6_100).unwrap();
+    assert!(b.settings().hooks.everywhere, "nothing was laid");
+    assert_eq!(b.engine.waiting().unwrap(), vec![off.clone()]);
+    approve_all(&b, T0 + 6_200);
+    assert!(!b.settings().hooks.everywhere);
+}
+
+#[test]
+fn an_answer_is_not_taken_back_once_anything_moved() {
+    let world = World::new();
+    let (a, b) = two(&world);
+    a.send(json!({ "agents": [agent("Scout", "One.")] }), T0 + 100);
+    b.engine.pull(T0 + 6_000).unwrap();
+    let one = b.engine.waiting().unwrap().remove(0);
+    let answered = b
+        .engine
+        .approve("agent", &one.id, &one.digest, T0 + 6_100)
+        .unwrap();
+    b.set(json!({ "agents": [agent("Scout", "Mine.")] }));
+    assert_eq!(
+        b.engine.reopen(&answered, T0 + 6_200),
+        Err(Error::NotAnswered),
+        "changed here since"
+    );
+    assert_eq!(description(&b).as_deref(), Some("Mine."));
+}
+
+#[test]
+fn an_answer_is_not_taken_back_once_a_newer_version_arrived() {
+    let world = World::new();
+    let (a, b) = two(&world);
+    a.send(json!({ "agents": [agent("Scout", "One.")] }), T0 + 100);
+    b.engine.pull(T0 + 6_000).unwrap();
+    let one = b.engine.waiting().unwrap().remove(0);
+    let declined = b.engine.decline("agent", &one.id, &one.digest).unwrap();
+    a.send(json!({ "agents": [agent("Scout", "Two.")] }), T0 + 7_000);
+    b.engine.pull(T0 + 13_000).unwrap();
+    let two = b.engine.waiting().unwrap().remove(0);
+    assert_ne!(two.digest, one.digest);
+    assert_eq!(
+        b.engine.reopen(&declined, T0 + 13_100),
+        Err(Error::NotAnswered)
+    );
+    assert_eq!(b.engine.waiting().unwrap(), vec![two], "what waits stays");
+}

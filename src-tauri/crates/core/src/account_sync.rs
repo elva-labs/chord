@@ -33,7 +33,7 @@ pub mod kinds;
 pub mod run;
 pub mod state;
 
-pub use approval::Waiting;
+pub use approval::{Answered, Waiting};
 pub use engine::{trusted_location, Engine, Error, Local, Pulled, Skipped, Why};
 pub use items::Plugin;
 pub use join::{Choice, Clash, Differences, Keep, Names, Started};

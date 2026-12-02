@@ -15,6 +15,10 @@
 //! signed out, removed from the account, or no longer holds its keys, and
 //! when [`Runner::stop`] is called or it is dropped.
 //!
+//! While the records wait for the user's choice, the differences are
+//! listed again whenever this machine's settings change, and once nothing
+//! differs the records are set up without asking.
+//!
 //! A pass that ends with [`Error::NewKeys`] waits as any failed pass does;
 //! whoever fetches the account's new keys wakes the runner after.
 //!
@@ -167,7 +171,8 @@ impl Runner {
         self.shared.poke(|inbox| inbox.changed = true);
     }
 
-    /// Tells the runner of every change to `settings`, until it stops.
+    /// Tells the runner of every change to `settings` and the style
+    /// sheet, until it stops.
     pub fn listen(&self, settings: &Arc<Store>) {
         let shared: Weak<Shared> = Arc::downgrade(&self.shared);
         let number = settings.listen(Arc::new(move || {
@@ -361,20 +366,18 @@ impl Looping {
         let state = self.engine.folder().peek()?;
         match state.setup {
             Setup::Done => {}
-            Setup::Fresh => match self.engine.start(now)? {
+            Setup::Choosing
+                if !changed && matches!(self.shared.inbox().status, Status::Choosing(_)) =>
+            {
+                return Ok(None);
+            }
+            Setup::Fresh | Setup::Choosing => match self.engine.start(now)? {
                 Started::Ready => self.next_feed = now,
                 Started::Choose(differences) => {
                     self.shared.inbox().status = Status::Choosing(differences);
                     return Ok(None);
                 }
             },
-            Setup::Choosing => {
-                if !matches!(self.shared.inbox().status, Status::Choosing(_)) {
-                    let differences = self.engine.differing()?;
-                    self.shared.inbox().status = Status::Choosing(differences);
-                }
-                return Ok(None);
-            }
         }
         if !self.caught_up {
             self.engine.catch_up(now)?;

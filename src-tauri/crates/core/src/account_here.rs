@@ -18,22 +18,45 @@
 //! again, and the sync state is set back with [`Engine::start_over`] before
 //! the runner starts.
 //!
-//! The runner hears every change to the settings through the store, and
-//! is told of the style sheet and plugins changing by the core, and of the
-//! window gaining focus by the app. It is stopped on a thread of its own:
+//! The runner hears every change to the settings and the style sheet
+//! through the store, whether made in the app or on disk, and is told of
+//! the plugins changing by the core, and of the window gaining focus by
+//! the app. It is stopped on a thread of its own:
 //! on sign-out, when a new sign-in replaces it, and once it has stopped for
 //! good, as when the machine was removed or its sign-in ran out.
 //!
 //! When the runner waits for keys of a newer epoch, the account's keys are
 //! asked for and the runner woken once the keyring holds that epoch. Until
 //! the client takes up a new epoch the overview says which one is wanted.
+//! An ask that does not end with the keys is made again after the runner's
+//! next pass, which comes after its backoff or when the window gains focus.
+//!
+//! Settling the keys at launch or after a sign-in needs the account. When
+//! that fails, the overview says why, and it is tried again while the
+//! machine holds its tokens and nothing syncs: after a wait that doubles
+//! from [`FIRST_BACKOFF_MS`] up to [`MOST_BACKOFF_MS`] when the account
+//! could not be reached or failed, and whenever the window gains focus, at
+//! most once in [`FOCUS_EVERY_MS`].
+//!
+//! Launching, signing in and signing out take one lock for what they do
+//! after the browser, so one never starts a runner over another's. The
+//! runner never needs that lock, so they may stop it while they hold it.
+//!
+//! # Answers to changes that wait
+//!
+//! Approving or declining a change keeps the engine's [`Answered`] for the
+//! run, by digest, so [`AccountHere::reopen`] can put the change back to
+//! waiting while the window still shows the answer. The engine decides
+//! whether it still can.
 //!
 //! # The overview
 //!
 //! [`Overview`] is all the window shows of the account. A watcher thread
 //! looks at the runner every [`WATCH_EVERY`] and after every call, and
 //! emits [`ACCOUNT_CHANGED`] with the overview whenever it differs from the
-//! one emitted last.
+//! one emitted last. Every overview built to emit or to answer a call
+//! carries a number higher than any before it in the run, so the window
+//! keeps the newest whatever order they reach it in.
 //!
 //! A build against musl, which is the daemon's, has none of this.
 
@@ -55,9 +78,11 @@ use crate::account_signin::{self as signin, Cancel, Client, SignInOptions, Unkep
 use crate::account_store::{Account, AccountStore, Profile};
 use crate::account_sync::items::STYLE_NAME;
 use crate::account_sync::kinds::Part;
+use crate::account_sync::run::{FIRST_BACKOFF_MS, FOCUS_EVERY_MS, MOST_BACKOFF_MS};
 use crate::account_sync::state::Folder;
 use crate::account_sync::{
-    self as sync, Choice, Engine, Keep, Local, Names, Plugin, Runner, Status, SystemClock, Time,
+    self as sync, Answered, Choice, Engine, Keep, Local, Names, Plugin, Runner, Status,
+    SystemClock, Time,
 };
 use crate::events::{self, Sink};
 use crate::plugins::{Plugins, SourceInfo};
@@ -183,6 +208,10 @@ pub enum Reason {
 }
 
 impl Reason {
+    fn of_api(error: &account_api::Error) -> Reason {
+        Reason::of(&sync::Error::Api(error.clone()))
+    }
+
     fn of(error: &sync::Error) -> Reason {
         use account_api::Error as Api;
         match error {
@@ -306,14 +335,30 @@ impl Default for Switches {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Overview {
+    /// Higher in every overview emitted or answered than in any before it
+    /// in the run.
+    pub seq: u64,
+    /// Whether the keychain has been read. Until it has, the overview
+    /// says nothing of the account.
+    pub loaded: bool,
+    /// The machine has no keychain Chord can use, so it cannot sign in.
+    pub no_keychain: bool,
     /// Whether the machine is in an account, whether or not its sign-in
     /// still holds.
     pub signed_in: bool,
     /// A sign-in waits for the browser.
     pub signing_in: bool,
     pub login: Option<String>,
+    /// The user's display name, when the issuer gives one.
+    pub name: Option<String>,
     pub picture: Option<String>,
+    /// The name this machine's copies are given when both are kept on
+    /// joining: its name in the account, or the operating system's.
+    pub machine_name: String,
     pub keys: KeysHere,
+    /// Why settling the account's keys last failed; none once it succeeds
+    /// or when it was not tried.
+    pub keys_error: Option<Reason>,
     /// The machine is in an account whose sign-in ran out or was refused.
     pub sign_in_ran_out: bool,
     pub sync: SyncView,
@@ -336,11 +381,17 @@ pub struct Overview {
 impl Overview {
     fn signed_out(signing_in: bool) -> Self {
         Overview {
+            seq: 0,
+            loaded: true,
+            no_keychain: false,
             signed_in: false,
             signing_in,
             login: None,
+            name: None,
             picture: None,
+            machine_name: String::new(),
             keys: KeysHere::Unknown,
+            keys_error: None,
             sign_in_ran_out: false,
             sync: SyncView::Off,
             last_synced: None,
@@ -353,6 +404,15 @@ impl Overview {
             switches: Switches::default(),
         }
     }
+}
+
+/// The answer to approving a change that waits.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Approved {
+    /// Whether the change was laid. It was not when it no longer waited.
+    pub applied: bool,
+    pub overview: Overview,
 }
 
 /// One of the account's machines.
@@ -447,6 +507,12 @@ struct Inner {
     wiring: OnceLock<Wiring>,
     slot: Mutex<Slot>,
     poked: Condvar,
+    /// Held by launching, signing in and signing out for what they do
+    /// after the browser.
+    life: Mutex<()>,
+    /// The number the last overview built to emit or answer carried.
+    /// Taken before the slot, never while it is held.
+    seq: Mutex<u64>,
 }
 
 /// The keychain and the network, set once.
@@ -473,21 +539,66 @@ struct Seen {
     tokens: bool,
 }
 
+/// When settling the account's keys is tried again.
+#[derive(Debug, Clone, Copy)]
+struct Retry {
+    at: u64,
+    backoff: u64,
+}
+
+/// Why settling the account's keys failed, and what it said.
+struct Failed {
+    reason: Reason,
+    text: String,
+}
+
+impl From<String> for Failed {
+    fn from(text: String) -> Self {
+        Failed {
+            reason: Reason::Other,
+            text,
+        }
+    }
+}
+
 #[derive(Default)]
 struct Slot {
+    /// The keychain was read.
+    loaded: bool,
+    /// The keychain could not be opened.
+    no_keychain: bool,
+    /// Moves when a sign-out or sign-in sets the slot back, so what was
+    /// read before cannot be laid over it.
+    generation: u64,
     seen: Option<Seen>,
     engine: Option<Arc<Engine>>,
     runner: Option<Arc<Runner>>,
     /// Why the last runner stopped for good, until another starts.
     ended: Option<sync::Error>,
     keys: KeysHere,
+    /// Why settling the keys last failed.
+    keys_error: Option<Reason>,
+    /// When settling the keys is next tried on its own.
+    keys_retry: Option<Retry>,
+    /// When settling the keys was last tried.
+    tried_at: Option<u64>,
+    /// Settling the keys is being tried again.
+    settling: bool,
     /// The epoch the runner waits for that the keyring lacks.
     keys_wanted: Option<u32>,
-    /// The epoch the account's keys were last asked for.
+    /// The epoch the account's keys were asked for, while the ask is under
+    /// way or ended with them.
     asked: Option<u32>,
+    /// The runner's passes when an ask last ended without the keys; the
+    /// next is made after a later pass.
+    asked_after: Option<u64>,
     signing_in: Option<Cancel>,
     /// Machines' names by device id, from the last listing.
     labels: HashMap<Id, String>,
+    /// This machine's name in the account, from the last listing.
+    this_label: Option<String>,
+    /// The answers given in this run that can be taken back, by digest.
+    answered: HashMap<String, Answered>,
     /// Look again at once.
     poked: bool,
     /// The runner's status and passes when last looked at.
@@ -525,6 +636,8 @@ impl AccountHere {
                 wiring: OnceLock::new(),
                 slot: Mutex::new(Slot::default()),
                 poked: Condvar::new(),
+                life: Mutex::new(()),
+                seq: Mutex::new(0),
             }),
         }
     }
@@ -558,13 +671,19 @@ impl AccountHere {
         let _ = thread::Builder::new()
             .name("account-launch".into())
             .spawn(move || {
-                if let Err(error) = inner.wiring() {
+                let wired = inner.wiring().map(|_| ());
+                if let Err(error) = &wired {
                     eprintln!("account: {error}");
-                    return;
+                    let mut slot = inner.slot();
+                    slot.no_keychain = true;
+                    slot.loaded = true;
                 }
                 inner.watch();
-                if let Err(error) = inner.resume() {
-                    eprintln!("account: {error}");
+                if wired.is_ok() {
+                    if let Err(error) = inner.resume() {
+                        eprintln!("account: {error}");
+                    }
+                    inner.slot().loaded = true;
                 }
                 inner.poke();
             });
@@ -603,11 +722,15 @@ impl AccountHere {
     }
 
     /// Removes another machine from the account, and lists them again.
+    /// This machine is refused: it leaves by signing out.
     pub fn remove_machine(&self, id: &str) -> Result<Vec<MachineView>, String> {
         let device: Id = id
             .parse()
             .map_err(|_| format!("{id} is not a machine's id"))?;
         let wiring = self.inner.wiring()?;
+        if wiring.client.device().ok() == Some(device) {
+            return Err(account_devices::Error::ThisMachine.to_string());
+        }
         account_devices::remove(&wiring.client, &device).map_err(|error| error.to_string())?;
         self.inner.machines()
     }
@@ -640,13 +763,21 @@ impl AccountHere {
     }
 
     /// Lays a change that waits over this machine. One that no longer
-    /// waits answers the overview as it is.
-    pub fn approve(&self, kind: &str, id: &str, digest: &str) -> Result<Overview, String> {
-        self.inner
-            .with_engine(|engine, now| match engine.approve(kind, id, digest, now) {
-                Err(sync::Error::NotWaiting) => Ok(()),
-                other => other,
-            })
+    /// waits is not applied, and answers the overview as it is.
+    pub fn approve(&self, kind: &str, id: &str, digest: &str) -> Result<Approved, String> {
+        let mut applied = false;
+        let overview =
+            self.inner
+                .with_engine(|engine, now| match engine.approve(kind, id, digest, now) {
+                    Ok(answered) => {
+                        applied = true;
+                        self.inner.keep_answer(answered);
+                        Ok(())
+                    }
+                    Err(sync::Error::NotWaiting) => Ok(()),
+                    Err(error) => Err(error),
+                })?;
+        Ok(Approved { applied, overview })
     }
 
     /// Keeps this machine's own in place of a change that waits. One that
@@ -654,9 +785,35 @@ impl AccountHere {
     pub fn decline(&self, kind: &str, id: &str, digest: &str) -> Result<Overview, String> {
         self.inner
             .with_engine(|engine, _| match engine.decline(kind, id, digest) {
+                Ok(answered) => {
+                    self.inner.keep_answer(answered);
+                    Ok(())
+                }
                 Err(sync::Error::NotWaiting) => Ok(()),
-                other => other,
+                Err(error) => Err(error),
             })
+    }
+
+    /// Takes back an approval or decline given in this run, so the change
+    /// waits again under `digest`; after an approval, this machine holds
+    /// what it held before. Refused when the answer is not known here or
+    /// anything moved since; an answer refused for anything else can be
+    /// taken back again.
+    pub fn reopen(&self, kind: &str, id: &str, digest: &str) -> Result<Overview, String> {
+        let answered = self
+            .inner
+            .slot()
+            .answered
+            .remove(digest)
+            .filter(|answered| answered.kind() == kind && answered.id() == id)
+            .ok_or("that answer is not known here")?;
+        self.inner.with_engine(|engine, now| {
+            let reopened = engine.reopen(&answered, now);
+            if matches!(&reopened, Err(error) if *error != sync::Error::NotAnswered) {
+                self.inner.keep_answer(answered.clone());
+            }
+            reopened
+        })
     }
 
     /// Forgets a name made apart once the user was told.
@@ -665,7 +822,7 @@ impl AccountHere {
             .with_engine(|engine, _| engine.dismiss_met(kind, id))
     }
 
-    /// The style sheet or the plugins changed on this machine.
+    /// The plugins changed on this machine.
     pub fn changed(&self) {
         if let Some(runner) = self.inner.runner() {
             runner.changed();
@@ -677,6 +834,7 @@ impl AccountHere {
         if let Some(runner) = self.inner.runner() {
             runner.focused(self.inner.time.now());
         }
+        self.inner.retry_keys(true);
     }
 
     #[cfg(test)]
@@ -688,6 +846,12 @@ impl AccountHere {
 impl Inner {
     fn slot(&self) -> MutexGuard<'_, Slot> {
         self.slot
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn life(&self) -> MutexGuard<'_, ()> {
+        self.life
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
@@ -715,6 +879,7 @@ impl Inner {
             client,
             http,
         });
+        self.slot().no_keychain = false;
         self.wiring
             .get()
             .ok_or_else(|| "the account is not connected".to_string())
@@ -727,18 +892,40 @@ impl Inner {
             .store
             .load()
             .map_err(|error| error.to_string())?;
-        self.slot().seen = record.as_ref().map(|record| Seen {
-            account: *record.id(),
-            profile: record.profile().cloned().unwrap_or_default(),
-            tokens: record.tokens().is_some(),
-        });
+        let mut slot = self.slot();
+        slot.seen = record.as_ref().map(seen);
+        slot.loaded = true;
         Ok(record)
     }
 
-    /// Starts syncing when the machine holds what it needs, asking the
-    /// account for its keys and registering the machine again first when
-    /// the keychain alone does not say.
+    /// Reads the account the machine is in again, and keeps what was read
+    /// only while the slot is still of `generation`.
+    fn read_at(&self, generation: u64) {
+        let Ok(wiring) = self.wiring() else {
+            return;
+        };
+        let Ok(record) = wiring.store.load() else {
+            return;
+        };
+        let mut slot = self.slot();
+        if slot.generation == generation {
+            slot.seen = record.as_ref().map(seen);
+        }
+    }
+
     fn resume(&self) -> Result<(), String> {
+        let _life = self.life();
+        self.resume_held()
+    }
+
+    /// Starts syncing when the machine holds what it needs and nothing
+    /// syncs yet, asking the account for its keys and registering the
+    /// machine again first when the keychain alone does not say. The
+    /// caller holds the life lock.
+    fn resume_held(&self) -> Result<(), String> {
+        if self.slot().runner.is_some() {
+            return Ok(());
+        }
         let Some(record) = self.read()? else {
             return Ok(());
         };
@@ -754,18 +941,54 @@ impl Inner {
     }
 
     /// Asks the account for its keys, and registers the machine and starts
-    /// syncing when it holds them.
+    /// syncing when it holds them. A failure is kept for the overview, and
+    /// settling is tried again after a wait.
     fn settle_keys(&self) -> Result<(), String> {
+        let settled = self.try_settle_keys();
+        let now = self.time.now();
+        {
+            let mut slot = self.slot();
+            slot.tried_at = Some(now);
+            match &settled {
+                Ok(()) => {
+                    slot.keys_error = None;
+                    slot.keys_retry = None;
+                }
+                Err(failed) => {
+                    slot.keys_error = Some(failed.reason);
+                    slot.keys_retry = matches!(failed.reason, Reason::Offline | Reason::Other)
+                        .then(|| {
+                            let backoff = slot.keys_retry.map_or(FIRST_BACKOFF_MS, |retry| {
+                                retry.backoff.saturating_mul(2).min(MOST_BACKOFF_MS)
+                            });
+                            Retry {
+                                at: now.saturating_add(backoff),
+                                backoff,
+                            }
+                        });
+                }
+            }
+        }
+        self.poke();
+        settled.map_err(|failed| failed.text)
+    }
+
+    fn try_settle_keys(&self) -> Result<(), Failed> {
         let wiring = self.wiring()?;
         let account = self
             .slot()
             .seen
             .as_ref()
             .map(|seen| seen.account)
-            .ok_or("this machine is not signed in")?;
+            .ok_or("this machine is not signed in".to_string())?;
         let api = wiring.api()?;
-        let keys =
-            account_keys::ask(&api, &wiring.store, &account).map_err(|error| error.to_string())?;
+        let keys = account_keys::ask(&api, &wiring.store, &account).map_err(|error| Failed {
+            reason: match &error {
+                account_keys::Error::Api(error) => Reason::of_api(error),
+                _ => Reason::Other,
+            },
+            text: error.to_string(),
+        })?;
         let here = match &keys {
             Keys::Held | Keys::Made => KeysHere::Held,
             Keys::NotHeld(_) => KeysHere::NotHere,
@@ -783,9 +1006,62 @@ impl Inner {
             &self.machine_name(),
             account_keys::this_platform(),
         )
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| Failed {
+            reason: match &error {
+                account_devices::Error::Api(error) => Reason::of_api(error),
+                _ => Reason::Other,
+            },
+            text: error.to_string(),
+        })?;
         self.read()?;
-        self.start()
+        Ok(self.start()?)
+    }
+
+    /// Tries settling the keys again on a thread of its own when it is
+    /// due: on focus, or when the wait after the last failure has passed.
+    fn retry_keys(self: &Arc<Self>, focus: bool) {
+        let now = self.time.now();
+        {
+            let mut slot = self.slot();
+            let due = if focus {
+                slot.tried_at
+                    .is_none_or(|tried| now.saturating_sub(tried) >= FOCUS_EVERY_MS)
+            } else {
+                slot.keys_retry.is_some_and(|retry| now >= retry.at)
+            };
+            let tokens = slot.seen.as_ref().is_some_and(|seen| seen.tokens);
+            if !due
+                || !tokens
+                || slot.settling
+                || slot.runner.is_some()
+                || slot.keys_error.is_none()
+            {
+                return;
+            }
+            slot.settling = true;
+        }
+        let inner = self.clone();
+        let spawned = thread::Builder::new()
+            .name("account-settle".into())
+            .spawn(move || {
+                {
+                    let _life = inner.life();
+                    let due = {
+                        let slot = inner.slot();
+                        slot.runner.is_none() && slot.keys_error.is_some()
+                    };
+                    if due {
+                        if let Err(error) = inner.resume_held() {
+                            eprintln!("account: {error}");
+                        }
+                    }
+                }
+                inner.slot().settling = false;
+                inner.poke();
+            });
+        if spawned.is_err() {
+            self.slot().settling = false;
+        }
     }
 
     /// Starts the runner for the account the machine is in, in place of
@@ -815,8 +1091,11 @@ impl Inner {
             slot.engine = Some(engine);
             slot.ended = None;
             slot.keys = KeysHere::Held;
+            slot.keys_error = None;
+            slot.keys_retry = None;
             slot.keys_wanted = None;
             slot.asked = None;
+            slot.asked_after = None;
             slot.looked = None;
             slot.runner.replace(runner)
         };
@@ -854,12 +1133,28 @@ impl Inner {
             Err(signin::Error::Cancelled) => return Ok(self.overview()),
             Err(error) => return Err(error.to_string()),
         }
+        self.signed_in()
+    }
+
+    /// Takes up the sign-in the browser just ended in place of what ran
+    /// before: stops the runner, forgets what was known of the account
+    /// before, and settles the keys.
+    fn signed_in(&self) -> Result<Overview, String> {
+        let _life = self.life();
         let before = {
             let mut slot = self.slot();
+            slot.generation += 1;
             slot.engine = None;
             slot.ended = None;
             slot.keys = KeysHere::Unknown;
+            slot.keys_error = None;
+            slot.keys_retry = None;
+            slot.keys_wanted = None;
+            slot.asked = None;
+            slot.asked_after = None;
             slot.labels.clear();
+            slot.this_label = None;
+            slot.answered.clear();
             slot.runner.take()
         };
         if let Some(before) = before {
@@ -873,6 +1168,7 @@ impl Inner {
 
     fn sign_out(&self) -> Result<SignOut, String> {
         let wiring = self.wiring()?.clone();
+        let _life = self.life();
         let record = wiring.store.load().map_err(|error| error.to_string())?;
         if record.as_ref().is_some_and(Account::key_only_here) {
             return Ok(SignOut::KeyNotKept);
@@ -891,7 +1187,10 @@ impl Inner {
                 let mut slot = self.slot();
                 let watching = slot.watching;
                 let emitted = slot.emitted.take();
+                let generation = slot.generation + 1;
                 *slot = Slot {
+                    loaded: true,
+                    generation,
                     watching,
                     emitted,
                     ..Slot::default()
@@ -902,11 +1201,11 @@ impl Inner {
                 })
             }
             Err(signin::Error::KeyNotKept) => {
-                self.resume()?;
+                self.resume_held()?;
                 Ok(SignOut::KeyNotKept)
             }
             Err(error) => {
-                let _ = self.resume();
+                let _ = self.resume_held();
                 Err(error.to_string())
             }
         };
@@ -939,10 +1238,21 @@ impl Inner {
                 Some((machine.id, label.to_string()))
             })
             .collect();
+        slot.this_label = machines
+            .iter()
+            .find(|machine| machine.current)
+            .and_then(|machine| machine.label.clone());
         slot.poked = true;
         drop(slot);
         self.poked.notify_all();
         Ok(machines)
+    }
+
+    /// Keeps an answer given in this run, so it can be taken back.
+    fn keep_answer(&self, answered: Answered) {
+        self.slot()
+            .answered
+            .insert(answered.digest().to_string(), answered);
     }
 
     /// Runs `call` with the engine and the time, then wakes the runner and
@@ -967,14 +1277,10 @@ impl Inner {
     /// This machine's name: its name in the account when the machines were
     /// listed, otherwise the operating system's.
     fn machine_name(&self) -> String {
-        let device = self
-            .wiring
-            .get()
-            .and_then(|wiring| wiring.client.device().ok());
-        let slot = self.slot();
-        device
-            .and_then(|device| slot.labels.get(&device).cloned())
-            .unwrap_or_else(host_name)
+        self.slot()
+            .this_label
+            .clone()
+            .unwrap_or_else(|| host_name().to_string())
     }
 
     /// Watches the runner on a thread of its own, once.
@@ -1002,7 +1308,8 @@ impl Inner {
     }
 
     /// Looks at the runner: ends one stopped for good, asks for keys it
-    /// waits for, and emits the overview when it changed.
+    /// waits for, tries settling the keys again when that is due, and
+    /// emits the overview when it changed.
     fn look(self: &Arc<Self>) {
         let (runner, poked) = {
             let mut slot = self.slot();
@@ -1025,11 +1332,11 @@ impl Inner {
                             slot.engine = None;
                             slot.ended = error.clone();
                         }
-                        ours
+                        ours.then_some(slot.generation)
                     };
-                    if ended {
+                    if let Some(generation) = ended {
                         stop_apart(runner);
-                        let _ = self.read();
+                        self.read_at(generation);
                     }
                     changed = true;
                 }
@@ -1040,8 +1347,12 @@ impl Inner {
                     let epoch = *epoch;
                     let ask = {
                         let mut slot = self.slot();
-                        let ask = slot.asked != Some(epoch);
-                        slot.asked = Some(epoch);
+                        let ask = slot.asked != Some(epoch)
+                            && slot.asked_after.is_none_or(|after| passes > after);
+                        if ask {
+                            slot.asked = Some(epoch);
+                            slot.asked_after = None;
+                        }
                         ask
                     };
                     if ask {
@@ -1060,20 +1371,27 @@ impl Inner {
                 changed = true;
             }
         }
+        self.retry_keys(false);
         if !changed {
             return;
         }
         let overview = self.overview();
+        let unnumbered = Overview {
+            seq: 0,
+            ..overview.clone()
+        };
         let mut slot = self.slot();
-        if slot.emitted.as_ref() != Some(&overview) {
-            slot.emitted = Some(overview.clone());
+        if slot.emitted.as_ref() != Some(&unnumbered) {
+            slot.emitted = Some(unnumbered);
             drop(slot);
             events::emit(&self.sink, ACCOUNT_CHANGED, &overview);
         }
     }
 
     /// Asks the account for its keys, which the runner waits for at
-    /// `epoch`, and wakes the runner once the keyring holds them.
+    /// `epoch`, and wakes the runner once the keyring holds them. An ask
+    /// that does not end with them is made again after the runner's next
+    /// pass.
     fn fetch_keys(&self, epoch: u32) {
         let held = self.wiring().ok().and_then(|wiring| {
             let account = self.slot().seen.as_ref()?.account;
@@ -1085,13 +1403,17 @@ impl Inner {
                     .epoch_keys()
                     .is_some_and(|keys| keys.latest().epoch() >= epoch),
             )
-        });
+        }) == Some(true);
         let runner = {
             let mut slot = self.slot();
-            slot.keys_wanted = (held != Some(true)).then_some(epoch);
+            slot.keys_wanted = (!held).then_some(epoch);
+            if !held {
+                slot.asked = None;
+                slot.asked_after = slot.runner.as_ref().map(|runner| runner.passes());
+            }
             slot.runner.clone()
         };
-        if held == Some(true) {
+        if held {
             if let Some(runner) = runner {
                 runner.wake();
             }
@@ -1099,8 +1421,24 @@ impl Inner {
         self.poke();
     }
 
+    /// The overview as it is now, numbered to emit or to answer a call.
+    /// It is built under the number's lock, so one built later always
+    /// carries a higher number.
     fn overview(&self) -> Overview {
-        let (seen, engine, runner, ended, keys, keys_wanted, signing_in, labels) = {
+        let mut seq = self
+            .seq
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *seq += 1;
+        Overview {
+            seq: *seq,
+            ..self.build()
+        }
+    }
+
+    /// The overview as it is now, numbered 0.
+    fn build(&self) -> Overview {
+        let (seen, engine, runner, ended, keys, keys_error, keys_wanted, signing_in, labels) = {
             let slot = self.slot();
             (
                 slot.seen.clone(),
@@ -1108,13 +1446,24 @@ impl Inner {
                 slot.runner.clone(),
                 slot.ended.clone(),
                 slot.keys,
+                slot.keys_error,
                 slot.keys_wanted,
                 slot.signing_in.is_some(),
                 slot.labels.clone(),
             )
         };
+        let (loaded, no_keychain) = {
+            let slot = self.slot();
+            (slot.loaded, slot.no_keychain)
+        };
+        let machine_name = self.machine_name();
         let Some(seen) = seen else {
-            return Overview::signed_out(signing_in);
+            return Overview {
+                loaded,
+                no_keychain,
+                machine_name,
+                ..Overview::signed_out(signing_in)
+            };
         };
         let sync = match (&runner, &ended) {
             (Some(runner), _) => sync_view(runner.status()),
@@ -1125,6 +1474,7 @@ impl Inner {
             (None, None) => SyncView::Off,
         };
         let ran_out = !seen.tokens
+            || keys_error == Some(Reason::SignInRanOut)
             || ended
                 .as_ref()
                 .is_some_and(|error| Reason::of(error) == Reason::SignInRanOut);
@@ -1142,11 +1492,17 @@ impl Inner {
                 .is_some_and(|mirrors| mirrors.values().any(|mirror| mirror.too_large))
         });
         let mut overview = Overview {
+            seq: 0,
+            loaded,
+            no_keychain,
             signed_in: true,
             signing_in,
             login: seen.profile.login.clone(),
+            name: seen.profile.name.clone(),
             picture: seen.profile.picture.clone(),
+            machine_name,
             keys,
+            keys_error,
             sign_in_ran_out: ran_out,
             sync,
             last_synced: runner.as_ref().and_then(|runner| runner.last_synced()),
@@ -1204,6 +1560,15 @@ impl Inner {
                 .collect();
         }
         overview
+    }
+}
+
+/// What the overview needs of the account `record`.
+fn seen(record: &Account) -> Seen {
+    Seen {
+        account: *record.id(),
+        profile: record.profile().cloned().unwrap_or_default(),
+        tokens: record.tokens().is_some(),
     }
 }
 
@@ -1289,8 +1654,13 @@ fn platform_name(platform: Platform) -> String {
         .unwrap_or_else(|| "unknown".into())
 }
 
-/// The machine's name as the operating system gives it.
-pub fn host_name() -> String {
+/// The machine's name as the operating system gives it, read once.
+pub fn host_name() -> &'static str {
+    static NAME: OnceLock<String> = OnceLock::new();
+    NAME.get_or_init(read_host_name)
+}
+
+fn read_host_name() -> String {
     let given = if cfg!(target_os = "macos") {
         std::process::Command::new("scutil")
             .args(["--get", "ComputerName"])

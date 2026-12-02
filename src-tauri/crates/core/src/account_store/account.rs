@@ -52,13 +52,15 @@ impl fmt::Debug for Tokens {
 }
 
 /// Who the account's user is, as the issuer named them at the last sign-in,
-/// for showing. Neither part is secret, and neither is trusted for anything.
+/// for showing. No part is secret, and none is trusted for anything.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Profile {
     /// The user's login, such as a GitHub handle.
     pub login: Option<String>,
     /// The address of the user's avatar.
     pub picture: Option<String>,
+    /// The user's display name, when the issuer gives one.
+    pub name: Option<String>,
 }
 
 /// Keys this machine made for an account that had none, kept before they are
