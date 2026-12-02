@@ -122,8 +122,9 @@
    * Two Escapes in a row, each within a moment of the last, in an empty
    * composer of a session at rest, open the list of the user's own
    * messages over the composer, to go back to before one: the first says
-   * what a second does. A burst in which an Escape did anything else, such
-   * as stopping a turn or closing a menu, opens nothing. While the list is
+   * what a second does. For an agent that cannot go back, the second says
+   * that going back is not available for it. A burst in which an Escape did
+   * anything else, such as stopping a turn or closing a menu, opens nothing. While the list is
    * open the arrows mark a message, Enter turns it into the choices for
    * that message, which the digits and Enter take, and Escape goes back a
    * step. Typing closes the list and types.
@@ -260,13 +261,15 @@
   let pairTimer: ReturnType<typeof setTimeout> | null = null;
 
   /** An Escape: `did` when it did something else, which spends the burst
-      it is in. A second plain one within the moment opens the list. */
+      it is in. A second plain one within the moment opens the list, or,
+      for an agent that cannot go back, says so. */
   function escaped(did: boolean) {
     const now = Date.now();
     if (now - burst.at > PAIR_MS) burst = { at: now, plain: 0, spent: false };
     burst.at = now;
     const empty = link.draft === "" && link.images.length === 0 && link.files.length === 0;
-    if (did || !empty || !backable || layout.mode !== "working") {
+    const never = !capsOf(harness).goesBack;
+    if (did || !empty || !(backable || never) || layout.mode !== "working") {
       burst.spent = true;
       unpair();
       return;
@@ -275,9 +278,11 @@
     if (burst.plain >= 2 && !burst.spent) {
       unpair();
       burst = { at: 0, plain: 0, spent: false };
-      void openBack(sessionKey);
+      if (never) link.backSaid = `Going back to an earlier message is not available for ${harnessLabel(harness)}.`;
+      else void openBack(sessionKey);
       return;
     }
+    if (never) return;
     pairing = true;
     if (pairTimer !== null) clearTimeout(pairTimer);
     pairTimer = setTimeout(unpair, PAIR_MS);

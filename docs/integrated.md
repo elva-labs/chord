@@ -1100,9 +1100,11 @@ wrote, one it does not keep, or one whose format it does not say, as a
 Codex older than its going back does not; the points say why. Going back with Codex
 cannot be undone.
 
-Antigravity CLI cannot go back through Chord. Its harness says so in its
-description, so the window offers no going back in its conversations, and
-the core answers a request for its points with none.
+Antigravity CLI cannot go back through Chord: it offers no way back over
+ACP, and its own rewind is in its terminal alone. Its harness says so in its
+description, so the window offers no going back in its conversations, Esc
+twice in the empty composer says that going back is not available for it,
+and the core answers a request for its points with none.
 
 For a session on another machine, the files a preview names and those put
 back have the host on their paths, and a session started again has the
