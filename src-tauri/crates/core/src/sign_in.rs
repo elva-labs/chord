@@ -855,8 +855,11 @@ mod windows_tests {
              exit /b 1\r\n",
         )
         .unwrap();
-        let mut env: HashMap<String, String> = std::env::vars().collect();
-        let path = env.get("PATH").cloned().unwrap_or_default();
+        // Windows names it `Path`, and two spellings of it in one
+        // environment leave which one the command sees to chance.
+        let (paths, mut env): (HashMap<String, String>, HashMap<String, String>) =
+            std::env::vars().partition(|(name, _)| name.eq_ignore_ascii_case("PATH"));
+        let path = paths.into_values().next().unwrap_or_default();
         env.insert("PATH".to_string(), format!("{};{path}", bin.display()));
         (bin, env)
     }
