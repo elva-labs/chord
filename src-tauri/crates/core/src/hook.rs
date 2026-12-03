@@ -135,8 +135,14 @@ fn claude_knows_failed_turns(home: &Path, env: &HashMap<String, String>) -> bool
     command
         .arg("--version")
         .stdout(std::process::Stdio::piped());
-    let knows = crate::setup::run_until(&mut command, VERSION_DEADLINE)
-        .and_then(|(_, text)| text.split_whitespace().find_map(crate::version::numbers))
+    // A claude that does not answer in time is asked again next time
+    // rather than remembered as one too old for the event.
+    let Some((_, text)) = crate::setup::run_until(&mut command, VERSION_DEADLINE) else {
+        return false;
+    };
+    let knows = text
+        .split_whitespace()
+        .find_map(crate::version::numbers)
         .is_some_and(|version| version >= FAILED_TURN_SINCE);
     known.retain(|(path, _, _)| path != &binary);
     known.push((binary, stamp, knows));
