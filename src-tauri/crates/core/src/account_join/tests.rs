@@ -432,7 +432,8 @@ fn a_server_that_swaps_the_messages_gets_a_mismatch() {
 
 #[test]
 fn an_answer_missing_a_part_ends_in_mismatch_and_says_so() {
-    let parts: [(&str, fn(&mut crate::account_crypto::wire::Pairing)); 4] = [
+    type DropPart = fn(&mut crate::account_crypto::wire::Pairing);
+    let parts: [(&str, DropPart); 4] = [
         ("approver", |pairing| pairing.approver_device_id = None),
         ("msg_b", |pairing| pairing.msg_b = None),
         ("enc", |pairing| pairing.enc = None),
