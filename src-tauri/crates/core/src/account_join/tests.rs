@@ -431,6 +431,44 @@ fn a_server_that_swaps_the_messages_gets_a_mismatch() {
 }
 
 #[test]
+fn an_answer_missing_a_part_ends_in_mismatch_and_says_so() {
+    let parts: [(&str, fn(&mut crate::account_crypto::wire::Pairing)); 4] = [
+        ("approver", |pairing| pairing.approver_device_id = None),
+        ("msg_b", |pairing| pairing.msg_b = None),
+        ("enc", |pairing| pairing.enc = None),
+        ("sealed", |pairing| pairing.sealed = None),
+    ];
+    for (part, drop_it) in parts {
+        let (fake, server, keyed) = world();
+        let holder = Machine::holder(2, &fake, &server, &keyed);
+        let joiner = Machine::joiner(5, &fake);
+        let mut joining = start_pairing(&joiner.client, &keyed.keys, Platform::Macos, NOW).unwrap();
+        answer_with(&holder, joining.pairing(), &joining.code());
+        server.state().tamper = Some(Box::new(drop_it));
+        assert_eq!(
+            poll_pairing(&joiner.client, &mut joining, NAME, Platform::Macos, NOW),
+            Ok(Status::Mismatch),
+            "{part}"
+        );
+        assert_nothing_kept(&joiner);
+        let path = format!("pairings/{}/finish", joining.pairing());
+        assert!(
+            server
+                .state()
+                .calls
+                .iter()
+                .any(|(method, called)| *method == Method::Post && called.ends_with(&path)),
+            "{part}"
+        );
+        assert_eq!(
+            server.state().pairings[joining.pairing()].state,
+            PairingState::Mismatch,
+            "{part}"
+        );
+    }
+}
+
+#[test]
 fn an_answer_for_another_pairing_or_device_is_not_taken() {
     let (fake, server, keyed) = world();
     let holder = Machine::holder(2, &fake, &server, &keyed);
