@@ -25,7 +25,7 @@
 //! - The account still holds the keys the rotation replaces: the request
 //!   is sent again. Refused, as on `409 devices_changed`, and with the keys
 //!   still the old ones when read after, it never applies, and the pending
-//!   rotation is dropped; the plan is then made again from a fresh list.
+//!   rotation is dropped; [`make`] then goes on with the plan confirmed.
 //! - The account holds other keys at the new epoch or past it: another
 //!   machine made a new key first, and the pending rotation is dropped.
 //!
@@ -51,6 +51,7 @@
 
 use zeroize::Zeroizing;
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::{Mutex, PoisonError};
 
@@ -155,36 +156,55 @@ pub fn plan(client: &Client) -> Result<Plan, Error> {
 /// machines in `take_out` taken out. This machine cannot be taken out.
 /// `now` is the time of the statement, in seconds since the Unix epoch.
 ///
-/// A new key made here before and still pending is settled first; when
-/// the account turns out to hold it, that key is the one made and the
-/// plan is not used.
+/// A new key made here before and still pending is settled first. When
+/// the account turns out to hold it, that key is the one made: if it left
+/// out the machines confirmed now, of those the plan lists, it is the
+/// answer, and if not, the answer is [`Error::MadeBefore`], for the plan
+/// to be made again. When the account never took it, it is dropped and
+/// the plan is used.
 pub fn make(client: &Client, plan: &Plan, take_out: &[Id], now: u64) -> Result<(), Error> {
     let (record, api, this) = client.account_snapshot()?;
     let account = *record.id();
     if account != plan.account {
         return Err(api::Error::SessionChanged.into());
     }
-    let _making = Making::start(client.store(), account);
-    if record.pending_rotation().is_some() {
-        drop(record);
-        return match send_pending(&api, client.store(), &account)? {
-            Settled::Made => {
-                relabel_here(&api, client.store(), &account);
-                Ok(())
-            }
-            _ => Err(api::Error::DevicesChanged.into()),
-        };
+    let mut confirmed = plan.plan.clone();
+    for device in take_out.iter().filter(|device| **device != this) {
+        confirmed.leave_out(device);
     }
-    if record.pending_keys().is_some() || record.device() != Some(&this) {
+    let _making = Making::start(client.store(), account);
+    let record = match record.pending_rotation() {
+        None => record,
+        Some(pending) => {
+            let before: BTreeSet<Id> = pending.left_out.iter().copied().collect();
+            drop(record);
+            match settle_pending(&api, client.store(), &account)? {
+                Settled::Made => {
+                    relabel_here(&api, client.store(), &account);
+                    let listed: BTreeSet<Id> = plan.machines.iter().map(|m| m.id).collect();
+                    let before: BTreeSet<Id> = before.intersection(&listed).copied().collect();
+                    let now: BTreeSet<Id> =
+                        confirmed.left_out().iter().map(|(id, _)| *id).collect();
+                    return if before == now {
+                        Ok(())
+                    } else {
+                        Err(Error::MadeBefore)
+                    };
+                }
+                Settled::Dropped => client.account_snapshot()?.0,
+                _ => return Err(api::Error::DevicesChanged.into()),
+            }
+        }
+    };
+    if record.pending_rotation().is_some()
+        || record.pending_keys().is_some()
+        || record.device() != Some(&this)
+    {
         return Err(not_held());
     }
     let key = record.key().ok_or_else(not_held)?;
     let trusted = *record.trusted().ok_or_else(not_held)?;
     let keys = record.epoch_keys().ok_or_else(not_held)?;
-    let mut confirmed = plan.plan.clone();
-    for device in take_out.iter().filter(|device| **device != this) {
-        confirmed.leave_out(device);
-    }
     let made = rotation::rotate(
         &confirmed,
         &key.derive(&account),
@@ -424,6 +444,25 @@ pub(super) fn send_pending(
         return Ok(Settled::Dropped);
     };
     send(api, store, account, &request)
+}
+
+/// [`send_pending`] for [`make`]: a refusal that dropped the pending
+/// rotation, the account still holding the keys it replaces, or one that
+/// found it settled and dropped elsewhere, is [`Settled::Dropped`].
+fn settle_pending(api: &Api, store: &AccountStore, account: &Id) -> Result<Settled, Error> {
+    match send_pending(api, store, account) {
+        Err(Error::Api(refused)) if !kept_pending(&refused) => {
+            let record = store
+                .account(account)?
+                .ok_or(store::Error::UnknownAccount)?;
+            if record.pending_rotation().is_some() {
+                Err(refused.into())
+            } else {
+                Ok(Settled::Dropped)
+            }
+        }
+        settled => settled,
+    }
 }
 
 /// Settles the pending rotation against `keys`, read from the account,

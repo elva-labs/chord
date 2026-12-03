@@ -432,7 +432,9 @@ impl AccountHere {
 
     /// Makes a new key for the machines of the last plan but those in
     /// `take_out`. When the machines changed meanwhile nothing is kept and
-    /// the answer is the list again.
+    /// the answer is the list again. When a key made before landed instead,
+    /// leaving out other machines, it is kept and the answer is the list
+    /// as it now stands.
     pub fn new_key_make(&self, take_out: &[String]) -> Result<NewKeyMade, String> {
         let inner = &self.inner;
         let wiring = inner.wiring()?;
@@ -452,6 +454,14 @@ impl AccountHere {
             Ok(()) => {}
             Err(account_keys::Error::Api(crate::account_api::Error::DevicesChanged)) => {
                 drop(_life);
+                return Ok(NewKeyMade::Changed {
+                    machines: self.new_key_plan()?,
+                });
+            }
+            Err(account_keys::Error::MadeBefore) => {
+                drop(_life);
+                inner.read()?;
+                inner.start()?;
                 return Ok(NewKeyMade::Changed {
                     machines: self.new_key_plan()?,
                 });

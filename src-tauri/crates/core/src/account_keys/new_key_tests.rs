@@ -392,6 +392,82 @@ fn a_pending_new_key_another_machine_beat_is_dropped() {
 }
 
 #[test]
+fn a_pending_new_key_that_left_out_the_machines_confirmed_is_the_one_made() {
+    let (fake, server, keyed) = world();
+    let here = Machine::holder(2, "Studio", &fake, &server, &keyed);
+    let _air = Machine::holder(4, "Air", &fake, &server, &keyed);
+    let plan = plan(&here.client).unwrap();
+    server.state().lose.insert("account/keys/rotate".into());
+    assert!(make(&here.client, &plan, &[id(4)], 2_000).is_err());
+
+    make(&here.client, &plan, &[id(4)], 3_000).unwrap();
+    assert_new_key_taken(&here, &server, &keyed);
+    assert!(here.record().removed().contains(&id(4)));
+}
+
+#[test]
+fn a_pending_new_key_that_left_out_other_machines_asks_for_the_plan_again() {
+    let (fake, server, keyed) = world();
+    let here = Machine::holder(2, "Studio", &fake, &server, &keyed);
+    let _mini = Machine::holder(3, "Mini", &fake, &server, &keyed);
+    let _air = Machine::holder(4, "Air", &fake, &server, &keyed);
+    let plan = plan(&here.client).unwrap();
+    server.state().lose.insert("account/keys/rotate".into());
+    assert!(make(&here.client, &plan, &[id(4)], 2_000).is_err());
+
+    // The user takes Mini out instead; the key that leaves Air out lands.
+    assert_eq!(
+        make(&here.client, &plan, &[id(3)], 3_000),
+        Err(Error::MadeBefore)
+    );
+    assert_new_key_taken(&here, &server, &keyed);
+    let record = here.record();
+    assert!(record.removed().contains(&id(4)));
+    assert!(!record.removed().contains(&id(3)));
+    drop(record);
+
+    // Planned again, Mini still holds the key, and a key that leaves it
+    // out can be made.
+    let plan = plan_again(&here);
+    let mini = plan.machines.iter().find(|m| m.id == id(3)).unwrap();
+    assert_eq!(mini.left_out, None);
+    make(&here.client, &plan, &[id(3)], 4_000).unwrap();
+    assert_eq!(here.record().trusted().unwrap().epoch, 3);
+    assert!(here.record().removed().contains(&id(3)));
+    assert!(server.state().removed.contains(&id(3)));
+}
+
+#[test]
+fn a_pending_new_key_the_account_never_took_is_dropped_for_the_plan_confirmed() {
+    let (fake, server, keyed) = world();
+    let here = Machine::holder(2, "Studio", &fake, &server, &keyed);
+    let _mini = Machine::holder(3, "Mini", &fake, &server, &keyed);
+    let _air = Machine::holder(4, "Air", &fake, &server, &keyed);
+    let plan = plan(&here.client).unwrap();
+    // The rotation leaving Air out never arrives, and a machine joins.
+    fake.fail();
+    assert!(make(&here.client, &plan, &[id(4)], 2_000).is_err());
+    assert!(here.record().pending_rotation().is_some());
+    let _book = Machine::holder(5, "Book", &fake, &server, &keyed);
+    server.state().devices_version += 1;
+
+    // The pending key is refused and dropped; the one made leaves Mini out.
+    let plan = plan_again(&here);
+    make(&here.client, &plan, &[id(3)], 3_000).unwrap();
+    let record = here.record();
+    assert!(record.pending_rotation().is_none());
+    assert_eq!(record.trusted().unwrap().epoch, 2);
+    assert!(record.removed().contains(&id(3)));
+    assert!(!record.removed().contains(&id(4)));
+    let aspk = record.key().unwrap().derive(&account()).aspk();
+    drop(record);
+    let state = server.state();
+    assert_eq!(state.keys.as_ref().unwrap().aspk, aspk);
+    assert!(state.removed.contains(&id(3)));
+    assert!(!state.removed.contains(&id(4)));
+}
+
+#[test]
 fn a_pending_new_key_comes_back_after_a_restart() {
     let (fake, server, keyed) = world();
     let here = Machine::holder(2, "Studio", &fake, &server, &keyed);

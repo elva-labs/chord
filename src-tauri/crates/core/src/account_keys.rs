@@ -155,6 +155,10 @@ pub enum Error {
     /// Resetting the account from a machine that holds its key, which
     /// would throw away what the key still opens.
     KeyHeld,
+    /// A new key made here before, and pending, turned out to be the
+    /// account's, and it left out other machines than the ones confirmed.
+    /// The plan is to be made again from the list as it now stands.
+    MadeBefore,
 }
 
 impl fmt::Display for Error {
@@ -164,6 +168,9 @@ impl fmt::Display for Error {
             Error::Store(error) => error.fmt(f),
             Error::Crypto(error) => write!(f, "the account's keys do not open: {error}"),
             Error::KeyHeld => f.write_str("this machine holds the account key"),
+            Error::MadeBefore => {
+                f.write_str("a new key made before left out other machines than the ones confirmed")
+            }
         }
     }
 }
