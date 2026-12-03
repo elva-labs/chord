@@ -40,11 +40,21 @@
     },
     "linux": {
       "deb": {
+        "depends": ["polkitd | policykit-1"],
         "conflicts": ["agent-workbench"],
         "replaces": ["agent-workbench"],
-        "provides": ["agent-workbench"]
+        "provides": ["agent-workbench"],
+        "files": {
+          "/usr/share/polkit-1/actions/com.elva-labs.agent-workbench.policy": "linux/com.elva-labs.agent-workbench.policy"
+        }
       },
-      "rpm": { "obsoletes": ["agent-workbench"] }
+      "rpm": {
+        "depends": ["polkit"],
+        "obsoletes": ["agent-workbench"],
+        "files": {
+          "/usr/share/polkit-1/actions/com.elva-labs.agent-workbench.policy": "linux/com.elva-labs.agent-workbench.policy"
+        }
+      }
     },
     "icon": [
       "icons/32x32.png",

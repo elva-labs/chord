@@ -12,7 +12,13 @@
 //! Windows Hello up has nothing to ask, and the key shows at once; Hello
 //! disabled by policy, with no verifier on the machine, or busy refuses.
 //!
-//! On Linux no such check is made yet and the key shows at once.
+//! On Linux every showing asks polkit, whose action shipped with the
+//! package asks the user's own password through the desktop's
+//! authentication agent. Where the action is not installed, as in the
+//! AppImage, or polkit cannot ask, the check answers that Chord must ask
+//! for the login password itself, and asked again with it checks it
+//! through PAM, three wrong tries at most. No password set is not an
+//! accepted failure there, since it cannot be read without root.
 //!
 //! The key made here while it waits to be shown is handed out through the
 //! core's shown-once mark, so that once the user has kept it the setting
@@ -29,6 +35,9 @@ use std::time::{Duration, Instant};
 
 use tauri::{AppHandle, Window};
 use zeroize::Zeroizing;
+
+#[cfg(any(target_os = "linux", test))]
+mod linux;
 
 /// How long an answer covers saving the key after showing it.
 const ANSWER_HOLDS: Duration = Duration::from_secs(60);
@@ -52,9 +61,14 @@ fn note_answer() {
 
 /// Asks who is at the machine, `reason` worded as the system's sheet
 /// shows it, over `window` where the system takes one. Answers whether
-/// the user passed; an error when it could not be asked.
+/// the user passed; an error when it could not be asked. `password` is
+/// the login password Chord asked for itself, which only Linux takes.
 #[cfg(target_os = "macos")]
-fn ask_owner(_window: &Window, reason: &str) -> Result<bool, String> {
+fn ask_owner(
+    _window: &Window,
+    reason: &str,
+    _password: Option<Zeroizing<String>>,
+) -> Result<bool, String> {
     use block2::RcBlock;
     use objc2::runtime::Bool;
     use objc2_foundation::{NSError, NSString};
@@ -86,7 +100,11 @@ fn ask_owner(_window: &Window, reason: &str) -> Result<bool, String> {
 }
 
 #[cfg(windows)]
-fn ask_owner(window: &Window, reason: &str) -> Result<bool, String> {
+fn ask_owner(
+    window: &Window,
+    reason: &str,
+    _password: Option<Zeroizing<String>>,
+) -> Result<bool, String> {
     let hwnd = window
         .hwnd()
         .map_err(|error| format!("the system cannot ask who is at the machine: {error}"))?;
@@ -137,9 +155,20 @@ fn ask_hello(hwnd: *mut std::ffi::c_void, reason: &str) -> Result<bool, String> 
     Ok(result == UserConsentVerificationResult::Verified)
 }
 
-#[cfg(not(any(target_os = "macos", windows)))]
-fn ask_owner(_window: &Window, _reason: &str) -> Result<bool, String> {
-    Ok(true)
+/// What PAM says while it checks the password, such as to place a finger
+/// on the reader, goes to the asking window alone as `account_key_said`,
+/// with whether PAM said it as an error.
+#[cfg(target_os = "linux")]
+fn ask_owner(
+    window: &Window,
+    _reason: &str,
+    password: Option<Zeroizing<String>>,
+) -> Result<bool, String> {
+    use tauri::Emitter;
+    linux::ask(password, &|words, error| {
+        let said = serde_json::json!({ "words": words, "error": error });
+        let _ = window.emit_to(window.label(), "account_key_said", said);
+    })
 }
 
 /// What Windows Hello says of itself before it is asked.
@@ -197,8 +226,9 @@ pub fn show(
     window: &Window,
     account: &chord_core::account_here::AccountHere,
     first: bool,
+    password: Option<Zeroizing<String>>,
 ) -> Result<Option<String>, String> {
-    if !ask_owner(window, "show your Chord account key")? {
+    if !ask_owner(window, "show your Chord account key", password)? {
         return Ok(None);
     }
     note_answer();
@@ -223,10 +253,11 @@ pub fn save(
     window: &Window,
     account: &chord_core::account_here::AccountHere,
     first: bool,
+    password: Option<Zeroizing<String>>,
 ) -> Result<bool, String> {
     use tauri_plugin_dialog::DialogExt;
     if !answered_lately() {
-        if !ask_owner(window, "save your Chord account key")? {
+        if !ask_owner(window, "save your Chord account key", password)? {
             return Ok(false);
         }
         note_answer();
@@ -282,9 +313,10 @@ pub fn copy(
     app: &AppHandle,
     window: &Window,
     account: &chord_core::account_here::AccountHere,
+    password: Option<Zeroizing<String>>,
 ) -> Result<bool, String> {
     if !answered_lately() {
-        if !ask_owner(window, "copy your Chord account key")? {
+        if !ask_owner(window, "copy your Chord account key", password)? {
             return Ok(false);
         }
         note_answer();

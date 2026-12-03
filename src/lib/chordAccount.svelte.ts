@@ -137,6 +137,9 @@ export const chordAccount = $state({
   pairingLooked: false,
   /** Why showing or saving the account key did not go through. */
   keyError: null as string | null,
+  /** Chord asking for the password the user signs in to the computer
+      with, where the system cannot ask who is there itself. */
+  keyAsk: null as KeyAsk | null,
   /** The machine asking to join whose answer is on its way. */
   answeringRequest: null as string | null,
   /** Why the last answer to a machine asking to join did not go through. */
@@ -972,6 +975,95 @@ export const MASKED_KEY = `CHORD-${Array.from({ length: 7 }, () => "····").j
 
 let keyTimer: ReturnType<typeof setTimeout> | null = null;
 
+/** What the password asked for is for, and where it is asked: in the
+    setting-up dialog (`first`) or on the Chord account page. `busy`
+    while the system checks it, `wrong` once it was not the user's,
+    `said` what the system said while it checked, and `alert` what it
+    said as an error, which stands for the wrong-password line. */
+export type KeyAsk = {
+  action: "show" | "copy" | "save";
+  first: boolean;
+  busy: boolean;
+  wrong: boolean;
+  said: string | null;
+  alert: string | null;
+};
+
+/** What the core fails with when Chord must ask for the password itself,
+    and when the password given was not the user's. */
+const NEEDS_PASSWORD = "needs-password";
+const WRONG_PASSWORD = "wrong-password";
+
+/** Hands the password typed, or null for a cancel, to the call waiting. */
+let keyAnswer: ((password: string | null) => void) | null = null;
+
+/** Runs `call`, and where the core needs the password asks for it until
+    one passes or the user cancels, which answers `cancelled`. The core
+    needing it again, as when the ask was left open too long, asks again;
+    any other failure, such as the system refusing after three wrong
+    passwords, closes the ask and throws. */
+async function withPassword<T>(
+  action: KeyAsk["action"],
+  first: boolean,
+  call: (password?: string) => Promise<T>,
+  cancelled: T,
+): Promise<T> {
+  try {
+    return await call();
+  } catch (error) {
+    if (message(error) !== NEEDS_PASSWORD) throw error;
+  }
+  let wrong = false;
+  let said: string | null = null;
+  let alert: string | null = null;
+  for (;;) {
+    keyAnswer?.(null);
+    chordAccount.keyAsk = { action, first, busy: false, wrong, said, alert };
+    const password = await new Promise<string | null>((answer) => (keyAnswer = answer));
+    if (password === null) return cancelled;
+    said = null;
+    alert = null;
+    const stop = await core().onAccountKeySaid((told) => {
+      if (told.error) alert = told.words;
+      else said = told.words;
+      if (chordAccount.keyAsk !== null) chordAccount.keyAsk = { ...chordAccount.keyAsk, said, alert };
+    });
+    try {
+      const result = await call(password);
+      closeKeyAsk();
+      return result;
+    } catch (error) {
+      const why = message(error);
+      if (why !== WRONG_PASSWORD && why !== NEEDS_PASSWORD) {
+        closeKeyAsk();
+        throw error;
+      }
+      wrong = why === WRONG_PASSWORD;
+    } finally {
+      stop();
+    }
+  }
+}
+
+function closeKeyAsk() {
+  keyAnswer = null;
+  chordAccount.keyAsk = null;
+}
+
+/** The password typed for the ask open, checked by the system. */
+export function answerKeyAsk(password: string) {
+  if (chordAccount.keyAsk === null || chordAccount.keyAsk.busy) return;
+  chordAccount.keyAsk = { ...chordAccount.keyAsk, busy: true, wrong: false, said: null, alert: null };
+  keyAnswer?.(password);
+}
+
+/** Closes the ask open; what asked does not go through. */
+export function cancelKeyAsk() {
+  const answer = keyAnswer;
+  closeKeyAsk();
+  answer?.(null);
+}
+
 /** The pages of the setting-up dialog. */
 export type SetUpPage =
   | "saveKey"
@@ -1215,6 +1307,7 @@ export function openSetUp() {
 }
 
 export function closeSetUp() {
+  if (chordAccount.keyAsk?.first) cancelKeyAsk();
   chordAccount.setUp = false;
   chordAccount.setUpAsk = null;
   chordAccount.setUpError = null;
@@ -1254,7 +1347,12 @@ async function setUpCall(call: () => Promise<void>): Promise<boolean> {
 export async function showKey(first = false): Promise<boolean> {
   chordAccount.keyError = null;
   try {
-    const key = first ? await core().accountKeyFirstShow() : await core().accountKeyShow();
+    const key = await withPassword(
+      "show",
+      first,
+      (password) => (first ? core().accountKeyFirstShow(password) : core().accountKeyShow(password)),
+      null,
+    );
     if (key === null) return false;
     chordAccount.shownKey = key;
     if (keyTimer !== null) clearTimeout(keyTimer);
@@ -1269,6 +1367,7 @@ export async function showKey(first = false): Promise<boolean> {
 /** Hides the account key, and takes it off the clipboard if it was
     copied and is still there. */
 export function hideKey() {
+  if (chordAccount.keyAsk !== null) cancelKeyAsk();
   if (keyTimer !== null) clearTimeout(keyTimer);
   keyTimer = null;
   chordAccount.shownKey = null;
@@ -1283,15 +1382,29 @@ function endCopy() {
     .catch(() => {});
 }
 
-/** Puts the account key on the clipboard, while it is shown. */
-export async function copyKey() {
+/** Puts the account key on the clipboard, while it is shown. With
+    `first`, a password it needs is asked in the setting-up dialog. */
+export async function copyKey(first = false) {
   if (chordAccount.shownKey === null) return;
   // A key copied before stays marked, so hiding still clears it.
   const copiedBefore = chordAccount.keyCopied;
   chordAccount.keyError = null;
-  chordAccount.keyCopied = true;
   try {
-    if (!(await core().accountKeyCopy())) {
+    const copied = await withPassword(
+      "copy",
+      first,
+      async (password) => {
+        chordAccount.keyCopied = true;
+        try {
+          return await core().accountKeyCopy(password);
+        } catch (error) {
+          if (!copiedBefore) chordAccount.keyCopied = false;
+          throw error;
+        }
+      },
+      false,
+    );
+    if (!copied) {
       if (!copiedBefore) chordAccount.keyCopied = false;
       return;
     }
@@ -1309,7 +1422,7 @@ export async function copyKey() {
 export async function saveKey(first = false): Promise<boolean> {
   chordAccount.keyError = null;
   try {
-    return await core().accountKeySave(first);
+    return await withPassword("save", first, (password) => core().accountKeySave(first, password), false);
   } catch (error) {
     chordAccount.keyError = failedWords("saveKey", error);
     return false;

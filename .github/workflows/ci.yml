@@ -206,6 +206,15 @@ jobs:
       - run: npm ci
       - run: cargo build --workspace
         working-directory: src-tauri
+      # libpam is opened at runtime, so the AppImage's bundler, which
+      # follows the binary's needed libraries, never copies one in.
+      - name: The binary does not link libpam
+        run: |
+          test -f src-tauri/target/debug/chord
+          if readelf -d src-tauri/target/debug/chord | grep -i libpam; then
+            echo "the binary links libpam, which the AppImage would then carry"
+            exit 1
+          fi
       - run: scripts/driver.sh
         env:
           CI: true

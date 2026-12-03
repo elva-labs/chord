@@ -88,6 +88,47 @@ async function openAccountTab(page: Page) {
 }
 
 test.describe("the first machine", () => {
+  test("asks for the computer's password in the dialog where the system cannot ask", async ({ page }) => {
+    await open(page);
+    await setKey(page, { password: "hunter2" });
+    await signIn(page, { keys: "held", keyUnshown: true, sync: { state: "running" } });
+    const dialog = page.getByTestId("account-set-up");
+    await expect(dialog).toHaveAttribute("data-page", "saveKey");
+    await page.getByTestId("set-up-key-show").click();
+
+    // The ask takes the place of Show and Save as a file.
+    const ask = dialog.getByTestId("key-ask");
+    await expect(ask).toHaveText(/^Type your computer password, the one you sign in with, to show the key\./);
+    await expect(page.getByTestId("key-ask-password")).toHaveAttribute("placeholder", "Your computer password");
+    await expect(page.getByTestId("set-up-key-show")).toHaveCount(0);
+    await expect(page.getByTestId("key-ask-password")).toBeFocused();
+    await shoot(page, dialog, "save-key-ask");
+
+    await page.getByTestId("key-ask-password").fill("wrong");
+    await page.keyboard.press("Enter");
+    await expect(dialog.getByTestId("key-ask-wrong")).toBeVisible();
+    await expect(page.getByTestId("set-up-key")).toHaveText("CHORD-····-····-····-····-····-····-····");
+
+    // Escape closes the ask and leaves up the dialog, which waits for the
+    // key to be saved.
+    await page.keyboard.press("Escape");
+    await expect(ask).toHaveCount(0);
+    await expect(dialog).toBeVisible();
+    await expect(page.getByTestId("set-up-key-show")).toBeVisible();
+
+    await page.getByTestId("set-up-key-show").click();
+    await page.getByTestId("key-ask-password").fill("hunter2");
+    await page.getByTestId("key-ask-go").click();
+    await expect(page.getByTestId("set-up-key")).toHaveText("CHORD-7KQ2-M9XD-4TPH-W3NB-R8NC-5VJY-P6GA");
+    await expect(ask).toHaveCount(0);
+    expect(await accountCalls(page)).toEqual([
+      ["keyFirstShow"],
+      ["keyFirstShow", "wrong"],
+      ["keyFirstShow"],
+      ["keyFirstShow", "hunter2"],
+    ]);
+  });
+
   test("saves the key it made: hidden until the check, then Copy and Save as a file", async ({ page }) => {
     await open(page);
     await signIn(page, { keys: "none", sync: { state: "off" } });
@@ -690,6 +731,101 @@ test.describe("the account key on the Chord account page", () => {
     await page.getByTestId("settings-close").click();
     await expect(page.getByTestId("settings")).toHaveCount(0);
     await openAccountTab(page);
+    await expect(page.getByTestId("account-key-text")).toHaveText("CHORD-····-····-····-····-····-····-····");
+  });
+
+  test("asks for the computer's password where the system cannot: a wrong one, then the right one", async ({
+    page,
+  }) => {
+    await onPage(page);
+    await setKey(page, { password: "hunter2" });
+    const group = page.getByTestId("account-key");
+    const hidden = "CHORD-····-····-····-····-····-····-····";
+    await page.getByTestId("account-key-show").click();
+
+    // The ask opens in place under the key, its field taking the keyboard.
+    const ask = page.getByTestId("key-ask");
+    await expect(ask).toBeVisible();
+    await expect(ask).toHaveText(/^Type your computer password, the one you sign in with, to show the key\./);
+    await expect(page.getByTestId("key-ask-password")).toHaveAttribute("placeholder", "Your computer password");
+    const field = page.getByTestId("key-ask-password");
+    await expect(field).toBeFocused();
+    await expect(field).toHaveAttribute("type", "password");
+    await expect(page.getByTestId("key-ask-go")).toHaveText("Show");
+    await expect(page.getByTestId("account-key-show")).toBeDisabled();
+    const row = await box(page.getByTestId("account-key-row"));
+    expect((await box(ask)).y).toBeGreaterThanOrEqual(row.y + row.height - 1);
+    await shoot(page, group, "key-ask");
+
+    await field.fill("wrong");
+    await field.press("Enter");
+    await expect(page.getByTestId("key-ask-wrong")).toHaveText(
+      "That is not your computer password. The key stays hidden.",
+    );
+    await expect(page.getByTestId("account-key-text")).toHaveText(hidden);
+    await expect(field).toHaveValue("");
+    await expect(field).toBeFocused();
+    await shoot(page, group, "key-ask-wrong");
+
+    await field.fill("hunter2");
+    await page.getByTestId("key-ask-go").click();
+    await expect(page.getByTestId("account-key-text")).toHaveText("CHORD-7KQ2-M9XD-4TPH-W3NB-R8NC-5VJY-P6GA");
+    await expect(ask).toHaveCount(0);
+    await expect(page.getByTestId("key-ask-wrong")).toHaveCount(0);
+    // Copying within the minute asks nothing more.
+    await page.getByTestId("account-key-copy").click();
+    await expect(page.getByTestId("account-key-copy")).toHaveText("Copied");
+    await expect(ask).toHaveCount(0);
+    expect(await accountCalls(page)).toEqual([["keyShow"], ["keyShow", "wrong"], ["keyShow", "hunter2"], ["keyCopy"]]);
+  });
+
+  test("keeps the key hidden when the password ask is cancelled, with the button or Escape", async ({ page }) => {
+    await onPage(page);
+    await setKey(page, { password: "hunter2" });
+    const hidden = "CHORD-····-····-····-····-····-····-····";
+    await page.getByTestId("account-key-show").click();
+    await page.getByTestId("key-ask-password").fill("hunter2");
+    await page.getByTestId("key-ask-cancel").click();
+    await expect(page.getByTestId("key-ask")).toHaveCount(0);
+    await expect(page.getByTestId("account-key-text")).toHaveText(hidden);
+    await expect(page.getByTestId("account-key-show")).toBeFocused();
+
+    // Escape closes the ask and leaves the settings open.
+    await page.getByTestId("account-key-show").click();
+    await expect(page.getByTestId("key-ask-password")).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("key-ask")).toHaveCount(0);
+    await expect(page.getByTestId("settings")).toBeVisible();
+    await expect(page.getByTestId("account-key-text")).toHaveText(hidden);
+    await expect(page.getByTestId("account-key-show")).toBeFocused();
+    expect(await accountCalls(page)).toEqual([["keyShow"], ["keyShow"]]);
+  });
+
+  test("says what the system says while it checks, and stops asking after three wrong passwords", async ({ page }) => {
+    await onPage(page);
+    await setKey(page, { password: "hunter2", said: { words: "Place your finger on the reader", error: false } });
+    await page.getByTestId("account-key-show").click();
+    const field = page.getByTestId("key-ask-password");
+    await field.fill("wrong");
+    await field.press("Enter");
+    await expect(page.getByTestId("key-ask-said")).toHaveText("Place your finger on the reader");
+    await expect(page.getByTestId("key-ask-wrong")).toBeVisible();
+    // An error the system says stands in the wrong-password line.
+    await setKey(page, { said: { words: "The account is locked due to 3 failed logins.", error: true } });
+    await field.fill("wrong");
+    await field.press("Enter");
+    await expect(page.getByTestId("key-ask-wrong")).toHaveText("The account is locked due to 3 failed logins.");
+    await expect(field).toHaveValue("");
+    await field.fill("wrong");
+    await field.press("Enter");
+
+    // The third ends the ask: the system refused, which is not a wrong
+    // password.
+    await expect(page.getByTestId("key-ask")).toHaveCount(0);
+    await expect(page.getByTestId("key-ask-wrong")).toHaveCount(0);
+    await expect(page.getByTestId("account-key-error")).toHaveText(
+      "The key could not be shown. Too many wrong passwords. Try again later.",
+    );
     await expect(page.getByTestId("account-key-text")).toHaveText("CHORD-····-····-····-····-····-····-····");
   });
 

@@ -20,10 +20,12 @@
   } from "$lib/chordAccount.svelte";
   import type { AccountPlanMachine } from "$lib/core";
   import AccountGlyph from "./AccountGlyph.svelte";
+  import KeyPasswordAsk, { wrongPasswordWords } from "./KeyPasswordAsk.svelte";
 
   /**
    * The account key on the Chord account page: hidden until the operating
-   * system has asked who is there, then shown with Copy and Hide until it
+   * system has asked who is there, or Chord has asked for the password of
+   * this computer where the system cannot, then shown with Copy and Hide until it
    * hides itself a minute later or the settings close. Making a new key
    * asks first in its row, then lists the machines the key goes to, this
    * one first, with a way to take any other out and the machines left out
@@ -38,6 +40,27 @@
   let leavesOut = $derived(flow === null ? [] : newKeyLeavesOut(flow));
   let saved = $state(false);
   let row = $state<HTMLElement | null>(null);
+  let ask = $derived(chordAccount.keyAsk?.first === false ? chordAccount.keyAsk : null);
+  // An ask open anywhere, here or in the setting-up dialog, holds the
+  // key's buttons until it closes.
+  let held = $derived(chordAccount.keyAsk !== null);
+
+  // An ask that closes with the keyboard in it hands the keyboard back to
+  // the key's row.
+  let asking = false;
+  $effect(() => {
+    const open = ask !== null;
+    if (open || !asking) {
+      asking = open;
+      return;
+    }
+    asking = false;
+    void tick().then(() => {
+      const active = document.activeElement;
+      if (active !== null && active !== document.body && active.isConnected) return;
+      row?.querySelector<HTMLElement>("button:not(:disabled)")?.focus();
+    });
+  });
 
   // Show and Copy, Hide and Show, change places as the key shows and
   // hides: the keyboard on the one going moves to the one coming.
@@ -86,32 +109,37 @@
       </span>
       <div class="s-ctl">
         {#if shown === null}
-          <button class="s-btn" onclick={() => void showKey()} data-testid="account-key-show">Show</button>
+          <button class="s-btn" onclick={() => void showKey()} disabled={held} data-testid="account-key-show"
+            >Show</button
+          >
           {#if flow?.stage === "done"}
-            <button class="s-btn" onclick={() => void save()} data-testid="account-key-save"
+            <button class="s-btn" onclick={() => void save()} disabled={held} data-testid="account-key-save"
               ><AccountGlyph name={saved ? "check" : "save"} size={13} /><span class="gap"
                 >{saved ? "Saved" : "Save as a file"}</span
               ></button
             >
           {/if}
         {:else}
-          <button class="s-btn" onclick={() => void copyKey()} data-testid="account-key-copy"
+          <button class="s-btn" onclick={() => void copyKey()} disabled={held} data-testid="account-key-copy"
             ><AccountGlyph name={chordAccount.keyCopied ? "check" : "copy"} size={13} /><span class="gap"
               >{chordAccount.keyCopied ? "Copied" : "Copy"}</span
             ></button
           >
           {#if flow?.stage === "done"}
-            <button class="s-btn" onclick={() => void save()} data-testid="account-key-save"
+            <button class="s-btn" onclick={() => void save()} disabled={held} data-testid="account-key-save"
               ><AccountGlyph name={saved ? "check" : "save"} size={13} /><span class="gap"
                 >{saved ? "Saved" : "Save as a file"}</span
               ></button
             >
           {:else}
-            <button class="s-btn" onclick={hideKey} data-testid="account-key-hide">Hide</button>
+            <button class="s-btn" onclick={hideKey} disabled={held} data-testid="account-key-hide">Hide</button>
           {/if}
         {/if}
       </div>
     </div>
+    {#if ask !== null}
+      <KeyPasswordAsk {ask} />
+    {/if}
     {#if flow?.stage === "done"}
       <div class="s-inset" data-testid="new-key-done">
         <p>
@@ -156,7 +184,9 @@
       {/if}
     {/if}
   </div>
-  {#if chordAccount.keyError !== null}
+  {#if ask?.wrong}
+    <p class="s-after bad" role="alert" data-testid="key-ask-wrong">{ask.alert ?? wrongPasswordWords(ask.action)}</p>
+  {:else if chordAccount.keyError !== null}
     <p class="s-after bad" role="alert" data-testid="account-key-error">{chordAccount.keyError}</p>
   {:else if flow?.error != null && flow.stage !== "plan"}
     <p class="s-after bad" role="alert" data-testid="new-key-error">{flow.error}</p>

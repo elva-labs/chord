@@ -2521,6 +2521,12 @@ export interface StoredSettings {
   settings: Settings;
 }
 
+/** Words the system said while it checked a password Chord asked for. */
+export interface AccountKeySaid {
+  words: string;
+  error: boolean;
+}
+
 export interface Core {
   /** The harnesses the core drives, described: this machine's core's, or
       with `path` the core's on the machine that path is on. */
@@ -3043,24 +3049,32 @@ export interface Core {
   accountReopen(kind: string, id: string, digest: string): Promise<AccountOverview>;
   accountMetDismiss(kind: string, id: string): Promise<AccountOverview>;
   /** The account key, once the operating system's check of who is at the
-      machine passed; null when the user cancelled it. */
-  accountKeyShow(): Promise<string | null>;
+      machine passed; null when the user cancelled it. Where the system
+      cannot ask, as on Linux without polkit, the call fails with
+      `needs-password`; called again with the password the user signs in
+      to the computer with, it checks that, failing with `wrong-password`
+      when it is not theirs. Saving and copying answer the same way. */
+  accountKeyShow(password?: string): Promise<string | null>;
   /** The account key made here, shown the once before it is kept, after
       the operating system's check; null when the check did not pass or
       the key was already kept. */
-  accountKeyFirstShow(): Promise<string | null>;
+  accountKeyFirstShow(password?: string): Promise<string | null>;
   /** Saves the account key to a file the user picks, asking who is there
       first unless that was answered under a minute ago. With `first`, it
       saves only while the key made here is not yet kept. Answers whether
       it was saved. */
-  accountKeySave(first: boolean): Promise<boolean>;
+  accountKeySave(first: boolean, password?: string): Promise<boolean>;
   /** Puts the account key the core holds on the clipboard, marked for
       clipboard history to leave out where the system has such a mark.
       The user is asked first unless they answered the check within the
       minute. Answers whether it was copied. */
-  accountKeyCopy(): Promise<boolean>;
+  accountKeyCopy(password?: string): Promise<boolean>;
   /** Clears the clipboard if it still holds the account key copied. */
   accountKeyCopyEnd(): Promise<void>;
+  /** What the system says while it checks the password Chord asked for,
+      such as to place a finger on the reader, with whether it said it as
+      an error. */
+  onAccountKeySaid(handler: (said: AccountKeySaid) => void): Promise<() => void>;
   /** The user has kept the account key made here. */
   accountKeyKept(): Promise<AccountOverview>;
   /** Joins the account with the key the user typed. */
@@ -3690,11 +3704,14 @@ const tauriCore: Core = {
   accountReopen: (kind, id, digest) =>
     invoke<AccountOverview>("account_reopen", { kind, id, digest }),
   accountMetDismiss: (kind, id) => invoke<AccountOverview>("account_met_dismiss", { kind, id }),
-  accountKeyShow: () => invoke<string | null>("account_key_show"),
-  accountKeyFirstShow: () => invoke<string | null>("account_key_first_show"),
-  accountKeySave: (first) => invoke<boolean>("account_key_save", { first }),
-  accountKeyCopy: () => invoke<boolean>("account_key_copy"),
+  accountKeyShow: (password) => invoke<string | null>("account_key_show", { password }),
+  accountKeyFirstShow: (password) => invoke<string | null>("account_key_first_show", { password }),
+  accountKeySave: (first, password) => invoke<boolean>("account_key_save", { first, password }),
+  accountKeyCopy: (password) => invoke<boolean>("account_key_copy", { password }),
   accountKeyCopyEnd: () => invoke<void>("account_key_copy_end"),
+  async onAccountKeySaid(handler) {
+    return listen<AccountKeySaid>("account_key_said", (event) => handler(event.payload));
+  },
   accountKeyKept: () => invoke<AccountOverview>("account_key_kept"),
   accountJoinKey: (key) => invoke<AccountKeyJoin>("account_join_key", { key }),
   accountPairStart: () => invoke<AccountOverview>("account_pair_start"),
@@ -4235,6 +4252,9 @@ const detachedCore: Core = {
     throw new Error("no core");
   },
   async accountKeyCopyEnd() {},
+  async onAccountKeySaid() {
+    return () => {};
+  },
   async accountKeyKept() {
     throw new Error("no core");
   },

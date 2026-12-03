@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC
+ "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>Elva Labs</vendor>
+  <vendor_url>https://github.com/elva-labs/chord</vendor_url>
+  <icon_name>chord</icon_name>
+  <action id="com.elva-labs.agent-workbench.show-account-key">
+    <description>Show, save or copy the Chord account key</description>
+    <message>Chord needs to know it is you before it can show, save or copy your Chord account key.</message>
+    <defaults>
+      <allow_any>auth_self</allow_any>
+      <allow_inactive>auth_self</allow_inactive>
+      <allow_active>auth_self</allow_active>
+    </defaults>
+  </action>
+</policyconfig>

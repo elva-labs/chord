@@ -26,6 +26,7 @@
   import { coversBrowser } from "$lib/browser.svelte";
   import { tabWithin } from "$lib/tabStops";
   import AccountGlyph from "./AccountGlyph.svelte";
+  import KeyPasswordAsk, { wrongPasswordWords } from "./KeyPasswordAsk.svelte";
   import AccountPicture from "./AccountPicture.svelte";
 
   /**
@@ -94,6 +95,7 @@
   // key shows, hands the keyboard on within the dialog.
   $effect(() => {
     void chordAccount.shownKey;
+    void chordAccount.keyAsk;
     void noCode;
     void joining?.status;
     void refocus();
@@ -228,13 +230,16 @@
         <div class="keybox" class:masked={chordAccount.shownKey === null} data-testid="set-up-key">
           {chordAccount.shownKey ?? MASKED_KEY}
         </div>
+        {#if chordAccount.keyAsk?.first}
+          <KeyPasswordAsk ask={chordAccount.keyAsk} inDialog />
+        {:else}
         <div class="pair">
           {#if chordAccount.shownKey === null}
             <button class="btn" onclick={() => void showKey(true)} data-testid="set-up-key-show"
               ><AccountGlyph name="key" size={14} />Show</button
             >
           {:else}
-            <button class="btn" onclick={() => void copyKey()} data-testid="set-up-key-copy"
+            <button class="btn" onclick={() => void copyKey(true)} data-testid="set-up-key-copy"
               ><AccountGlyph name={chordAccount.keyCopied ? "check" : "copy"} size={14} />{chordAccount.keyCopied
                 ? "Copied"
                 : "Copy"}</button
@@ -244,6 +249,7 @@
             ><AccountGlyph name={saved ? "check" : "save"} size={14} />{saved ? "Saved" : "Save as a file"}</button
           >
         </div>
+        {/if}
       </div>
       <div class="warn">
         <span class="need"><AccountGlyph name="caution" size={16} /></span><span
@@ -255,7 +261,9 @@
         You need it only to add a machine when none of yours is at hand. Any signed-in machine can show it again in
         Settings.
       </p>
-      {#if chordAccount.keyError !== null}
+      {#if chordAccount.keyAsk?.first && chordAccount.keyAsk.wrong}
+        <p class="err" role="alert" data-testid="key-ask-wrong">{chordAccount.keyAsk.alert ?? wrongPasswordWords(chordAccount.keyAsk.action)}</p>
+      {:else if chordAccount.keyError !== null}
         <p class="err" role="alert" data-testid="set-up-key-error">{chordAccount.keyError}</p>
       {/if}
     {:else if page === "approve" && noCode}

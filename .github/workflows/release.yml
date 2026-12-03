@@ -366,6 +366,20 @@ jobs:
         with:
           args: --target ${{ matrix.target }} ${{ steps.bundles.outputs.args }}
 
+      # A libpam inside the AppImage would look for the build host's PAM
+      # modules on the user's system and fail to check the password.
+      - name: The AppImage carries no libpam
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          image=$(realpath src-tauri/target/${{ matrix.target }}/release/bundle/appimage/*.AppImage)
+          cd "$(mktemp -d)"
+          "$image" --appimage-extract > /dev/null
+          if find squashfs-root -name 'libpam*' | grep .; then
+            echo "the AppImage carries libpam"
+            exit 1
+          fi
+
       # The bundles are attached here and not by the build action: that
       # action uploads each asset once, so an upload the API refuses loses a
       # build that is already done, and running it again meets the assets
