@@ -486,6 +486,34 @@ mod tests {
         assert_eq!(foreign(&home, &dir, &none()), Vec::<String>::new());
     }
 
+    /// The window's projects wait on the folder's check, which asks the
+    /// Claude Code on the PATH its version: one that never answers, as a
+    /// batch file reading a closed input on Windows does not, is given up
+    /// on and the check still answers.
+    #[cfg(unix)]
+    #[test]
+    fn a_claude_code_that_never_answers_its_version_does_not_hold_the_check() {
+        let (home, dir) = hooked("chats-mute-claude");
+        let bin = home.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        crate::executable::write(
+            bin.join("claude"),
+            "#!/bin/sh\necho 'FAKE CLAUDE'\nwhile :; do read -r line; done\n",
+        )
+        .unwrap();
+        let env = HashMap::from([(
+            "PATH".to_string(),
+            format!("{}:/usr/bin:/bin", bin.display()),
+        )]);
+        let started = std::time::Instant::now();
+        assert_eq!(foreign(&home, &dir, &env), Vec::<String>::new());
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(15),
+            "{:?}",
+            started.elapsed()
+        );
+    }
+
     #[test]
     fn what_claude_code_keeps_of_the_users_answers_is_not_foreign() {
         let home = Scratch::new("chats-permissions");
