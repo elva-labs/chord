@@ -58,3 +58,7 @@ webkit2gtk = "2.0"
 # it what `open` names.
 [target.'cfg(any(target_os = "linux", windows))'.dependencies]
 tauri-plugin-single-instance = "2"
+
+# Windows Hello asks who is at the machine before the account key shows.
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.101", features = ["Foundation", "Security_Credentials_UI"] }

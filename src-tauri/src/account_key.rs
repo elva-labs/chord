@@ -5,8 +5,14 @@
 //! (LocalAuthentication's device owner policy). Saving the key to a file
 //! asks again unless the last answer is under a minute old. A machine with
 //! no password set has nothing to ask, and the key shows at once; any
-//! other reason the policy cannot be asked refuses. Elsewhere no such
-//! check is made yet and the key shows at once.
+//! other reason the policy cannot be asked refuses.
+//!
+//! On Windows every showing asks Windows Hello (`UserConsentVerifier`)
+//! the same way, for the PIN, face or fingerprint. A user who has not set
+//! Windows Hello up has nothing to ask, and the key shows at once; Hello
+//! disabled by policy, with no verifier on the machine, or busy refuses.
+//!
+//! On Linux no such check is made yet and the key shows at once.
 //!
 //! The key made here while it waits to be shown is handed out through the
 //! core's shown-once mark, so that once the user has kept it the setting
@@ -79,9 +85,89 @@ fn ask_owner(reason: &str) -> Result<bool, String> {
         .map_err(|_| "the system did not answer".to_string())
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
+fn ask_owner(reason: &str) -> Result<bool, String> {
+    use windows::core::HSTRING;
+    use windows::Security::Credentials::UI::{
+        UserConsentVerificationResult, UserConsentVerifier, UserConsentVerifierAvailability,
+    };
+
+    let availability = UserConsentVerifier::CheckAvailabilityAsync()
+        .and_then(|operation| operation.join())
+        .map_err(|error| format!("the system cannot ask who is at the machine: {error}"))?;
+    let ready = match availability {
+        UserConsentVerifierAvailability::Available => HelloReady::Available,
+        UserConsentVerifierAvailability::NotConfiguredForUser => HelloReady::NotSetUp,
+        UserConsentVerifierAvailability::DisabledByPolicy => HelloReady::DisabledByPolicy,
+        UserConsentVerifierAvailability::DeviceNotPresent => HelloReady::NoVerifier,
+        UserConsentVerifierAvailability::DeviceBusy => HelloReady::Busy,
+        _ => HelloReady::Unknown,
+    };
+    match before_asking(ready) {
+        BeforeAsking::Ask => {}
+        BeforeAsking::NothingToAsk => return Ok(true),
+        BeforeAsking::Refuse(why) => return Err(why),
+    }
+    let result =
+        UserConsentVerifier::RequestVerificationAsync(&HSTRING::from(hello_message(reason)))
+            .and_then(|operation| operation.join())
+            .map_err(|error| format!("the system did not answer: {error}"))?;
+    // A cancel, too many tries, or Hello changing under the request: the
+    // user did not pass.
+    Ok(result == UserConsentVerificationResult::Verified)
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
 fn ask_owner(_reason: &str) -> Result<bool, String> {
     Ok(true)
+}
+
+/// What Windows Hello says of itself before it is asked.
+#[cfg(any(windows, test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HelloReady {
+    Available,
+    /// The user has set up no PIN, face or fingerprint.
+    NotSetUp,
+    DisabledByPolicy,
+    /// The machine has nothing Hello can verify with.
+    NoVerifier,
+    Busy,
+    Unknown,
+}
+
+#[cfg(any(windows, test))]
+#[derive(Debug, PartialEq, Eq)]
+enum BeforeAsking {
+    Ask,
+    NothingToAsk,
+    Refuse(String),
+}
+
+/// Whether to ask Windows Hello. Hello not set up for the user is the one
+/// accepted failure, as a Mac with no password set is: nothing can be
+/// asked, so the key shows at once. Every other reason refuses.
+#[cfg(any(windows, test))]
+fn before_asking(ready: HelloReady) -> BeforeAsking {
+    let why = match ready {
+        HelloReady::Available => return BeforeAsking::Ask,
+        HelloReady::NotSetUp => return BeforeAsking::NothingToAsk,
+        HelloReady::DisabledByPolicy => "Windows Hello is turned off by policy",
+        HelloReady::NoVerifier => "this machine has nothing Windows Hello can verify with",
+        HelloReady::Busy => "Windows Hello is busy, try again",
+        HelloReady::Unknown => "Windows Hello answered in a way Chord does not know",
+    };
+    BeforeAsking::Refuse(format!(
+        "the system cannot ask who is at the machine: {why}"
+    ))
+}
+
+/// The line Windows Hello's prompt shows, naming Chord and what the
+/// answer is for. `reason` reads as on macOS: "show your Chord account
+/// key".
+#[cfg(any(windows, test))]
+fn hello_message(reason: &str) -> String {
+    format!("Chord needs to know it is you before it can {reason}.")
 }
 
 /// The account key in its written form once the user passed the check;
@@ -290,4 +376,45 @@ fn write_private(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     }
     file.write_all(bytes)?;
     file.sync_all()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hello_available_is_asked() {
+        assert_eq!(before_asking(HelloReady::Available), BeforeAsking::Ask);
+    }
+
+    #[test]
+    fn hello_not_set_up_shows_the_key_without_asking() {
+        assert_eq!(
+            before_asking(HelloReady::NotSetUp),
+            BeforeAsking::NothingToAsk
+        );
+    }
+
+    #[test]
+    fn every_other_hello_state_refuses() {
+        for ready in [
+            HelloReady::DisabledByPolicy,
+            HelloReady::NoVerifier,
+            HelloReady::Busy,
+            HelloReady::Unknown,
+        ] {
+            let BeforeAsking::Refuse(why) = before_asking(ready) else {
+                panic!("{ready:?} should refuse");
+            };
+            assert!(why.starts_with("the system cannot ask who is at the machine: "));
+        }
+    }
+
+    #[test]
+    fn hello_message_names_chord_and_the_reason() {
+        assert_eq!(
+            hello_message("show your Chord account key"),
+            "Chord needs to know it is you before it can show your Chord account key."
+        );
+    }
 }
