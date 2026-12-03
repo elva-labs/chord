@@ -48,7 +48,7 @@ A chat is a conversation with an agent that belongs to no project. One line at t
 
 New chat in the command palette, <kbd>Shift</kbd><kbd>Cmd</kbd><kbd>C</kbd> (<kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>M</kbd> off macOS) and the tray's + open the palette on a chat's defaults, and <kbd>Enter</kbd> starts it. A chat can start sessions in projects with the same tools any session has, and those sessions are drawn in their own project with a mark that leads back to the chat. Every past chat can be resumed, from the tray, the list or <kbd>Cmd</kbd><kbd>P</kbd>.
 
-Every chat runs in one shared folder on this machine, never on a remote. When the folder holds files Chord did not write that change what an agent does, such as a `CLAUDE.md`, the window names them once at start. See [chats](reference/sessions.md#chats) and [the chats folder](reference/sessions.md#the-chats-folder).
+Every chat runs in one shared folder on this machine, never on a remote. Chord trusts the folder for each harness on its own while it holds only Chord's hooks. When it holds files Chord did not write that change what an agent does, such as a `CLAUDE.md`, the window names them once at start, and a chat asks to trust the folder and names them again. See [chats](reference/sessions.md#chats) and [the chats folder](reference/sessions.md#the-chats-folder).
 
 ## Following the session
 

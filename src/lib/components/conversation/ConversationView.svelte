@@ -57,6 +57,7 @@
   import { tick, untrack } from "svelte";
   import { agentHeld, layout, overlayHoldsKeyboard } from "$lib/layout.svelte";
   import { switches } from "$lib/switches.svelte";
+  import { chats, isChatsFolder, lookAgain } from "$lib/chats.svelte";
 
   /**
    * What the agent pane draws for an integrated session in place of a
@@ -319,6 +320,13 @@
     });
   });
 
+  /** The chats folder is trusted without asking while it holds only what
+      Chord wrote, so a chat that asks names what else it holds. */
+  let chatsFolder = $derived(isChatsFolder(folder));
+  $effect(() => {
+    if (link.untrusted && chatsFolder) void lookAgain();
+  });
+
   let over = $derived(
     session.status === "exited" || session.status === "crashed" || session.status === "failed",
   );
@@ -439,6 +447,12 @@
           folder's settings can run hooks and MCP servers on this machine, so trust it only if you know
           where its files came from.
         </p>
+        {#if chatsFolder && chats.foreign.length > 0}
+          <p data-testid="trust-foreign">
+            Chord trusts its chats folder for you while it holds only what Chord wrote. It now holds files
+            Chord did not write, which every chat reads: {chats.foreign.join(", ")}.
+          </p>
+        {/if}
         <div class="buttons">
           <button class="primary" tabindex="0" disabled={link.busy} onclick={() => trust(session.key)} data-testid="trust-folder"
             >Trust and start</button
@@ -719,6 +733,10 @@
     font-size: var(--conv-small);
     line-height: 1.55;
     color: var(--ink-2);
+  }
+
+  .card p[data-testid="trust-foreign"] {
+    overflow-wrap: anywhere;
   }
 
   code {

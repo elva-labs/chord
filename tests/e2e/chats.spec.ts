@@ -201,6 +201,57 @@ test.describe("a new chat", () => {
     await expect(foot(page).getByTestId("past-session")).toHaveCount(0);
   });
 
+  test("asks to trust its folder only while it holds files Chord did not write, and names them", async ({ page }) => {
+    // The core trusts the folder itself while it holds only Chord's hooks,
+    // so a chat it asks about is one whose folder holds more.
+    await installFakeCore(page, {
+      open: [PROJECT],
+      settings: { ...NO_WORKFLOW, integrated: ["claude-code"] },
+      chatsForeign: ["AGENTS.md", "CLAUDE.md"],
+    });
+    await page.addInitScript(
+      (folder) =>
+        (window as unknown as { __integrated: { untrusted: Set<string> } }).__integrated.untrusted.add(folder),
+      CHATS_FOLDER,
+    );
+    await page.goto("/");
+    await page.getByTestId("chats-notice-dismiss").click();
+    await line(page).click();
+    await page.getByTestId("new-chat-here").click();
+    await startNew(page);
+    const gate = page.getByTestId("trust-gate");
+    await expect(gate).toContainText("Trust this folder?");
+    await expect(gate).toContainText(CHATS_FOLDER);
+    const foreign = page.getByTestId("trust-foreign");
+    await expect(foreign).toBeVisible();
+    await expect(foreign).toContainText("files Chord did not write, which every chat reads: AGENTS.md, CLAUDE.md.");
+    // Inside the card, not spilling past it.
+    const card = (await gate.locator(".card").boundingBox())!;
+    const said = (await foreign.boundingBox())!;
+    expect(said.x + said.width).toBeLessThanOrEqual(card.x + card.width);
+    await page.getByTestId("trust-folder").click();
+    await expect(gate).toHaveCount(0);
+    await expect(page.getByTestId("composer-input")).toBeEnabled();
+  });
+
+  test("names nothing on the card of a project's folder", async ({ page }) => {
+    await installFakeCore(page, {
+      open: [PROJECT],
+      settings: { ...NO_WORKFLOW, integrated: ["claude-code"] },
+      chatsForeign: ["CLAUDE.md"],
+    });
+    await page.addInitScript(
+      (folder) =>
+        (window as unknown as { __integrated: { untrusted: Set<string> } }).__integrated.untrusted.add(folder),
+      PROJECT,
+    );
+    await page.goto("/");
+    await page.getByTestId("start-agent").click();
+    await startNew(page);
+    await expect(page.getByTestId("trust-gate")).toBeVisible();
+    await expect(page.getByTestId("trust-foreign")).toHaveCount(0);
+  });
+
   test("starts from its own key", async ({ page }) => {
     await begin(page);
     await expect(async () => {

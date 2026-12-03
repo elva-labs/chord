@@ -66,6 +66,17 @@ export function load(): Promise<string | null> {
   return asked;
 }
 
+/** Asks the core again what the folder holds that the workbench did not
+    write: a chat it would not start without asking has been told of
+    something there since the window last looked. */
+export async function lookAgain(): Promise<void> {
+  try {
+    chats.foreign = (await core().chatsDir()).foreign ?? [];
+  } catch {
+    // What the window said of the folder stands.
+  }
+}
+
 /** Whether a path is the chats folder. */
 export function isChatsFolder(path: string | null): boolean {
   return path !== null && chats.dir !== null && path === chats.dir;

@@ -1420,7 +1420,8 @@ not heard again. A row with no name yet takes the first line of its first
 message that is not a slash command, as [names](#names) describes.
 
 Before a session can run it may need the user. In a folder the harness has
-not been told to trust, the pane asks whether to trust it, and on a yes the
+not been told to trust, other than the [chats folder](#the-chats-folder)
+while it holds only what Chord wrote, the pane asks whether to trust it, and on a yes the
 trust is recorded where the harness's own question records it and the session
 starts. Under an account that is not signed in, the pane says so, naming
 the account where it is one of the user's own, and offers Sign in, which
@@ -1996,9 +1997,10 @@ project, or the harness's own login with none. A chat follows no workflow.
 It runs in Chord or in a terminal as the setting for its harness says.
 
 A chat gets no more than a project's session does. The hooks answer covers
-the chats folder as it covers an open project, the harness asks once to
-trust the folder as it does any folder, and a chat runs in the permission
-mode its settings choose. The [settings tools](settings.md) and the tools
+the chats folder as it covers an open project, and a chat runs in the
+permission mode its settings choose. Chord makes the folder and writes only
+its hooks there, so it trusts the folder itself, as described in
+[the chats folder](#the-chats-folder). The [settings tools](settings.md) and the tools
 to show and present work as in any session.
 
 A chat can start sessions in the open projects with the tools any session
@@ -2024,6 +2026,17 @@ folder with it.
 The folder is readable by you alone. When a link or a file stands where
 the folder should be, or the folder cannot be made, there are no chats,
 and the window says why.
+
+When a chat starts and its harness has not been told to trust the folder,
+Chord records the trust itself, where the harness's own question would,
+under the account the chat runs under, and the chat starts without asking.
+It does so for Claude Code, Codex and Antigravity CLI, in Chord and in a
+terminal, and only while the folder holds nothing else that can change
+what an agent does, as counted above. When it does hold such files, a chat
+in Chord asks as any folder does, and the card names the files; a chat in
+a terminal is asked by its harness. Chord trusts no other folder this way:
+not a folder inside it, and not the folder when a link stands in its place
+or in place of Chord's home.
 
 ### Sessions a chat starts
 

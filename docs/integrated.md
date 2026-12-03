@@ -532,6 +532,13 @@ asking the user, whose yes adds the folder to the list. The file is read
 without being changed otherwise, and the trust command leaves the rest of it
 as the user wrote it.
 
+The chats folder is the one folder Chord answers for itself, for each of
+the three harnesses. While it holds only what Chord wrote there, the core
+records the trust under the chat's account, where the trust command would,
+and starts without asking. Otherwise the error names the files in it that
+Chord did not write, and the window shows them on its card. See
+[the chats folder](reference/sessions.md#the-chats-folder).
+
 Running harnesses, the user's own terminal sessions among them, read and
 rewrite the same state file. Chord reads it right before it
 changes it, and writes it whole to a file beside it that is then moved
