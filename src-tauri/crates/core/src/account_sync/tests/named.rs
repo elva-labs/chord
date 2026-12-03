@@ -745,3 +745,220 @@ fn the_accounts_copy_waits_when_it_is_not_what_was_shown() {
         assert_ne!(scout(&b).as_deref(), Some("Changed."));
     }
 }
+
+/// A starts with `theirs`, and B, before joining, holds `mine`.
+fn joining_with(world: &World, theirs: Value, mine: Value) -> (Machine, Machine) {
+    let a = world.machine(2).started(T0);
+    a.send(theirs, T0 + 100);
+    let b = world.machine(3);
+    b.set(mine);
+    (a, b)
+}
+
+/// Joins B keeping `keep` of every clash, which must be one of `kind`.
+fn join_keeping(b: &Machine, kind: &str, keep: Keep) {
+    let found = clashes(b);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].0, kind);
+    b.engine
+        .choose(Choice::Account, &answered(b, keep), T0 + 6_100)
+        .unwrap();
+}
+
+/// Build and review as it ships, as the settings file holds it.
+fn build_and_review() -> Value {
+    serde_json::to_value(&crate::workflow::Workflows::default().list).unwrap()
+}
+
+/// The shipped workflows, with Build and review changed by `change`.
+fn shipped_with(change: impl Fn(&mut Value)) -> Value {
+    let mut list = build_and_review();
+    change(&mut list[0]);
+    json!({ "workflows": { "list": list } })
+}
+
+/// What B holds as Build and review's orchestrator model.
+fn orchestrator(b: &Machine) -> String {
+    b.settings()
+        .workflows
+        .list
+        .iter()
+        .find(|workflow| workflow.name == crate::workflow::DEFAULT_NAME)
+        .map(|workflow| workflow.orchestrator.model.clone())
+        .unwrap_or_default()
+}
+
+#[test]
+fn a_shipped_workflow_settled_on_joining_is_not_asked_again() {
+    for keep in [Keep::Account, Keep::Both, Keep::ThisMachine] {
+        let world = World::new();
+        let theirs = shipped_with(|workflow| workflow["orchestrator"]["model"] = json!("opus"));
+        let (a, b) = joining_with(&world, theirs, json!({}));
+        join_keeping(&b, "workflow", keep);
+        assert!(b.engine.waiting().unwrap().is_empty(), "{keep:?}");
+        assert!(settle(&a, &b, T0 + 7_000).is_empty(), "{keep:?}");
+        let expected = if keep == Keep::ThisMachine {
+            "fable"
+        } else {
+            "opus"
+        };
+        assert_eq!(orchestrator(&b), expected, "{keep:?}");
+        if keep == Keep::Both {
+            let mut names = workflow_names(&b);
+            names.sort();
+            assert_eq!(
+                names,
+                ["Build and review", "Build and review (Laptop)", "Direct"]
+            );
+        }
+    }
+}
+
+#[test]
+fn a_workflow_whose_difference_the_dialog_leaves_out_waits() {
+    for keep in [Keep::Account, Keep::Both] {
+        let world = World::new();
+        let theirs = shipped_with(|workflow| {
+            workflow["orchestrator"]["model"] = json!("opus");
+            workflow["steps"][1]["reviewerApproves"] = json!(false);
+        });
+        let (_a, b) = joining_with(&world, theirs, json!({}));
+        join_keeping(&b, "workflow", keep);
+        let waiting = b.engine.waiting().unwrap();
+        assert_eq!(waiting.len(), 1, "{keep:?}");
+        assert_eq!(waiting[0].name.as_deref(), Some("Build and review"));
+        assert_ne!(orchestrator(&b), "opus", "{keep:?}");
+    }
+}
+
+#[test]
+fn a_team_settled_on_joining_is_not_asked_again() {
+    let crew =
+        |agent: &str| json!({ "teams": [{ "name": "Crew", "members": [{ "agent": agent }] }] });
+    for keep in [Keep::Account, Keep::Both, Keep::ThisMachine] {
+        let world = World::new();
+        let (a, b) = joining_with(&world, crew("Reviewer"), crew("Developer"));
+        join_keeping(&b, "team", keep);
+        assert!(b.engine.waiting().unwrap().is_empty(), "{keep:?}");
+        assert!(settle(&a, &b, T0 + 7_000).is_empty(), "{keep:?}");
+        let teams = b.settings().teams.unwrap_or_default();
+        let crew = teams.iter().find(|team| team.name == "Crew").unwrap();
+        let expected = if keep == Keep::ThisMachine {
+            "Developer"
+        } else {
+            "Reviewer"
+        };
+        assert_eq!(crew.members[0].agent, expected, "{keep:?}");
+    }
+}
+
+#[test]
+fn a_team_whose_difference_the_dialog_leaves_out_waits() {
+    for keep in [Keep::Account, Keep::Both] {
+        let world = World::new();
+        let (_a, b) = joining_with(
+            &world,
+            json!({ "teams": [team("Crew", 2)] }),
+            json!({ "teams": [team("Crew", 1)] }),
+        );
+        join_keeping(&b, "team", keep);
+        let waiting = b.engine.waiting().unwrap();
+        assert_eq!(waiting.len(), 1, "{keep:?}");
+        assert_eq!(waiting[0].name.as_deref(), Some("Crew"));
+    }
+}
+
+#[test]
+fn an_agent_whose_difference_the_dialog_cuts_or_leaves_out_waits() {
+    let long = |last: &str| {
+        let mut lines: Vec<String> = (1..8).map(|n| format!("Line {n}.")).collect();
+        lines.push(last.to_string());
+        lines.join("\n")
+    };
+    let mut reads_only = agent("Scout", "Mine.");
+    reads_only["readsOnly"] = json!(true);
+    let cases = [
+        (
+            agent("Scout", "Theirs."),
+            reads_only,
+            "a fact the lines leave out",
+        ),
+        (
+            agent("Scout", &long("Theirs.")),
+            agent("Scout", &long("Mine.")),
+            "a line past the cut",
+        ),
+    ];
+    for (theirs, mine, case) in cases {
+        for keep in [Keep::Account, Keep::Both] {
+            let world = World::new();
+            let (_a, b) = joining_with(
+                &world,
+                json!({ "agents": [theirs.clone()] }),
+                json!({ "agents": [mine.clone()] }),
+            );
+            join_keeping(&b, "agent", keep);
+            let waiting = b.engine.waiting().unwrap();
+            assert_eq!(waiting.len(), 1, "{case}, {keep:?}");
+            assert_eq!(waiting[0].name.as_deref(), Some("Scout"));
+        }
+    }
+}
+
+#[test]
+fn keeping_both_when_this_machines_copy_cannot_be_renamed_leaves_the_accounts_waiting() {
+    let world = World::new();
+    let (_a, b) = holding_named_things(&world);
+    clashes(&b);
+    // Every name the machine's name gives this machine's Scout is taken.
+    let mut taken = vec![agent("Scout", "Mine.")];
+    for copy in 1..=9 {
+        let mark = if copy == 1 {
+            "Laptop".to_string()
+        } else {
+            format!("Laptop {copy}")
+        };
+        taken.push(agent(&format!("Scout ({mark})"), "Taken."));
+    }
+    b.set(json!({ "agents": taken }));
+    let names = answered(&b, Keep::Both);
+    b.engine
+        .choose(Choice::Account, &names, T0 + 6_100)
+        .unwrap();
+    assert_eq!(scout(&b).as_deref(), Some("Mine."), "this machine's stays");
+    let waiting = b.engine.waiting().unwrap();
+    assert!(
+        waiting
+            .iter()
+            .any(|waiting| waiting.name.as_deref() == Some("Scout")),
+        "{waiting:?}"
+    );
+}
+
+#[test]
+fn a_choice_that_failed_after_approving_can_keep_this_machines_instead() {
+    let world = World::new();
+    let (a, b) = holding_named_things(&world);
+    clashes(&b);
+    *b.local.refuse_next.lock().unwrap() = true;
+    assert!(b
+        .engine
+        .choose(Choice::Account, &answered(&b, Keep::Account), T0 + 6_100)
+        .is_err());
+    assert_eq!(scout(&b).as_deref(), Some("Mine."));
+    b.engine
+        .choose(
+            Choice::Account,
+            &answered(&b, Keep::ThisMachine),
+            T0 + 6_200,
+        )
+        .unwrap();
+    assert_eq!(scout(&b).as_deref(), Some("Mine."));
+    assert!(settle(&a, &b, T0 + 7_000).is_empty());
+    assert_eq!(scout(&b).as_deref(), Some("Mine."));
+    assert_eq!(
+        scout(&a).as_deref(),
+        Some("Theirs."),
+        "B's Scout waits on A"
+    );
+}

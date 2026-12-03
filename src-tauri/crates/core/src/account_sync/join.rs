@@ -32,10 +32,14 @@
 //! The account's things of a kind that waits for approval wait here as
 //! anywhere: what the account holds is laid only once approved, and this
 //! machine keeps its own until then. A clash the user answered with both
-//! or the account's is the exception: the account's copy is approved as
-//! the user was shown it, so it is laid and not asked about again. When
-//! the account's copy holds anything else by the time the choice is made,
-//! or the caller did not say what was shown, it waits as any other.
+//! or the account's is the exception when the dialog showed every way the
+//! two copies differ (see [`dialog`](super::dialog)): the account's copy
+//! is approved as shown, so it is laid and not asked about again. For
+//! both, that holds once this machine's copy took the machine's name; a
+//! copy that could not be renamed stays, and the account's waits. When the
+//! dialog cut or left out a difference, the account's copy holds anything
+//! else by the time the choice is made, or the caller did not say what was
+//! shown, the account's copy waits as any other.
 //!
 //! A field this machine syncs and the account's record does not hold is not
 //! a difference: with either choice it is written from this machine. A
@@ -54,10 +58,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::{Map, Value};
 
 use super::approval;
+use super::dialog;
 use super::engine::{self, parts_on, switched_on, At, Engine, Error, Incoming, Listing, Pulled};
 use super::items::{self, Fields, Here, Ids, Lay};
 use super::kinds::{self, Kind, Part, Shape, KINDS, MAIN};
-use super::state::Setup;
+use super::state::{Setup, State};
 use crate::settings::Settings;
 
 /// Which side wins when the account and this machine hold different single
@@ -148,6 +153,9 @@ impl Names {
     }
 
     /// Whether the user was shown the account's copy of `clash` as it is.
+    /// The copy shown has been through the window, so a value that comes
+    /// back changed from there, a fraction or an integer past 2^53, makes
+    /// it not the same, and the copy waits for approval.
     fn saw(&self, clash: &Clash) -> bool {
         self.shown
             .get(&(clash.kind.to_string(), clash.id.clone()))
@@ -254,6 +262,31 @@ impl Engine {
             .map(|clash| ((clash.kind, clash.id.clone()), names.of(clash)))
             .collect();
         let kept = |kind: &Kind, id: &str| keep.get(&(kind.kind, id.to_string())).copied();
+        let approvable: Vec<&Clash> = differences
+            .names
+            .iter()
+            .filter(|clash| {
+                kinds::find(clash.kind).is_some_and(|kind| {
+                    kind.approval
+                        && names.of(clash) != Keep::ThisMachine
+                        && names.saw(clash)
+                        && dialog::shows_whole(kind, &clash.here, &clash.account)
+                })
+            })
+            .collect();
+        // Approves the account's copy of `clash` as listed, which the
+        // listing lays next.
+        let approve = |state: &mut State, clash: &Clash| {
+            let Some(kind) = kinds::find(clash.kind) else {
+                return;
+            };
+            let (record, _) = &listing.records[&(clash.kind, clash.id.clone())];
+            let digest =
+                approval::gate_digest(kind, &clash.id, record.version, Some(&clash.account), None);
+            let mirror = state.mirror_mut(clash.kind, &clash.id);
+            mirror.approved = Some(digest);
+            mirror.declined = None;
+        };
         {
             let mut locked = self.folder().lock()?;
             if locked.state.setup != Setup::Choosing {
@@ -263,24 +296,10 @@ impl Engine {
             if !aside.is_empty() {
                 locked.set_aside(now / 1000, Value::Object(aside))?;
             }
-            for clash in &differences.names {
-                let Some(kind) = kinds::find(clash.kind).filter(|kind| kind.approval) else {
-                    continue;
-                };
-                if names.of(clash) == Keep::ThisMachine || !names.saw(clash) {
-                    continue;
+            for clash in &approvable {
+                if names.of(clash) == Keep::Account {
+                    approve(&mut locked.state, clash);
                 }
-                let (record, _) = &listing.records[&(clash.kind, clash.id.clone())];
-                let digest = approval::gate_digest(
-                    kind,
-                    &clash.id,
-                    record.version,
-                    Some(&clash.account),
-                    None,
-                );
-                let mirror = locked.state.mirror_mut(clash.kind, &clash.id);
-                mirror.approved = Some(digest);
-                mirror.declined = None;
             }
             locked.save()?;
         }
@@ -291,6 +310,28 @@ impl Engine {
             .collect();
         if !both.is_empty() {
             self.keep_both(&both, &listing, &ids, &names.machine)?;
+        }
+        let renamed: Vec<&&Clash> = approvable
+            .iter()
+            .filter(|clash| names.of(clash) == Keep::Both)
+            .collect();
+        if !renamed.is_empty() {
+            let here = self.here()?;
+            let mut locked = self.folder().lock()?;
+            if locked.state.setup != Setup::Choosing {
+                return Err(Error::NotChoosing);
+            }
+            for clash in renamed {
+                let Some(kind) = kinds::find(clash.kind) else {
+                    continue;
+                };
+                let still_here = items::items(kind, &here, &ids)
+                    .is_some_and(|items| items.contains_key(&clash.id));
+                if !still_here {
+                    approve(&mut locked.state, clash);
+                }
+            }
+            locked.save()?;
         }
         let take = |kind: &Kind, id: &str| {
             if kind.named() {
