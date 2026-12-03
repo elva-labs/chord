@@ -297,22 +297,39 @@ impl World {
 
     /// A `look` record as device 3 wrote it, on the account.
     fn look_elsewhere(&self, palette: &str) {
+        self.record_elsewhere("look", "main", &json!({ "palette": palette }));
+    }
+
+    /// The account's agent `title`, written on another machine, holding
+    /// `description`.
+    fn agent_elsewhere(&self, title: &str, description: &str) {
+        let ids = crate::account_sync::items::Ids::new(&self.keys, &id(1)).unwrap();
+        let record = ids.id(&crate::account_sync::kinds::AGENT, title);
+        let item = json!({ "title": title, "description": description, "readsOnly": false });
+        self.record_elsewhere("agent", &record, &item);
+    }
+
+    /// The account's record `kind` and `record`, written on another
+    /// machine, holding the fields of `item`.
+    fn record_elsewhere(&self, kind: &str, record: &str, item: &Value) {
         let mut body = Body::default();
-        body.fields.insert(
-            "palette".into(),
-            Entry::new(json!(palette), Stamp::new(T0 - 1_000, 0), id(3)),
-        );
+        for (field, value) in item.as_object().unwrap() {
+            body.fields.insert(
+                field.clone(),
+                Entry::new(value.clone(), Stamp::new(T0 - 1_000, 0), id(3)),
+            );
+        }
         let place = RecordPlace {
             account: &id(1),
-            kind: "look",
-            id: "main",
+            kind,
+            id: record,
             version: 1,
             schema: 1,
         };
         let sealed = seal_record(&self.keys, &place, &body.to_json()).unwrap();
         self.server.state().put_raw(Record {
-            kind: "look".into(),
-            id: "main".into(),
+            kind: kind.into(),
+            id: record.into(),
             version: 1,
             schema: 1,
             updated: 0,
@@ -774,6 +791,56 @@ fn joining_an_account_that_differs_waits_for_the_choice() {
         world.here.overview().sync == SyncView::Running
     });
     assert_eq!(world.settings.load().settings.palette, "amber");
+}
+
+#[test]
+fn the_accounts_copy_kept_in_the_joining_dialog_is_not_asked_again() {
+    for (keep, sent) in [("account", true), ("both", true), ("account", false)] {
+        let world = World::new(true);
+        world
+            .settings
+            .set(&json!({ "agents": [{ "title": "Scout", "description": "Mine." }] }))
+            .unwrap();
+        world.agent_elsewhere("Scout", "Theirs.");
+        world.here.inner().resume().unwrap();
+        until("choosing", || {
+            matches!(world.here.overview().sync, SyncView::Choosing { .. })
+        });
+        let SyncView::Choosing { clashes, .. } = world.here.overview().sync else {
+            unreachable!();
+        };
+        assert_eq!(clashes.len(), 1);
+        let clash = &clashes[0];
+        // The answer as the window sends it.
+        let mut answer = json!({ "kind": clash.kind, "id": clash.id, "keep": keep });
+        if sent {
+            answer["account"] = Value::Object(clash.account.clone());
+        }
+        let kept: Vec<Kept> = serde_json::from_value(json!([answer])).unwrap();
+        let overview = world.here.choose(Side::Account, &kept).unwrap();
+        until("running", || {
+            world.here.overview().sync == SyncView::Running
+        });
+        let scout = world
+            .settings
+            .load()
+            .settings
+            .agents
+            .iter()
+            .find(|agent| agent.title == "Scout")
+            .map(|agent| agent.description.clone());
+        if sent {
+            assert!(overview.waiting.is_empty(), "{keep}");
+            assert!(world.here.overview().waiting.is_empty(), "{keep}");
+            assert_eq!(scout.as_deref(), Some("Theirs."), "{keep}");
+        } else {
+            assert_eq!(
+                world.here.overview().waiting.len(),
+                1,
+                "not told what was shown"
+            );
+        }
+    }
 }
 
 #[test]
