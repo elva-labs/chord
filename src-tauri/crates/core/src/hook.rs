@@ -105,9 +105,15 @@ const FAILED_TURN_SINCE: (u64, u64, u64) = (2, 1, 78);
 type Known = Vec<(PathBuf, Option<(u64, std::time::SystemTime)>, bool)>;
 static KNOWN: Mutex<Known> = Mutex::new(Vec::new());
 
+/// How long `claude --version` is given to answer. The chats folder's
+/// check and the hooks' status wait on it, and the window's projects wait
+/// on the chats folder.
+const VERSION_DEADLINE: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// Whether the Claude Code the environment finds knows the failed-turn
 /// event: it says a version of that one's or later. False where none is
-/// found, or it says no version, so nothing it cannot read goes in.
+/// found, or it says no version, or it does not answer in time, so nothing
+/// it cannot read goes in.
 fn claude_knows_failed_turns(home: &Path, env: &HashMap<String, String>) -> bool {
     let Some(binary) = crate::env::find_on_path(env, "claude") else {
         return false;
@@ -126,15 +132,17 @@ fn claude_knows_failed_turns(home: &Path, env: &HashMap<String, String>) -> bool
     }
     let mut command = crate::adapter::process(&binary, env);
     crate::adapter::prepare_process(&mut command, home, env);
-    let knows = command
+    command
         .arg("--version")
-        .output()
-        .ok()
-        .and_then(|output| {
-            String::from_utf8_lossy(&output.stdout)
-                .split_whitespace()
-                .find_map(crate::version::numbers)
-        })
+        .stdout(std::process::Stdio::piped());
+    // A claude that does not answer in time is asked again next time
+    // rather than remembered as one too old for the event.
+    let Some((_, text)) = crate::setup::run_until(&mut command, VERSION_DEADLINE) else {
+        return false;
+    };
+    let knows = text
+        .split_whitespace()
+        .find_map(crate::version::numbers)
         .is_some_and(|version| version >= FAILED_TURN_SINCE);
     known.retain(|(path, _, _)| path != &binary);
     known.push((binary, stamp, knows));

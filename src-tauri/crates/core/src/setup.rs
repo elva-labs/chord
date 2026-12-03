@@ -253,7 +253,7 @@ fn version_of(program: &Path, home: &Path, vars: &HashMap<String, String>) -> Op
 /// output is read on a thread of its own, so a full pipe cannot hold the
 /// program up, and a pipe held open past the program's exit is waited for
 /// only as long as the deadline allows.
-fn run_until(command: &mut Command, deadline: Duration) -> Option<(ExitStatus, String)> {
+pub(crate) fn run_until(command: &mut Command, deadline: Duration) -> Option<(ExitStatus, String)> {
     let mut child = command
         .stdin(Stdio::null())
         .stderr(Stdio::null())
