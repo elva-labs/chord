@@ -6,7 +6,7 @@
   /** What a wrong password left undone, said under the ask. */
   export function wrongPasswordWords(action: KeyAsk["action"]): string {
     const undone = { show: "The key stays hidden.", copy: "The key was not copied.", save: "The key was not saved." };
-    return `That is not the password you sign in to this computer with. ${undone[action]}`;
+    return `That is not your computer password. ${undone[action]}`;
   }
 </script>
 
@@ -56,12 +56,9 @@
   data-busy={ask.busy ? "true" : null}
 >
   <p>
-    <b>Type your password for this computer to {ask.action} the key.</b>
-    {#if inDialog}
-      The one you sign in to this computer with, not a Chord or GitHub password.
-    {:else}
-      It is the one you sign in to this computer with, not a Chord or GitHub password. Chord asks for it because this
-      system has no other way to ask who is there.
+    <b>Type your computer password to {ask.action} the key.</b>
+    {#if !inDialog}
+      Chord asks for it because this system has no other way to ask who is there.
     {/if}
   </p>
   <div class={inDialog ? "col" : "s-line"}>
@@ -70,9 +67,9 @@
       bind:value={password}
       class={inDialog ? "field" : "s-field grow"}
       type="password"
-      placeholder="Password for this computer"
+      placeholder="Your computer password"
       autocomplete="current-password"
-      aria-label="Password for this computer"
+      aria-label="Your computer password"
       disabled={ask.busy}
       {onkeydown}
       data-testid="key-ask-password"

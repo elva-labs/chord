@@ -98,8 +98,8 @@ test.describe("the first machine", () => {
 
     // The ask takes the place of Show and Save as a file.
     const ask = dialog.getByTestId("key-ask");
-    await expect(ask).toContainText("Type your password for this computer to show the key.");
-    await expect(ask).toContainText("not a Chord or GitHub password");
+    await expect(ask).toHaveText(/^Type your computer password to show the key\./);
+    await expect(page.getByTestId("key-ask-password")).toHaveAttribute("placeholder", "Your computer password");
     await expect(page.getByTestId("set-up-key-show")).toHaveCount(0);
     await expect(page.getByTestId("key-ask-password")).toBeFocused();
     await shoot(page, dialog, "save-key-ask");
@@ -746,8 +746,8 @@ test.describe("the account key on the Chord account page", () => {
     // The ask opens in place under the key, its field taking the keyboard.
     const ask = page.getByTestId("key-ask");
     await expect(ask).toBeVisible();
-    await expect(ask).toContainText("Type your password for this computer to show the key.");
-    await expect(ask).toContainText("not a Chord or GitHub password");
+    await expect(ask).toHaveText(/^Type your computer password to show the key\./);
+    await expect(page.getByTestId("key-ask-password")).toHaveAttribute("placeholder", "Your computer password");
     const field = page.getByTestId("key-ask-password");
     await expect(field).toBeFocused();
     await expect(field).toHaveAttribute("type", "password");
@@ -760,7 +760,7 @@ test.describe("the account key on the Chord account page", () => {
     await field.fill("wrong");
     await field.press("Enter");
     await expect(page.getByTestId("key-ask-wrong")).toHaveText(
-      "That is not the password you sign in to this computer with. The key stays hidden.",
+      "That is not your computer password. The key stays hidden.",
     );
     await expect(page.getByTestId("account-key-text")).toHaveText(hidden);
     await expect(field).toHaveValue("");
