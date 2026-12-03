@@ -156,7 +156,8 @@ fn ask_hello(hwnd: *mut std::ffi::c_void, reason: &str) -> Result<bool, String> 
 }
 
 /// What PAM says while it checks the password, such as to place a finger
-/// on the reader, goes to the window as `account_key_said`.
+/// on the reader, goes to the asking window alone as `account_key_said`,
+/// with whether PAM said it as an error.
 #[cfg(target_os = "linux")]
 fn ask_owner(
     window: &Window,
@@ -164,8 +165,9 @@ fn ask_owner(
     password: Option<Zeroizing<String>>,
 ) -> Result<bool, String> {
     use tauri::Emitter;
-    linux::ask(password, &|words| {
-        let _ = window.emit("account_key_said", words);
+    linux::ask(password, &|words, error| {
+        let said = serde_json::json!({ "words": words, "error": error });
+        let _ = window.emit_to(window.label(), "account_key_said", said);
     })
 }
 

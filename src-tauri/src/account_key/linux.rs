@@ -59,9 +59,9 @@ pub(crate) const NEEDS_PASSWORD: &str = "needs-password";
 /// user's, so that Chord asks again.
 pub(crate) const WRONG_PASSWORD: &str = "wrong-password";
 
-/// The error a check answers with when the system will not take a
-/// password for now: too many were wrong, or the account is locked.
-pub(crate) const SYSTEM_REFUSED: &str = "the system refused the password for now. Try again later";
+/// The error a check answers with when no password is taken for now: too
+/// many were wrong, or the system refused the account.
+pub(crate) const SYSTEM_REFUSED: &str = "too many wrong passwords. Try again later";
 
 /// How long an ask stays open for a password after the check opened it or
 /// last answered it.
@@ -70,8 +70,11 @@ const ASK_HOLDS: Duration = Duration::from_secs(5 * 60);
 /// How many wrong passwords end an ask.
 const TRIES: u8 = 3;
 
-/// How long passwords are refused after an ask ended in a refusal.
-const REFUSED_FOR: Duration = Duration::from_secs(60);
+/// How long passwords are refused after an ask ended in a refusal: as long
+/// as pam_faillock's default lock, so that Chord neither asks while the
+/// account is locked nor lets a guess through more than a few times an
+/// hour.
+const REFUSED_FOR: Duration = Duration::from_secs(10 * 60);
 
 /// How to check who is at the machine.
 #[derive(Debug, PartialEq, Eq)]
@@ -235,9 +238,13 @@ static ASKS: std::sync::Mutex<Asks> = std::sync::Mutex::new(Asks {
 /// Asks who is at the machine: PAM with a password while an ask is open,
 /// polkit otherwise. Answers whether the user passed; [`NEEDS_PASSWORD`]
 /// when Chord must ask for the password itself. `say` is handed what PAM
-/// says along the way, such as to place a finger on the reader.
+/// says along the way, such as to place a finger on the reader, and
+/// whether PAM said it as an error.
 #[cfg(target_os = "linux")]
-pub(super) fn ask(password: Option<Zeroizing<String>>, say: &dyn Fn(&str)) -> Result<bool, String> {
+pub(super) fn ask(
+    password: Option<Zeroizing<String>>,
+    say: &dyn Fn(&str, bool),
+) -> Result<bool, String> {
     let installed = std::path::Path::new(ACTION_FILE).is_file();
     let mut asks = ASKS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let taken = password.is_some() && asks.takes_password(Instant::now());
@@ -300,7 +307,7 @@ fn start_time(stat: &str) -> Option<u64> {
 
 /// Checks `password` as the login password of the user Chord runs as.
 #[cfg(target_os = "linux")]
-fn check_password(password: &Zeroizing<String>, say: &dyn Fn(&str)) -> PamAnswer {
+fn check_password(password: &Zeroizing<String>, say: &dyn Fn(&str, bool)) -> PamAnswer {
     let Some(user) = user_name() else {
         return PamAnswer::Failed("this user has no name".to_string());
     };
@@ -342,6 +349,7 @@ fn user_name() -> Option<std::ffi::CString> {
 /// the buffer PAM takes straight from the zeroized one it is given.
 #[cfg(all(unix, any(target_os = "linux", test)))]
 mod pam {
+    use std::cell::Cell;
     use std::ffi::{c_char, c_int, c_void, CStr};
     use std::ptr;
 
@@ -385,11 +393,16 @@ mod pam {
         appdata_ptr: *mut c_void,
     }
 
-    /// What the conversation answers with, and where it says PAM's words.
+    /// What the conversation answers with, where it says PAM's words, and
+    /// whether it refused a visible prompt.
     struct Answers<'a> {
         password: &'a [u8],
-        say: &'a dyn Fn(&str),
+        say: &'a dyn Fn(&str, bool),
+        asked_more: Cell<bool>,
     }
+
+    /// Why the check fails when a module asked for more than the password.
+    const ASKS_MORE: &str = "this system asks for more than a password";
 
     #[cfg(target_os = "linux")]
     type Start = unsafe extern "C" fn(
@@ -443,7 +456,7 @@ mod pam {
         service: &str,
         user: &CStr,
         password: &zeroize::Zeroizing<String>,
-        say: &dyn Fn(&str),
+        say: &dyn Fn(&str, bool),
     ) -> PamAnswer {
         // PAM takes the password as a C string.
         if password.as_bytes().contains(&0) {
@@ -458,6 +471,7 @@ mod pam {
         let answers = Answers {
             password: password.as_bytes(),
             say,
+            asked_more: Cell::new(false),
         };
         let conversation = Conversation {
             conv: Some(converse),
@@ -470,7 +484,7 @@ mod pam {
             return PamAnswer::Failed(format!("PAM did not start ({started})"));
         }
         let status = unsafe { (pam.authenticate)(handle, 0) };
-        let answer = answer(status, || unsafe {
+        let answer = answer(status, answers.asked_more.get(), || unsafe {
             let words = (pam.strerror)(handle, status);
             if words.is_null() {
                 format!("PAM error {status}")
@@ -482,8 +496,15 @@ mod pam {
         answer
     }
 
-    /// What `status` says of the password, `words` naming a failure.
-    fn answer(status: c_int, words: impl FnOnce() -> String) -> PamAnswer {
+    /// What `status` says of the password, `words` naming a failure. A
+    /// module that asked for more than the password, such as a one-time
+    /// code, fails the stack with a status of its own choosing, often one
+    /// that reads as wrong, so `asked_more` fails the check whatever the
+    /// status.
+    fn answer(status: c_int, asked_more: bool, words: impl FnOnce() -> String) -> PamAnswer {
+        if asked_more {
+            return PamAnswer::Failed(ASKS_MORE.to_string());
+        }
         match status {
             PAM_SUCCESS => PamAnswer::Passed,
             PAM_AUTH_ERR => PamAnswer::Wrong,
@@ -517,8 +538,8 @@ mod pam {
     /// PAM's conversation: the password to a hidden prompt, and a message
     /// handed on to be said. A visible prompt, which comes from a module
     /// asking for something other than the password, such as a one-time
-    /// code, fails the conversation, as does anything else; its replies
-    /// are wiped.
+    /// code, is marked and fails the conversation, as does anything else;
+    /// its replies are wiped.
     unsafe extern "C" fn converse(
         count: c_int,
         messages: *mut *const Message,
@@ -549,17 +570,18 @@ mod pam {
                     }
                     text
                 }
-                PAM_TEXT_INFO | PAM_ERROR_MSG => {
+                style @ (PAM_TEXT_INFO | PAM_ERROR_MSG) => {
                     if !(*message).msg.is_null() {
                         let words = CStr::from_ptr((*message).msg).to_string_lossy();
                         let words = words.trim();
                         if !words.is_empty() {
-                            (answers.say)(words);
+                            (answers.say)(words, style == PAM_ERROR_MSG);
                         }
                     }
                     ptr::null_mut()
                 }
                 PAM_PROMPT_ECHO_ON => {
+                    answers.asked_more.set(true);
                     drop_replies(replies, index);
                     return PAM_CONV_ERR;
                 }
@@ -589,15 +611,17 @@ mod pam {
             }
         }
 
-        /// Runs the conversation over `list`, answering with `hunter2`.
+        /// Runs the conversation over `list`, answering with `hunter2`;
+        /// answers its status, its replies and whether it asked for more.
         fn converse_over(
             list: &mut [*const Message],
-            said: &RefCell<Vec<String>>,
-        ) -> (c_int, *mut Response) {
-            let say = |words: &str| said.borrow_mut().push(words.to_string());
+            said: &RefCell<Vec<(String, bool)>>,
+        ) -> (c_int, *mut Response, bool) {
+            let say = |words: &str, error: bool| said.borrow_mut().push((words.to_string(), error));
             let answers = Answers {
                 password: b"hunter2",
                 say: &say,
+                asked_more: Cell::new(false),
             };
             let mut out: *mut Response = ptr::null_mut();
             let status = unsafe {
@@ -608,7 +632,7 @@ mod pam {
                     (&answers as *const Answers).cast_mut().cast(),
                 )
             };
-            (status, out)
+            (status, out, answers.asked_more.get())
         }
 
         #[test]
@@ -620,8 +644,9 @@ mod pam {
             let info = message(PAM_TEXT_INFO, &finger);
             let error = message(PAM_ERROR_MSG, &locked);
             let said = RefCell::new(Vec::new());
-            let (status, out) = converse_over(&mut [&info, &hidden, &error], &said);
+            let (status, out, asked_more) = converse_over(&mut [&info, &hidden, &error], &said);
             assert_eq!(status, PAM_SUCCESS);
+            assert!(!asked_more);
             unsafe {
                 assert!((*out).resp.is_null());
                 assert_eq!(CStr::from_ptr((*out.add(1)).resp).to_bytes(), b"hunter2");
@@ -630,19 +655,24 @@ mod pam {
             }
             assert_eq!(
                 *said.borrow(),
-                ["Place your finger on the reader", "The account is locked"]
+                [
+                    ("Place your finger on the reader".to_string(), false),
+                    ("The account is locked".to_string(), true)
+                ]
             );
         }
 
         #[test]
-        fn a_visible_prompt_fails_the_conversation() {
+        fn a_visible_prompt_is_marked_and_fails_the_conversation() {
             let prompt = CString::new("Password: ").unwrap();
             let code = CString::new("Verification code: ").unwrap();
             let hidden = message(PAM_PROMPT_ECHO_OFF, &prompt);
             let visible = message(PAM_PROMPT_ECHO_ON, &code);
-            let (status, out) = converse_over(&mut [&hidden, &visible], &RefCell::new(Vec::new()));
+            let (status, out, asked_more) =
+                converse_over(&mut [&hidden, &visible], &RefCell::new(Vec::new()));
             assert_eq!(status, PAM_CONV_ERR);
             assert!(out.is_null());
+            assert!(asked_more);
         }
 
         #[test]
@@ -650,23 +680,36 @@ mod pam {
             let prompt = CString::new("?").unwrap();
             let hidden = message(PAM_PROMPT_ECHO_OFF, &prompt);
             let odd = message(99, &prompt);
-            let (status, out) = converse_over(&mut [&hidden, &odd], &RefCell::new(Vec::new()));
+            let (status, out, asked_more) =
+                converse_over(&mut [&hidden, &odd], &RefCell::new(Vec::new()));
             assert_eq!(status, PAM_CONV_ERR);
             assert!(out.is_null());
+            assert!(!asked_more);
         }
 
         #[test]
         fn statuses_read_as_passed_wrong_locked_or_failed() {
             let words = || "Conversation error".to_string();
-            assert_eq!(answer(PAM_SUCCESS, words), PamAnswer::Passed);
-            assert_eq!(answer(PAM_AUTH_ERR, words), PamAnswer::Wrong);
+            assert_eq!(answer(PAM_SUCCESS, false, words), PamAnswer::Passed);
+            assert_eq!(answer(PAM_AUTH_ERR, false, words), PamAnswer::Wrong);
             for locked in [PAM_MAXTRIES, PAM_PERM_DENIED, PAM_ACCT_EXPIRED] {
-                assert_eq!(answer(locked, words), PamAnswer::Locked);
+                assert_eq!(answer(locked, false, words), PamAnswer::Locked);
             }
             assert_eq!(
-                answer(PAM_CONV_ERR, words),
+                answer(PAM_CONV_ERR, false, words),
                 PamAnswer::Failed("Conversation error".into())
             );
+        }
+
+        #[test]
+        fn a_module_asking_for_more_fails_the_check_whatever_the_status() {
+            let words = || "Authentication failure".to_string();
+            for status in [PAM_SUCCESS, PAM_AUTH_ERR, PAM_MAXTRIES, PAM_CONV_ERR] {
+                assert_eq!(
+                    answer(status, true, words),
+                    PamAnswer::Failed(ASKS_MORE.into())
+                );
+            }
         }
     }
 }

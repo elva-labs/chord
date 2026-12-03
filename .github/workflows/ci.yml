@@ -210,6 +210,7 @@ jobs:
       # follows the binary's needed libraries, never copies one in.
       - name: The binary does not link libpam
         run: |
+          test -f src-tauri/target/debug/chord
           if readelf -d src-tauri/target/debug/chord | grep -i libpam; then
             echo "the binary links libpam, which the AppImage would then carry"
             exit 1
