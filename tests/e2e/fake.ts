@@ -781,8 +781,9 @@ export async function installFakeCore(
       // passes, whether saving does, what typing a key answers, the code a
       // pairing shows, why starting one fails or until when pairing is
       // blocked, whether Not me suggests a new key, the machines a new key
-      // goes to, whether making it finds them changed, and whether a copy
-      // waits for `__finishCopy`. The key copied stands in `__clipboard`
+      // goes to, whether making it finds them changed, whether a copy
+      // waits for `__finishCopy`, and the computer's password where the
+      // system cannot ask, as on Linux without polkit. The key copied stands in `__clipboard`
       // until the copy ends. The calls made are kept in `__accountCalls`.
       // Every overview told is stamped with the next sequence number, as the
       // core's are.
@@ -831,6 +832,9 @@ export async function installFakeCore(
         changed: Record<string, unknown>[] | null;
         /** A copy waits until `__finishCopy` is called. */
         copyWaits: boolean;
+        /** The password the user signs in to the computer with, where the
+            system cannot ask and Chord asks for it; null where it asks. */
+        password: string | null;
       };
       type HeldAccount = {
         overview: Record<string, unknown>;
@@ -866,8 +870,24 @@ export async function installFakeCore(
           plan: [],
           changed: null,
           copyWaits: false,
+          password: null,
         },
       };
+      // As the core: without a password where the system cannot ask, the
+      // call fails with needs-password; a password not the user's fails
+      // with wrong-password. Saving and copying ask only when the last
+      // answer is a minute old.
+      let answeredAt = -Infinity;
+      const checkPassword = (password: string | undefined, always: boolean) => {
+        const wanted = heldAccount.key.password;
+        if (wanted === null) return;
+        if (!always && Date.now() - answeredAt < 60_000) return;
+        if (password === undefined) throw "needs-password";
+        if (password !== wanted) throw "wrong-password";
+        answeredAt = Date.now();
+      };
+      const withPassword = (call: unknown[], password: string | undefined) =>
+        password === undefined ? call : [...call, password];
       let finishCopy: (() => void) | null = null;
       (window as unknown as Record<string, unknown>).__finishCopy = () => finishCopy?.();
       (window as unknown as Record<string, unknown>).__setAccountOverview = (
@@ -2589,23 +2609,27 @@ export async function installFakeCore(
           });
           return heldAccount.overview;
         },
-        accountKeyShow: async () => {
-          accountCalls.push(["keyShow"]);
+        accountKeyShow: async (password?: string) => {
+          accountCalls.push(withPassword(["keyShow"], password));
+          checkPassword(password, true);
           return heldAccount.key.passes ? heldAccount.key.key : null;
         },
         // The key made here shows and saves through the first calls only
         // until it is kept, as the core's mark of it says.
-        accountKeyFirstShow: async () => {
-          accountCalls.push(["keyFirstShow"]);
+        accountKeyFirstShow: async (password?: string) => {
+          accountCalls.push(withPassword(["keyFirstShow"], password));
+          checkPassword(password, true);
           return heldAccount.key.passes && heldAccount.overview.keyUnshown === true ? heldAccount.key.key : null;
         },
-        accountKeySave: async (first: boolean) => {
-          accountCalls.push(["keySave", first]);
+        accountKeySave: async (first: boolean, password?: string) => {
+          accountCalls.push(withPassword(["keySave", first], password));
+          checkPassword(password, false);
           if (first && heldAccount.overview.keyUnshown !== true) return false;
           return heldAccount.key.saves;
         },
-        accountKeyCopy: async () => {
-          accountCalls.push(["keyCopy"]);
+        accountKeyCopy: async (password?: string) => {
+          accountCalls.push(withPassword(["keyCopy"], password));
+          checkPassword(password, false);
           if (heldAccount.key.copyWaits) await new Promise<void>((done) => (finishCopy = done));
           (window as unknown as { __clipboard?: string | null }).__clipboard = heldAccount.key.key;
           return true;

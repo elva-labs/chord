@@ -40,6 +40,8 @@ import {
   closeSetUp,
   codeDigits,
   copyKey,
+  answerKeyAsk,
+  cancelKeyAsk,
   failedWords,
   lookAtApprove,
   saveKey,
@@ -88,7 +90,17 @@ const fake = {
   plan: [] as unknown[],
   /** The machines making a new key finds instead, once. */
   changed: null as unknown[] | null,
+  /** The computer's password, where the system cannot ask; null where it
+      asks. */
+  password: null as string | null,
 };
+
+/** As the core: no password where one is needed, or the wrong one. */
+function checkPassword(password: string | undefined) {
+  if (fake.password === null) return;
+  if (password === undefined) throw "needs-password";
+  if (password !== fake.password) throw "wrong-password";
+}
 
 vi.mock("$lib/core", async (original) => ({
   ...(await original<typeof import("$lib/core")>()),
@@ -131,8 +143,9 @@ vi.mock("$lib/core", async (original) => ({
       return { applied, overview: answered("approve", kind, id, digest) };
     },
     accountDecline: async (kind: string, id: string, digest: string) => answered("decline", kind, id, digest),
-    accountKeyShow: async () => {
-      fake.calls.push(["keyShow"]);
+    accountKeyShow: async (password?: string) => {
+      fake.calls.push(password === undefined ? ["keyShow"] : ["keyShow", password]);
+      checkPassword(password);
       if (fake.failing) throw new Error("the system did not answer");
       return fake.key;
     },
@@ -250,6 +263,7 @@ beforeEach(() => {
   fake.join = "joined";
   fake.plan = [];
   fake.changed = null;
+  fake.password = null;
   settings.open = false;
   settings.chordAccount = false;
 });
@@ -871,6 +885,32 @@ describe("the account key", () => {
     fake.failing = true;
     expect(await showKey()).toBe(false);
     expect(chordAccount.keyError).toBe("The key could not be shown. The system did not answer.");
+  });
+
+  it("asks for the computer's password where the system cannot, until a right one or a cancel", async () => {
+    fake.password = "hunter2";
+    const shown = showKey();
+    await vi.waitFor(() =>
+      expect(chordAccount.keyAsk).toEqual({ action: "show", first: false, busy: false, wrong: false }),
+    );
+    answerKeyAsk("wrong");
+    expect(chordAccount.keyAsk?.busy).toBe(true);
+    await vi.waitFor(() => expect(chordAccount.keyAsk?.wrong).toBe(true));
+    expect(chordAccount.shownKey).toBeNull();
+    answerKeyAsk("hunter2");
+    expect(await shown).toBe(true);
+    expect(chordAccount.keyAsk).toBeNull();
+    expect(chordAccount.shownKey).toBe("CHORD-TEST");
+    hideKey();
+
+    const cancelled = showKey();
+    await vi.waitFor(() => expect(chordAccount.keyAsk).not.toBeNull());
+    cancelKeyAsk();
+    expect(await cancelled).toBe(false);
+    expect(chordAccount.keyAsk).toBeNull();
+    expect(chordAccount.shownKey).toBeNull();
+    expect(chordAccount.keyError).toBeNull();
+    expect(fake.calls).toEqual([["keyShow"], ["keyShow", "wrong"], ["keyShow", "hunter2"], ["keyShow"]]);
   });
 
   it("hides on asking", async () => {

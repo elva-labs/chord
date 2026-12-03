@@ -54,7 +54,7 @@ gtk = "0.18"
 webkit2gtk = "2.0"
 # Where polkit cannot ask, the login password is checked through PAM
 # before the account key shows.
-pam-client = { version = "0.5", default-features = false }
+pam-sys = "=1.0.0-alpha5"
 libc = "0.2"
 
 # A second launch hands its folders to the running app and exits. macOS
