@@ -1513,9 +1513,16 @@ impl Core {
         )
     }
 
-    /// Cancels the sign-in running under the id. False when none is.
+    /// Cancels the sign-in request waiting under the id. False when none
+    /// is, or its command has ended and the request hears how it went.
     pub fn sign_in_cancel(&self, id: &str) -> bool {
         self.sign_ins.cancel(id)
+    }
+
+    /// Cancels every sign-in and waits a moment for their commands to be
+    /// gone: for the end of the app or the daemon.
+    pub fn sign_in_cancel_all(&self) {
+        self.sign_ins.cancel_all();
     }
 
     /// Sends the user's message, with any images, under the id the window

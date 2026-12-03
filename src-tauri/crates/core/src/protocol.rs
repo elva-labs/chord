@@ -1993,6 +1993,24 @@ mod tests {
     }
 
     #[test]
+    fn a_sign_in_is_a_method_that_refuses_an_agent_with_no_sign_in_command() {
+        let core = core();
+        let refused = dispatch(
+            &core,
+            "sign_in",
+            json!({ "id": "a", "agent": "antigravity" }),
+            no_output,
+        )
+        .expect_err("agy signs in only from its own prompt");
+        assert_eq!(refused, "Antigravity CLI has no sign-in command");
+        let missing = dispatch(&core, "sign_in", json!({ "agent": "codex" }), no_output)
+            .expect_err("a sign-in names its id");
+        assert!(missing.contains("bad parameters"), "{missing}");
+        let cancelled = dispatch(&core, "sign_in_cancel", json!({ "id": "a" }), no_output);
+        assert_eq!(cancelled, Ok(Value::Bool(false)), "none runs under it");
+    }
+
+    #[test]
     fn integrated_sessions_are_methods_and_refuse_what_they_cannot_do() {
         let core = core();
         let missing = dispatch(
