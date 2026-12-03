@@ -108,7 +108,7 @@ pub struct Caps {
     /// which tells a turn's output from housekeeping.
     pub draws_turn_bullets: bool,
     /// How many times its terminal is pressed Ctrl+C to quit it, for one
-    /// that writes down state as it shuts down. None for one that is hung
+    /// that writes down state as it shuts down. 0 for one that is hung
     /// up on at once.
     pub quit_presses: u8,
     /// Its terminal asks the user itself before another session is started,
