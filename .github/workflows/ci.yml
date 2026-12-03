@@ -146,7 +146,7 @@ jobs:
         os: [ubuntu-24.04, windows-latest, macos-latest]
     steps:
       - uses: actions/checkout@v7
-      - name: Fail fast on a hung apt mirror
+      - name: Point apt at the Ubuntu archive
         if: runner.os == 'Linux'
         run: scripts/apt-fail-fast.sh
       - name: Linux build dependencies
@@ -178,7 +178,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
-      - name: Fail fast on a hung apt mirror
+      - name: Point apt at the Ubuntu archive
         run: scripts/apt-fail-fast.sh
       - name: Build and driver dependencies
         timeout-minutes: 10
