@@ -2,8 +2,8 @@
   /** The Chord account's small marks, on a 16 by 16 grid in the current
       colour: the person signed out, the sync line's marks, the machines'
       laptop, the read-only lock, the account key with its copy and save,
-      the triangle of a warning that weighs more than a line's, and
-      GitHub's own mark. `turning` turns unless motion is reduced. */
+      the triangle of a warning that weighs more than a line's, the empty
+      ring of something that came to nothing, and GitHub's own mark. `turning` turns unless motion is reduced. */
   type Name =
     | "person"
     | "check"
@@ -11,6 +11,7 @@
     | "offline"
     | "warn"
     | "info"
+    | "none"
     | "laptop"
     | "lock"
     | "key"
@@ -44,6 +45,8 @@
     />
   {:else if name === "warn" || name === "info"}
     <circle cx="8" cy="8" r="6.2" /><path d="M8 4.9v3.6M8 10.9v.1" />
+  {:else if name === "none"}
+    <circle cx="8" cy="8" r="6.2" />
   {:else if name === "laptop"}
     <rect x="3" y="3.5" width="10" height="7" rx="1.2" /><path d="M1.5 12.8h13" />
   {:else if name === "key"}

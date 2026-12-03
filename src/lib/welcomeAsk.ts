@@ -7,7 +7,12 @@
  * through, so a machine that went through the welcome before the account
  * existed is asked once all the same. The window shows the ask only in a
  * build that shows the account, and only to a machine the account says is
- * signed out and can sign in.
+ * signed out and can sign in; a keychain that could not be read says
+ * nothing either way, so it is not asked.
+ *
+ * The account shows in a build made with `VITE_CHORD_ACCOUNT=1`, and in a
+ * dev build. The core reopens the welcome for the ask only in a build made
+ * with the flag, so an existing user's ask is tried in such a build.
  */
 import type { AccountOverview } from "$lib/core";
 
@@ -32,14 +37,20 @@ export function welcomeOpening(
   return { again: params.has("again"), ask, news: ask && params.has("new") };
 }
 
-/** Whether the ask shows, once the account has been read: not while it is
-    unread, not on a machine without a keychain to sign in with, and not
-    on one signed in. */
+/** Whether the account, once read, says the ask is not for this machine:
+    it has no keychain to sign in with, its keychain could not be read, or
+    it is signed in. */
+export function askNotHere(overview: AccountOverview): boolean {
+  return (
+    overview.loaded &&
+    (overview.noKeychain || overview.unreadable || overview.signedIn)
+  );
+}
+
+/** Whether the ask shows, once the account has been read as signed out. */
 export function askShows(
   opening: WelcomeOpening,
   overview: AccountOverview,
 ): boolean {
-  return (
-    opening.ask && overview.loaded && !overview.noKeychain && !overview.signedIn
-  );
+  return opening.ask && overview.loaded && !askNotHere(overview);
 }

@@ -144,6 +144,13 @@ test.describe("the account's ask in the welcome", () => {
     const window = page.viewportSize()!;
     expect(signIn!.y + signIn!.height).toBeLessThan(window.height);
 
+    // The page sits in the middle of the window, mark to card.
+    const top = (await page.locator(".slot").boundingBox())!.y;
+    const bottom = (await ask(page).boundingBox())!;
+    const below = window.height - (bottom.y + bottom.height);
+    expect(top).toBeGreaterThan(40);
+    expect(Math.abs(top - below)).toBeLessThan(40);
+
     await page.getByRole("button", { name: "Not now" }).click();
     expect(await commands(page)).toEqual(["welcome_continue answered"]);
   });
@@ -226,6 +233,47 @@ test.describe("the account's ask in the welcome", () => {
     );
     await expect(page.getByRole("button", { name: "Try again" })).toBeVisible();
     expect(await commands(page)).toEqual([]);
+  });
+
+  test("goes on without the ask when the account is not read in time", async ({ page }) => {
+    await installFakeCore(page);
+    await page.addInitScript(() => {
+      (window as unknown as { __setAccountOverview: (overview: unknown) => void }).__setAccountOverview({
+        loaded: false,
+      });
+    });
+    await page.goto("/welcome?ask");
+    await expect(page.getByRole("button", { name: "Continue" })).toBeVisible({ timeout: 6000 });
+    await expect(page.getByText("Here is what Chord found on this machine.")).toBeVisible();
+    await expect(ask(page)).toHaveCount(0);
+    await page.getByRole("button", { name: "Continue" }).click();
+    expect(await commands(page)).toEqual(["welcome_continue"]);
+  });
+
+  test("opened for the ask alone, reads the machine once it gives the ask up", async ({ page }) => {
+    await installFakeCore(page);
+    await page.addInitScript(() => {
+      (window as unknown as { __setAccountOverview: (overview: unknown) => void }).__setAccountOverview({
+        loaded: false,
+      });
+    });
+    await page.goto("/welcome?ask&new");
+    await expect(page.getByRole("button", { name: "Continue" })).toBeVisible({ timeout: 6000 });
+    await expect(page.getByRole("heading", { name: "Welcome to Chord" })).toBeVisible();
+    await expect(ask(page)).toHaveCount(0);
+  });
+
+  test("is not asked when the keychain could not be read", async ({ page }) => {
+    await installFakeCore(page);
+    await page.addInitScript(() => {
+      (window as unknown as { __setAccountOverview: (overview: unknown) => void }).__setAccountOverview({
+        unreadable: true,
+      });
+    });
+    await page.goto("/welcome?ask");
+    await expect(page.getByText("Here is what Chord found on this machine.")).toBeVisible();
+    await expect(ask(page)).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Continue" })).toBeVisible();
   });
 
   test("is not asked of a machine signed in already", async ({ page }) => {

@@ -18,7 +18,9 @@
    * browser here, and once signed in the main window takes over with the
    * account's own setting up. A machine that went through the welcome
    * before is shown the ask alone. With no agent found there is no way
-   * on, as without the ask.
+   * on, as without the ask. An account not read within a few seconds
+   * leaves the welcome as it is without the ask, with Continue, and the
+   * ask stays due. The ask sits in the middle of the window.
    */
   import { onMount } from "svelte";
   import { ACCOUNT_SHOWN, cancelSignIn, chordAccount, followChordAccount, signIn } from "$lib/chordAccount.svelte";
@@ -31,7 +33,7 @@
   import { isMac } from "$lib/platform";
   import { checkSetup, setup } from "$lib/setup.svelte";
   import { agentFound, blocked, needsALook, readyWords, unsure } from "$lib/setupRows";
-  import { askShows, welcomeOpening } from "$lib/welcomeAsk";
+  import { askNotHere, askShows, welcomeOpening } from "$lib/welcomeAsk";
 
   const opening = welcomeOpening(location.search, ACCOUNT_SHOWN);
   const again = opening.again;
@@ -42,11 +44,16 @@
   /** Where the mark sits once it has moved: the slot's height and middle. */
   const SLOT = 44;
   const SLOT_MIDDLE = 8 + SLOT / 2;
+  /** How long the ask waits for the account to be read before the welcome
+      goes on without it. */
+  const ASK_WAIT = 3000;
 
   /** Milliseconds since the window opened; past the motion, it is over. */
   let elapsed = $state(again || reduced() ? Infinity : 0);
   let width = $state(440);
   let height = $state(400);
+  /** The page's own height, to set it in the middle of the window. */
+  let content = $state(0);
 
   const after = $derived(elapsed - BEAT - DURATION);
   const frame = $derived(Number.isFinite(elapsed) ? blade(Math.max(0, elapsed - BEAT)) : DONE);
@@ -54,7 +61,7 @@
     const p = moved(after);
     const from = Math.min(148, width * 0.36);
     const size = from * Math.pow(SLOT / from, p);
-    const y = height * 0.44 + (SLOT_MIDDLE - height * 0.44) * p;
+    const y = height * 0.44 + (lift + SLOT_MIDDLE - height * 0.44) * p;
     return `width: ${size}px; height: ${size}px; transform: translate(${width / 2 - size / 2}px, ${y - size / 2}px)`;
   });
   const piece = (index: number) => risen(arrived(after, index));
@@ -67,13 +74,16 @@
 
   /** A sign-in from the ask is waiting on the browser. */
   let signingIn = $state(false);
+  /** The account was not read in time, so the welcome goes on without the
+      ask. */
+  let gaveUp = $state(false);
   const overview = $derived(chordAccount.overview);
   /** The ask's layout: while the ask is due, unless the account turns out
-      signed in already or unable to sign in, when the welcome is as
-      without it. */
-  const asking = $derived(
-    opening.ask && !(overview.loaded && !signingIn && (overview.noKeychain || overview.signedIn)),
-  );
+      signed in already or unable to sign in, or is not read in time, when
+      the welcome is as without it. */
+  const asking = $derived(opening.ask && !gaveUp && !(!signingIn && askNotHere(overview)));
+  /** How far down the ask's page sits, to be in the middle of the window. */
+  const lift = $derived(asking ? Math.max(0, Math.floor((height - 12 - content) / 2)) : 0);
   /** The ask itself, once the account is read and an agent is found, or
       the checks could not tell. */
   const askReady = $derived(askShows(opening, overview) && (opening.news || found || doubt !== null));
@@ -102,15 +112,22 @@
   onMount(() => {
     let stopAccount = () => {};
     let gone = false;
+    let wait: ReturnType<typeof setTimeout> | undefined;
     if (opening.ask) {
       void followChordAccount().then((stop) => {
         if (gone) stop();
         else stopAccount = stop;
       });
+      wait = setTimeout(() => {
+        if (chordAccount.overview.loaded) return;
+        gaveUp = true;
+        if (opening.news) void checkSetup();
+      }, ASK_WAIT);
     }
     if (!opening.news) void checkSetup();
     const stop = () => {
       gone = true;
+      clearTimeout(wait);
       stopAccount();
     };
     if (!Number.isFinite(elapsed)) return stop;
@@ -141,7 +158,7 @@
   {#if signingIn}
     <div class="welcome browser" data-testid="welcome-browser">
       <div class="center">
-        <div class="still"><BladeMark /></div>
+        <div class="still"><AccountGlyph name="turning" size={30} /></div>
         <h1>Finish in your browser</h1>
         <p class="lede">Chord opened github.com for you to sign in. This window goes on by itself when you are done there.</p>
       </div>
@@ -156,6 +173,7 @@
   <div class="welcome" bind:clientWidth={width} bind:clientHeight={height}>
     <div class="scroll">
       <div class="inner">
+        <div class="content" style="margin-top: {lift}px" bind:clientHeight={content}>
         <div class="slot"></div>
         {#if asking}
           <h1 style={piece(0)}>
@@ -188,8 +206,8 @@
           {#if askReady}
             <div class="ask" style={piece(3)} data-testid="welcome-ask">
               {#if fault}
-                <p class="fault" role="status" data-testid="welcome-ask-fault">
-                  <AccountGlyph name="info" size={14} /><span>{fault.text}</span>
+                <p class="fault" class:failed={fault.failed} role="status" data-testid="welcome-ask-fault">
+                  <AccountGlyph name={fault.failed ? "info" : "none"} size={14} /><span>{fault.text}</span>
                 </p>
               {:else}
                 <p class="said">Sign in to keep your settings and sessions on every machine you use.</p>
@@ -209,6 +227,7 @@
           <p class="lede" style={piece(1)}>Here is what Chord found on this machine.</p>
           <SetupChecks arrived={[arrived(after, 2), arrived(after, 3)]} />
         {/if}
+        </div>
         <div class="mark" style={mark}><BladeMark {frame} /></div>
       </div>
     </div>
@@ -432,6 +451,11 @@
   .fault :global(svg) {
     flex: none;
     margin-top: 1px;
+    color: var(--ground-quiet);
+  }
+
+  .fault.failed :global(svg) {
+    color: var(--dormant);
   }
 
   .pair {
@@ -453,9 +477,13 @@
   }
 
   .still {
+    display: flex;
+    align-items: center;
+    justify-content: center;
     width: 44px;
     height: 44px;
     margin: 0 auto;
+    color: var(--accent);
   }
 
   .browser .lede {

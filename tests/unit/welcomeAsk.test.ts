@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { SIGNED_OUT, type AccountOverview } from "$lib/core";
-import { askShows, welcomeOpening } from "$lib/welcomeAsk";
+import { askNotHere, askShows, welcomeOpening } from "$lib/welcomeAsk";
 
 const read = (over: Partial<AccountOverview> = {}): AccountOverview => ({
   ...SIGNED_OUT,
@@ -34,6 +34,17 @@ describe("the account's ask in the welcome", () => {
     const opening = welcomeOpening("?ask", true);
     expect(askShows(opening, read({ signedIn: true }))).toBe(false);
     expect(askShows(opening, read({ noKeychain: true }))).toBe(false);
+  });
+
+  it("does not show when the keychain could not be read", () => {
+    const opening = welcomeOpening("?ask", true);
+    expect(askNotHere(read({ unreadable: true }))).toBe(true);
+    expect(askShows(opening, read({ unreadable: true }))).toBe(false);
+  });
+
+  it("is not settled either way while the account is unread", () => {
+    expect(askNotHere({ ...SIGNED_OUT, loaded: false, signedIn: true })).toBe(false);
+    expect(askNotHere(read())).toBe(false);
   });
 
   it("does not show once put off, which the core says by leaving it out", () => {
