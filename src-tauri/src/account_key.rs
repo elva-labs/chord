@@ -27,7 +27,7 @@
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use tauri::AppHandle;
+use tauri::{AppHandle, Window};
 use zeroize::Zeroizing;
 
 /// How long an answer covers saving the key after showing it.
@@ -51,10 +51,10 @@ fn note_answer() {
 }
 
 /// Asks who is at the machine, `reason` worded as the system's sheet
-/// shows it. Answers whether the user passed; an error when it could not
-/// be asked.
+/// shows it, over `window` where the system takes one. Answers whether
+/// the user passed; an error when it could not be asked.
 #[cfg(target_os = "macos")]
-fn ask_owner(reason: &str) -> Result<bool, String> {
+fn ask_owner(_window: &Window, reason: &str) -> Result<bool, String> {
     use block2::RcBlock;
     use objc2::runtime::Bool;
     use objc2_foundation::{NSError, NSString};
@@ -86,11 +86,24 @@ fn ask_owner(reason: &str) -> Result<bool, String> {
 }
 
 #[cfg(windows)]
-fn ask_owner(reason: &str) -> Result<bool, String> {
-    use windows::core::HSTRING;
+fn ask_owner(window: &Window, reason: &str) -> Result<bool, String> {
+    let hwnd = window
+        .hwnd()
+        .map_err(|error| format!("the system cannot ask who is at the machine: {error}"))?;
+    ask_hello(hwnd.0, reason)
+}
+
+/// Asks Windows Hello, its prompt owned by the window `hwnd` so that it
+/// opens over Chord.
+#[cfg(windows)]
+fn ask_hello(hwnd: *mut std::ffi::c_void, reason: &str) -> Result<bool, String> {
+    use windows::core::{factory, HSTRING};
+    use windows::Foundation::IAsyncOperation;
     use windows::Security::Credentials::UI::{
         UserConsentVerificationResult, UserConsentVerifier, UserConsentVerifierAvailability,
     };
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::System::WinRT::IUserConsentVerifierInterop;
 
     let availability = UserConsentVerifier::CheckAvailabilityAsync()
         .and_then(|operation| operation.join())
@@ -108,17 +121,24 @@ fn ask_owner(reason: &str) -> Result<bool, String> {
         BeforeAsking::NothingToAsk => return Ok(true),
         BeforeAsking::Refuse(why) => return Err(why),
     }
-    let result =
-        UserConsentVerifier::RequestVerificationAsync(&HSTRING::from(hello_message(reason)))
-            .and_then(|operation| operation.join())
-            .map_err(|error| format!("the system did not answer: {error}"))?;
+    let interop = factory::<UserConsentVerifier, IUserConsentVerifierInterop>()
+        .map_err(|error| format!("the system cannot ask who is at the machine: {error}"))?;
+    let message = HSTRING::from(hello_message(reason));
+    let result = unsafe {
+        interop.RequestVerificationForWindowAsync::<IAsyncOperation<UserConsentVerificationResult>>(
+            HWND(hwnd),
+            &message,
+        )
+    }
+    .and_then(|operation| operation.join())
+    .map_err(|error| format!("the system did not answer: {error}"))?;
     // A cancel, too many tries, or Hello changing under the request: the
     // user did not pass.
     Ok(result == UserConsentVerificationResult::Verified)
 }
 
 #[cfg(not(any(target_os = "macos", windows)))]
-fn ask_owner(_reason: &str) -> Result<bool, String> {
+fn ask_owner(_window: &Window, _reason: &str) -> Result<bool, String> {
     Ok(true)
 }
 
@@ -174,10 +194,11 @@ fn hello_message(reason: &str) -> String {
 /// none when they did not or this machine holds no key. With `first`, only
 /// the key made here while it waits to be shown.
 pub fn show(
+    window: &Window,
     account: &chord_core::account_here::AccountHere,
     first: bool,
 ) -> Result<Option<String>, String> {
-    if !ask_owner("show your Chord account key")? {
+    if !ask_owner(window, "show your Chord account key")? {
         return Ok(None);
     }
     note_answer();
@@ -199,12 +220,13 @@ fn key(
 /// key made here while it waits to be shown. Answers whether it was saved.
 pub fn save(
     app: &AppHandle,
+    window: &Window,
     account: &chord_core::account_here::AccountHere,
     first: bool,
 ) -> Result<bool, String> {
     use tauri_plugin_dialog::DialogExt;
     if !answered_lately() {
-        if !ask_owner("save your Chord account key")? {
+        if !ask_owner(window, "save your Chord account key")? {
             return Ok(false);
         }
         note_answer();
@@ -258,10 +280,11 @@ static COPIES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(
 /// key was just shown. Answers whether it was copied.
 pub fn copy(
     app: &AppHandle,
+    window: &Window,
     account: &chord_core::account_here::AccountHere,
 ) -> Result<bool, String> {
     if !answered_lately() {
-        if !ask_owner("copy your Chord account key")? {
+        if !ask_owner(window, "copy your Chord account key")? {
             return Ok(false);
         }
         note_answer();
