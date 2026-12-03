@@ -85,14 +85,16 @@ done
 `;
 
 /** The same tool as a batch file, which is how npm installs a command on
-    Windows and what the core has to run through cmd. */
+    Windows and what the core has to run through cmd. A read that gets
+    nothing ends it, as the end of its input ends the shell script: `set /p`
+    at a closed input fails at once each time it is asked. */
 const FAKE_AGENT_CMD = (name: string) => `@echo off
 echo FAKE ${name} %*
 echo in %CD%
 echo home %CLAUDE_CONFIG_DIR%%CODEX_HOME%
 :loop
 set line=
-set /p line=
+set /p line= || exit /b 0
 if "%line%"=="exit" exit /b 0
 if "%line%"=="crash" exit /b 3
 echo echo: %line%
