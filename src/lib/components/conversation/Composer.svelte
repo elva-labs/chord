@@ -757,8 +757,20 @@
   /** A lone digit was about to go as a message while the agent waits on an
       answer: said, and sent only on a second Enter. */
   let digit = $state<string | null>(null);
-  /** A message sent now would settle a question the agent waits on. */
-  let closesQuestion = $derived(capsOf(harness).messageClosesQuestions && questionsAMessageAnswers(link).length > 0);
+  /** A message sent now would settle a question the agent waits on, as
+      the core decides: no command of the user's waits or runs, and a
+      harness that steers messages into a running turn takes one so only
+      while a turn runs that waits on nothing but those questions, an
+      answer on its way aside, and no compaction runs. */
+  let closesQuestion = $derived.by(() => {
+    const caps = capsOf(harness);
+    const conversation = link.conversation;
+    const answers = questionsAMessageAnswers(link).length;
+    if (!caps.messageClosesQuestions || answers === 0 || conversation.commanding) return false;
+    if (caps.sendNow !== "steers") return true;
+    const waiting = conversation.open.filter((request) => !request.answering).length;
+    return answers === waiting && conversation.current !== null && !conversation.compacting;
+  });
 
   $effect(() => {
     if (reading === 0 && held && !link.restarting && link.goingBack === null) {

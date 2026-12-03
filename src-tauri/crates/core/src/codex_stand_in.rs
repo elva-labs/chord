@@ -1259,6 +1259,136 @@ fn a_question_with_a_secret_and_options_alone_is_answered_by_reply() {
 }
 
 #[test]
+fn a_message_sent_while_a_question_is_open_goes_into_the_turn_and_declines_it() {
+    let scenario = [
+        ready_scenario(),
+        take("turn-1"),
+        r#"say {"id":9,"method":"item/tool/requestUserInput","params":{"turnId":"turn-1","itemId":"q","isBlocking":true,"questions":[{"id":"colour","header":"Colour","question":"Which colour?","options":[{"label":"Red","description":""},{"label":"Blue","description":""}]}]}}"#.to_string(),
+        r#"expect "method":"turn/steer""#.into(),
+        r#"reply {"id":@ID@,"result":{"turnId":"turn-1"}}"#.into(),
+        r#"expect "id":9"#.into(),
+        done("turn-1", "completed"),
+        "drain".into(),
+    ]
+    .join("\n");
+    let h = start("question-in-chat", &scenario);
+    h.until_type("ready");
+    h.send("ask me");
+    h.until_type("questionAsked");
+    let message = uuid::Uuid::new_v4().to_string();
+    reply_in_chat(
+        &h.sessions,
+        &h.id,
+        &["9".to_string()],
+        &message,
+        "Green, and make it bold",
+        &[],
+    )
+    .unwrap();
+    let events = h.until_type("turnEnded");
+    let answered: Vec<&Value> = events.iter().filter(|e| e["type"] == "answered").collect();
+    assert_eq!(answered.len(), 1);
+    assert_eq!(answered[0]["request"], "9");
+    assert_eq!(answered[0]["inChat"], message.as_str());
+    assert!(events.iter().any(|e| e["type"] == "message"
+        && e["message"] == message.as_str()
+        && e["state"] == "taken"));
+    let stdin = h.stdin();
+    let steered = stdin
+        .iter()
+        .position(|line| line["method"] == "turn/steer")
+        .unwrap();
+    assert_eq!(
+        stdin[steered]["params"]["clientUserMessageId"],
+        message.as_str()
+    );
+    assert_eq!(stdin[steered]["params"]["expectedTurnId"], "turn-1");
+    let declined = stdin
+        .iter()
+        .position(|line| line["id"] == 9 && line.get("method").is_none())
+        .unwrap();
+    assert!(
+        steered < declined,
+        "the message goes before the question is declined"
+    );
+    assert_eq!(stdin[declined]["result"], json!({"answers": {}}));
+    assert_eq!(
+        stdin
+            .iter()
+            .filter(|line| line["method"] == "turn/start")
+            .count(),
+        1,
+        "the message has no turn of its own"
+    );
+    assert!(
+        reply(&h.sessions, &h.id, "9", None).is_err(),
+        "the question is settled"
+    );
+    h.stop();
+}
+
+#[test]
+fn a_reply_codex_will_not_steer_in_leaves_the_question_open_and_waits_for_its_turn() {
+    let scenario = [
+        ready_scenario(),
+        take("turn-1"),
+        r#"say {"id":9,"method":"item/tool/requestUserInput","params":{"turnId":"turn-1","itemId":"q","isBlocking":true,"questions":[{"id":"colour","header":"Colour","question":"Which colour?","options":[{"label":"Red","description":""},{"label":"Blue","description":""}]}]}}"#.to_string(),
+        r#"expect "method":"turn/steer""#.into(),
+        r#"reply {"id":@ID@,"error":{"code":-32600,"message":"turn is not steerable"}}"#.into(),
+        r#"expect "id":9"#.into(),
+        done("turn-1", "completed"),
+        take("turn-2"),
+        done("turn-2", "completed"),
+        "drain".into(),
+    ]
+    .join("\n");
+    let h = start("question-not-steered", &scenario);
+    h.until_type("ready");
+    h.send("ask me");
+    h.until_type("questionAsked");
+    let message = uuid::Uuid::new_v4().to_string();
+    reply_in_chat(
+        &h.sessions,
+        &h.id,
+        &["9".to_string()],
+        &message,
+        "Green, and make it bold",
+        &[],
+    )
+    .unwrap();
+    h.until(|e| e["type"] == "notice");
+    reply(&h.sessions, &h.id, "9", Some(&[vec!["Red".into()]])).unwrap();
+    let events = h.until(|e| {
+        e["type"] == "turnStarted"
+            && e["messages"]
+                .as_array()
+                .is_some_and(|named| named.iter().any(|m| m == message.as_str()))
+    });
+    let answered: Vec<&Value> = events.iter().filter(|e| e["type"] == "answered").collect();
+    assert_eq!(answered.len(), 1, "answered once, from the card");
+    assert!(answered[0].get("inChat").is_none());
+    assert_eq!(answered[0]["answers"], json!([["Red"]]));
+    let stdin = h.stdin();
+    let replies: Vec<&Value> = stdin
+        .iter()
+        .filter(|line| line["id"] == 9 && line.get("method").is_none())
+        .collect();
+    assert_eq!(replies.len(), 1, "the question is not declined");
+    assert_eq!(
+        replies[0]["result"],
+        json!({"answers": {"colour": {"answers": ["Red"]}}})
+    );
+    let turns: Vec<&Value> = stdin
+        .iter()
+        .filter(|line| line["method"] == "turn/start")
+        .collect();
+    assert_eq!(turns.len(), 2, "the message waits for a turn of its own");
+    assert_eq!(turns[1]["params"]["clientUserMessageId"], message.as_str());
+    h.until_type("turnEnded");
+    h.stop();
+}
+
+#[test]
 fn an_interrupt_ends_the_turn_and_the_core_closes_what_was_open() {
     let scenario = [
         ready_scenario(),

@@ -1239,6 +1239,14 @@ pub trait Driver: Send {
         Err("the agent takes no message in place of an answer".into())
     }
 
+    /// For an agent that takes no message while a turn runs, whether a
+    /// message steered into the turn may settle the questions the turn
+    /// waits on with [`Driver::reply_in_chat`], so that the turn goes on
+    /// with the message in it.
+    fn steers_replies(&self) -> bool {
+        false
+    }
+
     /// How a control request goes.
     fn control(&mut self, control: &Control) -> Result<Sending, String>;
 
@@ -2272,6 +2280,10 @@ struct Machine {
     /// until the agent takes each or will not: one it will not take is
     /// held again.
     steered: Vec<Held>,
+    /// The questions a message steered into the running turn answers in
+    /// place of an answer, by the message: settled once the agent takes
+    /// the message, and left open where it does not.
+    replying: HashMap<String, Vec<String>>,
     /// The message last handed over to such an agent, until the agent
     /// names it in a turn or drops it, or the core gives up on it. Nothing
     /// more is handed over before.
@@ -2323,6 +2335,7 @@ impl Machine {
             tracker: Tracker::default(),
             held: VecDeque::new(),
             steered: Vec::new(),
+            replying: HashMap::new(),
             handed: None,
             handovers: None,
             replies: HashMap::new(),
@@ -2354,6 +2367,22 @@ impl Machine {
     /// Whether a message of the user's waits, a command not being one.
     fn holds_message(&self) -> bool {
         self.held.iter().any(|held| !held.command)
+    }
+
+    /// Whether a message that answers the questions `replying` in place of
+    /// an answer goes into the running turn: the agent steers such a reply,
+    /// the turn waits on those questions and nothing else, and no command
+    /// of the user's, record or compaction comes before the message.
+    fn steers_reply(&self, replying: &[String]) -> bool {
+        self.driver.steers_replies()
+            && self.tracker.turn
+            && !self.tracker.compacting
+            && self.commanding().is_none()
+            && !self.driver.recording()
+            && !self.tracker.asking.is_empty()
+            && self.tracker.asking.iter().all(|asked| {
+                matches!(asked, Event::QuestionAsked { request, .. } if replying.contains(request))
+            })
     }
 
     /// Whether a command of the user's runs or waits.
@@ -2495,7 +2524,18 @@ impl Live {
             let _ = self.enqueue(line);
         }
         let mut out = Vec::new();
+        let mut taken = Vec::new();
         for event in reading.events {
+            if let Event::Message {
+                message,
+                state: MessageState::Taken,
+                ..
+            } = &event
+            {
+                if let Some(requests) = machine.replying.remove(message) {
+                    taken.push((message.clone(), requests));
+                }
+            }
             if let Event::Ready { session_id, .. } = &event {
                 if let Some(ready) = machine.ready.take() {
                     let _ = ready.send(());
@@ -2523,6 +2563,22 @@ impl Live {
             machine.tracker.observe(bounded(event), &mut out);
         }
         self.unsteer(machine, reading.unsteered, &mut out);
+        // A reply the agent took settles its questions; one it would not
+        // take, or that went otherwise, leaves them open.
+        for (message, requests) in taken {
+            let (answered, _) = settle_in_chat(self, machine, &requests, &message);
+            for answered in answered {
+                machine.tracker.observe(answered, &mut out);
+            }
+        }
+        let steered: Vec<String> = machine
+            .steered
+            .iter()
+            .map(|held| held.message.clone())
+            .collect();
+        machine
+            .replying
+            .retain(|message, _| steered.contains(message));
         if let Some((kind, message)) = reading.fatal {
             // Said once, as `abandon` does, and ended as `stop` ends it:
             // stdin closes once what is queued has gone, and an agent still
@@ -3066,6 +3122,7 @@ impl Live {
         match steered {
             Some(at) => {
                 machine.steered.remove(at);
+                machine.replying.remove(message);
             }
             None if machine.handed.as_deref() == Some(message) => machine.handed = None,
             None => return,
@@ -3860,7 +3917,20 @@ fn deliver(
         let mut answered = Vec::new();
         let went = if hold {
             machine.hold(message, text, images, false);
-            None
+            // An agent that steers a reply into the turn waiting on the
+            // questions takes the message there; the questions are settled
+            // once it says it took it.
+            if holding && machine.steers_reply(replying) {
+                let went = live.steer(&mut machine).ok();
+                if machine.steered.iter().any(|held| held.message == message) {
+                    machine
+                        .replying
+                        .insert(message.to_string(), replying.to_vec());
+                }
+                went
+            } else {
+                None
+            }
         } else {
             let sent = machine
                 .driver
@@ -3871,29 +3941,9 @@ fn deliver(
                     if holding {
                         machine.hand(message.to_string());
                     }
-                    let mut last = went;
-                    for request in replying {
-                        if machine.tracker.questions(request).is_none() {
-                            continue;
-                        }
-                        let Some(went) = machine
-                            .driver
-                            .reply_in_chat(request)
-                            .ok()
-                            .and_then(|line| live.enqueue(line).ok())
-                        else {
-                            continue;
-                        };
-                        last = went;
-                        answered.push(Event::Answered {
-                            request: request.clone(),
-                            choice: Choice::Allow,
-                            answers: None,
-                            message: None,
-                            in_chat: Some(message.to_string()),
-                        });
-                    }
-                    Some(last)
+                    let (settled, last) = settle_in_chat(&live, &mut machine, replying, message);
+                    answered = settled;
+                    Some(last.unwrap_or(went))
                 }
                 Err(error) => {
                     machine.tracker.refused(message);
@@ -3928,6 +3978,42 @@ fn deliver(
         Some(went) => live.written(went),
         None => Ok(()),
     }
+}
+
+/// Settles each of the questions `requests` still open with the user's
+/// message `message`, which the agent has or takes before them, in place
+/// of an answer. Hands back the answers to tell, and where to hear the
+/// last line went where one did.
+fn settle_in_chat(
+    live: &Live,
+    machine: &mut Machine,
+    requests: &[String],
+    message: &str,
+) -> (Vec<Event>, Option<Receiver<Result<(), String>>>) {
+    let mut answered = Vec::new();
+    let mut last = None;
+    for request in requests {
+        if machine.tracker.questions(request).is_none() {
+            continue;
+        }
+        let Some(went) = machine
+            .driver
+            .reply_in_chat(request)
+            .ok()
+            .and_then(|line| live.enqueue(line).ok())
+        else {
+            continue;
+        };
+        last = Some(went);
+        answered.push(Event::Answered {
+            request: request.clone(),
+            choice: Choice::Allow,
+            answers: None,
+            message: None,
+            in_chat: Some(message.to_string()),
+        });
+    }
+    (answered, last)
 }
 
 /// Runs a command the user typed, `text`, under `command`, the id the
@@ -5240,6 +5326,8 @@ pub(crate) mod tests {
         due: bool,
         /// Whether it takes a message in place of an answer to a question.
         chats: bool,
+        /// Whether a message steered into a turn settles its questions.
+        steers: bool,
     }
 
     fn fake() -> Box<Fake> {
@@ -5250,6 +5338,7 @@ pub(crate) mod tests {
             recording: None,
             due: false,
             chats: false,
+            steers: false,
         })
     }
 
@@ -5477,6 +5566,10 @@ pub(crate) mod tests {
             } else {
                 Err("takes none".into())
             }
+        }
+
+        fn steers_replies(&self) -> bool {
+            self.steers
         }
 
         fn control(&mut self, control: &Control) -> Result<Sending, String> {
@@ -6414,6 +6507,183 @@ pub(crate) mod tests {
         )
         .unwrap();
         assert_eq!(bench.next(), None, "held while the turn runs");
+        assert!(bench
+            .events()
+            .iter()
+            .all(|event| event["type"] != "answered"));
+        reply(&bench.sessions, "int-bench", "q1", None).unwrap();
+        assert_eq!(bench.next().as_deref(), Some("reply q1"));
+    }
+
+    /// A bench whose agent steers a reply into its turn, with a turn
+    /// running for M1 that waits on the questions `asked`.
+    fn steering(asked: &[&str]) -> Bench {
+        steering_with(asked, fake())
+    }
+
+    fn steering_with(asked: &[&str], mut driver: Box<Fake>) -> Bench {
+        driver.chats = true;
+        driver.steers = true;
+        let bench = Bench::new(driver);
+        bench.send(M1, "ask me");
+        assert!(bench.next().is_some());
+        bench.live.take(&format!("start {M1}"));
+        for request in asked {
+            bench.live.take(&format!("question {request}"));
+        }
+        bench
+    }
+
+    fn answered(bench: &Bench) -> Vec<Value> {
+        bench
+            .events()
+            .into_iter()
+            .filter(|event| event["type"] == "answered")
+            .collect()
+    }
+
+    #[test]
+    fn a_message_steered_into_a_turn_waiting_on_a_question_settles_it_once_taken() {
+        let bench = steering(&["q1"]);
+        reply_in_chat(
+            &bench.sessions,
+            "int-bench",
+            &["q1".to_string()],
+            M2,
+            "use the default",
+            &[],
+        )
+        .unwrap();
+        assert_eq!(
+            bench.next().as_deref(),
+            Some(format!("steer {M2} use the default").as_str())
+        );
+        assert_eq!(bench.next(), None, "settled only once the agent takes it");
+        assert!(answered(&bench).is_empty());
+        bench.live.take(&format!("took {M2}"));
+        assert_eq!(bench.next().as_deref(), Some("chat q1"));
+        let answered = answered(&bench);
+        assert_eq!(answered.len(), 1);
+        assert_eq!(answered[0]["inChat"], M2);
+    }
+
+    #[test]
+    fn a_message_steered_in_settles_both_of_two_questions_it_names() {
+        let bench = steering(&["q1", "q2"]);
+        reply_in_chat(
+            &bench.sessions,
+            "int-bench",
+            &["q1".to_string(), "q2".to_string()],
+            M2,
+            "red, and small",
+            &[],
+        )
+        .unwrap();
+        assert_eq!(
+            bench.next().as_deref(),
+            Some(format!("steer {M2} red, and small").as_str())
+        );
+        bench.live.take(&format!("took {M2}"));
+        assert_eq!(bench.next().as_deref(), Some("chat q1"));
+        assert_eq!(bench.next().as_deref(), Some("chat q2"));
+        let answered = answered(&bench);
+        assert_eq!(
+            answered
+                .iter()
+                .map(|e| (
+                    e["request"].as_str().unwrap(),
+                    e["inChat"].as_str().unwrap()
+                ))
+                .collect::<Vec<_>>(),
+            vec![("q1", M2), ("q2", M2)]
+        );
+    }
+
+    #[test]
+    fn a_steered_reply_the_agent_will_not_take_leaves_the_question_open() {
+        let bench = steering(&["q1"]);
+        reply_in_chat(
+            &bench.sessions,
+            "int-bench",
+            &["q1".to_string()],
+            M2,
+            "use the default",
+            &[],
+        )
+        .unwrap();
+        assert!(bench.next().is_some());
+        bench.live.take(&format!("unsteer {M2}"));
+        assert_eq!(bench.next(), None, "nothing settles the question");
+        assert!(answered(&bench).is_empty());
+        assert!(bench
+            .events()
+            .iter()
+            .any(|event| event["message"] == M2 && event["state"] == "queued"));
+        reply(&bench.sessions, "int-bench", "q1", None).unwrap();
+        assert_eq!(bench.next().as_deref(), Some("reply q1"));
+    }
+
+    #[test]
+    fn a_reply_that_cannot_be_steered_leaves_the_question_open_though_one_before_it_goes() {
+        let bench = steering(&[]);
+        bench.send(M2, "also add tests");
+        bench.live.take("question q1");
+        reply_in_chat(
+            &bench.sessions,
+            "int-bench",
+            &["q1".to_string()],
+            M3,
+            "bad",
+            &[],
+        )
+        .unwrap();
+        assert_eq!(
+            bench.next().as_deref(),
+            Some(format!("steer {M2} also add tests").as_str())
+        );
+        bench.live.take(&format!("took {M2}"));
+        assert_eq!(bench.next(), None, "nothing settles the question");
+        assert!(answered(&bench).is_empty());
+    }
+
+    #[test]
+    fn a_reply_waits_behind_a_command_and_leaves_the_question_open() {
+        let bench = steering_with(&["q1"], runner());
+        run_command(&bench, C1, "sleep 9").unwrap();
+        reply_in_chat(
+            &bench.sessions,
+            "int-bench",
+            &["q1".to_string()],
+            M2,
+            "use the default",
+            &[],
+        )
+        .unwrap();
+        assert_eq!(bench.next(), None, "held behind the command");
+        assert!(answered(&bench).is_empty());
+    }
+
+    #[test]
+    fn a_message_steered_in_waits_while_the_turn_waits_on_more_than_it_answers() {
+        let mut driver = fake();
+        driver.chats = true;
+        driver.steers = true;
+        let bench = Bench::new(driver);
+        bench.send(M1, "ask me");
+        assert!(bench.next().is_some());
+        bench.live.take(&format!("start {M1}"));
+        bench.live.take("question q1");
+        bench.live.take("question q2");
+        reply_in_chat(
+            &bench.sessions,
+            "int-bench",
+            &["q1".to_string()],
+            M2,
+            "use the default",
+            &[],
+        )
+        .unwrap();
+        assert_eq!(bench.next(), None, "held while q2 waits");
         assert!(bench
             .events()
             .iter()

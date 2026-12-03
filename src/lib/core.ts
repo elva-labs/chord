@@ -80,7 +80,9 @@ export interface HarnessCaps {
       cache for as long as Chord says. */
   compactsAtFigure: boolean;
   /** A message the user sends while a conversation waits on a question of
-      its own settles the question, and is read in that turn. */
+      its own settles the question, and is read in that turn. One that
+      steers messages into a running turn takes it so only while the turn
+      waits on nothing but the questions it answers. */
   messageClosesQuestions: boolean;
   /** Its record of a conversation names the model each turn ran on. */
   turnModels: boolean;

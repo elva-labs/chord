@@ -137,9 +137,14 @@ export interface FakeIntegrated {
   start(options: IntegratedStartOptions): IntegratedStarted;
   trust(options: IntegratedTrustOptions): void;
   /** With `answering`, each question named that is open in a session
-      that is neither holding nor shaped as Codex is settled by the message,
-      in place of an answer, right after it is sent, as the core does for
-      Claude Code. */
+      whose harness takes a message in place of an answer and interrupts to
+      send now, and that is not holding, is settled by the message right
+      after it is sent, as the core does for Claude Code. In one whose
+      harness steers instead, with a running turn that waits on those
+      questions alone, no command of the user's waiting or running and no
+      record of one on its way, the waiting messages are steered into the
+      turn, and the questions are settled once they are taken, as the core
+      does for Codex. */
   send(
     id: string,
     message: string,
@@ -460,6 +465,9 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
     compactAsked: boolean;
     held: Held[];
     handed: string | null;
+    /** Codex has the record of a command the agent offered on its way:
+        the turn that reads it has not started. */
+    recording: boolean;
     /** The commands that wait or run, in the order sent, each as it last
         went out, a running one with its output so far. */
     ran: Map<string, Ran>;
@@ -530,7 +538,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
     commands: false,
     compactsWhenAsked: true,
     compactsAtFigure: false,
-    messageClosesQuestions: false,
+    messageClosesQuestions: true,
     turnModels: false,
     sendNow: "steers",
     turnUsage: false,
@@ -863,10 +871,21 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
       };
       session.told.set(message, told);
       fake.emit(id, told);
-      // A message settles a question Claude Code asked.
-      if (!options.holding && session.agent === "claude-code")
+      // A message settles a question at once, or once it is steered into a
+      // turn that waits on nothing else.
+      const settles = (request: string) => session.asked.get(request)?.kind === "question";
+      const steers =
+        session.caps.messageClosesQuestions &&
+        session.caps.sendNow === "steers" &&
+        session.turn &&
+        !session.compacting &&
+        session.ran.size === 0 &&
+        !session.recording &&
+        session.asked.size > 0 &&
+        [...session.asked.keys()].every((request) => answering.includes(request) && settles(request));
+      const settle = () => {
         for (const request of answering)
-          if (session.asked.get(request)?.kind === "question")
+          if (settles(request))
             fake.emit(id, {
               type: "answered",
               request,
@@ -875,6 +894,14 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
               message: null,
               inChat: message,
             });
+      };
+      if (steers) {
+        const steered = [...session.pending];
+        later(() => {
+          for (const taken of steered) fake.emit(id, { ...movedOn(taken, "taken"), error: null });
+          settle();
+        });
+      } else if (!options.holding && session.caps.messageClosesQuestions && session.caps.sendNow !== "steers") settle();
     },
 
     interrupt(id) {
@@ -980,6 +1007,12 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
       const ran = sessions.get(id)?.ran.get(command);
       if (ran?.state !== "running") throw new Error("that command is not running");
       const state = finishOptions.state ?? "done";
+      const session = sessions.get(id)!;
+      if (
+        session.agent === "codex" &&
+        fake.calls.some((call) => call.method === "run" && call.command === command && call.offered)
+      )
+        session.recording = true;
       fake.emit(id, {
         ...ran,
         state,
@@ -1294,6 +1327,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
           if (session.ready !== null) session.ready = { ...session.ready, commands: body.commands };
           break;
         case "turnStarted": {
+          session.recording = false;
           const messages = body.messages.filter((m) => session.pending.includes(m));
           if (session.turn) {
             for (const message of messages)
@@ -1696,6 +1730,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
       held: [],
       handed: null,
       ran: new Map(),
+      recording: false,
       state: null,
       ended: false,
       limits: null,

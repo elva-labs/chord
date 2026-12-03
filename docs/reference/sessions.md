@@ -1041,8 +1041,13 @@ settles every question of the agent's own that is open. A question a
 subagent asked stays, as a permission request or a plan waiting for
 approval does, and the message waits behind it until it is answered. A
 slash command, or a message another session or a plugin sends, answers
-no question. Codex takes no message in place of an answer, so with Codex
-the question stays and the message waits for the turn to end. A
+no question. With Codex the message goes into the running turn when the
+turn waits on nothing but the questions the message answers, and the
+question closes once Codex takes the message. While the turn also waits
+on a permission, or Codex will not take the message into the turn, the
+question stays and the message waits for the turn to end. Antigravity
+takes no message in place of an answer: its question stays and the
+message waits for the turn to end. A
 permission the agent withdraws before it is answered says so on the step
 that asked for it, or where no step is known in a note that says what it
 was for, as a question that settles itself does. When the dock goes by

@@ -92,7 +92,9 @@ pub struct Caps {
     /// cache for as long as Chord says.
     pub compacts_at_figure: bool,
     /// A message the user sends while a conversation waits on a question
-    /// of its own settles the question, and is read in that turn.
+    /// of its own settles the question, and is read in that turn. One that
+    /// steers messages into a running turn takes it so only while the turn
+    /// waits on nothing but the questions it answers.
     pub message_closes_questions: bool,
     /// Its record of a conversation names the model each turn ran on.
     pub turn_models: bool,
@@ -1609,7 +1611,7 @@ pub static CODEX_HARNESS: Harness = Harness {
         commands: false,
         compacts_when_asked: true,
         compacts_at_figure: false,
-        message_closes_questions: false,
+        message_closes_questions: true,
         turn_models: false,
         send_now: SendNow::Steers,
         turn_usage: false,

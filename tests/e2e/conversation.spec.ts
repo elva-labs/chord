@@ -1115,6 +1115,52 @@ test.describe("a session of an agent shaped as Codex is", () => {
     await expect(page.getByTestId("composer-input")).toHaveValue("Refactor the scan");
   });
 
+  test("taking a message sent from the composer into its turn as the reply to a question, and closing it", async ({ page }) => {
+    await openCodex(page);
+    await page.getByTestId("composer-input").fill("style it");
+    await page.keyboard.press("Enter");
+    await agent(
+      page,
+      `f.startTurn("${H}");
+       f.question("${H}", [{ header: "Colour", question: "Which colour?", options: [{ label: "Red", description: null }, { label: "Blue", description: null }], multiple: false }]);`,
+    );
+    await expect(page.getByTestId("question-dock")).toBeVisible();
+    const input = page.getByTestId("composer-input");
+    await input.fill("Green, and make it bold");
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("question-dock")).toHaveCount(0);
+    const replied = page.getByTestId("asked").getByText("You replied in a message instead.");
+    await expect(replied).toBeVisible();
+    expect((await replied.boundingBox())!.height).toBeGreaterThan(0);
+    // The turn takes the message: it does not wait for a turn of its own.
+    const sent = page.getByTestId("user-message").filter({ hasText: "Green, and make it bold" });
+    await expect(sent).toHaveAttribute("data-state", "taken");
+    await expect(page.getByTestId("message-waiting")).toHaveCount(0);
+    await expect(input).toBeFocused();
+    await expect(input).toHaveValue("");
+    const sends = (await calls(page)).filter((call) => call.method === "send");
+    expect(sends).toHaveLength(2);
+    expect(sends[1]).toMatchObject({ text: "Green, and make it bold", answering: [expect.any(String)] });
+    expect((await calls(page)).some((call) => call.method === "reply" || call.method === "sendNow")).toBe(false);
+  });
+
+  test("saying a lone digit sent with a question docked would close the question", async ({ page }) => {
+    await openCodex(page);
+    await page.getByTestId("composer-input").fill("go");
+    await page.keyboard.press("Enter");
+    await agent(
+      page,
+      `f.startTurn("${H}");
+       f.question("${H}", [{ header: "Stage", question: "Which stage?", options: [{ label: "dev", description: null }, { label: "prod", description: null }], multiple: false }]);`,
+    );
+    await page.keyboard.type("1");
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("composer-digit")).toContainText("as a message, not as an answer, and close the question");
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("question-dock")).toHaveCount(0);
+    await expect(page.getByTestId("asked")).toContainText("You replied in a message instead.");
+  });
+
   test("signed in with the agent's own command", async ({ page }) => {
     await openCodex(page);
     await agent(page, `f.emit("${H}", { type: "error", kind: "notLoggedIn", message: "Not logged in" }); f.end("${H}", false);`);

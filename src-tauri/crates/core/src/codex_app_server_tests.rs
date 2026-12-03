@@ -1403,6 +1403,27 @@ fn a_question_takes_options_words_and_secrets_and_a_reply_by_id() {
 }
 
 #[test]
+fn a_reply_in_the_chat_declines_the_question_with_no_answers() {
+    let mut driver = ready();
+    turn(&mut driver, M1);
+    assert!(driver.steers_replies());
+    assert!(driver.reply_in_chat("7").is_err(), "nothing asked");
+    events(
+        &mut driver,
+        &[server_request(
+            7,
+            "item/tool/requestUserInput",
+            json!({"turnId": "turn-1", "itemId": "q", "questions": [{"id": "colour", "header": "Colour", "question": "Which colour?",
+                   "options": [{"label": "Red", "description": ""}, {"label": "Blue", "description": ""}]}]}),
+        )],
+    );
+    let line: Value = serde_json::from_str(&driver.reply_in_chat("7").unwrap()).unwrap();
+    assert_eq!(line, json!({"id": 7, "result": {"answers": {}}}));
+    assert!(driver.reply_in_chat("7").is_err(), "settled once");
+    assert!(driver.reply("7", None).is_err(), "settled once");
+}
+
+#[test]
 fn requests_it_does_not_handle_are_refused_and_forms_declined() {
     let mut driver = ready();
     for (id, method) in [

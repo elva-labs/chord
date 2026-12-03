@@ -3631,6 +3631,26 @@ impl Driver for AppServer {
         Ok(line)
     }
 
+    /// Declines the question with no answers, which Codex takes as the
+    /// user not answering; the message steered into the turn just before
+    /// is read at the turn's next step.
+    fn reply_in_chat(&mut self, request: &str) -> Result<String, String> {
+        let asked = self
+            .asked
+            .get(request)
+            .ok_or("the agent is not waiting on that question")?;
+        if !matches!(asked.asking, Asking::Question { .. }) {
+            return Err("that request is a permission, answered with a choice".into());
+        }
+        self.reply(request, None)
+    }
+
+    /// A message steered into a turn waiting on a question is the user's
+    /// reply to it, so the question is declined after it.
+    fn steers_replies(&self) -> bool {
+        true
+    }
+
     fn control(&mut self, control: &Control) -> Result<Sending, String> {
         let local = |reply: Value, events: Vec<Event>| Ok(Sending::Local { reply, events });
         match control {
