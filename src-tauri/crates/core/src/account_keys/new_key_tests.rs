@@ -570,3 +570,85 @@ fn a_new_key_sent_twice_at_once_is_made_for_both() {
     assert_eq!(*beside.lock().unwrap(), Some(Ok(Settled::Made)));
     assert_new_key_taken(&here, &server, &keyed);
 }
+
+#[test]
+fn a_new_key_past_the_hourly_limit_stays_pending_until_the_next_hour() {
+    let (fake, server, keyed) = world();
+    let here = Machine::holder(2, "Studio", &fake, &server, &keyed);
+    let _mini = Machine::holder(3, "Mini", &fake, &server, &keyed);
+    for made in 0..5 {
+        make(&here.client, &plan_again(&here), &[], 2_000 + made).unwrap();
+    }
+    assert_eq!(here.record().trusted().unwrap().epoch, 6);
+
+    // The sixth in the hour is refused with when to try again, and kept.
+    let refused = make(&here.client, &plan_again(&here), &[], 2_100);
+    assert_eq!(
+        refused,
+        Err(Error::Api(api::Error::RateLimited {
+            retry_after: Some(std::time::Duration::from_secs(3_600 - 1_000)),
+        }))
+    );
+    let record = here.record();
+    assert_eq!(record.pending_rotation().unwrap().epoch_key.epoch(), 7);
+    assert_eq!(record.trusted().unwrap().epoch, 6);
+    drop(record);
+
+    // Sent again at a read in the same hour, it is refused again and
+    // still kept, with the keys it replaces held meanwhile.
+    assert_eq!(
+        ask(&here.api(&fake), &here.store, &account()),
+        Ok(Keys::Held)
+    );
+    assert!(here.record().pending_rotation().is_some());
+    let sent = |server: &Server| {
+        server
+            .state()
+            .calls
+            .iter()
+            .filter(|(_, path)| path.ends_with("account/keys/rotate"))
+            .count()
+    };
+    assert_eq!(sent(&server), 7);
+    assert_eq!(server.state().keys.as_ref().unwrap().keyring.latest, 6);
+
+    // In the next hour it lands.
+    server.state().now = 3_600;
+    assert_eq!(
+        ask(&here.api(&fake), &here.store, &account()),
+        Ok(Keys::Held)
+    );
+    let record = here.record();
+    assert!(record.pending_rotation().is_none());
+    assert_eq!(record.trusted().unwrap().epoch, 7);
+    assert_eq!(server.state().keys.as_ref().unwrap().keyring.latest, 7);
+}
+
+#[test]
+fn a_new_key_certifying_more_machines_than_the_account_has_is_refused() {
+    let (fake, server, keyed) = world();
+    let here = Machine::holder(2, "Studio", &fake, &server, &keyed);
+    let _mini = Machine::holder(3, "Mini", &fake, &server, &keyed);
+    let plan = plan(&here.client).unwrap();
+    // Mini is gone from the account by the time the key is sent, with the
+    // devices version as the plan read it.
+    server.state().devices.remove(&id(3));
+    assert_eq!(
+        make(&here.client, &plan, &[], 2_000),
+        Err(Error::Api(api::Error::DevicesChanged))
+    );
+    assert_eq!(here.record().trusted().unwrap().epoch, 1);
+}
+
+#[test]
+fn a_new_key_from_an_epoch_the_account_left_is_refused_as_changed() {
+    let (fake, server, keyed) = world();
+    let here = Machine::holder(2, "Studio", &fake, &server, &keyed);
+    let plan = plan(&here.client).unwrap();
+    server.state().keys.as_mut().unwrap().keyring.latest = 2;
+    assert_eq!(
+        make(&here.client, &plan, &[], 2_000),
+        Err(Error::Api(api::Error::DevicesChanged))
+    );
+    assert_eq!(here.record().trusted().unwrap().epoch, 1);
+}
