@@ -282,8 +282,7 @@ impl Joiner {
         );
         let xwing_secret = Zeroizing::new(
             self.xwing
-                .decapsulate(&x_wing::Ciphertext::from(*answer.enc.as_bytes()))
-                .0,
+                .decapsulate(&x_wing::Ciphertext::from(*answer.enc.as_bytes())),
         );
         let key = self.ids.seal_key(&spake_key, &xwing_secret[..]);
 
@@ -355,7 +354,7 @@ pub(crate) fn approve_with(
     );
     let spake_key = Zeroizing::new(spake.finish(msg_a).map_err(|_| PairingError::BadMessage)?);
     let (enc, xwing_secret) = recipient.encapsulate_with_rng(rng);
-    let xwing_secret = Zeroizing::new(xwing_secret.0);
+    let xwing_secret = Zeroizing::new(xwing_secret);
     let key = ids.seal_key(&spake_key, &xwing_secret[..]);
 
     let nonce: [u8; NONCE] = rng::bytes(rng);
