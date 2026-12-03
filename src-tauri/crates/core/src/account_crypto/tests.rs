@@ -1896,6 +1896,29 @@ fn computed_vectors() -> Value {
     )
     .unwrap();
     assert!(rng.is_empty());
+    // Signatures that must be refused, each over the statement's bytes.
+    let statement = &rotation.request.statement;
+    let mut other_statement = statement.clone();
+    other_statement.created += 1;
+    other_statement.signature = secrets.ask.sign_with(
+        &mut Fixed::new(&statement_rnd),
+        &other_statement.signing_bytes(),
+    );
+    let mut statement_ed25519_corrupted = statement.signature.clone();
+    statement_ed25519_corrupted.ed25519.0[0] ^= 1;
+    let mut statement_ml_dsa_corrupted = statement.signature.clone();
+    statement_ml_dsa_corrupted.ml_dsa_65.0[0] ^= 1;
+    let mut statement_ed25519_swapped = statement.signature.clone();
+    statement_ed25519_swapped.ed25519 = other_statement.signature.ed25519;
+    let mut statement_ml_dsa_swapped = statement.signature.clone();
+    statement_ml_dsa_swapped.ml_dsa_65 = other_statement.signature.ml_dsa_65;
+    let mut statement_malformed_hint = statement.signature.clone();
+    *statement_malformed_hint.ml_dsa_65.0.last_mut().unwrap() = 0xff;
+    let mut statement_v1_bytes = statement.signing_bytes();
+    statement_v1_bytes[4 + 13] = b'1';
+    let statement_v1_signature = secrets
+        .ask
+        .sign_with(&mut Fixed::new(&statement_rnd), &statement_v1_bytes);
 
     // A pairing with both sides' random values written down.
     let code_draw = 482_913u32.to_le_bytes();
@@ -2022,6 +2045,14 @@ fn computed_vectors() -> Value {
             "new_aspk": signing_key_json(&rotation.secrets.aspk()),
             "statement_signing_bytes": h(rotation.request.statement.signing_bytes()),
             "statement_signature": signature_json(&rotation.request.statement.signature),
+            "statement_refused": {
+                "ed25519_corrupted": signature_json(&statement_ed25519_corrupted),
+                "ml_dsa_corrupted": signature_json(&statement_ml_dsa_corrupted),
+                "ed25519_from_another_statement": signature_json(&statement_ed25519_swapped),
+                "ml_dsa_from_another_statement": signature_json(&statement_ml_dsa_swapped),
+                "ml_dsa_malformed_hint": signature_json(&statement_malformed_hint),
+                "over_v1_signing_bytes": signature_json(&statement_v1_signature),
+            },
             "keyring_wrapped": h(rotation.request.keyring.wrapped.as_slice()),
             "certificate_signatures": rotation.request.certificates.iter()
                 .map(|c| signature_json(&c.signature)).collect::<Vec<_>>(),
@@ -2141,6 +2172,38 @@ fn pinned_vectors_open() {
         }
         assert_eq!(
             verify_hybrid(&aspk, &bytes, &signature(&["device", "refused", name])),
+            Err(Error::Signature),
+            "{name}"
+        );
+    }
+
+    // The statement verifies against the same ASPK, the one it rotates
+    // from, and every refused signature beside it does not.
+    let bytes = get(&["rotation", "statement_signing_bytes"]);
+    assert_eq!(
+        verify_hybrid(
+            &aspk,
+            &bytes,
+            &signature(&["rotation", "statement_signature"])
+        ),
+        Ok(())
+    );
+    let refused = pinned["rotation"]["statement_refused"].as_object().unwrap();
+    assert_eq!(refused.len(), 6);
+    for name in refused.keys() {
+        let path = ["rotation", "statement_refused", name];
+        let mut bytes = bytes.clone();
+        if name == "over_v1_signing_bytes" {
+            bytes[4 + 13] = b'1';
+            assert_eq!(
+                verify_hybrid(&aspk, &bytes, &signature(&path)),
+                Ok(()),
+                "the v1 signature is valid over the v1 bytes"
+            );
+            bytes[4 + 13] = b'2';
+        }
+        assert_eq!(
+            verify_hybrid(&aspk, &bytes, &signature(&path)),
             Err(Error::Signature),
             "{name}"
         );
