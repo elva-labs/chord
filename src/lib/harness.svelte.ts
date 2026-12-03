@@ -86,7 +86,8 @@ export function harnessProfile(id: HarnessId): HarnessProfile {
     safe side of each capability. It is driven by nothing it would need to
     know of the harness, offers nothing it might not have, claims no title
     as the user's own, and knows no mode of its terminal, so a start from
-    it is asked about. */
+    it is asked about. Its terminal is hung up on unpressed, and it is never
+    taken for cold. */
 const UNDESCRIBED: HarnessCaps = {
   resumable: false,
   titles: false,
@@ -114,6 +115,11 @@ const UNDESCRIBED: HarnessCaps = {
   sendNow: "interrupts",
   turnUsage: false,
   forgetsInstructions: false,
+  drawsTurnBullets: false,
+  quitPresses: 0,
+  asksBeforeStart: false,
+  coldAfterMinutes: null,
+  startedColdAfterMinutes: null,
 };
 
 /** What a harness can do, as the core describes it, which is what the

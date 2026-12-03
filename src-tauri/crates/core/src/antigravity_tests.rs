@@ -195,6 +195,7 @@ fn it_is_described_and_found_by_its_id() {
     assert!(caps.integrated && caps.acp && caps.titles && !caps.title_from_terminal);
     assert!(caps.turn_models);
     assert_eq!(caps.send_now, crate::adapter::SendNow::Steers);
+    assert_eq!(caps.cold_after_minutes, None);
     assert!(!adapter.harness().takes_account_dir());
 }
 

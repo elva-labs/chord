@@ -167,6 +167,9 @@ pub(crate) const ANTIGRAVITY_MODES: &[PermissionMode] = &[
 ///   caller gives it, and the user's own default runs otherwise.
 /// - A resumed session is given a workflow's instructions again with its
 ///   first prompt, so `forgets_instructions` is false.
+/// - Its terminal draws no bullet Chord knows, is hung up on rather than
+///   pressed to quit, and no lifetime of its prompt cache is known, so it
+///   is never taken for cold.
 pub static ANTIGRAVITY_HARNESS: Harness = Harness {
     id: "antigravity",
     product: "Antigravity CLI",
