@@ -395,17 +395,20 @@ fn end_tree(child: &mut Child) {
     let _ = child.wait();
 }
 
-/// The last line that is not blank the command wrote, to its output or
-/// its errors, read on threads of their own.
+/// The last line that is not blank the command wrote to its errors, or
+/// to its output when it wrote none there, read on threads of their own.
+/// The two are read apart, so which of them wrote last is not known; what
+/// a failing command says of why is on its errors.
 struct LastLine {
-    line: Arc<Mutex<Option<String>>>,
+    /// The last line of the output, then of the errors.
+    lines: [Arc<Mutex<Option<String>>>; 2],
     done: mpsc::Receiver<()>,
     readers: usize,
 }
 
 impl LastLine {
     fn read(child: &mut Child) -> Self {
-        let line = Arc::new(Mutex::new(None));
+        let lines: [Arc<Mutex<Option<String>>>; 2] = Default::default();
         let (sender, done) = mpsc::channel();
         let mut readers = 0;
         let streams: [Option<Box<dyn Read + Send>>; 2] = [
@@ -418,9 +421,10 @@ impl LastLine {
                 .take()
                 .map(|s| Box::new(s) as Box<dyn Read + Send>),
         ];
-        for stream in streams.into_iter().flatten() {
+        for (stream, line) in streams.into_iter().zip(&lines) {
+            let Some(stream) = stream else { continue };
             readers += 1;
-            let line = Arc::clone(&line);
+            let line = Arc::clone(line);
             let sender = sender.clone();
             std::thread::spawn(move || {
                 for read in BufReader::new(stream).lines() {
@@ -434,7 +438,7 @@ impl LastLine {
             });
         }
         Self {
-            line,
+            lines,
             done,
             readers,
         }
@@ -450,7 +454,11 @@ impl LastLine {
                 break;
             }
         }
-        self.line.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        let [output, errors] = &self.lines;
+        let read = |line: &Arc<Mutex<Option<String>>>| {
+            line.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        };
+        read(errors).or_else(|| read(output))
     }
 }
 
@@ -535,6 +543,12 @@ mod tests {
     fn waiting(sign_ins: &SignIns, slot: &str) -> usize {
         let runs = sign_ins.runs.lock().unwrap();
         runs.get(slot).map_or(0, |run| run.lock().ids.len())
+    }
+
+    /// Whether the sign-in has written the pid of what it waits with:
+    /// the file is made before the pid is in it.
+    fn wrote_pid(dir: &Path) -> bool {
+        std::fs::read_to_string(dir.join("pid")).is_ok_and(|pid| pid.trim().parse::<i32>().is_ok())
     }
 
     fn gone(pid_file: &Path) -> bool {
@@ -631,7 +645,7 @@ mod tests {
         let dir = home.join(".f");
         let sign_ins = Arc::new(SignIns::default());
         let run = request(&sign_ins, "a", &FAKE, &dir, &home, &env);
-        until("the sign-in never started", || dir.join("pid").exists());
+        until("the sign-in never started", || wrote_pid(&dir));
         let started = Instant::now();
         assert!(sign_ins.cancel("a"));
         assert_eq!(run.join().unwrap(), Ok(Outcome::Cancelled));
@@ -681,7 +695,7 @@ mod tests {
         let slot = slot(&FAKE, &dir);
         let sign_ins = Arc::new(SignIns::default());
         let first = request(&sign_ins, "a", &FAKE, &dir, &home, &env);
-        until("the first never started", || dir.join("pid").exists());
+        until("the first never started", || wrote_pid(&dir));
         let second = request(&sign_ins, "b", &FAKE, &dir, &home, &env);
         until("the second never joined", || waiting(&sign_ins, &slot) == 2);
         std::fs::write(dir.join("go"), "").unwrap();
@@ -702,7 +716,7 @@ mod tests {
         let slot = slot(&FAKE, &dir);
         let sign_ins = Arc::new(SignIns::default());
         let first = request(&sign_ins, "a", &FAKE, &dir, &home, &env);
-        until("the first never started", || dir.join("pid").exists());
+        until("the first never started", || wrote_pid(&dir));
         let second = request(&sign_ins, "b", &FAKE, &dir, &home, &env);
         until("the second never joined", || waiting(&sign_ins, &slot) == 2);
         assert!(sign_ins.cancel("a"));
@@ -721,7 +735,7 @@ mod tests {
         let work_run = request(&sign_ins, "a", &FAKE, &work, &home, &env);
         let own_run = request(&sign_ins, "b", &FAKE, &own, &home, &env);
         until("both accounts sign in", || {
-            work.join("pid").exists() && own.join("pid").exists()
+            wrote_pid(&work) && wrote_pid(&own)
         });
         std::fs::write(work.join("go"), "").unwrap();
         std::fs::write(own.join("go"), "").unwrap();
@@ -731,9 +745,7 @@ mod tests {
 
         let (codex_work, codex_own) = (home.join(".cw"), home.join(".co"));
         let first = request(&sign_ins, "c", &ONE_AT_A_TIME, &codex_work, &home, &env);
-        until("the first never started", || {
-            codex_work.join("pid").exists()
-        });
+        until("the first never started", || wrote_pid(&codex_work));
         assert_eq!(
             sign_ins.run("d", &ONE_AT_A_TIME, Some(&codex_own), &home, &env),
             Err("Fake CLI is signing in another account. Finish or cancel that first.".into())
@@ -750,7 +762,7 @@ mod tests {
         let dir = home.join(".f");
         let sign_ins = Arc::new(SignIns::default());
         let run = request(&sign_ins, "a", &FAKE, &dir, &home, &env);
-        until("the sign-in never started", || dir.join("pid").exists());
+        until("the sign-in never started", || wrote_pid(&dir));
         sign_ins.cancel_all();
         assert_eq!(run.join().unwrap(), Ok(Outcome::Cancelled));
         assert!(sign_ins.runs.lock().unwrap().is_empty(), "waited for it");
