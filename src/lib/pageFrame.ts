@@ -4,13 +4,13 @@
  *
  * The page sits in a frame inside a frame, both sandboxed with scripts
  * allowed and nothing else, so neither has an origin, storage, forms,
- * popups or a way to navigate anything above it. The outer frame holds
- * only the inner one, under a policy whose `frame-src 'none'` stops the
- * page navigating its own frame anywhere: a policy binds the frames inside
- * a document, never the document's own frame, and the window itself has
- * none. Both documents carry the same policy: nothing from the network,
- * and of files only those in the page's own folder, which the app serves
- * at the page's base address under a token for that page.
+ * popups or a way to navigate anything above it. A policy's `frame-src`
+ * binds the frames inside a document, so the outer frame, which holds only
+ * the inner one, stops the page navigating its own frame anywhere, and the
+ * window's `frame-src 'none'` stops the outer frame navigating. Both
+ * frames' documents carry the same policy: nothing from the network, and
+ * of files only those in the page's own folder, which the app serves at
+ * the page's base address under a token for that page.
  *
  * A line of script put in front of the page reports its height, catches
  * a click on a link, and tells the window what did not load, so the
