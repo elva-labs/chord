@@ -203,7 +203,7 @@ pub fn make(client: &Client, plan: &Plan, take_out: &[Id], now: u64) -> Result<(
         return Err(not_held());
     }
     let key = record.key().ok_or_else(not_held)?;
-    let trusted = *record.trusted().ok_or_else(not_held)?;
+    let trusted = record.trusted().ok_or_else(not_held)?.clone();
     let keys = record.epoch_keys().ok_or_else(not_held)?;
     let made = rotation::rotate(
         &confirmed,
@@ -544,7 +544,7 @@ pub(super) fn take_up(
     if end.epoch <= trusted.epoch {
         return Ok(TakenUp::NotSuch);
     }
-    let before = *trusted;
+    let before = trusted.clone();
     let device = *device;
     let sealed = api.sealed_account_key()?;
     let (key, secrets) =

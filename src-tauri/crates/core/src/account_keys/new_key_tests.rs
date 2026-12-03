@@ -67,7 +67,7 @@ impl Machine {
                 r.set_chain(
                     ChainEnd {
                         epoch: 1,
-                        aspk: keyed.keys.aspk,
+                        aspk: keyed.keys.aspk.clone(),
                     },
                     keyed.epochs.clone(),
                 )?;

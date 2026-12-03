@@ -11,7 +11,8 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use serde::Serialize;
 
 use super::{Fake, Scripted, Sent};
-use crate::account_crypto::device::{verify_certificate, verify_strict};
+use crate::account_crypto::device::verify_certificate;
+use crate::account_crypto::hybrid::verify_hybrid;
 use crate::account_crypto::wire::{
     AccountKeys, AnswerPairing, CreateKeys, Device, DeviceList, ErrorBody, ErrorCode,
     FinishPairing, Id, Pairing, PairingList, PairingOutcome, PairingState, PutRecord, Record,
@@ -311,6 +312,7 @@ impl State {
                     .map(|mut pairing| {
                         if pairing.joiner_device_id != did {
                             pairing.msg_b = None;
+                            pairing.enc = None;
                             pairing.sealed = None;
                         }
                         pairing
@@ -389,10 +391,12 @@ impl State {
                     platform: start.platform,
                     chord_version: start.chord_version,
                     msg_a: start.msg_a,
+                    xwing: start.xwing,
                     created: self.now,
                     expires: self.now + PAIRING_LIFETIME,
                     approver_device_id: None,
                     msg_b: None,
+                    enc: None,
                     sealed: None,
                 };
                 self.pairings.insert(pairing.id, pairing.clone());
@@ -409,6 +413,7 @@ impl State {
                     }
                 } else {
                     pairing.msg_b = None;
+                    pairing.enc = None;
                     pairing.sealed = None;
                 }
                 json(200, &pairing)
@@ -477,6 +482,7 @@ impl State {
                 pairing.state = PairingState::Answered;
                 pairing.approver_device_id = Some(did);
                 pairing.msg_b = Some(answer.msg_b);
+                pairing.enc = Some(answer.enc);
                 pairing.sealed = Some(answer.sealed);
             }
             ("decline", PairingState::Pending | PairingState::Answered) if registered => {
@@ -503,6 +509,7 @@ impl State {
         let mut shown = pairing;
         if shown.joiner_device_id != did {
             shown.msg_b = None;
+            shown.enc = None;
             shown.sealed = None;
         }
         json(200, &shown)
@@ -551,7 +558,7 @@ impl State {
         if rotate.devices_version != self.devices_version {
             return refuse(ErrorCode::DevicesChanged);
         }
-        let signed = verify_strict(&keys.aspk, &statement.signing_bytes(), &statement.signature);
+        let signed = verify_hybrid(&keys.aspk, &statement.signing_bytes(), &statement.signature);
         if signed.is_err()
             || statement.from_epoch != keys.keyring.latest
             || statement.to_epoch != keys.keyring.latest + 1
@@ -588,7 +595,7 @@ impl State {
         let mut rotations = keys.rotations;
         rotations.push(rotate.statement.clone());
         self.keys = Some(AccountKeys {
-            aspk: rotate.statement.aspk,
+            aspk: rotate.statement.aspk.clone(),
             keyring: rotate.keyring.clone(),
             rotations,
         });
@@ -599,7 +606,7 @@ impl State {
         json(
             200,
             &AccountKeys {
-                aspk: rotate.statement.aspk,
+                aspk: rotate.statement.aspk.clone(),
                 keyring: rotate.keyring,
                 rotations: vec![rotate.statement],
             },

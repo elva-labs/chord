@@ -100,7 +100,7 @@ fn a_no_keys_answer_preceding_a_record_change_is_read_again() {
     let done = changed.clone();
     let record = w.record();
     let keys = crate::account_crypto::wire::AccountKeys {
-        aspk: record.trusted().unwrap().aspk,
+        aspk: record.trusted().unwrap().aspk.clone(),
         keyring: crate::account_crypto::keyring::seal(
             &record.key().unwrap().derive(&id(1)).kek,
             &id(1),

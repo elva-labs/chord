@@ -218,7 +218,7 @@ fn rival_keys() -> AccountKeys {
     }
 }
 
-fn aspk_of(key: &[u8; 16]) -> crate::account_crypto::wire::Key {
+fn aspk_of(key: &[u8; 16]) -> crate::account_crypto::wire::SigningPublicKey {
     AccountKey::from_bytes(&mut key.clone())
         .derive(&ACCOUNT)
         .aspk()

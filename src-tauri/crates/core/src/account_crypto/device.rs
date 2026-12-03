@@ -4,21 +4,53 @@
 
 use std::fmt;
 
-use ed25519_dalek::{SigningKey, VerifyingKey};
 use rand_core::CryptoRng;
-use x25519_dalek::{PublicKey, StaticSecret};
+use x_wing::{Decapsulator, KeyExport};
 use zeroize::Zeroizing;
 
 use super::derive::AccountSigningKey;
-use super::wire::{DeviceCertificate, Id, Key, Signature};
+use super::hybrid::{verify_hybrid, HybridSigningKey};
+use super::wire::{DeviceCertificate, ExchangeKey, Fixed, HybridSignature, Id, SigningPublicKey};
 use super::{rng, Error};
 
-/// A device's two key pairs: the device signing key (DSK), Ed25519, and the
-/// device exchange key (DXK), X25519, which a new account key is sealed to.
-/// Both secrets are zeroized when dropped.
+/// The secrets of a device's keys as the keychain keeps them: the DSK's
+/// Ed25519 seed, the DSK's ML-DSA-65 seed and the DXK's X-Wing
+/// decapsulation seed, 32 bytes each.
+pub struct DeviceSecrets {
+    pub dsk_ed25519: Zeroizing<[u8; 32]>,
+    pub dsk_ml_dsa: Zeroizing<[u8; 32]>,
+    pub dxk: Zeroizing<[u8; 32]>,
+}
+
+#[cfg(test)]
+impl DeviceSecrets {
+    /// Secrets each filled with one byte.
+    pub(crate) fn filled(dsk_ed25519: u8, dsk_ml_dsa: u8, dxk: u8) -> Self {
+        DeviceSecrets {
+            dsk_ed25519: Zeroizing::new([dsk_ed25519; 32]),
+            dsk_ml_dsa: Zeroizing::new([dsk_ml_dsa; 32]),
+            dxk: Zeroizing::new([dxk; 32]),
+        }
+    }
+
+    /// The three seeds, in the order the keychain keeps them.
+    pub(crate) fn seeds(&self) -> ([u8; 32], [u8; 32], [u8; 32]) {
+        (*self.dsk_ed25519, *self.dsk_ml_dsa, *self.dxk)
+    }
+}
+
+impl fmt::Debug for DeviceSecrets {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("DeviceSecrets(..)")
+    }
+}
+
+/// A device's two keys: the device signing key (DSK), a hybrid of Ed25519
+/// and ML-DSA-65, and the device exchange key (DXK), an X-Wing key, which a
+/// new account key is sealed to. The secrets are zeroized when dropped.
 pub struct DeviceKeys {
-    dsk: SigningKey,
-    dxk: StaticSecret,
+    dsk: HybridSigningKey,
+    dxk: x_wing::DecapsulationKey,
 }
 
 impl DeviceKeys {
@@ -27,80 +59,117 @@ impl DeviceKeys {
         Self::generate_with(&mut rng::os())
     }
 
+    /// Draws the DSK's Ed25519 seed, its ML-DSA-65 seed and the DXK's seed,
+    /// in that order.
     pub(crate) fn generate_with(rng: &mut impl CryptoRng) -> Self {
-        let dsk = Zeroizing::new(rng::bytes(rng));
-        let dxk = Zeroizing::new(rng::bytes(rng));
-        Self::from_secret_bytes(&dsk, *dxk)
+        Self::from_secrets(&DeviceSecrets {
+            dsk_ed25519: Zeroizing::new(rng::bytes(rng)),
+            dsk_ml_dsa: Zeroizing::new(rng::bytes(rng)),
+            dxk: Zeroizing::new(rng::bytes(rng)),
+        })
     }
 
-    /// Keys from the secret halves kept in the keychain.
-    pub fn from_secret_bytes(dsk: &[u8; 32], dxk: [u8; 32]) -> Self {
+    /// Keys from the secrets kept in the keychain.
+    pub fn from_secrets(secrets: &DeviceSecrets) -> Self {
         DeviceKeys {
-            dsk: SigningKey::from_bytes(dsk),
-            dxk: StaticSecret::from(dxk),
+            dsk: HybridSigningKey::from_seeds(&secrets.dsk_ed25519, &secrets.dsk_ml_dsa),
+            dxk: x_wing::DecapsulationKey::from(*secrets.dxk),
         }
     }
 
-    /// The secret halves, DSK seed then DXK scalar, for the keychain.
-    pub fn secret_bytes(&self) -> (Zeroizing<[u8; 32]>, Zeroizing<[u8; 32]>) {
-        (
-            Zeroizing::new(self.dsk.to_bytes()),
-            Zeroizing::new(self.dxk.to_bytes()),
-        )
+    /// The secrets, for the keychain.
+    pub fn secrets(&self) -> DeviceSecrets {
+        let (dsk_ed25519, dsk_ml_dsa) = self.dsk.seeds();
+        DeviceSecrets {
+            dsk_ed25519,
+            dsk_ml_dsa,
+            dxk: Zeroizing::new(*self.dxk.as_bytes()),
+        }
     }
 
     /// The public half of the DSK.
-    pub fn dsk_public(&self) -> Key {
-        Key::from(self.dsk.verifying_key().to_bytes())
+    pub fn dsk_public(&self) -> SigningPublicKey {
+        self.dsk.public()
     }
 
     /// The public half of the DXK.
-    pub fn dxk_public(&self) -> Key {
-        Key::from(PublicKey::from(&self.dxk).to_bytes())
+    pub fn dxk_public(&self) -> ExchangeKey {
+        exchange_public(&self.dxk)
     }
 
-    pub(crate) fn dxk(&self) -> &StaticSecret {
+    pub(crate) fn dxk(&self) -> &x_wing::DecapsulationKey {
         &self.dxk
     }
+}
+
+/// The 1,216-byte public half of an X-Wing key.
+pub(crate) fn exchange_public(key: &x_wing::DecapsulationKey) -> ExchangeKey {
+    let public: [u8; 1216] = key
+        .encapsulation_key()
+        .to_bytes()
+        .as_slice()
+        .try_into()
+        .expect("an X-Wing public key is 1,216 bytes");
+    Fixed::from(public)
 }
 
 impl fmt::Debug for DeviceKeys {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("DeviceKeys")
-            .field("dsk", &self.dsk_public())
-            .field("dxk", &self.dxk_public())
-            .finish()
+            .field("dsk", &self.dsk_public().ed25519)
+            .finish_non_exhaustive()
     }
 }
 
-/// A certificate for a device's public keys, signed with the account
-/// signing key. `created` is the certificate's time in the units the API
-/// uses for times.
+/// A certificate for a device's public keys, signed with both halves of the
+/// account signing key. `created` is the certificate's time in the units the
+/// API uses for times.
 pub fn certify(
     ask: &AccountSigningKey,
     account: &Id,
     device: &Id,
-    dsk: &Key,
-    dxk: &Key,
+    dsk: &SigningPublicKey,
+    dxk: &ExchangeKey,
+    created: u64,
+) -> DeviceCertificate {
+    certify_with(&mut rng::os(), ask, account, device, dsk, dxk, created)
+}
+
+pub(crate) fn certify_with(
+    rng: &mut impl CryptoRng,
+    ask: &AccountSigningKey,
+    account: &Id,
+    device: &Id,
+    dsk: &SigningPublicKey,
+    dxk: &ExchangeKey,
     created: u64,
 ) -> DeviceCertificate {
     let mut certificate = DeviceCertificate {
         account_id: *account,
         device_id: *device,
-        dsk: *dsk,
+        dsk: dsk.clone(),
         dxk: *dxk,
         created,
-        signature: Signature::from([0; 64]),
+        signature: unsigned(),
     };
-    certificate.signature = ask.sign(&certificate.signing_bytes());
+    certificate.signature = ask.sign_with(rng, &certificate.signing_bytes());
     certificate
 }
 
+/// The placeholder a certificate or statement carries while its signing
+/// bytes are made; the signing bytes do not include the signature.
+pub(crate) fn unsigned() -> HybridSignature {
+    HybridSignature {
+        ed25519: Fixed::from([0; 64]),
+        ml_dsa_65: Fixed::from([0; 3309]),
+    }
+}
+
 /// Checks that a certificate is for this account and for `device`, the
-/// device it is listed as, and that its signature verifies, strictly,
+/// device it is listed as, and that both halves of its signature verify
 /// against the ASPK this machine trusts.
 pub fn verify_certificate(
-    aspk: &Key,
+    aspk: &SigningPublicKey,
     account: &Id,
     device: &Id,
     certificate: &DeviceCertificate,
@@ -111,14 +180,5 @@ pub fn verify_certificate(
     if certificate.device_id != *device {
         return Err(Error::OtherDevice);
     }
-    verify_strict(aspk, &certificate.signing_bytes(), &certificate.signature)
-}
-
-/// Ed25519 `verify_strict`, which refuses small-order keys and
-/// non-canonical signatures.
-pub(crate) fn verify_strict(key: &Key, message: &[u8], signature: &Signature) -> Result<(), Error> {
-    let key = VerifyingKey::from_bytes(key.as_bytes()).map_err(|_| Error::Signature)?;
-    let signature = ed25519_dalek::Signature::from_bytes(signature.as_bytes());
-    key.verify_strict(message, &signature)
-        .map_err(|_| Error::Signature)
+    verify_hybrid(aspk, &certificate.signing_bytes(), &certificate.signature)
 }

@@ -87,7 +87,7 @@ fn two_runs_register_the_token_id_and_retire_the_previous_id() {
             .unwrap();
         let registered = Arc::new(Mutex::new(Vec::<RegisterDevice>::new()));
         let registrations = registered.clone();
-        let aspk = w.record().trusted().unwrap().aspk;
+        let aspk = w.record().trusted().unwrap().aspk.clone();
         let (posted, first_post) = std::sync::mpsc::channel();
         let (started, second_started) = std::sync::mpsc::channel();
         w.fake.serve(move |sent| {
@@ -613,7 +613,7 @@ fn a_sign_out_while_a_registration_is_out_waits_and_removes_it() {
 fn keys_retired_while_a_registration_is_out_wait_for_it() {
     let w = World::new();
     let server = signed_in_again(&w);
-    let trusted = *w.record().trusted().unwrap();
+    let trusted = w.record().trusted().unwrap().clone();
     let gate = Gate::on(&server, registering);
     std::thread::scope(|scope| {
         let client = w.client.clone();

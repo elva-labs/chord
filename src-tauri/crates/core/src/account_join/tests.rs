@@ -97,7 +97,7 @@ impl Machine {
                 r.set_chain(
                     ChainEnd {
                         epoch: 1,
-                        aspk: keyed.keys.aspk,
+                        aspk: keyed.keys.aspk.clone(),
                     },
                     epochs,
                 )?;
@@ -271,7 +271,7 @@ fn a_key_for_an_aspk_that_does_not_follow_from_the_trusted_one_is_refused() {
             r.set_chain(
                 ChainEnd {
                     epoch: 1,
-                    aspk: earlier.keys.aspk,
+                    aspk: earlier.keys.aspk.clone(),
                 },
                 EpochKeys::first(),
             )
@@ -318,6 +318,7 @@ fn answer_with(holder: &Machine, pairing: &Id, code: &str) -> account_api::Error
         &this,
         &code,
         seen.msg_a.as_slice(),
+        &seen.xwing,
     )
     .unwrap();
     match api.answer_pairing(pairing, &answer) {
@@ -445,7 +446,7 @@ fn an_answer_for_another_pairing_or_device_is_not_taken() {
         pairing.state = PairingState::Answered;
         pairing.approver_device_id = answered.approver_device_id;
         pairing.msg_b = answered.msg_b.clone();
-        pairing.sealed = answered.sealed.clone();
+        pairing.sealed = answered.sealed;
     }));
     assert_eq!(
         poll_pairing(&first.client, &mut mine, NAME, Platform::Macos, NOW),
@@ -951,13 +952,14 @@ fn a_pairing_is_answered_once_whatever_the_server_says_of_it() {
     let seen = seen_by(&holder, joining.pairing());
     approve(&holder.client, &seen, &other_code(&joining.code()), NOW).unwrap();
     // Shown again as pending, with a new first message.
-    let (_, _, msg_a) = crate::account_crypto::pairing::Joiner::start(PairingIds {
+    let (_, _, start) = crate::account_crypto::pairing::Joiner::start(PairingIds {
         account: account(),
         pairing: *joining.pairing(),
         joiner: id(5),
     });
     let mut again = seen.clone();
-    again.msg_a = Bytes::from(msg_a);
+    again.msg_a = Bytes::from(start.msg_a);
+    again.xwing = start.xwing;
     let answers = || {
         server
             .state()
@@ -1206,7 +1208,7 @@ fn a_machine_that_finds_its_account_reset_sets_it_up_again_once_confirmed() {
     server.state().keys = None;
     let api = api_of(&holder, &fake);
     assert_eq!(ask(&api, &holder.store, &account()), Ok(Keys::Gone));
-    let confirmed = *holder.record().trusted().unwrap();
+    let confirmed = holder.record().trusted().unwrap().clone();
     assert_eq!(
         set_up_again(&api, &holder.store, &account(), &this_device(2), &confirmed),
         Ok(Keys::Made)
@@ -1253,7 +1255,7 @@ fn a_machine_that_finds_other_keys_joins_them_once_confirmed() {
         join_with_key(&holder.client, &text, &keys, NAME, Platform::Macos),
         Err(Error::Reset)
     );
-    let confirmed = *holder.record().trusted().unwrap();
+    let confirmed = holder.record().trusted().unwrap().clone();
     let Ok(Keys::NotHeld(keys)) = join_instead(&api, &holder.store, &account(), &confirmed) else {
         panic!("the keys are still there to join");
     };
@@ -1268,7 +1270,7 @@ fn two_confirmed_set_ups_at_once_keep_one_new_key() {
     let (fake, server, keyed) = world();
     let holder = Machine::holder(2, &fake, &server, &keyed);
     server.state().keys = None;
-    let confirmed = *holder.record().trusted().unwrap();
+    let confirmed = holder.record().trusted().unwrap().clone();
     let (put, first_put) = std::sync::mpsc::channel();
     let (release, released) = std::sync::mpsc::channel::<()>();
     let gate = std::sync::Mutex::new(Some((put, released)));
@@ -1287,13 +1289,14 @@ fn two_confirmed_set_ups_at_once_keep_one_new_key() {
         let first_api =
             crate::account_api::Api::of_sign_in(std::sync::Arc::new(first_client), fake.clone())
                 .unwrap();
+        let first_confirmed = confirmed.clone();
         let first = scope.spawn(move || {
             set_up_again(
                 &first_api,
                 &first_store,
                 &account(),
                 &this_device(2),
-                &confirmed,
+                &first_confirmed,
             )
         });
         // The first run has forgotten the old keys and is sending new ones.

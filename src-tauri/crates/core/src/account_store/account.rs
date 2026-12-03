@@ -338,6 +338,7 @@ impl Account {
         }
         if self
             .trusted
+            .as_ref()
             .is_some_and(|held| held.epoch == end.epoch && held.aspk != end.aspk)
         {
             return Err(Error::OtherKey { epoch: end.epoch });

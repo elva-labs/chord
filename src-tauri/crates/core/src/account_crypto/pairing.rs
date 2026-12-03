@@ -1,5 +1,6 @@
 //! Pairing a new machine: SPAKE2 over the Ed25519 group with a six-digit
-//! code, and the account key sealed under the key both sides derive. Each
+//! code, combined with an X-Wing key of the joining machine's, and the
+//! account key sealed under the key both sides derive from the two. Each
 //! side is bytes in and bytes out; the server carries the messages.
 //!
 //! The joining machine is side A and holds a [`Joiner`] between posting
@@ -12,14 +13,19 @@ use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use curve25519_dalek::edwards::CompressedEdwardsY;
 use rand_core::CryptoRng;
+use sha2::{Digest, Sha256};
 use spake2::{Ed25519Group, Identity, Password, Spake2};
+use x_wing::{Decapsulate, Encapsulate};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use super::bytes::ByteString;
 use super::derive::{hkdf32, AccountSecrets};
+use super::device::exchange_public;
 use super::key::AccountKey;
 use super::rng::{self, Rng06};
-use super::wire::{AnswerPairing, Bytes, Id, Key, PairingOutcome};
+use super::wire::{
+    AnswerPairing, Bytes, Encapsulated, ExchangeKey, Fixed, Id, PairingOutcome, SigningPublicKey,
+};
 
 const CODE_DIGITS: usize = 6;
 /// The largest multiple of 1,000,000 that fits in a u32; a draw at or
@@ -30,6 +36,8 @@ const MESSAGE_LEN: usize = 33;
 const SIDE_A: u8 = b'A';
 const SIDE_B: u8 = b'B';
 const NONCE: usize = 24;
+/// The nonce, the 16-byte account key and the 16-byte tag.
+const SEALED: usize = 56;
 
 /// The six-digit code the joining machine shows and the user types on the
 /// approving machine. It never leaves the joining machine.
@@ -108,12 +116,15 @@ pub struct PairingIds {
 }
 
 impl PairingIds {
-    fn identity_a(&self) -> Identity {
+    /// Identity A, which binds the joining machine's X-Wing key by its
+    /// SHA-256 hash.
+    fn identity_a(&self, xwing: &ExchangeKey) -> Identity {
         Identity::new(
             &ByteString::default()
-                .lp(b"chord pairing v1 joiner")
+                .lp(b"chord pairing v2 joiner")
                 .lp(self.pairing.as_bytes())
                 .lp(self.joiner.as_bytes())
+                .lp(&Sha256::digest(xwing.as_bytes()))
                 .finish(),
         )
     }
@@ -139,8 +150,18 @@ impl PairingIds {
     }
 
     /// `K`, from the SPAKE2 key and the pairing id.
-    fn seal_key(&self, spake_key: &[u8]) -> Zeroizing<[u8; 32]> {
+    fn spake_seal_key(&self, spake_key: &[u8]) -> Zeroizing<[u8; 32]> {
         hkdf32(spake_key, self.pairing.as_bytes(), b"chord pairing v1 key")
+    }
+
+    /// `S`, the key the account key is sealed under, from `K` and the
+    /// X-Wing shared secret.
+    fn seal_key(&self, spake_key: &[u8], xwing_secret: &[u8]) -> Zeroizing<[u8; 32]> {
+        let k = self.spake_seal_key(spake_key);
+        let mut ikm = Zeroizing::new([0u8; 64]);
+        ikm[..32].copy_from_slice(&k[..]);
+        ikm[32..].copy_from_slice(xwing_secret);
+        hkdf32(&ikm[..], self.pairing.as_bytes(), b"chord pairing v2 key")
     }
 }
 
@@ -193,10 +214,12 @@ fn check_message(message: &[u8], side: u8) -> Result<(), PairingError> {
 
 /// The joining machine between posting its message and reading the
 /// answer. The SPAKE2 state inside is the `spake2` crate's, which does not
-/// zeroize it; dropping a `Joiner` ends the pairing.
+/// zeroize it; the X-Wing key is zeroized when dropped. Neither is kept
+/// anywhere but here, and dropping a `Joiner` ends the pairing.
 pub struct Joiner {
     ids: PairingIds,
     spake: Spake2<Ed25519Group>,
+    xwing: x_wing::DecapsulationKey,
 }
 
 impl fmt::Debug for Joiner {
@@ -205,33 +228,49 @@ impl fmt::Debug for Joiner {
     }
 }
 
+/// What the joining machine posts in `StartPairing`: its SPAKE2 message and
+/// the public half of its X-Wing key.
+#[derive(Debug, Clone)]
+pub struct JoinerStart {
+    pub msg_a: Vec<u8>,
+    pub xwing: ExchangeKey,
+}
+
 impl Joiner {
-    /// Draws the code and starts SPAKE2 as side A. The message goes in
-    /// `StartPairing`; the code is shown to the user.
-    pub fn start(ids: PairingIds) -> (Joiner, PairingCode, Vec<u8>) {
+    /// Draws the code and an ephemeral X-Wing key, and starts SPAKE2 as
+    /// side A. The message and the key go in `StartPairing`; the code is
+    /// shown to the user.
+    pub fn start(ids: PairingIds) -> (Joiner, PairingCode, JoinerStart) {
         Self::start_with(&mut rng::os(), ids)
     }
 
+    /// Draws the code, then the X-Wing seed, then SPAKE2's scalar.
     pub(crate) fn start_with(
         rng: &mut impl CryptoRng,
         ids: PairingIds,
-    ) -> (Joiner, PairingCode, Vec<u8>) {
+    ) -> (Joiner, PairingCode, JoinerStart) {
         let code = PairingCode::generate_with(rng);
-        let (spake, message) = Spake2::<Ed25519Group>::start_a_with_rng(
+        let xwing = x_wing::DecapsulationKey::from(*Zeroizing::new(rng::bytes::<32>(rng)));
+        let xwing_public = exchange_public(&xwing);
+        let (spake, msg_a) = Spake2::<Ed25519Group>::start_a_with_rng(
             &Password::new(code.digits()),
-            &ids.identity_a(),
+            &ids.identity_a(&xwing_public),
             &ids.identity_b(),
             Rng06(&mut *rng),
         );
-        (Joiner { ids, spake }, code, message)
+        let start = JoinerStart {
+            msg_a,
+            xwing: xwing_public,
+        };
+        (Joiner { ids, spake, xwing }, code, start)
     }
 
-    /// Finishes SPAKE2 with the answer, opens the seal, and checks that the
-    /// key in it derives the account's ASPK. `approver` is the device the
-    /// answer says it came from.
+    /// Finishes SPAKE2 with the answer, decapsulates the answer's `enc`,
+    /// opens the seal, and checks that the key in it derives the account's
+    /// ASPK. `approver` is the device the answer says it came from.
     pub fn finish(
         self,
-        aspk: &Key,
+        aspk: &SigningPublicKey,
         approver: &Id,
         answer: &AnswerPairing,
     ) -> Result<(AccountKey, AccountSecrets), PairingError> {
@@ -241,12 +280,14 @@ impl Joiner {
                 .finish(answer.msg_b.as_slice())
                 .map_err(|_| PairingError::BadMessage)?,
         );
-        let key = self.ids.seal_key(&spake_key);
+        let xwing_secret = Zeroizing::new(
+            self.xwing
+                .decapsulate(&x_wing::Ciphertext::from(*answer.enc.as_bytes()))
+                .0,
+        );
+        let key = self.ids.seal_key(&spake_key, &xwing_secret[..]);
 
-        let sealed = answer.sealed.as_slice();
-        if sealed.len() < NONCE {
-            return Err(PairingError::Mismatch);
-        }
+        let sealed = answer.sealed.as_bytes();
         let nonce = XNonce::try_from(&sealed[..NONCE]).expect("24 bytes");
         let plaintext = Zeroizing::new(
             XChaCha20Poly1305::new(&(*key).into())
@@ -271,18 +312,29 @@ impl Joiner {
 }
 
 /// The approving machine's answer: SPAKE2 as side B with the code the user
-/// typed, and the account key sealed under `K`. `approver` is this
-/// machine's device id.
+/// typed, an encapsulation to the joining machine's X-Wing key `xwing`, and
+/// the account key sealed under `S`. `approver` is this machine's device id.
 pub fn approve(
     account_key: &AccountKey,
     ids: &PairingIds,
     approver: &Id,
     code: &PairingCode,
     msg_a: &[u8],
+    xwing: &ExchangeKey,
 ) -> Result<AnswerPairing, PairingError> {
-    approve_with(&mut rng::os(), account_key, ids, approver, code, msg_a)
+    approve_with(
+        &mut rng::os(),
+        account_key,
+        ids,
+        approver,
+        code,
+        msg_a,
+        xwing,
+    )
 }
 
+/// Draws SPAKE2's scalar, then X-Wing's 64 bytes of encapsulation
+/// randomness, then the seal's nonce.
 pub(crate) fn approve_with(
     rng: &mut impl CryptoRng,
     account_key: &AccountKey,
@@ -290,16 +342,21 @@ pub(crate) fn approve_with(
     approver: &Id,
     code: &PairingCode,
     msg_a: &[u8],
+    xwing: &ExchangeKey,
 ) -> Result<AnswerPairing, PairingError> {
     check_message(msg_a, SIDE_A)?;
+    let recipient = x_wing::EncapsulationKey::try_from(&xwing.as_bytes()[..])
+        .map_err(|_| PairingError::BadMessage)?;
     let (spake, msg_b) = Spake2::<Ed25519Group>::start_b_with_rng(
         &Password::new(code.digits()),
-        &ids.identity_a(),
+        &ids.identity_a(xwing),
         &ids.identity_b(),
         Rng06(&mut *rng),
     );
     let spake_key = Zeroizing::new(spake.finish(msg_a).map_err(|_| PairingError::BadMessage)?);
-    let key = ids.seal_key(&spake_key);
+    let (enc, xwing_secret) = recipient.encapsulate_with_rng(rng);
+    let xwing_secret = Zeroizing::new(xwing_secret.0);
+    let key = ids.seal_key(&spake_key, &xwing_secret[..]);
 
     let nonce: [u8; NONCE] = rng::bytes(rng);
     let ciphertext = XChaCha20Poly1305::new(&(*key).into())
@@ -311,11 +368,13 @@ pub(crate) fn approve_with(
             },
         )
         .expect("XChaCha20-Poly1305 seals 16 bytes");
-    let mut sealed = Vec::with_capacity(NONCE + ciphertext.len());
-    sealed.extend_from_slice(&nonce);
-    sealed.extend_from_slice(&ciphertext);
+    let mut sealed = [0u8; SEALED];
+    sealed[..NONCE].copy_from_slice(&nonce);
+    sealed[NONCE..].copy_from_slice(&ciphertext);
+    let enc: [u8; 1120] = enc.into();
     Ok(AnswerPairing {
         msg_b: Bytes::from(msg_b),
-        sealed: Bytes::from(sealed),
+        enc: Encapsulated::from(enc),
+        sealed: Fixed::from(sealed),
     })
 }

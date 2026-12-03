@@ -20,6 +20,7 @@ pub mod rotation;
 
 mod bytes;
 mod derive;
+pub(crate) mod hybrid;
 mod rng;
 
 pub use chord_account_wire as wire;
