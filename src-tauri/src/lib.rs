@@ -2604,14 +2604,17 @@ async fn account_met_dismiss(
 }
 
 /// The account key, once the operating system's check of who is at the
-/// machine passed; null when it did not.
+/// machine passed; null when it did not. `password` is the login password
+/// Chord asked for itself, where the check answered that it must.
 #[tauri::command]
 async fn account_key_show(
     window: tauri::Window,
     core: State<'_, Arc<Core>>,
+    password: Option<String>,
 ) -> Result<Option<String>, String> {
     let core = Arc::clone(&core);
-    blocking(move || account_key::show(&window, core.account()?, false)).await
+    let password = password.map(zeroize::Zeroizing::new);
+    blocking(move || account_key::show(&window, core.account()?, false, password)).await
 }
 
 /// The account key made here while it waits to be shown, once the
@@ -2621,9 +2624,11 @@ async fn account_key_show(
 async fn account_key_first_show(
     window: tauri::Window,
     core: State<'_, Arc<Core>>,
+    password: Option<String>,
 ) -> Result<Option<String>, String> {
     let core = Arc::clone(&core);
-    blocking(move || account_key::show(&window, core.account()?, true)).await
+    let password = password.map(zeroize::Zeroizing::new);
+    blocking(move || account_key::show(&window, core.account()?, true, password)).await
 }
 
 /// Saves the account key to a file the user picks; with `first`, only the
@@ -2634,9 +2639,11 @@ async fn account_key_save(
     window: tauri::Window,
     core: State<'_, Arc<Core>>,
     first: bool,
+    password: Option<String>,
 ) -> Result<bool, String> {
     let core = Arc::clone(&core);
-    blocking(move || account_key::save(&app, &window, core.account()?, first)).await
+    let password = password.map(zeroize::Zeroizing::new);
+    blocking(move || account_key::save(&app, &window, core.account()?, first, password)).await
 }
 
 /// Puts the shown account key on the clipboard, concealed where the
@@ -2646,9 +2653,11 @@ async fn account_key_copy(
     app: AppHandle,
     window: tauri::Window,
     core: State<'_, Arc<Core>>,
+    password: Option<String>,
 ) -> Result<bool, String> {
     let core = Arc::clone(&core);
-    blocking(move || account_key::copy(&app, &window, core.account()?)).await
+    let password = password.map(zeroize::Zeroizing::new);
+    blocking(move || account_key::copy(&app, &window, core.account()?, password)).await
 }
 
 /// Takes the copied account key off the clipboard if it is still there.

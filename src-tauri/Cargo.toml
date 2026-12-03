@@ -52,6 +52,10 @@ objc2-local-authentication = { version = "0.3.2", features = ["LAContext", "bloc
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "0.18"
 webkit2gtk = "2.0"
+# Where polkit cannot ask, the login password is checked through PAM
+# before the account key shows.
+pam-client = { version = "0.5", default-features = false }
+libc = "0.2"
 
 # A second launch hands its folders to the running app and exits. macOS
 # needs none of this: the system keeps one copy of an app running and sends
