@@ -8,11 +8,11 @@ use zeroize::Zeroizing;
 
 use super::keychain::{service_name, MemoryKeychain};
 use super::*;
-use crate::account_crypto::device::DeviceKeys;
+use crate::account_crypto::device::{DeviceKeys, DeviceSecrets};
 use crate::account_crypto::key::AccountKey;
 use crate::account_crypto::keyring::{EpochKey, EpochKeys};
 use crate::account_crypto::rotation::{ChainEnd, RemovedDevices};
-use crate::account_crypto::wire::Key;
+use crate::account_crypto::wire::{Fixed, SigningPublicKey};
 
 /// Windows' limit, and one small enough that any record takes many parts.
 const LIMITS: [usize; 3] = [usize::MAX, 2560, 128];
@@ -56,7 +56,10 @@ fn open(keychain: impl Keychain + 'static) -> AccountStore {
 fn chain(epoch: u32, aspk: u8) -> ChainEnd {
     ChainEnd {
         epoch,
-        aspk: Key::from([aspk; 32]),
+        aspk: SigningPublicKey {
+            ed25519: Fixed::from([aspk; 32]),
+            ml_dsa_65: Fixed::from([aspk; 1952]),
+        },
     }
 }
 
@@ -69,7 +72,7 @@ fn fill(account: &mut Account, epoch: u32, mark: char) -> Result<(), Error> {
     account.set_key(AccountKey::from_bytes(&mut [epoch as u8; 16]));
     account.set_device(
         id(9),
-        DeviceKeys::from_secret_bytes(&[0x11; 32], [0x22; 32]),
+        DeviceKeys::from_secrets(&DeviceSecrets::filled(0x11, 0x22, 0x23)),
     );
     set_epoch(account, epoch)?;
     let mut removed = RemovedDevices::default();
@@ -120,12 +123,12 @@ fn everything_comes_back_after_a_restart() {
         assert_eq!(account.id(), &id(1));
         assert_eq!(account.key().unwrap().as_bytes(), &[2; 16]);
         assert_eq!(account.device(), Some(&id(9)));
-        let (dsk, dxk) = account.device_keys().unwrap().secret_bytes();
-        let (want_dsk, want_dxk) =
-            DeviceKeys::from_secret_bytes(&[0x11; 32], [0x22; 32]).secret_bytes();
-        assert_eq!((*dsk, *dxk), (*want_dsk, *want_dxk));
+        assert_eq!(
+            account.device_keys().unwrap().secrets().seeds(),
+            DeviceSecrets::filled(0x11, 0x22, 0x23).seeds()
+        );
         assert_eq!(account.trusted().unwrap().epoch, 2);
-        assert_eq!(account.trusted().unwrap().aspk, Key::from([0x33; 32]));
+        assert_eq!(account.trusted().unwrap().aspk, chain(2, 0x33).aspk);
         assert_eq!(account.highest_seen(), 2);
         assert!(account.removed().contains(&id(102)));
         let keys = account.epoch_keys().unwrap();
@@ -300,9 +303,16 @@ fn a_version_from_the_future_is_told_apart() {
             };
             let later = keychain.copy();
             let mut bytes = later.items()[&name].clone();
-            bytes[4] = record::VERSION + 1;
+            // A long record's head points to its parts, whose version is
+            // the index's.
+            let next = if bytes.starts_with(b"CHAC") {
+                record::ACCOUNT_VERSION + 1
+            } else {
+                record::VERSION + 1
+            };
+            bytes[4] = next;
             later.tamper(&name, Some(bytes));
-            assert_eq!(reopen(&later).unwrap_err(), Error::Newer(item, 2));
+            assert_eq!(reopen(&later).unwrap_err(), Error::Newer(item, next));
         }
     }
 }
@@ -391,7 +401,7 @@ fn a_chain_and_its_keys_are_taken_together_or_not_at_all() {
     account.set_chain(chain(3, 0x55), epoch_keys(3)).unwrap();
     assert_eq!(account.highest_seen(), 3);
     assert_eq!(account.epoch_keys().unwrap().latest().epoch(), 3);
-    assert_eq!(account.trusted().unwrap().aspk, Key::from([0x55; 32]));
+    assert_eq!(account.trusted().unwrap().aspk, chain(3, 0x55).aspk);
 }
 
 #[test]
@@ -745,7 +755,7 @@ fn pending() -> PendingKeys {
     PendingKeys {
         key: AccountKey::from_bytes(&mut [0x51; 16]),
         epoch_key: EpochKey::from_bytes(1, &mut [0x52; 32]),
-        device_keys: DeviceKeys::from_secret_bytes(&[0x53; 32], [0x54; 32]),
+        device_keys: DeviceKeys::from_secrets(&DeviceSecrets::filled(0x53, 0x54, 0x55)),
         device: id(55),
     }
 }
@@ -769,8 +779,10 @@ fn pending_keys_and_the_unshown_mark_come_back_after_a_restart() {
         assert_eq!(kept.key.as_bytes(), &[0x51; 16]);
         assert_eq!(kept.epoch_key.epoch(), 1);
         assert_eq!(kept.epoch_key.as_bytes(), &[0x52; 32]);
-        let (dsk, dxk) = kept.device_keys.secret_bytes();
-        assert_eq!((*dsk, *dxk), ([0x53; 32], [0x54; 32]));
+        assert_eq!(
+            kept.device_keys.secrets().seeds(),
+            ([0x53; 32], [0x54; 32], [0x55; 32])
+        );
         assert_eq!(kept.device, id(55));
 
         store
@@ -802,14 +814,26 @@ fn a_record_from_before_the_mark_reads_as_shown_with_nothing_pending() {
 
 /// A record this version writes for account 1 with keys pending and the
 /// key unshown, frozen as it was first written.
-const PENDING_RECORD: &str = "4348414301000000b10100000010010101010101010101010101010101010600\
+const PENDING_RECORD: &str =
+    "4348414302000000d1010000001001010101010101010101010101010101060000000400\
+    00000007000000000b000000000c000000a4515151515151515151515151515151510000\
+    000152525252525252525252525252525252525252525252525252525252525252525353\
+    535353535353535353535353535353535353535353535353535353535353545454545454\
+    545454545454545454545454545454545454545454545454545455555555555555555555\
+    555555555555555555555555555555555555555555553737373737373737373737373737\
+    3737";
+
+/// A version 1 record for account 1 with keys pending and the key unshown,
+/// as the builds before the hybrid keys wrote it.
+const VERSION_1_PENDING_RECORD: &str =
+    "4348414301000000b10100000010010101010101010101010101010101010600\
     0000040000000007000000000b000000000c0000008451515151515151515151\
     5151515151510000000152525252525252525252525252525252525252525252\
     5252525252525252525253535353535353535353535353535353535353535353\
     5353535353535353535354545454545454545454545454545454545454545454\
     5454545454545454545437373737373737373737373737373737";
 
-/// A record's bytes around these fields, as version 1 frames them.
+/// A record's bytes around these fields, as version 2 frames them.
 fn framed(fields: &[(u8, &[u8])]) -> Vec<u8> {
     let mut body = Vec::new();
     for (tag, value) in fields {
@@ -818,7 +842,7 @@ fn framed(fields: &[(u8, &[u8])]) -> Vec<u8> {
         body.extend_from_slice(value);
     }
     let mut bytes = b"CHAC".to_vec();
-    bytes.push(1);
+    bytes.push(2);
     bytes.extend_from_slice(&u32::try_from(body.len()).unwrap().to_be_bytes());
     bytes.extend_from_slice(&body);
     bytes
@@ -827,8 +851,8 @@ fn framed(fields: &[(u8, &[u8])]) -> Vec<u8> {
 #[test]
 fn a_record_with_keys_pending_keeps_its_bytes() {
     let fixture = hex::decode(PENDING_RECORD).unwrap();
-    // The version every build since the first reads.
-    assert_eq!(fixture[4], 1);
+    // The version every build since the hybrid keys reads.
+    assert_eq!(fixture[4], 2);
     let account = record::decode_account(&id(1), &fixture).unwrap();
     assert!(account.key_unshown());
     let kept = account.pending_keys().unwrap();
@@ -836,6 +860,40 @@ fn a_record_with_keys_pending_keeps_its_bytes() {
     assert_eq!(kept.epoch_key.as_bytes(), &[0x52; 32]);
     assert_eq!(kept.device, id(55));
     assert_eq!(state(&account), fixture);
+}
+
+#[test]
+fn a_version_1_record_reads_as_signed_out() {
+    let fixture = hex::decode(VERSION_1_PENDING_RECORD).unwrap();
+    let account = record::decode_account(&id(1), &fixture).unwrap();
+    assert_eq!(state(&account), state(&Account::empty(id(1))));
+    // A version 1 record of any shape, even one that would not parse at
+    // version 2, reads the same.
+    let mut bytes = state(&Account::empty(id(1)));
+    bytes[4] = 1;
+    bytes.extend_from_slice(&[12, 0, 0, 0, 1, 0]);
+    let body = u32::try_from(bytes.len() - 9).unwrap();
+    bytes[5..9].copy_from_slice(&body.to_be_bytes());
+    let account = record::decode_account(&id(1), &bytes).unwrap();
+    assert_eq!(state(&account), state(&Account::empty(id(1))));
+}
+
+#[test]
+fn a_machine_with_a_version_1_record_is_signed_out_and_writes_version_2() {
+    let (keychain, store) = filled(usize::MAX);
+    let name = head_name(&id(1));
+    let mut bytes = keychain.items()[&name].clone();
+    bytes[4] = 1;
+    keychain.tamper(&name, Some(bytes));
+    let account = reopen(&keychain).unwrap().unwrap();
+    assert_eq!(account.id(), &id(1));
+    assert!(account.tokens().is_none());
+    assert!(account.key().is_none() && account.device_keys().is_none());
+    assert!(account.trusted().is_none());
+    store.update(&id(1), |a| fill(a, 2, 'b')).unwrap();
+    assert_eq!(keychain.items()[&name][4], record::ACCOUNT_VERSION);
+    let account = reopen(&keychain).unwrap().unwrap();
+    assert_eq!(account.tokens().unwrap().access(), tokens('b').access());
 }
 
 #[test]
@@ -890,7 +948,7 @@ fn a_malformed_mark_or_pending_field_is_refused() {
 
     // Framed well, with a pending field a byte short or a byte long.
     let fields = record::fields(&good);
-    for length in [131, 133] {
+    for length in [163, 165] {
         let mut value = fields
             .iter()
             .find(|(tag, _)| *tag == 12)
@@ -921,9 +979,9 @@ fn debug_shows_no_pending_secret() {
     }
 }
 
-/// The removed-device field is part of version 1, including in the build
-/// before machine removal. A minimal frozen record names device 3.
-const REMOVAL_RECORD: &str = "434841430100000033010000001001010101010101010101010101010101060000000400000000070000001003030303030303030303030303030303";
+/// The removed-device field was part of the first version, including in
+/// the build before machine removal. A minimal frozen record names device 3.
+const REMOVAL_RECORD: &str = "434841430200000033010000001001010101010101010101010101010101060000000400000000070000001003030303030303030303030303030303";
 
 #[test]
 fn removed_ids_read_in_both_record_versions_without_new_fields() {
@@ -946,7 +1004,7 @@ fn removed_ids_read_in_both_record_versions_without_new_fields() {
     assert!(read.removed().contains(&id(3)) && read.removed().contains(&id(4)));
 }
 
-const PENDING_DEVICE_RECORD: &str = "43484143010000007801000000100101010101010101010101010101010106000000040000000007000000000d000000500303030303030303030303030303030311111111111111111111111111111111111111111111111111111111111111112222222222222222222222222222222222222222222222222222222222222222";
+const PENDING_DEVICE_RECORD: &str = "43484143020000009801000000100101010101010101010101010101010106000000040000000007000000000d0000007003030303030303030303030303030303111111111111111111111111111111111111111111111111111111111111111122222222222222222222222222222222222222222222222222222222222222222323232323232323232323232323232323232323232323232323232323232323";
 
 #[test]
 fn pending_registration_reads_in_the_build_before_and_survives_its_write() {
@@ -954,8 +1012,10 @@ fn pending_registration_reads_in_the_build_before_and_survives_its_write() {
     let record = record::decode_account(&id(1), &bytes).unwrap();
     let pending = record.pending_device.as_ref().unwrap();
     assert_eq!(pending.device, id(3));
-    assert_eq!(*pending.keys.secret_bytes().0, [0x11; 32]);
-    assert_eq!(*pending.keys.secret_bytes().1, [0x22; 32]);
+    assert_eq!(
+        pending.keys.secrets().seeds(),
+        ([0x11; 32], [0x22; 32], [0x23; 32])
+    );
     assert_eq!(state(&record), bytes);
     let fields = record::fields(&bytes);
     let (known, new): (Vec<_>, Vec<_>) = fields.iter().partition(|(tag, _)| *tag <= 12);
@@ -1033,7 +1093,7 @@ fn a_fresh_sign_in_can_set_up_after_the_user_retires_a_reset_accounts_keys() {
 
 /// A record noting one pairing started here, device 3's id standing in for
 /// its pairing id, at 0x1000, its seal opened.
-const STARTED_PAIRINGS_RECORD: &str = "43484143010000004101000000100101010101010101010101010101010106000000040000000007000000000e0000001903030303030303030303030303030303000000000000100001";
+const STARTED_PAIRINGS_RECORD: &str = "43484143020000004101000000100101010101010101010101010101010106000000040000000007000000000e0000001903030303030303030303030303030303000000000000100001";
 
 #[test]
 fn started_pairings_read_in_the_build_before_and_survive_its_write() {
@@ -1088,7 +1148,7 @@ fn three_pairings_that_did_not_join_stop_the_next_for_an_hour() {
 
 /// A record noting one pairing answered here and not seen to end: pairing
 /// 3, joining device 5, answered at 0x2000.
-const APPROVALS_RECORD: &str = "43484143010000005101000000100101010101010101010101010101010106000000040000000007000000000f000000290303030303030303030303030303030305050505050505050505050505050505000000000000200000";
+const APPROVALS_RECORD: &str = "43484143020000005101000000100101010101010101010101010101010106000000040000000007000000000f000000290303030303030303030303030303030305050505050505050505050505050505000000000000200000";
 
 #[test]
 fn approvals_read_in_the_build_before_and_survive_its_write() {
@@ -1115,13 +1175,24 @@ fn approvals_read_in_the_build_before_and_survive_its_write() {
 }
 
 /// A record holding nothing live, with one set of keys retired for a reset:
-/// key 0x0a.., unshown, trusted at epoch 1 under ASPK 0x0b.., highest epoch
-/// 1, and the key of epoch 1, 0x0c...
-const RETIRED_RECORD: &str = "43484143010000008901000000100101010101010101010101010101010106000000040000000007000000001000000061030a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a000000010b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0000000100000001000000010c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c";
+/// key 0x0a.., unshown, trusted at epoch 1 under an ASPK whose two halves
+/// are 0x0b.., highest epoch 1, and the key of epoch 1, 0x0c...
+fn retired_record() -> Vec<u8> {
+    hex::decode(
+        [
+            "43484143020000082901000000100101010101010101010101010101010106000000040000000007\
+             000000001000000801030a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a00000001",
+            &"0b".repeat(32 + 1952),
+            "0000000100000001000000010c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c",
+        ]
+        .concat(),
+    )
+    .unwrap()
+}
 
 #[test]
 fn retired_keys_read_in_the_build_before_and_survive_its_write() {
-    let bytes = hex::decode(RETIRED_RECORD).unwrap();
+    let bytes = retired_record();
     let record = record::decode_account(&id(1), &bytes).unwrap();
     assert!(record.key().is_none() && record.trusted().is_none());
     assert_eq!(record.highest_seen(), 0);
@@ -1158,7 +1229,7 @@ fn retired_keys_read_in_the_build_before_and_survive_its_write() {
 }
 
 /// A record with one replaced registration still to delete: device 3.
-const SUPERSEDED_RECORD: &str = "4348414301000000380100000010010101010101010101010101010101010600000004000000070700000000110000001003030303030303030303030303030303";
+const SUPERSEDED_RECORD: &str = "4348414302000000380100000010010101010101010101010101010101010600000004000000070700000000110000001003030303030303030303030303030303";
 
 #[test]
 fn superseded_registrations_read_in_the_build_before_and_survive_its_write() {

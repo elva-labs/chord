@@ -268,8 +268,7 @@ pub fn register_again(
 }
 
 fn copy(keys: &DeviceKeys) -> DeviceKeys {
-    let (dsk, dxk) = keys.secret_bytes();
-    DeviceKeys::from_secret_bytes(&dsk, *dxk)
+    DeviceKeys::from_secrets(&keys.secrets())
 }
 
 #[cfg(test)]

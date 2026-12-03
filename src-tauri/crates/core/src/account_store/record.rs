@@ -6,19 +6,33 @@
 //! A new field takes a new tag under the same version: a build that does not
 //! know it keeps it as it is. The version goes up only for a change an
 //! earlier build must not read.
+//!
+//! An account's record is at version 2, which holds the hybrid keys: the
+//! ML-DSA-65 seed of the device signing key beside its Ed25519 seed, the
+//! X-Wing seed of the device exchange key, and both halves of a trusted
+//! account signing public key. A version 1 record holds the keys of an
+//! account the server no longer serves, so it is read as an empty record:
+//! the machine is signed out of that account, and the next save replaces
+//! it. The list of accounts and the pointer to a record's parts hold no
+//! keys and stay at version 1.
 
 use sha2::{Digest, Sha256};
 use zeroize::{Zeroize, Zeroizing};
 
 use super::account::{Account, PendingKeys, PendingRotation, Profile, RetiredKeys, Tokens};
 use super::pairings::{Approvals, StartedPairings};
-use crate::account_crypto::device::DeviceKeys;
+use crate::account_crypto::device::{DeviceKeys, DeviceSecrets};
 use crate::account_crypto::key::AccountKey;
 use crate::account_crypto::keyring::{EpochKey, EpochKeys};
 use crate::account_crypto::rotation::{ChainEnd, RemovedDevices};
-use crate::account_crypto::wire::{Id, Key};
+use crate::account_crypto::wire::{Fixed, Id, SigningPublicKey};
 
+/// The version of the list of accounts and of a pointer to parts.
 pub(super) const VERSION: u8 = 1;
+/// The version of an account's record.
+pub(super) const ACCOUNT_VERSION: u8 = 2;
+/// The account record's version whose keys are no longer the account's.
+const ACCOUNT_RETIRED_VERSION: u8 = 1;
 /// The mark, the version and the length.
 const HEADER: usize = 9;
 
@@ -45,8 +59,8 @@ mod tag {
     pub const PROFILE: u8 = 10;
     /// Present, and empty, while the account key waits to be shown.
     pub const KEY_UNSHOWN: u8 = 11;
-    /// The account key, the epoch and key of the first epoch, the DSK seed,
-    /// the DXK and the device id, of keys made here and not yet known to be
+    /// The account key, the epoch and key of the first epoch, the device's
+    /// secrets and the device id, of keys made here and not yet known to be
     /// the account's.
     pub const PENDING_KEYS: u8 = 12;
     pub const PENDING_DEVICE: u8 = 13;
@@ -78,11 +92,19 @@ mod tag {
     pub const REWRITE: u8 = 20;
 }
 
+/// An account signing public key: the Ed25519 key and then the ML-DSA-65
+/// key.
+const ASPK_LENGTH: usize = 32 + 1952;
+
+/// A device's secrets: the DSK's Ed25519 seed, the DSK's ML-DSA-65 seed and
+/// the DXK's X-Wing seed.
+const DEVICE_SECRETS_LENGTH: usize = 32 + 32 + 32;
+
 /// The length of a retired entry before its epoch keys.
-const RETIRED_HEAD: usize = 1 + 16 + 4 + 32 + 4 + 4;
+const RETIRED_HEAD: usize = 1 + 16 + 4 + ASPK_LENGTH + 4 + 4;
 
 /// The length of the pending keys' field.
-const PENDING_LENGTH: usize = 16 + 4 + 32 + 32 + 32 + 16;
+const PENDING_LENGTH: usize = 16 + 4 + 32 + DEVICE_SECRETS_LENGTH + 16;
 
 mod parts_tag {
     pub const SLOT: u8 = 1;
@@ -96,6 +118,37 @@ pub(super) enum Unreadable {
     Newer(u8),
 }
 
+/// The device's secrets, as kept.
+fn device_secrets(keys: &DeviceKeys) -> Zeroizing<Vec<u8>> {
+    let secrets = keys.secrets();
+    let mut value = Zeroizing::new(Vec::with_capacity(DEVICE_SECRETS_LENGTH));
+    value.extend_from_slice(&*secrets.dsk_ed25519);
+    value.extend_from_slice(&*secrets.dsk_ml_dsa);
+    value.extend_from_slice(&*secrets.dxk);
+    value
+}
+
+fn take_device_keys(bytes: &mut &[u8]) -> Result<DeviceKeys, Unreadable> {
+    let secrets = DeviceSecrets {
+        dsk_ed25519: Zeroizing::new(array::<32>(take(bytes, 32)?)?),
+        dsk_ml_dsa: Zeroizing::new(array::<32>(take(bytes, 32)?)?),
+        dxk: Zeroizing::new(array::<32>(take(bytes, 32)?)?),
+    };
+    Ok(DeviceKeys::from_secrets(&secrets))
+}
+
+fn push_aspk(value: &mut Vec<u8>, aspk: &SigningPublicKey) {
+    value.extend_from_slice(aspk.ed25519.as_bytes());
+    value.extend_from_slice(aspk.ml_dsa_65.as_bytes());
+}
+
+fn take_aspk(bytes: &mut &[u8]) -> Result<SigningPublicKey, Unreadable> {
+    Ok(SigningPublicKey {
+        ed25519: Fixed::from(array::<32>(take(bytes, 32)?)?),
+        ml_dsa_65: Fixed::from(array::<1952>(take(bytes, 1952)?)?),
+    })
+}
+
 type Fields = Vec<(u8, Zeroizing<Vec<u8>>)>;
 
 fn secret(bytes: &[u8]) -> Zeroizing<Vec<u8>> {
@@ -104,12 +157,12 @@ fn secret(bytes: &[u8]) -> Zeroizing<Vec<u8>> {
 
 /// Allocates once, so that no copy of a secret is left behind by a buffer
 /// that grew.
-fn encode(mark: &[u8; 4], fields: &Fields) -> Zeroizing<Vec<u8>> {
+fn encode(mark: &[u8; 4], version: u8, fields: &Fields) -> Zeroizing<Vec<u8>> {
     let body: usize = fields.iter().map(|(_, value)| 5 + value.len()).sum();
     let length = |len: usize| u32::try_from(len).expect("a record fits in a u32 length");
     let mut out = Zeroizing::new(Vec::with_capacity(HEADER + body));
     out.extend_from_slice(mark);
-    out.push(VERSION);
+    out.push(version);
     out.extend_from_slice(&length(body).to_be_bytes());
     for (tag, value) in fields {
         out.push(*tag);
@@ -138,16 +191,28 @@ fn take_lp<'a>(bytes: &mut &'a [u8]) -> Result<&'a [u8], Unreadable> {
     take(bytes, len)
 }
 
-/// The fields of an item with this mark, no tag twice.
-fn decode<'a>(mark: &[u8; 4], mut bytes: &'a [u8]) -> Result<Vec<(u8, &'a [u8])>, Unreadable> {
+/// The version of an item with this mark.
+fn version_of(mark: &[u8; 4], mut bytes: &[u8]) -> Result<u8, Unreadable> {
+    if take(&mut bytes, 4)? != mark {
+        return Err(Unreadable::Corrupt);
+    }
+    Ok(take(&mut bytes, 1)?[0])
+}
+
+/// The fields of an item with this mark and version, no tag twice.
+fn decode<'a>(
+    mark: &[u8; 4],
+    expected: u8,
+    mut bytes: &'a [u8],
+) -> Result<Vec<(u8, &'a [u8])>, Unreadable> {
     if take(&mut bytes, 4)? != mark {
         return Err(Unreadable::Corrupt);
     }
     let version = take(&mut bytes, 1)?[0];
-    if version > VERSION {
+    if version > expected {
         return Err(Unreadable::Newer(version));
     }
-    if version != VERSION || take_u32(&mut bytes)? as usize != bytes.len() {
+    if version != expected || take_u32(&mut bytes)? as usize != bytes.len() {
         return Err(Unreadable::Corrupt);
     }
     let mut fields: Vec<(u8, &[u8])> = Vec::new();
@@ -185,13 +250,13 @@ impl Index {
             .flat_map(|id| id.as_bytes().to_vec())
             .collect();
         fields.push((index_tag::ACCOUNTS, Zeroizing::new(accounts)));
-        encode(INDEX, &fields)
+        encode(INDEX, VERSION, &fields)
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self, Unreadable> {
         let mut index = Index::default();
         let mut listed = false;
-        for (tag, value) in decode(INDEX, bytes)? {
+        for (tag, value) in decode(INDEX, VERSION, bytes)? {
             match tag {
                 index_tag::CURRENT => index.current = Some(id(value)?),
                 index_tag::ACCOUNTS => {
@@ -218,7 +283,7 @@ impl Index {
 /// The tags and values of an account's record, in the order written.
 #[cfg(test)]
 pub(super) fn fields(bytes: &[u8]) -> Vec<(u8, &[u8])> {
-    decode(ACCOUNT, bytes).expect("a record this version wrote")
+    decode(ACCOUNT, ACCOUNT_VERSION, bytes).expect("a record this version wrote")
 }
 
 pub(super) fn encode_account(account: &Account) -> Zeroizing<Vec<u8>> {
@@ -231,16 +296,12 @@ pub(super) fn encode_account(account: &Account) -> Zeroizing<Vec<u8>> {
         fields.push((tag::DEVICE, secret(device.as_bytes())));
     }
     if let Some(keys) = &account.device_keys {
-        let (dsk, dxk) = keys.secret_bytes();
-        let mut value = Zeroizing::new(Vec::with_capacity(64));
-        value.extend_from_slice(&*dsk);
-        value.extend_from_slice(&*dxk);
-        fields.push((tag::DEVICE_KEYS, value));
+        fields.push((tag::DEVICE_KEYS, device_secrets(keys)));
     }
     if let Some(end) = &account.trusted {
-        let mut value = Zeroizing::new(Vec::with_capacity(36));
+        let mut value = Zeroizing::new(Vec::with_capacity(4 + ASPK_LENGTH));
         value.extend_from_slice(&end.epoch.to_be_bytes());
-        value.extend_from_slice(end.aspk.as_bytes());
+        push_aspk(&mut value, &end.aspk);
         fields.push((tag::TRUSTED, value));
     }
     fields.push((
@@ -286,13 +347,11 @@ pub(super) fn encode_account(account: &Account) -> Zeroizing<Vec<u8>> {
         fields.push((tag::KEY_UNSHOWN, Zeroizing::new(Vec::new())));
     }
     if let Some(pending) = &account.pending {
-        let (dsk, dxk) = pending.device_keys.secret_bytes();
         let mut value = Zeroizing::new(Vec::with_capacity(PENDING_LENGTH));
         value.extend_from_slice(pending.key.as_bytes());
         value.extend_from_slice(&pending.epoch_key.epoch().to_be_bytes());
         value.extend_from_slice(pending.epoch_key.as_bytes());
-        value.extend_from_slice(&*dsk);
-        value.extend_from_slice(&*dxk);
+        value.extend_from_slice(&device_secrets(&pending.device_keys));
         value.extend_from_slice(pending.device.as_bytes());
         fields.push((tag::PENDING_KEYS, value));
     }
@@ -315,11 +374,9 @@ pub(super) fn encode_account(account: &Account) -> Zeroizing<Vec<u8>> {
         fields.push((tag::REWRITE, secret(&epoch.to_be_bytes())));
     }
     if let Some(pending) = &account.pending_device {
-        let (dsk, dxk) = pending.keys.secret_bytes();
-        let mut bytes = Zeroizing::new(Vec::with_capacity(80));
+        let mut bytes = Zeroizing::new(Vec::with_capacity(16 + DEVICE_SECRETS_LENGTH));
         bytes.extend_from_slice(pending.device.as_bytes());
-        bytes.extend_from_slice(&*dsk);
-        bytes.extend_from_slice(&*dxk);
+        bytes.extend_from_slice(&device_secrets(&pending.keys));
         fields.push((tag::PENDING_DEVICE, bytes));
     }
     if !account.started_pairings.is_empty() {
@@ -345,24 +402,27 @@ pub(super) fn encode_account(account: &Account) -> Zeroizing<Vec<u8>> {
     for (tag, value) in &account.unknown {
         fields.push((*tag, secret(value)));
     }
-    encode(ACCOUNT, &fields)
+    encode(ACCOUNT, ACCOUNT_VERSION, &fields)
 }
 
+/// Reads an account's record. A version 1 record reads as an empty one.
 pub(super) fn decode_account(expected: &Id, bytes: &[u8]) -> Result<Account, Unreadable> {
+    if version_of(ACCOUNT, bytes)? == ACCOUNT_RETIRED_VERSION {
+        return Ok(Account::empty(*expected));
+    }
     let mut account = Account::empty(*expected);
     let (mut named, mut seen) = (false, false);
     let mut profile_name = None;
-    for (tag, value) in decode(ACCOUNT, bytes)? {
+    for (tag, value) in decode(ACCOUNT, ACCOUNT_VERSION, bytes)? {
         match tag {
             tag::PENDING_DEVICE => {
                 let mut rest = value;
                 let device = id(take(&mut rest, 16)?)?;
-                let dsk = Zeroizing::new(array::<32>(take(&mut rest, 32)?)?);
-                let dxk = Zeroizing::new(array::<32>(rest)?);
-                account.pending_device = Some(super::PendingDevice {
-                    device,
-                    keys: DeviceKeys::from_secret_bytes(&dsk, *dxk),
-                });
+                let keys = take_device_keys(&mut rest)?;
+                if !rest.is_empty() {
+                    return Err(Unreadable::Corrupt);
+                }
+                account.pending_device = Some(super::PendingDevice { device, keys });
             }
             tag::ID => {
                 if id(value)? != *expected {
@@ -377,15 +437,19 @@ pub(super) fn decode_account(expected: &Id, bytes: &[u8]) -> Result<Account, Unr
             tag::DEVICE => account.device = Some(id(value)?),
             tag::DEVICE_KEYS => {
                 let mut rest = value;
-                let dsk = Zeroizing::new(array::<32>(take(&mut rest, 32)?)?);
-                let mut dxk = array::<32>(rest)?;
-                account.device_keys = Some(DeviceKeys::from_secret_bytes(&dsk, dxk));
-                dxk.zeroize();
+                let keys = take_device_keys(&mut rest)?;
+                if !rest.is_empty() {
+                    return Err(Unreadable::Corrupt);
+                }
+                account.device_keys = Some(keys);
             }
             tag::TRUSTED => {
                 let mut rest = value;
                 let epoch = take_u32(&mut rest)?;
-                let aspk = Key::from(array::<32>(rest)?);
+                let aspk = take_aspk(&mut rest)?;
+                if !rest.is_empty() {
+                    return Err(Unreadable::Corrupt);
+                }
                 account.trusted = Some(ChainEnd { epoch, aspk });
             }
             tag::HIGHEST_SEEN => {
@@ -457,10 +521,7 @@ pub(super) fn decode_account(expected: &Id, bytes: &[u8]) -> Result<Account, Unr
                 let epoch = take_u32(&mut rest)?;
                 let epoch_key =
                     EpochKey::from_bytes(epoch, &mut array::<32>(take(&mut rest, 32)?)?);
-                let dsk = Zeroizing::new(array::<32>(take(&mut rest, 32)?)?);
-                let mut dxk = array::<32>(take(&mut rest, 32)?)?;
-                let device_keys = DeviceKeys::from_secret_bytes(&dsk, dxk);
-                dxk.zeroize();
+                let device_keys = take_device_keys(&mut rest)?;
                 let device = id(rest)?;
                 account.pending = Some(PendingKeys {
                     key,
@@ -516,7 +577,7 @@ pub(super) fn decode_account(expected: &Id, bytes: &[u8]) -> Result<Account, Unr
         profile.name = profile_name;
     }
     let newest = [
-        account.trusted.map(|end| end.epoch),
+        account.trusted.as_ref().map(|end| end.epoch),
         account.epoch_keys.as_ref().map(|k| k.latest().epoch()),
     ];
     let above = newest
@@ -548,7 +609,7 @@ fn encode_retired(retired: &[RetiredKeys]) -> Zeroizing<Vec<u8>> {
             None => value.extend_from_slice(&[0; 16]),
         }
         value.extend_from_slice(&entry.trusted.epoch.to_be_bytes());
-        value.extend_from_slice(entry.trusted.aspk.as_bytes());
+        push_aspk(&mut value, &entry.trusted.aspk);
         value.extend_from_slice(&entry.highest_seen.to_be_bytes());
         let count = u32::try_from(epochs(entry)).expect("epoch keys fit in a u32 count");
         value.extend_from_slice(&count.to_be_bytes());
@@ -575,7 +636,7 @@ fn decode_retired(mut rest: &[u8]) -> Result<Vec<RetiredKeys>, Unreadable> {
             None
         };
         let epoch = take_u32(&mut rest)?;
-        let aspk = Key::from(array::<32>(take(&mut rest, 32)?)?);
+        let aspk = take_aspk(&mut rest)?;
         let highest_seen = take_u32(&mut rest)?;
         let count = take_u32(&mut rest)? as usize;
         let mut keys = Vec::new();
@@ -626,6 +687,7 @@ impl Parts {
     pub fn encode(&self) -> Zeroizing<Vec<u8>> {
         encode(
             PARTS,
+            VERSION,
             &vec![
                 (parts_tag::SLOT, secret(&[self.slot])),
                 (parts_tag::COUNT, secret(&self.count.to_be_bytes())),
@@ -636,7 +698,7 @@ impl Parts {
 
     pub fn decode(bytes: &[u8]) -> Result<Self, Unreadable> {
         let (mut slot, mut count, mut digest) = (None, None, None);
-        for (tag, value) in decode(PARTS, bytes)? {
+        for (tag, value) in decode(PARTS, VERSION, bytes)? {
             match tag {
                 parts_tag::SLOT => slot = Some(array::<1>(value)?[0]),
                 parts_tag::COUNT => count = Some(u32::from_be_bytes(array(value)?)),

@@ -14,11 +14,11 @@ use zeroize::Zeroizing;
 
 use super::http::{Failure, Http, Request, Response, Ureq};
 use super::*;
-use crate::account_crypto::device::DeviceKeys;
+use crate::account_crypto::device::{DeviceKeys, DeviceSecrets};
 use crate::account_crypto::key::AccountKey;
 use crate::account_crypto::keyring::{EpochKey, EpochKeys};
 use crate::account_crypto::rotation::ChainEnd;
-use crate::account_crypto::wire::Key;
+use crate::account_crypto::wire::{Fixed, SigningPublicKey};
 use crate::account_store::keychain::MemoryKeychain;
 use crate::account_store::{Account, Keychain, KeychainError, PendingKeys};
 use crate::scratch::Scratch;
@@ -1142,14 +1142,17 @@ fn invalid_grant_drops_the_session_and_keeps_the_account_key() {
             kept.set_key(AccountKey::from_bytes(&mut [3; 16]));
             kept.set_device(
                 device(),
-                DeviceKeys::from_secret_bytes(&[0x11; 32], [0x22; 32]),
+                DeviceKeys::from_secrets(&DeviceSecrets::filled(0x11, 0x22, 0x23)),
             );
             let keys =
                 EpochKeys::from_keys(vec![EpochKey::from_bytes(1, &mut [0x41; 32])]).unwrap();
             kept.set_chain(
                 ChainEnd {
                     epoch: 1,
-                    aspk: Key::from([0x33; 32]),
+                    aspk: SigningPublicKey {
+                        ed25519: Fixed::from([0x33; 32]),
+                        ml_dsa_65: Fixed::from([0x33; 1952]),
+                    },
                 },
                 keys,
             )
@@ -1295,7 +1298,7 @@ fn signing_out_is_refused_while_the_account_key_may_be_the_only_copy() {
         kept.set_pending_keys(PendingKeys {
             key: AccountKey::from_bytes(&mut [4; 16]),
             epoch_key: EpochKey::from_bytes(1, &mut [5; 32]),
-            device_keys: DeviceKeys::from_secret_bytes(&[6; 32], [7; 32]),
+            device_keys: DeviceKeys::from_secrets(&DeviceSecrets::filled(6, 7, 8)),
             device: Id::from([8; 16]),
         });
     };
@@ -1472,7 +1475,7 @@ fn signing_in_again_revokes_the_replaced_token_and_keeps_the_key_and_device() {
             kept.set_key(AccountKey::from_bytes(&mut [3; 16]));
             kept.set_device(
                 device(),
-                DeviceKeys::from_secret_bytes(&[0x11; 32], [0x22; 32]),
+                DeviceKeys::from_secrets(&DeviceSecrets::filled(0x11, 0x22, 0x23)),
             );
             Ok(())
         })

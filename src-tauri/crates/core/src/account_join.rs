@@ -228,7 +228,7 @@ pub struct Joining {
 
 enum Stage {
     /// Posted, and waiting for an answer.
-    Waiting(Joiner),
+    Waiting(Box<Joiner>),
     /// The seal opened. The key is here until the record holds it; then
     /// registering and telling the server `joined` are left.
     Opened(Option<AccountKey>),
@@ -310,10 +310,11 @@ pub fn start_pairing(
         notes.start(ids.pairing, now);
         Ok(Change::Save(()))
     })?;
-    let (joiner, code, msg_a) = Joiner::start(ids);
+    let (joiner, code, start) = Joiner::start(ids);
     let started = api.start_pairing(&StartPairing {
         pairing_id: ids.pairing,
-        msg_a: Bytes::from(msg_a),
+        msg_a: Bytes::from(start.msg_a),
+        xwing: start.xwing,
         platform,
         chord_version: CHORD_VERSION.to_string(),
     });
@@ -341,7 +342,7 @@ pub fn start_pairing(
         keys: keys.clone(),
         code,
         started: now,
-        stage: Stage::Waiting(joiner),
+        stage: Stage::Waiting(Box::new(joiner)),
     })
 }
 
@@ -396,12 +397,17 @@ pub fn poll_pairing(
     if let Some(ended) = ended {
         return Ok(ended);
     }
-    let opened = match (pairing.approver_device_id, pairing.msg_b, pairing.sealed) {
-        (Some(approver), Some(msg_b), Some(sealed)) => joiner
+    let opened = match (
+        pairing.approver_device_id,
+        pairing.msg_b,
+        pairing.enc,
+        pairing.sealed,
+    ) {
+        (Some(approver), Some(msg_b), Some(enc), Some(sealed)) => joiner
             .finish(
                 &joining.keys.aspk,
                 &approver,
-                &AnswerPairing { msg_b, sealed },
+                &AnswerPairing { msg_b, enc, sealed },
             )
             .ok(),
         _ => None,
@@ -558,7 +564,7 @@ pub(crate) fn trusted_end(
     let Some(trusted) = record.trusted() else {
         return Ok(ChainEnd {
             epoch: keys.keyring.latest,
-            aspk: keys.aspk,
+            aspk: keys.aspk.clone(),
         });
     };
     let mut after = keys.clone();

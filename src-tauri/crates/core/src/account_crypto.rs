@@ -20,6 +20,7 @@ pub mod rotation;
 
 mod bytes;
 mod derive;
+pub(crate) mod hybrid;
 mod rng;
 
 pub use chord_account_wire as wire;
@@ -82,3 +83,7 @@ impl std::error::Error for Error {}
 #[cfg(test)]
 #[path = "account_crypto/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "account_crypto/known_answer_tests.rs"]
+mod known_answer_tests;

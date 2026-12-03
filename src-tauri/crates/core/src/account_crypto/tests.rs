@@ -1,13 +1,14 @@
 use serde_json::{json, Value};
 
 use super::derive::{hkdf32, wrap_key_latest, wrap_key_older, WRAP_LATEST_INFO, WRAP_OLDER_INFO};
-use super::device::{certify, verify_certificate, verify_strict, DeviceKeys};
+use super::device::{self, certify, verify_certificate, DeviceKeys, DeviceSecrets};
 use super::envelope::{
     self, content_key, epoch_of, open_asset, open_label, open_record, open_segment, pad_label,
     pad_record, padme, seal_asset_with, seal_compressed_segment_with, seal_label_with,
     seal_record_with, seal_segment_with, segment_sha256, transcript_head, unpad_label,
     unpad_record, RecordPlace, SegmentPlace, MAX_ARCHIVE,
 };
+use super::hybrid::verify_hybrid;
 use super::key::{AccountKey, KeyTextError};
 use super::keyring::{self, EpochKey, EpochKeys};
 use super::pairing::{self, Joiner, PairingCode, PairingError, PairingIds};
@@ -16,8 +17,8 @@ use super::rotation::{
     self, open_sealed_key, plan, rotate_with, verify_chain, ChainEnd, LeftOut, RemovedDevices,
 };
 use super::wire::{
-    AccountKeys, AnswerPairing, Bytes, Device, DeviceCertificate, DeviceList, Id, Key, Platform,
-    RotationStatement, Signature,
+    AccountKeys, AnswerPairing, Bytes, Device, DeviceCertificate, DeviceList, HybridSignature, Id,
+    Platform, RotationStatement,
 };
 use super::*;
 
@@ -57,6 +58,15 @@ fn test_keys() -> EpochKeys {
     let keys = EpochKeys::first_with(&mut rng).next_with(&mut rng);
     assert!(rng.is_empty());
     keys
+}
+
+/// Device keys from their three seeds.
+fn device_keys_from(dsk_ed25519: [u8; 32], dsk_ml_dsa: [u8; 32], dxk: [u8; 32]) -> DeviceKeys {
+    DeviceKeys::from_secrets(&DeviceSecrets {
+        dsk_ed25519: dsk_ed25519.into(),
+        dsk_ml_dsa: dsk_ml_dsa.into(),
+        dxk: dxk.into(),
+    })
 }
 
 fn flip_each_bit(bytes: &[u8], mut check: impl FnMut(&[u8])) {
@@ -101,42 +111,16 @@ fn ed25519_matches_rfc_8032() {
         ),
     ];
     for (sk, pk, msg, sig) in cases {
-        let keys = DeviceKeys::from_secret_bytes(&arr(sk), [0x01; 32]);
-        assert_eq!(hex::encode(keys.dsk_public().as_bytes()), pk);
+        let keys = device_keys_from(arr(sk), [0x01; 32], [0x01; 32]);
+        assert_eq!(hex::encode(keys.dsk_public().ed25519.as_bytes()), pk);
         let signing = ed25519_dalek::SigningKey::from_bytes(&arr(sk));
         let signature = ed25519_dalek::Signer::sign(&signing, &unhex(msg));
         assert_eq!(hex::encode(signature.to_bytes()), sig);
-        let signature = Signature::from(arr::<64>(sig));
-        let key = Key::from(arr::<32>(pk));
-        assert_eq!(verify_strict(&key, &unhex(msg), &signature), Ok(()));
-        assert_eq!(
-            verify_strict(&key, b"another message", &signature),
-            Err(Error::Signature)
-        );
+        let key = ed25519_dalek::VerifyingKey::from_bytes(&arr(pk)).unwrap();
+        let signature = ed25519_dalek::Signature::from_bytes(&arr(sig));
+        assert!(key.verify_strict(&unhex(msg), &signature).is_ok());
+        assert!(key.verify_strict(b"another message", &signature).is_err());
     }
-}
-
-#[test]
-fn x25519_matches_rfc_7748() {
-    let a = "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a";
-    let b = "5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb";
-    let alice = DeviceKeys::from_secret_bytes(&[0x01; 32], arr(a));
-    let bob = DeviceKeys::from_secret_bytes(&[0x01; 32], arr(b));
-    assert_eq!(
-        hex::encode(alice.dxk_public().as_bytes()),
-        "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a"
-    );
-    assert_eq!(
-        hex::encode(bob.dxk_public().as_bytes()),
-        "de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f"
-    );
-    let shared = alice
-        .dxk()
-        .diffie_hellman(&x25519_dalek::PublicKey::from(*bob.dxk_public().as_bytes()));
-    assert_eq!(
-        hex::encode(shared.as_bytes()),
-        "4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742"
-    );
 }
 
 #[test]
@@ -354,17 +338,20 @@ fn secrets_never_print() {
     let error = AccountKey::parse("CHORD-U000-0000-0000-0000-0000-0000-0000").unwrap_err();
     assert!(!format!("{error:?}").contains('U'));
     assert!(!error.to_string().contains('U'));
-    let device = DeviceKeys::from_secret_bytes(&[0x33; 32], [0x44; 32]);
+    let device = device_keys_from([0x33; 32], [0x44; 32], [0x55; 32]);
     let printed = format!("{device:?}");
     assert!(!printed.contains(&format!("{:?}", [0x33u8; 32])));
-    assert!(!printed.contains("51, 51, 51"));
-    assert!(!printed.contains("68, 68, 68"));
+    for secret in ["51, 51, 51", "68, 68, 68", "85, 85, 85"] {
+        assert!(!printed.contains(secret), "{printed}");
+    }
+    assert_eq!(format!("{:?}", device.secrets()), "DeviceSecrets(..)");
     let printed = format!("{:?}", secrets.ask);
-    assert!(!printed.contains(&hex::encode(*hkdf32(
-        key.as_bytes(),
-        &ACCOUNT,
-        b"chord account v1 signing"
-    ))));
+    for info in [
+        &b"chord account v1 signing"[..],
+        b"chord account v1 signing ml-dsa-65",
+    ] {
+        assert!(!printed.contains(&hex::encode(*hkdf32(key.as_bytes(), &ACCOUNT, info))));
+    }
 }
 
 #[test]
@@ -947,7 +934,7 @@ fn transcript_head_is_built_as_the_design_says() {
 // Devices.
 
 fn device_keys(seed: u8) -> DeviceKeys {
-    DeviceKeys::from_secret_bytes(&[seed; 32], [seed ^ 0xff; 32])
+    device_keys_from([seed; 32], [seed ^ 0x55; 32], [seed ^ 0xff; 32])
 }
 
 fn certificate_for(secrets: &AccountSecrets, device: &Id, keys: &DeviceKeys) -> DeviceCertificate {
@@ -973,13 +960,15 @@ fn certificates_verify_and_refuse_tampering() {
     );
 
     let mut bytes = Vec::new();
-    for part in [&b"chord device v1"[..], &ACCOUNT, id(0xd1).as_bytes()] {
+    for part in [&b"chord device v2"[..], &ACCOUNT, id(0xd1).as_bytes()] {
         bytes.extend_from_slice(&(part.len() as u32).to_be_bytes());
         bytes.extend_from_slice(part);
     }
-    bytes.extend_from_slice(keys.dsk_public().as_bytes());
+    bytes.extend_from_slice(keys.dsk_public().ed25519.as_bytes());
+    bytes.extend_from_slice(keys.dsk_public().ml_dsa_65.as_bytes());
     bytes.extend_from_slice(keys.dxk_public().as_bytes());
     bytes.extend_from_slice(&1_700_000_000u64.to_be_bytes());
+    assert_eq!(bytes.len(), 3_267);
     assert_eq!(cert.signing_bytes(), bytes);
 
     // A valid certificate listed as another device.
@@ -1042,12 +1031,71 @@ fn certificates_verify_and_refuse_tampering() {
 }
 
 #[test]
-fn device_keys_round_trip_through_their_secret_bytes() {
+fn device_keys_round_trip_through_their_secrets() {
     let keys = DeviceKeys::generate();
-    let (dsk, dxk) = keys.secret_bytes();
-    let again = DeviceKeys::from_secret_bytes(&dsk, *dxk);
+    let again = DeviceKeys::from_secrets(&keys.secrets());
     assert_eq!(again.dsk_public(), keys.dsk_public());
     assert_eq!(again.dxk_public(), keys.dxk_public());
+    assert_ne!(keys.dsk_public(), DeviceKeys::generate().dsk_public());
+}
+
+/// A certificate or statement must carry both halves of a signature that
+/// verifies: each half corrupted, each half taken from another valid
+/// signature over other bytes, and a malformed ML-DSA encoding are refused.
+#[test]
+fn hybrid_signatures_need_both_halves() {
+    let secrets = test_key().derive(&account());
+    let aspk = secrets.aspk();
+    let cert = certificate_for(&secrets, &id(0xd1), &device_keys(0x0d));
+    let other = certificate_for(&secrets, &id(0xd2), &device_keys(0x0e));
+    let check =
+        |signature: &HybridSignature| verify_hybrid(&aspk, &cert.signing_bytes(), signature);
+    assert_eq!(check(&cert.signature), Ok(()));
+
+    for half in 0..2 {
+        let mut corrupted = cert.signature.clone();
+        match half {
+            0 => corrupted.ed25519.0[10] ^= 1,
+            _ => corrupted.ml_dsa_65.0[10] ^= 1,
+        }
+        assert_eq!(check(&corrupted), Err(Error::Signature));
+    }
+    let mut ed25519_from_other = cert.signature.clone();
+    ed25519_from_other.ed25519 = other.signature.ed25519;
+    assert_eq!(check(&ed25519_from_other), Err(Error::Signature));
+    let mut ml_dsa_from_other = cert.signature.clone();
+    ml_dsa_from_other.ml_dsa_65 = other.signature.ml_dsa_65;
+    assert_eq!(check(&ml_dsa_from_other), Err(Error::Signature));
+
+    // The hint's last bytes count the hints per polynomial and must not
+    // decrease; a count above ω does not decode.
+    let mut malformed = cert.signature.clone();
+    *malformed.ml_dsa_65.0.last_mut().unwrap() = 0xff;
+    assert_eq!(check(&malformed), Err(Error::Signature));
+
+    // Both halves verify only under the matching halves of the key.
+    let foreign = AccountKey::from_bytes(&mut [0x5a; 16])
+        .derive(&account())
+        .aspk();
+    for half in 0..2 {
+        let mut mixed = aspk.clone();
+        match half {
+            0 => mixed.ed25519 = foreign.ed25519,
+            _ => mixed.ml_dsa_65 = foreign.ml_dsa_65,
+        }
+        assert_eq!(
+            verify_hybrid(&mixed, &cert.signing_bytes(), &cert.signature),
+            Err(Error::Signature)
+        );
+    }
+
+    // The bytes a v1 certificate signed, under the same keys, do not verify.
+    let mut v1 = cert.signing_bytes();
+    v1[4 + 14] = b'1';
+    assert_eq!(
+        verify_hybrid(&aspk, &v1, &cert.signature),
+        Err(Error::Signature)
+    );
 }
 
 // A new account key.
@@ -1172,8 +1220,8 @@ fn rotation_reaches_the_other_devices() {
             Err(Error::Signature)
         );
         assert_eq!(
-            (cert.dsk, cert.dxk, cert.created),
-            (old.dsk, old.dxk, old.created)
+            (&cert.dsk, &cert.dxk, cert.created),
+            (&old.dsk, &old.dxk, old.created)
         );
     }
 
@@ -1231,9 +1279,13 @@ fn rotation_reaches_the_other_devices() {
         Error::Removed
     );
     let mut tampered = sealed.clone();
-    let mut ct = tampered.ciphertext.as_slice().to_vec();
-    ct[0] ^= 1;
-    tampered.ciphertext = Bytes::from(ct);
+    tampered.ciphertext.0[0] ^= 1;
+    assert_eq!(
+        open_sealed_key(keys, &account(), device, &end, &tampered).unwrap_err(),
+        Error::Open
+    );
+    let mut tampered = sealed.clone();
+    tampered.enc.0[0] ^= 1;
     assert_eq!(
         open_sealed_key(keys, &account(), device, &end, &tampered).unwrap_err(),
         Error::Open
@@ -1241,7 +1293,7 @@ fn rotation_reaches_the_other_devices() {
     // A chain that ends at another ASPK than the sealed key derives.
     let wrong_end = ChainEnd {
         aspk: fleet.secrets.aspk(),
-        ..end
+        ..end.clone()
     };
     assert_eq!(
         open_sealed_key(keys, &account(), device, &wrong_end, sealed).unwrap_err(),
@@ -1460,15 +1512,17 @@ fn rotation_chains_verify_and_refuse_forgeries() {
         Error::OtherAccount
     );
     let none = AccountKeys {
-        aspk: trusted,
+        aspk: trusted.clone(),
         keyring: fleet_keyring(&fleet),
         rotations: vec![],
     };
     assert!(verify_chain(&trusted, &account(), 2, &none).is_ok());
 }
 
-fn forge(signer: &AccountSecrets, statement: &RotationStatement) -> Signature {
-    signer.ask.sign(&statement.signing_bytes())
+fn forge(signer: &AccountSecrets, statement: &RotationStatement) -> HybridSignature {
+    signer
+        .ask
+        .sign_with(&mut rng::os(), &statement.signing_bytes())
 }
 
 fn fleet_keyring(fleet: &Fleet) -> super::wire::Keyring {
@@ -1490,10 +1544,11 @@ fn pairing_succeeds_with_the_code() {
     let key = test_key();
     let aspk = key.derive(&account()).aspk();
     let ids = pairing_ids();
-    let (joiner, code, msg_a) = Joiner::start(ids);
-    assert_eq!(msg_a.len(), 33);
+    let (joiner, code, start) = Joiner::start(ids);
+    assert_eq!(start.msg_a.len(), 33);
     let typed = PairingCode::parse(&code.display()).unwrap();
-    let answer = pairing::approve(&key, &ids, &id(0xd1), &typed, &msg_a).unwrap();
+    let answer =
+        pairing::approve(&key, &ids, &id(0xd1), &typed, &start.msg_a, &start.xwing).unwrap();
     let (joined, secrets) = joiner.finish(&aspk, &id(0xd1), &answer).unwrap();
     assert_eq!(joined.as_bytes(), key.as_bytes());
     assert_eq!(secrets.aspk(), aspk);
@@ -1504,7 +1559,7 @@ fn pairing_fails_with_a_wrong_code() {
     let key = test_key();
     let aspk = key.derive(&account()).aspk();
     let ids = pairing_ids();
-    let (joiner, code, msg_a) = Joiner::start(ids);
+    let (joiner, code, start) = Joiner::start(ids);
     let wrong = if code.digits() == "000000" {
         "000001"
     } else {
@@ -1515,7 +1570,8 @@ fn pairing_fails_with_a_wrong_code() {
         &ids,
         &id(0xd1),
         &PairingCode::parse(wrong).unwrap(),
-        &msg_a,
+        &start.msg_a,
+        &start.xwing,
     )
     .unwrap();
     let error = joiner.finish(&aspk, &id(0xd1), &answer).unwrap_err();
@@ -1528,15 +1584,17 @@ fn pairing_fails_with_a_swapped_message() {
     let key = test_key();
     let aspk = key.derive(&account()).aspk();
     let ids = pairing_ids();
-    let (joiner, code, msg_a) = Joiner::start(ids);
+    let (joiner, code, start) = Joiner::start(ids);
 
     // The answer to another pairing's message, with the same code.
-    let (_, _, other_a) = Joiner::start(ids);
-    let theirs = pairing::approve(&key, &ids, &id(0xd1), &code, &other_a).unwrap();
-    let ours = pairing::approve(&key, &ids, &id(0xd1), &code, &msg_a).unwrap();
+    let (_, _, other) = Joiner::start(ids);
+    let theirs =
+        pairing::approve(&key, &ids, &id(0xd1), &code, &other.msg_a, &start.xwing).unwrap();
+    let ours = pairing::approve(&key, &ids, &id(0xd1), &code, &start.msg_a, &start.xwing).unwrap();
     let swapped = AnswerPairing {
         msg_b: theirs.msg_b.clone(),
-        sealed: ours.sealed.clone(),
+        enc: ours.enc,
+        sealed: ours.sealed,
     };
     assert_eq!(
         joiner.finish(&aspk, &id(0xd1), &swapped).unwrap_err(),
@@ -1544,8 +1602,9 @@ fn pairing_fails_with_a_swapped_message() {
     );
 
     // The answer read back as coming from another approver.
-    let (joiner, code, msg_a) = Joiner::start(ids);
-    let answer = pairing::approve(&key, &ids, &id(0xd1), &code, &msg_a).unwrap();
+    let (joiner, code, start) = Joiner::start(ids);
+    let answer =
+        pairing::approve(&key, &ids, &id(0xd1), &code, &start.msg_a, &start.xwing).unwrap();
     assert_eq!(
         joiner.finish(&aspk, &id(0xd2), &answer).unwrap_err(),
         PairingError::Mismatch
@@ -1562,8 +1621,9 @@ fn pairing_fails_with_a_swapped_message() {
             ..ids
         },
     ] {
-        let (joiner, code, msg_a) = Joiner::start(ids);
-        let answer = pairing::approve(&key, &other, &id(0xd1), &code, &msg_a).unwrap();
+        let (joiner, code, start) = Joiner::start(ids);
+        let answer =
+            pairing::approve(&key, &other, &id(0xd1), &code, &start.msg_a, &start.xwing).unwrap();
         assert_eq!(
             joiner.finish(&aspk, &id(0xd1), &answer).unwrap_err(),
             PairingError::Mismatch
@@ -1571,18 +1631,44 @@ fn pairing_fails_with_a_swapped_message() {
     }
 
     // A machine that holds another account key.
-    let (joiner, code, msg_a) = Joiner::start(ids);
+    let (joiner, code, start) = Joiner::start(ids);
     let other_key = AccountKey::from_bytes(&mut [0x5a; 16]);
-    let answer = pairing::approve(&other_key, &ids, &id(0xd1), &code, &msg_a).unwrap();
+    let answer = pairing::approve(
+        &other_key,
+        &ids,
+        &id(0xd1),
+        &code,
+        &start.msg_a,
+        &start.xwing,
+    )
+    .unwrap();
     assert_eq!(
         joiner.finish(&aspk, &id(0xd1), &answer).unwrap_err(),
         PairingError::Mismatch
     );
 
-    // A cut seal.
-    let (joiner, code, msg_a) = Joiner::start(ids);
-    let mut answer = pairing::approve(&key, &ids, &id(0xd1), &code, &msg_a).unwrap();
-    answer.sealed = Bytes::from(answer.sealed.as_slice()[..20].to_vec());
+    // A seal or an encapsulation changed on the way.
+    for change in 0..2 {
+        let (joiner, code, start) = Joiner::start(ids);
+        let mut answer =
+            pairing::approve(&key, &ids, &id(0xd1), &code, &start.msg_a, &start.xwing).unwrap();
+        match change {
+            0 => answer.sealed.0[30] ^= 1,
+            _ => answer.enc.0[0] ^= 1,
+        }
+        assert_eq!(
+            joiner.finish(&aspk, &id(0xd1), &answer).unwrap_err(),
+            PairingError::Mismatch
+        );
+    }
+
+    // A server that swaps the joiner's X-Wing key for one of its own, to
+    // open the seal itself, breaks the code's agreement: the key's hash is
+    // in identity A.
+    let (joiner, code, start) = Joiner::start(ids);
+    let (_, _, servers) = Joiner::start(ids);
+    let answer =
+        pairing::approve(&key, &ids, &id(0xd1), &code, &start.msg_a, &servers.xwing).unwrap();
     assert_eq!(
         joiner.finish(&aspk, &id(0xd1), &answer).unwrap_err(),
         PairingError::Mismatch
@@ -1595,9 +1681,10 @@ fn pairing_refuses_bad_messages() {
     let aspk = key.derive(&account()).aspk();
     let ids = pairing_ids();
     let code = PairingCode::parse("123456").unwrap();
-    let (_, _, msg_a) = Joiner::start(ids);
+    let (_, _, start) = Joiner::start(ids);
+    let msg_a = start.msg_a.clone();
 
-    let approve = |msg: &[u8]| pairing::approve(&key, &ids, &id(0xd1), &code, msg);
+    let approve = |msg: &[u8]| pairing::approve(&key, &ids, &id(0xd1), &code, msg, &start.xwing);
     let mut wrong_side = msg_a.clone();
     wrong_side[0] = b'B';
     let identity = {
@@ -1682,6 +1769,17 @@ fn h(bytes: impl AsRef<[u8]>) -> Value {
     Value::String(hex::encode(bytes))
 }
 
+fn signing_key_json(key: &super::wire::SigningPublicKey) -> Value {
+    json!({ "ed25519": h(key.ed25519.as_bytes()), "ml_dsa_65": h(key.ml_dsa_65.as_bytes()) })
+}
+
+fn signature_json(signature: &HybridSignature) -> Value {
+    json!({
+        "ed25519": h(signature.ed25519.as_bytes()),
+        "ml_dsa_65": h(signature.ml_dsa_65.as_bytes()),
+    })
+}
+
 fn computed_vectors() -> Value {
     let acct = account();
     let key = test_key();
@@ -1725,7 +1823,43 @@ fn computed_vectors() -> Value {
     );
 
     let device = device_keys(0x0d);
-    let cert = certificate_for(&secrets, &id(0xd1), &device);
+    let cert_rnd = fill(0x5d, 32);
+    let mut rng = Fixed::new(&cert_rnd);
+    let cert = device::certify_with(
+        &mut rng,
+        &secrets.ask,
+        &acct,
+        &id(0xd1),
+        &device.dsk_public(),
+        &device.dxk_public(),
+        1_700_000_000,
+    );
+    assert!(rng.is_empty());
+    // Signatures that must be refused, each over the certificate's bytes.
+    let other_device = device_keys(0x0e);
+    let other_cert = device::certify_with(
+        &mut Fixed::new(&cert_rnd),
+        &secrets.ask,
+        &acct,
+        &id(0xd2),
+        &other_device.dsk_public(),
+        &other_device.dxk_public(),
+        1_700_000_000,
+    );
+    let mut ed25519_corrupted = cert.signature.clone();
+    ed25519_corrupted.ed25519.0[0] ^= 1;
+    let mut ml_dsa_corrupted = cert.signature.clone();
+    ml_dsa_corrupted.ml_dsa_65.0[0] ^= 1;
+    let mut ed25519_swapped = cert.signature.clone();
+    ed25519_swapped.ed25519 = other_cert.signature.ed25519;
+    let mut ml_dsa_swapped = cert.signature.clone();
+    ml_dsa_swapped.ml_dsa_65 = other_cert.signature.ml_dsa_65;
+    let mut malformed_hint = cert.signature.clone();
+    *malformed_hint.ml_dsa_65.0.last_mut().unwrap() = 0xff;
+    let mut v1_bytes = cert.signing_bytes();
+    v1_bytes[4 + 14] = b'1';
+    let mut rng = Fixed::new(&cert_rnd);
+    let v1_signature = secrets.ask.sign_with(&mut rng, &v1_bytes);
 
     // A rotation from device 1 that seals the new key to device 2.
     let fleet = fleet();
@@ -1737,14 +1871,19 @@ fn computed_vectors() -> Value {
     let new_key = fill(0x6b, 16);
     let new_epoch = fill(0x33, 32);
     let rotation_nonces = [fill(0x71, 24), fill(0x72, 24), fill(0x73, 24)];
-    let ikm_e = fill(0x7e, 32);
+    let statement_rnd = fill(0x51, 32);
+    let certificate_rnds = [fill(0x5a, 32), fill(0x5b, 32)];
+    let encap = fill(0x7e, 64);
     let mut rng = fixed(&[
         &new_key,
         &new_epoch,
         &rotation_nonces[0],
         &rotation_nonces[1],
         &rotation_nonces[2],
-        &ikm_e,
+        &statement_rnd,
+        &certificate_rnds[0],
+        &certificate_rnds[1],
+        &encap,
     ]);
     let rotation = rotate_with(
         &mut rng,
@@ -1757,19 +1896,52 @@ fn computed_vectors() -> Value {
     )
     .unwrap();
     assert!(rng.is_empty());
+    // Signatures that must be refused, each over the statement's bytes.
+    let statement = &rotation.request.statement;
+    let mut other_statement = statement.clone();
+    other_statement.created += 1;
+    other_statement.signature = secrets.ask.sign_with(
+        &mut Fixed::new(&statement_rnd),
+        &other_statement.signing_bytes(),
+    );
+    let mut statement_ed25519_corrupted = statement.signature.clone();
+    statement_ed25519_corrupted.ed25519.0[0] ^= 1;
+    let mut statement_ml_dsa_corrupted = statement.signature.clone();
+    statement_ml_dsa_corrupted.ml_dsa_65.0[0] ^= 1;
+    let mut statement_ed25519_swapped = statement.signature.clone();
+    statement_ed25519_swapped.ed25519 = other_statement.signature.ed25519;
+    let mut statement_ml_dsa_swapped = statement.signature.clone();
+    statement_ml_dsa_swapped.ml_dsa_65 = other_statement.signature.ml_dsa_65;
+    let mut statement_malformed_hint = statement.signature.clone();
+    *statement_malformed_hint.ml_dsa_65.0.last_mut().unwrap() = 0xff;
+    let mut statement_v1_bytes = statement.signing_bytes();
+    statement_v1_bytes[4 + 13] = b'1';
+    let statement_v1_signature = secrets
+        .ask
+        .sign_with(&mut Fixed::new(&statement_rnd), &statement_v1_bytes);
 
     // A pairing with both sides' random values written down.
     let code_draw = 482_913u32.to_le_bytes();
     let scalar_a = fill(0x0a, 64);
     let scalar_b = fill(0x0b, 64);
     let pairing_nonce = fill(0x9e, 24);
+    let xwing_seed = fill(0x9c, 32);
+    let pairing_encap = fill(0x9d, 64);
     let ids = pairing_ids();
-    let mut joiner_rng = fixed(&[&code_draw, &scalar_a]);
-    let (joiner, code, msg_a) = Joiner::start_with(&mut joiner_rng, ids);
+    let mut joiner_rng = fixed(&[&code_draw, &xwing_seed, &scalar_a]);
+    let (joiner, code, start) = Joiner::start_with(&mut joiner_rng, ids);
     assert!(joiner_rng.is_empty());
-    let mut approver_rng = fixed(&[&scalar_b, &pairing_nonce]);
-    let answer =
-        pairing::approve_with(&mut approver_rng, &key, &ids, &id(0xd1), &code, &msg_a).unwrap();
+    let mut approver_rng = fixed(&[&scalar_b, &pairing_encap, &pairing_nonce]);
+    let answer = pairing::approve_with(
+        &mut approver_rng,
+        &key,
+        &ids,
+        &id(0xd1),
+        &code,
+        &start.msg_a,
+        &start.xwing,
+    )
+    .unwrap();
     assert!(approver_rng.is_empty());
     let (joined, _) = joiner.finish(&secrets.aspk(), &id(0xd1), &answer).unwrap();
     assert_eq!(joined.as_bytes(), key.as_bytes());
@@ -1785,7 +1957,12 @@ fn computed_vectors() -> Value {
         "derived": {
             "kek": h(secrets.kek.as_bytes()),
             "ask_seed": h(*hkdf32(key.as_bytes(), &ACCOUNT, b"chord account v1 signing")),
-            "aspk": h(secrets.aspk().as_bytes()),
+            "ask_ml_dsa_seed": h(*hkdf32(
+                key.as_bytes(),
+                &ACCOUNT,
+                b"chord account v1 signing ml-dsa-65"
+            )),
+            "aspk": signing_key_json(&secrets.aspk()),
             "wrap_latest": h(*wrap_key_latest(&secrets.kek, &acct)),
             "wrap_older_from_epoch_2": h(*wrap_key_older(keys.latest().as_bytes(), &acct)),
             "wrap_latest_info": String::from_utf8_lossy(WRAP_LATEST_INFO),
@@ -1839,29 +2016,49 @@ fn computed_vectors() -> Value {
             },
         },
         "device": {
-            "dsk_seed": h([0x0du8; 32]),
-            "dxk_secret": h([0x0du8 ^ 0xff; 32]),
-            "dsk": h(device.dsk_public().as_bytes()),
+            "dsk_ed25519_seed": h([0x0du8; 32]),
+            "dsk_ml_dsa_seed": h([0x0du8 ^ 0x55; 32]),
+            "dxk_seed": h([0x0du8 ^ 0xff; 32]),
+            "dsk": signing_key_json(&device.dsk_public()),
             "dxk": h(device.dxk_public().as_bytes()),
             "device_id": h(id(0xd1).as_bytes()),
             "created": 1_700_000_000u64,
             "signing_bytes": h(cert.signing_bytes()),
-            "signature": h(cert.signature.as_bytes()),
+            "ml_dsa_rnd": h(&cert_rnd),
+            "signature": signature_json(&cert.signature),
+            "refused": {
+                "ed25519_corrupted": signature_json(&ed25519_corrupted),
+                "ml_dsa_corrupted": signature_json(&ml_dsa_corrupted),
+                "ed25519_from_another_certificate": signature_json(&ed25519_swapped),
+                "ml_dsa_from_another_certificate": signature_json(&ml_dsa_swapped),
+                "ml_dsa_malformed_hint": signature_json(&malformed_hint),
+                "over_v1_signing_bytes": signature_json(&v1_signature),
+            },
         },
         "rotation": {
             "new_account_key": h(&new_key),
             "new_epoch_key": h(&new_epoch),
             "keyring_nonces": rotation_nonces.iter().map(h).collect::<Vec<_>>(),
-            "hpke_ikm_e": h(&ikm_e),
-            "new_aspk": h(rotation.secrets.aspk().as_bytes()),
+            "statement_ml_dsa_rnd": h(&statement_rnd),
+            "certificate_ml_dsa_rnds": certificate_rnds.iter().map(h).collect::<Vec<_>>(),
+            "xwing_encap_randomness": h(&encap),
+            "new_aspk": signing_key_json(&rotation.secrets.aspk()),
             "statement_signing_bytes": h(rotation.request.statement.signing_bytes()),
-            "statement_signature": h(rotation.request.statement.signature.as_bytes()),
+            "statement_signature": signature_json(&rotation.request.statement.signature),
+            "statement_refused": {
+                "ed25519_corrupted": signature_json(&statement_ed25519_corrupted),
+                "ml_dsa_corrupted": signature_json(&statement_ml_dsa_corrupted),
+                "ed25519_from_another_statement": signature_json(&statement_ed25519_swapped),
+                "ml_dsa_from_another_statement": signature_json(&statement_ml_dsa_swapped),
+                "ml_dsa_malformed_hint": signature_json(&statement_malformed_hint),
+                "over_v1_signing_bytes": signature_json(&statement_v1_signature),
+            },
             "keyring_wrapped": h(rotation.request.keyring.wrapped.as_slice()),
             "certificate_signatures": rotation.request.certificates.iter()
-                .map(|c| h(c.signature.as_bytes())).collect::<Vec<_>>(),
+                .map(|c| signature_json(&c.signature)).collect::<Vec<_>>(),
             "sealed_to": h(rotation.request.sealed[0].device_id.as_bytes()),
-            "sealed_enc": h(rotation.request.sealed[0].key.enc.as_slice()),
-            "sealed_ciphertext": h(rotation.request.sealed[0].key.ciphertext.as_slice()),
+            "sealed_enc": h(rotation.request.sealed[0].key.enc.as_bytes()),
+            "sealed_ciphertext": h(rotation.request.sealed[0].key.ciphertext.as_bytes()),
         },
         "pairing": {
             "pairing_id": h(ids.pairing.as_bytes()),
@@ -1872,9 +2069,13 @@ fn computed_vectors() -> Value {
             "scalar_a_wide": h(&scalar_a),
             "scalar_b_wide": h(&scalar_b),
             "nonce": h(&pairing_nonce),
-            "msg_a": h(&msg_a),
+            "xwing_seed": h(&xwing_seed),
+            "xwing_encap_randomness": h(&pairing_encap),
+            "msg_a": h(&start.msg_a),
+            "xwing": h(start.xwing.as_bytes()),
             "msg_b": h(answer.msg_b.as_slice()),
-            "sealed": h(answer.sealed.as_slice()),
+            "enc": h(answer.enc.as_bytes()),
+            "sealed": h(answer.sealed.as_bytes()),
         },
     })
 }
@@ -1935,4 +2136,102 @@ fn pinned_vectors_open() {
         opened.get(1).unwrap().as_bytes()[..],
         get(&["keyring", "epoch_1"])[..]
     );
+
+    // The certificate verifies against the pinned ASPK, and every refused
+    // signature beside it does not.
+    let signing_key = |path: &[&str]| super::wire::SigningPublicKey {
+        ed25519: super::wire::Fixed::from(arr(&hex::encode(get(&[path, &["ed25519"]].concat())))),
+        ml_dsa_65: super::wire::Fixed::from(arr(&hex::encode(get(
+            &[path, &["ml_dsa_65"]].concat()
+        )))),
+    };
+    let signature = |path: &[&str]| HybridSignature {
+        ed25519: super::wire::Fixed::from(arr(&hex::encode(get(&[path, &["ed25519"]].concat())))),
+        ml_dsa_65: super::wire::Fixed::from(arr(&hex::encode(get(
+            &[path, &["ml_dsa_65"]].concat()
+        )))),
+    };
+    let aspk = signing_key(&["derived", "aspk"]);
+    let bytes = get(&["device", "signing_bytes"]);
+    assert_eq!(
+        verify_hybrid(&aspk, &bytes, &signature(&["device", "signature"])),
+        Ok(())
+    );
+    let refused = pinned["device"]["refused"].as_object().unwrap();
+    assert_eq!(refused.len(), 6);
+    for name in refused.keys() {
+        let mut bytes = bytes.clone();
+        if name == "over_v1_signing_bytes" {
+            bytes[4 + 14] = b'1';
+            assert_eq!(
+                verify_hybrid(&aspk, &bytes, &signature(&["device", "refused", name])),
+                Ok(()),
+                "the v1 signature is valid over the v1 bytes"
+            );
+            bytes[4 + 14] = b'2';
+        }
+        assert_eq!(
+            verify_hybrid(&aspk, &bytes, &signature(&["device", "refused", name])),
+            Err(Error::Signature),
+            "{name}"
+        );
+    }
+
+    // The statement verifies against the same ASPK, the one it rotates
+    // from, and every refused signature beside it does not.
+    let bytes = get(&["rotation", "statement_signing_bytes"]);
+    assert_eq!(
+        verify_hybrid(
+            &aspk,
+            &bytes,
+            &signature(&["rotation", "statement_signature"])
+        ),
+        Ok(())
+    );
+    let refused = pinned["rotation"]["statement_refused"].as_object().unwrap();
+    assert_eq!(refused.len(), 6);
+    for name in refused.keys() {
+        let path = ["rotation", "statement_refused", name];
+        let mut bytes = bytes.clone();
+        if name == "over_v1_signing_bytes" {
+            bytes[4 + 13] = b'1';
+            assert_eq!(
+                verify_hybrid(&aspk, &bytes, &signature(&path)),
+                Ok(()),
+                "the v1 signature is valid over the v1 bytes"
+            );
+            bytes[4 + 13] = b'2';
+        }
+        assert_eq!(
+            verify_hybrid(&aspk, &bytes, &signature(&path)),
+            Err(Error::Signature),
+            "{name}"
+        );
+    }
+
+    // The sealed key opens with the device it was sealed to.
+    let sealed = super::wire::SealedAccountKey {
+        epoch: 3,
+        enc: super::wire::Fixed::from(arr(&hex::encode(get(&["rotation", "sealed_enc"])))),
+        ciphertext: super::wire::Fixed::from(arr(&hex::encode(get(&[
+            "rotation",
+            "sealed_ciphertext",
+        ])))),
+    };
+    let end = ChainEnd {
+        epoch: 3,
+        aspk: signing_key(&["rotation", "new_aspk"]),
+    };
+    let (opened, _) = open_sealed_key(&device_keys(2), &acct, &id(0xd2), &end, &sealed).unwrap();
+    assert_eq!(
+        opened.as_bytes()[..],
+        get(&["rotation", "new_account_key"])[..]
+    );
+    // One byte short does not parse as a sealed key.
+    let short = json!({
+        "epoch": 3,
+        "enc": super::wire::Bytes::from(get(&["rotation", "sealed_enc"])[1..].to_vec()),
+        "ciphertext": super::wire::Bytes::from(get(&["rotation", "sealed_ciphertext"])),
+    });
+    assert!(serde_json::from_value::<super::wire::SealedAccountKey>(short).is_err());
 }

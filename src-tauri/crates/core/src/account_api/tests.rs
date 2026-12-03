@@ -14,11 +14,11 @@ use super::*;
 use crate::account_crypto::wire::{
     Account, AccountKeys, AccountSettings, AnswerPairing, Asset, AssetList, BeginAsset,
     BeginSegment, Bytes, Change, Changes, CommitResult, CreateKeys, Device, DeviceCertificate,
-    DeviceList, Download, EvictResult, EvictTranscripts, FinishPairing, HistoryEntry, HistoryList,
-    HistoryReason, Id, Key, Keyring, Pairing, PairingList, PairingOutcome, PairingState, Platform,
-    PutRecord, Record, RecordPage, RegisterDevice, RotateKeys, RotationStatement, SealedAccountKey,
-    SealedKeyFor, Signature, StartPairing, Transcript, TranscriptPage, UpdateDevice, Upload,
-    WriteResult,
+    DeviceList, Download, EvictResult, EvictTranscripts, FinishPairing, Fixed, HistoryEntry,
+    HistoryList, HistoryReason, HybridSignature, Id, Keyring, Pairing, PairingList, PairingOutcome,
+    PairingState, Platform, PutRecord, Record, RecordPage, RegisterDevice, RotateKeys,
+    RotationStatement, SealedAccountKey, SealedKeyFor, SigningPublicKey, StartPairing, Transcript,
+    TranscriptPage, UpdateDevice, Upload, WriteResult,
 };
 use crate::account_signin::http::{Http, Method, Request, Ureq};
 
@@ -49,14 +49,28 @@ fn id(byte: u8) -> Id {
     Id::from([byte; 16])
 }
 
+fn signing_key(byte: u8) -> SigningPublicKey {
+    SigningPublicKey {
+        ed25519: Fixed::from([byte; 32]),
+        ml_dsa_65: Fixed::from([byte; 1952]),
+    }
+}
+
+fn signature(byte: u8) -> HybridSignature {
+    HybridSignature {
+        ed25519: Fixed::from([byte; 64]),
+        ml_dsa_65: Fixed::from([byte; 3309]),
+    }
+}
+
 fn certificate() -> DeviceCertificate {
     DeviceCertificate {
         account_id: id(1),
         device_id: id(2),
-        dsk: Key::from([3; 32]),
-        dxk: Key::from([4; 32]),
+        dsk: signing_key(3),
+        dxk: Fixed::from([4; 1216]),
         created: 1_800_000_000,
-        signature: Signature::from([5; 64]),
+        signature: signature(5),
     }
 }
 
@@ -95,15 +109,15 @@ fn statement() -> RotationStatement {
         account_id: id(1),
         from_epoch: 1,
         to_epoch: 2,
-        aspk: Key::from([8; 32]),
+        aspk: signing_key(8),
         created: 1_800_000_000,
-        signature: Signature::from([9; 64]),
+        signature: signature(9),
     }
 }
 
 fn account_keys() -> AccountKeys {
     AccountKeys {
-        aspk: Key::from([8; 32]),
+        aspk: signing_key(8),
         keyring: keyring(),
         rotations: vec![statement()],
     }
@@ -112,8 +126,8 @@ fn account_keys() -> AccountKeys {
 fn sealed() -> SealedAccountKey {
     SealedAccountKey {
         epoch: 2,
-        enc: Bytes(vec![10; 32]),
-        ciphertext: Bytes(vec![11; 32]),
+        enc: Fixed::from([10; 1120]),
+        ciphertext: Fixed::from([11; 32]),
     }
 }
 
@@ -140,11 +154,13 @@ fn pairing() -> Pairing {
         platform: Platform::Windows,
         chord_version: "1.4.0".into(),
         msg_a: Bytes(vec![14; 33]),
+        xwing: Fixed::from([17; 1216]),
         created: 1_800_000_000,
         expires: 1_800_000_600,
         approver_device_id: Some(id(2)),
         msg_b: Some(Bytes(vec![15; 33])),
-        sealed: Some(Bytes(vec![16; 64])),
+        enc: Some(Fixed::from([18; 1120])),
+        sealed: Some(Fixed::from([16; 56])),
     }
 }
 
@@ -257,7 +273,7 @@ fn the_key_calls_send_their_requests() {
     assert_eq!(s.fake.last().path(), "/v1/account/keys?after_epoch=4");
 
     let create = CreateKeys {
-        aspk: Key::from([8; 32]),
+        aspk: signing_key(8),
         keyring: keyring(),
         device: registration(),
     };
@@ -469,6 +485,7 @@ fn the_pairing_calls_send_their_requests() {
     let start = StartPairing {
         pairing_id: id(12),
         msg_a: Bytes(vec![14; 33]),
+        xwing: Fixed::from([17; 1216]),
         platform: Platform::Windows,
         chord_version: "1.4.0".into(),
     };
@@ -492,7 +509,8 @@ fn the_pairing_calls_send_their_requests() {
 
     let answer = AnswerPairing {
         msg_b: Bytes(vec![15; 33]),
-        sealed: Bytes(vec![16; 64]),
+        enc: Fixed::from([18; 1120]),
+        sealed: Fixed::from([16; 56]),
     };
     s.fake.answer(200, &pairing());
     s.api.answer_pairing(&id(12), &answer).unwrap();

@@ -6,25 +6,26 @@ use std::collections::BTreeSet;
 
 use hpke::aead::ChaCha20Poly1305;
 use hpke::kdf::HkdfSha256;
-use hpke::kem::X25519HkdfSha256;
+use hpke::kem::XWing;
 use hpke::{Deserializable, Kem, OpModeR, OpModeS, Serializable};
 use rand_core::CryptoRng;
 use zeroize::Zeroizing;
 
 use super::bytes::ByteString;
 use super::derive::AccountSecrets;
-use super::device::{certify, verify_certificate, verify_strict, DeviceKeys};
+use super::device::{certify_with, unsigned, verify_certificate, DeviceKeys};
+use super::hybrid::verify_hybrid;
 use super::key::AccountKey;
 use super::keyring::{self, EpochKeys};
 use super::wire::{
-    AccountKeys, Bytes, DeviceCertificate, DeviceList, Id, Key, RotateKeys, RotationStatement,
-    SealedAccountKey, SealedKeyFor, Signature,
+    AccountKeys, DeviceCertificate, DeviceList, ExchangeKey, Fixed, Id, RotateKeys,
+    RotationStatement, SealedAccountKey, SealedKeyFor, SigningPublicKey,
 };
 use super::{rng, Error};
 
-type PublicKey = <X25519HkdfSha256 as Kem>::PublicKey;
-type PrivateKey = <X25519HkdfSha256 as Kem>::PrivateKey;
-type EncappedKey = <X25519HkdfSha256 as Kem>::EncappedKey;
+type PublicKey = <XWing as Kem>::PublicKey;
+type PrivateKey = <XWing as Kem>::PrivateKey;
+type EncappedKey = <XWing as Kem>::EncappedKey;
 
 /// The ids of the devices this machine removed from the account: with
 /// "Remove", with "Not me", and by leaving them out of a rotation. A
@@ -117,7 +118,12 @@ impl RotationPlan {
 /// Steps 1 to 3 of a new account key: every device in the list whose
 /// certificate verifies against `aspk`, names the device it is listed as,
 /// and is not among `removed` keeps the key; the rest are left out.
-pub fn plan(aspk: &Key, account: &Id, list: &DeviceList, removed: &RemovedDevices) -> RotationPlan {
+pub fn plan(
+    aspk: &SigningPublicKey,
+    account: &Id,
+    list: &DeviceList,
+    removed: &RemovedDevices,
+) -> RotationPlan {
     let mut keep = Vec::new();
     let mut left_out = Vec::new();
     for device in &list.devices {
@@ -155,7 +161,7 @@ pub struct Rotation {
 /// The HPKE info a new account key is sealed to a device with.
 fn rekey_info(account: &Id, device: &Id, to: u32) -> Vec<u8> {
     ByteString::default()
-        .lp(b"chord rekey v1")
+        .lp(b"chord rekey v2")
         .lp(account.as_bytes())
         .lp(device.as_bytes())
         .u32(to)
@@ -224,15 +230,16 @@ pub(crate) fn rotate_with(
         to_epoch: to,
         aspk: secrets.aspk(),
         created,
-        signature: Signature::from([0; 64]),
+        signature: unsigned(),
     };
-    statement.signature = old.ask.sign(&statement.signing_bytes());
+    statement.signature = old.ask.sign_with(rng, &statement.signing_bytes());
 
     let certificates = plan
         .keep
         .iter()
         .map(|cert| {
-            certify(
+            certify_with(
+                rng,
                 &secrets.ask,
                 account,
                 &cert.device_id,
@@ -270,34 +277,84 @@ pub(crate) fn rotate_with(
     })
 }
 
-/// Seals the account key to a device's DXK with HPKE base mode,
-/// DHKEM(X25519, HKDF-SHA256), HKDF-SHA256 and ChaCha20-Poly1305, and no
-/// associated data. The plaintext is the key's 16 bytes.
+/// Seals the account key to a device's DXK with HPKE base mode, X-Wing,
+/// HKDF-SHA256 and ChaCha20-Poly1305, and no associated data. The
+/// plaintext is the key's 16 bytes. X-Wing draws its 64 bytes of
+/// encapsulation randomness from `rng`.
 fn seal_key(
     rng: &mut impl CryptoRng,
     key: &AccountKey,
     account: &Id,
     device: &Id,
-    dxk: &Key,
+    dxk: &ExchangeKey,
     to: u32,
 ) -> Result<SealedAccountKey, Error> {
-    let recipient =
-        PublicKey::from_bytes(dxk.as_bytes()).map_err(|_| Error::Malformed("device DXK"))?;
-    let (enc, ciphertext) =
-        hpke::single_shot_seal_with_rng::<ChaCha20Poly1305, HkdfSha256, X25519HkdfSha256>(
-            &OpModeS::Base,
-            &recipient,
-            &rekey_info(account, device, to),
-            key.as_bytes(),
-            &[],
-            rng,
-        )
-        .map_err(|_| Error::Malformed("device DXK"))?;
+    let (enc, ciphertext) = hpke_seal(
+        rng,
+        dxk.as_bytes(),
+        &rekey_info(account, device, to),
+        key.as_bytes(),
+    )
+    .ok_or(Error::Malformed("device DXK"))?;
+    let enc: [u8; 1120] = enc
+        .as_slice()
+        .try_into()
+        .expect("an X-Wing ciphertext is 1,120 bytes");
+    let ciphertext: [u8; 32] = ciphertext
+        .as_slice()
+        .try_into()
+        .expect("a sealed account key is 16 bytes and a 16-byte tag");
     Ok(SealedAccountKey {
         epoch: to,
-        enc: Bytes::from(enc.to_bytes().to_vec()),
-        ciphertext: Bytes::from(ciphertext),
+        enc: Fixed::from(enc),
+        ciphertext: Fixed::from(ciphertext),
     })
+}
+
+/// HPKE base mode with X-Wing, HKDF-SHA256 and ChaCha20-Poly1305, single
+/// shot and with no associated data, to the X-Wing public key `recipient`:
+/// the encapsulated key and the ciphertext. None when `recipient` is not
+/// an X-Wing public key.
+pub(super) fn hpke_seal(
+    rng: &mut impl CryptoRng,
+    recipient: &[u8],
+    info: &[u8],
+    plaintext: &[u8],
+) -> Option<(Vec<u8>, Vec<u8>)> {
+    let recipient = PublicKey::from_bytes(recipient).ok()?;
+    let (enc, ciphertext) = hpke::single_shot_seal_with_rng::<ChaCha20Poly1305, HkdfSha256, XWing>(
+        &OpModeS::Base,
+        &recipient,
+        info,
+        plaintext,
+        &[],
+        rng,
+    )
+    .ok()?;
+    Some((enc.to_bytes().to_vec(), ciphertext))
+}
+
+/// Opens what [`hpke_seal`] sealed, with the X-Wing private key
+/// `recipient`, the 32-byte seed.
+pub(super) fn hpke_open(
+    recipient: &[u8],
+    enc: &[u8],
+    info: &[u8],
+    ciphertext: &[u8],
+) -> Result<Zeroizing<Vec<u8>>, Error> {
+    let recipient =
+        PrivateKey::from_bytes(recipient).map_err(|_| Error::Malformed("device DXK"))?;
+    let enc = EncappedKey::from_bytes(enc).map_err(|_| Error::Malformed("sealed key"))?;
+    hpke::single_shot_open::<ChaCha20Poly1305, HkdfSha256, XWing>(
+        &OpModeR::Base,
+        &recipient,
+        &enc,
+        info,
+        ciphertext,
+        &[],
+    )
+    .map(Zeroizing::new)
+    .map_err(|_| Error::Open)
 }
 
 /// [`seal_key`] with the system's randomness, for tests that seal a key
@@ -307,17 +364,17 @@ pub(crate) fn seal_key_to(
     key: &AccountKey,
     account: &Id,
     device: &Id,
-    dxk: &Key,
+    dxk: &ExchangeKey,
     to: u32,
 ) -> Result<SealedAccountKey, Error> {
     seal_key(&mut rng::os(), key, account, device, dxk, to)
 }
 
 /// Where a verified chain of rotation statements ends.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChainEnd {
     pub epoch: u32,
-    pub aspk: Key,
+    pub aspk: SigningPublicKey,
 }
 
 /// Verifies the statements that lead from the ASPK this machine trusts,
@@ -326,7 +383,7 @@ pub struct ChainEnd {
 /// go up by one, and be signed by the ASPK the one before established. The
 /// chain must end at the server's ASPK and its keyring's newest epoch.
 pub fn verify_chain(
-    trusted: &Key,
+    trusted: &SigningPublicKey,
     account: &Id,
     held_epoch: u32,
     keys: &AccountKeys,
@@ -339,7 +396,7 @@ pub fn verify_chain(
     }
     let mut end = ChainEnd {
         epoch: held_epoch,
-        aspk: *trusted,
+        aspk: trusted.clone(),
     };
     for statement in &keys.rotations {
         if statement.account_id != *account {
@@ -351,10 +408,10 @@ pub fn verify_chain(
         if end.epoch.checked_add(1) != Some(statement.to_epoch) {
             return Err(Error::Chain("a statement skips an epoch"));
         }
-        verify_strict(&end.aspk, &statement.signing_bytes(), &statement.signature)?;
+        verify_hybrid(&end.aspk, &statement.signing_bytes(), &statement.signature)?;
         end = ChainEnd {
             epoch: statement.to_epoch,
-            aspk: statement.aspk,
+            aspk: statement.aspk.clone(),
         };
     }
     if end.epoch != keys.keyring.latest {
@@ -383,21 +440,12 @@ pub fn open_sealed_key(
     if sealed.epoch != end.epoch {
         return Err(Error::Chain("the sealed key is for another epoch"));
     }
-    let recipient = PrivateKey::from_bytes(&*Zeroizing::new(device_keys.dxk().to_bytes()))
-        .map_err(|_| Error::Malformed("device DXK"))?;
-    let enc = EncappedKey::from_bytes(sealed.enc.as_slice())
-        .map_err(|_| Error::Malformed("sealed key"))?;
-    let plaintext = Zeroizing::new(
-        hpke::single_shot_open::<ChaCha20Poly1305, HkdfSha256, X25519HkdfSha256>(
-            &OpModeR::Base,
-            &recipient,
-            &enc,
-            &rekey_info(account, device, sealed.epoch),
-            sealed.ciphertext.as_slice(),
-            &[],
-        )
-        .map_err(|_| Error::Open)?,
-    );
+    let plaintext = hpke_open(
+        device_keys.dxk().as_bytes(),
+        sealed.enc.as_bytes(),
+        &rekey_info(account, device, sealed.epoch),
+        sealed.ciphertext.as_bytes(),
+    )?;
     let mut bytes: [u8; 16] = plaintext[..]
         .try_into()
         .map_err(|_| Error::Malformed("sealed key length"))?;

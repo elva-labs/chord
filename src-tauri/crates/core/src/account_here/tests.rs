@@ -97,7 +97,7 @@ struct World {
     server: Server,
     fake: Fake,
     keys: EpochKeys,
-    aspk: crate::account_crypto::wire::Key,
+    aspk: crate::account_crypto::wire::SigningPublicKey,
     settings: Arc<settings::Store>,
     sink: Arc<Recorder>,
     clock: Arc<Clock>,
@@ -121,7 +121,13 @@ impl World {
             .update(&id(1), |record| {
                 if keys {
                     record.set_key(key);
-                    record.set_chain(ChainEnd { epoch: 1, aspk }, held)?;
+                    record.set_chain(
+                        ChainEnd {
+                            epoch: 1,
+                            aspk: aspk.clone(),
+                        },
+                        held,
+                    )?;
                     record.set_device(id(2), DeviceKeys::generate());
                 }
                 record.set_tokens(tokens(2));
@@ -260,7 +266,7 @@ impl World {
             server: other.server.clone(),
             fake: other.fake.clone(),
             keys: other.keys.clone(),
-            aspk: other.aspk,
+            aspk: other.aspk.clone(),
             settings,
             sink,
             clock,
@@ -735,7 +741,7 @@ fn new_keys_are_asked_for_and_wake_the_runner_once_held() {
             record.set_chain(
                 ChainEnd {
                     epoch: 2,
-                    aspk: world.aspk,
+                    aspk: world.aspk.clone(),
                 },
                 next,
             )

@@ -11,7 +11,8 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use serde::Serialize;
 
 use super::{Fake, Scripted, Sent};
-use crate::account_crypto::device::{verify_certificate, verify_strict};
+use crate::account_crypto::device::verify_certificate;
+use crate::account_crypto::hybrid::verify_hybrid;
 use crate::account_crypto::wire::{
     AccountKeys, AnswerPairing, CreateKeys, Device, DeviceList, ErrorBody, ErrorCode,
     FinishPairing, Id, Pairing, PairingList, PairingOutcome, PairingState, PutRecord, Record,
@@ -53,7 +54,13 @@ pub(crate) struct State {
     /// The account key sealed to each device by the last rotation that
     /// kept it.
     pub sealed: BTreeMap<Id, SealedAccountKey>,
+    /// Rotations asked for, refused or not, by the hour of [`State::now`]
+    /// they were asked in.
+    pub rotations: BTreeMap<u64, u64>,
 }
+
+/// Rotations an account may ask for in an hour, as the API's default.
+pub(crate) const ROTATIONS_PER_HOUR: u64 = 5;
 
 /// One change in the fake feed: a record, answered in its current form, or
 /// a change answered as written.
@@ -277,7 +284,7 @@ impl State {
             (Method::Post, ["account", "keys", "rotate"]) => {
                 let rotate: RotateKeys =
                     serde_json::from_slice(sent.body.as_ref().unwrap()).unwrap();
-                self.rotate(rotate)
+                self.rotate(did, rotate)
             }
             (Method::Get, ["devices", "me", "sealed-key"]) => match self.sealed.get(&did) {
                 Some(sealed) => json(200, sealed),
@@ -311,6 +318,7 @@ impl State {
                     .map(|mut pairing| {
                         if pairing.joiner_device_id != did {
                             pairing.msg_b = None;
+                            pairing.enc = None;
                             pairing.sealed = None;
                         }
                         pairing
@@ -389,10 +397,12 @@ impl State {
                     platform: start.platform,
                     chord_version: start.chord_version,
                     msg_a: start.msg_a,
+                    xwing: start.xwing,
                     created: self.now,
                     expires: self.now + PAIRING_LIFETIME,
                     approver_device_id: None,
                     msg_b: None,
+                    enc: None,
                     sealed: None,
                 };
                 self.pairings.insert(pairing.id, pairing.clone());
@@ -409,6 +419,7 @@ impl State {
                     }
                 } else {
                     pairing.msg_b = None;
+                    pairing.enc = None;
                     pairing.sealed = None;
                 }
                 json(200, &pairing)
@@ -477,6 +488,7 @@ impl State {
                 pairing.state = PairingState::Answered;
                 pairing.approver_device_id = Some(did);
                 pairing.msg_b = Some(answer.msg_b);
+                pairing.enc = Some(answer.enc);
                 pairing.sealed = Some(answer.sealed);
             }
             ("decline", PairingState::Pending | PairingState::Answered) if registered => {
@@ -503,6 +515,7 @@ impl State {
         let mut shown = pairing;
         if shown.joiner_device_id != did {
             shown.msg_b = None;
+            shown.enc = None;
             shown.sealed = None;
         }
         json(200, &shown)
@@ -540,21 +553,34 @@ impl State {
         }));
     }
 
-    /// A new account key: the statement checked against the ASPK held, the
-    /// devices version against the one held, and every new certificate
-    /// against the new ASPK. Devices left out are removed.
-    fn rotate(&mut self, rotate: RotateKeys) -> Scripted {
+    /// A new account key, checked as the API checks it: counted against
+    /// the hourly limit first, then the devices version and the epoch
+    /// against the ones held, the statement against the ASPK held, every
+    /// new certificate against the new ASPK and a device of the account,
+    /// and every sealed key against a device kept. Devices left out are
+    /// removed.
+    fn rotate(&mut self, did: Id, rotate: RotateKeys) -> Scripted {
+        let hour = self.now / 3600;
+        let asked = self.rotations.entry(hour).or_default();
+        if *asked >= ROTATIONS_PER_HOUR {
+            let mut body = ErrorBody::new(ErrorCode::RateLimited, "");
+            body.retry_after = Some((hour + 1) * 3600 - self.now);
+            return json(ErrorCode::RateLimited.status(), &body);
+        }
+        *asked += 1;
         let Some(keys) = self.keys.clone() else {
             return refuse(ErrorCode::NoKeys);
         };
         let statement = &rotate.statement;
-        if rotate.devices_version != self.devices_version {
+        if rotate.devices_version != self.devices_version
+            || statement.from_epoch != keys.keyring.latest
+            || rotate.certificates.len() > self.devices.len()
+        {
             return refuse(ErrorCode::DevicesChanged);
         }
-        let signed = verify_strict(&keys.aspk, &statement.signing_bytes(), &statement.signature);
+        let signed = verify_hybrid(&keys.aspk, &statement.signing_bytes(), &statement.signature);
         if signed.is_err()
-            || statement.from_epoch != keys.keyring.latest
-            || statement.to_epoch != keys.keyring.latest + 1
+            || statement.to_epoch != statement.from_epoch + 1
             || rotate.keyring.latest != statement.to_epoch
         {
             return refuse(ErrorCode::BadRequest);
@@ -566,7 +592,36 @@ impl State {
                 return refuse(ErrorCode::BadRequest);
             }
         }
-        let kept: BTreeSet<Id> = rotate.certificates.iter().map(|c| c.device_id).collect();
+        if !self.devices.contains_key(&did) {
+            return refuse(ErrorCode::DeviceRevoked);
+        }
+        let mut kept = BTreeSet::new();
+        for certificate in &rotate.certificates {
+            let Some(device) = self.devices.get(&certificate.device_id) else {
+                return refuse(ErrorCode::DevicesChanged);
+            };
+            if device.certificate.dsk != certificate.dsk
+                || device.certificate.dxk != certificate.dxk
+                || !kept.insert(certificate.device_id)
+            {
+                return refuse(ErrorCode::BadRequest);
+            }
+        }
+        if !kept.contains(&did) {
+            return refuse(ErrorCode::BadRequest);
+        }
+        let mut sealed_to = BTreeSet::new();
+        for sealed in &rotate.sealed {
+            if !kept.contains(&sealed.device_id)
+                || !sealed_to.insert(sealed.device_id)
+                || sealed.key.epoch != statement.to_epoch
+            {
+                return refuse(ErrorCode::BadRequest);
+            }
+        }
+        if kept.iter().any(|id| *id != did && !sealed_to.contains(id)) {
+            return refuse(ErrorCode::BadRequest);
+        }
         let gone: Vec<Id> = self
             .devices
             .keys()
@@ -588,7 +643,7 @@ impl State {
         let mut rotations = keys.rotations;
         rotations.push(rotate.statement.clone());
         self.keys = Some(AccountKeys {
-            aspk: rotate.statement.aspk,
+            aspk: rotate.statement.aspk.clone(),
             keyring: rotate.keyring.clone(),
             rotations,
         });
@@ -599,7 +654,7 @@ impl State {
         json(
             200,
             &AccountKeys {
-                aspk: rotate.statement.aspk,
+                aspk: rotate.statement.aspk.clone(),
                 keyring: rotate.keyring,
                 rotations: vec![rotate.statement],
             },

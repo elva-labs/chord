@@ -80,7 +80,8 @@ fn check_joiner(
     let trusted = record
         .trusted()
         .ok_or(account_devices::Error::KeysNotHeld)?
-        .aspk;
+        .aspk
+        .clone();
     let listed = api.devices()?.devices.iter().any(|device| {
         device.id == *joiner
             && verify_certificate(&trusted, record.id(), joiner, &device.certificate).is_ok()
@@ -120,8 +121,15 @@ pub fn approve(client: &Client, pairing: &Pairing, code: &str, now: u64) -> Resu
         pairing: pairing.id,
         joiner,
     };
-    let answer = pairing::approve(key, &ids, &this, &code, pairing.msg_a.as_slice())
-        .map_err(|_| account_api::Error::Invalid("a pairing message that is not valid"))?;
+    let answer = pairing::approve(
+        key,
+        &ids,
+        &this,
+        &code,
+        pairing.msg_a.as_slice(),
+        &pairing.xwing,
+    )
+    .map_err(|_| account_api::Error::Invalid("a pairing message that is not valid"))?;
     drop(record);
     client.store().update_waiting(&account, |record| {
         if record.removed().contains(&joiner) {
@@ -171,7 +179,8 @@ pub fn outcome(client: &Client, pairing: &Id) -> Result<Outcome, Error> {
         let trusted = record
             .trusted()
             .ok_or(account_devices::Error::KeysNotHeld)?
-            .aspk;
+            .aspk
+            .clone();
         let revision = record.revision();
         drop(record);
         let read = api.pairing(pairing)?;
