@@ -78,7 +78,7 @@ describe("the joining dialog", () => {
     expect(screen.getByTestId("join-account")).toHaveAttribute("data-page", "settings");
     await fireEvent.click(screen.getByTestId("join-continue"));
     await fireEvent.click(screen.getByTestId("join-continue"));
-    expect(calls).toEqual([["choose", "thisMachine", [{ kind: "agent", id: "r", keep: "account" }]]]);
+    expect(calls).toEqual([["choose", "thisMachine", [{ kind: "agent", id: "r", keep: "account", account: CLASH.account }]]]);
   });
 
   it("is the names alone when no settings differ", async () => {
@@ -88,7 +88,7 @@ describe("the joining dialog", () => {
     expect(screen.getByTestId("join-account")).toHaveAttribute("data-page", "names");
     expect(screen.queryByTestId("join-back")).toBeNull();
     await fireEvent.click(screen.getByTestId("join-continue"));
-    expect(calls).toEqual([["choose", "account", [{ kind: "agent", id: "r", keep: "both" }]]]);
+    expect(calls).toEqual([["choose", "account", [{ kind: "agent", id: "r", keep: "both", account: CLASH.account }]]]);
   });
 
   it("is the settings alone when no names clash, and Not now leaves it for later", async () => {

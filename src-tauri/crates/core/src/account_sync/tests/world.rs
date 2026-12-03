@@ -48,6 +48,9 @@ pub(super) struct TestLocal {
     /// A style sheet the user saves while the next change is laid, after
     /// the engine read the sheet and before it lays one.
     pub saved_meanwhile: Mutex<Option<String>>,
+    /// Whether the next settings change fails, as when the file cannot be
+    /// written.
+    pub refuse_next: Mutex<bool>,
 }
 
 impl Local for TestLocal {
@@ -59,6 +62,9 @@ impl Local for TestLocal {
         &self,
         change: &mut dyn FnMut(&Settings, bool) -> Result<Value, String>,
     ) -> Result<Settings, String> {
+        if std::mem::take(&mut *self.refuse_next.lock().unwrap()) {
+            return Err("the settings file cannot be written".into());
+        }
         if let Some(css) = self.saved_meanwhile.lock().unwrap().take() {
             self.settings.set_styles(&css)?;
         }
@@ -154,6 +160,7 @@ impl World {
             settings: settings.clone(),
             plugins: Mutex::new(None),
             saved_meanwhile: Mutex::new(None),
+            refuse_next: Mutex::new(false),
         });
         let engine = self.engine_over(&home, &store, local.clone(), device);
         Machine {

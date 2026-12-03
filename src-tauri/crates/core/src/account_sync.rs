@@ -26,6 +26,7 @@
 pub mod approval;
 pub mod body;
 pub mod clock;
+pub mod dialog;
 pub mod engine;
 pub mod items;
 pub mod join;

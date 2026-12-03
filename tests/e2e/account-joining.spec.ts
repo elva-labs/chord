@@ -92,7 +92,7 @@ test("opens from the mark, centred, and goes through both pages", async ({ page 
   await expect(dialog).toHaveCount(0);
   await expect
     .poll(() => accountCalls(page))
-    .toEqual([["choose", "account", [{ kind: "agent", id: "reviewer", keep: "both" }]]]);
+    .toEqual([["choose", "account", [{ kind: "agent", id: "reviewer", keep: "both", account: CLASH.account }]]]);
   await expect(page.getByTestId("account-mark-words")).toHaveCount(0);
 });
 

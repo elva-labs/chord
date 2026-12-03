@@ -2523,6 +2523,9 @@ export interface AccountKept {
   kind: string;
   id: string;
   keep: "both" | "account" | "thisMachine";
+  /** The account's copy as the dialog showed it, which keeping both or
+      the account's approves. */
+  account?: Record<string, unknown>;
 }
 
 /** The user's own stylesheet: its text, or none and why the one on disk

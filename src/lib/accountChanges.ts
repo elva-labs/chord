@@ -416,7 +416,8 @@ export function bothName(clash: AccountClash, machine: string): string {
 }
 
 /** A clash's copy as at most `most` lines, for the two sides shown
-    together. */
+    together. The core reads a copy as these lines do, and approves the
+    account's copy kept here only when they show every difference. */
 export function clashLines(clash: AccountClash, side: "here" | "account", most = 6): string[] {
   const lines = itemLines(clash.kind, clash[side]);
   while (lines.length > 0 && lines[lines.length - 1].trim() === "") lines.pop();
