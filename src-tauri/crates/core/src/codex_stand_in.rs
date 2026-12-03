@@ -1259,6 +1259,75 @@ fn a_question_with_a_secret_and_options_alone_is_answered_by_reply() {
 }
 
 #[test]
+fn a_message_sent_while_a_question_is_open_goes_into_the_turn_and_declines_it() {
+    let scenario = [
+        ready_scenario(),
+        take("turn-1"),
+        r#"say {"id":9,"method":"item/tool/requestUserInput","params":{"turnId":"turn-1","itemId":"q","isBlocking":true,"questions":[{"id":"colour","header":"Colour","question":"Which colour?","options":[{"label":"Red","description":""},{"label":"Blue","description":""}]}]}}"#.to_string(),
+        r#"expect "method":"turn/steer""#.into(),
+        r#"reply {"id":@ID@,"result":{"turnId":"turn-1"}}"#.into(),
+        r#"expect "id":9"#.into(),
+        done("turn-1", "completed"),
+        "drain".into(),
+    ]
+    .join("\n");
+    let h = start("question-in-chat", &scenario);
+    h.until_type("ready");
+    h.send("ask me");
+    h.until_type("questionAsked");
+    let message = uuid::Uuid::new_v4().to_string();
+    reply_in_chat(
+        &h.sessions,
+        &h.id,
+        &["9".to_string()],
+        &message,
+        "Green, and make it bold",
+        &[],
+    )
+    .unwrap();
+    let events = h.until_type("turnEnded");
+    let answered: Vec<&Value> = events.iter().filter(|e| e["type"] == "answered").collect();
+    assert_eq!(answered.len(), 1);
+    assert_eq!(answered[0]["request"], "9");
+    assert_eq!(answered[0]["inChat"], message.as_str());
+    assert!(events.iter().any(|e| e["type"] == "message"
+        && e["message"] == message.as_str()
+        && e["state"] == "taken"));
+    let stdin = h.stdin();
+    let steered = stdin
+        .iter()
+        .position(|line| line["method"] == "turn/steer")
+        .unwrap();
+    assert_eq!(
+        stdin[steered]["params"]["clientUserMessageId"],
+        message.as_str()
+    );
+    assert_eq!(stdin[steered]["params"]["expectedTurnId"], "turn-1");
+    let declined = stdin
+        .iter()
+        .position(|line| line["id"] == 9 && line.get("method").is_none())
+        .unwrap();
+    assert!(
+        steered < declined,
+        "the message goes before the question is declined"
+    );
+    assert_eq!(stdin[declined]["result"], json!({"answers": {}}));
+    assert_eq!(
+        stdin
+            .iter()
+            .filter(|line| line["method"] == "turn/start")
+            .count(),
+        1,
+        "the message has no turn of its own"
+    );
+    assert!(
+        reply(&h.sessions, &h.id, "9", None).is_err(),
+        "the question is settled"
+    );
+    h.stop();
+}
+
+#[test]
 fn an_interrupt_ends_the_turn_and_the_core_closes_what_was_open() {
     let scenario = [
         ready_scenario(),

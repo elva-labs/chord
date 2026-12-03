@@ -1239,6 +1239,14 @@ pub trait Driver: Send {
         Err("the agent takes no message in place of an answer".into())
     }
 
+    /// For an agent that takes no message while a turn runs, whether a
+    /// message steered into the turn may settle the questions the turn
+    /// waits on with [`Driver::reply_in_chat`], so that the turn goes on
+    /// with the message in it.
+    fn steers_replies(&self) -> bool {
+        false
+    }
+
     /// How a control request goes.
     fn control(&mut self, control: &Control) -> Result<Sending, String>;
 
@@ -2354,6 +2362,22 @@ impl Machine {
     /// Whether a message of the user's waits, a command not being one.
     fn holds_message(&self) -> bool {
         self.held.iter().any(|held| !held.command)
+    }
+
+    /// Whether a message that answers the questions `replying` in place of
+    /// an answer goes into the running turn: the agent steers such a reply,
+    /// the turn waits on those questions and nothing else, and no command
+    /// of the user's, record or compaction comes before the message.
+    fn steers_reply(&self, replying: &[String]) -> bool {
+        self.driver.steers_replies()
+            && self.tracker.turn
+            && !self.tracker.compacting
+            && self.commanding().is_none()
+            && !self.driver.recording()
+            && !self.tracker.asking.is_empty()
+            && self.tracker.asking.iter().all(|asked| {
+                matches!(asked, Event::QuestionAsked { request, .. } if replying.contains(request))
+            })
     }
 
     /// Whether a command of the user's runs or waits.
@@ -3860,7 +3884,16 @@ fn deliver(
         let mut answered = Vec::new();
         let went = if hold {
             machine.hold(message, text, images, false);
-            None
+            // An agent that steers a reply into the turn waiting on the
+            // questions takes the message there, ahead of the questions
+            // being settled.
+            if holding && machine.steers_reply(replying) {
+                live.steer(&mut machine).ok().map(|went| {
+                    settle_in_chat(&live, &mut machine, replying, message, went, &mut answered)
+                })
+            } else {
+                None
+            }
         } else {
             let sent = machine
                 .driver
@@ -3871,29 +3904,14 @@ fn deliver(
                     if holding {
                         machine.hand(message.to_string());
                     }
-                    let mut last = went;
-                    for request in replying {
-                        if machine.tracker.questions(request).is_none() {
-                            continue;
-                        }
-                        let Some(went) = machine
-                            .driver
-                            .reply_in_chat(request)
-                            .ok()
-                            .and_then(|line| live.enqueue(line).ok())
-                        else {
-                            continue;
-                        };
-                        last = went;
-                        answered.push(Event::Answered {
-                            request: request.clone(),
-                            choice: Choice::Allow,
-                            answers: None,
-                            message: None,
-                            in_chat: Some(message.to_string()),
-                        });
-                    }
-                    Some(last)
+                    Some(settle_in_chat(
+                        &live,
+                        &mut machine,
+                        replying,
+                        message,
+                        went,
+                        &mut answered,
+                    ))
                 }
                 Err(error) => {
                     machine.tracker.refused(message);
@@ -3928,6 +3946,42 @@ fn deliver(
         Some(went) => live.written(went),
         None => Ok(()),
     }
+}
+
+/// Settles each of the questions `requests` still open with the user's
+/// message `message`, written just before, in place of an answer, and
+/// hands back where to hear the last line went, `went` where none did.
+fn settle_in_chat(
+    live: &Live,
+    machine: &mut Machine,
+    requests: &[String],
+    message: &str,
+    went: Receiver<Result<(), String>>,
+    answered: &mut Vec<Event>,
+) -> Receiver<Result<(), String>> {
+    let mut last = went;
+    for request in requests {
+        if machine.tracker.questions(request).is_none() {
+            continue;
+        }
+        let Some(went) = machine
+            .driver
+            .reply_in_chat(request)
+            .ok()
+            .and_then(|line| live.enqueue(line).ok())
+        else {
+            continue;
+        };
+        last = went;
+        answered.push(Event::Answered {
+            request: request.clone(),
+            choice: Choice::Allow,
+            answers: None,
+            message: None,
+            in_chat: Some(message.to_string()),
+        });
+    }
+    last
 }
 
 /// Runs a command the user typed, `text`, under `command`, the id the
@@ -5240,6 +5294,8 @@ pub(crate) mod tests {
         due: bool,
         /// Whether it takes a message in place of an answer to a question.
         chats: bool,
+        /// Whether a message steered into a turn settles its questions.
+        steers: bool,
     }
 
     fn fake() -> Box<Fake> {
@@ -5250,6 +5306,7 @@ pub(crate) mod tests {
             recording: None,
             due: false,
             chats: false,
+            steers: false,
         })
     }
 
@@ -5477,6 +5534,10 @@ pub(crate) mod tests {
             } else {
                 Err("takes none".into())
             }
+        }
+
+        fn steers_replies(&self) -> bool {
+            self.steers
         }
 
         fn control(&mut self, control: &Control) -> Result<Sending, String> {
@@ -6414,6 +6475,73 @@ pub(crate) mod tests {
         )
         .unwrap();
         assert_eq!(bench.next(), None, "held while the turn runs");
+        assert!(bench
+            .events()
+            .iter()
+            .all(|event| event["type"] != "answered"));
+        reply(&bench.sessions, "int-bench", "q1", None).unwrap();
+        assert_eq!(bench.next().as_deref(), Some("reply q1"));
+    }
+
+    #[test]
+    fn a_message_steered_into_a_turn_waiting_on_a_question_settles_it_after() {
+        let mut driver = fake();
+        driver.chats = true;
+        driver.steers = true;
+        let bench = Bench::new(driver);
+        bench.send(M1, "ask me");
+        assert!(bench.next().is_some());
+        bench.live.take(&format!("start {M1}"));
+        bench.live.take("question q1");
+        reply_in_chat(
+            &bench.sessions,
+            "int-bench",
+            &["q1".to_string()],
+            M2,
+            "use the default",
+            &[],
+        )
+        .unwrap();
+        assert_eq!(
+            bench.next().as_deref(),
+            Some(format!("steer {M2} use the default").as_str())
+        );
+        assert_eq!(bench.next().as_deref(), Some("chat q1"));
+        let events = bench.events();
+        let answered: Vec<_> = events
+            .iter()
+            .filter(|event| event["type"] == "answered")
+            .collect();
+        assert_eq!(answered.len(), 1);
+        assert_eq!(answered[0]["inChat"], M2);
+        bench.live.take(&format!("took {M2}"));
+        assert!(bench
+            .events()
+            .iter()
+            .any(|event| event["message"] == M2 && event["state"] == "taken"));
+    }
+
+    #[test]
+    fn a_message_steered_in_waits_while_the_turn_waits_on_more_than_it_answers() {
+        let mut driver = fake();
+        driver.chats = true;
+        driver.steers = true;
+        let bench = Bench::new(driver);
+        bench.send(M1, "ask me");
+        assert!(bench.next().is_some());
+        bench.live.take(&format!("start {M1}"));
+        bench.live.take("question q1");
+        bench.live.take("question q2");
+        reply_in_chat(
+            &bench.sessions,
+            "int-bench",
+            &["q1".to_string()],
+            M2,
+            "use the default",
+            &[],
+        )
+        .unwrap();
+        assert_eq!(bench.next(), None, "held while q2 waits");
         assert!(bench
             .events()
             .iter()

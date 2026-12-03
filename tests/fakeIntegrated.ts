@@ -137,9 +137,12 @@ export interface FakeIntegrated {
   start(options: IntegratedStartOptions): IntegratedStarted;
   trust(options: IntegratedTrustOptions): void;
   /** With `answering`, each question named that is open in a session
-      that is neither holding nor shaped as Codex is settled by the message,
+      shaped as Claude Code that is not holding is settled by the message,
       in place of an answer, right after it is sent, as the core does for
-      Claude Code. */
+      Claude Code. In one shaped as Codex whose running turn waits on those
+      questions alone, the waiting messages are steered into the turn and
+      taken, and the questions settled after them, as the core does for
+      Codex. */
   send(
     id: string,
     message: string,
@@ -525,7 +528,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
     commands: false,
     compactsWhenAsked: true,
     compactsAtFigure: false,
-    messageClosesQuestions: false,
+    messageClosesQuestions: true,
     turnModels: false,
     sendNow: "steers",
     turnUsage: false,
@@ -848,10 +851,24 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
       };
       session.told.set(message, told);
       fake.emit(id, told);
-      // A message settles a question Claude Code asked.
-      if (!options.holding && session.agent === "claude-code")
+      // A message settles a question Claude Code asked, and one Codex asked
+      // where the turn waits on nothing else, steered in ahead of it.
+      const settles = (request: string) => session.asked.get(request)?.kind === "question";
+      const steers =
+        session.agent === "codex" &&
+        session.turn &&
+        !session.compacting &&
+        session.asked.size > 0 &&
+        [...session.asked.keys()].every((request) => answering.includes(request) && settles(request));
+      if (steers) {
+        const steered = [...session.pending];
+        later(() => {
+          for (const taken of steered) fake.emit(id, { ...movedOn(taken, "taken"), error: null });
+        });
+      }
+      if ((!options.holding && session.agent === "claude-code") || steers)
         for (const request of answering)
-          if (session.asked.get(request)?.kind === "question")
+          if (settles(request))
             fake.emit(id, {
               type: "answered",
               request,

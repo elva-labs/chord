@@ -128,7 +128,7 @@
       "commands": false,
       "compactsWhenAsked": true,
       "compactsAtFigure": false,
-      "messageClosesQuestions": false,
+      "messageClosesQuestions": true,
       "turnModels": false,
       "sendNow": "steers",
       "turnUsage": false,
