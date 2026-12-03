@@ -427,6 +427,7 @@ fn signed_out_is_all_the_overview_says_with_no_account() {
     )
     .unwrap();
     here.inner().resume().unwrap();
+    assert_eq!(here.standing(), Standing::SignedOut);
     let overview = here.overview();
     assert_eq!(unnumbered(overview.clone()), signed_out());
     assert_eq!(
@@ -854,9 +855,11 @@ fn the_overview_says_so_until_the_keychain_was_read() {
     let world = World::new(true);
     let before = world.here.overview();
     assert!(!before.loaded && !before.signed_in);
+    assert_eq!(world.here.standing(), Standing::Unread);
     world.running();
     let after = world.here.overview();
     assert!(after.loaded && after.signed_in && !after.no_keychain);
+    assert_eq!(world.here.standing(), Standing::SignedIn);
     assert_eq!(after.name.as_deref(), Some("Ada Lovelace"));
     assert_eq!(after.machine_name, host_name());
 }
@@ -871,6 +874,7 @@ fn a_machine_without_a_keychain_says_so() {
     }
     let overview = world.here.overview();
     assert!(overview.loaded && overview.no_keychain && !overview.signed_in);
+    assert_eq!(world.here.standing(), Standing::NoKeychain);
 }
 
 #[test]

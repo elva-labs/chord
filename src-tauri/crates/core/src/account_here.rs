@@ -630,6 +630,17 @@ struct Slot {
     pairs: setup::Pairs,
 }
 
+/// Where the machine stands with the account, as the keychain says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Standing {
+    /// The keychain has not been read yet.
+    Unread,
+    /// The machine has no keychain Chord can use.
+    NoKeychain,
+    SignedOut,
+    SignedIn,
+}
+
 impl AccountHere {
     /// The service over the settings store and plugins of `home`, telling
     /// `sink` of the overview. Nothing is read until [`launch`](Self::launch).
@@ -715,6 +726,18 @@ impl AccountHere {
     /// The account on this machine as it is now.
     pub fn overview(&self) -> Overview {
         self.inner.overview()
+    }
+
+    /// Where the machine stands with the account, as last read from the
+    /// keychain. Asks nothing of the network.
+    pub fn standing(&self) -> Standing {
+        let slot = self.inner.slot();
+        match (slot.loaded, slot.no_keychain, slot.seen.is_some()) {
+            (false, _, _) => Standing::Unread,
+            (true, true, _) => Standing::NoKeychain,
+            (true, false, false) => Standing::SignedOut,
+            (true, false, true) => Standing::SignedIn,
+        }
     }
 
     /// Signs the machine in, handing `open` the link to open in the user's

@@ -489,13 +489,25 @@ fn install(id: &str) -> Install {
     }
 }
 
+/// The welcome's note: whether it was gone through, and whether the
+/// account's ask in it was answered, by signing in or by putting it off.
+/// The ask is kept apart from the welcome so a machine that went through
+/// the welcome before the account existed is asked once all the same.
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Welcome {
     seen: bool,
+    #[serde(default)]
+    asked: bool,
 }
 
 fn welcome_path(home: &Path) -> PathBuf {
     crate::home::dir(home).join("welcome.json")
+}
+
+/// The note as kept, or None when there is none or it cannot be read.
+fn read_welcome(home: &Path) -> Option<Welcome> {
+    let text = std::fs::read_to_string(welcome_path(home)).ok()?;
+    serde_json::from_str(&text).ok()
 }
 
 /// Whether the welcome is due at this launch. The first launch on a
@@ -504,25 +516,44 @@ fn welcome_path(home: &Path) -> PathBuf {
 /// a welcome, and notes it as seen. A note that cannot be read is due.
 pub fn welcome_due(home: &Path) -> bool {
     let path = welcome_path(home);
-    if let Ok(text) = std::fs::read_to_string(&path) {
-        return serde_json::from_str::<Welcome>(&text).map_or(true, |welcome| !welcome.seen);
+    if path.exists() {
+        return read_welcome(home).is_none_or(|welcome| !welcome.seen);
     }
     let first = !crate::settings::settings_path(home).exists();
-    write_welcome(home, !first);
+    write_welcome(
+        home,
+        &Welcome {
+            seen: !first,
+            asked: false,
+        },
+    );
     first
 }
 
 /// Notes the welcome as gone through.
 pub fn welcome_seen(home: &Path) {
-    write_welcome(home, true);
+    let asked = read_welcome(home).is_some_and(|welcome| welcome.asked);
+    write_welcome(home, &Welcome { seen: true, asked });
 }
 
-fn write_welcome(home: &Path, seen: bool) {
+/// Whether the account's ask is still to be answered: it has been neither
+/// put off nor answered by signing in.
+pub fn ask_due(home: &Path) -> bool {
+    read_welcome(home).is_none_or(|welcome| !welcome.asked)
+}
+
+/// Notes the account's ask as answered, for good.
+pub fn ask_answered(home: &Path) {
+    let seen = read_welcome(home).is_some_and(|welcome| welcome.seen);
+    write_welcome(home, &Welcome { seen, asked: true });
+}
+
+fn write_welcome(home: &Path, welcome: &Welcome) {
     let path = welcome_path(home);
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    if let Ok(text) = serde_json::to_string(&Welcome { seen }) {
+    if let Ok(text) = serde_json::to_string(welcome) {
         let _ = std::fs::write(&path, text);
     }
 }
@@ -877,5 +908,52 @@ mod tests {
         assert!(welcome_due(&home));
         welcome_seen(&home);
         assert!(!welcome_due(&home));
+    }
+
+    #[test]
+    fn the_ask_is_due_until_answered_and_apart_from_the_welcome() {
+        let home = Scratch::new("setup-ask-first");
+        assert!(welcome_due(&home));
+        assert!(ask_due(&home));
+        welcome_seen(&home);
+        assert!(!welcome_due(&home));
+        assert!(ask_due(&home));
+        ask_answered(&home);
+        assert!(!ask_due(&home));
+        assert!(!welcome_due(&home));
+        welcome_seen(&home);
+        assert!(!ask_due(&home));
+    }
+
+    #[test]
+    fn a_note_from_before_the_ask_leaves_it_due() {
+        let home = Scratch::new("setup-ask-update");
+        let path = welcome_path(&home);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, r#"{"seen":true}"#).unwrap();
+        assert!(!welcome_due(&home));
+        assert!(ask_due(&home));
+    }
+
+    #[test]
+    fn the_ask_answered_before_the_welcome_is_gone_through_keeps_it_due() {
+        let home = Scratch::new("setup-ask-before");
+        assert!(welcome_due(&home));
+        ask_answered(&home);
+        assert!(welcome_due(&home));
+        assert!(!ask_due(&home));
+        welcome_seen(&home);
+        assert!(!welcome_due(&home));
+        assert!(!ask_due(&home));
+    }
+
+    #[test]
+    fn a_launch_after_a_version_without_a_welcome_leaves_the_ask_due() {
+        let home = Scratch::new("setup-ask-no-welcome");
+        let settings = crate::settings::settings_path(&home);
+        std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+        std::fs::write(&settings, "{}").unwrap();
+        assert!(!welcome_due(&home));
+        assert!(ask_due(&home));
     }
 }

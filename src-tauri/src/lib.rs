@@ -2528,8 +2528,14 @@ async fn account_sign_in(app: AppHandle, core: State<'_, Arc<Core>>) -> Result<V
             if let Err(error) = app.opener().open_url(link, None::<&str>) {
                 eprintln!("account sign-in: {error}");
             }
-        });
-        value(opened?)
+        })?;
+        // Signing in, from anywhere, answers the welcome's ask.
+        if opened.signed_in {
+            if let Some(home) = chord_core::api::home_directory() {
+                chord_core::setup::ask_answered(&home);
+            }
+        }
+        value(opened)
     })
     .await
 }

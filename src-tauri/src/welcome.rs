@@ -4,6 +4,12 @@
 //! which it needs, and git. It opens in place of the main window at the
 //! first launch, and at any later launch that finds no agent on the PATH,
 //! and the main window shows only once the welcome is gone through.
+//!
+//! In a build that shows the Chord account, the welcome also asks the
+//! user to sign in until the ask is answered, by signing in or by putting
+//! it off. A machine that went through the welcome before the ask existed
+//! is shown it once more, at a launch that finds an agent, in place of the
+//! main window; a machine signed in already is never asked.
 //! Closing the welcome before that quits the app the way Quit does, asking
 //! first when work would be lost. Settings and the palette open it again
 //! over the main window.
@@ -11,6 +17,11 @@
 //! About shows the mark, the version and the project's page. It opens from
 //! About in the app menu on macOS and from the popup elsewhere.
 
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use chord_core::account_here::Standing;
+use chord_core::Core;
 use tauri::{
     AppHandle, Manager, Runtime, WebviewUrl, WebviewWindow, WebviewWindowBuilder, Window,
     WindowEvent,
@@ -20,15 +31,58 @@ pub const WELCOME: &str = "welcome";
 pub const ABOUT: &str = "about";
 const MAIN: &str = "main";
 
-/// Opens the welcome, or brings it forward when it is open. `again` is the
-/// launch that finds no agent after the first: the welcome then shows the
-/// checks at once, without the animation.
-pub fn open_welcome<R: Runtime>(app: &AppHandle<R>, again: bool) {
+/// Whether this build shows the Chord account: one built with
+/// `VITE_CHORD_ACCOUNT=1`, as the window's own builds are.
+fn account_wanted() -> bool {
+    option_env!("VITE_CHORD_ACCOUNT") == Some("1")
+}
+
+/// How long a launch waits for the keychain to say whether the machine is
+/// signed in before it gives the ask up until the next launch.
+const ACCOUNT_READ: Duration = Duration::from_secs(3);
+
+/// Why the welcome opens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Opening {
+    /// The first launch, or the user asked for it.
+    Welcome,
+    /// A later launch that finds no agent: the checks show at once,
+    /// without the animation.
+    Again,
+    /// A later launch that found an agent, for the account's ask alone.
+    Ask,
+}
+
+/// The welcome's page for `opening`. It carries `ask` while the account's
+/// ask is due; the window shows it only in a build that shows the account.
+fn welcome_url(opening: Opening, ask_due: bool) -> String {
+    let mut asked = Vec::new();
+    if opening == Opening::Again {
+        asked.push("again");
+    }
+    if opening == Opening::Ask || ask_due {
+        asked.push("ask");
+    }
+    if opening == Opening::Ask {
+        asked.push("new");
+    }
+    if asked.is_empty() {
+        "welcome".to_string()
+    } else {
+        format!("welcome?{}", asked.join("&"))
+    }
+}
+
+/// Opens the welcome, or brings it forward when it is open.
+pub fn open_welcome<R: Runtime>(app: &AppHandle<R>, opening: Opening) {
     if let Some(window) = app.get_webview_window(WELCOME) {
         let _ = window.set_focus();
         return;
     }
-    let url = if again { "welcome?again" } else { "welcome" };
+    let ask_due = chord_core::api::home_directory()
+        .as_deref()
+        .is_some_and(chord_core::setup::ask_due);
+    let url = welcome_url(opening, ask_due);
     let builder = WebviewWindowBuilder::new(app, WELCOME, WebviewUrl::App(url.into()))
         .title("Welcome to Chord")
         .inner_size(440.0, 460.0)
@@ -114,26 +168,65 @@ fn show_main<R: Runtime>(app: &AppHandle<R>) {
     }
 }
 
-/// Shows the welcome at the first launch, and at a later one that finds no
-/// agent on the PATH, in place of the main window; the main window shows
-/// otherwise. Looking runs no program, but it waits on the login shell's
-/// environment, so it runs aside while the main window loads unseen.
+/// Shows the welcome at the first launch, at a later one that finds no
+/// agent on the PATH, and at one whose account ask is due, in place of the
+/// main window; the main window shows otherwise. Looking runs no program,
+/// but it waits on the login shell's environment and on the keychain, so
+/// it runs aside while the main window loads unseen.
 pub fn at_launch<R: Runtime>(app: &AppHandle<R>) {
     let due = chord_core::api::home_directory()
         .as_deref()
         .is_some_and(chord_core::setup::welcome_due);
     if due {
-        open_welcome(app, false);
+        open_welcome(app, Opening::Welcome);
         return;
     }
     let app = app.clone();
     std::thread::spawn(move || {
-        if chord_core::setup::agent_on_path() {
-            show_main(&app);
+        if !chord_core::setup::agent_on_path() {
+            open_welcome(&app, Opening::Again);
+        } else if ask_opens(&app) {
+            open_welcome(&app, Opening::Ask);
         } else {
-            open_welcome(&app, true);
+            show_main(&app);
         }
     });
+}
+
+/// Whether the account's ask opens the welcome at a launch that found an
+/// agent: in a build that shows the account, while the ask is due, on a
+/// machine the keychain says is signed out. A machine found signed in has
+/// the ask noted as answered; one whose keychain cannot be used, or is
+/// not read in time, is not asked at this launch.
+fn ask_opens<R: Runtime>(app: &AppHandle<R>) -> bool {
+    if !account_wanted() {
+        return false;
+    }
+    let Some(home) = chord_core::api::home_directory() else {
+        return false;
+    };
+    if !chord_core::setup::ask_due(&home) {
+        return false;
+    }
+    let Some(core) = app.try_state::<Arc<Core>>() else {
+        return false;
+    };
+    let Ok(account) = core.account() else {
+        return false;
+    };
+    let started = Instant::now();
+    loop {
+        match account.standing() {
+            Standing::SignedOut => return true,
+            Standing::SignedIn => {
+                chord_core::setup::ask_answered(&home);
+                return false;
+            }
+            Standing::NoKeychain => return false,
+            Standing::Unread if started.elapsed() >= ACCOUNT_READ => return false,
+            Standing::Unread => std::thread::sleep(Duration::from_millis(20)),
+        }
+    }
 }
 
 /// Closing the welcome before it is gone through quits the app, and closing
@@ -156,14 +249,17 @@ pub fn on_window_event<R: Runtime>(window: &Window<R>, event: &WindowEvent) {
     }
 }
 
-/// The welcome is gone through: it is noted as seen, and the main window
-/// takes its place. With `motion`, on macOS, the two windows cross-fade:
+/// The welcome is gone through: it is noted as seen, with the account's
+/// ask as answered when `answered`, and the main window takes its place. With `motion`, on macOS, the two windows cross-fade:
 /// the welcome fades out over the first part while the main window fades
 /// in. Elsewhere, and without motion, they swap at once.
 #[tauri::command]
-pub async fn welcome_continue(app: AppHandle, motion: Option<bool>) {
+pub async fn welcome_continue(app: AppHandle, motion: Option<bool>, answered: Option<bool>) {
     if let Some(home) = chord_core::api::home_directory() {
         chord_core::setup::welcome_seen(&home);
+        if answered.unwrap_or(false) {
+            chord_core::setup::ask_answered(&home);
+        }
     }
     #[cfg(target_os = "macos")]
     if motion.unwrap_or(false) {
@@ -237,7 +333,7 @@ fn set_alpha(window: &WebviewWindow, alpha: f64) {
 /// a window built from a synchronous one blocks on Windows.
 #[tauri::command]
 pub async fn welcome_show(app: AppHandle) {
-    open_welcome(&app, false);
+    open_welcome(&app, Opening::Welcome);
 }
 
 /// Opens About.
@@ -267,4 +363,19 @@ pub fn about_info(app: AppHandle) -> serde_json::Value {
         "osVersion": chord_core::setup::system_version(),
         "arch": arch,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_page_carries_why_the_welcome_opens_and_whether_the_ask_is_due() {
+        assert_eq!(welcome_url(Opening::Welcome, false), "welcome");
+        assert_eq!(welcome_url(Opening::Welcome, true), "welcome?ask");
+        assert_eq!(welcome_url(Opening::Again, false), "welcome?again");
+        assert_eq!(welcome_url(Opening::Again, true), "welcome?again&ask");
+        assert_eq!(welcome_url(Opening::Ask, true), "welcome?ask&new");
+        assert_eq!(welcome_url(Opening::Ask, false), "welcome?ask&new");
+    }
 }
