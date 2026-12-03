@@ -977,14 +977,16 @@ let keyTimer: ReturnType<typeof setTimeout> | null = null;
 
 /** What the password asked for is for, and where it is asked: in the
     setting-up dialog (`first`) or on the Chord account page. `busy`
-    while the system checks it, `wrong` once it was not the user's, and
-    `said` what the system said while it checked. */
+    while the system checks it, `wrong` once it was not the user's,
+    `said` what the system said while it checked, and `alert` what it
+    said as an error, which stands for the wrong-password line. */
 export type KeyAsk = {
   action: "show" | "copy" | "save";
   first: boolean;
   busy: boolean;
   wrong: boolean;
   said: string | null;
+  alert: string | null;
 };
 
 /** What the core fails with when Chord must ask for the password itself,
@@ -1013,15 +1015,18 @@ async function withPassword<T>(
   }
   let wrong = false;
   let said: string | null = null;
+  let alert: string | null = null;
   for (;;) {
     keyAnswer?.(null);
-    chordAccount.keyAsk = { action, first, busy: false, wrong, said };
+    chordAccount.keyAsk = { action, first, busy: false, wrong, said, alert };
     const password = await new Promise<string | null>((answer) => (keyAnswer = answer));
     if (password === null) return cancelled;
     said = null;
-    const stop = await core().onAccountKeySaid((words) => {
-      said = words;
-      if (chordAccount.keyAsk !== null) chordAccount.keyAsk = { ...chordAccount.keyAsk, said };
+    alert = null;
+    const stop = await core().onAccountKeySaid((told) => {
+      if (told.error) alert = told.words;
+      else said = told.words;
+      if (chordAccount.keyAsk !== null) chordAccount.keyAsk = { ...chordAccount.keyAsk, said, alert };
     });
     try {
       const result = await call(password);
@@ -1048,7 +1053,7 @@ function closeKeyAsk() {
 /** The password typed for the ask open, checked by the system. */
 export function answerKeyAsk(password: string) {
   if (chordAccount.keyAsk === null || chordAccount.keyAsk.busy) return;
-  chordAccount.keyAsk = { ...chordAccount.keyAsk, busy: true, wrong: false, said: null };
+  chordAccount.keyAsk = { ...chordAccount.keyAsk, busy: true, wrong: false, said: null, alert: null };
   keyAnswer?.(password);
 }
 

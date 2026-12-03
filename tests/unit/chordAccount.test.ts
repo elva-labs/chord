@@ -96,9 +96,9 @@ const fake = {
   /** The system refuses every password given, as after three wrong. */
   refuses: false,
   /** What the system says as it checks a password. */
-  said: null as string | null,
+  said: null as { words: string; error: boolean } | null,
   /** Who listens for what the system says. */
-  hearing: null as ((words: string) => void) | null,
+  hearing: null as ((told: { words: string; error: boolean }) => void) | null,
 };
 
 /** As the core: no password where one is needed, or the wrong one. */
@@ -106,7 +106,7 @@ function checkPassword(password: string | undefined) {
   if (fake.password === null) return;
   if (password === undefined) throw "needs-password";
   if (fake.said !== null) fake.hearing?.(fake.said);
-  if (fake.refuses) throw "the system refused the password for now. Try again later";
+  if (fake.refuses) throw "too many wrong passwords. Try again later";
   if (password !== fake.password) throw "wrong-password";
 }
 
@@ -172,7 +172,7 @@ vi.mock("$lib/core", async (original) => ({
       if (fake.failing) throw new Error("the clipboard did not answer");
       return true;
     },
-    onAccountKeySaid: async (handler: (words: string) => void) => {
+    onAccountKeySaid: async (handler: (told: { words: string; error: boolean }) => void) => {
       fake.hearing = handler;
       return () => {
         fake.hearing = null;
@@ -910,7 +910,7 @@ describe("the account key", () => {
     fake.password = "hunter2";
     const shown = showKey();
     await vi.waitFor(() =>
-      expect(chordAccount.keyAsk).toEqual({ action: "show", first: false, busy: false, wrong: false, said: null }),
+      expect(chordAccount.keyAsk).toEqual({ action: "show", first: false, busy: false, wrong: false, said: null, alert: null }),
     );
     answerKeyAsk("wrong");
     expect(chordAccount.keyAsk?.busy).toBe(true);
@@ -934,13 +934,21 @@ describe("the account key", () => {
 
   it("keeps what the system said in the ask, and closes it when the system refuses", async () => {
     fake.password = "hunter2";
-    fake.said = "Place your finger on the reader";
+    fake.said = { words: "Place your finger on the reader", error: false };
     const shown = showKey();
     await vi.waitFor(() => expect(chordAccount.keyAsk).not.toBeNull());
     answerKeyAsk("wrong");
     await vi.waitFor(() => expect(chordAccount.keyAsk?.wrong).toBe(true));
     expect(chordAccount.keyAsk?.said).toBe("Place your finger on the reader");
+    expect(chordAccount.keyAsk?.alert).toBeNull();
     expect(fake.hearing).toBeNull();
+
+    // An error the system says stands for the wrong-password line.
+    fake.said = { words: "The account is locked due to 3 failed logins.", error: true };
+    answerKeyAsk("wrong");
+    await vi.waitFor(() => expect(chordAccount.keyAsk?.busy).toBe(false));
+    expect(chordAccount.keyAsk?.alert).toBe("The account is locked due to 3 failed logins.");
+    expect(chordAccount.keyAsk?.said).toBeNull();
 
     fake.refuses = true;
     answerKeyAsk("hunter2");
@@ -949,7 +957,7 @@ describe("the account key", () => {
     expect(chordAccount.keyAsk).toBeNull();
     expect(chordAccount.shownKey).toBeNull();
     expect(chordAccount.keyError).toBe(
-      "The key could not be shown. The system refused the password for now. Try again later.",
+      "The key could not be shown. Too many wrong passwords. Try again later.",
     );
   });
 

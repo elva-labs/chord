@@ -262,7 +262,7 @@
         Settings.
       </p>
       {#if chordAccount.keyAsk?.first && chordAccount.keyAsk.wrong}
-        <p class="err" role="alert" data-testid="key-ask-wrong">{wrongPasswordWords(chordAccount.keyAsk.action)}</p>
+        <p class="err" role="alert" data-testid="key-ask-wrong">{chordAccount.keyAsk.alert ?? wrongPasswordWords(chordAccount.keyAsk.action)}</p>
       {:else if chordAccount.keyError !== null}
         <p class="err" role="alert" data-testid="set-up-key-error">{chordAccount.keyError}</p>
       {/if}

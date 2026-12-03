@@ -2521,6 +2521,12 @@ export interface StoredSettings {
   settings: Settings;
 }
 
+/** Words the system said while it checked a password Chord asked for. */
+export interface AccountKeySaid {
+  words: string;
+  error: boolean;
+}
+
 export interface Core {
   /** The harnesses the core drives, described: this machine's core's, or
       with `path` the core's on the machine that path is on. */
@@ -3066,8 +3072,9 @@ export interface Core {
   /** Clears the clipboard if it still holds the account key copied. */
   accountKeyCopyEnd(): Promise<void>;
   /** What the system says while it checks the password Chord asked for,
-      such as to place a finger on the reader. */
-  onAccountKeySaid(handler: (words: string) => void): Promise<() => void>;
+      such as to place a finger on the reader, with whether it said it as
+      an error. */
+  onAccountKeySaid(handler: (said: AccountKeySaid) => void): Promise<() => void>;
   /** The user has kept the account key made here. */
   accountKeyKept(): Promise<AccountOverview>;
   /** Joins the account with the key the user typed. */
@@ -3703,7 +3710,7 @@ const tauriCore: Core = {
   accountKeyCopy: (password) => invoke<boolean>("account_key_copy", { password }),
   accountKeyCopyEnd: () => invoke<void>("account_key_copy_end"),
   async onAccountKeySaid(handler) {
-    return listen<string>("account_key_said", (event) => handler(event.payload));
+    return listen<AccountKeySaid>("account_key_said", (event) => handler(event.payload));
   },
   accountKeyKept: () => invoke<AccountOverview>("account_key_kept"),
   accountJoinKey: (key) => invoke<AccountKeyJoin>("account_join_key", { key }),

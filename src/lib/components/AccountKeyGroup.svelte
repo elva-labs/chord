@@ -185,7 +185,7 @@
     {/if}
   </div>
   {#if ask?.wrong}
-    <p class="s-after bad" role="alert" data-testid="key-ask-wrong">{wrongPasswordWords(ask.action)}</p>
+    <p class="s-after bad" role="alert" data-testid="key-ask-wrong">{ask.alert ?? wrongPasswordWords(ask.action)}</p>
   {:else if chordAccount.keyError !== null}
     <p class="s-after bad" role="alert" data-testid="account-key-error">{chordAccount.keyError}</p>
   {:else if flow?.error != null && flow.stage !== "plan"}

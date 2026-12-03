@@ -803,16 +803,18 @@ test.describe("the account key on the Chord account page", () => {
 
   test("says what the system says while it checks, and stops asking after three wrong passwords", async ({ page }) => {
     await onPage(page);
-    await setKey(page, { password: "hunter2", said: "Place your finger on the reader" });
+    await setKey(page, { password: "hunter2", said: { words: "Place your finger on the reader", error: false } });
     await page.getByTestId("account-key-show").click();
     const field = page.getByTestId("key-ask-password");
     await field.fill("wrong");
     await field.press("Enter");
     await expect(page.getByTestId("key-ask-said")).toHaveText("Place your finger on the reader");
     await expect(page.getByTestId("key-ask-wrong")).toBeVisible();
+    // An error the system says stands in the wrong-password line.
+    await setKey(page, { said: { words: "The account is locked due to 3 failed logins.", error: true } });
     await field.fill("wrong");
     await field.press("Enter");
-    await expect(page.getByTestId("key-ask-wrong")).toBeVisible();
+    await expect(page.getByTestId("key-ask-wrong")).toHaveText("The account is locked due to 3 failed logins.");
     await expect(field).toHaveValue("");
     await field.fill("wrong");
     await field.press("Enter");
@@ -822,7 +824,7 @@ test.describe("the account key on the Chord account page", () => {
     await expect(page.getByTestId("key-ask")).toHaveCount(0);
     await expect(page.getByTestId("key-ask-wrong")).toHaveCount(0);
     await expect(page.getByTestId("account-key-error")).toHaveText(
-      "The key could not be shown. The system refused the password for now. Try again later.",
+      "The key could not be shown. Too many wrong passwords. Try again later.",
     );
     await expect(page.getByTestId("account-key-text")).toHaveText("CHORD-····-····-····-····-····-····-····");
   });

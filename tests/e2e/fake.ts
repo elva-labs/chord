@@ -836,7 +836,7 @@ export async function installFakeCore(
             system cannot ask and Chord asks for it; null where it asks. */
         password: string | null;
         /** What the system says while it checks a password. */
-        said: string | null;
+        said: { words: string; error: boolean } | null;
       };
       type HeldAccount = {
         overview: Record<string, unknown>;
@@ -883,7 +883,7 @@ export async function installFakeCore(
       // Saving and copying ask only when the last answer is a minute old.
       let answeredAt = -Infinity;
       let openAsk: { wrong: number } | null = null;
-      let said: ((words: string) => void) | null = null;
+      let said: ((told: { words: string; error: boolean }) => void) | null = null;
       const checkPassword = (password: string | undefined, always: boolean) => {
         const wanted = heldAccount.key.password;
         if (wanted === null) return;
@@ -897,7 +897,7 @@ export async function installFakeCore(
           openAsk.wrong += 1;
           if (openAsk.wrong < 3) throw "wrong-password";
           openAsk = null;
-          throw "the system refused the password for now. Try again later";
+          throw "too many wrong passwords. Try again later";
         }
         openAsk = null;
         answeredAt = Date.now();
@@ -2650,7 +2650,7 @@ export async function installFakeCore(
           (window as unknown as { __clipboard?: string | null }).__clipboard = heldAccount.key.key;
           return true;
         },
-        onAccountKeySaid: async (handler: (words: string) => void) => {
+        onAccountKeySaid: async (handler: (told: { words: string; error: boolean }) => void) => {
           said = handler;
           return () => {
             if (said === handler) said = null;
