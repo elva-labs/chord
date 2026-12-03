@@ -3,7 +3,7 @@
 //! required.
 
 use ed25519_dalek::Signer;
-use ml_dsa::{EncodedSignature, EncodedVerifyingKey, ExpandedSigningKey, MlDsa65};
+use ml_dsa::{EncodedSignature, EncodedVerifyingKey, MlDsa65};
 use rand_core::CryptoRng;
 use zeroize::Zeroizing;
 
@@ -11,13 +11,13 @@ use super::wire::{Fixed, HybridSignature, SigningPublicKey};
 use super::Error;
 
 /// A hybrid signing key: an Ed25519 key and an ML-DSA-65 key, each from a
-/// 32-byte seed. Both are zeroized when dropped. The expanded ML-DSA-65 key
-/// is some 35 KB, so it lives on the heap: an account record holds several
+/// 32-byte seed. Both are zeroized when dropped. The ML-DSA-65 key holds
+/// its expanded form on the heap already, and its verifying key, some
+/// 30 KB more, inline, so it is boxed too: an account record holds several
 /// of these keys and moves through threads with small stacks.
 pub(crate) struct HybridSigningKey {
     ed25519: ed25519_dalek::SigningKey,
-    ml_dsa: Box<ExpandedSigningKey<MlDsa65>>,
-    ml_dsa_seed: Zeroizing<[u8; 32]>,
+    ml_dsa: Box<ml_dsa::SigningKey<MlDsa65>>,
 }
 
 impl HybridSigningKey {
@@ -26,8 +26,7 @@ impl HybridSigningKey {
     pub(crate) fn from_seeds(ed25519: &[u8; 32], ml_dsa: &[u8; 32]) -> Self {
         HybridSigningKey {
             ed25519: ed25519_dalek::SigningKey::from_bytes(ed25519),
-            ml_dsa: Box::new(ExpandedSigningKey::from_seed(&(*ml_dsa).into())),
-            ml_dsa_seed: Zeroizing::new(*ml_dsa),
+            ml_dsa: Box::new(ml_dsa::SigningKey::from_seed(&(*ml_dsa).into())),
         }
     }
 
@@ -35,14 +34,13 @@ impl HybridSigningKey {
     pub(crate) fn seeds(&self) -> (Zeroizing<[u8; 32]>, Zeroizing<[u8; 32]>) {
         (
             Zeroizing::new(self.ed25519.to_bytes()),
-            self.ml_dsa_seed.clone(),
+            Zeroizing::new((*self.ml_dsa.as_seed()).into()),
         )
     }
 
     pub(crate) fn public(&self) -> SigningPublicKey {
-        let ml_dsa: [u8; 1952] = self
-            .ml_dsa
-            .verifying_key()
+        let verifying: &ml_dsa::VerifyingKey<MlDsa65> = (*self.ml_dsa).as_ref();
+        let ml_dsa: [u8; 1952] = verifying
             .encode()
             .as_slice()
             .try_into()
@@ -58,6 +56,7 @@ impl HybridSigningKey {
     pub(crate) fn sign_with(&self, rng: &mut impl CryptoRng, message: &[u8]) -> HybridSignature {
         let ml_dsa: [u8; 3309] = self
             .ml_dsa
+            .expanded_key()
             .sign_randomized(message, b"", rng)
             .expect("ML-DSA-65 signs with an empty context")
             .encode()
