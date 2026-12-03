@@ -820,7 +820,9 @@ fn a_sign_in_that_ran_out_stops_the_sync_and_says_so() {
             error: Some("this machine was removed from the account".into()),
         }
     );
-    assert_eq!(world.settings.listening(), 0);
+    // The runner lets go of the settings on a thread of its own once it
+    // is no longer held.
+    until("the settings let go", || world.settings.listening() == 0);
 }
 
 #[test]
