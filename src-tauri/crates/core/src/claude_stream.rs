@@ -359,6 +359,18 @@ impl Protocol for ClaudeStream {
         hook::claude_trusts(&state_file(home, config_dir, env), folder)
     }
 
+    /// Its record of a folder reaches every folder inside it.
+    fn trusted_apart_from(
+        &self,
+        home: &Path,
+        config_dir: Option<&Path>,
+        env: &HashMap<String, String>,
+        folder: &Path,
+        apart: &Path,
+    ) -> bool {
+        hook::claude_trusts_apart_from(&state_file(home, config_dir, env), folder, Some(apart))
+    }
+
     fn trust(
         &self,
         home: &Path,

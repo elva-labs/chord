@@ -134,6 +134,35 @@ pub struct Core {
     held: Arc<crate::rewind::Held>,
     /// The sign-ins the user asked for that are running.
     sign_ins: Arc<crate::sign_in::SignIns>,
+    /// The starts in the chats folder the user let go from its trust card
+    /// while it held files the workbench did not write, each good for one
+    /// start.
+    passes: Arc<std::sync::Mutex<Vec<Pass>>>,
+}
+
+/// One start in the chats folder the user let go: of the agent, under the
+/// account whose configuration directory is given, while the folder held
+/// no more than the files named, until the time given.
+#[derive(Debug, Clone)]
+struct Pass {
+    agent: String,
+    config_dir: Option<PathBuf>,
+    folder: PathBuf,
+    foreign: Vec<String>,
+    until: std::time::Instant,
+}
+
+/// How long a start the user let go from the trust card waits to be made.
+const PASS_LASTS: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// Why a terminal start in a folder inside the chats folder is refused
+/// where the agent would trust it only by the chats folder's own record.
+fn beneath_chats(folder: &Path, product: &str) -> String {
+    format!(
+        "{}: {} is inside Chord's chats folder, and {product} would trust it only because the chats folder is trusted. Start it as a conversation in Chord to be asked about it.",
+        crate::integrated::UNTRUSTED,
+        folder.display()
+    )
 }
 
 /// How an integrated session was started: what [`Core::integrated_start`]
@@ -367,6 +396,7 @@ impl Core {
             runs: Arc::default(),
             held: Arc::new(crate::rewind::Held::new(home.as_deref())),
             sign_ins: Arc::default(),
+            passes: Arc::default(),
             home,
         }
     }
@@ -948,13 +978,17 @@ impl Core {
                 .map_err(|e| format!("could not create {}: {e}", dir.display()))?;
         }
         // A chat in a terminal starts without the harness's trust question
-        // while the chats folder holds only what the workbench wrote; else
-        // the harness asks, as in any folder.
+        // while the chats folder holds only what the workbench wrote, and
+        // not at all while it holds more, unless the user let that start
+        // go. A folder inside it is not given its trust.
         if let (Some(home), Some(protocol)) = (self.home.as_deref(), adapter.integrated()) {
-            if !protocol.trusted(home, expanded.as_deref(), vars, project) {
-                if let Err(error) = self.trust_chats(protocol, expanded.as_deref(), vars, project) {
-                    eprintln!("trust for {}: {error}", project.display());
-                }
+            if self.chats_start(agent, expanded.as_deref(), vars, project)? {
+                self.vouch_in_terminal(&mut extras, protocol, expanded.as_deref(), vars, project);
+            } else if crate::chats::beneath(home, project)
+                && protocol.trusted(home, expanded.as_deref(), vars, project)
+                && !self.trusted_beneath_chats(protocol, expanded.as_deref(), vars, project)
+            {
+                return Err(beneath_chats(project, adapter.harness().product));
             }
         }
         // A session that follows a workflow hands its work out with the
@@ -1248,26 +1282,31 @@ impl Core {
             }
             .into());
         }
-        let trusted = self.home.as_deref().is_some_and(|home| {
-            protocol.trusted(home, expanded.as_deref(), &environment.vars, project)
-        });
-        if !trusted {
-            // The chats folder is trusted here while it holds only what the
-            // workbench wrote; otherwise the user is asked, told what else
-            // it holds.
-            let chats =
-                self.trust_chats(protocol, expanded.as_deref(), &environment.vars, project)?;
-            if chats.as_ref().is_none_or(|foreign| !foreign.is_empty()) {
-                let held = chats
-                    .map(|foreign| {
-                        format!(
-                            "; it holds files Chord did not write: {}",
-                            foreign.join(", ")
-                        )
-                    })
-                    .unwrap_or_default();
+        // The chats folder is checked at every start, whatever the agent
+        // already holds of it, and given its trust for this session alone.
+        // Any other folder is the agent's to trust, but one inside the
+        // chats folder, which does not take the chats folder's trust.
+        let vouched = self.chats_start(agent, expanded.as_deref(), &environment.vars, project)?;
+        if vouched {
+            if let adapter::Extras::Codex(own) = &mut extras {
+                own.trust = Some(hook::codex_trust_setting(project));
+            }
+        } else {
+            let trusted = self.home.as_deref().is_some_and(|home| {
+                if crate::chats::beneath(home, project) {
+                    self.trusted_beneath_chats(
+                        protocol,
+                        expanded.as_deref(),
+                        &environment.vars,
+                        project,
+                    )
+                } else {
+                    protocol.trusted(home, expanded.as_deref(), &environment.vars, project)
+                }
+            });
+            if !trusted {
                 return Err(format!(
-                    "{}: {} has not been trusted in {} yet{held}",
+                    "{}: {} has not been trusted in {} yet",
                     crate::integrated::UNTRUSTED,
                     project.display(),
                     adapter.harness().product
@@ -1487,30 +1526,111 @@ impl Core {
         }))
     }
 
-    /// Trusts the chats folder for the agent under the account whose
-    /// configuration directory is given, where `folder` is that folder and
-    /// holds nothing [`crate::chats::foreign`]: the workbench made it and
-    /// writes only its hooks there, so it answers the agent's trust
-    /// question itself. Says the foreign files, none once it has trusted
-    /// the folder, and None for any other folder, which is left to the
-    /// user.
-    fn trust_chats(
+    /// Whether a start of the agent in `folder`, under the account whose
+    /// configuration directory is given, is one in the chats folder the
+    /// workbench gives its trust to for that session: where the folder is
+    /// the chats folder and holds nothing [`crate::chats::foreign`], or
+    /// holds no more than a start the user let go from its trust card,
+    /// which this start uses up. An error naming the files where it holds
+    /// more, and false for any other folder, which is left to the agent's
+    /// own trust. The folder is made where it is not there.
+    fn chats_start(
+        &self,
+        agent: &str,
+        config_dir: Option<&Path>,
+        env: &HashMap<String, String>,
+        folder: &Path,
+    ) -> Result<bool, String> {
+        let Some(home) = self.home.as_deref() else {
+            return Ok(false);
+        };
+        if !crate::chats::named(home, folder) || crate::chats::make(folder).is_err() {
+            return Ok(false);
+        }
+        let Some(foreign) = crate::chats::own(home, folder, env) else {
+            return Ok(false);
+        };
+        if foreign.is_empty() || self.take_pass(agent, config_dir, folder, &foreign) {
+            return Ok(true);
+        }
+        Err(format!(
+            "{}: {} holds files Chord did not write, which every chat reads: {}",
+            crate::integrated::UNTRUSTED,
+            folder.display(),
+            foreign.join(", ")
+        ))
+    }
+
+    /// Uses up the start the user let go of the agent in the folder under
+    /// the account given, where there is one still waiting and the folder
+    /// holds no file it did not name.
+    fn take_pass(
+        &self,
+        agent: &str,
+        config_dir: Option<&Path>,
+        folder: &Path,
+        foreign: &[String],
+    ) -> bool {
+        let mut passes = self
+            .passes
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let now = std::time::Instant::now();
+        passes.retain(|pass| pass.until > now);
+        let Some(at) = passes.iter().position(|pass| {
+            pass.agent == agent
+                && pass.config_dir.as_deref() == config_dir
+                && pass.folder == folder
+                && foreign.iter().all(|file| pass.foreign.contains(file))
+        }) else {
+            return false;
+        };
+        passes.remove(at);
+        true
+    }
+
+    /// Gives a chat in a terminal the chats folder's trust: for the session
+    /// alone where the agent takes it so, as Codex and Antigravity CLI do;
+    /// else recorded where the agent's own question would, as for Claude
+    /// Code, whose record is read again at each start. A failure to record
+    /// it leaves the agent to ask.
+    fn vouch_in_terminal(
+        &self,
+        extras: &mut adapter::Extras,
+        protocol: &dyn crate::integrated::Protocol,
+        config_dir: Option<&Path>,
+        env: &HashMap<String, String>,
+        folder: &Path,
+    ) {
+        match extras {
+            adapter::Extras::Codex(own) => own.trust = Some(hook::codex_trust_setting(folder)),
+            adapter::Extras::Antigravity(own) => own.trusted = true,
+            _ => {
+                let Some(home) = self.home.as_deref() else {
+                    return;
+                };
+                if !protocol.trusted(home, config_dir, env, folder) {
+                    if let Err(error) = protocol.trust(home, config_dir, env, folder) {
+                        eprintln!("trust for {}: {error}", folder.display());
+                    }
+                }
+            }
+        }
+    }
+
+    /// Whether the agent trusts a folder inside the chats folder by a
+    /// record other than the chats folder's own, which the workbench may
+    /// have written and which is not the user's answer for this folder.
+    fn trusted_beneath_chats(
         &self,
         protocol: &dyn crate::integrated::Protocol,
         config_dir: Option<&Path>,
         env: &HashMap<String, String>,
         folder: &Path,
-    ) -> Result<Option<Vec<String>>, String> {
-        let Some(home) = self.home.as_deref() else {
-            return Ok(None);
-        };
-        let Some(foreign) = crate::chats::own(home, folder) else {
-            return Ok(None);
-        };
-        if foreign.is_empty() {
-            protocol.trust(home, config_dir, env, folder)?;
-        }
-        Ok(Some(foreign))
+    ) -> bool {
+        self.home.as_deref().is_some_and(|home| {
+            protocol.trusted_apart_from(home, config_dir, env, folder, &crate::chats::path(home))
+        })
     }
 
     /// Records that the user trusts the folder an integrated session of the
@@ -1531,12 +1651,28 @@ impl Core {
         let expanded = config_dir
             .filter(|dir| !dir.trim().is_empty())
             .map(|dir| account::expand(home, dir));
-        protocol.trust(
-            home,
-            expanded.as_deref(),
-            &env::environment().vars,
-            cwd.unwrap_or(project),
-        )
+        let folder = cwd.unwrap_or(project);
+        let vars = &env::environment().vars;
+        // The chats folder's trust is never recorded from the card: the
+        // next start there is let go, while the folder holds no more than
+        // the user was shown.
+        if crate::chats::named(home, folder) {
+            if let Some(foreign) = crate::chats::own(home, folder, vars) {
+                let mut passes = self
+                    .passes
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                passes.push(Pass {
+                    agent: agent.to_string(),
+                    config_dir: expanded,
+                    folder: folder.to_path_buf(),
+                    foreign,
+                    until: std::time::Instant::now() + PASS_LASTS,
+                });
+                return Ok(());
+            }
+        }
+        protocol.trust(home, expanded.as_deref(), vars, folder)
     }
 
     /// Signs the account whose configuration directory is given, the
@@ -2649,7 +2785,7 @@ impl Core {
         let dir = crate::chats::path(home);
         crate::chats::make(&dir)?;
         Ok(crate::chats::Chats {
-            foreign: crate::chats::foreign(home, &dir),
+            foreign: crate::chats::foreign(home, &dir, &env::environment().vars),
             dir: dir.to_string_lossy().to_string(),
         })
     }
@@ -3163,6 +3299,7 @@ mod tests {
             runs: Arc::default(),
             held: Arc::new(crate::rewind::Held::new(Some(home))),
             sign_ins: Arc::default(),
+            passes: Arc::default(),
         }
     }
 
@@ -3637,71 +3774,198 @@ mod tests {
         ]
     }
 
+    /// The chats folder under the core's home, with the hooks installed.
+    fn hooked_chats(home: &Path, core: &Core) -> PathBuf {
+        let chats = PathBuf::from(core.chats_dir().unwrap().dir);
+        hook::install(home, &chats, &[], &Default::default()).unwrap();
+        chats
+    }
+
     #[test]
-    fn the_chats_folder_holding_only_the_hooks_is_trusted_under_the_account() {
+    fn a_start_in_the_chats_folder_holding_only_the_hooks_goes_and_records_nothing() {
         let home = Scratch::new("api-chats-trust");
         let core = core_at(&home);
-        let chats = PathBuf::from(core.chats_dir().unwrap().dir);
-        hook::install(&home, &chats, &[], &Default::default()).unwrap();
+        let chats = hooked_chats(&home, &core);
         let vars = HashMap::new();
         for (agent, account) in trusting(&home) {
             let protocol = adapter_for(agent).unwrap().integrated().unwrap();
             let account = account.as_deref();
-            assert!(!protocol.trusted(&home, account, &vars, &chats), "{agent}");
             assert_eq!(
-                core.trust_chats(protocol, account, &vars, &chats),
-                Ok(Some(Vec::new())),
+                core.chats_start(agent, account, &vars, &chats),
+                Ok(true),
                 "{agent}"
             );
-            assert!(protocol.trusted(&home, account, &vars, &chats), "{agent}");
+            assert!(!protocol.trusted(&home, account, &vars, &chats), "{agent}");
         }
-        // Another account's answer is its own.
-        let claude = adapter_for("claude-code").unwrap().integrated().unwrap();
-        let other = home.join("other-account");
-        assert!(!claude.trusted(&home, Some(&other), &vars, &chats));
     }
 
     #[test]
-    fn the_chats_folder_with_foreign_files_is_left_to_the_user() {
+    fn a_start_in_the_chats_folder_with_foreign_files_is_refused_and_names_them() {
         let home = Scratch::new("api-chats-foreign");
         let core = core_at(&home);
-        let chats = PathBuf::from(core.chats_dir().unwrap().dir);
+        let chats = hooked_chats(&home, &core);
         std::fs::write(chats.join("AGENTS.md"), "be terse").unwrap();
         std::fs::write(chats.join("CLAUDE.md"), "be terse").unwrap();
         let vars = HashMap::new();
         for (agent, account) in trusting(&home) {
-            let protocol = adapter_for(agent).unwrap().integrated().unwrap();
-            let account = account.as_deref();
-            assert_eq!(
-                core.trust_chats(protocol, account, &vars, &chats),
-                Ok(Some(vec!["AGENTS.md".to_string(), "CLAUDE.md".to_string()])),
-                "{agent}"
+            let refused = core
+                .chats_start(agent, account.as_deref(), &vars, &chats)
+                .unwrap_err();
+            assert!(
+                refused.starts_with(crate::integrated::UNTRUSTED),
+                "{refused}"
             );
-            assert!(!protocol.trusted(&home, account, &vars, &chats), "{agent}");
+            assert!(
+                refused.ends_with("which every chat reads: AGENTS.md, CLAUDE.md"),
+                "{refused}"
+            );
         }
     }
 
     #[test]
-    fn no_folder_but_the_chats_folder_is_trusted_on_its_own() {
-        let home = Scratch::new("api-chats-other");
+    fn trust_the_agent_already_holds_does_not_let_foreign_files_in() {
+        let home = Scratch::new("api-chats-trusted-before");
         let core = core_at(&home);
-        let chats = PathBuf::from(core.chats_dir().unwrap().dir);
-        let project = home.join("project");
-        std::fs::create_dir_all(&project).unwrap();
+        let chats = hooked_chats(&home, &core);
         let vars = HashMap::new();
         for (agent, account) in trusting(&home) {
             let protocol = adapter_for(agent).unwrap().integrated().unwrap();
-            let account = account.as_deref();
+            protocol
+                .trust(&home, account.as_deref(), &vars, &chats)
+                .unwrap();
+            assert_eq!(
+                core.chats_start(agent, account.as_deref(), &vars, &chats),
+                Ok(true)
+            );
+        }
+        std::fs::write(chats.join(".mcp.json"), r#"{"mcpServers":{}}"#).unwrap();
+        for (agent, account) in trusting(&home) {
+            let protocol = adapter_for(agent).unwrap().integrated().unwrap();
+            assert!(
+                protocol.trusted(&home, account.as_deref(), &vars, &chats),
+                "{agent}"
+            );
+            let refused = core
+                .chats_start(agent, account.as_deref(), &vars, &chats)
+                .unwrap_err();
+            assert!(refused.ends_with(": .mcp.json"), "{agent}: {refused}");
+        }
+    }
+
+    #[test]
+    fn the_trust_card_lets_one_start_go_and_records_nothing() {
+        let home = Scratch::new("api-chats-pass");
+        let core = core_at(&home);
+        let chats = hooked_chats(&home, &core);
+        std::fs::write(chats.join("CLAUDE.md"), "be terse").unwrap();
+        let vars = HashMap::new();
+        for (agent, account) in trusting(&home) {
+            let protocol = adapter_for(agent).unwrap().integrated().unwrap();
+            let dir = account
+                .as_ref()
+                .map(|dir| dir.to_string_lossy().to_string());
+            core.integrated_trust(agent, &chats, None, dir.as_deref())
+                .unwrap();
+            assert!(
+                !protocol.trusted(&home, account.as_deref(), &vars, &chats),
+                "{agent}"
+            );
+            assert_eq!(
+                core.chats_start(agent, account.as_deref(), &vars, &chats),
+                Ok(true),
+                "{agent}"
+            );
+            assert!(
+                core.chats_start(agent, account.as_deref(), &vars, &chats)
+                    .is_err(),
+                "{agent}"
+            );
+        }
+        // Another account's start, and a file the user was not shown, are
+        // not let go.
+        let account = home.join("codex-account");
+        let named = account.to_string_lossy().to_string();
+        core.integrated_trust("codex", &chats, None, Some(&named))
+            .unwrap();
+        let other = home.join("other-account");
+        assert!(core
+            .chats_start("codex", Some(&other), &vars, &chats)
+            .is_err());
+        std::fs::write(chats.join("AGENTS.md"), "be terse").unwrap();
+        assert!(core
+            .chats_start("codex", Some(&account), &vars, &chats)
+            .is_err());
+    }
+
+    #[test]
+    fn no_folder_but_the_chats_folder_is_given_trust_on_its_own() {
+        let home = Scratch::new("api-chats-other");
+        let core = core_at(&home);
+        let chats = hooked_chats(&home, &core);
+        let project = home.join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::create_dir_all(chats.join("inner")).unwrap();
+        let vars = HashMap::new();
+        for (agent, account) in trusting(&home) {
             for folder in [project.clone(), home.to_path_buf(), chats.join("inner")] {
                 assert_eq!(
-                    core.trust_chats(protocol, account, &vars, &folder),
-                    Ok(None),
+                    core.chats_start(agent, account.as_deref(), &vars, &folder),
+                    Ok(false),
                     "{agent} in {}",
                     folder.display()
                 );
-                assert!(!protocol.trusted(&home, account, &vars, &folder), "{agent}");
             }
         }
+        // The card's answer for another folder is recorded, as ever.
+        let claude = adapter_for("claude-code").unwrap().integrated().unwrap();
+        let account = home.join("claude-account");
+        let named = account.to_string_lossy().to_string();
+        core.integrated_trust("claude-code", &project, None, Some(&named))
+            .unwrap();
+        assert!(claude.trusted(&home, Some(&account), &vars, &project));
+    }
+
+    #[test]
+    fn a_folder_inside_the_chats_folder_does_not_take_its_trust() {
+        let home = Scratch::new("api-chats-beneath");
+        let core = core_at(&home);
+        let chats = hooked_chats(&home, &core);
+        let inner = chats.join("inner");
+        std::fs::create_dir_all(&inner).unwrap();
+        let vars = HashMap::new();
+        let claude = adapter_for("claude-code").unwrap().integrated().unwrap();
+        let account = home.join("claude-account");
+        claude.trust(&home, Some(&account), &vars, &chats).unwrap();
+        assert!(claude.trusted(&home, Some(&account), &vars, &inner));
+        assert!(!core.trusted_beneath_chats(claude, Some(&account), &vars, &inner));
+        claude.trust(&home, Some(&account), &vars, &inner).unwrap();
+        assert!(core.trusted_beneath_chats(claude, Some(&account), &vars, &inner));
+    }
+
+    #[test]
+    fn a_chat_in_a_terminal_is_given_the_chats_folders_trust_as_each_agent_takes_it() {
+        let home = Scratch::new("api-chats-terminal");
+        let core = core_at(&home);
+        let chats = hooked_chats(&home, &core);
+        let vars = HashMap::new();
+        let mut codex = adapter::Extras::Codex(Default::default());
+        let protocol = adapter_for("codex").unwrap().integrated().unwrap();
+        let account = home.join("codex-account");
+        core.vouch_in_terminal(&mut codex, protocol, Some(&account), &vars, &chats);
+        assert_eq!(codex.codex().trust, Some(hook::codex_trust_setting(&chats)));
+        assert!(!protocol.trusted(&home, Some(&account), &vars, &chats));
+        let mut agy = adapter::Extras::Antigravity(Default::default());
+        let protocol = adapter_for("antigravity").unwrap().integrated().unwrap();
+        core.vouch_in_terminal(&mut agy, protocol, None, &vars, &chats);
+        assert!(agy.antigravity().trusted);
+        assert!(!protocol.trusted(&home, None, &vars, &chats));
+        // Claude Code takes no trust for one session in a terminal, so it
+        // is recorded, and read again at the next start.
+        let mut claude = adapter::Extras::ClaudeCode(Default::default());
+        let protocol = adapter_for("claude-code").unwrap().integrated().unwrap();
+        let account = home.join("claude-account");
+        core.vouch_in_terminal(&mut claude, protocol, Some(&account), &vars, &chats);
+        assert!(protocol.trusted(&home, Some(&account), &vars, &chats));
     }
 
     #[test]
@@ -3743,7 +4007,7 @@ mod tests {
             "{refused}"
         );
         assert!(
-            refused.ends_with("it holds files Chord did not write: .mcp.json"),
+            refused.ends_with("which every chat reads: .mcp.json"),
             "{refused}"
         );
     }

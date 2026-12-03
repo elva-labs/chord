@@ -1045,6 +1045,22 @@ pub trait Protocol: Send + Sync {
         folder: &Path,
     ) -> bool;
 
+    /// Whether the agent holds a folder as trusted as [`Protocol::trusted`]
+    /// says, but by a record other than the one of the folder `apart`
+    /// above it. By default, an agent whose trust of one folder never
+    /// reaches another's says as [`Protocol::trusted`] does.
+    fn trusted_apart_from(
+        &self,
+        home: &Path,
+        config_dir: Option<&Path>,
+        env: &HashMap<String, String>,
+        folder: &Path,
+        apart: &Path,
+    ) -> bool {
+        let _ = apart;
+        self.trusted(home, config_dir, env, folder)
+    }
+
     /// Records that the user trusts a folder, where the agent's own
     /// question would.
     fn trust(

@@ -399,6 +399,10 @@ pub struct CodexExtras {
     /// `key=value` for `-c`, as [`crate::codex_profiles::settings`] gives
     /// them. Empty for none.
     pub profile: Vec<String>,
+    /// The session's folder's trust for this session alone, a `key=value`
+    /// for `-c`, where the workbench gives it, as it does in the chats
+    /// folder. None leaves the folder to Codex's own trust.
+    pub trust: Option<String>,
     /// A terminal session's tool server where Codex's own configuration
     /// for the directory already points at it. Codex passes its servers
     /// only the variables it is told to, so it is told the server again,
@@ -435,6 +439,7 @@ static NO_CLAUDE_CODE_EXTRAS: ClaudeCodeExtras = ClaudeCodeExtras {
 
 static NO_CODEX_EXTRAS: CodexExtras = CodexExtras {
     profile: Vec::new(),
+    trust: None,
     configured: None,
 };
 
@@ -1196,6 +1201,11 @@ fn codex_workflow(ctx: &LaunchCtx, windows: bool, script: bool) -> Result<Vec<St
     // The profile's settings come first, so the workbench's own, given
     // after them, win where both name one.
     let mut settings = own.profile.clone();
+    // A setting that names a folder holds quotes, which the interpreter
+    // reads as its own, so Codex asks about the folder there itself.
+    if let Some(trust) = own.trust.as_ref().filter(|_| !(windows && script)) {
+        settings.push(trust.clone());
+    }
     if let Some(server) = named {
         settings.push(format!(
             "mcp_servers.{CODEX_SERVER_KEY}.command={}",
@@ -1747,6 +1757,7 @@ impl AgentAdapter for Codex {
         };
         Ok(Extras::Codex(CodexExtras {
             profile,
+            trust: None,
             configured: None,
         }))
     }
@@ -2951,6 +2962,7 @@ mod tests {
         ];
         let extras = Extras::Codex(CodexExtras {
             profile: profile.to_vec(),
+            trust: Some("projects={\"/tmp\"={trust_level=\"trusted\"}}".to_string()),
             configured: Some(daemon.to_path_buf()),
         });
         let ctx = LaunchCtx {
@@ -2972,7 +2984,12 @@ mod tests {
         let given = ["-c", "model=gpt-6.1-terra", "-c", "model_provider=ollama"];
         let settings = codex_workflow(&ctx, false, false).unwrap();
         assert_eq!(settings[..4], given);
-        let after = &settings[4..];
+        // The folder's trust for the session, where the workbench gives it.
+        assert_eq!(
+            settings[4..6],
+            ["-c", "projects={\"/tmp\"={trust_level=\"trusted\"}}"]
+        );
+        let after = &settings[6..];
         assert!(after
             .iter()
             .any(|s| s.starts_with("mcp_servers.chord.command=")));

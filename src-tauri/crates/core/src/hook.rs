@@ -48,7 +48,7 @@ use crate::mcp::RUN_UNASKED;
 /// across a loop over files, so no path takes it twice.
 static STATE: Mutex<()> = Mutex::new(());
 
-fn lock_state() -> MutexGuard<'static, ()> {
+pub(crate) fn lock_state() -> MutexGuard<'static, ()> {
     STATE
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -528,58 +528,6 @@ fn remove_entries(settings: &mut Map<String, Value>, event: &str, home: &Path) {
     }
 }
 
-/// Whether a Codex config holds anything the hooks do not write there:
-/// a setting, another server. A file that is not there holds nothing, and
-/// one that cannot be read holds more.
-pub(crate) fn codex_config_holds_more(home: &Path, path: &Path) -> bool {
-    let text = match std::fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(error) => return error.kind() != std::io::ErrorKind::NotFound,
-    };
-    let Ok(mut document) = parse_codex(&text) else {
-        return true;
-    };
-    let daemon = daemon_path(home).to_string_lossy().to_string();
-    if let Some(servers) = document
-        .get_mut("mcp_servers")
-        .and_then(toml_edit::Item::as_table_like_mut)
-    {
-        let ours = servers
-            .get(CODEX_SERVER_KEY)
-            .and_then(toml_edit::Item::as_table_like)
-            .is_some_and(|server| runs_daemon(server, &daemon));
-        if ours {
-            servers.remove(CODEX_SERVER_KEY);
-        }
-        if servers.is_empty() {
-            document.remove("mcp_servers");
-        }
-    }
-    !document.as_table().is_empty()
-}
-
-/// Whether a JSON hooks file holds anything the hooks do not write there,
-/// leaving out the settings named in `not_counted`: an entry of the user's
-/// or another tool's, a setting. A file that is not there holds nothing,
-/// and one that cannot be read holds more.
-pub(crate) fn json_holds_more(home: &Path, path: &Path, not_counted: &[&str]) -> bool {
-    let Ok(mut settings) = read_for_writing(path) else {
-        return true;
-    };
-    let events: Vec<String> = settings
-        .get("hooks")
-        .and_then(Value::as_object)
-        .map(|hooks| hooks.keys().cloned().collect())
-        .unwrap_or_default();
-    for event in &events {
-        remove_entries(&mut settings, event, home);
-    }
-    for key in not_counted {
-        settings.remove(*key);
-    }
-    !settings.is_empty()
-}
-
 fn session_entry(home: &Path) -> Value {
     json!({ "hooks": [{ "type": "command", "command": activity_command(home) }] })
 }
@@ -802,6 +750,13 @@ fn claude_keys(folder: &Path) -> Vec<String> {
 /// trust question writes in the state file given: the folder's, or that of
 /// a folder above it, says yes.
 pub fn claude_trusts(state: &Path, folder: &Path) -> bool {
+    claude_trusts_apart_from(state, folder, None)
+}
+
+/// Whether Claude Code holds a folder as trusted, as [`claude_trusts`]
+/// says, but by no record of the folder `apart`, as given or resolved.
+pub fn claude_trusts_apart_from(state: &Path, folder: &Path, apart: Option<&Path>) -> bool {
+    let skipped = apart.map(claude_keys).unwrap_or_default();
     let read = read_settings(state);
     let Some(projects) = read.get("projects").and_then(Value::as_object) else {
         return false;
@@ -817,7 +772,7 @@ pub fn claude_trusts(state: &Path, folder: &Path) -> bool {
         let mut at = Some(Path::new(key));
         while let Some(path) = at {
             let key = path.to_string_lossy().replace('\\', "/");
-            if !key.is_empty() && says_yes(&key) {
+            if !key.is_empty() && !skipped.contains(&key) && says_yes(&key) {
                 return true;
             }
             at = path.parent();
@@ -992,6 +947,14 @@ pub fn codex_trusts(config: &Path, folder: &Path) -> bool {
     codex_repository_root(folder)
         .and_then(|root| record(&root))
         .unwrap_or(false)
+}
+
+/// The setting, for `-c`, that has Codex trust a folder for one session
+/// alone, under the key it looks the folder up by. A JSON string is a TOML
+/// basic string as well.
+pub(crate) fn codex_trust_setting(folder: &Path) -> String {
+    let key = serde_json::Value::from(codex_keys(folder).remove(0)).to_string();
+    format!("projects={{{key}={{trust_level=\"trusted\"}}}}")
 }
 
 /// Records in the configuration given that the user trusts a folder, as
@@ -2372,6 +2335,23 @@ mod tests {
             .unwrap();
         drop(tree);
         repo
+    }
+
+    #[test]
+    fn codex_is_given_a_folders_trust_for_one_session_under_its_resolved_key() {
+        let home = Scratch::new("codex-trust-setting");
+        let folder = home.join("odd \"name\".d");
+        std::fs::create_dir_all(&folder).unwrap();
+        let key = codex_keys(&folder).remove(0);
+        let setting = codex_trust_setting(&folder);
+        let value = setting.strip_prefix("projects=").unwrap();
+        let table = format!("projects = {value}")
+            .parse::<toml_edit::DocumentMut>()
+            .unwrap();
+        assert_eq!(
+            table["projects"][key.as_str()]["trust_level"].as_str(),
+            Some("trusted")
+        );
     }
 
     #[test]
@@ -4473,14 +4453,6 @@ mod tests {
             text.push_str(&format!("{from} -> {to}\n"));
             std::fs::write(path, text).map_err(|e| e.to_string())
         }
-        fn holds_more_than_ours(&self, home: &Path, folder: &Path, file: &str) -> bool {
-            let ours = if file == STAGED_HOOKS {
-                activity_command(home)
-            } else {
-                daemon_path(home).to_string_lossy().to_string()
-            };
-            std::fs::read_to_string(folder.join(file)).is_ok_and(|text| text != ours)
-        }
         fn log_kind(
             &self,
             event: &str,
@@ -4815,12 +4787,15 @@ mod tests {
         let dir = crate::chats::path(&home);
         crate::chats::make(&dir).unwrap();
         install(&home, &dir, &[], &HashMap::new()).unwrap();
-        assert_eq!(crate::chats::foreign(&home, &dir), Vec::<String>::new());
+        assert_eq!(
+            crate::chats::foreign(&home, &dir, &HashMap::new()),
+            Vec::<String>::new()
+        );
 
         std::fs::write(dir.join(".staged/notes"), "theirs").unwrap();
         std::fs::write(dir.join(STAGED_HOOKS), "theirs").unwrap();
         assert_eq!(
-            crate::chats::foreign(&home, &dir),
+            crate::chats::foreign(&home, &dir, &HashMap::new()),
             [STAGED_HOOKS, ".staged/notes"]
         );
     }
@@ -4865,7 +4840,7 @@ mod tests {
             activity_command(&home)
         );
         assert_eq!(
-            crate::chats::foreign(&home, &project),
+            crate::chats::foreign(&home, &project, &HashMap::new()),
             Vec::<String>::new(),
             "its folder is not one Chord knows of"
         );
