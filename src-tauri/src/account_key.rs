@@ -17,8 +17,8 @@
 //! authentication agent. Where the action is not installed, as in the
 //! AppImage, or polkit cannot ask, the check answers that Chord must ask
 //! for the login password itself, and asked again with it checks it
-//! through PAM. No password set is not an accepted failure there, since
-//! it cannot be read without root.
+//! through PAM, three wrong tries at most. No password set is not an
+//! accepted failure there, since it cannot be read without root.
 //!
 //! The key made here while it waits to be shown is handed out through the
 //! core's shown-once mark, so that once the user has kept it the setting
@@ -155,13 +155,18 @@ fn ask_hello(hwnd: *mut std::ffi::c_void, reason: &str) -> Result<bool, String> 
     Ok(result == UserConsentVerificationResult::Verified)
 }
 
+/// What PAM says while it checks the password, such as to place a finger
+/// on the reader, goes to the window as `account_key_said`.
 #[cfg(target_os = "linux")]
 fn ask_owner(
-    _window: &Window,
+    window: &Window,
     _reason: &str,
     password: Option<Zeroizing<String>>,
 ) -> Result<bool, String> {
-    linux::ask(password)
+    use tauri::Emitter;
+    linux::ask(password, &|words| {
+        let _ = window.emit("account_key_said", words);
+    })
 }
 
 /// What Windows Hello says of itself before it is asked.

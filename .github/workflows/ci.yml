@@ -155,7 +155,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file \
-            libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf libpam0g-dev libclang-dev
+            libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
@@ -185,7 +185,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file \
-            libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf libpam0g-dev libclang-dev \
+            libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf \
             webkit2gtk-driver xvfb openbox xdotool imagemagick dunst
       - uses: actions/setup-node@v7
         with:
@@ -206,6 +206,14 @@ jobs:
       - run: npm ci
       - run: cargo build --workspace
         working-directory: src-tauri
+      # libpam is opened at runtime, so the AppImage's bundler, which
+      # follows the binary's needed libraries, never copies one in.
+      - name: The binary does not link libpam
+        run: |
+          if readelf -d src-tauri/target/debug/chord | grep -i libpam; then
+            echo "the binary links libpam, which the AppImage would then carry"
+            exit 1
+          fi
       - run: scripts/driver.sh
         env:
           CI: true

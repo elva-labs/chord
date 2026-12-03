@@ -4,16 +4,31 @@
 //! `auth_self`, so polkit asks the user's own password each time through
 //! the desktop's authentication agent. Where that action is not installed,
 //! as in the AppImage, or polkit cannot ask, because `pkcheck` is missing,
-//! polkit errs or no authentication agent runs, Chord asks for the login
-//! password in its own dialog and checks it through PAM's `login` service.
-//! The password is copied into the one reply PAM asks for straight from
-//! the zeroized buffer it arrives in, and a reply PAM is not handed is
-//! wiped before it is freed; PAM wipes the reply it takes, and the copy it
-//! keeps of it as it ends.
+//! polkit errs or no authentication agent runs, the check answers
+//! [`NEEDS_PASSWORD`] and Chord asks for the login password in its own
+//! dialog, which goes through PAM's `login` service.
+//!
+//! A password is taken only while an ask is open: one the check opened by
+//! answering [`NEEDS_PASSWORD`] in the last few minutes. Passwords are
+//! checked one at a time, and an ask ends after three wrong ones, after
+//! which the system refuses for a while. So the window can neither skip
+//! polkit by sending a password up front nor guess at its own pace.
+//!
+//! libpam is opened at runtime rather than linked, so that a bundle never
+//! carries a libpam of its own that cannot find the host's modules.
+//!
+//! In Rust, the password moves from the command's argument into a
+//! zeroized buffer without a copy, is copied from there into the one reply
+//! PAM asks for, and a reply PAM is not handed is wiped before it is
+//! freed; PAM wipes the reply it takes, and the copy it keeps as it ends.
+//! The wiping stops there: the string the window typed, the IPC request
+//! carrying it and the JSON Tauri parses it from are not wiped.
 //!
 //! Whether a user has no password at all cannot be read without root, so
 //! there is no accepted failure here: an empty password passes only where
 //! the system's PAM stack lets an empty password log in.
+
+use std::time::{Duration, Instant};
 
 #[cfg(target_os = "linux")]
 use zeroize::Zeroizing;
@@ -24,6 +39,11 @@ pub(super) const ACTION_ID: &str = "com.elva-labs.agent-workbench.show-account-k
 /// Where a package install puts the action.
 #[cfg(target_os = "linux")]
 const ACTION_FILE: &str = "/usr/share/polkit-1/actions/com.elva-labs.agent-workbench.policy";
+
+/// Where every distribution's polkit package puts `pkcheck`, named in full
+/// so that nothing earlier on PATH stands in for it.
+#[cfg(target_os = "linux")]
+const PKCHECK: &str = "/usr/bin/pkcheck";
 
 /// The PAM service the password is checked against. Debian, Ubuntu,
 /// Fedora and Arch all ship it, and its auth stack is the one a console
@@ -39,6 +59,20 @@ pub(crate) const NEEDS_PASSWORD: &str = "needs-password";
 /// user's, so that Chord asks again.
 pub(crate) const WRONG_PASSWORD: &str = "wrong-password";
 
+/// The error a check answers with when the system will not take a
+/// password for now: too many were wrong, or the account is locked.
+pub(crate) const SYSTEM_REFUSED: &str = "the system refused the password for now. Try again later";
+
+/// How long an ask stays open for a password after the check opened it or
+/// last answered it.
+const ASK_HOLDS: Duration = Duration::from_secs(5 * 60);
+
+/// How many wrong passwords end an ask.
+const TRIES: u8 = 3;
+
+/// How long passwords are refused after an ask ended in a refusal.
+const REFUSED_FOR: Duration = Duration::from_secs(60);
+
 /// How to check who is at the machine.
 #[derive(Debug, PartialEq, Eq)]
 enum Step {
@@ -47,10 +81,10 @@ enum Step {
     AskPassword,
 }
 
-/// A password given is checked through PAM. Without one, polkit asks where
-/// its action is installed, and Chord asks for the password elsewhere.
-fn first_step(password_given: bool, action_installed: bool) -> Step {
-    if password_given {
+/// A password taken goes to PAM. Otherwise polkit asks where its action is
+/// installed, and Chord asks for the password elsewhere.
+fn first_step(password_taken: bool, action_installed: bool) -> Step {
+    if password_taken {
         Step::Pam
     } else if action_installed {
         Step::Polkit
@@ -82,14 +116,13 @@ fn polkit_answer(status: Option<i32>) -> PolkitAnswer {
     }
 }
 
-/// Whether the user passed polkit's check. A refusal or a cancel keeps the
-/// key hidden; polkit unable to ask hands the check to Chord's password
-/// dialog.
-fn after_polkit(answer: PolkitAnswer) -> Result<bool, String> {
+/// Whether the user passed polkit's check: `Some` when polkit answered,
+/// `None` when it could not ask and Chord must.
+fn after_polkit(answer: PolkitAnswer) -> Option<bool> {
     match answer {
-        PolkitAnswer::Authorized => Ok(true),
-        PolkitAnswer::NotAuthorized | PolkitAnswer::Dismissed => Ok(false),
-        PolkitAnswer::NoAgent | PolkitAnswer::Unavailable => Err(NEEDS_PASSWORD.to_string()),
+        PolkitAnswer::Authorized => Some(true),
+        PolkitAnswer::NotAuthorized | PolkitAnswer::Dismissed => Some(false),
+        PolkitAnswer::NoAgent | PolkitAnswer::Unavailable => None,
     }
 }
 
@@ -97,30 +130,133 @@ fn after_polkit(answer: PolkitAnswer) -> Result<bool, String> {
 #[derive(Debug, PartialEq, Eq)]
 enum PamAnswer {
     Passed,
-    /// The password was wrong, or too many were.
-    Refused,
-    /// PAM could not check it; the name of PAM's error.
+    /// The password was wrong.
+    Wrong,
+    /// The system refused it whatever it was: too many tries, a locked or
+    /// expired account, or logins shut while the system starts or stops.
+    Locked,
+    /// PAM could not check it; PAM's words for why.
     Failed(String),
 }
 
-fn after_pam(answer: PamAnswer) -> Result<bool, String> {
-    match answer {
-        PamAnswer::Passed => Ok(true),
-        PamAnswer::Refused => Err(WRONG_PASSWORD.to_string()),
-        PamAnswer::Failed(why) => Err(format!("the system cannot check the password: {why}")),
+/// The password ask open, if any, and how long passwords are refused.
+#[derive(Debug, Default)]
+struct Asks {
+    open: Option<Open>,
+    refused_until: Option<Instant>,
+}
+
+#[derive(Debug)]
+struct Open {
+    /// When the check opened it or last answered it.
+    since: Instant,
+    wrong: u8,
+}
+
+impl Asks {
+    fn refused(&self, now: Instant) -> bool {
+        self.refused_until.is_some_and(|until| now < until)
+    }
+
+    /// Chord is to ask for the password: opens an ask, or keeps the one
+    /// open with its wrong tries. Answers the error the check gives.
+    fn needs_password(&mut self, now: Instant) -> String {
+        if self.refused(now) {
+            return SYSTEM_REFUSED.to_string();
+        }
+        match &mut self.open {
+            Some(open) if now.duration_since(open.since) < ASK_HOLDS => open.since = now,
+            _ => {
+                self.open = Some(Open {
+                    since: now,
+                    wrong: 0,
+                })
+            }
+        }
+        NEEDS_PASSWORD.to_string()
+    }
+
+    /// Whether a password given now is taken to PAM.
+    fn takes_password(&mut self, now: Instant) -> bool {
+        match &self.open {
+            Some(open) if now.duration_since(open.since) < ASK_HOLDS && !self.refused(now) => true,
+            _ => {
+                self.open = None;
+                false
+            }
+        }
+    }
+
+    /// What the check answers once PAM answered for the ask open.
+    fn answered(&mut self, answer: PamAnswer, now: Instant) -> Result<bool, String> {
+        match answer {
+            PamAnswer::Passed => {
+                self.open = None;
+                Ok(true)
+            }
+            PamAnswer::Wrong => {
+                let open = self.open.get_or_insert(Open {
+                    since: now,
+                    wrong: 0,
+                });
+                open.wrong += 1;
+                open.since = now;
+                if open.wrong < TRIES {
+                    return Err(WRONG_PASSWORD.to_string());
+                }
+                self.refuse(now);
+                Err(SYSTEM_REFUSED.to_string())
+            }
+            PamAnswer::Locked => {
+                self.refuse(now);
+                Err(SYSTEM_REFUSED.to_string())
+            }
+            PamAnswer::Failed(why) => {
+                self.open = None;
+                Err(format!("the system cannot check the password: {why}"))
+            }
+        }
+    }
+
+    fn refuse(&mut self, now: Instant) {
+        self.open = None;
+        self.refused_until = Some(now + REFUSED_FOR);
     }
 }
 
-/// Asks who is at the machine: polkit, or with `password`, PAM. Answers
-/// whether the user passed; [`NEEDS_PASSWORD`] when Chord must ask for the
-/// password itself.
+/// The asks of this process, locked across a PAM check so that checks run
+/// one at a time.
 #[cfg(target_os = "linux")]
-pub(super) fn ask(password: Option<Zeroizing<String>>) -> Result<bool, String> {
+static ASKS: std::sync::Mutex<Asks> = std::sync::Mutex::new(Asks {
+    open: None,
+    refused_until: None,
+});
+
+/// Asks who is at the machine: PAM with a password while an ask is open,
+/// polkit otherwise. Answers whether the user passed; [`NEEDS_PASSWORD`]
+/// when Chord must ask for the password itself. `say` is handed what PAM
+/// says along the way, such as to place a finger on the reader.
+#[cfg(target_os = "linux")]
+pub(super) fn ask(password: Option<Zeroizing<String>>, say: &dyn Fn(&str)) -> Result<bool, String> {
     let installed = std::path::Path::new(ACTION_FILE).is_file();
-    match (first_step(password.is_some(), installed), password) {
-        (Step::Pam, Some(password)) => after_pam(check_password(&password)),
-        (Step::Polkit, _) => after_polkit(ask_polkit()),
-        _ => Err(NEEDS_PASSWORD.to_string()),
+    let mut asks = ASKS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let taken = password.is_some() && asks.takes_password(Instant::now());
+    match (first_step(taken, installed), password) {
+        (Step::Pam, Some(password)) => {
+            let answer = check_password(&password, say);
+            asks.answered(answer, Instant::now())
+        }
+        (Step::Polkit, _) => {
+            drop(asks);
+            match after_polkit(ask_polkit()) {
+                Some(passed) => Ok(passed),
+                None => Err(ASKS
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .needs_password(Instant::now())),
+            }
+        }
+        _ => Err(asks.needs_password(Instant::now())),
     }
 }
 
@@ -129,9 +265,11 @@ pub(super) fn ask(password: Option<Zeroizing<String>>) -> Result<bool, String> {
 #[cfg(target_os = "linux")]
 fn ask_polkit() -> PolkitAnswer {
     use std::process::{Command, Stdio};
-    let status = Command::new("pkcheck")
-        .args(["--action-id", ACTION_ID, "--process"])
-        .arg(std::process::id().to_string())
+    let Some(subject) = process_subject() else {
+        return PolkitAnswer::Unavailable;
+    };
+    let status = Command::new(PKCHECK)
+        .args(["--action-id", ACTION_ID, "--process", &subject])
         .arg("--allow-user-interaction")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -143,13 +281,38 @@ fn ask_polkit() -> PolkitAnswer {
     }
 }
 
+/// This process as polkit names it without a race: its id, start time
+/// and user.
+#[cfg(target_os = "linux")]
+fn process_subject() -> Option<String> {
+    let stat = std::fs::read_to_string("/proc/self/stat").ok()?;
+    let started = start_time(&stat)?;
+    let uid = unsafe { libc::getuid() };
+    Some(format!("{},{started},{uid}", std::process::id()))
+}
+
+/// The start time in `/proc/<pid>/stat`: its 22nd field, counted after the
+/// command name, which may itself hold spaces and parentheses.
+fn start_time(stat: &str) -> Option<u64> {
+    let (_, after_name) = stat.rsplit_once(')')?;
+    after_name.split_whitespace().nth(19)?.parse().ok()
+}
+
 /// Checks `password` as the login password of the user Chord runs as.
 #[cfg(target_os = "linux")]
-fn check_password(password: &Zeroizing<String>) -> PamAnswer {
+fn check_password(password: &Zeroizing<String>, say: &dyn Fn(&str)) -> PamAnswer {
     let Some(user) = user_name() else {
         return PamAnswer::Failed("this user has no name".to_string());
     };
-    pam::authenticate(PAM_SERVICE, &user, password)
+    let answer = pam::authenticate(PAM_SERVICE, &user, password, say);
+    // pam_nologin refuses every password as wrong while logins are shut.
+    let shut = ["/run/nologin", "/etc/nologin"]
+        .iter()
+        .any(|path| std::path::Path::new(path).exists());
+    if answer == PamAnswer::Wrong && shut {
+        return PamAnswer::Locked;
+    }
+    answer
 }
 
 /// The name of the user Chord runs as, from the user database.
@@ -174,75 +337,163 @@ fn user_name() -> Option<std::ffi::CString> {
     Some(unsafe { CStr::from_ptr(entry.pw_name) }.to_owned())
 }
 
-/// One PAM transaction that authenticates a user with a password. The
-/// conversation writes the password into the buffer PAM takes straight
-/// from the zeroized one it is given, so no other copy is made.
-#[cfg(target_os = "linux")]
+/// One PAM transaction that authenticates a user with a password, through
+/// a libpam opened at runtime. The conversation writes the password into
+/// the buffer PAM takes straight from the zeroized one it is given.
+#[cfg(all(unix, any(target_os = "linux", test)))]
 mod pam {
-    use std::ffi::{c_int, c_void, CStr, CString};
+    use std::ffi::{c_char, c_int, c_void, CStr};
     use std::ptr;
 
-    use pam_sys::{
-        pam_authenticate, pam_conv, pam_end, pam_handle_t, pam_message, pam_response, pam_start,
-        PAM_AUTH_ERR, PAM_BUF_ERR, PAM_CONV_ERR, PAM_ERROR_MSG, PAM_MAXTRIES, PAM_PERM_DENIED,
-        PAM_PROMPT_ECHO_OFF, PAM_PROMPT_ECHO_ON, PAM_SUCCESS, PAM_TEXT_INFO,
-    };
-    use zeroize::{Zeroize, Zeroizing};
+    use zeroize::Zeroize;
 
     use super::PamAnswer;
 
-    /// What the conversation answers with.
-    struct Answers<'a> {
-        user: &'a CStr,
-        password: &'a [u8],
+    // Linux-PAM's values, from `_pam_types.h`.
+    const PAM_SUCCESS: c_int = 0;
+    const PAM_BUF_ERR: c_int = 5;
+    const PAM_PERM_DENIED: c_int = 6;
+    const PAM_AUTH_ERR: c_int = 7;
+    const PAM_MAXTRIES: c_int = 11;
+    const PAM_ACCT_EXPIRED: c_int = 13;
+    const PAM_CONV_ERR: c_int = 19;
+    const PAM_PROMPT_ECHO_OFF: c_int = 1;
+    const PAM_PROMPT_ECHO_ON: c_int = 2;
+    const PAM_ERROR_MSG: c_int = 3;
+    const PAM_TEXT_INFO: c_int = 4;
+
+    #[repr(C)]
+    struct Message {
+        msg_style: c_int,
+        msg: *const c_char,
     }
 
+    #[repr(C)]
+    struct Response {
+        resp: *mut c_char,
+        resp_retcode: c_int,
+    }
+
+    #[cfg(target_os = "linux")]
+    type Converse =
+        unsafe extern "C" fn(c_int, *mut *const Message, *mut *mut Response, *mut c_void) -> c_int;
+
+    #[cfg(target_os = "linux")]
+    #[repr(C)]
+    struct Conversation {
+        conv: Option<Converse>,
+        appdata_ptr: *mut c_void,
+    }
+
+    /// What the conversation answers with, and where it says PAM's words.
+    struct Answers<'a> {
+        password: &'a [u8],
+        say: &'a dyn Fn(&str),
+    }
+
+    #[cfg(target_os = "linux")]
+    type Start = unsafe extern "C" fn(
+        *const c_char,
+        *const c_char,
+        *const Conversation,
+        *mut *mut c_void,
+    ) -> c_int;
+    #[cfg(target_os = "linux")]
+    type Step = unsafe extern "C" fn(*mut c_void, c_int) -> c_int;
+    #[cfg(target_os = "linux")]
+    type StrError = unsafe extern "C" fn(*mut c_void, c_int) -> *const c_char;
+
+    /// The functions of the libpam the system has.
+    #[cfg(target_os = "linux")]
+    struct Library {
+        start: Start,
+        authenticate: Step,
+        end: Step,
+        strerror: StrError,
+    }
+
+    /// Opens the system's libpam once, kept open for the process's life.
+    #[cfg(target_os = "linux")]
+    fn library() -> Option<&'static Library> {
+        static LIBRARY: std::sync::OnceLock<Option<Library>> = std::sync::OnceLock::new();
+        LIBRARY
+            .get_or_init(|| unsafe {
+                let handle =
+                    libc::dlopen(c"libpam.so.0".as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL);
+                if handle.is_null() {
+                    return None;
+                }
+                let symbol = |name: &CStr| {
+                    let found = libc::dlsym(handle, name.as_ptr());
+                    (!found.is_null()).then_some(found)
+                };
+                use std::mem::transmute;
+                Some(Library {
+                    start: transmute::<*mut c_void, Start>(symbol(c"pam_start")?),
+                    authenticate: transmute::<*mut c_void, Step>(symbol(c"pam_authenticate")?),
+                    end: transmute::<*mut c_void, Step>(symbol(c"pam_end")?),
+                    strerror: transmute::<*mut c_void, StrError>(symbol(c"pam_strerror")?),
+                })
+            })
+            .as_ref()
+    }
+
+    #[cfg(target_os = "linux")]
     pub(super) fn authenticate(
         service: &str,
         user: &CStr,
-        password: &Zeroizing<String>,
+        password: &zeroize::Zeroizing<String>,
+        say: &dyn Fn(&str),
     ) -> PamAnswer {
         // PAM takes the password as a C string.
         if password.as_bytes().contains(&0) {
-            return PamAnswer::Refused;
+            return PamAnswer::Wrong;
         }
-        let Ok(service) = CString::new(service) else {
+        let Some(pam) = library() else {
+            return PamAnswer::Failed("libpam cannot be opened".to_string());
+        };
+        let Ok(service) = std::ffi::CString::new(service) else {
             return PamAnswer::Failed("the PAM service name".to_string());
         };
         let answers = Answers {
-            user,
             password: password.as_bytes(),
+            say,
         };
-        let conversation = pam_conv {
+        let conversation = Conversation {
             conv: Some(converse),
             appdata_ptr: (&answers as *const Answers).cast_mut().cast(),
         };
-        let mut handle: *mut pam_handle_t = ptr::null_mut();
+        let mut handle: *mut c_void = ptr::null_mut();
         let started =
-            unsafe { pam_start(service.as_ptr(), user.as_ptr(), &conversation, &mut handle) };
-        if started != PAM_SUCCESS as c_int || handle.is_null() {
+            unsafe { (pam.start)(service.as_ptr(), user.as_ptr(), &conversation, &mut handle) };
+        if started != PAM_SUCCESS || handle.is_null() {
             return PamAnswer::Failed(format!("PAM did not start ({started})"));
         }
-        let status = unsafe { pam_authenticate(handle, 0) };
-        unsafe { pam_end(handle, status) };
-        answer(status)
+        let status = unsafe { (pam.authenticate)(handle, 0) };
+        let answer = answer(status, || unsafe {
+            let words = (pam.strerror)(handle, status);
+            if words.is_null() {
+                format!("PAM error {status}")
+            } else {
+                CStr::from_ptr(words).to_string_lossy().into_owned()
+            }
+        });
+        unsafe { (pam.end)(handle, status) };
+        answer
     }
 
-    fn answer(status: c_int) -> PamAnswer {
+    /// What `status` says of the password, `words` naming a failure.
+    fn answer(status: c_int, words: impl FnOnce() -> String) -> PamAnswer {
         match status {
-            s if s == PAM_SUCCESS as c_int => PamAnswer::Passed,
-            s if s == PAM_AUTH_ERR as c_int
-                || s == PAM_MAXTRIES as c_int
-                || s == PAM_PERM_DENIED as c_int =>
-            {
-                PamAnswer::Refused
-            }
-            s => PamAnswer::Failed(format!("PAM error {s}")),
+            PAM_SUCCESS => PamAnswer::Passed,
+            PAM_AUTH_ERR => PamAnswer::Wrong,
+            PAM_MAXTRIES | PAM_PERM_DENIED | PAM_ACCT_EXPIRED => PamAnswer::Locked,
+            _ => PamAnswer::Failed(words()),
         }
     }
 
     /// Copies `bytes` into a C string allocated as PAM frees it.
-    fn reply(bytes: &[u8]) -> *mut libc::c_char {
+    fn reply(bytes: &[u8]) -> *mut c_char {
         let buffer = unsafe { libc::calloc(bytes.len() + 1, 1) }.cast::<u8>();
         if !buffer.is_null() {
             unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), buffer, bytes.len()) };
@@ -251,7 +502,7 @@ mod pam {
     }
 
     /// Wipes and frees the first `count` replies and the array holding them.
-    unsafe fn drop_replies(replies: *mut pam_response, count: usize) {
+    unsafe fn drop_replies(replies: *mut Response, count: usize) {
         for index in 0..count {
             let text = (*replies.add(index)).resp;
             if !text.is_null() {
@@ -263,129 +514,159 @@ mod pam {
         libc::free(replies.cast());
     }
 
-    /// PAM's conversation: the user's name to a visible prompt, the
-    /// password to a hidden one, nothing to a message. Anything else
-    /// fails the conversation, its replies wiped.
-    pub(super) unsafe extern "C" fn converse(
+    /// PAM's conversation: the password to a hidden prompt, and a message
+    /// handed on to be said. A visible prompt, which comes from a module
+    /// asking for something other than the password, such as a one-time
+    /// code, fails the conversation, as does anything else; its replies
+    /// are wiped.
+    unsafe extern "C" fn converse(
         count: c_int,
-        messages: *mut *const pam_message,
-        out: *mut *mut pam_response,
+        messages: *mut *const Message,
+        out: *mut *mut Response,
         appdata: *mut c_void,
     ) -> c_int {
         if count <= 0 || messages.is_null() || out.is_null() || appdata.is_null() {
-            return PAM_CONV_ERR as c_int;
+            return PAM_CONV_ERR;
         }
         let answers = &*(appdata as *const Answers);
         let count = count as usize;
-        let replies =
-            libc::calloc(count, std::mem::size_of::<pam_response>()).cast::<pam_response>();
+        let replies = libc::calloc(count, std::mem::size_of::<Response>()).cast::<Response>();
         if replies.is_null() {
-            return PAM_BUF_ERR as c_int;
+            return PAM_BUF_ERR;
         }
         for index in 0..count {
             let message = *messages.add(index);
             if message.is_null() {
                 drop_replies(replies, index);
-                return PAM_CONV_ERR as c_int;
+                return PAM_CONV_ERR;
             }
-            let style = (*message).msg_style as c_int;
-            let text = if style == PAM_PROMPT_ECHO_OFF as c_int {
-                reply(answers.password)
-            } else if style == PAM_PROMPT_ECHO_ON as c_int {
-                reply(answers.user.to_bytes())
-            } else if style == PAM_TEXT_INFO as c_int || style == PAM_ERROR_MSG as c_int {
-                ptr::null_mut()
-            } else {
-                drop_replies(replies, index);
-                return PAM_CONV_ERR as c_int;
+            let text = match (*message).msg_style {
+                PAM_PROMPT_ECHO_OFF => {
+                    let text = reply(answers.password);
+                    if text.is_null() {
+                        drop_replies(replies, index);
+                        return PAM_BUF_ERR;
+                    }
+                    text
+                }
+                PAM_TEXT_INFO | PAM_ERROR_MSG => {
+                    if !(*message).msg.is_null() {
+                        let words = CStr::from_ptr((*message).msg).to_string_lossy();
+                        let words = words.trim();
+                        if !words.is_empty() {
+                            (answers.say)(words);
+                        }
+                    }
+                    ptr::null_mut()
+                }
+                PAM_PROMPT_ECHO_ON => {
+                    drop_replies(replies, index);
+                    return PAM_CONV_ERR;
+                }
+                _ => {
+                    drop_replies(replies, index);
+                    return PAM_CONV_ERR;
+                }
             };
-            let prompted =
-                style == PAM_PROMPT_ECHO_OFF as c_int || style == PAM_PROMPT_ECHO_ON as c_int;
-            if prompted && text.is_null() {
-                drop_replies(replies, index);
-                return PAM_BUF_ERR as c_int;
-            }
             (*replies.add(index)).resp = text;
             (*replies.add(index)).resp_retcode = 0;
         }
         *out = replies;
-        PAM_SUCCESS as c_int
+        PAM_SUCCESS
     }
 
     #[cfg(test)]
     mod tests {
+        use std::cell::RefCell;
+        use std::ffi::CString;
+
         use super::*;
 
-        fn message(style: c_int, text: &CStr) -> pam_message {
-            pam_message {
-                msg_style: style as _,
+        fn message(style: c_int, text: &CStr) -> Message {
+            Message {
+                msg_style: style,
                 msg: text.as_ptr(),
             }
         }
 
-        #[test]
-        fn the_password_answers_a_hidden_prompt_and_the_name_a_visible_one() {
-            let user = CString::new("maja").unwrap();
+        /// Runs the conversation over `list`, answering with `hunter2`.
+        fn converse_over(
+            list: &mut [*const Message],
+            said: &RefCell<Vec<String>>,
+        ) -> (c_int, *mut Response) {
+            let say = |words: &str| said.borrow_mut().push(words.to_string());
             let answers = Answers {
-                user: &user,
                 password: b"hunter2",
+                say: &say,
             };
-            let prompt = CString::new("Password: ").unwrap();
-            let hidden = message(PAM_PROMPT_ECHO_OFF as c_int, &prompt);
-            let visible = message(PAM_PROMPT_ECHO_ON as c_int, &prompt);
-            let info = message(PAM_TEXT_INFO as c_int, &prompt);
-            let mut list: [*const pam_message; 3] = [&hidden, &visible, &info];
-            let mut out: *mut pam_response = ptr::null_mut();
+            let mut out: *mut Response = ptr::null_mut();
             let status = unsafe {
                 converse(
-                    3,
+                    list.len() as c_int,
                     list.as_mut_ptr(),
                     &mut out,
                     (&answers as *const Answers).cast_mut().cast(),
                 )
             };
-            assert_eq!(status, PAM_SUCCESS as c_int);
-            unsafe {
-                assert_eq!(CStr::from_ptr((*out).resp).to_bytes(), b"hunter2");
-                assert_eq!(CStr::from_ptr((*out.add(1)).resp).to_bytes(), b"maja");
-                assert!((*out.add(2)).resp.is_null());
-                drop_replies(out, 3);
-            }
+            (status, out)
         }
 
         #[test]
-        fn an_unknown_prompt_fails_the_conversation() {
-            let user = CString::new("maja").unwrap();
-            let answers = Answers {
-                user: &user,
-                password: b"hunter2",
-            };
-            let prompt = CString::new("?").unwrap();
-            let hidden = message(PAM_PROMPT_ECHO_OFF as c_int, &prompt);
-            let odd = message(99, &prompt);
-            let mut list: [*const pam_message; 2] = [&hidden, &odd];
-            let mut out: *mut pam_response = ptr::null_mut();
-            let status = unsafe {
-                converse(
-                    2,
-                    list.as_mut_ptr(),
-                    &mut out,
-                    (&answers as *const Answers).cast_mut().cast(),
-                )
-            };
-            assert_eq!(status, PAM_CONV_ERR as c_int);
+        fn the_password_answers_a_hidden_prompt_and_messages_are_said() {
+            let prompt = CString::new("Password: ").unwrap();
+            let finger = CString::new("Place your finger on the reader ").unwrap();
+            let locked = CString::new("The account is locked").unwrap();
+            let hidden = message(PAM_PROMPT_ECHO_OFF, &prompt);
+            let info = message(PAM_TEXT_INFO, &finger);
+            let error = message(PAM_ERROR_MSG, &locked);
+            let said = RefCell::new(Vec::new());
+            let (status, out) = converse_over(&mut [&info, &hidden, &error], &said);
+            assert_eq!(status, PAM_SUCCESS);
+            unsafe {
+                assert!((*out).resp.is_null());
+                assert_eq!(CStr::from_ptr((*out.add(1)).resp).to_bytes(), b"hunter2");
+                assert!((*out.add(2)).resp.is_null());
+                drop_replies(out, 3);
+            }
+            assert_eq!(
+                *said.borrow(),
+                ["Place your finger on the reader", "The account is locked"]
+            );
+        }
+
+        #[test]
+        fn a_visible_prompt_fails_the_conversation() {
+            let prompt = CString::new("Password: ").unwrap();
+            let code = CString::new("Verification code: ").unwrap();
+            let hidden = message(PAM_PROMPT_ECHO_OFF, &prompt);
+            let visible = message(PAM_PROMPT_ECHO_ON, &code);
+            let (status, out) = converse_over(&mut [&hidden, &visible], &RefCell::new(Vec::new()));
+            assert_eq!(status, PAM_CONV_ERR);
             assert!(out.is_null());
         }
 
         #[test]
-        fn statuses_read_as_passed_refused_or_failed() {
-            assert_eq!(answer(PAM_SUCCESS as c_int), PamAnswer::Passed);
-            assert_eq!(answer(PAM_AUTH_ERR as c_int), PamAnswer::Refused);
-            assert_eq!(answer(PAM_MAXTRIES as c_int), PamAnswer::Refused);
-            assert!(matches!(
-                answer(PAM_CONV_ERR as c_int),
-                PamAnswer::Failed(_)
-            ));
+        fn an_unknown_prompt_fails_the_conversation() {
+            let prompt = CString::new("?").unwrap();
+            let hidden = message(PAM_PROMPT_ECHO_OFF, &prompt);
+            let odd = message(99, &prompt);
+            let (status, out) = converse_over(&mut [&hidden, &odd], &RefCell::new(Vec::new()));
+            assert_eq!(status, PAM_CONV_ERR);
+            assert!(out.is_null());
+        }
+
+        #[test]
+        fn statuses_read_as_passed_wrong_locked_or_failed() {
+            let words = || "Conversation error".to_string();
+            assert_eq!(answer(PAM_SUCCESS, words), PamAnswer::Passed);
+            assert_eq!(answer(PAM_AUTH_ERR, words), PamAnswer::Wrong);
+            for locked in [PAM_MAXTRIES, PAM_PERM_DENIED, PAM_ACCT_EXPIRED] {
+                assert_eq!(answer(locked, words), PamAnswer::Locked);
+            }
+            assert_eq!(
+                answer(PAM_CONV_ERR, words),
+                PamAnswer::Failed("Conversation error".into())
+            );
         }
     }
 }
@@ -395,7 +676,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_given_password_goes_to_pam() {
+    fn a_taken_password_goes_to_pam() {
         assert_eq!(first_step(true, true), Step::Pam);
         assert_eq!(first_step(true, false), Step::Pam);
     }
@@ -421,30 +702,89 @@ mod tests {
     }
 
     #[test]
-    fn only_authorized_passes_polkit() {
-        assert_eq!(after_polkit(PolkitAnswer::Authorized), Ok(true));
-        assert_eq!(after_polkit(PolkitAnswer::NotAuthorized), Ok(false));
-        assert_eq!(after_polkit(PolkitAnswer::Dismissed), Ok(false));
+    fn only_authorized_passes_polkit_and_polkit_unable_to_ask_hands_over() {
+        assert_eq!(after_polkit(PolkitAnswer::Authorized), Some(true));
+        assert_eq!(after_polkit(PolkitAnswer::NotAuthorized), Some(false));
+        assert_eq!(after_polkit(PolkitAnswer::Dismissed), Some(false));
+        assert_eq!(after_polkit(PolkitAnswer::NoAgent), None);
+        assert_eq!(after_polkit(PolkitAnswer::Unavailable), None);
     }
 
     #[test]
-    fn polkit_unable_to_ask_needs_the_password() {
-        for answer in [PolkitAnswer::NoAgent, PolkitAnswer::Unavailable] {
-            assert_eq!(after_polkit(answer), Err(NEEDS_PASSWORD.to_string()));
+    fn the_start_time_is_read_past_a_name_with_spaces_and_parentheses() {
+        let stat = "4242 (my (odd) app) S 1 4242 4242 0 -1 4194560 100 0 0 0 5 3 0 0 20 0 9 0 987654 123456 789";
+        assert_eq!(start_time(stat), Some(987654));
+        assert_eq!(start_time("4242 (short) S 1"), None);
+    }
+
+    #[test]
+    fn a_password_is_taken_only_while_an_ask_is_open() {
+        let now = Instant::now();
+        let mut asks = Asks::default();
+        assert!(!asks.takes_password(now));
+        assert_eq!(asks.needs_password(now), NEEDS_PASSWORD);
+        assert!(asks.takes_password(now + Duration::from_secs(10)));
+        assert!(!asks.takes_password(now + ASK_HOLDS));
+        assert!(asks.open.is_none());
+    }
+
+    #[test]
+    fn a_passed_password_ends_the_ask() {
+        let now = Instant::now();
+        let mut asks = Asks::default();
+        asks.needs_password(now);
+        assert_eq!(asks.answered(PamAnswer::Passed, now), Ok(true));
+        assert!(!asks.takes_password(now));
+    }
+
+    #[test]
+    fn three_wrong_passwords_end_the_ask_and_the_system_refuses_for_a_while() {
+        let now = Instant::now();
+        let mut asks = Asks::default();
+        asks.needs_password(now);
+        for _ in 0..TRIES - 1 {
+            assert!(asks.takes_password(now));
+            assert_eq!(
+                asks.answered(PamAnswer::Wrong, now),
+                Err(WRONG_PASSWORD.to_string())
+            );
         }
+        // Asking again keeps the wrong tries of the ask still open.
+        assert_eq!(asks.needs_password(now), NEEDS_PASSWORD);
+        assert_eq!(
+            asks.answered(PamAnswer::Wrong, now),
+            Err(SYSTEM_REFUSED.to_string())
+        );
+        assert!(!asks.takes_password(now));
+        assert_eq!(asks.needs_password(now), SYSTEM_REFUSED);
+        let later = now + REFUSED_FOR;
+        assert_eq!(asks.needs_password(later), NEEDS_PASSWORD);
+        assert!(asks.takes_password(later));
+        assert_eq!(asks.open.as_ref().map(|open| open.wrong), Some(0));
     }
 
     #[test]
-    fn only_a_passed_password_shows_the_key_and_a_wrong_one_asks_again() {
-        assert_eq!(after_pam(PamAnswer::Passed), Ok(true));
+    fn a_locked_account_is_refused_not_wrong() {
+        let now = Instant::now();
+        let mut asks = Asks::default();
+        asks.needs_password(now);
         assert_eq!(
-            after_pam(PamAnswer::Refused),
-            Err(WRONG_PASSWORD.to_string())
+            asks.answered(PamAnswer::Locked, now),
+            Err(SYSTEM_REFUSED.to_string())
         );
-        let Err(why) = after_pam(PamAnswer::Failed("SERVICE_ERR".into())) else {
-            panic!("a PAM failure should not pass");
-        };
-        assert_eq!(why, "the system cannot check the password: SERVICE_ERR");
+        assert_eq!(asks.needs_password(now), SYSTEM_REFUSED);
+    }
+
+    #[test]
+    fn a_pam_failure_ends_the_ask_and_says_why() {
+        let now = Instant::now();
+        let mut asks = Asks::default();
+        asks.needs_password(now);
+        assert_eq!(
+            asks.answered(PamAnswer::Failed("Conversation error".into()), now),
+            Err("the system cannot check the password: Conversation error".to_string())
+        );
+        assert!(!asks.takes_password(now));
     }
 
     #[test]
