@@ -774,7 +774,7 @@ About is a small window of its own over the main window, with the mark, which dr
 
 The Chord account is optional and signed in with GitHub through the browser. It keeps the look (the theme, palette, fonts, background and custom styles) and the agents and preferences (agents, teams, workflows, settings, hooks, key chords and which plugins are on) the same on every machine signed in to it. What syncs is encrypted on the machine before it is sent.
 
-The account shows only in a development build and in a build made with `VITE_CHORD_ACCOUNT=1`. In any other build there is no mark, no tab and no way to sign in, and the app does not follow the account.
+The account shows only in a development build, a beta build and a build made with `VITE_CHORD_ACCOUNT=1`. In any other build there is no mark, no tab and no way to sign in, and the app does not follow the account.
 
 A machine syncs once it holds the account's keys. The first machine signed in to an account makes them by itself, along with the account key, and then opens a dialog to save that key: Show asks the system who is there first, and once shown the key can be copied or saved as a file. The dialog shows and saves only the key made here, and only until I have saved it, which it stays up for. The account key opens what syncs; it is needed only to add a machine when none of yours is at hand. The sign-in is kept in the system's keychain; on a machine with no keychain Chord can use, the tab says so and offers no sign-in. When the machine cannot reach the account to start syncing, it says so and tries again by itself.
 
