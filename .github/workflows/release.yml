@@ -98,7 +98,7 @@ jobs:
             target: x86_64-apple-darwin
     steps:
       - uses: actions/checkout@v7
-      - name: Fail fast on a hung apt mirror
+      - name: Point apt at the Ubuntu archive
         if: runner.os == 'Linux'
         run: scripts/apt-fail-fast.sh
       - if: runner.os == 'Linux'
@@ -219,7 +219,7 @@ jobs:
             esac
           fi
 
-      - name: Fail fast on a hung apt mirror
+      - name: Point apt at the Ubuntu archive
         if: runner.os == 'Linux'
         run: scripts/apt-fail-fast.sh
       - name: Linux build dependencies

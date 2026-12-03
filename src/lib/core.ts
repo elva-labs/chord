@@ -95,6 +95,22 @@ export interface HarnessCaps {
   /** Resumed afresh, it lets go of the instructions its conversation was
       first given. */
   forgetsInstructions: boolean;
+  /** Its terminal draws a bullet before each thing a turn says or does,
+      which tells a turn's output from housekeeping. */
+  drawsTurnBullets: boolean;
+  /** How many times its terminal is pressed Ctrl+C to quit it: 0 for one
+      that is hung up on at once. */
+  quitPresses: number;
+  /** Its terminal asks the user itself before another session is started,
+      in each mode but full access: its mode is not compared before a
+      start, and the mode it was started in stands for its mode. */
+  asksBeforeStart: boolean;
+  /** The minutes at rest after which a conversation's prompt cache is taken
+      to have lapsed, or null where it never is. */
+  coldAfterMinutes: number | null;
+  /** The same for a conversation another session started, where that one
+      keeps its cache for less long, or null where it does not. */
+  startedColdAfterMinutes: number | null;
 }
 
 /** A harness as the core describes it: every list and label naming a

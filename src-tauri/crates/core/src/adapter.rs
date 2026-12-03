@@ -106,6 +106,25 @@ pub struct Caps {
     /// Resumed afresh, it lets go of the instructions its conversation was
     /// first given.
     pub forgets_instructions: bool,
+    /// Its terminal draws a bullet before each thing a turn says or does,
+    /// which tells a turn's output from housekeeping.
+    pub draws_turn_bullets: bool,
+    /// How many times its terminal is pressed Ctrl+C to quit it, for one
+    /// that writes down state as it shuts down. 0 for one that is hung
+    /// up on at once.
+    pub quit_presses: u8,
+    /// Its terminal asks the user itself before another session is started,
+    /// in each mode but full access. The window compares no mode of such a
+    /// terminal before a start, and takes the mode it was started in for
+    /// its mode.
+    pub asks_before_start: bool,
+    /// The minutes at rest after which a conversation's prompt cache is
+    /// taken to have lapsed. None where it is never taken to have.
+    pub cold_after_minutes: Option<u32>,
+    /// The same for a conversation another session started, where that one
+    /// is told to keep its cache for less long. None where it keeps it as
+    /// long as any other.
+    pub started_cold_after_minutes: Option<u32>,
 }
 
 impl Caps {
@@ -138,6 +157,11 @@ impl Caps {
         send_now: SendNow::Interrupts,
         turn_usage: false,
         forgets_instructions: false,
+        draws_turn_bullets: false,
+        quit_presses: 0,
+        asks_before_start: false,
+        cold_after_minutes: None,
+        started_cold_after_minutes: None,
     };
 }
 
@@ -1348,6 +1372,14 @@ pub static CLAUDE_CODE_HARNESS: Harness = Harness {
         send_now: SendNow::Interrupts,
         turn_usage: true,
         forgets_instructions: true,
+        draws_turn_bullets: true,
+        quit_presses: 5,
+        asks_before_start: false,
+        // Its cache lasts an hour, and five minutes where another session
+        // started it, which is told to keep it that long. Each is taken to
+        // have lapsed a little short of that.
+        cold_after_minutes: Some(58),
+        started_cold_after_minutes: Some(4),
     },
     modes: CLAUDE_CODE_MODES,
 };
@@ -1584,6 +1616,13 @@ pub static CODEX_HARNESS: Harness = Harness {
         send_now: SendNow::Steers,
         turn_usage: false,
         forgets_instructions: false,
+        draws_turn_bullets: false,
+        quit_presses: 0,
+        asks_before_start: true,
+        // Codex records no lifetime for its cache, which is taken to be an
+        // hour.
+        cold_after_minutes: Some(58),
+        started_cold_after_minutes: None,
     },
     modes: CODEX_MODES,
 };
@@ -1929,6 +1968,15 @@ mod tests {
             unheard(&MADE_UP_HARNESS),
             "Chord cannot hear when a turn of Gemini CLI ends and gives it none of its tools, so no session can start it or wait on it, and a workflow cannot name it. Choose Claude Code, Codex or Antigravity CLI."
         );
+    }
+
+    #[test]
+    fn a_harness_that_says_nothing_of_its_terminal_or_cache_gets_none_of_it() {
+        let caps = MADE_UP_HARNESS.caps;
+        assert!(!caps.draws_turn_bullets && !caps.asks_before_start);
+        assert_eq!(caps.quit_presses, 0);
+        assert_eq!(caps.cold_after_minutes, None);
+        assert_eq!(caps.started_cold_after_minutes, None);
     }
 
     #[test]

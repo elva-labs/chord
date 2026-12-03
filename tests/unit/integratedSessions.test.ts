@@ -1,4 +1,5 @@
 import { Conversation, type Part } from "$lib/conversation.svelte";
+import { describeMadeUp } from "../madeUpHarness";
 import { madeUp } from "../madeUpHarness";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -3206,6 +3207,22 @@ describe("a session reopened the other way", () => {
     expect(pty.written).toEqual([]);
     expect(pty.killed).toEqual(["pty-8"]);
     endedTerminal({ id: "pty-8", code: 0, clean: true });
+    expect(await reopening).toBe(true);
+  });
+
+  it("hangs up at once on a terminal of a harness that takes no presses to quit", async () => {
+    const plain = describeMadeUp("unpressed", { resumable: true, integrated: true });
+    applyDetect(
+      { id: plain, path: "/usr/local/bin/unpressed", caps: { resumable: true, titles: false, acp: false, integrated: true }, fromLoginShell: true },
+      true,
+    );
+    const row = create(PROJECT, "plain-1", plain, null, null, null, null, undefined, "terminal");
+    startedTerminal(row.key, "pty-9", "plain-1");
+    const reopening = reopenOtherWay(row.key);
+    await settled();
+    expect(pty.written).toEqual([]);
+    expect(pty.killed).toEqual(["pty-9"]);
+    endedTerminal({ id: "pty-9", code: 0, clean: true });
     expect(await reopening).toBe(true);
   });
 

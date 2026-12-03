@@ -30,6 +30,11 @@ export const NO_CAPS: HarnessCaps = {
   sendNow: "interrupts",
   turnUsage: false,
   forgetsInstructions: false,
+  drawsTurnBullets: false,
+  quitPresses: 0,
+  asksBeforeStart: false,
+  coldAfterMinutes: null,
+  startedColdAfterMinutes: null,
 };
 
 /** A harness the window has never heard of, as a core might describe it:
