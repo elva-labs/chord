@@ -605,6 +605,43 @@ describe("a question the session's agent waits on", () => {
     expect(replies()).toEqual([{ method: "reply", id: handle, request, answers: [["Blue"], ["make it bold"]] }]);
   });
 
+  it("leaves no option picked once words are typed, and sends the words alone", async () => {
+    const session = await integrated("Deploy it");
+    sessions.active = session.key;
+    render(Dock, { sessionKey: session.key, agent: "Claude", active: true });
+    const handle = handleOf(session.key)!;
+    fake.startTurn(handle);
+    const request = fake.question(handle, [
+      {
+        header: null,
+        question: "Which regions?",
+        options: [
+          { label: "eu", description: "" },
+          { label: "us", description: "" },
+        ],
+        multiple: true,
+      },
+    ]);
+    flushSync();
+    const checked = () => screen.getAllByTestId("question-option").map((each) => each.getAttribute("aria-checked"));
+    const words = screen.getByTestId("question-words");
+    const [eu, us] = screen.getAllByTestId("question-option");
+    await fireEvent.click(eu);
+    await fireEvent.click(us);
+    await fireEvent.input(words, { target: { value: " " } });
+    expect(checked()).toEqual(["true", "true"]);
+    await fireEvent.input(words, { target: { value: "all of them" } });
+    expect(checked()).toEqual(["false", "false"]);
+    // A pick takes the place of the words.
+    await fireEvent.click(eu);
+    expect(checked()).toEqual(["true", "false"]);
+    expect(words).toHaveValue("");
+    await fireEvent.input(words, { target: { value: "none" } });
+    await fireEvent.click(screen.getByTestId("question-send"));
+    await settle();
+    expect(replies()).toEqual([{ method: "reply", id: handle, request, answers: [["none"]] }]);
+  });
+
   it("gives a question back as it was left once a request that took the dock first goes", async () => {
     const starter = await integrated("Fix the slow startup");
     const cache = await startedBy(starter, "Fix the cache", "Work");

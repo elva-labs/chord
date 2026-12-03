@@ -656,6 +656,37 @@ test.describe("what the agent waits on the user for", () => {
     await expect(page.getByTestId("conversation")).not.toContainText("hunter2");
   });
 
+  test("unpicks a question's options as an answer is typed, and the words as one is picked", async ({ page }) => {
+    await openIntegrated(page);
+    await agent(
+      page,
+      `f.send("${H}", crypto.randomUUID(), "deploy"); f.startTurn("${H}");
+       f.question("${H}", [{ header: null, question: "Which stage?", options: [{ label: "dev", description: null }, { label: "prod", description: null }], multiple: false }, { header: null, question: "Which regions?", options: [{ label: "eu", description: null }, { label: "us", description: null }], multiple: true }]);`,
+    );
+    const questions = page.getByTestId("question");
+    const stage = questions.nth(0);
+    const regions = questions.nth(1);
+    const prod = stage.getByRole("radio", { name: "prod" });
+    const eu = regions.getByRole("checkbox", { name: "eu" });
+    await prod.click();
+    await eu.click();
+    await stage.getByTestId("question-words").pressSequentially("staging");
+    await expect(prod).not.toBeChecked();
+    await expect(prod.locator("svg")).toHaveCount(0);
+    await expect(eu).toBeChecked();
+    await regions.getByTestId("question-words").pressSequentially("all");
+    await expect(eu).not.toBeChecked();
+    await eu.click();
+    await expect(eu).toBeChecked();
+    await expect(regions.getByTestId("question-words")).toHaveValue("");
+    await expect(stage.getByTestId("question-words")).toHaveValue("staging");
+    await page.getByTestId("question-send").click();
+    await expect(page.getByTestId("question-dock")).toHaveCount(0);
+    expect((await calls(page)).find((call) => call.method === "reply")).toMatchObject({
+      answers: [["staging"], ["eu"]],
+    });
+  });
+
   test("lets the user not answer a question", async ({ page }) => {
     await openIntegrated(page);
     await agent(

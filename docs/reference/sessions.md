@@ -1030,7 +1030,9 @@ once at most. More stays open where it was until it is pressed again. A
 line under the choices says what the one in focus or under the pointer
 does. A question docks the same way with its options, answered by
 picking one where one is all it takes, with room for the user's own words
-where it takes them; a secret answer is typed hidden. What the user
+where it takes them; a secret answer is typed hidden. A question is
+answered by its picks or by the user's own words, never both: typing
+unpicks its options, and picking one empties the field. What the user
 picked and typed for a question stays as they left it for as long as the
 question waits, however often the dock is drawn again or shows another
 request first. A message the user sends from the composer while the agent

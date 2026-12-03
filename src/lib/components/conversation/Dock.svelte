@@ -476,8 +476,8 @@
 
   // ---- questions ----
 
-  /** Per question, the options picked and the user's own words: those the
-      question's session keeps for it while it waits. */
+  /** Per question, the options picked or the user's own words, never both:
+      those the question's session keeps for it while it waits. */
   let picked = $state<string[][]>([]);
   let own = $state<string[]>([]);
 
@@ -488,14 +488,21 @@
   }
 
   function pick(at: number, label: string, multiple: boolean, questions: Question["questions"]) {
+    if (entry === null || request === null || request.answering || !armed) return;
     if (direct(questions)) {
-      if (entry === null || request === null || request.answering || !armed) return;
       reply(entry.key, request.request, [[label]]);
       onAnswered?.();
       return;
     }
     const now = picked[at] ?? [];
     picked[at] = multiple ? (now.includes(label) ? now.filter((known) => known !== label) : [...now, label]) : [label];
+    own[at] = "";
+  }
+
+  /** Words of the user's own answer in place of the options, so a field
+      that holds any leaves none of its question's picked. */
+  function typed(at: number, e: Event) {
+    if ((e.currentTarget as HTMLInputElement).value.trim() !== "") picked[at] = [];
   }
 
   function answers(questions: Question["questions"]): string[][] | null {
@@ -513,9 +520,9 @@
   /** A question's answers: sending what is picked or typed, where it is
       not answered by picking, and leaving it unanswered. */
   function replies(questions: Question["questions"]): AskChoice[] {
-    const typed = !direct(questions) || (own[0] ?? "").trim() !== "";
+    const sends = !direct(questions) || (own[0] ?? "").trim() !== "";
     return [
-      ...(typed
+      ...(sends
         ? [
             {
               id: "send",
@@ -853,6 +860,7 @@
                 autocomplete="off"
                 spellcheck="false"
                 bind:value={own[at]}
+                oninput={(e) => typed(at, e)}
                 placeholder="Type the answer; it is not shown"
                 aria-label={markers(question.question)}
                 data-testid="question-secret"
@@ -860,6 +868,7 @@
             {:else if question.other}
               <input
                 bind:value={own[at]}
+                oninput={(e) => typed(at, e)}
                 placeholder={question.options.length > 0 ? "Or answer in your own words" : "Your answer"}
                 aria-label={markers(question.question)}
                 data-testid="question-words"
