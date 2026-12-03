@@ -22,7 +22,7 @@ impl Told {
     }
 }
 
-const ID: &str = "e6a334d9-9564-4328-bf53-f8c5d26cbcd0";
+const ID: &str = "1a2b3c4d-5e6f-4081-9a2b-3c4d5e6f7a81";
 const TOKEN: &str = "0b4c2a5e-77d1-4e39-9a51-6f3f0e2c1d10";
 
 /// A line of the session log as `agy`'s hooks write it.
