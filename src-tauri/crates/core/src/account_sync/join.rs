@@ -31,7 +31,11 @@
 //!
 //! The account's things of a kind that waits for approval wait here as
 //! anywhere: what the account holds is laid only once approved, and this
-//! machine keeps its own until then.
+//! machine keeps its own until then. A clash the user answered with both
+//! or the account's is the exception: the account's copy is approved as
+//! the user was shown it, so it is laid and not asked about again. When
+//! the account's copy holds anything else by the time the choice is made,
+//! or the caller did not say what was shown, it waits as any other.
 //!
 //! A field this machine syncs and the account's record does not hold is not
 //! a difference: with either choice it is written from this machine. A
@@ -49,6 +53,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, Value};
 
+use super::approval;
 use super::engine::{self, parts_on, switched_on, At, Engine, Error, Incoming, Listing, Pulled};
 use super::items::{self, Fields, Here, Ids, Lay};
 use super::kinds::{self, Kind, Part, Shape, KINDS, MAIN};
@@ -113,6 +118,10 @@ pub struct Names {
     /// What to keep of each clash, by kind and record id. A clash not
     /// named keeps both.
     pub keep: BTreeMap<(String, String), Keep>,
+    /// The account's copy of each clash as the user was shown it, by kind
+    /// and record id. Keeping both or the account's approves the
+    /// account's copy of a kind that waits only while it holds this.
+    pub shown: BTreeMap<(String, String), Fields>,
 }
 
 impl Names {
@@ -120,6 +129,7 @@ impl Names {
         Names {
             machine: machine.to_string(),
             keep: BTreeMap::new(),
+            shown: BTreeMap::new(),
         }
     }
 
@@ -127,6 +137,21 @@ impl Names {
     pub fn with(mut self, kind: &str, id: &str, keep: Keep) -> Self {
         self.keep.insert((kind.to_string(), id.to_string()), keep);
         self
+    }
+
+    /// Notes `account` as the account's copy of the clash of `kind` and
+    /// record `id` the user was shown.
+    pub fn shown(mut self, kind: &str, id: &str, account: Fields) -> Self {
+        self.shown
+            .insert((kind.to_string(), id.to_string()), account);
+        self
+    }
+
+    /// Whether the user was shown the account's copy of `clash` as it is.
+    fn saw(&self, clash: &Clash) -> bool {
+        self.shown
+            .get(&(clash.kind.to_string(), clash.id.clone()))
+            .is_some_and(|shown| *shown == clash.account)
     }
 
     fn of(&self, clash: &Clash) -> Keep {
@@ -230,7 +255,7 @@ impl Engine {
             .collect();
         let kept = |kind: &Kind, id: &str| keep.get(&(kind.kind, id.to_string())).copied();
         {
-            let locked = self.folder().lock()?;
+            let mut locked = self.folder().lock()?;
             if locked.state.setup != Setup::Choosing {
                 return Err(Error::NotChoosing);
             }
@@ -238,6 +263,26 @@ impl Engine {
             if !aside.is_empty() {
                 locked.set_aside(now / 1000, Value::Object(aside))?;
             }
+            for clash in &differences.names {
+                let Some(kind) = kinds::find(clash.kind).filter(|kind| kind.approval) else {
+                    continue;
+                };
+                if names.of(clash) == Keep::ThisMachine || !names.saw(clash) {
+                    continue;
+                }
+                let (record, _) = &listing.records[&(clash.kind, clash.id.clone())];
+                let digest = approval::gate_digest(
+                    kind,
+                    &clash.id,
+                    record.version,
+                    Some(&clash.account),
+                    None,
+                );
+                let mirror = locked.state.mirror_mut(clash.kind, &clash.id);
+                mirror.approved = Some(digest);
+                mirror.declined = None;
+            }
+            locked.save()?;
         }
         let both: Vec<&Clash> = differences
             .names

@@ -507,6 +507,11 @@ pub struct Kept {
     pub kind: String,
     pub id: String,
     pub keep: KeepSide,
+    /// The account's copy as the dialog showed it, which keeping both or
+    /// the account's approves. Without it, the account's copy of a kind
+    /// that waits for approval waits.
+    #[serde(default)]
+    pub account: Option<Map<String, Value>>,
 }
 
 /// The account on this machine. Clones are the same service.
@@ -776,6 +781,9 @@ impl AccountHere {
                 KeepSide::ThisMachine => Keep::ThisMachine,
             };
             names = names.with(&kept.kind, &kept.id, keep);
+            if let Some(account) = &kept.account {
+                names = names.shown(&kept.kind, &kept.id, account.clone());
+            }
         }
         let choice = match side {
             Side::Account => Choice::Account,

@@ -528,6 +528,45 @@ fn clashes(b: &Machine) -> Vec<(&'static str, String)> {
     }
 }
 
+/// Answers for every clash on `b`, each keeping `keep` of a name drawn
+/// from the clash, with the account's copy as the dialog shows it.
+fn answered(b: &Machine, keep: Keep) -> Names {
+    b.engine
+        .differing()
+        .unwrap()
+        .names
+        .into_iter()
+        .fold(Names::new("Laptop"), |names, clash| {
+            names
+                .with(clash.kind, &clash.id, keep)
+                .shown(clash.kind, &clash.id, clash.account)
+        })
+}
+
+/// What `machine` holds as Scout's description, when it holds a Scout.
+fn scout(machine: &Machine) -> Option<String> {
+    machine
+        .settings()
+        .agents
+        .iter()
+        .find(|agent| agent.title == "Scout")
+        .map(|agent| agent.description.clone())
+}
+
+/// Passes the sync back and forth so each machine reads what the other
+/// sent, and answers what waits on `b` after.
+fn settle(a: &Machine, b: &Machine, now: u64) -> Vec<Option<String>> {
+    b.engine.pull(now).unwrap();
+    a.engine.pull(now + 1_000).unwrap();
+    b.engine.pull(now + 2_000).unwrap();
+    b.engine
+        .waiting()
+        .unwrap()
+        .into_iter()
+        .map(|waiting| waiting.name)
+        .collect()
+}
+
 #[test]
 fn joining_reports_each_name_both_sides_hold_differently() {
     let world = World::new();
@@ -549,21 +588,25 @@ fn keeping_both_names_this_machines_after_the_machine() {
     let (a, b) = holding_named_things(&world);
     clashes(&b);
     b.engine
-        .choose(Choice::Account, &Names::new("Laptop"), T0 + 6_100)
+        .choose(Choice::Account, &answered(&b, Keep::Both), T0 + 6_100)
         .unwrap();
     let themes = b.settings().themes;
     assert_eq!(themes["dusk"].label, "Dusk", "the account's keeps the name");
     assert_eq!(themes["dusk-laptop"].label, "Evening (Laptop)");
     let mut mine = titles(&b);
     mine.sort();
-    assert_eq!(mine, ["Scout (Laptop)", "Solo", "Twin"]);
-    let waiting = b.engine.waiting().unwrap();
-    assert_eq!(waiting.len(), 1, "the account's Scout waits here");
-    assert_eq!(waiting[0].name.as_deref(), Some("Scout"));
-    approve_all(&b, T0 + 6_200);
-    assert_eq!(titles(&b).len(), 4);
+    assert_eq!(mine, ["Scout", "Scout (Laptop)", "Solo", "Twin"]);
+    assert_eq!(
+        scout(&b).as_deref(),
+        Some("Theirs."),
+        "the choice approved it"
+    );
+    assert!(b.engine.waiting().unwrap().is_empty());
+    assert!(
+        settle(&a, &b, T0 + 7_000).is_empty(),
+        "nothing is asked again"
+    );
 
-    a.engine.pull(T0 + 12_000).unwrap();
     assert_eq!(a.settings().themes["dusk-laptop"].label, "Evening (Laptop)");
     let mut names: Vec<String> = a
         .engine
@@ -582,20 +625,24 @@ fn keeping_the_accounts_sets_this_machines_aside() {
     let world = World::new();
     let (a, b) = holding_named_things(&world);
     clashes(&b);
-    let ids = (b.id_of("theme", "dusk"), b.id_of("agent", "Scout"));
-    let names = Names::new("Laptop")
-        .with("theme", &ids.0, Keep::Account)
-        .with("agent", &ids.1, Keep::Account);
     b.engine
-        .choose(Choice::Account, &names, T0 + 6_100)
+        .choose(Choice::Account, &answered(&b, Keep::Account), T0 + 6_100)
         .unwrap();
     assert_eq!(b.settings().themes["dusk"].label, "Dusk");
     assert_eq!(b.settings().themes.len(), 1);
     let aside = b.engine.folder().aside();
     assert_eq!(aside[0]["values"]["theme"]["dusk"]["label"], "Evening");
     assert_eq!(aside[0]["values"]["agent"]["Scout"]["description"], "Mine.");
-    assert_eq!(b.engine.waiting().unwrap().len(), 1, "the account's Scout");
-    a.engine.pull(T0 + 12_000).unwrap();
+    assert_eq!(
+        scout(&b).as_deref(),
+        Some("Theirs."),
+        "the choice approved it"
+    );
+    assert!(b.engine.waiting().unwrap().is_empty());
+    assert!(
+        settle(&a, &b, T0 + 7_000).is_empty(),
+        "nothing is asked again"
+    );
     assert_eq!(a.settings().themes["dusk"].label, "Dusk");
     let waiting = a.engine.waiting().unwrap();
     assert_eq!(waiting.len(), 1);
@@ -607,16 +654,20 @@ fn keeping_this_machines_writes_it_over_the_accounts() {
     let world = World::new();
     let (a, b) = holding_named_things(&world);
     clashes(&b);
-    let ids = (b.id_of("theme", "dusk"), b.id_of("agent", "Scout"));
-    let names = Names::new("Laptop")
-        .with("theme", &ids.0, Keep::ThisMachine)
-        .with("agent", &ids.1, Keep::ThisMachine);
     b.engine
-        .choose(Choice::Account, &names, T0 + 6_100)
+        .choose(
+            Choice::Account,
+            &answered(&b, Keep::ThisMachine),
+            T0 + 6_100,
+        )
         .unwrap();
     assert_eq!(b.settings().themes["dusk"].label, "Evening");
     assert!(b.engine.waiting().unwrap().is_empty());
-    a.engine.pull(T0 + 12_000).unwrap();
+    assert!(
+        settle(&a, &b, T0 + 7_000).is_empty(),
+        "nothing is asked again"
+    );
+    assert_eq!(scout(&b).as_deref(), Some("Mine."));
     assert_eq!(a.settings().themes["dusk"].label, "Evening");
     let scout = a
         .engine
@@ -635,4 +686,62 @@ fn keeping_this_machines_writes_it_over_the_accounts() {
             .description,
         "Theirs."
     );
+}
+
+#[test]
+fn a_clash_settled_on_joining_asks_again_once_it_changes() {
+    let world = World::new();
+    let (a, b) = holding_named_things(&world);
+    clashes(&b);
+    b.engine
+        .choose(Choice::Account, &answered(&b, Keep::Account), T0 + 6_100)
+        .unwrap();
+    assert!(settle(&a, &b, T0 + 7_000).is_empty());
+    a.change(
+        json!({ "agents": [agent("Scout", "Changed."), agent("Twin", "Alike.")] }),
+        T0 + 10_000,
+    );
+    a.engine.flush(T0 + 10_000, true).unwrap();
+    b.engine.pull(T0 + 11_000).unwrap();
+    let waiting = b.engine.waiting().unwrap();
+    assert_eq!(waiting.len(), 1, "the approval held that copy alone");
+    assert_eq!(
+        waiting[0].incoming.as_ref().unwrap()["description"],
+        "Changed."
+    );
+    assert_eq!(scout(&b).as_deref(), Some("Theirs."));
+}
+
+#[test]
+fn the_accounts_copy_waits_when_it_is_not_what_was_shown() {
+    for (keep, shown) in [
+        (Keep::Account, false),
+        (Keep::Both, false),
+        (Keep::Account, true),
+    ] {
+        let world = World::new();
+        let (a, b) = holding_named_things(&world);
+        clashes(&b);
+        let names = if shown {
+            // Shown the account's Scout before A changed it.
+            let names = answered(&b, keep);
+            a.change(
+                json!({ "agents": [agent("Scout", "Changed."), agent("Twin", "Alike.")] }),
+                T0 + 6_050,
+            );
+            a.engine.flush(T0 + 6_050, true).unwrap();
+            names
+        } else {
+            let mut names = answered(&b, keep);
+            names.shown.clear();
+            names
+        };
+        b.engine
+            .choose(Choice::Account, &names, T0 + 6_100)
+            .unwrap();
+        let waiting = b.engine.waiting().unwrap();
+        assert_eq!(waiting.len(), 1, "{keep:?} shown {shown}");
+        assert_eq!(waiting[0].name.as_deref(), Some("Scout"));
+        assert_ne!(scout(&b).as_deref(), Some("Changed."));
+    }
 }

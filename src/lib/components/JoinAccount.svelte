@@ -91,6 +91,7 @@
       kind: clash.kind,
       id: clash.id,
       keep: keepOf(clash),
+      account: clash.account,
     }));
     void chooseJoining(side, kept);
   }
