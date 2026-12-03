@@ -59,7 +59,7 @@ test.describe("a session whose account is not signed in", () => {
 
     await agent(page, "f.signedIn();");
     await expect(page.getByTestId("login-gate")).toHaveCount(0);
-    await expect(page.getByTestId("composer-input")).toBeVisible();
+    await expect(page.getByTestId("composer-input")).toBeFocused();
     const methods = (await calls(page)).map((call) => call.method);
     expect(methods.filter((method) => method === "start")).toHaveLength(2);
     expect(methods.indexOf("signIn")).toBeLessThan(methods.lastIndexOf("start"));
@@ -72,6 +72,7 @@ test.describe("a session whose account is not signed in", () => {
     await expect(gate).toHaveAttribute("data-state", "failed");
     await expect(gate.locator("h2")).toContainText("Sign-in did not finish");
     await expect(gate.getByTestId("login-reason")).toHaveText("The browser sign-in timed out.");
+    await expect(gate.getByTestId("login-sign-in")).toBeFocused();
     await expect(gate.getByTestId("login-command")).toHaveText("CLAUDE_CONFIG_DIR=~/.claude-work claude auth login");
     await gate.getByTestId("login-copy").click();
     await expect(gate.locator(".copied")).toHaveText("Copied");
@@ -114,8 +115,15 @@ test.describe("a session whose account is not signed in", () => {
     await expect(gate).toContainText("It signs in from its own prompt.");
     await expect(gate.getByTestId("login-sign-in")).toHaveCount(0);
     await gate.getByTestId("login-terminal").click();
-    await expect(page.locator("[data-testid='terminal-panel'], [data-pane='terminal']").first()).toBeVisible();
+    // agy runs at the prompt, as the user asked: typed and entered.
+    await expect
+      .poll(() => page.evaluate(() => (window as unknown as { __written?: [string, string][] }).__written ?? []))
+      .toContainEqual([expect.stringMatching(/^pty-/), "agy\r"]);
     expect((await calls(page)).map((call) => call.method)).not.toContain("signIn");
+    // Closing the terminal once signed in there starts the session again.
+    await page.getByTestId("close-terminal").first().click();
+    await expect(page.getByTestId("login-gate")).toHaveCount(0);
+    expect((await calls(page)).filter((call) => call.method === "start")).toHaveLength(2);
   });
 
   test("gives only the command for a session on another machine", async ({ page }) => {

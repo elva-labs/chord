@@ -1339,17 +1339,32 @@ export async function signIn(key: string): Promise<void> {
     return;
   }
   link.signIn = { phase: "out" };
-  if (outcome.outcome === "signedIn") await startAgain(key);
+  if (outcome.outcome !== "signedIn") return;
+  // The other sessions of the account that wait on the card are signed in
+  // as well; one that waits on the same sign-in hears it from its own call.
+  const dir = dirFor(session.account, session.agent);
+  for (const [other, waiting] of links) {
+    const row = byKey(other);
+    if (other === key || row === null || row.kind !== "integrated" || row.agent !== session.agent) continue;
+    if (dirFor(row.account, row.agent) !== dir || !waiting.conversation.notLoggedIn) continue;
+    if (waiting.signIn.phase !== "waiting") void startAgain(other);
+  }
+  await startAgain(key);
 }
 
-/** Cancels the sign-in the card runs, which ends the agent's command. */
+/** Cancels the sign-in the card runs, which ends the agent's command once
+    no other session waits on it. One whose command has ended already is
+    not cancelled: the card waits on, for what the agent says of it. */
 export function cancelSignIn(key: string) {
   const link = links.get(key);
   if (link === undefined || link.signIn.phase !== "waiting") return;
-  const id = link.signIn.id;
+  const waiting = link.signIn;
   link.signIn = { phase: "out" };
   core()
-    .signInCancel(id)
+    .signInCancel(waiting.id)
+    .then((cancelled) => {
+      if (!cancelled && link.signIn.phase === "out" && links.get(key) === link) link.signIn = waiting;
+    })
     .catch(() => {});
 }
 
@@ -3081,6 +3096,7 @@ onAgentsSwitched((on) => {
 /** The row is closed: its agent is stopped, and its last words let go. */
 function stop(session: Session) {
   const link = links.get(session.key);
+  cancelSignIn(session.key);
   links.delete(session.key);
   reached.delete(session.key);
   compactedAtFigure.delete(session.key);

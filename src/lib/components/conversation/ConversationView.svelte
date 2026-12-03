@@ -390,8 +390,17 @@
   }
 
   function begin() {
-    void signIn(session.key);
+    const signing = signIn(session.key);
     keyboardTo("login-cancel");
+    void signing.then(() => {
+      // The keyboard goes where the outcome's next step is, if it was on
+      // the card: Sign in again after a failure, the composer once the
+      // session starts.
+      const owner = document.activeElement;
+      if (owner !== null && owner !== document.body && !view?.contains(owner)) return;
+      if (link.signIn.phase === "failed") keyboardTo("login-sign-in");
+      else if (!conversation.notLoggedIn) keyboardTo("composer-input");
+    });
   }
 
   function cancel() {
@@ -403,7 +412,7 @@
 {#snippet command()}
   <div class="cmd">
     <code data-testid="login-command">{signInCommand}</code>
-    {#if copied}<span class="copied">Copied</span>{/if}
+    <span class="copied" role="status">{copied ? "Copied" : ""}</span>
     <button class="copy" tabindex="0" title="Copy" aria-label="Copy the command" onclick={copyCommand} data-testid="login-copy"
       ><Icon name="copy" size={14} /></button
     >
@@ -696,6 +705,10 @@
 
   h2 {
     margin: 0;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 8px;
     font-size: calc(var(--conv-size) + 0.5px);
     font-weight: 600;
     color: var(--ink);
@@ -776,7 +789,6 @@
     display: inline-flex;
     align-items: center;
     height: 19px;
-    margin-left: 8px;
     padding: 0 7px;
     border-radius: 999px;
     background: var(--surface-2);
@@ -784,7 +796,6 @@
     font-size: var(--conv-fine);
     font-weight: 500;
     color: var(--ink-2);
-    vertical-align: 1px;
   }
 
   .badge.bad {
@@ -810,7 +821,7 @@
 
   @media (prefers-reduced-motion: reduce) {
     .spin {
-      animation-duration: 2.4s;
+      animation: none;
     }
   }
 
@@ -828,6 +839,7 @@
 
   .card p.reason {
     color: var(--del);
+    overflow-wrap: anywhere;
   }
 
   /* The command to run instead, whole, with its copy button. */
@@ -862,6 +874,10 @@
   button.copy:hover {
     color: var(--ink);
     background: color-mix(in srgb, var(--surface-2) 70%, var(--ink) 8%);
+  }
+
+  .copied:empty {
+    display: none;
   }
 
   .copied {
