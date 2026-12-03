@@ -168,6 +168,9 @@ struct Run {
     /// What the session that asked for this one says of it, so it joins
     /// the run that session is in.
     joining: Option<crate::run::Joining>,
+    /// The context, in tokens, past which a Claude Code session is told
+    /// once in a turn to bring its notes up to date and end the turn.
+    wrap_up_at: Option<u64>,
     undo: Option<Undo>,
     /// Where the running session was started to compact, once it is.
     compaction: Option<crate::integrated::Compaction>,
@@ -1077,6 +1080,7 @@ impl Core {
         plugin_start: Option<&str>,
         team: Option<&str>,
         joining: Option<crate::run::Joining>,
+        wrap_up_at: Option<u64>,
     ) -> Result<crate::integrated::Started, String> {
         let reads_only = self.starts_reading_only(reads_only, token);
         let run = Run {
@@ -1106,6 +1110,7 @@ impl Core {
                 .filter(|team| !team.is_empty())
                 .map(str::to_string),
             joining,
+            wrap_up_at,
             undo: None,
             compaction: None,
         };
@@ -1169,7 +1174,7 @@ impl Core {
             .or_else(|| adapter.takes_id().then(new_session_id));
         let config_dir = config_dir.filter(|dir| !dir.trim().is_empty());
         let model = model.filter(|model| !model.trim().is_empty());
-        let extras = adapter.extras(&adapter::ExtrasCtx {
+        let mut extras = adapter.extras(&adapter::ExtrasCtx {
             home: self.home.as_deref(),
             project,
             config_dir,
@@ -1180,6 +1185,9 @@ impl Core {
             profile: run.profile.as_deref(),
             afresh: resume && afresh,
         })?;
+        if let adapter::Extras::ClaudeCode(own) = &mut extras {
+            own.wrap_up_at = run.wrap_up_at.filter(|_| !own.compacts_as_set);
+        }
         // An agent whose hooks keep a team's holds only in a terminal is
         // not started in a team's run as a conversation: not as a lead with
         // a team, nor to join one, nor under a token a run already has as
@@ -2382,16 +2390,18 @@ impl Core {
     }
 
     /// The user's waiver of a gate of the run the session with this token
-    /// is in, with why. See [`crate::run::waive`].
+    /// is in, with why, on what the window showed of it. See
+    /// [`crate::run::waive`].
     pub fn run_waive(
         &self,
         token: &str,
         gate: i64,
         reason: &str,
+        seen: &crate::run::Seen,
     ) -> Result<crate::run::Waiver, String> {
         let home = self.home.as_deref().ok_or("no home directory")?;
         let lead = crate::run::lead_of(home, token)?.ok_or("That session is in no run.")?;
-        let waiver = crate::run::waive(home, &lead, gate, reason)?;
+        let waiver = crate::run::waive(home, &lead, gate, reason, seen)?;
         self.run_changed(&lead);
         Ok(waiver)
     }
@@ -3693,6 +3703,7 @@ mod tests {
             plugin_start: None,
             team: None,
             joining: None,
+            wrap_up_at: None,
             undo: None,
             compaction: Some(compaction),
         };
@@ -4077,6 +4088,7 @@ mod tests {
                     None,
                     None,
                     None,
+                    None,
                 )
                 .unwrap_err();
             assert!(
@@ -4128,6 +4140,7 @@ mod tests {
             plugin_start: None,
             team: None,
             joining: None,
+            wrap_up_at: None,
             undo: None,
             compaction: None,
         };
@@ -4194,6 +4207,7 @@ mod tests {
             plugin_start: None,
             team: team.map(str::to_string),
             joining,
+            wrap_up_at: None,
             undo: None,
             compaction: None,
         };
@@ -4346,6 +4360,7 @@ mod tests {
                 None,
                 None,
                 None,
+                None,
             );
             // Refused before the folder is asked about, since trusting it
             // would not let the session start.
@@ -4391,6 +4406,7 @@ mod tests {
                 None,
                 team,
                 joining,
+                None,
             )
             .err()
         };
@@ -4631,17 +4647,18 @@ mod tests {
         );
         let recorder = Arc::new(Recorder::default());
         let core = Core::at_home(recorder.clone(), Some(home.to_path_buf()));
-        let gate = core.run_state("rev").unwrap().unwrap().state.gates[0]
-            .gate
-            .id;
-        assert!(core.run_waive("rev", gate, " ").is_err());
-        let waiver = core.run_waive("rev", gate, "Checked it myself.").unwrap();
+        let shown = core.run_state("rev").unwrap().unwrap().state;
+        let (gate, seen) = (shown.gates[0].gate.id, shown.seen());
+        assert!(core.run_waive("rev", gate, " ", &seen).is_err());
+        let waiver = core
+            .run_waive("rev", gate, "Checked it myself.", &seen)
+            .unwrap();
         assert_eq!(waiver.reason, "Checked it myself.");
         let view = core.run_state("lead").unwrap().unwrap();
         assert_eq!(view.state.gates[0].standing, crate::run::Standing::Waived);
         assert!(core.run_end("lead").unwrap());
         assert!(core.run_state("lead").unwrap().is_none());
-        assert!(core.run_waive("lead", gate, "Again.").is_err());
+        assert!(core.run_waive("lead", gate, "Again.", &seen).is_err());
         let heard: Vec<_> = recorder
             .events
             .lock()
@@ -5283,6 +5300,7 @@ mod tests {
             plugin_start: None,
             team: None,
             joining: None,
+            wrap_up_at: None,
             undo: None,
             compaction: None,
         };

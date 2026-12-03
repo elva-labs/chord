@@ -1,6 +1,6 @@
 //! What the core hands each harness when it starts an integrated session:
 //! the arguments and the environment of the process, and the compaction the
-//! start reports. It runs `Core::integrated_start` against stand-ins for
+//! start reports, and the first line it writes to the harness. It runs `Core::integrated_start` against stand-ins for
 //! `claude` and `codex` that write down how they were started, and speaks
 //! only to the core's own API.
 //!
@@ -26,14 +26,15 @@ impl Sink for Silent {
     fn emit(&self, _event: &str, _payload: serde_json::Value) {}
 }
 
-/// Writes its arguments and its environment into the folder named by
-/// `STAND_IN_OUT`, numbered by start, and ends. The arguments are written
-/// to a scratch name and moved into place, so `args.<n>` is whole once it
-/// exists.
+/// Writes its environment, the first line the core writes to it and its
+/// arguments into its folder's `out`, numbered by start, and ends. The
+/// arguments are written last, to a scratch name moved into place, so the
+/// rest is whole once `args.<n>` exists.
 const STAND_IN: &str = r#"#!/bin/sh
 out="$(dirname "$0")/out"
 n=$(( $(ls "$out" | grep -c '^args\.') + 1 ))
 env > "$out/env.$n"
+head -n 1 > "$out/opening.$n"
 printf '%s\n' "$@" > "$out/writing.$n"
 mv "$out/writing.$n" "$out/args.$n"
 "#;
@@ -53,6 +54,7 @@ const READ_FROM_ENVIRONMENT: &[&str] = &[
 struct Recorded {
     args: Vec<String>,
     env: HashMap<String, String>,
+    opening: serde_json::Value,
 }
 
 struct Bench {
@@ -60,6 +62,8 @@ struct Bench {
     folder: PathBuf,
     core: Core,
     starts: usize,
+    /// The figure the next start is given to wrap up at.
+    wrap_up_at: Option<u64>,
 }
 
 impl Bench {
@@ -85,6 +89,7 @@ impl Bench {
             folder,
             core,
             starts: 0,
+            wrap_up_at: None,
         }
     }
 
@@ -136,6 +141,7 @@ impl Bench {
             None,
             None,
             None,
+            self.wrap_up_at.take(),
         )?;
         self.starts += 1;
         Ok((started, self.recorded(self.starts)))
@@ -149,9 +155,8 @@ impl Bench {
             assert!(Instant::now() < deadline, "the stand-in was not started");
             std::thread::sleep(Duration::from_millis(20));
         }
-        // The environment is written first, so it is whole once the
-        // arguments are there.
         let env = std::fs::read_to_string(out.join(format!("env.{number}"))).unwrap();
+        let opening = std::fs::read_to_string(out.join(format!("opening.{number}"))).unwrap();
         Recorded {
             args: std::fs::read_to_string(&args)
                 .unwrap()
@@ -163,6 +168,7 @@ impl Bench {
                 .filter_map(|line| line.split_once('='))
                 .map(|(name, value)| (name.to_string(), value.to_string()))
                 .collect(),
+            opening: serde_json::from_str(&opening).unwrap(),
         }
     }
 }
@@ -190,6 +196,7 @@ fn a_start_is_given_what_its_harness_asks_for_and_reports_where_it_compacts() {
             r#"{"autoCompactWindow":150000,"env":{"ENABLE_TOOL_SEARCH":"auto"}}"#,
         )],
     );
+    bench.wrap_up_at = Some(200_000);
     let (started, run) = bench
         .start(
             "claude-code",
@@ -215,9 +222,14 @@ fn a_start_is_given_what_its_harness_asks_for_and_reports_where_it_compacts() {
     let compaction = started.compaction.unwrap();
     assert_eq!(compaction.compact_at, None);
     assert!(compaction.compacts_as_set);
+    // Where the user's own figure holds, nothing goes on from notes, so
+    // the session is not told to wrap up.
+    assert!(run.opening["request"]["hooks"].get("PostToolUse").is_none());
 
     // The same start under an account that says nothing of either: the
-    // figure asked is passed, and tool search is turned on.
+    // figure asked is passed, tool search is turned on, and the session
+    // is told to wrap up at the figure it was given.
+    bench.wrap_up_at = Some(200_000);
     let plain = bench.account(".claude-plain", &[]);
     let (started, run) = bench
         .start(
@@ -238,6 +250,14 @@ fn a_start_is_given_what_its_harness_asks_for_and_reports_where_it_compacts() {
     let compaction = started.compaction.unwrap();
     assert_eq!(compaction.compact_at, Some(200_000));
     assert!(!compaction.compacts_as_set);
+    let hooks = &run.opening["request"]["hooks"];
+    for event in ["PostToolUse", "PostToolUseFailure"] {
+        assert_eq!(
+            hooks[event][0]["hookCallbackIds"],
+            serde_json::json!(["chord_wrap_up"]),
+            "{event}"
+        );
+    }
 
     // A resume that is not afresh keeps the snapshot, and a model that
     // takes no tool search is not given it.
@@ -257,6 +277,8 @@ fn a_start_is_given_what_its_harness_asks_for_and_reports_where_it_compacts() {
     assert!(!run.args.contains(&"--system-prompt-snapshot".to_string()));
     assert!(!run.env.contains_key("ENABLE_TOOL_SEARCH"));
     assert!(!run.env.contains_key("CLAUDE_CODE_PROMPT_CACHE_TTL"));
+    // A start given no figure to wrap up at is not told to.
+    assert!(run.opening["request"]["hooks"].get("PostToolUse").is_none());
 
     // Afresh on a start that resumes nothing changes nothing, and a start
     // asked for nothing is given tool search only.

@@ -1762,7 +1762,7 @@ export async function installFakeCore(
           if (led) delete w.__runs![token];
           return led;
         },
-        runWaive: async (_project: string, token: string, gate: number, reason: string) => {
+        runWaive: async (_project: string, token: string, gate: number, reason: string, seen: unknown) => {
           const w = window as unknown as {
             __runs?: Record<string, unknown>;
             __waivers?: { token: string; gate: number; reason: string }[];
@@ -1770,6 +1770,25 @@ export async function installFakeCore(
           if (w.__runs?.[token] === undefined) throw new Error("That session is in no run.");
           if (reason.trim() === "") throw new Error("A waiver says why.");
           if ([...reason.trim()].length > 500) throw new Error("A waiver's reason is 500 characters at most.");
+          // Refused, as the core refuses it, when the run moved on from
+          // what the window showed.
+          type Shown = {
+            plan: { hash: string } | null;
+            places: { folder: string; base: string | null; change: { ok: string } | { error: string } }[];
+          };
+          const now = w.__runs[token] as Shown;
+          const showing = {
+            plan: now.plan?.hash ?? null,
+            changes: now.places.map((place) => ({
+              folder: place.folder,
+              change: "ok" in place.change ? place.change.ok : null,
+              base: place.base,
+            })),
+          };
+          if (JSON.stringify(showing) !== JSON.stringify(seen))
+            throw new Error(
+              "The work changed since the gates were read, so the gate is not waived. Look at it again, and waive it again if it still should pass.",
+            );
           (w.__waivers ??= []).push({ token, gate, reason: reason.trim() });
           const waiver = { gate, reason: reason.trim(), at: Math.floor(Date.now() / 1000) };
           // The run stands as the core would have it: the gate waived, and

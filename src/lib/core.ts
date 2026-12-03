@@ -385,6 +385,9 @@ export interface IntegratedStartOptions {
   afresh?: boolean;
   /** The context at which the agent compacts on its own, as for `spawn`. */
   compactAt?: number;
+  /** The context at which Claude Code is told, once while a turn runs on
+      past it, to bring its notes up to date and end the turn. */
+  wrapUpAt?: number;
   /** How long Claude Code keeps its prompt cache, as for `spawn`. */
   cacheTtl?: "5m" | "1h";
   /** Whether the session starts reading only: the agent's own tools that
@@ -1944,11 +1947,21 @@ export interface RunVerdict {
   at: number;
 }
 
-/** The user's waiver of a gate, for its run. */
+/** The user's waiver of a gate, for the plan or the change it judged when
+    the waiver was given. */
 export interface RunWaiver {
   gate: number;
   reason: string;
   at: number;
+}
+
+/** What the window showed of a run when the user waived one of its gates:
+    the plan's hash, and in each folder, the change, null where it could not
+    be read, with the commit it counts from. The core refuses the waiver
+    when the run moved on from it. */
+export interface RunSeen {
+  plan: string | null;
+  changes: { folder: string; change: string | null; base: string | null }[];
 }
 
 /** The lead's keep of an approval that went out of date in one place, for
@@ -2010,6 +2023,9 @@ export interface RunGateState {
   /** The line that says why it stands as it does. */
   reason: string;
   verdict: RunVerdict | null;
+  /** The user's waiver. A gate it no longer covers, as the plan or the
+      change moved on or another folder joined, stands as its verdicts
+      have it, waiting or out of date. */
   waiver: RunWaiver | null;
   /** The lead's keep in the first place it stands kept in. */
   kept: RunKeep | null;
@@ -2830,9 +2846,11 @@ export interface Core {
       member, read where its project is; null when it is in none. */
   runState(project: string, token: string): Promise<RunState | null>;
   /** The user's waiver of a gate of the run the session with this token
-      is in, for that run, with why. A reason is required; a gate already
-      waived takes the new one. */
-  runWaive(project: string, token: string, gate: number, reason: string): Promise<RunWaiver>;
+      is in, with why, for the plan or the change as it stands now. A
+      reason is required; a gate already waived takes the new one. `seen`
+      is what the window showed of the run; the waiver is refused when the
+      plan or a change the gate judges moved on from it. */
+  runWaive(project: string, token: string, gate: number, reason: string, seen: RunSeen): Promise<RunWaiver>;
   /** Something was written to a team's run that can change how its gates
       stand, named by its lead's token: read it again with `runState`. A
       change to the files is not told; it shows on the next read. */
@@ -3543,8 +3561,8 @@ const tauriCore: Core = {
   teamCheck: (project, draft, editing, folders) =>
     invoke<TeamProblem[]>("team_check", { project, draft, editing, folders }),
   runState: (project, token) => invoke<RunState | null>("run_state", { project, token }),
-  runWaive: (project, token, gate, reason) =>
-    invoke<RunWaiver>("run_waive", { project, token, gate, reason }),
+  runWaive: (project, token, gate, reason, seen) =>
+    invoke<RunWaiver>("run_waive", { project, token, gate, reason, seen }),
   async onRunChanged(handler) {
     return listen<{ lead: string }>("run_changed", (event) => handler(event.payload));
   },

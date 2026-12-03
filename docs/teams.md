@@ -193,7 +193,8 @@ A gate stands as one of:
 - **Approved, kept**: approved, then changed, and the lead kept the
   approval for the change as it is now, with a reason;
 - **Out of date**: approved, then changed;
-- **Waived**: the user let it pass, with a reason, for this run;
+- **Waived**: the user let it pass, with a reason, for the plan or the
+  change as it was then;
 - **Not needed**: it names paths, and neither the plan nor the change
   touches any of them. A gate whose change cannot be read stays needed.
 
@@ -215,6 +216,33 @@ say which folder waits.
 Gates are never taken away from a run, and none of the run's tools waives
 one: the user waives a gate in the window, with a reason, as
 [in the window](#in-the-window) describes.
+
+A waiver covers what the gate judged when it was given, the way an
+approval does: the plan, or the change in each folder the gate judged
+then, a rebase that keeps the work's lines keeping it. Once the plan
+changes, a change it covered moves on, or a folder it did not cover is
+judged, the gate stands as its verdicts have it, Waiting, or Out of date
+for an approval that went out of date, and says the waiver was for an
+earlier plan or change. Building or handing over is held again until the
+gate is approved or the user waives it again. A waiver given before
+anything changed covers only that. A waiver is refused while a change
+the gate judges cannot be read, since it could not say what it covers.
+
+The window sends with the waiver what the gates showed when the user was
+asked why: the plan's hash, and the change in each folder with the commit
+it counts from. A waiver is refused when the plan or a change the gate
+judges is no longer what was shown, a rebase that keeps the lines
+counting as the same: the window reads the run again and says the work
+changed, so the user looks again first. A waiver from a window that sends
+none of it is refused, asking for Chord to be updated.
+
+A waiver recorded by a Chord from before waivers named what they cover
+covers nothing, and a Chord from before reads a waiver given since as
+none. Where both kinds are kept for a gate, the later one is read. Each
+waiver names the run and the gate it was given in, so one an older Chord
+leaves behind when it removes a run passes no gate of a later run. A run
+an older Chord ended and began again is the same run to it, so a waiver
+given before it ended still stands there, for what it covers.
 
 ### Keeping an approval
 
@@ -283,7 +311,10 @@ A session in a run, its lead or a member, shows one line above the
 composer: how many of the gates needed stand, and why the next one holds,
 or, when none holds and the lead kept an approval, that it did and why.
 The line opens to each gate with its standing. A gate that holds offers
-Waive, which asks only why, in 500 characters at most. A kept gate reads
+Waive, which asks only why, in 500 characters at most. A gate whose
+waiver was for an earlier plan or change reads as its verdicts have it,
+Waiting or Out of date, says under it that it was waived for an earlier
+one, offers Waive again, and its record says the same. A kept gate reads
 Approved, kept, beside a check in a shield rather than an approval's bare
 check and not in its colour. The lead's reason for a keep shows under the
 gate, naming the folder kept in where the gate is judged in more than one. A

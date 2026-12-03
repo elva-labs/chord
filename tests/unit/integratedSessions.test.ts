@@ -93,6 +93,7 @@ import {
   lastActive,
   compactsAt,
   goesOnAt,
+  toldFor,
 } from "$lib/sessions.svelte";
 import { keepMode, modeOf, resetModes } from "$lib/sessionModes";
 import { adoptLastChosen, anyChosen, chosenFor, lastChosen, resetLastChosen } from "$lib/lastChosen.svelte";
@@ -4646,6 +4647,32 @@ describe("a started Claude Code conversation whose context reached its figure", 
     expect(compactsAt(terminal)).toBe(200_000);
   });
 
+  it("tells a started conversation the figure to wrap up at, and no other session", async () => {
+    const { key } = await startedRow();
+    expect(starts()[0].options.wrapUpAt).toBe(300_000);
+    compactAt.started = 250_000;
+    expect(toldFor(byKey(key)!).wrapUpAt).toBe(250_000);
+    // With notes off there is nothing to go on from, so nothing to wrap up.
+    switches.notes = false;
+    expect(toldFor(byKey(key)!).wrapUpAt).toBeUndefined();
+    switches.notes = true;
+    // The user's own conversation compacts as before and is told nothing.
+    const own = create(PROJECT, null, "claude-code", null, null, null, null, undefined, "integrated");
+    await launch(own.key);
+    expect(starts().at(-1)!.options).not.toHaveProperty("wrapUpAt");
+    // Nor is a started Codex conversation.
+    await startedRow("codex");
+    expect(starts().at(-1)!.options).not.toHaveProperty("wrapUpAt");
+  });
+
+  it("tells the run that goes on from its notes the figure to wrap up at too", async () => {
+    const { key, handle } = await startedRow();
+    await endsAt(handle, 335_000);
+    send(key, "next", [], "Starter");
+    await vi.waitFor(() => expect(linkFor(key).restarting).toBe(false));
+    expect(starts()[1].options).toMatchObject({ session: undefined, compactAt: 400_000, wrapUpAt: 300_000 });
+  });
+
   it("goes on from its notes before its starter's next line, which carries the briefing", async () => {
     const { key, handle } = await startedRow();
     const before = byKey(key)!;
@@ -4933,6 +4960,7 @@ describe("a started Claude Code conversation whose context reached its figure", 
     expect(compactsAt(byKey(row.key)!)).toBe(300_000);
     await launch(row.key);
     expect(starts().at(-1)!.options.compactAt).toBe(300_000);
+    expect(starts().at(-1)!.options.wrapUpAt).toBeUndefined();
     // Its core said, so the next start there is told the figure above.
     expect(backstopsOn("ada@build")).toBe(true);
     expect(compactsAt(byKey(row.key)!)).toBe(400_000);

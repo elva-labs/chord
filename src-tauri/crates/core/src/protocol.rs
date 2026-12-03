@@ -194,6 +194,10 @@ struct IntegratedStartParams {
     /// the start tool starts.
     #[serde(default)]
     joining: Option<crate::run::Joining>,
+    /// The context past which a Claude Code session is told to bring its
+    /// notes up to date and end its turn.
+    #[serde(default)]
+    wrap_up_at: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -441,6 +445,11 @@ struct RunWaiveParams {
     token: String,
     gate: i64,
     reason: String,
+    /// What the window showed of the run when the user was asked why. A
+    /// window that sends none names no folder, and its waiver is refused;
+    /// see [`crate::run::waive`] for what else is checked.
+    #[serde(default)]
+    seen: crate::run::Seen,
 }
 
 #[derive(Deserialize)]
@@ -795,6 +804,7 @@ pub fn dispatch(
                 p.plugin_start.as_deref(),
                 p.team.as_deref(),
                 p.joining,
+                p.wrap_up_at,
             )?)
         }
         "integrated_trust" => {
@@ -1188,7 +1198,7 @@ pub fn dispatch(
         }
         "run_waive" => {
             let p: RunWaiveParams = parse(params)?;
-            value(core.run_waive(&p.token, p.gate, &p.reason)?)
+            value(core.run_waive(&p.token, p.gate, &p.reason, &p.seen)?)
         }
         "usage_log" => {
             let p: UsageLogParams = parse(params)?;
@@ -1876,6 +1886,16 @@ mod tests {
         let start: IntegratedStartParams =
             parse(json!({ "agent": "claude-code", "project": "/p" })).unwrap();
         assert_eq!(start.compact_at, None);
+    }
+
+    #[test]
+    fn the_figure_to_wrap_up_at_is_optional_in_a_start() {
+        let start: IntegratedStartParams =
+            parse(json!({ "agent": "claude-code", "project": "/p", "wrapUpAt": 300000 })).unwrap();
+        assert_eq!(start.wrap_up_at, Some(300_000));
+        let start: IntegratedStartParams =
+            parse(json!({ "agent": "claude-code", "project": "/p" })).unwrap();
+        assert_eq!(start.wrap_up_at, None);
     }
 
     #[test]

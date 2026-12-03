@@ -1,4 +1,4 @@
-import { core, type RunState } from "$lib/core";
+import { core, type RunSeen, type RunState } from "$lib/core";
 import { byKey, byToken } from "$lib/sessions.svelte";
 
 /**
@@ -24,8 +24,8 @@ let reads = 0;
 let moved: Set<string> | null = null;
 
 /** Reads the run of a session, keeping what was read before where the
-    core cannot say. */
-export async function readRun(key: string): Promise<void> {
+    core cannot say, and with `keepGone`, where the session is in no run. */
+export async function readRun(key: string, keepGone = false): Promise<void> {
   const session = byKey(key);
   if (session === null) return;
   const read = ++reads;
@@ -37,6 +37,7 @@ export async function readRun(key: string): Promise<void> {
     return;
   }
   if (latest.get(key) !== read || !followers.has(key)) return;
+  if (state === null && keepGone) return;
   runs.of[key] = state;
 }
 
@@ -89,14 +90,30 @@ export function leadGone(state: RunState): boolean {
   return byToken(state.run.lead) === null;
 }
 
-/** Waives a gate of the session's run, for this run, saying why. Answers
-    why the core refused, or null. */
-export async function waive(key: string, gate: number, reason: string): Promise<string | null> {
+/** What the window shows of a run, which a waiver names. */
+export function seenOf(state: RunState): RunSeen {
+  return {
+    plan: state.plan?.hash ?? null,
+    changes: state.places.map((place) => ({
+      folder: place.folder,
+      change: "ok" in place.change ? place.change.ok : null,
+      base: place.base,
+    })),
+  };
+}
+
+/** Waives a gate of the session's run, for `seen`, what the window showed
+    of it when the user was asked why, saying why. Answers why the core
+    refused, or null. A refusal reads the run again before it answers, so
+    what moved on is shown, and keeps the gates in view when the run is
+    gone, so the refusal is read where it was asked. */
+export async function waive(key: string, gate: number, reason: string, seen: RunSeen): Promise<string | null> {
   const session = byKey(key);
   if (session === null) return "That session is gone.";
   try {
-    await core().runWaive(session.project, session.token, gate, reason);
+    await core().runWaive(session.project, session.token, gate, reason, seen);
   } catch (error) {
+    await readRun(key, true);
     return error instanceof Error ? error.message : String(error);
   }
   await readRun(key);
