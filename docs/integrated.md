@@ -533,10 +533,15 @@ without being changed otherwise, and the trust command leaves the rest of it
 as the user wrote it.
 
 The chats folder is the one folder Chord answers for itself, for each of
-the three harnesses. While it holds only what Chord wrote there, the core
-records the trust under the chat's account, where the trust command would,
-and starts without asking. Otherwise the error names the files in it that
-Chord did not write, and the window shows them on its card. See
+the three harnesses. The core checks it at every start, whatever the
+harness already trusts. While it holds only what Chord wrote there, the
+session starts with the folder trusted for that session alone: Codex is
+given a `projects` setting on its command line, and Claude Code and
+Antigravity CLI do not ask when driven this way. Otherwise the error names
+the files in it that Chord did not write, and the window shows them on its
+card. The trust command for the chats folder records nothing; it lets the
+next start of that harness under that account go, while the folder holds
+no more than the files the card named. See
 [the chats folder](reference/sessions.md#the-chats-folder).
 
 Running harnesses, the user's own terminal sessions among them, read and
@@ -546,7 +551,10 @@ over it, so a reader never finds it half written. A link to the file is
 followed, and the file keeps its permissions. A file of its own that a
 write cut off by a crash left beside it is removed by a later write. Within one app or daemon,
 a trust write takes turns with the hooks' installs and removals, which
-write the same file, so none of them loses another's entry.
+write the same file, so none of them loses another's entry. A harness
+running at the same time does not take turns with Chord, so its own write
+can drop a trust Chord has just recorded, and the folder is then asked
+about again.
 
 ## Commands
 

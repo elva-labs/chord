@@ -1420,8 +1420,8 @@ not heard again. A row with no name yet takes the first line of its first
 message that is not a slash command, as [names](#names) describes.
 
 Before a session can run it may need the user. In a folder the harness has
-not been told to trust, other than the [chats folder](#the-chats-folder)
-while it holds only what Chord wrote, the pane asks whether to trust it, and on a yes the
+not been told to trust, and in the [chats folder](#the-chats-folder) while
+it holds files Chord did not write, the pane asks whether to trust it, and on a yes the
 trust is recorded where the harness's own question records it and the session
 starts. Under an account that is not signed in, the pane says so, naming
 the account where it is one of the user's own, and offers Sign in, which
@@ -2011,32 +2011,55 @@ that started it.
 ### The chats folder
 
 Every chat shares the one folder, so whatever is in it reaches every chat.
-Chord writes only its hooks there. Each time the app starts, the
-core looks in the folder, and when it holds anything else that can change
-what an agent does, such as an instruction file like `CLAUDE.md` or
-`AGENTS.md`, a server file, the harnesses' own settings or hooks that are
-not Chord's, the window says so once and names the files. Show
-folder opens the folder; nothing in it is removed, and what to keep is
-yours to decide. The permissions Claude Code keeps when you allow
-something in a chat are not counted. As in any folder, an instruction file
-in a folder above it, such as `CLAUDE.md` in your home, reaches every chat
-as well, and trusting your home or Chord's home trusts the chats
-folder with it.
+Chord writes only its hooks there. The core looks in the folder each time
+the app starts and each time a chat starts. It counts as foreign anything
+that can change what an agent does and that is not exactly what Chord
+writes:
+
+- an instruction or server file at the top of the folder, such as
+  `CLAUDE.md`, `AGENTS.md`, `GEMINI.md` or `.mcp.json`;
+- anything in a folder the harnesses read their settings, hooks, servers,
+  skills, rules or agents from, such as `.claude`, `.codex` or `.agents`,
+  other than the files the hooks write;
+- one of the hooks' files that holds a setting, a hook, a server or a
+  value Chord does not write, or that is a link; how it is laid out does
+  not count;
+- a folder of those that cannot be read;
+- a `CLAUDE.md` or `CLAUDE.local.md` in a folder above it, up to your home,
+  which Claude Code reads in every chat;
+- a git checkout the folder is inside, such as your home kept in git,
+  since Codex and Antigravity CLI then read the checkout's folders above
+  it as well.
+
+The rules Claude Code keeps in its local settings when you allow a tool at
+its own prompt are not counted. Any other permission setting is, such as
+a default mode or another folder it may reach.
+
+When the folder holds anything foreign, the window says so once at start
+and names the files. Show folder opens the folder; nothing in it is
+removed, and what to keep is yours to decide.
 
 The folder is readable by you alone. When a link or a file stands where
 the folder should be, or the folder cannot be made, there are no chats,
 and the window says why.
 
-When a chat starts and its harness has not been told to trust the folder,
-Chord records the trust itself, where the harness's own question would,
-under the account the chat runs under, and the chat starts without asking.
-It does so for Claude Code, Codex and Antigravity CLI, in Chord and in a
-terminal, and only while the folder holds nothing else that can change
-what an agent does, as counted above. When it does hold such files, a chat
-in Chord asks as any folder does, and the card names the files; a chat in
-a terminal is asked by its harness. Chord trusts no other folder this way:
-not a folder inside it, and not the folder when a link stands in its place
-or in place of Chord's home.
+A chat in the folder starts without the harness's trust question while the
+folder holds nothing foreign, for Claude Code, Codex and Antigravity CLI,
+in Chord and in a terminal. Chord gives the trust for that one session
+where the harness can take it so: Codex is given the folder's trust on its
+command line, Antigravity CLI in its session's own settings, and Claude
+Code and Antigravity CLI in Chord do not ask at all. Claude Code in a
+terminal has no such way, so Chord records the trust where its own
+question would, under the chat's account.
+
+While the folder holds anything foreign, every chat asks, whatever the
+harness was told before. In Chord the card names the files, and Trust and
+start lets that one chat start: nothing is recorded, and the next chat
+asks again. A chat in a terminal does not start, and the error names the
+files. Chord gives no other folder its trust this way: not a folder
+inside it, which also does not take the trust Claude Code holds for the
+chats folder, and not the folder when a link stands in its place or in
+place of Chord's home.
 
 ### Sessions a chat starts
 

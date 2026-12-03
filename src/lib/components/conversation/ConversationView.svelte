@@ -320,8 +320,8 @@
     });
   });
 
-  /** The chats folder is trusted without asking while it holds only what
-      Chord wrote, so a chat that asks names what else it holds. */
+  /** Chord gives a chat its folder's trust while the folder holds only
+      what Chord wrote, so a chat that asks names what else it holds. */
   let chatsFolder = $derived(isChatsFolder(folder));
   $effect(() => {
     if (link.untrusted && chatsFolder) void lookAgain();
@@ -442,15 +442,20 @@
       <div class="card" tabindex="-1" role="group" aria-labelledby="gate-{session.key}">
         <span class="badge"><Icon name="lock" size={16} /></span>
         <h2 id="gate-{session.key}">Trust this folder?</h2>
-        <p>
-          {agent} has not been told that the files in <code>{folder}</code> can be trusted. A trusted
-          folder's settings can run hooks and MCP servers on this machine, so trust it only if you know
-          where its files came from.
-        </p>
         {#if chatsFolder && chats.foreign.length > 0}
           <p data-testid="trust-foreign">
-            Chord trusts its chats folder for you while it holds only what Chord wrote. It now holds files
-            Chord did not write, which every chat reads: {chats.foreign.join(", ")}.
+            Chord's chats folder, <code>{folder}</code>, holds files Chord did not write, which every chat
+            reads and which can run hooks and MCP servers on this machine: {chats.foreign.join(", ")}.
+          </p>
+          <p data-testid="trust-once">
+            Trust and start lets this chat start with them once. Nothing is recorded, so each chat asks
+            again while they are there. Remove them to start chats without asking.
+          </p>
+        {:else}
+          <p>
+            {agent} has not been told that the files in <code>{folder}</code> can be trusted. A trusted
+            folder's settings can run hooks and MCP servers on this machine, so trust it only if you know
+            where its files came from.
           </p>
         {/if}
         <div class="buttons">
