@@ -1133,6 +1133,15 @@ fn pairings_that_did_not_join_block_a_fourth_for_the_hour() {
 #[test]
 fn an_approval_whose_machine_does_not_verify_ends_unverified() {
     let (here, next, request, code) = asking();
+    // The approver's line goes down as the joining machine registers, so it
+    // reads the device list only once the certificate is forged.
+    let approver = here.down.clone();
+    next.server.hook(move |sent| {
+        if sent.method == crate::account_signin::http::Method::Post && sent.path() == "/v1/devices"
+        {
+            approver.store(true, Ordering::SeqCst);
+        }
+    });
     here.here.approve_request(&request.pairing, &code).unwrap();
     until_paired("joined", &[&next], || {
         next.here.overview().keys == KeysHere::Held
@@ -1158,6 +1167,7 @@ fn an_approval_whose_machine_does_not_verify_ends_unverified() {
         .get_mut(&joiner)
         .unwrap()
         .certificate = forged;
+    here.offline(false);
     until_paired("the approval ended", &[&here], || {
         here.here.overview().answers[0].state == AnswerState::Unverified
     });
