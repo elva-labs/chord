@@ -88,17 +88,36 @@ pub(crate) fn verify_hybrid(
         .verify_strict(message, &ed25519_signature)
         .map_err(|_| Error::Signature)?;
 
-    let ml_dsa_key = EncodedVerifyingKey::<MlDsa65>::try_from(&key.ml_dsa_65.as_bytes()[..])
-        .map_err(|_| Error::Signature)?;
-    let ml_dsa_key = ml_dsa::VerifyingKey::<MlDsa65>::decode(&ml_dsa_key);
-    let ml_dsa_signature =
-        EncodedSignature::<MlDsa65>::try_from(&signature.ml_dsa_65.as_bytes()[..])
-            .map_err(|_| Error::Signature)?;
-    let ml_dsa_signature =
-        ml_dsa::Signature::<MlDsa65>::decode(&ml_dsa_signature).ok_or(Error::Signature)?;
-    if ml_dsa_key.verify_with_context(message, b"", &ml_dsa_signature) {
+    if verify_ml_dsa_65(
+        key.ml_dsa_65.as_bytes(),
+        message,
+        b"",
+        signature.ml_dsa_65.as_bytes(),
+    ) {
         Ok(())
     } else {
         Err(Error::Signature)
     }
+}
+
+/// ML-DSA.Verify of FIPS 204 with `context`: whether `signature` is a
+/// valid ML-DSA-65 signature over `message` by `key`. A key or signature
+/// of the wrong length, or a signature that does not decode, is refused.
+pub(super) fn verify_ml_dsa_65(
+    key: &[u8],
+    message: &[u8],
+    context: &[u8],
+    signature: &[u8],
+) -> bool {
+    let Ok(key) = EncodedVerifyingKey::<MlDsa65>::try_from(key) else {
+        return false;
+    };
+    let key = ml_dsa::VerifyingKey::<MlDsa65>::decode(&key);
+    let Some(signature) = EncodedSignature::<MlDsa65>::try_from(signature)
+        .ok()
+        .and_then(|encoded| ml_dsa::Signature::<MlDsa65>::decode(&encoded))
+    else {
+        return false;
+    };
+    key.verify_with_context(message, context, &signature)
 }

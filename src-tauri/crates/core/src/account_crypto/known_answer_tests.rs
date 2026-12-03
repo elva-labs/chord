@@ -8,8 +8,7 @@ use hpke::kdf::HkdfSha256;
 use hpke::kem::XWing;
 use hpke::{Deserializable, Kem, OpModeR, OpModeS, Serializable};
 use ml_dsa::{
-    EncodedSignature, EncodedVerifyingKey, ExpandedSigningKey, ExpandedSigningKeyBytes, MlDsa65,
-    Signature, VerifyingKey,
+    EncodedVerifyingKey, ExpandedSigningKey, ExpandedSigningKeyBytes, MlDsa65, VerifyingKey,
 };
 use serde_json::Value;
 use x_wing::{Decapsulate, Decapsulator, Encapsulate};
@@ -17,8 +16,9 @@ use zeroize::Zeroizing;
 
 use super::derive::AccountSigningKey;
 use super::device::{certify_with, exchange_public, unsigned, DeviceKeys, DeviceSecrets};
-use super::hybrid::verify_hybrid;
+use super::hybrid::{verify_hybrid, verify_ml_dsa_65};
 use super::rng::Fixed;
+use super::rotation::{hpke_open, hpke_seal};
 use super::wire::{DeviceCertificate, Id, RotationStatement, SigningPublicKey};
 
 fn json(text: &str) -> Value {
@@ -142,17 +142,12 @@ fn ml_dsa_65_verification_matches_acvp() {
     let cases = group["tests"].as_array().unwrap();
     assert_eq!(cases.len(), 7);
     for case in cases {
-        let key = verifying_key(&case["pk"]);
-        let signature = EncodedSignature::<MlDsa65>::try_from(&bytes(&case["signature"])[..])
-            .ok()
-            .and_then(|encoded| Signature::decode(&encoded));
-        let verified = signature.is_some_and(|signature| {
-            key.verify_with_context(
-                &bytes(&case["message"]),
-                &bytes(&case["context"]),
-                &signature,
-            )
-        });
+        let verified = verify_ml_dsa_65(
+            &bytes(&case["pk"]),
+            &bytes(&case["message"]),
+            &bytes(&case["context"]),
+            &bytes(&case["signature"]),
+        );
         assert_eq!(
             Value::from(verified),
             case["testPassed"],
@@ -291,4 +286,24 @@ fn hpke_with_x_wing_matches_the_draft() {
             .unwrap();
         assert_eq!(exported, bytes(&export["exported_value"]));
     }
+
+    // The single-shot calls a rotation seals and opens with: the same
+    // encapsulation from the same randomness, and the first message of a
+    // context the vector pinned, with no associated data.
+    let first = bytes(&encryptions[0]["pt"]);
+    let mut rng = Fixed::new(&bytes(&case["ikmE"]));
+    let (single_enc, single) = hpke_seal(&mut rng, &bytes(&case["pkRm"]), &info, &first).unwrap();
+    assert!(rng.is_empty());
+    assert_eq!(single_enc, bytes(&case["enc"]));
+    let mut rng = Fixed::new(&bytes(&case["ikmE"]));
+    let (_, mut context) = hpke::setup_sender_with_rng::<ChaCha20Poly1305, HkdfSha256, XWing>(
+        &OpModeS::Base,
+        &public,
+        &info,
+        &mut rng,
+    )
+    .unwrap();
+    assert_eq!(single, context.seal(&first, &[]).unwrap());
+    let opened = hpke_open(&bytes(&case["skRm"]), &single_enc, &info, &single).unwrap();
+    assert_eq!(&opened[..], &first[..]);
 }

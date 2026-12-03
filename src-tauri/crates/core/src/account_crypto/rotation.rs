@@ -289,19 +289,14 @@ fn seal_key(
     dxk: &ExchangeKey,
     to: u32,
 ) -> Result<SealedAccountKey, Error> {
-    let recipient =
-        PublicKey::from_bytes(dxk.as_bytes()).map_err(|_| Error::Malformed("device DXK"))?;
-    let (enc, ciphertext) = hpke::single_shot_seal_with_rng::<ChaCha20Poly1305, HkdfSha256, XWing>(
-        &OpModeS::Base,
-        &recipient,
+    let (enc, ciphertext) = hpke_seal(
+        rng,
+        dxk.as_bytes(),
         &rekey_info(account, device, to),
         key.as_bytes(),
-        &[],
-        rng,
     )
-    .map_err(|_| Error::Malformed("device DXK"))?;
+    .ok_or(Error::Malformed("device DXK"))?;
     let enc: [u8; 1120] = enc
-        .to_bytes()
         .as_slice()
         .try_into()
         .expect("an X-Wing ciphertext is 1,120 bytes");
@@ -314,6 +309,52 @@ fn seal_key(
         enc: Fixed::from(enc),
         ciphertext: Fixed::from(ciphertext),
     })
+}
+
+/// HPKE base mode with X-Wing, HKDF-SHA256 and ChaCha20-Poly1305, single
+/// shot and with no associated data, to the X-Wing public key `recipient`:
+/// the encapsulated key and the ciphertext. None when `recipient` is not
+/// an X-Wing public key.
+pub(super) fn hpke_seal(
+    rng: &mut impl CryptoRng,
+    recipient: &[u8],
+    info: &[u8],
+    plaintext: &[u8],
+) -> Option<(Vec<u8>, Vec<u8>)> {
+    let recipient = PublicKey::from_bytes(recipient).ok()?;
+    let (enc, ciphertext) = hpke::single_shot_seal_with_rng::<ChaCha20Poly1305, HkdfSha256, XWing>(
+        &OpModeS::Base,
+        &recipient,
+        info,
+        plaintext,
+        &[],
+        rng,
+    )
+    .ok()?;
+    Some((enc.to_bytes().to_vec(), ciphertext))
+}
+
+/// Opens what [`hpke_seal`] sealed, with the X-Wing private key
+/// `recipient`, the 32-byte seed.
+pub(super) fn hpke_open(
+    recipient: &[u8],
+    enc: &[u8],
+    info: &[u8],
+    ciphertext: &[u8],
+) -> Result<Zeroizing<Vec<u8>>, Error> {
+    let recipient =
+        PrivateKey::from_bytes(recipient).map_err(|_| Error::Malformed("device DXK"))?;
+    let enc = EncappedKey::from_bytes(enc).map_err(|_| Error::Malformed("sealed key"))?;
+    hpke::single_shot_open::<ChaCha20Poly1305, HkdfSha256, XWing>(
+        &OpModeR::Base,
+        &recipient,
+        &enc,
+        info,
+        ciphertext,
+        &[],
+    )
+    .map(Zeroizing::new)
+    .map_err(|_| Error::Open)
 }
 
 /// [`seal_key`] with the system's randomness, for tests that seal a key
@@ -399,21 +440,12 @@ pub fn open_sealed_key(
     if sealed.epoch != end.epoch {
         return Err(Error::Chain("the sealed key is for another epoch"));
     }
-    let recipient = PrivateKey::from_bytes(device_keys.dxk().as_bytes())
-        .map_err(|_| Error::Malformed("device DXK"))?;
-    let enc = EncappedKey::from_bytes(sealed.enc.as_bytes())
-        .map_err(|_| Error::Malformed("sealed key"))?;
-    let plaintext = Zeroizing::new(
-        hpke::single_shot_open::<ChaCha20Poly1305, HkdfSha256, XWing>(
-            &OpModeR::Base,
-            &recipient,
-            &enc,
-            &rekey_info(account, device, sealed.epoch),
-            sealed.ciphertext.as_bytes(),
-            &[],
-        )
-        .map_err(|_| Error::Open)?,
-    );
+    let plaintext = hpke_open(
+        device_keys.dxk().as_bytes(),
+        sealed.enc.as_bytes(),
+        &rekey_info(account, device, sealed.epoch),
+        sealed.ciphertext.as_bytes(),
+    )?;
     let mut bytes: [u8; 16] = plaintext[..]
         .try_into()
         .map_err(|_| Error::Malformed("sealed key length"))?;
