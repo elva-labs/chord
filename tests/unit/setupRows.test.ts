@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Setup, SetupCheck } from "$lib/core";
-import { BLOCKED, agentFound, blocked, groups, unsure } from "$lib/setupRows";
+import { BLOCKED, agentFound, blocked, groups, needsALook, readyWords, unsure } from "$lib/setupRows";
 
 const check = (id: string, binary: string, agent: boolean, over: Partial<SetupCheck> = {}): SetupCheck => ({
   id,
@@ -101,5 +101,37 @@ describe("setup rows", () => {
   it("says nothing about sign-in when it cannot be told", () => {
     const { agents } = groups(machine(check("codex", "codex", true, { signedIn: null })));
     expect(agents[0]).toMatchObject({ icon: "ok", extra: null, command: null, open: false });
+  });
+
+  it("names the agents ready in one line, and none that wants something done", () => {
+    const claude = check("claude-code", "claude", true, { name: "Claude Code" });
+    const codex = check("codex", "codex", true, { name: "Codex" });
+    const agy = check("antigravity", "agy", true, { name: "Antigravity CLI" });
+    expect(readyWords(machine(claude, { ...codex, ...missing }))).toBe("Claude Code is ready.");
+    expect(readyWords(machine(claude, codex))).toBe("Claude Code and Codex are ready.");
+    expect(readyWords(machine(claude, codex, agy))).toBe("Claude Code, Codex and Antigravity CLI are ready.");
+    expect(readyWords(machine({ ...claude, signedIn: false }, codex))).toBe("Codex is ready.");
+    expect(readyWords(machine({ ...claude, ...missing }))).toBeNull();
+  });
+
+  it("puts above the ask only what is missing or wants something done", () => {
+    const quiet = machine(
+      check("claude-code", "claude", true),
+      check("codex", "codex", true, missing),
+      check("git", "git", false),
+    );
+    expect(needsALook(quiet)).toEqual([]);
+
+    const noGit = machine(check("claude-code", "claude", true), check("git", "git", false, missing));
+    expect(needsALook(noGit).map((row) => row.id)).toEqual(["git"]);
+
+    const none = machine(check("claude-code", "claude", true, missing), check("codex", "codex", true, missing));
+    expect(needsALook(none).map((row) => row.id)).toEqual(["claude-code", "codex"]);
+
+    const old = machine(
+      check("claude-code", "claude", true, { olderThan: "2.0.0" }),
+      check("codex", "codex", true, { signedIn: false }),
+    );
+    expect(needsALook(old).map((row) => row.id)).toEqual(["claude-code", "codex"]);
   });
 });

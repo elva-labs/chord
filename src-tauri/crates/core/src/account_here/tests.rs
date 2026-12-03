@@ -444,12 +444,13 @@ fn signed_out_is_all_the_overview_says_with_no_account() {
     )
     .unwrap();
     here.inner().resume().unwrap();
+    assert_eq!(here.standing(), Standing::SignedOut);
     let overview = here.overview();
     assert_eq!(unnumbered(overview.clone()), signed_out());
     assert_eq!(
         serde_json::to_value(&overview).unwrap(),
         json!({
-            "seq": overview.seq, "loaded": true, "noKeychain": false,
+            "seq": overview.seq, "loaded": true, "noKeychain": false, "unreadable": false,
             "signedIn": false, "signingIn": false, "login": null, "name": null,
             "picture": null, "machineName": host_name(), "keys": "unknown",
             "keysError": null, "signInRanOut": false, "sync": {"state": "off"},
@@ -921,9 +922,11 @@ fn the_overview_says_so_until_the_keychain_was_read() {
     let world = World::new(true);
     let before = world.here.overview();
     assert!(!before.loaded && !before.signed_in);
+    assert_eq!(world.here.standing(), Standing::Unread);
     world.running();
     let after = world.here.overview();
     assert!(after.loaded && after.signed_in && !after.no_keychain);
+    assert_eq!(world.here.standing(), Standing::SignedIn);
     assert_eq!(after.name.as_deref(), Some("Ada Lovelace"));
     assert_eq!(after.machine_name, host_name());
 }
@@ -938,6 +941,26 @@ fn a_machine_without_a_keychain_says_so() {
     }
     let overview = world.here.overview();
     assert!(overview.loaded && overview.no_keychain && !overview.signed_in);
+    assert_eq!(world.here.standing(), Standing::NoKeychain);
+}
+
+#[test]
+fn a_keychain_that_cannot_be_read_is_not_taken_for_signed_out() {
+    let world = World::new(true);
+    world
+        .keychain
+        .refuse(Some(crate::account_store::keychain::KeychainError::Locked(
+            "locked".into(),
+        )));
+    assert!(world.here.inner().resume().is_err());
+    world.here.inner().slot().loaded = true;
+    let overview = world.here.overview();
+    assert!(overview.loaded && overview.unreadable && !overview.signed_in);
+    assert_eq!(world.here.standing(), Standing::Unreadable);
+    world.keychain.refuse(None);
+    world.here.inner().resume().unwrap();
+    assert!(!world.here.overview().unreadable);
+    assert_eq!(world.here.standing(), Standing::SignedIn);
 }
 
 #[test]

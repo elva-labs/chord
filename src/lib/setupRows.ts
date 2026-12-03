@@ -124,3 +124,23 @@ export function groups(setup: Setup): { agents: SetupRow[]; tools: SetupRow[] } 
     tools: setup.checks.filter((check) => !check.agent).map((check) => row(check, setup)),
   };
 }
+
+/** The rows the welcome shows above the account's ask: what is missing or
+    wants something done. An agent missing while another is found, and
+    what is well, are left to the Setup tab. */
+export function needsALook(setup: Setup): SetupRow[] {
+  const { agents, tools } = groups(setup);
+  return [...agents, ...tools].filter((row) => row.icon === "need" || row.extra?.tone === "warn");
+}
+
+/** The agents found and ready, in one line, or null when none is. */
+export function readyWords(setup: Setup): string | null {
+  const names = setup.checks
+    .filter((check) => check.agent && check.path !== null)
+    .map((check) => row(check, setup))
+    .filter((ready) => ready.icon === "ok" && ready.extra?.tone !== "warn")
+    .map((ready) => ready.name);
+  if (names.length === 0) return null;
+  const listed = names.length === 1 ? names[0] : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+  return `${listed} ${names.length === 1 ? "is" : "are"} ready.`;
+}

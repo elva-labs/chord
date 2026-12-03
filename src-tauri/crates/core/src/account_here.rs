@@ -343,6 +343,9 @@ pub struct Overview {
     pub loaded: bool,
     /// The machine has no keychain Chord can use, so it cannot sign in.
     pub no_keychain: bool,
+    /// The keychain could not be read the last time it was asked, so
+    /// whether the machine is in an account is not known.
+    pub unreadable: bool,
     /// Whether the machine is in an account, whether or not its sign-in
     /// still holds.
     pub signed_in: bool,
@@ -396,6 +399,7 @@ impl Overview {
             seq: 0,
             loaded: true,
             no_keychain: false,
+            unreadable: false,
             signed_in: false,
             signing_in,
             login: None,
@@ -592,6 +596,8 @@ struct Slot {
     loaded: bool,
     /// The keychain could not be opened.
     no_keychain: bool,
+    /// The keychain could not be read the last time it was asked.
+    unreadable: bool,
     /// Moves when a sign-out or sign-in sets the slot back, so what was
     /// read before cannot be laid over it.
     generation: u64,
@@ -633,6 +639,20 @@ struct Slot {
     /// The account's keys, when it has keys this machine does not hold.
     not_held: Option<Box<AccountKeys>>,
     pairs: setup::Pairs,
+}
+
+/// Where the machine stands with the account, as the keychain says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Standing {
+    /// The keychain has not been read yet.
+    Unread,
+    /// The machine has no keychain Chord can use.
+    NoKeychain,
+    /// The keychain could not be read, so whether the machine is signed
+    /// in is not known.
+    Unreadable,
+    SignedOut,
+    SignedIn,
 }
 
 impl AccountHere {
@@ -720,6 +740,23 @@ impl AccountHere {
     /// The account on this machine as it is now.
     pub fn overview(&self) -> Overview {
         self.inner.overview()
+    }
+
+    /// Where the machine stands with the account, as last read from the
+    /// keychain. Asks nothing of the network.
+    pub fn standing(&self) -> Standing {
+        let slot = self.inner.slot();
+        if !slot.loaded {
+            Standing::Unread
+        } else if slot.no_keychain {
+            Standing::NoKeychain
+        } else if slot.seen.is_some() {
+            Standing::SignedIn
+        } else if slot.unreadable {
+            Standing::Unreadable
+        } else {
+            Standing::SignedOut
+        }
     }
 
     /// Signs the machine in, handing `open` the link to open in the user's
@@ -918,12 +955,10 @@ impl Inner {
 
     /// Reads the account the machine is in again.
     fn read(&self) -> Result<Option<Account>, String> {
-        let record = self
-            .wiring()?
-            .store
-            .load()
-            .map_err(|error| error.to_string())?;
+        let loaded = self.wiring()?.store.load();
         let mut slot = self.slot();
+        slot.unreadable = loaded.is_err();
+        let record = loaded.map_err(|error| error.to_string())?;
         slot.seen = record.as_ref().map(|record| seen(record, self.time.now()));
         slot.loaded = true;
         Ok(record)
@@ -1505,15 +1540,16 @@ impl Inner {
                 slot.labels.clone(),
             )
         };
-        let (loaded, no_keychain) = {
+        let (loaded, no_keychain, unreadable) = {
             let slot = self.slot();
-            (slot.loaded, slot.no_keychain)
+            (slot.loaded, slot.no_keychain, slot.unreadable)
         };
         let machine_name = self.machine_name();
         let Some(seen) = seen else {
             return Overview {
                 loaded,
                 no_keychain,
+                unreadable,
                 machine_name,
                 ..Overview::signed_out(signing_in)
             };
@@ -1549,6 +1585,7 @@ impl Inner {
             seq: 0,
             loaded,
             no_keychain,
+            unreadable,
             signed_in: true,
             signing_in,
             login: seen.profile.login.clone(),
