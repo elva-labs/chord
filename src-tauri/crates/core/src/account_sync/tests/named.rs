@@ -621,6 +621,47 @@ fn keeping_both_names_this_machines_after_the_machine() {
 }
 
 #[test]
+fn keeping_both_on_a_machine_with_a_long_name_still_renames_and_settles() {
+    let world = World::new();
+    let (a, b) = holding_named_things(&world);
+    clashes(&b);
+    let long = "Build Runner Virtual Machine of the Night Shift";
+    assert!(long.chars().count() > crate::agents::LONGEST_TITLE);
+    let names =
+        b.engine
+            .differing()
+            .unwrap()
+            .names
+            .into_iter()
+            .fold(Names::new(long), |names, clash| {
+                names.with(clash.kind, &clash.id, Keep::Both).shown(
+                    clash.kind,
+                    &clash.id,
+                    clash.account,
+                )
+            });
+    b.engine
+        .choose(Choice::Account, &names, T0 + 6_100)
+        .unwrap();
+    let mut mine = titles(&b);
+    mine.sort();
+    assert_eq!(
+        mine,
+        ["Scout", "Scout (Build Runner Virtual Mac)", "Solo", "Twin"]
+    );
+    assert!(b
+        .settings()
+        .themes
+        .contains_key("dusk-build-runner-virtual-mac"));
+    assert_eq!(scout(&b).as_deref(), Some("Theirs."));
+    assert!(b.engine.waiting().unwrap().is_empty());
+    assert!(
+        settle(&a, &b, T0 + 7_000).is_empty(),
+        "nothing is asked again"
+    );
+}
+
+#[test]
 fn keeping_the_accounts_sets_this_machines_aside() {
     let world = World::new();
     let (a, b) = holding_named_things(&world);

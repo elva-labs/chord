@@ -575,6 +575,11 @@ impl Engine {
 /// How many copies of a name a machine's name is tried with a number.
 const MOST_COPIES: usize = 9;
 
+/// The most characters of the machine's name a renamed copy carries, so
+/// that a long one still leaves room for the thing's own name within the
+/// shortest name a renamed kind takes.
+const LONGEST_MARK: usize = 24;
+
 /// The change that gives this machine's `item`, the record `id` of
 /// `kind`, the machine's name in its place: the first name the settings
 /// take whose record id is not `taken`, shortened as it must be.
@@ -589,11 +594,13 @@ fn renamed_lay(
 ) -> Option<Lay> {
     let field = items::name_field(kind)?;
     let name = items::name_of(kind, item)?;
+    let machine: String = machine.trim().chars().take(LONGEST_MARK).collect();
+    let machine = machine.trim_end();
     for copy in 1..=MOST_COPIES {
         let mark = if copy == 1 {
-            machine.trim().to_string()
+            machine.to_string()
         } else {
-            format!("{} {copy}", machine.trim())
+            format!("{machine} {copy}")
         };
         let chars: Vec<char> = name.chars().collect();
         for keep in (1..=chars.len()).rev() {
