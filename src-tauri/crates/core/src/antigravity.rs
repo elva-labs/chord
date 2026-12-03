@@ -264,6 +264,7 @@ pub fn trust_folder(home: &Path, folder: &Path) -> Result<(), String> {
         ));
     };
     let path = user_settings_path(home);
+    let _state = crate::hook::lock_state();
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),

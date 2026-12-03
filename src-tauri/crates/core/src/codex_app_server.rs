@@ -365,7 +365,8 @@ impl Protocol for CodexAppServer {
         command.arg("app-server");
         // After the subcommand, where a `-c` stands above the user's
         // configuration; the thread's own settings stand above these.
-        for setting in &launch.extras.codex().profile {
+        let own = launch.extras.codex();
+        for setting in own.profile.iter().chain(&own.trust) {
             command.arg("-c").arg(setting);
         }
         prepare_process(&mut command, launch.project, launch.env);

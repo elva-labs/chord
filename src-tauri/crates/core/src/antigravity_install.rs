@@ -690,7 +690,7 @@ pub fn approves_in_conversation(home: &Path, call: &Value, folder: &Path) -> boo
 
 /// The project folders `agy` reads a workspace's servers, custom agents
 /// and other customizations from.
-const PROJECT_DIRS: [&str; 4] = [".agents", ".agent", "_agents", "_agent"];
+pub(crate) const PROJECT_DIRS: [&str; 4] = [".agents", ".agent", "_agents", "_agent"];
 
 /// Whether a project folder of any of `workspaces`, or of a folder above
 /// one up to the repository's root, may hold a server `chord`, as

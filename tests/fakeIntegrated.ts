@@ -130,6 +130,9 @@ export interface FakeIntegrated {
   events: IntegratedEvent[];
   /** Folders a start refuses until they are trusted. */
   untrusted: Set<string>;
+  /** Folders a start refuses unless a trust let that one start go, as the
+      core does the chats folder while it holds files Chord did not write. */
+  everyStart: Set<string>;
   /** The messages handed over to a holding agent, in order. */
   handed: string[];
   /** Sessions started while this holds say they are ready only when the
@@ -836,11 +839,16 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
 
   /** The sign-ins running, each ended by what it resolves with. */
   const signIns = new Map<string, (outcome: SignInOutcome) => void>();
+
+  /** The folders a trust let one start go in, until it is made. */
+  const passes = new Set<string>();
+
   const fake: FakeIntegrated = {
     harnesses: () => structuredClone(DESCRIBED),
     calls: [],
     events: [],
     untrusted: new Set(),
+    everyStart: new Set(),
     handed: [],
     holdReady: false,
     compactRefusal: null,
@@ -851,6 +859,8 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
       const folder = startOptions.cwd ?? startOptions.project;
       if (fake.untrusted.has(folder))
         throw new Error(`untrusted: ${folder} has not been trusted in claude yet`);
+      if (fake.everyStart.has(folder) && !passes.delete(folder))
+        throw new Error(`untrusted: ${folder} holds files Chord did not write, which every chat reads`);
       const started = open(startOptions);
       fake.calls.push({ method: "start", options: startOptions, id: started.id });
       announce(started.id);
@@ -879,7 +889,9 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
 
     trust(trustOptions) {
       fake.calls.push({ method: "trust", options: trustOptions });
-      fake.untrusted.delete(trustOptions.cwd ?? trustOptions.project);
+      const folder = trustOptions.cwd ?? trustOptions.project;
+      if (fake.everyStart.has(folder)) passes.add(folder);
+      else fake.untrusted.delete(folder);
     },
 
     send(id, message, text, images = [], answering = []) {

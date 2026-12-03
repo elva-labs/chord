@@ -201,6 +201,72 @@ test.describe("a new chat", () => {
     await expect(foot(page).getByTestId("past-session")).toHaveCount(0);
   });
 
+  test("asks at every start while its folder holds files Chord did not write, and names them", async ({ page }) => {
+    // The core gives a chat its folder's trust while the folder holds only
+    // Chord's hooks, and asks at every start while it holds more, whatever
+    // was trusted before.
+    await installFakeCore(page, {
+      open: [PROJECT],
+      settings: { ...NO_WORKFLOW, integrated: ["claude-code"] },
+      chatsForeign: ["AGENTS.md", "CLAUDE.md"],
+    });
+    await page.addInitScript(
+      (folder) =>
+        (window as unknown as { __integrated: { everyStart: Set<string> } }).__integrated.everyStart.add(folder),
+      CHATS_FOLDER,
+    );
+    await page.goto("/");
+    await page.getByTestId("chats-notice-dismiss").click();
+    await line(page).click();
+    await page.getByTestId("new-chat-here").click();
+    await startNew(page);
+    const gate = page.getByTestId("trust-gate");
+    await expect(gate).toContainText("Trust this folder?");
+    await expect(gate).toContainText(CHATS_FOLDER);
+    const foreign = page.getByTestId("trust-foreign");
+    await expect(foreign).toBeVisible();
+    await expect(foreign).toContainText("which every chat reads and which can run hooks and MCP servers on this machine: AGENTS.md, CLAUDE.md.");
+    await expect(gate).not.toContainText("has not been told");
+    const once = page.getByTestId("trust-once");
+    await expect(once).toBeVisible();
+    await expect(once).toContainText("Trust and start lets this chat start with them once. Nothing is recorded, so each chat asks again");
+    // Inside the card, not spilling past it.
+    const card = (await gate.locator(".card").boundingBox())!;
+    for (const said of [foreign, once]) {
+      const box = (await said.boundingBox())!;
+      expect(box.x + box.width).toBeLessThanOrEqual(card.x + card.width);
+      expect(box.y + box.height).toBeLessThanOrEqual(card.y + card.height);
+    }
+    await page.getByTestId("trust-folder").click();
+    await expect(gate).toHaveCount(0);
+    await expect(page.getByTestId("composer-input")).toBeEnabled();
+
+    // The next chat asks again.
+    await line(page).click();
+    await page.getByTestId("new-chat-here").click();
+    await startNew(page);
+    await expect(page.getByTestId("trust-gate")).toBeVisible();
+    await expect(page.getByTestId("trust-foreign")).toContainText("AGENTS.md, CLAUDE.md");
+  });
+
+  test("names nothing on the card of a project's folder", async ({ page }) => {
+    await installFakeCore(page, {
+      open: [PROJECT],
+      settings: { ...NO_WORKFLOW, integrated: ["claude-code"] },
+      chatsForeign: ["CLAUDE.md"],
+    });
+    await page.addInitScript(
+      (folder) =>
+        (window as unknown as { __integrated: { untrusted: Set<string> } }).__integrated.untrusted.add(folder),
+      PROJECT,
+    );
+    await page.goto("/");
+    await page.getByTestId("start-agent").click();
+    await startNew(page);
+    await expect(page.getByTestId("trust-gate")).toBeVisible();
+    await expect(page.getByTestId("trust-foreign")).toHaveCount(0);
+  });
+
   test("starts from its own key", async ({ page }) => {
     await begin(page);
     await expect(async () => {

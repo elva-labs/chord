@@ -57,6 +57,7 @@
   import { tick, untrack } from "svelte";
   import { agentHeld, layout, overlayHoldsKeyboard } from "$lib/layout.svelte";
   import { switches } from "$lib/switches.svelte";
+  import { chats, isChatsFolder, lookAgain } from "$lib/chats.svelte";
 
   /**
    * What the agent pane draws for an integrated session in place of a
@@ -319,6 +320,13 @@
     });
   });
 
+  /** Chord gives a chat its folder's trust while the folder holds only
+      what Chord wrote, so a chat that asks names what else it holds. */
+  let chatsFolder = $derived(isChatsFolder(folder));
+  $effect(() => {
+    if (link.untrusted && chatsFolder) void lookAgain();
+  });
+
   let over = $derived(
     session.status === "exited" || session.status === "crashed" || session.status === "failed",
   );
@@ -434,11 +442,22 @@
       <div class="card" tabindex="-1" role="group" aria-labelledby="gate-{session.key}">
         <span class="badge"><Icon name="lock" size={16} /></span>
         <h2 id="gate-{session.key}">Trust this folder?</h2>
-        <p>
-          {agent} has not been told that the files in <code>{folder}</code> can be trusted. A trusted
-          folder's settings can run hooks and MCP servers on this machine, so trust it only if you know
-          where its files came from.
-        </p>
+        {#if chatsFolder && chats.foreign.length > 0}
+          <p data-testid="trust-foreign">
+            Chord's chats folder, <code>{folder}</code>, holds files Chord did not write, which every chat
+            reads and which can run hooks and MCP servers on this machine: {chats.foreign.join(", ")}.
+          </p>
+          <p data-testid="trust-once">
+            Trust and start lets this chat start with them once. Nothing is recorded, so each chat asks
+            again while they are there. Remove them to start chats without asking.
+          </p>
+        {:else}
+          <p>
+            {agent} has not been told that the files in <code>{folder}</code> can be trusted. A trusted
+            folder's settings can run hooks and MCP servers on this machine, so trust it only if you know
+            where its files came from.
+          </p>
+        {/if}
         <div class="buttons">
           <button class="primary" tabindex="0" disabled={link.busy} onclick={() => trust(session.key)} data-testid="trust-folder"
             >Trust and start</button
@@ -719,6 +738,10 @@
     font-size: var(--conv-small);
     line-height: 1.55;
     color: var(--ink-2);
+  }
+
+  .card p[data-testid="trust-foreign"] {
+    overflow-wrap: anywhere;
   }
 
   code {
