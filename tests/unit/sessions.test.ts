@@ -142,6 +142,8 @@ let givenNames: Record<string, string> = {};
 /** The agent whose history directory cannot be read, if any. */
 let unreadable: string | null = null;
 const spawned: SpawnOptions[] = [];
+/** What each spawn gives the terminal's output to, in the order spawned. */
+const sinks: ((bytes: Uint8Array) => void)[] = [];
 /** How many spawns to come fail. */
 let spawnsFailing = 0;
 /** How the core judges taking each conversation up again; one it is not
@@ -154,8 +156,9 @@ vi.mock("$lib/core", () => ({
       if (!(options.session in takenUp)) throw new Error("not judged here");
       return takenUp[options.session];
     },
-    spawn: async (options: SpawnOptions) => {
+    spawn: async (options: SpawnOptions, onOutput: (bytes: Uint8Array) => void) => {
       spawned.push(options);
+      sinks.push(onOutput);
       if (spawnsFailing > 0 && spawnsFailing--) throw new Error("the agent would not start");
       if (options.profile === "gone") throw new Error('there is no Codex profile "gone" in /home/.codex');
       return { ptyId: `pty-${spawned.length}`, sessionId: options.session ?? `sid-${spawned.length}` };
@@ -3922,6 +3925,42 @@ describe("a harness the window knows by its description alone", () => {
       expect(label(two)).toBe("Mine");
       expect(two.ownTitle).toBe(true);
       stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("watches a terminal's output for turn bullets only where it says it draws them", async () => {
+    const plain = describeMadeUp("plain");
+    const bulleting = describeMadeUp("bulleting", { drawsTurnBullets: true });
+    vi.useFakeTimers();
+    try {
+      const front = live(A, "pty-front");
+      /** Whether a spell with no bullet, after a turn that drew one, is news. */
+      const news = async (agent: HarnessId) => {
+        const row = create(A, null, agent);
+        await launch(row.key, 80, 24, () => {});
+        const sink = sinks.at(-1)!;
+        const plays = (first: string) => {
+          for (let second = 0; second <= WORK_WINDOWS; second++) {
+            if (second > 0) vi.advanceTimersByTime(1010);
+            const bytes = new Uint8Array(WORK_BYTES * 2);
+            if (second === 0) bytes.set(new TextEncoder().encode(first));
+            sink(bytes);
+          }
+          vi.advanceTimersByTime(QUIET_MS + 10);
+        };
+        typed(row.ptyId!, "go\r");
+        vi.advanceTimersByTime(GRACE_MS);
+        plays("⏺");
+        select(row.key);
+        viewed(row.key);
+        select(front.key);
+        plays("✻");
+        return row.unread;
+      };
+      expect(await news(bulleting)).toBe(false);
+      expect(await news(plain)).toBe(true);
     } finally {
       vi.useRealTimers();
     }

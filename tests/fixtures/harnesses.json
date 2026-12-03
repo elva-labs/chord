@@ -33,7 +33,12 @@
       "turnModels": true,
       "sendNow": "interrupts",
       "turnUsage": true,
-      "forgetsInstructions": true
+      "forgetsInstructions": true,
+      "drawsTurnBullets": true,
+      "quitPresses": 5,
+      "asksBeforeStart": false,
+      "coldAfterMinutes": 58,
+      "startedColdAfterMinutes": 4
     },
     "modes": [
       {
@@ -132,7 +137,12 @@
       "turnModels": false,
       "sendNow": "steers",
       "turnUsage": false,
-      "forgetsInstructions": false
+      "forgetsInstructions": false,
+      "drawsTurnBullets": false,
+      "quitPresses": 0,
+      "asksBeforeStart": true,
+      "coldAfterMinutes": 58,
+      "startedColdAfterMinutes": null
     },
     "modes": [
       {
@@ -214,7 +224,12 @@
       "turnModels": true,
       "sendNow": "steers",
       "turnUsage": false,
-      "forgetsInstructions": false
+      "forgetsInstructions": false,
+      "drawsTurnBullets": false,
+      "quitPresses": 0,
+      "asksBeforeStart": false,
+      "coldAfterMinutes": null,
+      "startedColdAfterMinutes": null
     },
     "modes": [
       {

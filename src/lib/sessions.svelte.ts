@@ -2650,7 +2650,7 @@ export async function launch(
   const session = byKey(key);
   // A row refused before it started has no process to start.
   if (told === null || session === null) return false;
-  const bullets = session.agent === "claude-code" ? bulletWatch() : null;
+  const bullets = capsOf(session.agent).drawsTurnBullets ? bulletWatch() : null;
   // A conversation goes on in the mode the window keeps for it: the one its
   // last integrated run ran in, which its agent's terminal has no record
   // of, or the one a terminal run was killed in before it could write its
@@ -2948,10 +2948,8 @@ const endings = new Map<string, () => void>();
     there by then is left as it was, and the reopen given up. */
 const REOPEN_WAIT = 20_000;
 
-/** How many times a terminal Claude Code session is pressed Ctrl+C to
-    quit, and how far apart: enough to stop a turn, clear what is typed and
-    quit, each press before the one that asks again lapses. */
-const QUIT_PRESSES = 5;
+/** How far apart the presses of Ctrl+C that quit a terminal are: each comes
+    before the one that asks again lapses. */
 const QUIT_GAP = 300;
 
 /** The run of a row has ended. True when a reopen stopped it, which then
@@ -3145,24 +3143,26 @@ function stopRun(session: Session, then: () => void): Promise<boolean> {
 }
 
 /**
- * Ends a terminal session's process for a reopen. Claude Code writes down
- * the mode it runs in as it shuts down, and a resume reads it back, so it
- * is quit as the user would quit it, with Ctrl+C a press at a time, rather
- * than killed: a kill on Windows leaves it no time to. One still there
- * after the presses is hung up on, and any other agent is at once.
+ * Ends a terminal session's process for a reopen. A harness that takes
+ * presses to quit writes down state as it shuts down, as Claude Code does
+ * the mode it runs in, which a resume reads back. It is quit as the user
+ * would quit it, with Ctrl+C a press at a time, enough to stop a turn,
+ * clear what is typed and quit, rather than killed: a kill on Windows
+ * leaves it no time to. One still there after the presses is hung up on,
+ * and any other is at once.
  */
 async function quitTerminal(session: Session, pty: string) {
   const key = session.key;
   // This reopen's own wait, so a press never reaches another's run.
   const ours = endings.get(key);
   const waiting = () => ours !== undefined && endings.get(key) === ours;
-  if (session.agent === "claude-code")
-    for (let press = 0; press < QUIT_PRESSES && waiting(); press++) {
-      await core()
-        .write(pty, "\x03")
-        .catch(() => {});
-      await new Promise((resolve) => setTimeout(resolve, QUIT_GAP));
-    }
+  const presses = capsOf(session.agent).quitPresses;
+  for (let press = 0; press < presses && waiting(); press++) {
+    await core()
+      .write(pty, "\x03")
+      .catch(() => {});
+    await new Promise((resolve) => setTimeout(resolve, QUIT_GAP));
+  }
   if (!waiting()) return;
   core()
     .kill(pty)
@@ -3352,8 +3352,8 @@ const BULLETS = [
   [0xe2, 0x97, 0x8f],
 ];
 
-/** Whether a chunk of a Claude Code terminal's output draws a turn's
-    bullet. */
+/** Whether a chunk of a terminal's output draws a turn's bullet, as Claude
+    Code draws it. */
 export function drawsTurn(bytes: Uint8Array): boolean {
   for (let at = 0; at + 2 < bytes.length; at++) {
     if (bytes[at] !== 0xe2) continue;

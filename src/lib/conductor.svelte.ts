@@ -170,17 +170,10 @@ export const WAKE_AFTER = 3000;
     message, and the most it waits after the first. */
 export const GATHER = 30_000;
 export const GATHER_MOST = 120_000;
-/** How long a starter has rested when its prompt cache has lapsed, by
-    agent, so a wake reads its whole conversation again at full price,
-    each a little short of the cache's lifetime: a Claude Code
-    conversation's cache lasts an hour, and Codex's, which it does not
-    record, is taken to last an hour too. A Claude Code starter that
-    another session started is told to keep its cache for STARTED_CACHE,
-    five minutes, so it is cold after COLD_AFTER_STARTED. A cold starter's
-    wake waits until nothing it started is at work, and at most COLD_MOST
-    after the first came to rest. */
-export const COLD_AFTER: Record<HarnessId, number> = { "claude-code": 58 * 60_000, codex: 58 * 60_000 };
-export const COLD_AFTER_STARTED = 4 * 60_000;
+/** The longest the wake of a cold starter waits after the first session it
+    started came to rest: until then it waits for nothing it started to be
+    at work, since each wake of a starter whose prompt cache has lapsed
+    reads its whole conversation again at full price. */
 export const COLD_MOST = 20 * 60_000;
 /** How long the user's keys in a starter's terminal have been still
     before the workbench types into it. */
@@ -2406,11 +2399,13 @@ function wakeNews(starter: Session): Session[] {
 }
 
 /** Whether a starter has rested long enough for its prompt cache to have
-    lapsed. */
+    lapsed, as its harness says how long that is, one another session
+    started among them. One whose harness says no time is never cold. */
 function cold(starter: Session, now: number): boolean {
-  const after =
-    starter.agent === "claude-code" && startedFor(starter.key) !== null ? COLD_AFTER_STARTED : COLD_AFTER[starter.agent];
-  return now - (restingSince.get(starter.key) ?? now) >= after;
+  const caps = capsOf(starter.agent);
+  const started = startedFor(starter.key) !== null ? caps.startedColdAfterMinutes : null;
+  const minutes = started ?? caps.coldAfterMinutes;
+  return minutes !== null && now - (restingSince.get(starter.key) ?? now) >= minutes * 60_000;
 }
 
 /**
@@ -3283,9 +3278,9 @@ function underFor(
  * same login and the same directory of the agent's own settings. The
  * session begins in the caller's mode, so it begins in no more than the
  * caller. A terminal's mode is known only once its hooks have said it, so
- * one whose hooks have not, or never say it, is asked about. A Codex terminal is
- * not compared: its hooks never say its mode, and Codex asks before
- * `start` itself in each of its modes but full access. Every other start
+ * one whose hooks have not, or never say it, is asked about. A terminal
+ * of a harness that asks before a start itself, as Codex does in each of its
+ * modes but full access, is not compared. Every other start
  * is asked about, an agent the workbench did not start, which has no
  * project of its own to the workbench, among them.
  */
@@ -3298,19 +3293,20 @@ function ownStart(request: Placed, project: string, agent: HarnessId, account: s
   return now !== null && fitMode(calling.agent, now, agent) !== null;
 }
 
-/** A Codex session in a terminal, whose mode the window does not compare
-    before a start. */
+/** A terminal whose harness asks the user itself before a start, whose mode
+    the window does not compare. */
 function uncompared(session: Session): boolean {
-  return session.kind !== "integrated" && session.agent === "codex";
+  return session.kind !== "integrated" && capsOf(session.agent).asksBeforeStart;
 }
 
 /** Whether the mode a terminal of `agent` was started in stands for its
     mode where nothing has said it since: one whose hooks report its mode,
-    until they do, and a Codex terminal, which is held to it as uncompared
-    says. Any other terminal's mode can be changed in it without the window
-    hearing, so it is not known. */
+    until they do, and one that is held to it as uncompared says. Any other
+    terminal's mode can be changed in it without the window hearing, so it
+    is not known. */
 function startModeStands(agent: HarnessId): boolean {
-  return capsOf(agent).reportsMode || agent === "codex";
+  const caps = capsOf(agent);
+  return caps.reportsMode || caps.asksBeforeStart;
 }
 
 /** Whether the window does not know the mode a session runs in: a
