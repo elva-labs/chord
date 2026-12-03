@@ -25,8 +25,6 @@ import {
   WAKE_AFTER,
   GATHER,
   GATHER_MOST,
-  COLD_AFTER,
-  COLD_AFTER_STARTED,
   COLD_MOST,
   wakeHeld,
   WAKE_QUIET,
@@ -138,6 +136,10 @@ import { agentOfRow, agentStartsAt, forgetAgentRow, ownStartsAt } from "$lib/ses
 import { agents } from "$lib/agents.svelte";
 import { HARNESS_DEFAULT } from "$lib/models";
 
+/** How long Claude Code rests before it is cold, and one another session
+    started. */
+const COLD = 58 * 60_000;
+const COLD_STARTED = 4 * 60_000;
 const A = "/home/ada/dev/one";
 const B = "/home/ada/dev/two";
 /** The line a listing ends the sessions that are over with. */
@@ -1899,6 +1901,24 @@ describe("a start in the caller's own project, held to what the caller may do", 
     expect(await asks({ project: A, harness: "telling" }, "caller-telling")).toBe(false);
   });
 
+  it("gives a start from a harness that says nothing of its mode the narrowest, and asks about it", async () => {
+    const modes = harnessDescriptor("claude-code")!.modes;
+    describeHarnesses([{ ...madeUp("unsaid", { heard: true }), modes }]);
+    const caller = create(A, null, "unsaid" as HarnessId, null);
+    started(caller.key, "pty-unsaid", "caller-unsaid");
+    caller.modeNamed = "acceptEdits";
+    const answering = handle(call("start", { project: A, prompt: "Fix it", harness: "unsaid" }, { session: "caller-unsaid" }));
+    await settle();
+    expect(conductor.asking).not.toBeNull();
+    allow();
+    await settle();
+    const row = forProject(A).at(-1)!;
+    expect(row.modeGiven).toBe("plan");
+    started(row.key, "pty-new", "sid-new");
+    flushSync();
+    await answering;
+  });
+
   it("starts a session on Antigravity CLI, whose turns are heard, named or last started in the project", async () => {
     const before = harnesses.installed;
     harnesses.installed = ["claude-code", "codex", "antigravity" as HarnessId];
@@ -3009,7 +3029,7 @@ describe("waking an idle starter", () => {
     const one = atWork("pty-1", "sid-1");
     const two = atWork("pty-2", "sid-2");
     atWork("pty-3", "sid-3");
-    await vi.advanceTimersByTimeAsync(COLD_AFTER["claude-code"]);
+    await vi.advanceTimersByTimeAsync(COLD);
     stops(one);
     await vi.advanceTimersByTimeAsync(GATHER_MOST * 2);
     expect(typedInto("pty-0")).toBe("");
@@ -3022,6 +3042,19 @@ describe("waking an idle starter", () => {
     expect(typedInto("pty-0")).toContain("Session sid-2 stopped working.");
   });
 
+  it("never takes a starter of a harness that says no cache lifetime for cold", async () => {
+    const starter = create(A, null, describeMadeUp("uncached"), null);
+    started(starter.key, "pty-0", "caller-1");
+    exact("caller-1", "prompt");
+    exact("caller-1", "stop");
+    flushSync();
+    const one = atWork("pty-1", "sid-1");
+    atWork("pty-2", "sid-2");
+    await vi.advanceTimersByTimeAsync(COLD * 2);
+    stops(one);
+    expect(wakeHeld(starter)).toBe("gathering");
+  });
+
   it("takes a Claude Code starter another session started for cold once its five-minute cache has lapsed", async () => {
     const starter = own(A, "pty-0", "caller-1");
     exact("caller-1", "prompt");
@@ -3029,7 +3062,7 @@ describe("waking an idle starter", () => {
     flushSync();
     const one = atWork("pty-1", "sid-1");
     atWork("pty-2", "sid-2");
-    await vi.advanceTimersByTimeAsync(COLD_AFTER_STARTED);
+    await vi.advanceTimersByTimeAsync(COLD_STARTED);
     stops(one);
     await vi.advanceTimersByTimeAsync(GATHER_MOST * 2);
     expect(typedInto("pty-0")).toBe("");
@@ -3039,7 +3072,7 @@ describe("waking an idle starter", () => {
     const mine = idleStarter("caller-9", "pty-9");
     const three = atWork("pty-3", "sid-3", "caller-9");
     atWork("pty-4", "sid-4", "caller-9");
-    await vi.advanceTimersByTimeAsync(COLD_AFTER_STARTED);
+    await vi.advanceTimersByTimeAsync(COLD_STARTED);
     stops(three);
     expect(wakeHeld(mine)).toBe("gathering");
   });
@@ -3048,7 +3081,7 @@ describe("waking an idle starter", () => {
     idleStarter();
     const one = atWork("pty-1", "sid-1");
     const two = atWork("pty-2", "sid-2");
-    await vi.advanceTimersByTimeAsync(COLD_AFTER["claude-code"]);
+    await vi.advanceTimersByTimeAsync(COLD);
     stops(one);
     await vi.advanceTimersByTimeAsync(5 * 60_000);
     expect(typedInto("pty-0")).toBe("");
@@ -3064,7 +3097,7 @@ describe("waking an idle starter", () => {
     const ending = atWork("pty-2", "sid-2");
     atWork("pty-3", "sid-3");
     flushSync();
-    await vi.advanceTimersByTimeAsync(COLD_AFTER["claude-code"]);
+    await vi.advanceTimersByTimeAsync(COLD);
     exact("sid-1", "failed", "You've hit your 5-hour limit · resets 4pm (Europe/Stockholm)", false, {
       error: "rate_limit",
     });
@@ -3080,7 +3113,7 @@ describe("waking an idle starter", () => {
     exact("caller-1", "prompt");
     exact("caller-1", "stop");
     flushSync();
-    await vi.advanceTimersByTimeAsync(COLD_AFTER["claude-code"]);
+    await vi.advanceTimersByTimeAsync(COLD);
     ending.status = "exited";
     flushSync();
     await wakeGoes();
@@ -3094,7 +3127,7 @@ describe("waking an idle starter", () => {
     exact("sid-1", "prompt");
     exact("sid-2", "prompt");
     flushSync();
-    await vi.advanceTimersByTimeAsync(COLD_AFTER["claude-code"]);
+    await vi.advanceTimersByTimeAsync(COLD);
     exact("sid-1", "stop", "Fixed");
     flushSync();
     expect(wakeHeld(byId("caller-1")!)).toBe("cold");
@@ -6946,7 +6979,7 @@ describe("a session the user closed or the app lost", () => {
     flushSync();
     kid.working = false;
     flushSync();
-    await vi.advanceTimersByTimeAsync(WAKE_AFTER + COLD_AFTER["claude-code"]);
+    await vi.advanceTimersByTimeAsync(WAKE_AFTER + COLD);
     expect(caller.status).toBe("dormant");
     expect(written).toEqual([]);
     // Up again, it has the rest to hear.
