@@ -320,6 +320,15 @@ struct UsageTranscriptParams {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct SignInParams {
+    id: String,
+    agent: String,
+    #[serde(default)]
+    config_dir: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct IntegratedTrustParams {
     agent: String,
     project: PathBuf,
@@ -816,6 +825,15 @@ pub fn dispatch(
                 p.config_dir.as_deref(),
             )?;
             Ok(Value::Null)
+        }
+        "sign_in" => {
+            let p: SignInParams = parse(params)?;
+            let outcome = core.sign_in(&p.id, &p.agent, p.config_dir.as_deref())?;
+            serde_json::to_value(outcome).map_err(|e| e.to_string())
+        }
+        "sign_in_cancel" => {
+            let p: IdParams = parse(params)?;
+            Ok(Value::Bool(core.sign_in_cancel(&p.id)))
         }
         "integrated_send" => {
             let p: IntegratedSendParams = parse(params)?;

@@ -209,6 +209,13 @@ pub struct Harness {
     pub default_dir: &'static str,
     /// The command that signs in to it in a terminal.
     pub sign_in: &'static str,
+    /// The arguments to its binary that sign an account in with no
+    /// terminal, through the browser. Empty for a harness that signs in
+    /// only from its own prompt.
+    pub login: &'static [&'static str],
+    /// The arguments to its binary that end with success when the account
+    /// is signed in, and fail when it is not.
+    pub login_status: &'static [&'static str],
     pub caps: Caps,
     /// Its permission modes, in the order its menus offer them.
     pub modes: &'static [PermissionMode],
@@ -1344,7 +1351,9 @@ pub static CLAUDE_CODE_HARNESS: Harness = Harness {
     binary: "claude",
     dir_var: CLAUDE_CONFIG_VAR,
     default_dir: ".claude",
-    sign_in: "claude",
+    sign_in: "claude auth login",
+    login: &["auth", "login"],
+    login_status: &["auth", "status"],
     caps: Caps {
         resumable: true,
         titles: true,
@@ -1589,6 +1598,8 @@ pub static CODEX_HARNESS: Harness = Harness {
     dir_var: CODEX_HOME_VAR,
     default_dir: ".codex",
     sign_in: "codex login",
+    login: &["login"],
+    login_status: &["login", "status"],
     caps: Caps {
         resumable: true,
         titles: true,
@@ -1761,6 +1772,8 @@ pub(crate) static MADE_UP_HARNESS: Harness = Harness {
     dir_var: "GEMINI_CLI_HOME",
     default_dir: ".gemini",
     sign_in: "gemini",
+    login: &[],
+    login_status: &[],
     caps: Caps {
         resumable: true,
         acp: true,

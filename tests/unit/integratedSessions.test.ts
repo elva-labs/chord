@@ -4,6 +4,7 @@ import { madeUp } from "../madeUpHarness";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   answer,
+  cancelSignIn,
   compact,
   configure,
   conversationOf,
@@ -27,6 +28,8 @@ import {
   send,
   sendNow,
   sendNowBlocked,
+  signIn,
+  startAgain,
   onTheirWay,
   stopCommand,
   takeBack,
@@ -130,6 +133,8 @@ async function install(options: FakeIntegratedOptions = {}) {
   (window as unknown as { __CHORD_CORE__: unknown }).__CHORD_CORE__ = {
     integratedStart: async (start: Parameters<FakeIntegrated["start"]>[0]) => fake.start(start),
     integratedTrust: async (trusted: Parameters<FakeIntegrated["trust"]>[0]) => fake.trust(trusted),
+    signIn: (options: Parameters<FakeIntegrated["signIn"]>[0]) => fake.signIn(options),
+    signInCancel: async (id: string) => fake.signInCancel(id),
     integratedSend: async (
       id: string,
       message: string,
@@ -2152,6 +2157,44 @@ describe("an integrated session behind its row", () => {
     fake.stop(other.handle);
     await settled();
     expect(other.session.status).toBe("exited");
+  });
+
+  it("signs in with the agent's own command, then stops the run it could not use and starts again", async () => {
+    const { session, handle } = await started();
+    fake.emit(handle, { type: "error", kind: "notLoggedIn", message: "Not logged in" });
+    const link = linkFor(session.key);
+    const signing = signIn(session.key);
+    expect(link.signIn.phase).toBe("waiting");
+    expect(fake.calls.at(-1)).toMatchObject({ method: "signIn", options: { agent: "claude-code" } });
+    fake.signedIn();
+    await signing;
+    expect(link.signIn.phase).toBe("out");
+    expect(fake.calls.map((call) => call.method)).toEqual(["start", "signIn", "stop", "start"]);
+    expect(conversationOf(session.key).notLoggedIn).toBe(false);
+    expect(handleOf(session.key)).not.toBe(handle);
+  });
+
+  it("keeps why a sign-in failed, and goes back to signed out when one is cancelled", async () => {
+    const { session, handle } = await started();
+    fake.emit(handle, { type: "error", kind: "notLoggedIn", message: "Not logged in" });
+    const link = linkFor(session.key);
+    const failing = signIn(session.key);
+    fake.signedIn(undefined, { outcome: "failed", reason: "Error: port 1455 is in use" });
+    await failing;
+    expect(link.signIn).toEqual({ phase: "failed", reason: "Error: port 1455 is in use" });
+    const cancelled = signIn(session.key);
+    cancelSignIn(session.key);
+    await cancelled;
+    expect(link.signIn).toEqual({ phase: "out" });
+    expect(fake.calls.map((call) => call.method)).toEqual(["start", "signIn", "signIn", "signInCancel"]);
+    expect(handleOf(session.key)).toBe(handle);
+  });
+
+  it("starts again once asked, for an account signed in some other way", async () => {
+    const { session, handle } = await started();
+    fake.emit(handle, { type: "error", kind: "notLoggedIn", message: "Not logged in" });
+    await startAgain(session.key);
+    expect(fake.calls.map((call) => call.method)).toEqual(["start", "stop", "start"]);
   });
 
   it("fails with the core's reason when the start fails otherwise", async () => {

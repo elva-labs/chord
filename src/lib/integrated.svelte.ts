@@ -46,6 +46,7 @@ import {
   type IntegratedState,
   type Joining,
   type PermissionChoice,
+  type SignInOutcome,
 } from "$lib/core";
 import { Conversation, type Command, type Message, type Part, type Ready } from "$lib/conversation.svelte";
 import { earlierAtStart, layEarlier, runFrom } from "$lib/earlier";
@@ -163,6 +164,14 @@ export interface QuestionDraft {
   own: string[];
 }
 
+/** Where a sign-in the user asked for stands: none running, one waiting
+    on the browser under the id the core knows it by, or one that failed,
+    with why. */
+export type SignInState =
+  | { phase: "out" }
+  | { phase: "waiting"; id: string }
+  | { phase: "failed"; reason: string };
+
 /** What runs behind one row. */
 export class Link {
   /** The core's id for the session, while it runs. */
@@ -172,6 +181,8 @@ export class Link {
   untrusted = $state(false);
   /** A start, a trust or an attach is on its way. */
   busy = $state(false);
+  /** The sign-in the not-signed-in card runs. */
+  signIn = $state<SignInState>({ phase: "out" });
   /** What the user is writing, kept while another session is on screen. */
   draft = $state("");
   /** The images going with it. */
@@ -1303,6 +1314,62 @@ export async function trust(key: string): Promise<void> {
   link.untrusted = false;
   again(session);
   await launch(key);
+}
+
+/** Runs the agent's own sign-in for the session's account, which opens
+    the browser, and once the agent says the account is signed in, starts
+    the session again by itself. A sign-in that fails says why. */
+export async function signIn(key: string): Promise<void> {
+  const session = byKey(key);
+  if (session === null || session.kind !== "integrated") return;
+  const link = linkFor(key);
+  if (link.signIn.phase === "waiting") return;
+  const id = crypto.randomUUID();
+  link.signIn = { phase: "waiting", id };
+  let outcome: SignInOutcome;
+  try {
+    outcome = await core().signIn({ id, agent: session.agent, configDir: dirFor(session.account, session.agent) });
+  } catch (error) {
+    outcome = { outcome: "failed", reason: message(error) };
+  }
+  // A sign-in cancelled, or another begun, has the card already.
+  if (link.signIn.phase !== "waiting" || link.signIn.id !== id) return;
+  if (outcome.outcome === "failed") {
+    link.signIn = { phase: "failed", reason: outcome.reason };
+    return;
+  }
+  link.signIn = { phase: "out" };
+  if (outcome.outcome === "signedIn") await startAgain(key);
+}
+
+/** Cancels the sign-in the card runs, which ends the agent's command. */
+export function cancelSignIn(key: string) {
+  const link = links.get(key);
+  if (link === undefined || link.signIn.phase !== "waiting") return;
+  const id = link.signIn.id;
+  link.signIn = { phase: "out" };
+  core()
+    .signInCancel(id)
+    .catch(() => {});
+}
+
+/** Starts a session that is not signed in again, on its own
+    conversation: a run still up under the account it could not use is
+    stopped first. */
+export async function startAgain(key: string): Promise<void> {
+  const link = links.get(key);
+  if (link === undefined || link.busy) return;
+  link.signIn = { phase: "out" };
+  const handle = link.handle;
+  if (handle !== null) {
+    link.handle = null;
+    byHandle.delete(handle);
+    stopped.add(handle);
+    core()
+      .integratedStop(handle)
+      .catch(() => {});
+  }
+  await resume(key);
 }
 
 /** Starts a row that ended or failed again, resuming its conversation when

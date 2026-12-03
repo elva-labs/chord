@@ -1420,8 +1420,24 @@ message that is not a slash command, as [names](#names) describes.
 Before a session can run it may need the user. In a folder the harness has
 not been told to trust, the pane asks whether to trust it, and on a yes the
 trust is recorded where the harness's own question records it and the session
-starts. Under an account that is not signed in, the pane says so and gives
-the command to sign in with in a terminal; Chord never signs in. A
+starts. Under an account that is not signed in, the pane says so, naming
+the account where it is one of the user's own, and offers Sign in, which
+runs the agent's own sign-in command for that account: `claude auth login`
+or `codex login`, with the account's directory, which opens the browser.
+While it runs the pane waits on the browser and offers Cancel, which ends
+the command; one still running after ten minutes ends as failed. Once the
+command ends, the agent's own status command says whether the account is
+signed in, and when it is, the session starts by itself. A sign-in that
+fails says why, with the agent's last words where it gave some, and gives
+the command to run in a terminal instead, which a button copies. Try again
+starts the session again for an account signed in some other way.
+Antigravity CLI signs in only from its own prompt, the same for every
+account, so its pane offers Open in a terminal, which runs `agy` in a
+terminal of the session's; once that terminal closes, the session starts
+again. A session on another machine is never signed in from this one,
+since the browser would open there, so its pane gives only the command.
+Chord never signs in unasked and never holds the credentials: the agent
+writes them into the account's directory itself. A
 session that ended or could not start says why, and Resume starts it again
 on the same conversation, the thread drawn so far staying above what comes,
 with a quiet line saying when it resumed. One that could not start because

@@ -1252,7 +1252,7 @@ fn signed_out(account: &Value) -> bool {
 }
 
 const NOT_LOGGED_IN: &str =
-    "This account is not signed in to Claude Code. Run claude in a terminal and sign in with /login.";
+    "This account is not signed in to Claude Code. Run claude auth login in a terminal to sign in.";
 
 impl Stream {
     fn new(session: &str, model: Option<&str>, mode: Option<&str>, effort: Option<&str>) -> Self {

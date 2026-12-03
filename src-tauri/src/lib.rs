@@ -317,6 +317,26 @@ async fn integrated_trust(
     .await
 }
 
+/// Signs an account in to an agent on this machine with the agent's own
+/// sign-in command, which opens the browser here. A session on another
+/// machine is never signed in from this one: its browser would open there.
+#[tauri::command]
+async fn sign_in(
+    core: State<'_, Arc<Core>>,
+    id: String,
+    agent: String,
+    config_dir: Option<String>,
+) -> Result<chord_core::sign_in::Outcome, String> {
+    let core = Arc::clone(&core);
+    blocking(move || core.sign_in(&id, &agent, config_dir.as_deref())).await
+}
+
+/// Cancels a sign-in running on this machine.
+#[tauri::command]
+fn sign_in_cancel(core: State<'_, Arc<Core>>, id: String) -> bool {
+    core.sign_in_cancel(&id)
+}
+
 #[tauri::command]
 async fn integrated_send(
     core: State<'_, Arc<Core>>,
@@ -3258,6 +3278,8 @@ pub fn run() {
             pty_stop_process,
             integrated_start,
             integrated_trust,
+            sign_in,
+            sign_in_cancel,
             integrated_send,
             integrated_interrupt,
             integrated_send_now,

@@ -199,6 +199,8 @@ test("reaches the sign-in card's button by Tab, and Resume once a session ends",
   await agent(page, `f.emit("${H}", { type: "error", kind: "notLoggedIn", message: "Not logged in" }); f.end("${H}", false);`);
   await expect(page.locator("[data-testid='login-gate'] .card")).toBeFocused();
   await page.keyboard.press("Tab");
+  expect(await focused(page)).toBe("login-sign-in");
+  await page.keyboard.press("Tab");
   expect(await focused(page)).toBe("login-retry");
   await page.keyboard.press("Enter");
   await expect(page.getByTestId("login-gate")).toHaveCount(0);

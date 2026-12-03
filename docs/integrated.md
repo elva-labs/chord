@@ -61,8 +61,10 @@ captured once, without the variables that mark a process as running inside
 another Claude Code session. The account's configuration directory is set
 when the session runs under an account of the user's own. Nothing that
 signs in is passed: no token and no key. A session under an account that is
-not signed in says so as an error, and the user signs in by running `claude`
-in a terminal; Chord never drives a sign-in.
+not signed in says so as an error, and the user signs in from the pane,
+which runs `claude auth login` for the account, or by running it in a
+terminal. Chord never signs in unasked and never holds the credentials; see
+[sessions in Chord](reference/sessions.md#sessions-in-chord).
 
 A session that follows a workflow is started as a terminal one is, with
 the same flags: its subagent tools disallowed where the workflow delegates
@@ -177,7 +179,7 @@ first call. See [who is calling](orchestrator.md#who-is-calling).
 
 The account is the home Codex reads from `CODEX_HOME`. An account that
 needs an OpenAI login and has none says so with the same error as for
-Claude Code, and the user signs in by running `codex login` in a terminal.
+Claude Code, and the user signs in the same way, with `codex login`.
 A message sent all the same starts a turn, which Codex retries for some
 seconds and then ends as failed, saying why. A Codex older than the oldest
 version Chord speaks to, one that refuses the introduction, and a

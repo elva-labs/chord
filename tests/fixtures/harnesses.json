@@ -6,7 +6,9 @@
     "binary": "claude",
     "dirVar": "CLAUDE_CONFIG_DIR",
     "defaultDir": ".claude",
-    "signIn": "claude",
+    "signIn": "claude auth login",
+    "login": ["auth", "login"],
+    "loginStatus": ["auth", "status"],
     "caps": {
       "resumable": true,
       "titles": true,
@@ -111,6 +113,8 @@
     "dirVar": "CODEX_HOME",
     "defaultDir": ".codex",
     "signIn": "codex login",
+    "login": ["login"],
+    "loginStatus": ["login", "status"],
     "caps": {
       "resumable": true,
       "titles": true,
@@ -198,6 +202,8 @@
     "dirVar": "",
     "defaultDir": ".gemini",
     "signIn": "agy",
+    "login": [],
+    "loginStatus": [],
     "caps": {
       "resumable": true,
       "titles": true,
