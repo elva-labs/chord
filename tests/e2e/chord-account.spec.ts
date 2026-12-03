@@ -253,6 +253,10 @@ test.describe("the Chord account page", () => {
 
   test("says a machine without the keys is not set up here", async ({ page }) => {
     await setOverview(page, signedIn({ keys: "notHere", sync: { state: "off" } }));
+    // A sign-in that ends without the keys opens setting up by itself once.
+    await expect(page.getByTestId("account-set-up")).toBeVisible();
+    await page.getByTestId("set-up-cancel").click();
+    await expect(page.getByTestId("set-up-scrim")).toHaveCount(0);
     await openPage(page);
     await expect(page.getByTestId("chord-account-state")).toHaveText("Not set up on this machine");
     await expect(page.getByTestId("chord-account-more")).toBeVisible();

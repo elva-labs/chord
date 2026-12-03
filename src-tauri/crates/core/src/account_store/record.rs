@@ -10,7 +10,7 @@
 use sha2::{Digest, Sha256};
 use zeroize::{Zeroize, Zeroizing};
 
-use super::account::{Account, PendingKeys, Profile, RetiredKeys, Tokens};
+use super::account::{Account, PendingKeys, PendingRotation, Profile, RetiredKeys, Tokens};
 use super::pairings::{Approvals, StartedPairings};
 use crate::account_crypto::device::DeviceKeys;
 use crate::account_crypto::key::AccountKey;
@@ -68,6 +68,14 @@ mod tag {
     /// The display name of the profile, beside [`PROFILE`]. Absent for
     /// none.
     pub const PROFILE_NAME: u8 = 18;
+    /// A new account key made here and not yet known to be the account's:
+    /// the key, the new epoch and its key, a count of the devices left out
+    /// (u32) followed by their ids, and the request's body. Absent for
+    /// none.
+    pub const PENDING_ROTATION: u8 = 19;
+    /// The epoch (u32) records are still to be written again under after
+    /// a new key made here. Absent for none.
+    pub const REWRITE: u8 = 20;
 }
 
 /// The length of a retired entry before its epoch keys.
@@ -288,6 +296,24 @@ pub(super) fn encode_account(account: &Account) -> Zeroizing<Vec<u8>> {
         value.extend_from_slice(pending.device.as_bytes());
         fields.push((tag::PENDING_KEYS, value));
     }
+    if let Some(rotation) = &account.pending_rotation {
+        let count = u32::try_from(rotation.left_out.len()).expect("devices fit in a u32 count");
+        let mut value = Zeroizing::new(Vec::with_capacity(
+            56 + 16 * rotation.left_out.len() + rotation.request.len(),
+        ));
+        value.extend_from_slice(rotation.key.as_bytes());
+        value.extend_from_slice(&rotation.epoch_key.epoch().to_be_bytes());
+        value.extend_from_slice(rotation.epoch_key.as_bytes());
+        value.extend_from_slice(&count.to_be_bytes());
+        for device in &rotation.left_out {
+            value.extend_from_slice(device.as_bytes());
+        }
+        value.extend_from_slice(&rotation.request);
+        fields.push((tag::PENDING_ROTATION, value));
+    }
+    if let Some(epoch) = account.rewrite {
+        fields.push((tag::REWRITE, secret(&epoch.to_be_bytes())));
+    }
     if let Some(pending) = &account.pending_device {
         let (dsk, dxk) = pending.keys.secret_bytes();
         let mut bytes = Zeroizing::new(Vec::with_capacity(80));
@@ -451,6 +477,31 @@ pub(super) fn decode_account(expected: &Id, bytes: &[u8]) -> Result<Account, Unr
                 account.approvals = Approvals::from_bytes(value).ok_or(Unreadable::Corrupt)?;
             }
             tag::RETIRED => account.retired = decode_retired(value)?,
+            tag::PENDING_ROTATION => {
+                let mut rest = value;
+                let key = AccountKey::from_bytes(&mut array::<16>(take(&mut rest, 16)?)?);
+                let epoch = take_u32(&mut rest)?;
+                let epoch_key =
+                    EpochKey::from_bytes(epoch, &mut array::<32>(take(&mut rest, 32)?)?);
+                let count = take_u32(&mut rest)? as usize;
+                let ids = take(&mut rest, count.checked_mul(16).ok_or(Unreadable::Corrupt)?)?;
+                let left_out = ids
+                    .as_chunks::<16>()
+                    .0
+                    .iter()
+                    .map(|id| Id::from(*id))
+                    .collect();
+                if rest.is_empty() {
+                    return Err(Unreadable::Corrupt);
+                }
+                account.pending_rotation = Some(PendingRotation {
+                    key,
+                    epoch_key,
+                    left_out,
+                    request: rest.to_vec(),
+                });
+            }
+            tag::REWRITE => account.rewrite = Some(u32::from_be_bytes(array(value)?)),
             tag::SUPERSEDED => {
                 let (ids, rest) = value.as_chunks::<16>();
                 if !rest.is_empty() {

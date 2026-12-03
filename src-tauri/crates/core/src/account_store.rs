@@ -40,7 +40,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use zeroize::Zeroizing;
 
 pub(crate) use account::PendingDevice;
-pub use account::{Account, PendingKeys, Profile, RetiredKeys, Tokens};
+pub use account::{Account, PendingKeys, PendingRotation, Profile, RetiredKeys, Tokens};
 pub use keychain::{Keychain, KeychainError};
 
 use crate::account_crypto::rotation::ChainEnd;
@@ -183,6 +183,11 @@ struct Held<'a> {
 }
 
 impl AccountStore {
+    /// The folder the store keeps its files in, which names it.
+    pub(crate) fn home(&self) -> &Path {
+        &self.shared.home
+    }
+
     /// A store over `keychain`, whose calls lock a file in the app's folder
     /// under `home`.
     pub fn new(keychain: impl Keychain + 'static, home: &Path) -> Self {

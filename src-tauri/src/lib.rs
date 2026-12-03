@@ -8,6 +8,7 @@
 //! the one that paints the window, and a `git status` on a large tree or a
 //! slow `.zshrc` would freeze the UI for as long as it took.
 
+mod account_key;
 mod browser;
 mod browser_keys;
 mod browser_page;
@@ -2602,6 +2603,131 @@ async fn account_met_dismiss(
     blocking(move || value(core.account()?.dismiss_met(&kind, &id)?)).await
 }
 
+/// The account key, once the operating system's check of who is at the
+/// machine passed; null when it did not.
+#[tauri::command]
+async fn account_key_show(core: State<'_, Arc<Core>>) -> Result<Option<String>, String> {
+    let core = Arc::clone(&core);
+    blocking(move || account_key::show(core.account()?, false)).await
+}
+
+/// The account key made here while it waits to be shown, once the
+/// operating system's check passed; null when it did not, or once the
+/// user has kept it.
+#[tauri::command]
+async fn account_key_first_show(core: State<'_, Arc<Core>>) -> Result<Option<String>, String> {
+    let core = Arc::clone(&core);
+    blocking(move || account_key::show(core.account()?, true)).await
+}
+
+/// Saves the account key to a file the user picks; with `first`, only the
+/// key made here while it waits to be shown. Answers whether it was saved.
+#[tauri::command]
+async fn account_key_save(
+    app: AppHandle,
+    core: State<'_, Arc<Core>>,
+    first: bool,
+) -> Result<bool, String> {
+    let core = Arc::clone(&core);
+    blocking(move || account_key::save(&app, core.account()?, first)).await
+}
+
+/// Puts the shown account key on the clipboard, concealed where the
+/// system can say so.
+#[tauri::command]
+async fn account_key_copy(app: AppHandle, core: State<'_, Arc<Core>>) -> Result<bool, String> {
+    let core = Arc::clone(&core);
+    blocking(move || account_key::copy(&app, core.account()?)).await
+}
+
+/// Takes the copied account key off the clipboard if it is still there.
+#[tauri::command]
+async fn account_key_copy_end(app: AppHandle) -> Result<(), String> {
+    blocking(move || account_key::end_copy(&app, None)).await
+}
+
+#[tauri::command]
+async fn account_key_kept(core: State<'_, Arc<Core>>) -> Result<Value, String> {
+    let core = Arc::clone(&core);
+    blocking(move || value(core.account()?.key_kept()?)).await
+}
+
+#[tauri::command]
+async fn account_join_key(core: State<'_, Arc<Core>>, key: String) -> Result<Value, String> {
+    let core = Arc::clone(&core);
+    blocking(move || {
+        let key = zeroize::Zeroizing::new(key);
+        value(core.account()?.join_with_key(&key)?)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn account_pair_start(core: State<'_, Arc<Core>>) -> Result<Value, String> {
+    let core = Arc::clone(&core);
+    blocking(move || value(core.account()?.pair_start()?)).await
+}
+
+#[tauri::command]
+async fn account_pair_cancel(core: State<'_, Arc<Core>>) -> Result<Value, String> {
+    let core = Arc::clone(&core);
+    blocking(move || value(core.account()?.pair_cancel())).await
+}
+
+/// "I have lost my key": starts the account again from this machine.
+#[tauri::command]
+async fn account_reset(core: State<'_, Arc<Core>>) -> Result<Value, String> {
+    let core = Arc::clone(&core);
+    blocking(move || value(core.account()?.reset_account()?)).await
+}
+
+#[tauri::command]
+async fn account_request_approve(
+    core: State<'_, Arc<Core>>,
+    pairing: String,
+    code: String,
+) -> Result<Value, String> {
+    let core = Arc::clone(&core);
+    blocking(move || {
+        let code = zeroize::Zeroizing::new(code);
+        value(core.account()?.approve_request(&pairing, &code)?)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn account_request_not_me(
+    core: State<'_, Arc<Core>>,
+    pairing: String,
+) -> Result<Value, String> {
+    let core = Arc::clone(&core);
+    blocking(move || value(core.account()?.not_me(&pairing)?)).await
+}
+
+#[tauri::command]
+async fn account_answer_dismiss(
+    core: State<'_, Arc<Core>>,
+    pairing: String,
+) -> Result<Value, String> {
+    let core = Arc::clone(&core);
+    blocking(move || value(core.account()?.dismiss_answer(&pairing))).await
+}
+
+#[tauri::command]
+async fn account_new_key_plan(core: State<'_, Arc<Core>>) -> Result<Value, String> {
+    let core = Arc::clone(&core);
+    blocking(move || value(core.account()?.new_key_plan()?)).await
+}
+
+#[tauri::command]
+async fn account_new_key_make(
+    core: State<'_, Arc<Core>>,
+    take_out: Vec<String>,
+) -> Result<Value, String> {
+    let core = Arc::clone(&core);
+    blocking(move || value(core.account()?.new_key_make(&take_out)?)).await
+}
+
 /// The plugin sources on this machine, with their plugins and states.
 #[tauri::command]
 async fn plugin_sources(core: State<'_, Arc<Core>>) -> Result<Value, String> {
@@ -3152,6 +3278,21 @@ pub fn run() {
             account_decline,
             account_reopen,
             account_met_dismiss,
+            account_key_show,
+            account_key_first_show,
+            account_key_save,
+            account_key_copy,
+            account_key_copy_end,
+            account_key_kept,
+            account_join_key,
+            account_pair_start,
+            account_pair_cancel,
+            account_reset,
+            account_request_approve,
+            account_request_not_me,
+            account_answer_dismiss,
+            account_new_key_plan,
+            account_new_key_make,
             plugin_sources,
             plugin_add,
             plugin_fetch,

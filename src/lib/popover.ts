@@ -11,7 +11,9 @@
  * not move the keyboard on every platform, so the popover cannot count on
  * having it. The keyboard goes back to the control when it was in the
  * popover, and stays where it was otherwise. A key that is part of a
- * composition is left alone.
+ * composition is left alone. A popover that opened by itself, without the
+ * keyboard, can leave Escape to whatever has the keyboard until the
+ * keyboard comes into it.
  */
 export function putAway(options: {
   /** The control and its popover: a press in any of them leaves it open. */
@@ -19,12 +21,15 @@ export function putAway(options: {
   close: () => void;
   /** Where the keyboard goes when it was in the popover. */
   control: () => HTMLElement | null | undefined;
+  /** Whether Escape puts the popover away now; always when not given. */
+  takesEscape?: () => boolean;
 }): () => void {
   const within = (node: Node | null) =>
     node !== null && options.inside().some((part) => part?.contains(node) ?? false);
 
   const key = (event: KeyboardEvent) => {
     if (event.key !== "Escape" || event.isComposing) return;
+    if (options.takesEscape !== undefined && !options.takesEscape()) return;
     event.preventDefault();
     event.stopImmediatePropagation();
     const had = within(document.activeElement);

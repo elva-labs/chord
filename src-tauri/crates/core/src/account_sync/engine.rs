@@ -70,6 +70,14 @@
 //! the position moves past it, and nothing is written until the machine
 //! holds the new keys: see [`Error::NewKeys`].
 //!
+//! # After a new account key
+//!
+//! The machine that made a new key writes every record sealed under an
+//! older epoch again under the new one, as an ordinary write naming the
+//! version it replaces: see [`Engine::rewrite`]. The keychain holds the
+//! mark that asks for it from the save that takes the new key until a
+//! whole listing finds nothing left, so a restart goes on where it was.
+//!
 //! # Stopping
 //!
 //! [`Engine::halt`] makes a reading of the feed stop between pages and a
@@ -79,8 +87,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use serde_json::{Map, Value};
 
@@ -336,10 +344,26 @@ pub struct Engine {
     api: Arc<Api>,
     pub(super) local: Arc<dyn Local>,
     halted: AtomicBool,
+    /// How many `pairing` changes the feed has carried since the engine
+    /// was made, for the service to read the pairings when it moves.
+    pairing_changes: AtomicU64,
     /// Held through setting up the records, by the runner's start and the
     /// user's choice alike, so the runner does not finish a setup a
     /// choice is in the middle of.
     pub(super) setting_up: Mutex<()>,
+    /// Where the rewrite goes on from in the next pass, once a pass read
+    /// its most pages.
+    rewriting: Mutex<Option<Rewriting>>,
+}
+
+/// A rewrite part way through the listing.
+struct Rewriting {
+    /// The epoch the keychain's mark names.
+    marked: u32,
+    /// The cursor of the next page.
+    after: String,
+    /// Whether every record listed so far was written or left for good.
+    done: bool,
 }
 
 impl fmt::Debug for Engine {
@@ -798,8 +822,17 @@ impl Engine {
             api,
             local,
             halted: AtomicBool::new(false),
+            pairing_changes: AtomicU64::new(0),
             setting_up: Mutex::new(()),
+            rewriting: Mutex::new(None),
         }
+    }
+
+    /// How many `pairing` changes the feed has carried since the engine
+    /// was made. A machine asking to join, or a pairing moving on, moves
+    /// it.
+    pub fn pairing_changes(&self) -> u64 {
+        self.pairing_changes.load(Ordering::SeqCst)
     }
 
     /// Makes the engine's reading and writing stop at the next page or
@@ -1002,6 +1035,136 @@ impl Engine {
         match failed {
             Some(error) => Err(error),
             None => Ok(written),
+        }
+    }
+
+    /// Writes every record sealed under an epoch older than the newest
+    /// again, sealed under the newest, while the keychain says a new key
+    /// made here leaves records to write again. Each is written as it is,
+    /// whatever its kind or schema, naming the version it replaces; one
+    /// written meanwhile elsewhere is left to the next pass, and one that
+    /// does not open or is refused for good is left as it is. A pass reads
+    /// at most `MOST_PAGES * 16` pages, and the next pass goes on from the
+    /// page after. Once a whole listing leaves none to write, the
+    /// keychain's mark is cleared, so that a run cut short goes on after a
+    /// restart. Transcript segments
+    /// and assets stay on their epoch. Answers whether it is done.
+    pub fn rewrite(&self) -> Result<bool, Error> {
+        let Some(marked) = self
+            .store
+            .account(&self.account)?
+            .and_then(|record| record.rewrite())
+        else {
+            return Ok(true);
+        };
+        let keys = self.keys_for_writing()?;
+        let newest = keys.latest().epoch();
+        let rewriting = || {
+            self.rewriting
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+        };
+        let went = rewriting()
+            .as_ref()
+            .filter(|went| went.marked == marked)
+            .map(|went| (Some(went.after.clone()), went.done));
+        let (mut after, mut done) = went.unwrap_or((None, newest >= marked));
+        let mut whole = false;
+        for _ in 0..MOST_PAGES * 16 {
+            self.go_on()?;
+            let page = self.api.records(None, after.as_deref())?;
+            for record in page.records {
+                match self.write_again(&keys, &record)? {
+                    Again::Written | Again::Left => {}
+                    Again::Later => done = false,
+                }
+            }
+            let Some(next) = page.next else {
+                whole = true;
+                break;
+            };
+            *rewriting() = Some(Rewriting {
+                marked,
+                after: next.clone(),
+                done,
+            });
+            after = Some(next);
+        }
+        if !whole {
+            return Ok(false);
+        }
+        *rewriting() = None;
+        if !done {
+            return Ok(false);
+        }
+        self.store.update_waiting(&self.account, |record| {
+            if record.rewrite() != Some(marked) {
+                return Ok::<_, account_store::Error>(account_store::Change::Leave(()));
+            }
+            record.set_rewrite(None);
+            Ok(account_store::Change::Save(()))
+        })?;
+        Ok(true)
+    }
+
+    /// Writes `record` again under the newest of `keys` when it is sealed
+    /// under an older epoch.
+    fn write_again(&self, keys: &EpochKeys, record: &Record) -> Result<Again, Error> {
+        let Some(envelope) = record.body.as_ref().filter(|_| !record.deleted) else {
+            return Ok(Again::Left);
+        };
+        let envelope = envelope.as_slice();
+        let older = account_crypto::envelope::epoch_of(envelope)
+            .is_ok_and(|epoch| epoch < keys.latest().epoch());
+        if !older || !is_valid_record_id(&record.id) {
+            return Ok(Again::Left);
+        }
+        let Some(next) = record.version.checked_add(1) else {
+            return Ok(Again::Left);
+        };
+        let place = |version| RecordPlace {
+            account: &self.account,
+            kind: &record.kind,
+            id: &record.id,
+            version,
+            schema: record.schema,
+        };
+        let Ok(json) = open_record(keys, &place(record.version), envelope) else {
+            return Ok(Again::Left);
+        };
+        let Ok(sealed) = seal_record(keys, &place(next), &json) else {
+            return Ok(Again::Left);
+        };
+        let put = PutRecord {
+            if_version: record.version,
+            schema: record.schema,
+            body: sealed.into(),
+        };
+        self.go_on()?;
+        match self.api.put_record(&record.kind, &record.id, &put) {
+            Ok(_) => {
+                let mut locked = self.folder.lock()?;
+                let held = locked
+                    .state
+                    .mirror(&record.kind, &record.id)
+                    .is_some_and(|mirror| mirror.version == record.version);
+                if held {
+                    if let Some(kind) = kinds::find(&record.kind) {
+                        locked.state.mirror_mut(kind.kind, &record.id).version = next;
+                        locked.save()?;
+                    }
+                }
+                Ok(Again::Written)
+            }
+            Err(account_api::Error::Conflict { .. }) => Ok(Again::Later),
+            Err(
+                account_api::Error::NotFound
+                | account_api::Error::SchemaNewer
+                | account_api::Error::TooLarge
+                | account_api::Error::NotSent(_)
+                | account_api::Error::BadRequest,
+            ) => Ok(Again::Left),
+            Err(error) => Err(error.into()),
         }
     }
 
@@ -1445,11 +1608,12 @@ impl Engine {
     }
 
     /// Reads the change feed from the position kept and takes in each
-    /// record of a kind this build syncs whose switch is on. Everything else
-    /// is passed over. The position is kept after each page, once what the
-    /// page holds has been applied. A change of keys or a record sealed
-    /// under an epoch the machine does not hold ends the reading with
-    /// [`Error::NewKeys`] before the position moves past it.
+    /// record of a kind this build syncs whose switch is on, and counts the
+    /// `pairing` changes. Everything else is passed over. The position is
+    /// kept after each page, once what the page holds has been applied. A
+    /// change of keys or a record sealed under an epoch the machine does
+    /// not hold ends the reading with [`Error::NewKeys`] before the
+    /// position moves past it.
     pub fn pull(&self, now: u64) -> Result<Pulled, Error> {
         let mut pulled = Pulled::default();
         let (device, keys) = self.keys()?;
@@ -1486,6 +1650,9 @@ impl Engine {
                     } if device_id == device => return Err(Error::Removed),
                     Change::Keys { epoch, .. } if epoch > keys.latest().epoch() => {
                         return Err(self.wants_keys(epoch)?);
+                    }
+                    Change::Pairing { .. } => {
+                        self.pairing_changes.fetch_add(1, Ordering::SeqCst);
                     }
                     _ => {}
                 }
@@ -1805,6 +1972,15 @@ impl Engine {
         }
         Ok(())
     }
+}
+
+/// What writing a record again under the newest epoch did.
+enum Again {
+    Written,
+    /// Not sealed under an older epoch, or not to be written again.
+    Left,
+    /// Written meanwhile elsewhere: looked at again on the next pass.
+    Later,
 }
 
 /// Whether a plugin's location from the account is one an offer may name:

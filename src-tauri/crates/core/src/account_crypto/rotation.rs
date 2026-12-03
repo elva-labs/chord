@@ -300,6 +300,19 @@ fn seal_key(
     })
 }
 
+/// [`seal_key`] with the system's randomness, for tests that seal a key
+/// of their own.
+#[cfg(test)]
+pub(crate) fn seal_key_to(
+    key: &AccountKey,
+    account: &Id,
+    device: &Id,
+    dxk: &Key,
+    to: u32,
+) -> Result<SealedAccountKey, Error> {
+    seal_key(&mut rng::os(), key, account, device, dxk, to)
+}
+
 /// Where a verified chain of rotation statements ends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ChainEnd {

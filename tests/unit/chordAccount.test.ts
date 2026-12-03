@@ -32,6 +32,37 @@ import {
   accountWanted,
   countWords,
   reopenChange,
+  MASKED_KEY,
+  addedWords,
+  answerSaid,
+  askSetUp,
+  blockedWords,
+  closeSetUp,
+  codeDigits,
+  copyKey,
+  failedWords,
+  lookAtApprove,
+  saveKey,
+  codeWords,
+  hideKey,
+  joinWithKey,
+  keyKept,
+  leaveSetUp,
+  leftOutWords,
+  makeNewKey,
+  newKeyGoesTo,
+  newKeyLeavesOut,
+  openSetUp,
+  planNewKey,
+  refusedWords,
+  requestLine,
+  setUpPage,
+  setUpShown,
+  showKey,
+  startAgain,
+  startPairing,
+  takeOut,
+  KEY_HIDES_MS,
 } from "$lib/chordAccount.svelte";
 import { settings } from "$lib/settings.svelte";
 
@@ -50,6 +81,13 @@ const fake = {
   machines: [] as AccountMachine[],
   failing: false,
   calls: [] as unknown[][],
+  /** The key the system's check gives, or null when it is cancelled. */
+  key: "CHORD-TEST" as string | null,
+  /** What typing a key answers: joined, or why it is refused. */
+  join: "joined",
+  plan: [] as unknown[],
+  /** The machines making a new key finds instead, once. */
+  changed: null as unknown[] | null,
 };
 
 vi.mock("$lib/core", async (original) => ({
@@ -93,6 +131,68 @@ vi.mock("$lib/core", async (original) => ({
       return { applied, overview: answered("approve", kind, id, digest) };
     },
     accountDecline: async (kind: string, id: string, digest: string) => answered("decline", kind, id, digest),
+    accountKeyShow: async () => {
+      fake.calls.push(["keyShow"]);
+      if (fake.failing) throw new Error("the system did not answer");
+      return fake.key;
+    },
+    accountKeyFirstShow: async () => {
+      fake.calls.push(["keyFirstShow"]);
+      return fake.overview.keyUnshown ? fake.key : null;
+    },
+    accountKeySave: async (first: boolean) => {
+      fake.calls.push(["keySave", first]);
+      return !first || fake.overview.keyUnshown;
+    },
+    accountKeyCopy: async () => {
+      fake.calls.push(["keyCopy"]);
+      if (fake.failing) throw new Error("the clipboard did not answer");
+      return true;
+    },
+    accountKeyCopyEnd: async () => {
+      fake.calls.push(["keyCopyEnd"]);
+    },
+    accountKeyKept: async () => {
+      fake.calls.push(["keyKept"]);
+      fake.overview = { ...fake.overview, keyUnshown: false };
+      return told(fake.overview);
+    },
+    accountJoinKey: async (key: string) => {
+      fake.calls.push(["joinKey", key]);
+      if (fake.join !== "joined") return { result: "refused", why: fake.join };
+      fake.overview = { ...fake.overview, keys: "held" };
+      return { result: "joined", overview: told(fake.overview) };
+    },
+    accountPairStart: async () => {
+      fake.calls.push(["pairStart"]);
+      if (fake.failing) throw new Error("offline");
+      fake.overview = { ...fake.overview, joining: { status: "waiting", code: "482 913", expires: NOW / 1000 + 600 } };
+      return told(fake.overview);
+    },
+    accountPairCancel: async () => {
+      fake.calls.push(["pairCancel"]);
+      fake.overview = { ...fake.overview, joining: null };
+      return told(fake.overview);
+    },
+    accountReset: async () => {
+      fake.calls.push(["reset"]);
+      fake.overview = { ...fake.overview, keys: "held", keyUnshown: true, joining: null };
+      return told(fake.overview);
+    },
+    accountNewKeyPlan: async () => {
+      fake.calls.push(["plan"]);
+      return fake.plan;
+    },
+    accountNewKeyMake: async (takeOut: string[]) => {
+      fake.calls.push(["make", takeOut]);
+      if (fake.changed !== null) {
+        const machines = fake.changed;
+        fake.changed = null;
+        return { result: "changed", machines };
+      }
+      fake.overview = { ...fake.overview, keyUnshown: true };
+      return { result: "made", overview: told(fake.overview) };
+    },
     accountReopen: async (kind: string, id: string, digest: string) => {
       fake.calls.push(["reopen", kind, id, digest]);
       if (fake.failing) throw new Error("no answer to take back");
@@ -146,6 +246,10 @@ beforeEach(() => {
   fake.machines = [];
   fake.failing = false;
   fake.calls = [];
+  fake.key = "CHORD-TEST";
+  fake.join = "joined";
+  fake.plan = [];
+  fake.changed = null;
   settings.open = false;
   settings.chordAccount = false;
 });
@@ -275,14 +379,43 @@ describe("what the mark and the pages say", () => {
     expect(said(signedIn({ newerKinds: ["theme"] }), NOW).line).toBe("Look is paused");
   });
 
-  it("says a machine with no keys is not set up here yet", () => {
-    for (const keys of ["notHere", "none", "gone"] as const) {
-      const told = said(signedIn({ keys, sync: { state: "off" } }), NOW);
-      expect(told).toMatchObject({ state: "notSetUp", tone: "quiet", words: "Not set up" });
-      expect(told.body).toContain("not set up on this");
-      expect(told.body).toContain("comes in a later version");
-      expect(told.action).toBe("signOut");
-    }
+  it("says a machine joining is not set up here yet, and offers to set it up", () => {
+    const told = said(signedIn({ keys: "notHere", sync: { state: "off" } }), NOW);
+    expect(told).toMatchObject({ state: "notSetUp", tone: "quiet", words: "Not set up", action: "setUp" });
+    expect(told.body).toContain("not set up on this one yet");
+    expect(told.body).toContain("enter your account key");
+    const keysNotHeld = said(signedIn({ keys: "unknown", sync: { state: "stopped", reason: "keysNotHeld", error: "" } }), NOW);
+    expect(keysNotHeld.action).toBe("setUp");
+  });
+
+  it("says the first machine is setting itself up, and an account started again elsewhere", () => {
+    expect(said(signedIn({ keys: "none", sync: { state: "off" } }), NOW)).toMatchObject({
+      state: "settingUp",
+      words: null,
+      icon: "turning",
+    });
+    expect(said(signedIn({ keys: "none", keysError: "offline", sync: { state: "off" } }), NOW).state).toBe("offline");
+    const gone = said(signedIn({ keys: "gone", sync: { state: "off" } }), NOW);
+    expect(gone).toMatchObject({ state: "notSetUp", action: "signOut" });
+    expect(gone.body).toContain("started again on another machine");
+  });
+
+  it("asks for the key made here to be saved", () => {
+    expect(said(signedIn({ keyUnshown: true }), NOW)).toMatchObject({
+      state: "saveKey",
+      tone: "warn",
+      words: "Save your key",
+      action: "saveKey",
+    });
+  });
+
+  it("puts a machine asking to join before anything else", () => {
+    const request = { pairing: "p1", platform: "macos", version: "1.0.0", created: NOW / 1000, expires: NOW / 1000 + 600 };
+    expect(said(signedIn({ signInRanOut: true, requests: [request] }), NOW)).toMatchObject({
+      state: "request",
+      tone: "accent",
+      words: "A machine asks to join",
+    });
   });
 
   it("says a removed machine, and a new key, are not syncing", () => {
@@ -567,5 +700,364 @@ describe("the joining choice", () => {
   it("does not open by itself for an account signed in before the window", () => {
     adoptOverview(signedIn({ sync: { state: "choosing", kinds: ["look"], clashes: [] } }));
     expect(chordAccount.joining).toBe(false);
+  });
+});
+
+describe("setting this machine up", () => {
+  const joining = (status: "waiting" | "joining" | "mismatch" | "declined" | "expired" | "failed") => ({
+    status,
+    code: status === "waiting" ? "482 913" : null,
+    expires: NOW / 1000 + 600,
+  });
+
+  it("chooses the page the overview and the asks call for", () => {
+    const notHere = signedIn({ keys: "notHere", sync: { state: "off" } });
+    expect(setUpPage(notHere, null, false, NOW)).toBe("approve");
+    expect(setUpPage({ ...notHere, joining: joining("waiting") }, null, false, NOW)).toBe("approve");
+    expect(setUpPage({ ...notHere, joining: joining("mismatch") }, null, false, NOW)).toBe("mismatch");
+    expect(setUpPage({ ...notHere, joining: joining("expired") }, null, false, NOW)).toBe("expired");
+    expect(setUpPage({ ...notHere, joining: joining("joining") }, null, false, NOW)).toBe("approve");
+    expect(setUpPage({ ...notHere, joining: joining("failed") }, null, false, NOW)).toBe("failed");
+    expect(setUpPage({ ...notHere, joining: joining("declined") }, null, false, NOW)).toBe("declined");
+    expect(setUpPage({ ...notHere, pairingBlockedUntil: NOW / 1000 + 60 }, null, false, NOW)).toBe("blocked");
+    expect(setUpPage({ ...notHere, pairingBlockedUntil: NOW / 1000 - 60 }, null, false, NOW)).toBe("approve");
+    expect(setUpPage(notHere, "key", false, NOW)).toBe("enterKey");
+    expect(setUpPage(notHere, "reset", false, NOW)).toBe("reset");
+    // A key made here waits to be saved before anything else.
+    expect(setUpPage(signedIn({ keyUnshown: true }), "key", false, NOW)).toBe("saveKey");
+    // Set up, nothing is left; signed out, only a decline is said.
+    expect(setUpPage(signedIn(), null, false, NOW)).toBeNull();
+    expect(setUpPage(told(SIGNED_OUT), null, false, NOW)).toBeNull();
+    expect(setUpPage(told(SIGNED_OUT), null, true, NOW)).toBe("declined");
+  });
+
+  it("opens by itself once after a sign-in that ends without the keys", () => {
+    adoptOverview(told(SIGNED_OUT));
+    adoptOverview(signedIn({ keys: "unknown", sync: { state: "off" } }));
+    expect(chordAccount.setUp).toBe(false);
+    adoptOverview(signedIn({ keys: "notHere", sync: { state: "off" } }));
+    expect(chordAccount.setUp).toBe(true);
+    closeSetUp();
+    adoptOverview(signedIn({ keys: "notHere", sync: { state: "off" }, lastSynced: 1 }));
+    expect(chordAccount.setUp).toBe(false);
+  });
+
+  it("opens by itself for the key the first machine made", () => {
+    adoptOverview(told(SIGNED_OUT));
+    adoptOverview(signedIn({ keys: "none", sync: { state: "off" } }));
+    expect(chordAccount.setUp).toBe(false);
+    adoptOverview(signedIn({ keyUnshown: true }));
+    expect(chordAccount.setUp).toBe(true);
+    expect(setUpShown(chordAccount.overview, NOW)).toBe(true);
+  });
+
+  it("does not open by itself for an account signed in before the window", () => {
+    adoptOverview(signedIn({ keys: "notHere", sync: { state: "off" } }));
+    expect(chordAccount.setUp).toBe(false);
+  });
+
+  it("closes once a pairing joined, and lets the joining choice open", () => {
+    adoptOverview(signedIn({ keys: "notHere", sync: { state: "off" }, joining: joining("waiting") }));
+    openSetUp();
+    adoptOverview(signedIn({ keys: "held", sync: { state: "starting" } }));
+    expect(chordAccount.setUp).toBe(false);
+    adoptOverview(signedIn({ sync: { state: "choosing", kinds: ["look"], clashes: [] } }));
+    expect(chordAccount.joining).toBe(true);
+  });
+
+  it("keeps a decline said past the sign-out that follows it", () => {
+    adoptOverview(signedIn({ keys: "notHere", sync: { state: "off" } }));
+    openSetUp();
+    adoptOverview(signedIn({ keys: "notHere", sync: { state: "off" }, joining: joining("declined") }));
+    adoptOverview(told(SIGNED_OUT));
+    expect(chordAccount.declined).toBe(true);
+    expect(setUpShown(chordAccount.overview, NOW)).toBe(true);
+    closeSetUp();
+    expect(setUpShown(chordAccount.overview, NOW)).toBe(false);
+  });
+
+  it("starts and cancels a pairing", async () => {
+    fake.overview = signedIn({ keys: "notHere", sync: { state: "off" } });
+    adoptOverview(told(fake.overview));
+    openSetUp();
+    await startPairing();
+    expect(chordAccount.overview.joining?.code).toBe("482 913");
+    await leaveSetUp();
+    expect(chordAccount.setUp).toBe(false);
+    expect(chordAccount.overview.joining).toBeNull();
+    expect(fake.calls).toEqual([["pairStart"], ["pairCancel"]]);
+  });
+
+  it("starts a pairing by itself on the first look since signing in only", async () => {
+    fake.overview = signedIn({ keys: "notHere", sync: { state: "off" } });
+    adoptOverview(told(fake.overview));
+    openSetUp();
+    expect(await lookAtApprove()).toBe(true);
+    await leaveSetUp();
+    openSetUp();
+    expect(await lookAtApprove()).toBe(false);
+    expect(fake.calls).toEqual([["pairStart"], ["pairCancel"]]);
+    // Signing in again looks afresh.
+    adoptOverview(told(SIGNED_OUT));
+    fake.overview = signedIn({ keys: "notHere", sync: { state: "off" } });
+    adoptOverview(told(fake.overview));
+    expect(await lookAtApprove()).toBe(true);
+  });
+
+  it("says why joining stopped after the code was taken", () => {
+    expect(failedWords("join", "keys pending")).toBe("This machine could not finish joining your account. Keys pending.");
+    expect(failedWords("join", "")).toBe("This machine could not finish joining your account. Try again.");
+  });
+
+  it("says a pairing that could not start in the dialog", async () => {
+    adoptOverview(signedIn({ keys: "notHere", sync: { state: "off" } }));
+    fake.failing = true;
+    await startPairing();
+    expect(chordAccount.setUpError).toBe("It did not go through. Chord could not reach your account. Try again once you are online.");
+    expect(chordAccount.setUpBusy).toBe(false);
+  });
+
+  it("joins with a key typed, and says why one is refused", async () => {
+    fake.overview = signedIn({ keys: "notHere", sync: { state: "off" }, joining: joining("waiting") });
+    adoptOverview(told(fake.overview));
+    openSetUp();
+    askSetUp("key");
+    fake.join = "checksum";
+    await joinWithKey("CHORD-WRONG");
+    expect(chordAccount.keyRefused).toBe("checksum");
+    expect(chordAccount.setUp).toBe(true);
+    fake.join = "joined";
+    await joinWithKey("CHORD-RIGHT");
+    expect(chordAccount.setUp).toBe(false);
+    expect(chordAccount.overview.keys).toBe("held");
+    expect(chordAccount.joinAfterSignIn).toBe(true);
+    // The pairing still under way ends with it.
+    expect(fake.calls).toEqual([["joinKey", "CHORD-WRONG"], ["joinKey", "CHORD-RIGHT"], ["pairCancel"]]);
+  });
+
+  it("starts the account again, then asks for the new key to be saved", async () => {
+    fake.overview = signedIn({ keys: "notHere", sync: { state: "off" } });
+    adoptOverview(told(fake.overview));
+    openSetUp();
+    askSetUp("reset");
+    await startAgain();
+    expect(chordAccount.setUpAsk).toBeNull();
+    expect(setUpPage(chordAccount.overview, chordAccount.setUpAsk, false, NOW)).toBe("saveKey");
+    await keyKept();
+    expect(chordAccount.setUp).toBe(false);
+    expect(chordAccount.overview.keyUnshown).toBe(false);
+  });
+});
+
+describe("the account key", () => {
+  it("is shown once the system's check passed, and hides itself after a minute", async () => {
+    vi.useFakeTimers();
+    try {
+      expect(await showKey()).toBe(true);
+      expect(chordAccount.shownKey).toBe("CHORD-TEST");
+      vi.advanceTimersByTime(KEY_HIDES_MS - 1);
+      expect(chordAccount.shownKey).toBe("CHORD-TEST");
+      vi.advanceTimersByTime(1);
+      expect(chordAccount.shownKey).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("stays hidden when the check is cancelled, and says a check that failed", async () => {
+    fake.key = null;
+    expect(await showKey()).toBe(false);
+    expect(chordAccount.shownKey).toBeNull();
+    fake.failing = true;
+    expect(await showKey()).toBe(false);
+    expect(chordAccount.keyError).toBe("The key could not be shown. The system did not answer.");
+  });
+
+  it("hides on asking", async () => {
+    await showKey();
+    hideKey();
+    expect(chordAccount.shownKey).toBeNull();
+  });
+
+  it("shows and saves the key made here through the calls the core holds to the once", async () => {
+    fake.overview = signedIn({ keyUnshown: true });
+    adoptOverview(told(fake.overview));
+    expect(await showKey(true)).toBe(true);
+    expect(await saveKey(true)).toBe(true);
+    await keyKept();
+    expect(await showKey(true)).toBe(false);
+    expect(await saveKey(true)).toBe(false);
+    expect(await saveKey()).toBe(true);
+    expect(fake.calls).toEqual([
+      ["keyFirstShow"],
+      ["keySave", true],
+      ["keyKept"],
+      ["keyFirstShow"],
+      ["keySave", true],
+      ["keySave", false],
+    ]);
+  });
+
+  it("still takes a key copied before off the clipboard when a later copy fails", async () => {
+    await showKey();
+    await copyKey();
+    fake.failing = true;
+    await copyKey();
+    expect(chordAccount.keyCopied).toBe(true);
+    expect(chordAccount.keyError).not.toBeNull();
+    hideKey();
+    expect(fake.calls).toEqual([["keyShow"], ["keyCopy"], ["keyCopy"], ["keyCopyEnd"]]);
+  });
+
+  it("takes a copied key off the clipboard as it hides, and only one copied", async () => {
+    vi.useFakeTimers();
+    try {
+      await showKey();
+      hideKey();
+      expect(fake.calls).toEqual([["keyShow"]]);
+      await showKey();
+      await copyKey();
+      expect(chordAccount.keyCopied).toBe(true);
+      vi.advanceTimersByTime(KEY_HIDES_MS);
+      expect(chordAccount.keyCopied).toBe(false);
+      expect(fake.calls).toEqual([["keyShow"], ["keyShow"], ["keyCopy"], ["keyCopyEnd"]]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("is masked as a key's groups of dots", () => {
+    expect(MASKED_KEY).toBe("CHORD-····-····-····-····-····-····-····");
+  });
+});
+
+describe("making a new key", () => {
+  const machine = (id: string, fields: Record<string, unknown> = {}) => ({
+    id,
+    label: id,
+    added: NOW / 1000,
+    current: false,
+    leftOut: null,
+    ...fields,
+  });
+
+  it("lists the machines, this one first, and those left out with why", async () => {
+    fake.plan = [machine("mini"), machine("studio", { current: true }), machine("old", { leftOut: "removed" })];
+    await planNewKey();
+    const flow = chordAccount.newKey!;
+    expect(flow.stage).toBe("plan");
+    expect(newKeyGoesTo(flow).map((m) => m.id)).toEqual(["studio", "mini"]);
+    takeOut("mini", true);
+    expect(newKeyGoesTo(chordAccount.newKey!).map((m) => m.id)).toEqual(["studio"]);
+    expect(newKeyLeavesOut(chordAccount.newKey!).map(({ machine, why }) => [machine.id, why])).toEqual([
+      ["mini", "byUser"],
+      ["old", "removed"],
+    ]);
+    takeOut("mini", false);
+    expect(chordAccount.newKey!.takeOut).toEqual([]);
+  });
+
+  it("makes it for the machines kept, then shows it", async () => {
+    fake.overview = signedIn();
+    adoptOverview(told(fake.overview));
+    fake.plan = [machine("studio", { current: true }), machine("mini")];
+    await planNewKey();
+    takeOut("mini", true);
+    await makeNewKey();
+    expect(fake.calls).toEqual([["plan"], ["make", ["mini"]], ["keyShow"]]);
+    expect(chordAccount.newKey!.stage).toBe("done");
+    expect(chordAccount.shownKey).toBe("CHORD-TEST");
+    expect(chordAccount.overview.keyUnshown).toBe(true);
+    await keyKept();
+    expect(chordAccount.newKey).toBeNull();
+    expect(chordAccount.shownKey).toBeNull();
+  });
+
+  it("shows the list again when the machines changed meanwhile", async () => {
+    fake.overview = signedIn();
+    adoptOverview(told(fake.overview));
+    fake.plan = [machine("studio", { current: true }), machine("mini"), machine("air")];
+    await planNewKey();
+    takeOut("mini", true);
+    takeOut("air", true);
+    fake.changed = [machine("studio", { current: true }), machine("mini")];
+    await makeNewKey();
+    const flow = chordAccount.newKey!;
+    expect(flow).toMatchObject({ stage: "plan", changed: true, takeOut: ["mini"] });
+    expect(flow.machines.map((m) => m.id)).toEqual(["studio", "mini"]);
+  });
+});
+
+describe("the words of setting up", () => {
+  it("reads a code out in two groups of three", () => {
+    expect(codeWords("482913")).toBe("482 913");
+    expect(codeWords("482 913")).toBe("482 913");
+    expect(codeWords("4829")).toBe("482 9");
+    expect(codeWords("48")).toBe("48");
+    expect(codeDigits("48a2 9137")).toBe("482913");
+  });
+
+  it("says until when pairing is blocked", () => {
+    const until = new Date(2026, 11, 2, 15, 40).getTime() / 1000;
+    const time = new Date(until * 1000)
+      .toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+      .replace(/\s/g, "\u00a0");
+    expect(blockedWords(until)).toBe(
+      `For now this machine can join with your account key only. Approving from another machine works again after ${time}.`,
+    );
+  });
+
+  it("says a machine asking to join by platform, version and when", () => {
+    const request = { pairing: "p", platform: "macos", version: "1.0.0", created: NOW / 1000 - 30, expires: 0 };
+    expect(requestLine(request, NOW)).toBe("macOS · Chord 1.0.0 · Asked just now");
+    expect(requestLine({ ...request, platform: "unknown", version: "" }, NOW)).toBe("Asked just now");
+  });
+
+  it("says why a key was refused, and that nothing was sent for one mistyped", () => {
+    expect(refusedWords("checksum")).toContain("Nothing was sent");
+    expect(refusedWords("shape")).toContain("Nothing was sent");
+    expect(refusedWords("wrongKey")).toBe("This key does not open your account. If you saved more than one, try another.");
+  });
+
+  it("says how an answer ended", () => {
+    const answer = { pairing: "p", label: null, suggestNewKey: false };
+    expect(answerSaid({ ...answer, state: "joined", label: "MacBook Air" }).title).toBe(
+      "MacBook Air has joined your account",
+    );
+    expect(answerSaid({ ...answer, state: "joined" }).title).toBe("The machine has joined your account");
+    expect(answerSaid({ ...answer, state: "waiting" })).toMatchObject({ icon: "turning", buttons: [] });
+    expect(answerSaid({ ...answer, state: "mismatch" }).title).toBe("The code did not match");
+    expect(answerSaid({ ...answer, state: "notMe" }).buttons).toEqual(["close", "openGitHub"]);
+    expect(answerSaid({ ...answer, state: "notMe", suggestNewKey: true }).buttons).toEqual(["later", "makeNewKey"]);
+    // Declined or run out after Approve here, the key may have gone.
+    expect(answerSaid({ ...answer, state: "declined" })).toMatchObject({ buttons: ["later", "makeNewKey"] });
+    expect(answerSaid({ ...answer, state: "declined" }).body).toContain("it may have your account key");
+    expect(answerSaid({ ...answer, state: "expired" })).toMatchObject({ buttons: ["later", "makeNewKey"] });
+    expect(answerSaid({ ...answer, state: "expired" }).body).toContain("it may have your account key");
+  });
+
+  it("says when a machine joined, from when the window saw it join", () => {
+    const answer = { pairing: "p", state: "joined" as const, label: "MacBook Air", suggestNewKey: false };
+    adoptOverview(signedIn({ answers: [{ ...answer, state: "waiting" }] }));
+    const seen = Date.now();
+    adoptOverview(signedIn({ answers: [answer] }));
+    expect(answerSaid(answer, seen).sub).toBe("Just now");
+    adoptOverview(signedIn({ answers: [answer] }));
+    expect(answerSaid(answer, seen + 5 * 60_000).sub).toBe("5 min ago");
+  });
+
+  it("gives no time for an answer already joined when the window first saw it", () => {
+    const answer = { pairing: "q", state: "joined" as const, label: "MacBook Air", suggestNewKey: false };
+    adoptOverview(signedIn({ answers: [answer] }));
+    expect(answerSaid(answer).sub).toBe("Approved on this machine");
+    adoptOverview(signedIn({ answers: [answer] }));
+    expect(answerSaid(answer, Date.now() + 5 * 60_000).sub).toBe("Approved on this machine");
+  });
+
+  it("says why a machine is left out, and when one was added", () => {
+    expect(leftOutWords("certificate")).toBe("Its certificate does not verify");
+    expect(leftOutWords("removed")).toBe('Removed with "Remove"');
+    expect(addedWords(new Date(2026, 2, 2).getTime() / 1000, NOW)).toMatch(/^Added /);
+    expect(addedWords(new Date(2024, 2, 2).getTime() / 1000, NOW)).toContain("2024");
   });
 });

@@ -9,6 +9,9 @@
 //! out. A record without the mark, such as one from before it existed,
 //! reads as shown.
 //!
+//! [`key_text`] hands out the key whether or not it was shown, for showing
+//! it again in Settings.
+//!
 //! Nothing here asks who is at the machine. The caller, the window's account
 //! key view, asks the operating system for the user's password or Touch ID
 //! before every call to [`key_to_show`], the first showing included, and
@@ -40,6 +43,17 @@ pub fn key_to_show(store: &AccountStore, account: &Id) -> Result<Option<Zeroizin
         Some(key) if record.key_unshown() => Some(key.to_text()),
         _ => None,
     })
+}
+
+/// The account key this machine holds, in its written form, whether or
+/// not it has been shown; `None` when this machine holds no key for the
+/// account. The caller asks the operating system for the user's password
+/// or Touch ID first, and hides the key again after a minute.
+pub fn key_text(store: &AccountStore, account: &Id) -> Result<Option<Zeroizing<String>>, Error> {
+    let record = store
+        .account(account)?
+        .ok_or(store::Error::UnknownAccount)?;
+    Ok(record.key().map(|key| key.to_text()))
 }
 
 /// The user has kept the account key: it is not handed out again.

@@ -12,6 +12,7 @@
     installOffered,
     newerParts,
     openJoining,
+    openSetUp,
     removeMachine,
     said,
     setPart,
@@ -24,12 +25,15 @@
   import AccountGlyph from "./AccountGlyph.svelte";
   import AccountPicture from "./AccountPicture.svelte";
   import AccountWaitingList from "./AccountWaitingList.svelte";
+  import AccountRequests from "./AccountRequests.svelte";
+  import AccountKeyGroup from "./AccountKeyGroup.svelte";
   import { KIND_NAMES, pluginName } from "$lib/accountChanges";
 
   /**
-   * The Settings page of the Chord account: the account card, the changes
-   * from other machines waiting for a yes, what syncs, the names merged
-   * from two machines and the account's machines. Signed out it is the
+   * The Settings page of the Chord account: the account card, the
+   * machines asking to join, the changes from other machines waiting for a
+   * yes, what syncs, the names merged from two machines, the account's
+   * machines and the account key. Signed out it is the
    * card alone, with the way to sign in. A state with more to it than a
    * line, such as a sign-in that ran out, opens under the card with its
    * way out, unless a row further down already says it. Sign out and
@@ -213,6 +217,17 @@
               <button class="s-btn pri" onclick={updateChord} data-testid="chord-account-update">Update Chord</button>
             {:else if told.action === "choose"}
               <button class="s-btn pri" onclick={openJoining} data-testid="chord-account-choose">Choose</button>
+            {:else if told.action === "setUp"}
+              <div class="s-line">
+                <button
+                  class="s-btn"
+                  onclick={() => (chordAccount.signOutAsked = true)}
+                  data-testid="chord-account-more-sign-out">Sign out</button
+                >
+                <button class="s-btn pri" onclick={openSetUp} data-testid="chord-account-set-up">Set up</button>
+              </div>
+            {:else if told.action === "saveKey"}
+              <button class="s-btn pri" onclick={openSetUp} data-testid="chord-account-save-key">Save your key</button>
             {:else if told.action === "signOut"}
               <button
                 class="s-btn"
@@ -230,6 +245,7 @@
   </div>
 
   {#if overview.signedIn}
+    <AccountRequests {now} />
     <AccountWaitingList {now} />
   {/if}
 
@@ -428,6 +444,10 @@
         <p class="s-after bad" data-testid="machines-error">{chordAccount.machinesError}</p>
       {/if}
     </div>
+  {/if}
+
+  {#if overview.signedIn && overview.keys === "held"}
+    <AccountKeyGroup {now} />
   {/if}
 </section>
 

@@ -2323,6 +2323,74 @@ export interface AccountOfferedPlugin {
 /** The parts of what syncs, each with its switch. */
 export type AccountSyncPart = "look" | "agentsAndPreferences";
 
+/** Where a pairing this machine started stands. `joining` took the code
+    and opened the sealed key, and this machine is registering; `failed`
+    stopped after registering failed again and again. */
+export type AccountJoiningStatus = "waiting" | "joining" | "mismatch" | "declined" | "expired" | "failed";
+
+/** The pairing this machine started to join with: its code, as two groups
+    of three digits while it waits, and when it runs out, in seconds since
+    the Unix epoch. `error` says why a failed pairing stopped. */
+export interface AccountJoining {
+  status: AccountJoiningStatus;
+  code: string | null;
+  expires: number;
+  error?: string | null;
+}
+
+/** A machine asking to join the account, waiting for an answer here.
+    Times are seconds since the Unix epoch. */
+export interface AccountRequest {
+  pairing: string;
+  platform: string;
+  version: string;
+  created: number;
+  expires: number;
+}
+
+/** Where an answer given here to a machine asking to join stands.
+    `waiting` is approved and not ended yet; `unverified` joined with a
+    certificate that does not verify; `notMe` turned away here. */
+export type AccountAnswerState = "waiting" | "joined" | "unverified" | "mismatch" | "declined" | "expired" | "notMe";
+
+/** An answer given here, until dismissed. `label` is the new machine's
+    name once it joined and was listed; `suggestNewKey` says that after
+    Not me the machine may hold the account key all the same. */
+export interface AccountAnswer {
+  pairing: string;
+  state: AccountAnswerState;
+  label: string | null;
+  suggestNewKey: boolean;
+}
+
+/** Why a typed account key was not taken. `shape` and `checksum` were
+    caught on this machine, so nothing was sent. */
+export type AccountKeyRefused = "shape" | "checksum" | "wrongKey" | "reset" | "pending";
+
+/** What typing the account key did. */
+export type AccountKeyJoin =
+  | { result: "joined"; overview: AccountOverview }
+  | { result: "refused"; why: AccountKeyRefused };
+
+/** Why a machine gets no new key. */
+export type AccountLeftOut = "certificate" | "removed" | "byUser";
+
+/** One machine a new account key goes to or leaves out. `added` is the
+    time in its certificate, in seconds since the Unix epoch. */
+export interface AccountPlanMachine {
+  id: string;
+  label: string | null;
+  added: number;
+  current: boolean;
+  leftOut: AccountLeftOut | null;
+}
+
+/** What making a new key did: made, or the machines changed meanwhile and
+    nothing was kept. */
+export type AccountNewKeyMade =
+  | { result: "made"; overview: AccountOverview }
+  | { result: "changed"; machines: AccountPlanMachine[] };
+
 /** The Chord account on this machine, as the core tells it. */
 export interface AccountOverview {
   /** Strictly increasing over the core's overviews, so the newest one
@@ -2354,6 +2422,18 @@ export interface AccountOverview {
   styleTooLarge: boolean;
   /** An epoch of keys the account has and this machine has not taken up. */
   newKeysWanted: number | null;
+  /** This machine made the account key it holds, and the user has not
+      kept it yet. */
+  keyUnshown: boolean;
+  /** The pairing this machine started to join with. */
+  joining: AccountJoining | null;
+  /** While too many pairings started here did not join, when one may be
+      started again, in seconds since the Unix epoch. */
+  pairingBlockedUntil: number | null;
+  /** Machines asking to join, waiting for an answer here. */
+  requests: AccountRequest[];
+  /** The answers given here to machines asking to join, until dismissed. */
+  answers: AccountAnswer[];
   waiting: AccountWaiting[];
   met: AccountMet[];
   offeredPlugins: AccountOfferedPlugin[];
@@ -2379,6 +2459,11 @@ export const SIGNED_OUT: AccountOverview = {
   newerKinds: [],
   styleTooLarge: false,
   newKeysWanted: null,
+  keyUnshown: false,
+  joining: null,
+  pairingBlockedUntil: null,
+  requests: [],
+  answers: [],
   waiting: [],
   met: [],
   offeredPlugins: [],
@@ -2955,6 +3040,47 @@ export interface Core {
   /** Takes back the answer to the change of `digest`, which waits again. */
   accountReopen(kind: string, id: string, digest: string): Promise<AccountOverview>;
   accountMetDismiss(kind: string, id: string): Promise<AccountOverview>;
+  /** The account key, once the operating system's check of who is at the
+      machine passed; null when the user cancelled it. */
+  accountKeyShow(): Promise<string | null>;
+  /** The account key made here, shown the once before it is kept, after
+      the operating system's check; null when the check did not pass or
+      the key was already kept. */
+  accountKeyFirstShow(): Promise<string | null>;
+  /** Saves the account key to a file the user picks, asking who is there
+      first unless that was answered under a minute ago. With `first`, it
+      saves only while the key made here is not yet kept. Answers whether
+      it was saved. */
+  accountKeySave(first: boolean): Promise<boolean>;
+  /** Puts the account key the core holds on the clipboard, marked for
+      clipboard history to leave out where the system has such a mark.
+      The user is asked first unless they answered the check within the
+      minute. Answers whether it was copied. */
+  accountKeyCopy(): Promise<boolean>;
+  /** Clears the clipboard if it still holds the account key copied. */
+  accountKeyCopyEnd(): Promise<void>;
+  /** The user has kept the account key made here. */
+  accountKeyKept(): Promise<AccountOverview>;
+  /** Joins the account with the key the user typed. */
+  accountJoinKey(key: string): Promise<AccountKeyJoin>;
+  /** Starts a pairing to join with, in place of any started before. While
+      too many did not join, none starts and the overview says until when. */
+  accountPairStart(): Promise<AccountOverview>;
+  /** Ends the pairing started here, or forgets how it ended. */
+  accountPairCancel(): Promise<AccountOverview>;
+  /** Starts the account again from this machine, whose new key then waits
+      to be shown. */
+  accountReset(): Promise<AccountOverview>;
+  /** Approves a machine asking to join with the code it shows. */
+  accountRequestApprove(pairing: string, code: string): Promise<AccountOverview>;
+  /** Turns a machine asking to join away. */
+  accountRequestNotMe(pairing: string): Promise<AccountOverview>;
+  /** Forgets an answer given here once the user has read how it ended. */
+  accountAnswerDismiss(pairing: string): Promise<AccountOverview>;
+  /** The machines a new account key would go to, and those it leaves out. */
+  accountNewKeyPlan(): Promise<AccountPlanMachine[]>;
+  /** Makes a new account key for the plan's machines but those taken out. */
+  accountNewKeyMake(takeOut: string[]): Promise<AccountNewKeyMade>;
   /** The account overview changed. */
   onAccountChanged(handler: (overview: AccountOverview) => void): Promise<() => void>;
   /** The folders the app was asked to open from outside the window, from a
@@ -3562,6 +3688,22 @@ const tauriCore: Core = {
   accountReopen: (kind, id, digest) =>
     invoke<AccountOverview>("account_reopen", { kind, id, digest }),
   accountMetDismiss: (kind, id) => invoke<AccountOverview>("account_met_dismiss", { kind, id }),
+  accountKeyShow: () => invoke<string | null>("account_key_show"),
+  accountKeyFirstShow: () => invoke<string | null>("account_key_first_show"),
+  accountKeySave: (first) => invoke<boolean>("account_key_save", { first }),
+  accountKeyCopy: () => invoke<boolean>("account_key_copy"),
+  accountKeyCopyEnd: () => invoke<void>("account_key_copy_end"),
+  accountKeyKept: () => invoke<AccountOverview>("account_key_kept"),
+  accountJoinKey: (key) => invoke<AccountKeyJoin>("account_join_key", { key }),
+  accountPairStart: () => invoke<AccountOverview>("account_pair_start"),
+  accountPairCancel: () => invoke<AccountOverview>("account_pair_cancel"),
+  accountReset: () => invoke<AccountOverview>("account_reset"),
+  accountRequestApprove: (pairing, code) =>
+    invoke<AccountOverview>("account_request_approve", { pairing, code }),
+  accountRequestNotMe: (pairing) => invoke<AccountOverview>("account_request_not_me", { pairing }),
+  accountAnswerDismiss: (pairing) => invoke<AccountOverview>("account_answer_dismiss", { pairing }),
+  accountNewKeyPlan: () => invoke<AccountPlanMachine[]>("account_new_key_plan"),
+  accountNewKeyMake: (takeOut) => invoke<AccountNewKeyMade>("account_new_key_make", { takeOut }),
   async onAccountChanged(handler) {
     return listen<AccountOverview>(ACCOUNT_CHANGED, (event) => handler(event.payload));
   },
@@ -4076,6 +4218,49 @@ const detachedCore: Core = {
     throw new Error("no core");
   },
   async accountMetDismiss() {
+    throw new Error("no core");
+  },
+  async accountKeyShow() {
+    throw new Error("no core");
+  },
+  async accountKeyFirstShow() {
+    throw new Error("no core");
+  },
+  async accountKeySave() {
+    throw new Error("no core");
+  },
+  async accountKeyCopy() {
+    throw new Error("no core");
+  },
+  async accountKeyCopyEnd() {},
+  async accountKeyKept() {
+    throw new Error("no core");
+  },
+  async accountJoinKey() {
+    throw new Error("no core");
+  },
+  async accountPairStart() {
+    throw new Error("no core");
+  },
+  async accountPairCancel() {
+    return SIGNED_OUT;
+  },
+  async accountReset() {
+    throw new Error("no core");
+  },
+  async accountRequestApprove() {
+    throw new Error("no core");
+  },
+  async accountRequestNotMe() {
+    throw new Error("no core");
+  },
+  async accountAnswerDismiss() {
+    return SIGNED_OUT;
+  },
+  async accountNewKeyPlan() {
+    throw new Error("no core");
+  },
+  async accountNewKeyMake() {
     throw new Error("no core");
   },
   async onAccountChanged() {

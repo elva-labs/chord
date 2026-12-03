@@ -28,6 +28,26 @@ vi.mock("$lib/core", async (original) => ({
     openUrl: async (url: string) => {
       calls.push(["openUrl", url]);
     },
+    accountRequestApprove: async (pairing: string, code: string) => {
+      calls.push(["approve", pairing, code]);
+      return told({
+        ...chordAccount.overview,
+        requests: [],
+        answers: [{ pairing, state: "waiting", label: null, suggestNewKey: false }],
+      });
+    },
+    accountRequestNotMe: async (pairing: string) => {
+      calls.push(["notMe", pairing]);
+      return told({
+        ...chordAccount.overview,
+        requests: [],
+        answers: [{ pairing, state: "notMe", label: null, suggestNewKey: false }],
+      });
+    },
+    accountAnswerDismiss: async (pairing: string) => {
+      calls.push(["dismiss", pairing]);
+      return told({ ...chordAccount.overview, answers: [] });
+    },
   }),
 }));
 
@@ -212,8 +232,10 @@ describe("the account's popover", () => {
     await fireEvent.click(screen.getByTestId("account-mark"));
     expect(screen.getByTestId("account-popover-state")).toHaveTextContent("Not set up on this machine");
     expect(screen.getByTestId("account-popover-body")).toHaveTextContent("not set up on this one yet");
-    expect(screen.getByTestId("account-popover-body")).toHaveTextContent("comes in a later version");
-    expect(screen.getByTestId("account-popover-sign-out")).toBeInTheDocument();
+    expect(screen.getByTestId("account-popover-action")).toHaveTextContent("Set up");
+    await fireEvent.click(screen.getByTestId("account-popover-action"));
+    expect(chordAccount.setUp).toBe(true);
+    expect(screen.queryByTestId("account-popover")).toBeNull();
   });
 
   it("goes away on Escape", async () => {
@@ -222,5 +244,90 @@ describe("the account's popover", () => {
     await fireEvent.click(screen.getByTestId("account-mark"));
     await fireEvent.keyDown(window, { key: "Escape" });
     expect(screen.queryByTestId("account-popover")).toBeNull();
+  });
+
+  describe("a machine asking to join", () => {
+    const request = {
+      pairing: "p1",
+      platform: "macos",
+      version: "1.0.0",
+      created: Math.floor(Date.now() / 1000),
+      expires: Math.floor(Date.now() / 1000) + 600,
+    };
+
+    it("says so beside the mark, and asks for the code with Approve off until six digits", async () => {
+      adoptOverview(signedIn({ requests: [request] }));
+      render(ChordAccountMark);
+      expect(screen.getByTestId("account-mark-words")).toHaveTextContent("A machine asks to join");
+      expect(screen.getByTestId("account-mark")).toHaveAttribute("data-tone", "accent");
+      if (screen.queryByTestId("account-popover") === null) await fireEvent.click(screen.getByTestId("account-mark"));
+      expect(screen.getByTestId("account-request-line")).toHaveTextContent("macOS · Chord 1.0.0 · Asked just now");
+      const field = screen.getByTestId("account-request-code") as HTMLInputElement;
+      const approve = screen.getByTestId("account-request-approve");
+      await fireEvent.input(field, { target: { value: "48291" } });
+      expect(field.value).toBe("482 91");
+      expect(approve).toBeDisabled();
+      await fireEvent.input(field, { target: { value: "482913" } });
+      expect(field.value).toBe("482 913");
+      expect(approve).toBeEnabled();
+      await fireEvent.click(approve);
+      expect(calls).toEqual([["approve", "p1", "482913"]]);
+      expect(await screen.findByTestId("account-answer")).toHaveAttribute("data-state", "waiting");
+    });
+
+    it("opens by itself without taking the keyboard, nor Escape, until a click in it", async () => {
+      const outside = document.createElement("textarea");
+      document.body.append(outside);
+      try {
+        outside.focus();
+        render(ChordAccountMark);
+        adoptOverview(signedIn({ requests: [request] }));
+        expect(await screen.findByTestId("account-popover")).toBeInTheDocument();
+        await new Promise((done) => setTimeout(done, 0));
+        expect(document.activeElement).toBe(outside);
+        const escape = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+        outside.dispatchEvent(escape);
+        expect(escape.defaultPrevented).toBe(false);
+        expect(screen.getByTestId("account-popover")).toBeInTheDocument();
+        await fireEvent.click(screen.getByTestId("account-request"));
+        expect(document.activeElement).toBe(screen.getByTestId("account-request-code"));
+        await fireEvent.keyDown(window, { key: "Escape" });
+        expect(screen.queryByTestId("account-popover")).toBeNull();
+      } finally {
+        outside.remove();
+      }
+    });
+
+    it("holds a request that came while the window was in the background until it is in front", async () => {
+      const focus = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+      try {
+        render(ChordAccountMark);
+        adoptOverview(signedIn({ requests: [request] }));
+        await new Promise((done) => setTimeout(done, 0));
+        expect(screen.queryByTestId("account-popover")).toBeNull();
+        focus.mockReturnValue(true);
+        await fireEvent.focus(window);
+        expect(await screen.findByTestId("account-popover")).toBeInTheDocument();
+      } finally {
+        focus.mockRestore();
+      }
+    });
+
+    it("turns it away with Not me, then points at GitHub", async () => {
+      adoptOverview(signedIn({ requests: [request] }));
+      render(ChordAccountMark);
+      if (screen.queryByTestId("account-popover") === null) await fireEvent.click(screen.getByTestId("account-mark"));
+      await fireEvent.click(screen.getByTestId("account-request-not-me"));
+      expect(await screen.findByTestId("account-answer-title")).toHaveTextContent(
+        "Someone else signed in to your GitHub account",
+      );
+      const buttons = screen.getAllByTestId("account-answer-button");
+      expect(buttons.map((button) => button.textContent)).toEqual(["Close", "Open GitHub"]);
+      await fireEvent.click(buttons[1]);
+      expect(calls.at(-1)).toEqual(["openUrl", "https://github.com/settings/security"]);
+      await fireEvent.click(buttons[0]);
+      expect(calls.at(-1)).toEqual(["dismiss", "p1"]);
+      expect(screen.queryByTestId("account-popover")).toBeNull();
+    });
   });
 });

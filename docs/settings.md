@@ -69,7 +69,7 @@ What Chord found on the machine: Claude Code, Codex and Antigravity CLI, one of 
 
 ## Chord account
 
-An optional account, signed in with GitHub, that keeps your look, agents and preferences in step on every machine you sign in on, encrypted on the machine before they leave it. It shows only in a development build and in a build made with `VITE_CHORD_ACCOUNT=1`. The Chord account tab, at the foot of the Settings sidebar, holds the account, the changes from other machines that wait for your yes, a switch for each part of what syncs and the account's machines; the mark at the right end of the status bar shows where the sync stands. See [Chord account](reference/settings.md#chord-account).
+An optional account, signed in with GitHub, that keeps your look, agents and preferences in step on every machine you sign in on, encrypted on the machine before they leave it. It shows only in a development build and in a build made with `VITE_CHORD_ACCOUNT=1`. The Chord account tab, at the foot of the Settings sidebar, holds the account, the changes from other machines that wait for your yes, a switch for each part of what syncs and the account's machines; the mark at the right end of the status bar shows where the sync stands. The first machine makes the account key, which opens what syncs, and asks you to save it; another machine joins with a code approved on a machine that is signed in, or with the key. The tab shows the key after the system asks who is there, and can make a new one. See [Chord account](reference/settings.md#chord-account).
 
 ## Agent accounts
 

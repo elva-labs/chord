@@ -71,13 +71,18 @@
 //!   showing, the first included, and hides the key again after a minute;
 //!   see [`show`].
 //!
+//! - A new account key, made here or taken up from another machine: see
+//!   [`new_key`]. Asking for the keys takes up newer ones whose chain
+//!   leads from the ASPK this machine trusts.
+//!
 //! Device registration after a new sign-in and device removal live in
-//! [`crate::account_devices`]. Making a new account key is a later step.
+//! [`crate::account_devices`].
 //! Signing out refuses, unless told to go ahead, while the account key may
 //! exist nowhere but this machine's record.
 //!
 //! A build against musl, which is the daemon's, has none of this.
 
+pub mod new_key;
 pub mod show;
 
 use std::fmt;
@@ -150,6 +155,10 @@ pub enum Error {
     /// Resetting the account from a machine that holds its key, which
     /// would throw away what the key still opens.
     KeyHeld,
+    /// A new key made here before, and pending, turned out to be the
+    /// account's, and it left out other machines than the ones confirmed.
+    /// The plan is to be made again from the list as it now stands.
+    MadeBefore,
 }
 
 impl fmt::Display for Error {
@@ -159,6 +168,9 @@ impl fmt::Display for Error {
             Error::Store(error) => error.fmt(f),
             Error::Crypto(error) => write!(f, "the account's keys do not open: {error}"),
             Error::KeyHeld => f.write_str("this machine holds the account key"),
+            Error::MadeBefore => {
+                f.write_str("a new key made before left out other machines than the ones confirmed")
+            }
         }
     }
 }
@@ -195,8 +207,9 @@ pub fn this_platform() -> Platform {
 }
 
 /// Reads the account's keys and says what they are to this machine. Keys
-/// made here and sent before are settled on the way: taken as the
-/// account's when it holds them, dropped when it holds others.
+/// made here and sent before, the first ones or a new key, are settled on
+/// the way: taken as the account's when it holds them, dropped when it
+/// holds others.
 pub fn ask(api: &Api, store: &AccountStore, account: &Id) -> Result<Keys, Error> {
     for _ in 0..3 {
         let before = store
@@ -204,7 +217,19 @@ pub fn ask(api: &Api, store: &AccountStore, account: &Id) -> Result<Keys, Error>
             .ok_or(store::Error::UnknownAccount)?;
         let revision = before.revision();
         match api.account_keys(None) {
-            Ok(keys) => return settle(store, account, keys),
+            Ok(keys) => {
+                if new_key::settle_read(api, store, account, &keys)? {
+                    continue;
+                }
+                return match settle(store, account, keys)? {
+                    Keys::NotHeld(keys) => match new_key::take_up(api, store, account, &keys)? {
+                        new_key::TakenUp::Held => Ok(Keys::Held),
+                        new_key::TakenUp::NotSuch => Ok(Keys::NotHeld(keys)),
+                        new_key::TakenUp::Moved => continue,
+                    },
+                    answer => Ok(answer),
+                };
+            }
             Err(api::Error::NoKeys) => {
                 let (answer, _) = store.update_waiting(account, |record| {
                     if record.revision() != revision {
