@@ -13,10 +13,11 @@
  * label, a style's `url()` or an `@import` a diagram names is asked for
  * there and goes nowhere.
  *
- * That policy does not cover the frame navigating itself. What holds a
- * diagram's text back from doing so is that it never becomes markup or
- * script there: Mermaid's strict mode makes labels text, and only scripts
- * with the nonce run.
+ * That policy does not cover the frame navigating itself. The window's
+ * does: its `frame-src 'none'` stops a frame navigating anywhere, the
+ * frame's own start included. A diagram's text also never becomes markup
+ * or script there: Mermaid's strict mode makes labels text, and only
+ * scripts with the nonce run.
  *
  * The SVG the frame hands back is shown in the window as an image from a
  * `data:` address, with the window's fonts carried inside it. A picture

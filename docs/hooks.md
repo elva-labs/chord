@@ -285,10 +285,10 @@ can fetch nothing from the network or from files, and is then shown in
 the viewer as a picture, which loads nothing either. A diagram that names
 an image or a style on the web is drawn without it. Being a picture, a
 diagram's labels cannot be selected or found with Find, and a link in it
-does not open. The frame's policy does not stop the frame navigating
-itself, so this holds while a diagram's text never becomes markup or
-script there: Mermaid draws labels as text, and the frame runs only the
-scripts that carry its own nonce. An address with no scheme
+does not open. The window's own content security policy lets no frame
+navigate itself anywhere, and a diagram's text never becomes markup or
+script in the frame: Mermaid draws labels as text, and the frame runs only
+the scripts that carry its own nonce. An address with no scheme
 that starts with two slashes, an absolute path, and any scheme but
 `http`, `https` and `data:` images show as their text. Such a file
 is drawn only when it is still inside the project once its links are

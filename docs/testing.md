@@ -28,6 +28,10 @@ it does for the first page that asks. Before any test runs, the tier loads
 the app once and waits for its panes, so no test's first wait includes that
 compile.
 
+The dev server sends the window's content security policy, read from the
+app's configuration, so the browser tier runs under it as a packaged window
+does.
+
 A change of shape may wait a frame or two before its columns set off, and
 frames can be far apart in a headless browser, so a test never takes a grid
 that holds still for a frame or two as one at rest. The panes' grid carries
