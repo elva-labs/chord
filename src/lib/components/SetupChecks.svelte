@@ -3,18 +3,20 @@
    * The core's checks in their two groups, the agents and source control,
    * as the welcome and the Setup tab show them. Before the first answer
    * every row says it is checking; while a later read runs, the last
-   * answers stay in place, dimmed.
+   * answers stay in place, dimmed. With `needs`, as above the account's
+   * ask in the welcome, they are one card of only what is missing or
+   * wants something done, and nothing before the first answer.
    */
   import { SvelteSet } from "svelte/reactivity";
   import { risen } from "$lib/blade";
   import { core } from "$lib/core";
   import { HARNESSES, harnessDescriptor, harnessLabel } from "$lib/harness.svelte";
   import { setup } from "$lib/setup.svelte";
-  import { groups, type Icon, type SetupRow } from "$lib/setupRows";
+  import { groups, needsALook, type Icon, type SetupRow } from "$lib/setupRows";
   import CopyButton from "./CopyButton.svelte";
 
   /** How far each group has come in, from 0 to 1. */
-  let { arrived = [1, 1] }: { arrived?: number[] } = $props();
+  let { arrived = [1, 1], needs = false }: { arrived?: number[]; needs?: boolean } = $props();
 
   const PATHS: Record<Icon, string> = {
     ok: "M4.9 8.3l2.1 2.1 4.1-4.6",
@@ -50,6 +52,7 @@
     return { agents: PENDING.agents.map(failed), tools: PENDING.tools.map(failed) };
   });
   const stale = $derived(setup.found !== null && setup.busy);
+  const looks = $derived(setup.found ? needsALook(setup.found) : []);
 
   /** The rows whose steps were asked for. */
   const opened = new SvelteSet<string>();
@@ -105,6 +108,15 @@
   </div>
 {/snippet}
 
+{#if needs}
+  {#if looks.length > 0}
+    <div class="group" style={risen(arrived[0] ?? 1)} data-testid="setup-needs">
+      <div class="card">
+        {#each looks as row (row.id)}{@render line(row)}{/each}
+      </div>
+    </div>
+  {/if}
+{:else}
 <div class="group" style={risen(arrived[0] ?? 1)} data-testid="setup-agents">
   <div class="label">Agents<span>One is needed</span></div>
   <div class="card">
@@ -117,6 +129,7 @@
     {#each shown.tools as row (row.id)}{@render line(row)}{/each}
   </div>
 </div>
+{/if}
 
 <style>
   .label {

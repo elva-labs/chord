@@ -2558,8 +2558,9 @@ export interface Core {
       shell again first, so a program installed since launch is found. */
   setupChecks(fresh?: boolean): Promise<Setup>;
   /** The welcome is gone through: the main window takes its place, with a
-      cross-fade when motion is true. */
-  welcomeContinue(motion?: boolean): Promise<void>;
+      cross-fade when motion is true. With `answered`, the account's ask in
+      it is noted as answered and is not asked again. */
+  welcomeContinue(motion?: boolean, answered?: boolean): Promise<void>;
   /** Opens the welcome over the main window. */
   welcomeShow(): Promise<void>;
   /** Opens About. */
@@ -3355,7 +3356,8 @@ const tauriCore: Core = {
   harnesses: (path) => invoke<HarnessDescriptor[]>("agent_harnesses", { path: path ?? null }),
   detect: (agent) => invoke<DetectReport>("agent_detect", { id: agent }),
   setupChecks: (fresh) => invoke<Setup>("setup_checks", { fresh: fresh ?? false }),
-  welcomeContinue: (motion) => invoke("welcome_continue", { motion: motion ?? false }),
+  welcomeContinue: (motion, answered) =>
+    invoke("welcome_continue", { motion: motion ?? false, answered: answered ?? false }),
   welcomeShow: () => invoke("welcome_show"),
   aboutOpen: () => invoke("about_open"),
   aboutInfo: () => invoke<AboutInfo>("about_info"),

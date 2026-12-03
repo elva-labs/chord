@@ -972,9 +972,10 @@ export async function installFakeCore(
           );
         },
         // The window commands, in `__windowCommands` for a test to read.
-        welcomeContinue: async (motion?: boolean) => {
+        welcomeContinue: async (motion?: boolean, answered?: boolean) => {
           const w = window as unknown as { __windowCommands?: string[] };
-          (w.__windowCommands ??= []).push(motion ? "welcome_continue faded" : "welcome_continue");
+          const command = motion ? "welcome_continue faded" : "welcome_continue";
+          (w.__windowCommands ??= []).push(answered ? `${command} answered` : command);
         },
         welcomeShow: async () => {
           const w = window as unknown as { __windowCommands?: string[] };
@@ -2551,12 +2552,34 @@ export async function installFakeCore(
         // The Chord account: signed out, until a test sets an overview
         // with `window.__setAccountOverview`, which tells the window too.
         accountOverview: async () => heldAccount.overview,
+        // With `__signInWaits` set, a sign-in waits on the browser until
+        // `__finishSignIn` ends it: signed in, cancelled, or failing with
+        // the words given. A cancel ends it as cancelled.
         accountSignIn: async () => {
           accountCalls.push(["signIn"]);
-          return heldAccount.overview;
+          const w = window as unknown as {
+            __signInWaits?: boolean;
+            __finishSignIn?: (end: "signedIn" | "cancelled" | { fails: string }) => void;
+          };
+          if (!w.__signInWaits) return heldAccount.overview;
+          heldAccount.set({ ...heldAccount.overview, signingIn: true });
+          return new Promise((resolve, reject) => {
+            w.__finishSignIn = (end) => {
+              w.__finishSignIn = undefined;
+              const signedIn = end === "signedIn";
+              heldAccount.set({
+                ...heldAccount.overview,
+                signingIn: false,
+                ...(signedIn ? { signedIn: true, login: "octo", name: "Octo Cat", keys: "none" } : {}),
+              });
+              if (typeof end === "object") reject(end.fails);
+              else resolve(heldAccount.overview);
+            };
+          });
         },
         accountSignInCancel: async () => {
           accountCalls.push(["signInCancel"]);
+          (window as unknown as { __finishSignIn?: (end: "cancelled") => void }).__finishSignIn?.("cancelled");
         },
         accountSignOut: async () => {
           accountCalls.push(["signOut"]);
