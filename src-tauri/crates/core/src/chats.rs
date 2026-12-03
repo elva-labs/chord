@@ -195,10 +195,10 @@ fn above(home: &Path, dir: &Path) -> Vec<String> {
     for step in inside.ancestors().skip(1) {
         let folder = home.join(step);
         let named = |name: &str| {
-            let mut at = PathBuf::from("~");
-            at.push(step);
-            at.push(name);
-            at.to_string_lossy().to_string()
+            let mut at = vec!["~".to_string()];
+            at.extend(step.iter().map(|part| part.to_string_lossy().to_string()));
+            at.push(name.to_string());
+            at.join("/")
         };
         for name in ABOVE {
             if present(&folder.join(name)) {

@@ -2340,7 +2340,14 @@ mod tests {
     #[test]
     fn codex_is_given_a_folders_trust_for_one_session_under_its_resolved_key() {
         let home = Scratch::new("codex-trust-setting");
-        let folder = home.join("odd \"name\".d");
+        // Windows allows no quote in a file name; its backslashes are
+        // what the setting has to escape there.
+        let odd = if cfg!(windows) {
+            "odd name.d"
+        } else {
+            "odd \"name\".d"
+        };
+        let folder = home.join(odd);
         std::fs::create_dir_all(&folder).unwrap();
         let key = codex_keys(&folder).remove(0);
         let setting = codex_trust_setting(&folder);
