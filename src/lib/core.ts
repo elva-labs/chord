@@ -2424,6 +2424,9 @@ export interface AccountOverview {
   loaded: boolean;
   /** This machine has no keychain the core can keep a sign-in in. */
   noKeychain: boolean;
+  /** The keychain could not be read the last time the core asked it, so
+      whether the machine is signed in is not known. */
+  unreadable: boolean;
   signedIn: boolean;
   signingIn: boolean;
   login: string | null;
@@ -2468,6 +2471,7 @@ export const SIGNED_OUT: AccountOverview = {
   seq: 0,
   loaded: true,
   noKeychain: false,
+  unreadable: false,
   signedIn: false,
   signingIn: false,
   login: null,

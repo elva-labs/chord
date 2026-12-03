@@ -44,6 +44,7 @@ function signedOut(): AccountOverview {
     seq: -1,
     loaded: false,
     noKeychain: false,
+    unreadable: false,
     signedIn: false,
     signingIn: false,
     login: null,

@@ -790,6 +790,7 @@ export async function installFakeCore(
       const signedOut = (): Record<string, unknown> => ({
         loaded: true,
         noKeychain: false,
+        unreadable: false,
         signedIn: false,
         signingIn: false,
         login: null,
