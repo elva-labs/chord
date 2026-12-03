@@ -947,6 +947,16 @@ impl Core {
             std::fs::create_dir_all(dir)
                 .map_err(|e| format!("could not create {}: {e}", dir.display()))?;
         }
+        // A chat in a terminal starts without the harness's trust question
+        // while the chats folder holds only what the workbench wrote; else
+        // the harness asks, as in any folder.
+        if let (Some(home), Some(protocol)) = (self.home.as_deref(), adapter.integrated()) {
+            if !protocol.trusted(home, expanded.as_deref(), vars, project) {
+                if let Err(error) = self.trust_chats(protocol, expanded.as_deref(), vars, project) {
+                    eprintln!("trust for {}: {error}", project.display());
+                }
+            }
+        }
         // A session that follows a workflow hands its work out with the
         // workbench's start tool, so it is not started where no tool server
         // can reach it.
@@ -1242,12 +1252,27 @@ impl Core {
             protocol.trusted(home, expanded.as_deref(), &environment.vars, project)
         });
         if !trusted {
-            return Err(format!(
-                "{}: {} has not been trusted in {} yet",
-                crate::integrated::UNTRUSTED,
-                project.display(),
-                adapter.harness().product
-            ));
+            // The chats folder is trusted here while it holds only what the
+            // workbench wrote; otherwise the user is asked, told what else
+            // it holds.
+            let chats =
+                self.trust_chats(protocol, expanded.as_deref(), &environment.vars, project)?;
+            if chats.as_ref().is_none_or(|foreign| !foreign.is_empty()) {
+                let held = chats
+                    .map(|foreign| {
+                        format!(
+                            "; it holds files Chord did not write: {}",
+                            foreign.join(", ")
+                        )
+                    })
+                    .unwrap_or_default();
+                return Err(format!(
+                    "{}: {} has not been trusted in {} yet{held}",
+                    crate::integrated::UNTRUSTED,
+                    project.display(),
+                    adapter.harness().product
+                ));
+            }
         }
         if let Some(dir) = &expanded {
             std::fs::create_dir_all(dir)
@@ -1460,6 +1485,32 @@ impl Core {
             folder: folder.to_path_buf(),
             reads_only: run.reads_only,
         }))
+    }
+
+    /// Trusts the chats folder for the agent under the account whose
+    /// configuration directory is given, where `folder` is that folder and
+    /// holds nothing [`crate::chats::foreign`]: the workbench made it and
+    /// writes only its hooks there, so it answers the agent's trust
+    /// question itself. Says the foreign files, none once it has trusted
+    /// the folder, and None for any other folder, which is left to the
+    /// user.
+    fn trust_chats(
+        &self,
+        protocol: &dyn crate::integrated::Protocol,
+        config_dir: Option<&Path>,
+        env: &HashMap<String, String>,
+        folder: &Path,
+    ) -> Result<Option<Vec<String>>, String> {
+        let Some(home) = self.home.as_deref() else {
+            return Ok(None);
+        };
+        let Some(foreign) = crate::chats::own(home, folder) else {
+            return Ok(None);
+        };
+        if foreign.is_empty() {
+            protocol.trust(home, config_dir, env, folder)?;
+        }
+        Ok(Some(foreign))
     }
 
     /// Records that the user trusts the folder an integrated session of the
@@ -3574,6 +3625,127 @@ mod tests {
             home.join(".chord").join("orchestrator")
         );
         assert!(!PathBuf::from(&dir).exists());
+    }
+
+    /// Each harness with a trust question, and the account directory a
+    /// session of it runs under, where it has one.
+    fn trusting(home: &Path) -> Vec<(&'static str, Option<PathBuf>)> {
+        vec![
+            ("claude-code", Some(home.join("claude-account"))),
+            ("codex", Some(home.join("codex-account"))),
+            ("antigravity", None),
+        ]
+    }
+
+    #[test]
+    fn the_chats_folder_holding_only_the_hooks_is_trusted_under_the_account() {
+        let home = Scratch::new("api-chats-trust");
+        let core = core_at(&home);
+        let chats = PathBuf::from(core.chats_dir().unwrap().dir);
+        hook::install(&home, &chats, &[], &Default::default()).unwrap();
+        let vars = HashMap::new();
+        for (agent, account) in trusting(&home) {
+            let protocol = adapter_for(agent).unwrap().integrated().unwrap();
+            let account = account.as_deref();
+            assert!(!protocol.trusted(&home, account, &vars, &chats), "{agent}");
+            assert_eq!(
+                core.trust_chats(protocol, account, &vars, &chats),
+                Ok(Some(Vec::new())),
+                "{agent}"
+            );
+            assert!(protocol.trusted(&home, account, &vars, &chats), "{agent}");
+        }
+        // Another account's answer is its own.
+        let claude = adapter_for("claude-code").unwrap().integrated().unwrap();
+        let other = home.join("other-account");
+        assert!(!claude.trusted(&home, Some(&other), &vars, &chats));
+    }
+
+    #[test]
+    fn the_chats_folder_with_foreign_files_is_left_to_the_user() {
+        let home = Scratch::new("api-chats-foreign");
+        let core = core_at(&home);
+        let chats = PathBuf::from(core.chats_dir().unwrap().dir);
+        std::fs::write(chats.join("AGENTS.md"), "be terse").unwrap();
+        std::fs::write(chats.join("CLAUDE.md"), "be terse").unwrap();
+        let vars = HashMap::new();
+        for (agent, account) in trusting(&home) {
+            let protocol = adapter_for(agent).unwrap().integrated().unwrap();
+            let account = account.as_deref();
+            assert_eq!(
+                core.trust_chats(protocol, account, &vars, &chats),
+                Ok(Some(vec!["AGENTS.md".to_string(), "CLAUDE.md".to_string()])),
+                "{agent}"
+            );
+            assert!(!protocol.trusted(&home, account, &vars, &chats), "{agent}");
+        }
+    }
+
+    #[test]
+    fn no_folder_but_the_chats_folder_is_trusted_on_its_own() {
+        let home = Scratch::new("api-chats-other");
+        let core = core_at(&home);
+        let chats = PathBuf::from(core.chats_dir().unwrap().dir);
+        let project = home.join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let vars = HashMap::new();
+        for (agent, account) in trusting(&home) {
+            let protocol = adapter_for(agent).unwrap().integrated().unwrap();
+            let account = account.as_deref();
+            for folder in [project.clone(), home.to_path_buf(), chats.join("inner")] {
+                assert_eq!(
+                    core.trust_chats(protocol, account, &vars, &folder),
+                    Ok(None),
+                    "{agent} in {}",
+                    folder.display()
+                );
+                assert!(!protocol.trusted(&home, account, &vars, &folder), "{agent}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_chat_start_in_a_folder_with_foreign_files_asks_and_names_them() {
+        let home = Scratch::new("api-chats-start");
+        let core = core_at(&home);
+        let chats = PathBuf::from(core.chats_dir().unwrap().dir);
+        std::fs::write(chats.join(".mcp.json"), "{}").unwrap();
+        let account = home.join("codex-account");
+        let refused = core
+            .integrated_start(
+                "codex",
+                &chats,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some(&account.to_string_lossy()),
+                None,
+                None,
+                false,
+                false,
+                None,
+                None,
+                None,
+                None,
+                false,
+                None,
+                None,
+                None,
+                None,
+            )
+            .err()
+            .unwrap();
+        assert!(
+            refused.starts_with(crate::integrated::UNTRUSTED),
+            "{refused}"
+        );
+        assert!(
+            refused.ends_with("it holds files Chord did not write: .mcp.json"),
+            "{refused}"
+        );
     }
 
     #[test]

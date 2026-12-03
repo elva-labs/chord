@@ -61,6 +61,26 @@ pub fn make(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether `folder` is the chats folder under `home`, by that name and no
+/// other, and if it is, the files in it that are [`foreign`]. A folder an
+/// agent is to start in that the workbench made and holds nothing foreign
+/// is one the workbench trusts on the user's behalf. None for any other
+/// folder, for the chats folder where [`make`] refuses it, and where the
+/// workbench's own folder above it is a link, so a folder that resolves
+/// anywhere else is never taken for it.
+pub fn own(home: &Path, folder: &Path) -> Option<Vec<String>> {
+    let dir = path(home);
+    if folder != dir {
+        return None;
+    }
+    let above = crate::home::dir(home);
+    if std::fs::symlink_metadata(&above).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        return None;
+    }
+    make(&dir).ok()?;
+    Some(foreign(home, &dir))
+}
+
 /// The files in the folder, as paths inside it and in order, that can
 /// change what an agent does there and that the workbench did not write:
 /// an instruction or server file, anything in the harnesses' own folders
@@ -233,6 +253,81 @@ mod tests {
                 "CLAUDE.md",
             ]
         );
+    }
+
+    #[test]
+    fn the_chats_folder_holding_only_the_hooks_is_its_own() {
+        let home = Scratch::new("chats-own-folder");
+        let dir = path(&home);
+        make(&dir).unwrap();
+        crate::hook::install(&home, &dir, &[], &Default::default()).unwrap();
+        assert_eq!(own(&home, &dir), Some(Vec::new()));
+    }
+
+    #[test]
+    fn the_chats_folder_is_made_when_it_is_asked_about() {
+        let home = Scratch::new("chats-own-missing");
+        let dir = path(&home);
+        assert_eq!(own(&home, &dir), Some(Vec::new()));
+        assert!(dir.is_dir());
+    }
+
+    #[test]
+    fn the_chats_folder_with_foreign_files_names_them() {
+        let home = Scratch::new("chats-own-foreign");
+        let dir = path(&home);
+        make(&dir).unwrap();
+        std::fs::write(dir.join("CLAUDE.md"), "be terse").unwrap();
+        std::fs::write(dir.join(".mcp.json"), "{}").unwrap();
+        assert_eq!(
+            own(&home, &dir),
+            Some(vec![".mcp.json".to_string(), "CLAUDE.md".to_string()])
+        );
+    }
+
+    #[test]
+    fn no_other_folder_is_its_own() {
+        let home = Scratch::new("chats-own-other");
+        let dir = path(&home);
+        make(&dir).unwrap();
+        let other = home.join("project");
+        std::fs::create_dir_all(&other).unwrap();
+        assert_eq!(own(&home, &other), None);
+        assert_eq!(own(&home, &crate::home::dir(&home)), None);
+        assert_eq!(own(&home, &home), None);
+        assert_eq!(own(&home, &dir.join("inner")), None);
+        assert_eq!(own(&home, &dir.join("..").join("chats")), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_in_the_folders_place_is_not_its_own() {
+        let home = Scratch::new("chats-own-link");
+        let dir = path(&home);
+        let elsewhere = home.join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        std::fs::create_dir_all(dir.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &dir).unwrap();
+        assert_eq!(own(&home, &dir), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_in_place_of_the_workbenchs_folder_is_not_its_own() {
+        let home = Scratch::new("chats-own-home-link");
+        let elsewhere = home.join("elsewhere");
+        std::fs::create_dir_all(elsewhere.join("chats")).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, home.join(crate::home::DIR)).unwrap();
+        assert_eq!(own(&home, &path(&home)), None);
+    }
+
+    #[test]
+    fn a_file_in_the_folders_place_is_not_its_own() {
+        let home = Scratch::new("chats-own-file");
+        let dir = path(&home);
+        std::fs::create_dir_all(dir.parent().unwrap()).unwrap();
+        std::fs::write(&dir, "").unwrap();
+        assert_eq!(own(&home, &dir), None);
     }
 
     #[test]
