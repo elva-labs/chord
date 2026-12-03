@@ -320,6 +320,15 @@ struct UsageTranscriptParams {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct SignInParams {
+    id: String,
+    agent: String,
+    #[serde(default)]
+    config_dir: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct IntegratedTrustParams {
     agent: String,
     project: PathBuf,
@@ -816,6 +825,15 @@ pub fn dispatch(
                 p.config_dir.as_deref(),
             )?;
             Ok(Value::Null)
+        }
+        "sign_in" => {
+            let p: SignInParams = parse(params)?;
+            let outcome = core.sign_in(&p.id, &p.agent, p.config_dir.as_deref())?;
+            serde_json::to_value(outcome).map_err(|e| e.to_string())
+        }
+        "sign_in_cancel" => {
+            let p: IdParams = parse(params)?;
+            Ok(Value::Bool(core.sign_in_cancel(&p.id)))
         }
         "integrated_send" => {
             let p: IntegratedSendParams = parse(params)?;
@@ -1972,6 +1990,24 @@ mod tests {
         )
         .unwrap_err();
         assert!(missing.contains("bad parameters"), "{missing}");
+    }
+
+    #[test]
+    fn a_sign_in_is_a_method_that_refuses_an_agent_with_no_sign_in_command() {
+        let core = core();
+        let refused = dispatch(
+            &core,
+            "sign_in",
+            json!({ "id": "a", "agent": "antigravity" }),
+            no_output,
+        )
+        .expect_err("agy signs in only from its own prompt");
+        assert_eq!(refused, "Antigravity CLI has no sign-in command");
+        let missing = dispatch(&core, "sign_in", json!({ "agent": "codex" }), no_output)
+            .expect_err("a sign-in names its id");
+        assert!(missing.contains("bad parameters"), "{missing}");
+        let cancelled = dispatch(&core, "sign_in_cancel", json!({ "id": "a" }), no_output);
+        assert_eq!(cancelled, Ok(Value::Bool(false)), "none runs under it");
     }
 
     #[test]

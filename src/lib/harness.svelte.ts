@@ -70,6 +70,9 @@ export interface HarnessProfile {
   name: string;
   signIn: string;
   configVar: string;
+  /** Whether it signs in through the browser with a command of its own,
+      which Chord can run when asked. */
+  login: boolean;
 }
 
 export function harnessProfile(id: HarnessId): HarnessProfile {
@@ -79,6 +82,7 @@ export function harnessProfile(id: HarnessId): HarnessProfile {
     name: harness?.name ?? id,
     signIn: harness?.signIn ?? id,
     configVar: harness?.dirVar ?? "",
+    login: (harness?.login ?? []).length > 0,
   };
 }
 

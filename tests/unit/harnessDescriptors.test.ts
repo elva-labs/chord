@@ -31,6 +31,8 @@ const gemini = {
   dirVar: "GEMINI_CLI_HOME",
   defaultDir: ".gemini",
   signIn: "gemini",
+  login: [],
+  loginStatus: [],
   caps: { ...NO_CAPS, resumable: true, acp: true },
   modes: [
     mode("default", "Default", 1, { kept: true, asksFirst: true }),

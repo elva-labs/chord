@@ -130,6 +130,11 @@ export interface HarnessDescriptor {
   defaultDir: string;
   /** The command that signs in to it in a terminal. */
   signIn: string;
+  /** The arguments to its binary that sign in through the browser: empty
+      for a harness that signs in only from its own prompt. */
+  login: string[];
+  /** The arguments to its binary that succeed once signed in. */
+  loginStatus: string[];
   caps: HarnessCaps;
   /** Its permission modes, in the order its menus offer them. */
   modes: HarnessMode[];
@@ -457,6 +462,22 @@ export type IntegratedTrustOptions = Pick<
   IntegratedStartOptions,
   "agent" | "project" | "cwd" | "configDir"
 >;
+
+/** What `signIn` runs: the agent's own sign-in for the account whose
+    directory is given, the agent's own with none, under an id the window
+    chose, which `signInCancel` names. */
+export interface SignInOptions {
+  id: string;
+  agent: HarnessId;
+  configDir?: string;
+}
+
+/** How a sign-in ended: the agent says the account is signed in, it did
+    not sign in for the reason given, or the user cancelled it. */
+export type SignInOutcome =
+  | { outcome: "signedIn" }
+  | { outcome: "failed"; reason: string }
+  | { outcome: "cancelled" };
 
 /** What a start fails with, before the folder, in a folder the agent does
     not hold as trusted. The window asks the user, and on a yes records it
@@ -2602,6 +2623,12 @@ export interface Core {
   integratedStart(options: IntegratedStartOptions): Promise<IntegratedStarted>;
   /** Records that the user trusts the folder a session would run in. */
   integratedTrust(options: IntegratedTrustOptions): Promise<void>;
+  /** Runs the agent's own sign-in for an account on this machine, which
+      opens the browser, and resolves once it has ended and the agent has
+      said whether the account is signed in. */
+  signIn(options: SignInOptions): Promise<SignInOutcome>;
+  /** Cancels the sign-in running under the id; false when none is. */
+  signInCancel(id: string): Promise<boolean>;
   /** Sends the user's message under `message`, a UUID the caller chose and
       has not used in the session; events name the message by it. With
       questions in `answering`, the message is the user's reply to those
@@ -3415,6 +3442,8 @@ const tauriCore: Core = {
   integratedStart: (options) =>
     invoke<IntegratedStarted>("integrated_start", { ...options }),
   integratedTrust: (options) => invoke<void>("integrated_trust", { ...options }),
+  signIn: (options) => invoke<SignInOutcome>("sign_in", { ...options }),
+  signInCancel: (id) => invoke<boolean>("sign_in_cancel", { id }),
   integratedSend: (id, message, text, images, answering) =>
     invoke<void>("integrated_send", { id, message, text, images: images ?? [], answering: answering ?? [] }),
   integratedInterrupt: (id) => invoke<void>("integrated_interrupt", { id }),
@@ -3927,6 +3956,12 @@ const detachedCore: Core = {
   },
   async integratedTrust() {
     throw new Error("not connected to Chord's core");
+  },
+  async signIn() {
+    throw new Error("not connected to Chord's core");
+  },
+  async signInCancel() {
+    return false;
   },
   async integratedSend() {
     throw new Error("not connected to Chord's core");

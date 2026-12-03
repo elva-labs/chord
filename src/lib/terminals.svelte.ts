@@ -290,6 +290,21 @@ export function create(owner: ShellOwner, typed: string | null = null): Shell {
   return shell;
 }
 
+/** The shells whose typed command runs as it is typed, the user having
+    asked for it themselves. */
+const runsTyped = new Set<string>();
+/** What is done once a shell closes, by its key. */
+const onClosed = new Map<string, () => void>();
+
+/** Opens a shell that runs `command` at its prompt, which the user asked
+    for, and calls `closed` once the shell closes. */
+export function runIn(owner: ShellOwner, command: string, closed: () => void): Shell {
+  const shell = create(owner, command);
+  runsTyped.add(shell.key);
+  onClosed.set(shell.key, closed);
+  return shell;
+}
+
 /**
  * Opens a shell beside this one, in the same group, taking half its width.
  * The rest of the group keeps its size: splitting a slot is not a claim on
@@ -419,10 +434,11 @@ export async function launch(
 function typePending(shell: Shell) {
   const typed = shell.typed === null ? null : printable(shell.typed);
   shell.typed = null;
+  const enter = runsTyped.delete(shell.key) ? "\r" : "";
   if (typed === null || typed === "") return;
   if (shell.ptyId === null || shell.status !== "running") return;
   core()
-    .write(shell.ptyId, typed)
+    .write(shell.ptyId, typed + enter)
     .catch(() => {});
 }
 
@@ -651,6 +667,10 @@ function remove(shell: Shell) {
   const group = groupOf(shell.key);
   const at = group.indexOf(shell);
   terminals.all.splice(terminals.all.indexOf(shell), 1);
+  runsTyped.delete(shell.key);
+  const closed = onClosed.get(shell.key);
+  onClosed.delete(shell.key);
+  if (closed !== undefined) queueMicrotask(closed);
   if (!wasActive) return;
 
   const neighbour = group[at - 1] ?? group[at + 1];

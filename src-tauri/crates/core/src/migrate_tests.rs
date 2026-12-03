@@ -400,6 +400,8 @@ static MOVED_HARNESS: crate::adapter::Harness = crate::adapter::Harness {
     dir_var: "MOVED_HOME",
     default_dir: ".moved",
     sign_in: "moved",
+    login: &[],
+    login_status: &[],
     modes: &[],
     caps: crate::adapter::Caps {
         resumable: false,
@@ -546,6 +548,8 @@ static TWIN_HARNESS: crate::adapter::Harness = crate::adapter::Harness {
     dir_var: "TWIN_HOME",
     default_dir: ".twin",
     sign_in: "twin",
+    login: &[],
+    login_status: &[],
     modes: &[],
     caps: crate::adapter::Caps {
         resumable: false,

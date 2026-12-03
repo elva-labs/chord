@@ -71,7 +71,10 @@ pub fn on_event(app: &AppHandle, event: RunEvent) {
             core.integrated_running(),
             crate::ending::CEILING,
             || crate::ending::vanish(&app),
-            move || stopping.integrated_stop_all(),
+            move || {
+                stopping.sign_in_cancel_all();
+                stopping.integrated_stop_all();
+            },
             {
                 let app = app.clone();
                 move || app.exit(code)
@@ -84,6 +87,7 @@ pub fn on_event(app: &AppHandle, event: RunEvent) {
     }
     if let RunEvent::Exit = event {
         if let Some(core) = app.try_state::<std::sync::Arc<chord_core::Core>>() {
+            core.sign_in_cancel_all();
             core.integrated_stop_all();
         }
         return;

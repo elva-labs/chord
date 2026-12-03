@@ -49,6 +49,8 @@ export function madeUp(id: string, caps: Partial<HarnessCaps> = {}): HarnessDesc
     dirVar: `${id.toUpperCase()}_HOME`,
     defaultDir: `.${id}`,
     signIn: id,
+    login: [],
+    loginStatus: [],
     caps: { ...NO_CAPS, ...caps },
     modes: [],
   };

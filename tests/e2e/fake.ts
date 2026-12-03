@@ -1084,6 +1084,8 @@ export async function installFakeCore(
         },
         integratedTrust: async (options: Parameters<FakeIntegrated["trust"]>[0]) =>
           integrated().trust(options),
+        signIn: (options: Parameters<FakeIntegrated["signIn"]>[0]) => integrated().signIn(options),
+        signInCancel: async (id: string) => integrated().signInCancel(id),
         integratedSend: async (
           id: string,
           message: string,

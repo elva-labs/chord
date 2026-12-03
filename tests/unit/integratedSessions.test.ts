@@ -4,6 +4,7 @@ import { madeUp } from "../madeUpHarness";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   answer,
+  cancelSignIn,
   compact,
   configure,
   conversationOf,
@@ -27,6 +28,8 @@ import {
   send,
   sendNow,
   sendNowBlocked,
+  signIn,
+  startAgain,
   onTheirWay,
   stopCommand,
   takeBack,
@@ -130,6 +133,8 @@ async function install(options: FakeIntegratedOptions = {}) {
   (window as unknown as { __CHORD_CORE__: unknown }).__CHORD_CORE__ = {
     integratedStart: async (start: Parameters<FakeIntegrated["start"]>[0]) => fake.start(start),
     integratedTrust: async (trusted: Parameters<FakeIntegrated["trust"]>[0]) => fake.trust(trusted),
+    signIn: (options: Parameters<FakeIntegrated["signIn"]>[0]) => fake.signIn(options),
+    signInCancel: async (id: string) => fake.signInCancel(id),
     integratedSend: async (
       id: string,
       message: string,
@@ -2152,6 +2157,103 @@ describe("an integrated session behind its row", () => {
     fake.stop(other.handle);
     await settled();
     expect(other.session.status).toBe("exited");
+  });
+
+  it("signs in with the agent's own command, then stops the run it could not use and starts again", async () => {
+    const { session, handle } = await started();
+    fake.emit(handle, { type: "error", kind: "notLoggedIn", message: "Not logged in" });
+    const link = linkFor(session.key);
+    const signing = signIn(session.key);
+    expect(link.signIn.phase).toBe("waiting");
+    expect(fake.calls.at(-1)).toMatchObject({ method: "signIn", options: { agent: "claude-code" } });
+    fake.signedIn();
+    await signing;
+    expect(link.signIn.phase).toBe("out");
+    expect(fake.calls.map((call) => call.method)).toEqual(["start", "signIn", "stop", "start"]);
+    expect(conversationOf(session.key).notLoggedIn).toBe(false);
+    expect(handleOf(session.key)).not.toBe(handle);
+  });
+
+  it("keeps why a sign-in failed, and goes back to signed out when one is cancelled", async () => {
+    const { session, handle } = await started();
+    fake.emit(handle, { type: "error", kind: "notLoggedIn", message: "Not logged in" });
+    const link = linkFor(session.key);
+    const failing = signIn(session.key);
+    fake.signedIn(undefined, { outcome: "failed", reason: "Error: port 1455 is in use" });
+    await failing;
+    expect(link.signIn).toEqual({ phase: "failed", reason: "Error: port 1455 is in use" });
+    const cancelled = signIn(session.key);
+    cancelSignIn(session.key);
+    await cancelled;
+    expect(link.signIn).toEqual({ phase: "out" });
+    expect(fake.calls.map((call) => call.method)).toEqual(["start", "signIn", "signIn", "signInCancel"]);
+    expect(handleOf(session.key)).toBe(handle);
+  });
+
+  it("passes over the outcome of a sign-in the card has moved on from", async () => {
+    const { session, handle } = await started();
+    fake.emit(handle, { type: "error", kind: "notLoggedIn", message: "Not logged in" });
+    const link = linkFor(session.key);
+    // A cancel the core has taken, whose outcome comes only later.
+    const seam = (window as unknown as { __CHORD_CORE__: { signInCancel: (id: string) => Promise<boolean> } }).__CHORD_CORE__;
+    seam.signInCancel = async () => true;
+    const first = signIn(session.key);
+    const firstId = link.signIn.phase === "waiting" ? link.signIn.id : "";
+    cancelSignIn(session.key);
+    const second = signIn(session.key);
+    const secondId = link.signIn.phase === "waiting" ? link.signIn.id : "";
+    expect(secondId).not.toBe(firstId);
+    fake.signedIn(firstId, { outcome: "failed", reason: "stale" });
+    await first;
+    expect(link.signIn).toEqual({ phase: "waiting", id: secondId });
+    fake.signedIn(secondId);
+    await second;
+    expect(link.signIn).toEqual({ phase: "out" });
+    expect(handleOf(session.key)).not.toBe(handle);
+  });
+
+  it("waits on when the core says the sign-in's command has ended already", async () => {
+    const { session, handle } = await started();
+    fake.emit(handle, { type: "error", kind: "notLoggedIn", message: "Not logged in" });
+    const link = linkFor(session.key);
+    const seam = (window as unknown as { __CHORD_CORE__: { signInCancel: (id: string) => Promise<boolean> } }).__CHORD_CORE__;
+    seam.signInCancel = async () => false;
+    const signing = signIn(session.key);
+    const waiting = link.signIn;
+    cancelSignIn(session.key);
+    await vi.waitFor(() => expect(link.signIn).toEqual(waiting));
+    fake.signedIn();
+    await signing;
+    expect(handleOf(session.key)).not.toBe(handle);
+  });
+
+  it("starts the account's other sessions waiting on the card once one signs in", async () => {
+    const one = await started();
+    const two = await started();
+    for (const { handle } of [one, two]) fake.emit(handle, { type: "error", kind: "notLoggedIn", message: "Not logged in" });
+    const signing = signIn(one.session.key);
+    fake.signedIn();
+    await signing;
+    await vi.waitFor(() => expect(handleOf(two.session.key)).not.toBe(two.handle));
+    expect(handleOf(one.session.key)).not.toBe(one.handle);
+    expect(fake.calls.filter((call) => call.method === "start")).toHaveLength(4);
+    expect(fake.calls.filter((call) => call.method === "signIn")).toHaveLength(1);
+  });
+
+  it("cancels the sign-in of a row that is closed", async () => {
+    const { session, handle } = await started();
+    fake.emit(handle, { type: "error", kind: "notLoggedIn", message: "Not logged in" });
+    const signing = signIn(session.key);
+    close(session.key);
+    await signing;
+    expect(fake.calls.map((call) => call.method)).toContain("signInCancel");
+  });
+
+  it("starts again once asked, for an account signed in some other way", async () => {
+    const { session, handle } = await started();
+    fake.emit(handle, { type: "error", kind: "notLoggedIn", message: "Not logged in" });
+    await startAgain(session.key);
+    expect(fake.calls.map((call) => call.method)).toEqual(["start", "stop", "start"]);
   });
 
   it("fails with the core's reason when the start fails otherwise", async () => {

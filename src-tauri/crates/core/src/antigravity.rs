@@ -178,6 +178,8 @@ pub static ANTIGRAVITY_HARNESS: Harness = Harness {
     dir_var: "",
     default_dir: ANTIGRAVITY_DIR,
     sign_in: "agy",
+    login: &[],
+    login_status: &[],
     caps: Caps {
         mints_own_id: true,
         resumable: true,

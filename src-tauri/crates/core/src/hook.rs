@@ -4323,6 +4323,8 @@ mod tests {
         dir_var: "STAGED_HOME",
         default_dir: ".staged",
         sign_in: "staged",
+        login: &[],
+        login_status: &[],
         modes: &[],
         caps: crate::adapter::Caps {
             resumable: false,
@@ -4516,6 +4518,8 @@ mod tests {
         dir_var: "BARE_HOME",
         default_dir: ".bare",
         sign_in: "bare",
+        login: &[],
+        login_status: &[],
         modes: &[],
         caps: crate::adapter::Caps {
             resumable: false,
@@ -4560,6 +4564,8 @@ mod tests {
         dir_var: "SHORT_HOME",
         default_dir: ".short",
         sign_in: "short",
+        login: &[],
+        login_status: &[],
         modes: &[],
         caps: crate::adapter::Caps {
             resumable: false,

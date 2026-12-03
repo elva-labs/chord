@@ -132,6 +132,8 @@ pub struct Core {
     /// The points conversations went back to, held until their transcripts
     /// hold the cut themselves.
     held: Arc<crate::rewind::Held>,
+    /// The sign-ins the user asked for that are running.
+    sign_ins: Arc<crate::sign_in::SignIns>,
 }
 
 /// How an integrated session was started: what [`Core::integrated_start`]
@@ -364,6 +366,7 @@ impl Core {
             limits: Arc::new(crate::limits::Limits::new(home.as_deref())),
             runs: Arc::default(),
             held: Arc::new(crate::rewind::Held::new(home.as_deref())),
+            sign_ins: Arc::default(),
             home,
         }
     }
@@ -1483,6 +1486,43 @@ impl Core {
             &env::environment().vars,
             cwd.unwrap_or(project),
         )
+    }
+
+    /// Signs the account whose configuration directory is given, the
+    /// harness's own with none, in to the agent with the agent's own
+    /// sign-in command, under the id the window chose for it. Answers once
+    /// the command has ended and the agent has said whether the account is
+    /// signed in, or the sign-in was cancelled or timed out.
+    pub fn sign_in(
+        &self,
+        id: &str,
+        agent: &str,
+        config_dir: Option<&str>,
+    ) -> Result<crate::sign_in::Outcome, String> {
+        let adapter = adapter_for(agent).ok_or_else(|| format!("no adapter for {agent}"))?;
+        let home = self.home.as_deref().ok_or("no home directory")?;
+        let dir = config_dir
+            .filter(|dir| !dir.trim().is_empty())
+            .map(|dir| account::expand(home, dir));
+        self.sign_ins.run(
+            id,
+            adapter.harness(),
+            dir.as_deref(),
+            home,
+            &env::environment().vars,
+        )
+    }
+
+    /// Cancels the sign-in request waiting under the id. False when none
+    /// is, or its command has ended and the request hears how it went.
+    pub fn sign_in_cancel(&self, id: &str) -> bool {
+        self.sign_ins.cancel(id)
+    }
+
+    /// Cancels every sign-in and waits a moment for their commands to be
+    /// gone: for the end of the app or the daemon.
+    pub fn sign_in_cancel_all(&self) {
+        self.sign_ins.cancel_all();
     }
 
     /// Sends the user's message, with any images, under the id the window
@@ -3071,6 +3111,7 @@ mod tests {
             limits: Arc::new(crate::limits::Limits::new(Some(home))),
             runs: Arc::default(),
             held: Arc::new(crate::rewind::Held::new(Some(home))),
+            sign_ins: Arc::default(),
         }
     }
 
@@ -4971,6 +5012,8 @@ mod tests {
         dir_var: "FIXED_HOME",
         default_dir: ".fixed",
         sign_in: "fixed",
+        login: &[],
+        login_status: &[],
         modes: &[],
         caps: adapter::Caps {
             resumable: true,

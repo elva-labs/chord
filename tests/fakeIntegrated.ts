@@ -27,12 +27,16 @@ import type {
   IntegratedWentBack,
   PermissionChoice,
   PermissionOffer,
+  SignInOptions,
+  SignInOutcome,
 } from "$lib/core";
 
 /** A call the window made on an integrated session, as the fake kept it. */
 export type IntegratedCall =
   | { method: "start"; options: IntegratedStartOptions; id: string }
   | { method: "trust"; options: IntegratedTrustOptions }
+  | { method: "signIn"; options: SignInOptions }
+  | { method: "signInCancel"; id: string }
   | {
       method: "send";
       id: string;
@@ -136,6 +140,13 @@ export interface FakeIntegrated {
 
   start(options: IntegratedStartOptions): IntegratedStarted;
   trust(options: IntegratedTrustOptions): void;
+  /** A sign-in runs until the test ends it through `signedIn`, or the
+      window cancels it, as one waits on the browser. */
+  signIn(options: SignInOptions): Promise<SignInOutcome>;
+  signInCancel(id: string): boolean;
+  /** Ends the sign-in running under `id` the way given, by default signed
+      in. False when none runs. */
+  signedIn(id?: string, outcome?: SignInOutcome): boolean;
   /** With `answering`, each question named that is open in a session
       whose harness takes a message in place of an answer and interrupts to
       send now, and that is not holding, is settled by the message right
@@ -614,7 +625,9 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
       binary: "claude",
       dirVar: "CLAUDE_CONFIG_DIR",
       defaultDir: ".claude",
-      signIn: "claude",
+      signIn: "claude auth login",
+      login: ["auth", "login"],
+      loginStatus: ["auth", "status"],
       caps: CLAUDE_CODE_CAPS,
       modes: [
         described("default", "Default", 1, { asksFirst: true }),
@@ -633,6 +646,8 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
       dirVar: "CODEX_HOME",
       defaultDir: ".codex",
       signIn: "codex login",
+      login: ["login"],
+      loginStatus: ["login", "status"],
       caps: CODEX_CAPS,
       modes: [
         described("read-only", "Read only", 1, {
@@ -657,6 +672,8 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
       dirVar: "",
       defaultDir: ".gemini",
       signIn: "agy",
+      login: [],
+      loginStatus: [],
       caps: ANTIGRAVITY_CAPS,
       modes: [
         described("default", "Default", 1, { asksFirst: true }),
@@ -817,6 +834,8 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
     };
   };
 
+  /** The sign-ins running, each ended by what it resolves with. */
+  const signIns = new Map<string, (outcome: SignInOutcome) => void>();
   const fake: FakeIntegrated = {
     harnesses: () => structuredClone(DESCRIBED),
     calls: [],
@@ -836,6 +855,26 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
       fake.calls.push({ method: "start", options: startOptions, id: started.id });
       announce(started.id);
       return started;
+    },
+
+    signIn(signInOptions) {
+      fake.calls.push({ method: "signIn", options: signInOptions });
+      if (signIns.has(signInOptions.id)) return Promise.reject(new Error(`the sign-in ${signInOptions.id} is already running`));
+      return new Promise((resolve) => signIns.set(signInOptions.id, resolve));
+    },
+
+    signInCancel(id) {
+      fake.calls.push({ method: "signInCancel", id });
+      return fake.signedIn(id, { outcome: "cancelled" });
+    },
+
+    signedIn(id, outcome = { outcome: "signedIn" }) {
+      const key = id ?? [...signIns.keys()].at(-1);
+      const end = key === undefined ? undefined : signIns.get(key);
+      if (key === undefined || end === undefined) return false;
+      signIns.delete(key);
+      end(outcome);
+      return true;
     },
 
     trust(trustOptions) {

@@ -78,7 +78,8 @@ fn serve() {
             out.send(&answer);
         });
     }
-    // The desktop is gone: no agent is left running for it.
+    // The desktop is gone: no agent or sign-in is left running for it.
+    core.sign_in_cancel_all();
     core.integrated_stop_all();
 }
 

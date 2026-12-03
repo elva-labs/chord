@@ -441,7 +441,7 @@ test.describe("an integrated session", () => {
     await agent(page, `f.emit("${H}", { type: "error", kind: "notLoggedIn", message: "Not logged in" }); f.end("${H}", false);`);
     const gate = page.getByTestId("login-gate");
     await expect(gate).toContainText("Claude Code is not signed in");
-    await expect(gate.locator("code")).toHaveText("claude");
+    await expect(gate.getByTestId("login-sign-in")).toBeVisible();
   });
 
   test("says on its row and in the status bar what the core says it is doing", async ({ page }) => {
@@ -1165,7 +1165,8 @@ test.describe("a session of an agent shaped as Codex is", () => {
     await openCodex(page);
     await agent(page, `f.emit("${H}", { type: "error", kind: "notLoggedIn", message: "Not logged in" }); f.end("${H}", false);`);
     await expect(page.getByTestId("login-gate")).toContainText("Codex is not signed in");
-    await expect(page.getByTestId("login-gate").locator("code")).toHaveText("codex login");
+    await page.getByTestId("login-sign-in").click();
+    await expect(page.getByTestId("login-gate").locator(".runs code")).toHaveText("codex login");
   });
 });
 

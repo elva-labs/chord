@@ -1,6 +1,9 @@
 <script lang="ts">
   import { capsOf, harnessProfile } from "$lib/harness.svelte";
   import { dirFor } from "$lib/accounts.svelte";
+  import { core } from "$lib/core";
+  import { hostOf } from "$lib/remote.svelte";
+  import { openSignInTerminal } from "$lib/signInTerminal.svelte";
   import {
     aloneOn,
     linkFor,
@@ -16,6 +19,9 @@
     takeBackCommand,
     takeBackUp,
     trust,
+    signIn,
+    cancelSignIn,
+    startAgain,
     undoGoBack,
     unspoken,
     upHasMore,
@@ -347,11 +353,71 @@
   });
 
   /** How the user signs in, for an account of their own. */
-  let signIn = $derived.by(() => {
+  let signInCommand = $derived.by(() => {
     const dir = dirFor(session.account, session.agent);
     return dir === undefined ? profile.signIn : `${profile.configVar}=${dir} ${profile.signIn}`;
   });
+
+  /** The account a sign-in is for, where it is one of the user's own with
+      a directory for the agent: the agents' own needs no name. */
+  let account = $derived(dirFor(session.account, session.agent) === undefined ? null : session.account);
+
+  /** The machine a session on another one runs on, by its name. */
+  let remote = $derived.by(() => {
+    const host = hostOf(session.project);
+    return host === null ? null : host.slice(host.indexOf("@") + 1);
+  });
+
+  /** The sign-in command was copied a moment ago. */
+  let copied = $state(false);
+  let copiedTimer: ReturnType<typeof setTimeout> | undefined;
+
+  function copyCommand() {
+    void core()
+      .copyText(signInCommand)
+      .then(() => {
+        copied = true;
+        clearTimeout(copiedTimer);
+        copiedTimer = setTimeout(() => (copied = false), 1500);
+      })
+      .catch(() => {});
+  }
+
+  /** Puts the keyboard on the card's button once it is drawn, as the one
+      it was on goes. */
+  function keyboardTo(testid: string) {
+    void tick().then(() => view?.querySelector<HTMLElement>(`[data-testid='${testid}']`)?.focus());
+  }
+
+  function begin() {
+    const signing = signIn(session.key);
+    keyboardTo("login-cancel");
+    void signing.then(() => {
+      // The keyboard goes where the outcome's next step is, if it was on
+      // the card: Sign in again after a failure, the composer once the
+      // session starts.
+      const owner = document.activeElement;
+      if (owner !== null && owner !== document.body && !view?.contains(owner)) return;
+      if (link.signIn.phase === "failed") keyboardTo("login-sign-in");
+      else if (!conversation.notLoggedIn) keyboardTo("composer-input");
+    });
+  }
+
+  function cancel() {
+    cancelSignIn(session.key);
+    keyboardTo("login-sign-in");
+  }
 </script>
+
+{#snippet command()}
+  <div class="cmd">
+    <code data-testid="login-command">{signInCommand}</code>
+    <span class="copied" role="status">{copied ? "Copied" : ""}</span>
+    <button class="copy" tabindex="0" title="Copy" aria-label="Copy the command" onclick={copyCommand} data-testid="login-copy"
+      ><Icon name="copy" size={14} /></button
+    >
+  </div>
+{/snippet}
 
 <div
   class="conv"
@@ -382,19 +448,71 @@
       </div>
     </div>
   {:else if conversation.notLoggedIn}
-    <div class="gate" data-testid="login-gate">
+    <div class="gate" data-testid="login-gate" data-state={remote !== null ? "remote" : !profile.login ? "terminal" : link.signIn.phase}>
       <div class="card" tabindex="-1" role="group" aria-labelledby="gate-{session.key}">
-        <span class="badge"><Icon name="lock" size={16} /></span>
-        <h2 id="gate-{session.key}">{agent} is not signed in</h2>
-        <p>
-          Sign in by running <code>{signIn}</code> in a terminal and following its steps, then start the
-          session again. Chord never signs in for you.
-        </p>
-        <div class="buttons">
-          <button class="primary" tabindex="0" disabled={link.busy} onclick={() => resume(session.key)} data-testid="login-retry"
-            >Try again</button
-          >
-        </div>
+        {#if remote !== null}
+          <span class="badge"><Icon name="lock" size={16} /></span>
+          <h2 id="gate-{session.key}">{agent} is not signed in on {remote}{#if account !== null}<span class="acct" data-testid="login-account">{account}</span>{/if}</h2>
+          <p>Its browser sign-in would open on {remote}. Run this in a terminal there:</p>
+          {@render command()}
+          <div class="buttons">
+            <button class="primary" tabindex="0" disabled={link.busy} onclick={() => startAgain(session.key)} data-testid="login-retry"
+              >Try again</button
+            >
+          </div>
+        {:else if !profile.login}
+          <span class="badge"><Icon name="lock" size={16} /></span>
+          <h2 id="gate-{session.key}">{agent} is not signed in</h2>
+          <p>
+            It signs in from its own prompt. Open it in a terminal, sign in there, then try again. One sign-in covers
+            every account.
+          </p>
+          <div class="buttons">
+            <button class="primary" tabindex="0" onclick={() => openSignInTerminal(session.key)} data-testid="login-terminal"
+              >Open in a terminal</button
+            >
+            <button tabindex="0" disabled={link.busy} onclick={() => startAgain(session.key)} data-testid="login-retry"
+              >Try again</button
+            >
+          </div>
+        {:else if link.signIn.phase === "waiting"}
+          <span class="badge"><span class="spin"></span></span>
+          <h2 id="gate-{session.key}">Waiting for the browser{#if account !== null}<span class="acct" data-testid="login-account">{account}</span>{/if}</h2>
+          <p>Finish signing in to {agent} in the browser window that opened.</p>
+          <div class="buttons">
+            <button tabindex="0" onclick={() => cancel()} data-testid="login-cancel">Cancel</button>
+          </div>
+          <span class="runs">Running <code>{profile.signIn}</code></span>
+        {:else if link.signIn.phase === "failed"}
+          <span class="badge bad"><Icon name="lock" size={16} /></span>
+          <h2 id="gate-{session.key}">Sign-in did not finish{#if account !== null}<span class="acct" data-testid="login-account">{account}</span>{/if}</h2>
+          <p class="reason" data-testid="login-reason">{link.signIn.reason}</p>
+          <p>Sign in again, or run this in a terminal:</p>
+          {@render command()}
+          <div class="buttons">
+            <button class="primary" tabindex="0" disabled={link.busy} onclick={() => begin()} data-testid="login-sign-in"
+              >Sign in</button
+            >
+            <button tabindex="0" disabled={link.busy} onclick={() => startAgain(session.key)} data-testid="login-retry"
+              >Try again</button
+            >
+          </div>
+        {:else}
+          <span class="badge"><Icon name="lock" size={16} /></span>
+          <h2 id="gate-{session.key}">{agent} is not signed in{#if account !== null}<span class="acct" data-testid="login-account">{account}</span>{/if}</h2>
+          <p>
+            Sign in opens your browser to sign {account !== null ? "this account" : agent} in. The session starts once you
+            have.
+          </p>
+          <div class="buttons">
+            <button class="primary" tabindex="0" disabled={link.busy} onclick={() => begin()} data-testid="login-sign-in"
+              >Sign in</button
+            >
+            <button tabindex="0" disabled={link.busy} onclick={() => startAgain(session.key)} data-testid="login-retry"
+              >Try again</button
+            >
+          </div>
+        {/if}
       </div>
     </div>
   {:else}
@@ -587,6 +705,10 @@
 
   h2 {
     margin: 0;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 8px;
     font-size: calc(var(--conv-size) + 0.5px);
     font-weight: 600;
     color: var(--ink);
@@ -660,5 +782,107 @@
   button:disabled {
     opacity: 0.5;
     cursor: default;
+  }
+
+  /* The account a sign-in is for, beside the harness's name. */
+  .acct {
+    display: inline-flex;
+    align-items: center;
+    height: 19px;
+    padding: 0 7px;
+    border-radius: 999px;
+    background: var(--surface-2);
+    box-shadow: inset 0 0 0 1px var(--divider, var(--rule));
+    font-size: var(--conv-fine);
+    font-weight: 500;
+    color: var(--ink-2);
+  }
+
+  .badge.bad {
+    background: color-mix(in srgb, var(--del) 14%, transparent);
+    color: var(--del);
+  }
+
+  /* A turning ring while the browser has the sign-in. */
+  .spin {
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    border: 2px solid color-mix(in srgb, var(--accent) 25%, transparent);
+    border-top-color: var(--accent);
+    animation: turn 0.9s linear infinite;
+  }
+
+  @keyframes turn {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .spin {
+      animation: none;
+    }
+  }
+
+  /* What runs while the card waits on it. */
+  .runs {
+    font-size: var(--conv-fine);
+    color: var(--ink-3);
+  }
+
+  .runs code {
+    padding: 0;
+    background: none;
+    color: var(--ink-3);
+  }
+
+  .card p.reason {
+    color: var(--del);
+    overflow-wrap: anywhere;
+  }
+
+  /* The command to run instead, whole, with its copy button. */
+  .cmd {
+    align-self: stretch;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 4px 4px 10px;
+    border-radius: var(--radius);
+    background: var(--surface-2);
+  }
+
+  .cmd code {
+    flex: 1;
+    min-width: 0;
+    padding: 0;
+    background: none;
+  }
+
+  button.copy {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    box-shadow: none;
+    color: var(--ink-3);
+  }
+
+  button.copy:hover {
+    color: var(--ink);
+    background: color-mix(in srgb, var(--surface-2) 70%, var(--ink) 8%);
+  }
+
+  .copied:empty {
+    display: none;
+  }
+
+  .copied {
+    font-size: var(--conv-fine);
+    color: var(--accent);
+    padding-right: 4px;
   }
 </style>
