@@ -210,7 +210,7 @@
                   <AccountGlyph name={fault.failed ? "info" : "none"} size={14} /><span>{fault.text}</span>
                 </p>
               {:else}
-                <p class="said">Sign in to keep your settings and sessions on every machine you use.</p>
+                <p class="said">Sign in to keep your settings on every machine you use.</p>
               {/if}
               <div class="pair">
                 <button type="button" class="btn" onclick={() => go(true)}>Not now</button>

@@ -129,7 +129,7 @@ test.describe("the account's ask in the welcome", () => {
     await page.goto("/welcome?ask");
     await expect(page.getByRole("heading", { name: "Welcome to Chord" })).toBeVisible();
     await expect(page.getByTestId("welcome-ready")).toHaveText("Claude Code is ready.");
-    await expect(ask(page)).toContainText("Sign in to keep your settings and sessions on every machine you use.");
+    await expect(ask(page)).toContainText("Sign in to keep your settings on every machine you use.");
     await expect(page.getByRole("button", { name: "Continue" })).toHaveCount(0);
     await expect(page.getByText("Check again")).toHaveCount(0);
     await expect(page.locator("[data-check]")).toHaveCount(0);
