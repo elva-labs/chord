@@ -41,6 +41,9 @@
   let saved = $state(false);
   let row = $state<HTMLElement | null>(null);
   let ask = $derived(chordAccount.keyAsk?.first === false ? chordAccount.keyAsk : null);
+  // An ask open anywhere, here or in the setting-up dialog, holds the
+  // key's buttons until it closes.
+  let held = $derived(chordAccount.keyAsk !== null);
 
   // An ask that closes with the keyboard in it hands the keyboard back to
   // the key's row.
@@ -106,30 +109,30 @@
       </span>
       <div class="s-ctl">
         {#if shown === null}
-          <button class="s-btn" onclick={() => void showKey()} disabled={ask !== null} data-testid="account-key-show"
+          <button class="s-btn" onclick={() => void showKey()} disabled={held} data-testid="account-key-show"
             >Show</button
           >
           {#if flow?.stage === "done"}
-            <button class="s-btn" onclick={() => void save()} disabled={ask !== null} data-testid="account-key-save"
+            <button class="s-btn" onclick={() => void save()} disabled={held} data-testid="account-key-save"
               ><AccountGlyph name={saved ? "check" : "save"} size={13} /><span class="gap"
                 >{saved ? "Saved" : "Save as a file"}</span
               ></button
             >
           {/if}
         {:else}
-          <button class="s-btn" onclick={() => void copyKey()} disabled={ask !== null} data-testid="account-key-copy"
+          <button class="s-btn" onclick={() => void copyKey()} disabled={held} data-testid="account-key-copy"
             ><AccountGlyph name={chordAccount.keyCopied ? "check" : "copy"} size={13} /><span class="gap"
               >{chordAccount.keyCopied ? "Copied" : "Copy"}</span
             ></button
           >
           {#if flow?.stage === "done"}
-            <button class="s-btn" onclick={() => void save()} disabled={ask !== null} data-testid="account-key-save"
+            <button class="s-btn" onclick={() => void save()} disabled={held} data-testid="account-key-save"
               ><AccountGlyph name={saved ? "check" : "save"} size={13} /><span class="gap"
                 >{saved ? "Saved" : "Save as a file"}</span
               ></button
             >
           {:else}
-            <button class="s-btn" onclick={hideKey} disabled={ask !== null} data-testid="account-key-hide">Hide</button>
+            <button class="s-btn" onclick={hideKey} disabled={held} data-testid="account-key-hide">Hide</button>
           {/if}
         {/if}
       </div>

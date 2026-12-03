@@ -93,12 +93,20 @@ const fake = {
   /** The computer's password, where the system cannot ask; null where it
       asks. */
   password: null as string | null,
+  /** The system refuses every password given, as after three wrong. */
+  refuses: false,
+  /** What the system says as it checks a password. */
+  said: null as string | null,
+  /** Who listens for what the system says. */
+  hearing: null as ((words: string) => void) | null,
 };
 
 /** As the core: no password where one is needed, or the wrong one. */
 function checkPassword(password: string | undefined) {
   if (fake.password === null) return;
   if (password === undefined) throw "needs-password";
+  if (fake.said !== null) fake.hearing?.(fake.said);
+  if (fake.refuses) throw "the system refused the password for now. Try again later";
   if (password !== fake.password) throw "wrong-password";
 }
 
@@ -149,18 +157,26 @@ vi.mock("$lib/core", async (original) => ({
       if (fake.failing) throw new Error("the system did not answer");
       return fake.key;
     },
-    accountKeyFirstShow: async () => {
-      fake.calls.push(["keyFirstShow"]);
+    accountKeyFirstShow: async (password?: string) => {
+      fake.calls.push(password === undefined ? ["keyFirstShow"] : ["keyFirstShow", password]);
+      checkPassword(password);
       return fake.overview.keyUnshown ? fake.key : null;
     },
     accountKeySave: async (first: boolean) => {
       fake.calls.push(["keySave", first]);
       return !first || fake.overview.keyUnshown;
     },
-    accountKeyCopy: async () => {
-      fake.calls.push(["keyCopy"]);
+    accountKeyCopy: async (password?: string) => {
+      fake.calls.push(password === undefined ? ["keyCopy"] : ["keyCopy", password]);
+      checkPassword(password);
       if (fake.failing) throw new Error("the clipboard did not answer");
       return true;
+    },
+    onAccountKeySaid: async (handler: (words: string) => void) => {
+      fake.hearing = handler;
+      return () => {
+        fake.hearing = null;
+      };
     },
     accountKeyCopyEnd: async () => {
       fake.calls.push(["keyCopyEnd"]);
@@ -264,6 +280,9 @@ beforeEach(() => {
   fake.plan = [];
   fake.changed = null;
   fake.password = null;
+  fake.refuses = false;
+  fake.said = null;
+  fake.hearing = null;
   settings.open = false;
   settings.chordAccount = false;
 });
@@ -891,7 +910,7 @@ describe("the account key", () => {
     fake.password = "hunter2";
     const shown = showKey();
     await vi.waitFor(() =>
-      expect(chordAccount.keyAsk).toEqual({ action: "show", first: false, busy: false, wrong: false }),
+      expect(chordAccount.keyAsk).toEqual({ action: "show", first: false, busy: false, wrong: false, said: null }),
     );
     answerKeyAsk("wrong");
     expect(chordAccount.keyAsk?.busy).toBe(true);
@@ -911,6 +930,50 @@ describe("the account key", () => {
     expect(chordAccount.shownKey).toBeNull();
     expect(chordAccount.keyError).toBeNull();
     expect(fake.calls).toEqual([["keyShow"], ["keyShow", "wrong"], ["keyShow", "hunter2"], ["keyShow"]]);
+  });
+
+  it("keeps what the system said in the ask, and closes it when the system refuses", async () => {
+    fake.password = "hunter2";
+    fake.said = "Place your finger on the reader";
+    const shown = showKey();
+    await vi.waitFor(() => expect(chordAccount.keyAsk).not.toBeNull());
+    answerKeyAsk("wrong");
+    await vi.waitFor(() => expect(chordAccount.keyAsk?.wrong).toBe(true));
+    expect(chordAccount.keyAsk?.said).toBe("Place your finger on the reader");
+    expect(fake.hearing).toBeNull();
+
+    fake.refuses = true;
+    answerKeyAsk("hunter2");
+    expect(chordAccount.keyAsk?.said).toBeNull();
+    expect(await shown).toBe(false);
+    expect(chordAccount.keyAsk).toBeNull();
+    expect(chordAccount.shownKey).toBeNull();
+    expect(chordAccount.keyError).toBe(
+      "The key could not be shown. The system refused the password for now. Try again later.",
+    );
+  });
+
+  it("leaves Copied as it was when the password ask for a copy is cancelled", async () => {
+    await showKey();
+    fake.password = "hunter2";
+    const copied = copyKey();
+    await vi.waitFor(() => expect(chordAccount.keyAsk?.action).toBe("copy"));
+    expect(chordAccount.keyCopied).toBe(false);
+    cancelKeyAsk();
+    await copied;
+    expect(chordAccount.keyCopied).toBe(false);
+    expect(chordAccount.keyError).toBeNull();
+    hideKey();
+  });
+
+  it("cancels the dialog's password ask as the dialog closes", async () => {
+    fake.password = "hunter2";
+    fake.overview = { ...fake.overview, keyUnshown: true };
+    const shown = showKey(true);
+    await vi.waitFor(() => expect(chordAccount.keyAsk?.first).toBe(true));
+    closeSetUp();
+    expect(await shown).toBe(false);
+    expect(chordAccount.keyAsk).toBeNull();
   });
 
   it("hides on asking", async () => {

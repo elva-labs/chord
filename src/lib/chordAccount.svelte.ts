@@ -977,12 +977,14 @@ let keyTimer: ReturnType<typeof setTimeout> | null = null;
 
 /** What the password asked for is for, and where it is asked: in the
     setting-up dialog (`first`) or on the Chord account page. `busy`
-    while the system checks it, `wrong` once it was not the user's. */
+    while the system checks it, `wrong` once it was not the user's, and
+    `said` what the system said while it checked. */
 export type KeyAsk = {
   action: "show" | "copy" | "save";
   first: boolean;
   busy: boolean;
   wrong: boolean;
+  said: string | null;
 };
 
 /** What the core fails with when Chord must ask for the password itself,
@@ -994,7 +996,10 @@ const WRONG_PASSWORD = "wrong-password";
 let keyAnswer: ((password: string | null) => void) | null = null;
 
 /** Runs `call`, and where the core needs the password asks for it until
-    one passes or the user cancels, which answers `cancelled`. */
+    one passes or the user cancels, which answers `cancelled`. The core
+    needing it again, as when the ask was left open too long, asks again;
+    any other failure, such as the system refusing after three wrong
+    passwords, closes the ask and throws. */
 async function withPassword<T>(
   action: KeyAsk["action"],
   first: boolean,
@@ -1007,21 +1012,30 @@ async function withPassword<T>(
     if (message(error) !== NEEDS_PASSWORD) throw error;
   }
   let wrong = false;
+  let said: string | null = null;
   for (;;) {
     keyAnswer?.(null);
-    chordAccount.keyAsk = { action, first, busy: false, wrong };
+    chordAccount.keyAsk = { action, first, busy: false, wrong, said };
     const password = await new Promise<string | null>((answer) => (keyAnswer = answer));
     if (password === null) return cancelled;
+    said = null;
+    const stop = await core().onAccountKeySaid((words) => {
+      said = words;
+      if (chordAccount.keyAsk !== null) chordAccount.keyAsk = { ...chordAccount.keyAsk, said };
+    });
     try {
       const result = await call(password);
       closeKeyAsk();
       return result;
     } catch (error) {
-      if (message(error) !== WRONG_PASSWORD) {
+      const why = message(error);
+      if (why !== WRONG_PASSWORD && why !== NEEDS_PASSWORD) {
         closeKeyAsk();
         throw error;
       }
-      wrong = true;
+      wrong = why === WRONG_PASSWORD;
+    } finally {
+      stop();
     }
   }
 }
@@ -1034,7 +1048,7 @@ function closeKeyAsk() {
 /** The password typed for the ask open, checked by the system. */
 export function answerKeyAsk(password: string) {
   if (chordAccount.keyAsk === null || chordAccount.keyAsk.busy) return;
-  chordAccount.keyAsk = { ...chordAccount.keyAsk, busy: true, wrong: false };
+  chordAccount.keyAsk = { ...chordAccount.keyAsk, busy: true, wrong: false, said: null };
   keyAnswer?.(password);
 }
 
@@ -1288,6 +1302,7 @@ export function openSetUp() {
 }
 
 export function closeSetUp() {
+  if (chordAccount.keyAsk?.first) cancelKeyAsk();
   chordAccount.setUp = false;
   chordAccount.setUpAsk = null;
   chordAccount.setUpError = null;

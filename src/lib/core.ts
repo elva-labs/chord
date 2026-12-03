@@ -3065,6 +3065,9 @@ export interface Core {
   accountKeyCopy(password?: string): Promise<boolean>;
   /** Clears the clipboard if it still holds the account key copied. */
   accountKeyCopyEnd(): Promise<void>;
+  /** What the system says while it checks the password Chord asked for,
+      such as to place a finger on the reader. */
+  onAccountKeySaid(handler: (words: string) => void): Promise<() => void>;
   /** The user has kept the account key made here. */
   accountKeyKept(): Promise<AccountOverview>;
   /** Joins the account with the key the user typed. */
@@ -3699,6 +3702,9 @@ const tauriCore: Core = {
   accountKeySave: (first, password) => invoke<boolean>("account_key_save", { first, password }),
   accountKeyCopy: (password) => invoke<boolean>("account_key_copy", { password }),
   accountKeyCopyEnd: () => invoke<void>("account_key_copy_end"),
+  async onAccountKeySaid(handler) {
+    return listen<string>("account_key_said", (event) => handler(event.payload));
+  },
   accountKeyKept: () => invoke<AccountOverview>("account_key_kept"),
   accountJoinKey: (key) => invoke<AccountKeyJoin>("account_join_key", { key }),
   accountPairStart: () => invoke<AccountOverview>("account_pair_start"),
@@ -4239,6 +4245,9 @@ const detachedCore: Core = {
     throw new Error("no core");
   },
   async accountKeyCopyEnd() {},
+  async onAccountKeySaid() {
+    return () => {};
+  },
   async accountKeyKept() {
     throw new Error("no core");
   },

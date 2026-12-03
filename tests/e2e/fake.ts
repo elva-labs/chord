@@ -835,6 +835,8 @@ export async function installFakeCore(
         /** The password the user signs in to the computer with, where the
             system cannot ask and Chord asks for it; null where it asks. */
         password: string | null;
+        /** What the system says while it checks a password. */
+        said: string | null;
       };
       type HeldAccount = {
         overview: Record<string, unknown>;
@@ -871,19 +873,33 @@ export async function installFakeCore(
           changed: null,
           copyWaits: false,
           password: null,
+          said: null,
         },
       };
       // As the core: without a password where the system cannot ask, the
-      // call fails with needs-password; a password not the user's fails
-      // with wrong-password. Saving and copying ask only when the last
-      // answer is a minute old.
+      // call fails with needs-password and opens an ask; a password is
+      // taken only while one is open, and one not the user's fails with
+      // wrong-password, the third ending the ask with the system refusing.
+      // Saving and copying ask only when the last answer is a minute old.
       let answeredAt = -Infinity;
+      let openAsk: { wrong: number } | null = null;
+      let said: ((words: string) => void) | null = null;
       const checkPassword = (password: string | undefined, always: boolean) => {
         const wanted = heldAccount.key.password;
         if (wanted === null) return;
         if (!always && Date.now() - answeredAt < 60_000) return;
-        if (password === undefined) throw "needs-password";
-        if (password !== wanted) throw "wrong-password";
+        if (password === undefined || openAsk === null) {
+          openAsk ??= { wrong: 0 };
+          throw "needs-password";
+        }
+        if (heldAccount.key.said !== null) said?.(heldAccount.key.said);
+        if (password !== wanted) {
+          openAsk.wrong += 1;
+          if (openAsk.wrong < 3) throw "wrong-password";
+          openAsk = null;
+          throw "the system refused the password for now. Try again later";
+        }
+        openAsk = null;
         answeredAt = Date.now();
       };
       const withPassword = (call: unknown[], password: string | undefined) =>
@@ -2633,6 +2649,12 @@ export async function installFakeCore(
           if (heldAccount.key.copyWaits) await new Promise<void>((done) => (finishCopy = done));
           (window as unknown as { __clipboard?: string | null }).__clipboard = heldAccount.key.key;
           return true;
+        },
+        onAccountKeySaid: async (handler: (words: string) => void) => {
+          said = handler;
+          return () => {
+            if (said === handler) said = null;
+          };
         },
         accountKeyCopyEnd: async () => {
           accountCalls.push(["keyCopyEnd"]);

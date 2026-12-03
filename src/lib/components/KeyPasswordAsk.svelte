@@ -56,7 +56,7 @@
   data-busy={ask.busy ? "true" : null}
 >
   <p>
-    <b>Type your computer password to {ask.action} the key.</b>
+    <b>Type your computer password, the one you sign in with, to {ask.action} the key.</b>
     {#if !inDialog}
       Chord asks for it because this system has no other way to ask who is there.
     {/if}
@@ -96,11 +96,18 @@
       >
     </div>
   </div>
+  {#if ask.said !== null}
+    <p class="said" role="status" data-testid="key-ask-said">{ask.said}</p>
+  {/if}
 </form>
 
 <style>
   .s-inset p b {
     font-weight: 600;
+  }
+
+  p.said {
+    margin: 8px 0 0;
   }
 
   .grow {
