@@ -149,7 +149,9 @@ The core asks every installer, in the order harnesses are offered, to add
 its hooks to a project and its worktrees and to point its harness at the
 server, to take both out again, and to forget the server of a worktree
 that is gone. It asks each whether its part is in place for the status and
-whether a terminal's turns are heard to end. The installer also copies the
+whether a terminal's turns are heard to end. An installer whose harness
+runs a folder's hooks only once trusted has it trust the hooks Chord wrote,
+wherever they are installed. The installer also copies the
 trust its harness was given for a project to the project's worktrees, says
 whether one of its files in the chats folder holds more than Chord wrote
 there, names the files the move from Chord's earlier name edits and how,

@@ -40,6 +40,19 @@ rest as they are.
 For Codex, entries in the project's `.codex/hooks.json` for prompt
 submitted, stop and permission request, appending to the same log.
 
+Codex runs a project's hook only once the user has trusted it, which its
+`/hooks` review records in the account's `config.toml` as a hash of the
+hook under a key naming the hooks file's path, the event and the hook's
+place in the file. Installing writes that record for each hook Chord wrote,
+in the Codex config of every account whose Codex home is there, for the
+project and for each worktree that gets the hooks. Only an entry exactly as
+Chord writes it is trusted: the user's own hooks, and Chord's command with
+anything the user added to it, keep whatever trust the user gave them. A
+hooks file a worktree's checkout tracks is not trusted at all. Where an
+account's config lacks the trust of one of Chord's hooks, the status says
+the hooks are untrusted, and out of date, so the next install writes it.
+Chord never runs Codex with its hook trust turned off.
+
 For Antigravity CLI, which reads hooks only from a global file, a set
 named `chord` in `~/.gemini/config/hooks.json`, written while any project
 has the hooks and taken out once none has: one when a new conversation

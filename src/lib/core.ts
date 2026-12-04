@@ -1778,6 +1778,10 @@ export interface HookStatus {
   /** Installed, with something the next install brings up to date. A core
       from before it says nothing of it. */
   outdated?: boolean;
+  /** Installed where Codex does not yet trust a hook Chord wrote, so it
+      does not run it. Such hooks are outdated as well. A core from before
+      it says nothing of it. */
+  untrusted?: boolean;
   settings: string;
   events: string;
 }

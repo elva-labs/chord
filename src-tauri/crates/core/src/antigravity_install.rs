@@ -429,6 +429,7 @@ impl Installer for AntigravityInstaller {
                 .map(|_| Part {
                     installed: false,
                     outdated: false,
+                    untrusted: false,
                 })
                 .collect();
         }
@@ -440,6 +441,7 @@ impl Installer for AntigravityInstaller {
             .map(|project| Part {
                 installed: !found || (global && listed(ctx.home, project)),
                 outdated: false,
+                untrusted: false,
             })
             .collect()
     }
