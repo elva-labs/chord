@@ -650,7 +650,10 @@ pub(crate) fn claude_status(ctx: &InstallCtx, projects: &[PathBuf]) -> Vec<Part>
 /// alongside Claude Code's and not asked about, since a project without
 /// Codex has none, so its part is always installed. It is untrusted where
 /// an account's Codex config lacks the trust of a hook Chord wrote in the
-/// project's hooks file, and out of date there too, or where, with a
+/// project's hooks file, and out of date there too, since an install
+/// writes it. It is untrusted, and not out of date, where a hook of
+/// Chord's that the user changed is not trusted as it stands, since Chord
+/// gives such a hook no trust. It is out of date too where, with a
 /// daemon here, the project's Codex entry for the server says nothing of
 /// its tools' approval. Each account's config is read once for all the
 /// projects.
@@ -667,11 +670,11 @@ pub(crate) fn codex_status(ctx: &InstallCtx, projects: &[PathBuf]) -> Vec<Part> 
     projects
         .iter()
         .map(|project| {
-            let untrusted = !codex_hooks_trusted(ctx.home, project, &configs);
+            let trust = codex_hooks_trust(ctx.home, project, &configs);
             Part {
                 installed: true,
-                outdated: untrusted || daemon_here && !codex_current(ctx.home, project),
-                untrusted,
+                outdated: trust.missing || (daemon_here && !codex_current(ctx.home, project)),
+                untrusted: trust.missing || trust.edited,
             }
         })
         .collect()
@@ -990,46 +993,40 @@ pub(crate) fn codex_trust_setting(folder: &Path) -> String {
 }
 
 /// Records in the configuration given that the user trusts a folder, as
-/// Codex's own trust question does when the answer is yes. Everything
-/// else in the file is kept as it was written; a file that cannot be read
-/// is left alone.
+/// Codex's own trust question does when the answer is yes, as
+/// [`edit_toml`] changes a file. Everything else in the file is kept as it
+/// was written; a file that cannot be read is left alone.
 pub fn codex_trust(config: &Path, folder: &Path) -> Result<(), String> {
     let key = codex_keys(folder).remove(0);
-    let _state = lock_state();
-    let text = match std::fs::read_to_string(config) {
-        Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(error) => return Err(format!("could not read {}: {error}", config.display())),
-    };
-    let mut document = text
-        .parse::<toml_edit::DocumentMut>()
-        .map_err(|e| format!("{} is not TOML ({e}); leaving it alone", config.display()))?;
-    let projects = document["projects"].or_insert(toml_edit::Item::Table(toml_edit::Table::new()));
-    let Some(projects) = projects.as_table_like_mut() else {
-        return Err(format!(
-            "projects in {} is not a table; leaving it alone",
-            config.display()
-        ));
-    };
-    if projects
-        .get(&key)
-        .and_then(|project| project.get("trust_level"))
-        .and_then(|level| level.as_str())
-        == Some("trusted")
-    {
-        return Ok(());
-    }
-    match projects.get_mut(&key).and_then(|p| p.as_table_like_mut()) {
-        Some(project) => {
-            project.insert("trust_level", toml_edit::value("trusted"));
+    edit_toml(config, |document| {
+        let projects =
+            document["projects"].or_insert(toml_edit::Item::Table(toml_edit::Table::new()));
+        let Some(projects) = projects.as_table_like_mut() else {
+            return Err(format!(
+                "projects in {} is not a table; leaving it alone",
+                config.display()
+            ));
+        };
+        if projects
+            .get(&key)
+            .and_then(|project| project.get("trust_level"))
+            .and_then(|level| level.as_str())
+            == Some("trusted")
+        {
+            return Ok(false);
         }
-        None => {
-            let mut table = toml_edit::Table::new();
-            table["trust_level"] = toml_edit::value("trusted");
-            projects.insert(&key, toml_edit::Item::Table(table));
+        match projects.get_mut(&key).and_then(|p| p.as_table_like_mut()) {
+            Some(project) => {
+                project.insert("trust_level", toml_edit::value("trusted"));
+            }
+            None => {
+                let mut table = toml_edit::Table::new();
+                table["trust_level"] = toml_edit::value("trusted");
+                projects.insert(&key, toml_edit::Item::Table(table));
+            }
         }
-    }
-    write_whole(config, &document.to_string())
+        Ok(true)
+    })
 }
 
 fn trust_codex(codex: &Path, from: &str, to: &str) -> Result<(), String> {
@@ -1081,16 +1078,63 @@ fn codex_event_label(event: &str) -> Option<&'static str> {
 /// it, its timeout filled in at Codex's default of 600 seconds, written as
 /// compact JSON with every object's keys sorted.
 pub(crate) fn codex_hook_hash(label: &str, command: &str) -> String {
+    codex_command_hash(label, command, 600, false)
+}
+
+/// The hash Codex trusts a command hook by, as [`codex_hook_hash`] makes
+/// it, for a hook with no matcher and nothing set but its command, its
+/// timeout and whether it runs in the background.
+fn codex_command_hash(label: &str, command: &str, timeout: u64, background: bool) -> String {
     use sha2::{Digest, Sha256};
     let text = |value: &str| Value::from(value).to_string();
     let identity = format!(
-        r#"{{"event_name":{},"hooks":[{{"async":false,"command":{},"timeout":600,"type":"command"}}]}}"#,
+        r#"{{"event_name":{},"hooks":[{{"async":{background},"command":{},"timeout":{timeout},"type":"command"}}]}}"#,
         text(label),
         text(command),
     );
     let hash = Sha256::digest(identity.as_bytes());
     let hex: String = hash.iter().map(|byte| format!("{byte:02x}")).collect();
     format!("sha256:{hex}")
+}
+
+/// The hash Codex trusts the one hook of a group by, where Chord can make
+/// it: a command hook with nothing set but its command, its timeout,
+/// whether it runs in the background and its command for Windows, which
+/// Codex leaves out of the hash, in a group whose matcher, if any, Codex
+/// ignores for the event. None for any other group.
+fn codex_group_hash(label: &str, group: &Value) -> Option<String> {
+    let group = group.as_object()?;
+    let matcher_ignored = matches!(label, "user_prompt_submit" | "stop");
+    if group
+        .keys()
+        .any(|key| key != "hooks" && !(key == "matcher" && matcher_ignored))
+    {
+        return None;
+    }
+    let [hook] = group.get("hooks")?.as_array()?.as_slice() else {
+        return None;
+    };
+    let hook = hook.as_object()?;
+    let known = ["type", "command", "timeout", "async", "commandWindows"];
+    if hook.keys().any(|key| !known.contains(&key.as_str()))
+        || hook.get("type")?.as_str()? != "command"
+    {
+        return None;
+    }
+    let timeout = match hook.get("timeout") {
+        None => 600,
+        Some(timeout) => timeout.as_u64()?,
+    };
+    let background = match hook.get("async") {
+        None => false,
+        Some(background) => background.as_bool()?,
+    };
+    Some(codex_command_hash(
+        label,
+        hook.get("command")?.as_str()?,
+        timeout,
+        background,
+    ))
 }
 
 /// Whether a group in a hooks file is one Chord writes: a group with
@@ -1167,61 +1211,106 @@ fn codex_configs(ctx: &InstallCtx) -> Vec<PathBuf> {
 
 /// Records in each account's Codex configuration the trust of the hooks
 /// Chord wrote in the folder's hooks file, as Codex's own review of hooks
-/// does when the user trusts them, as [`codex_hook_trust`] finds them.
-/// Everything else in a configuration is kept as written; one that is not
-/// TOML is left alone.
+/// does when the user trusts them, as [`codex_hook_trust`] finds them and
+/// [`edit_toml`] changes a file. Everything else in a configuration is
+/// kept as written. One that cannot be changed, not TOML or with its hooks
+/// in a shape Chord does not write, is left alone and the rest are still
+/// changed; the error then says Codex will not run the hooks until they
+/// are trusted, and names each configuration left alone.
 pub(crate) fn trust_codex_hooks(ctx: &InstallCtx, folder: &Path) -> Result<(), String> {
     let trust = codex_hook_trust(ctx.home, folder);
     if trust.is_empty() {
         return Ok(());
     }
-    for config in codex_configs(ctx) {
-        trust_hooks_in(&config, &trust)?;
+    let failed: Vec<String> = codex_configs(ctx)
+        .iter()
+        .filter_map(|config| trust_hooks_in(config, &trust).err())
+        .collect();
+    if failed.is_empty() {
+        return Ok(());
     }
-    Ok(())
+    Err(format!(
+        "Codex will not run Chord's hooks in {} until they are trusted, and Chord could not trust them: {}. Trust them in Codex's /hooks, or fix the file and install the hooks again.",
+        folder.display(),
+        failed.join("; ")
+    ))
 }
 
 fn trust_hooks_in(config: &Path, trust: &[(String, String)]) -> Result<(), String> {
-    let _state = lock_state();
-    let text = match std::fs::read_to_string(config) {
-        Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(error) => return Err(format!("could not read {}: {error}", config.display())),
-    };
-    let mut document = text
-        .parse::<toml_edit::DocumentMut>()
-        .map_err(|e| format!("{} is not TOML ({e}); leaving it alone", config.display()))?;
     let not_table = || {
         format!(
             "hooks.state in {} is not a table; leaving it alone",
             config.display()
         )
     };
-    let hooks = document["hooks"].or_insert(implicit_table());
-    let state = hooks
-        .as_table_mut()
-        .ok_or_else(not_table)?
-        .entry("state")
-        .or_insert(implicit_table())
-        .as_table_mut()
-        .ok_or_else(not_table)?;
-    let mut changed = false;
-    for (key, hash) in trust {
-        let entry = state
-            .entry(key)
-            .or_insert(toml_edit::Item::Table(toml_edit::Table::new()));
-        let Some(entry) = entry.as_table_like_mut() else {
-            return Err(not_table());
-        };
-        if entry.get("trusted_hash").and_then(|held| held.as_str()) != Some(hash) {
-            entry.insert("trusted_hash", toml_edit::value(hash.as_str()));
-            changed = true;
+    edit_toml(config, |document| {
+        let hooks = document["hooks"].or_insert(implicit_table());
+        let state = hooks
+            .as_table_mut()
+            .ok_or_else(not_table)?
+            .entry("state")
+            .or_insert(implicit_table())
+            .as_table_mut()
+            .ok_or_else(not_table)?;
+        let mut changed = false;
+        for (key, hash) in trust {
+            let entry = state
+                .entry(key)
+                .or_insert(toml_edit::Item::Table(toml_edit::Table::new()));
+            let Some(entry) = entry.as_table_like_mut() else {
+                return Err(not_table());
+            };
+            if entry.get("trusted_hash").and_then(|held| held.as_str()) != Some(hash) {
+                entry.insert("trusted_hash", toml_edit::value(hash.as_str()));
+                changed = true;
+            }
         }
+        Ok(changed)
+    })
+}
+
+/// Takes out of each account's Codex configuration the trust of every
+/// hook in a folder's hooks file, under each path Codex may name the
+/// folder by, for a folder that is gone. A configuration that cannot be
+/// changed is left alone and the rest are still changed; the error names
+/// each one left alone.
+pub(crate) fn untrust_codex_hooks(ctx: &InstallCtx, folder: &Path) -> Result<(), String> {
+    let prefixes: Vec<String> = codex_keys(folder)
+        .iter()
+        .map(|spelling| {
+            let file = Path::new(spelling).join(".codex").join("hooks.json");
+            format!("{}:", file.display())
+        })
+        .collect();
+    let failed: Vec<String> = codex_configs(ctx)
+        .iter()
+        .filter_map(|config| {
+            edit_toml(config, |document| {
+                let Some(state) = document
+                    .get_mut("hooks")
+                    .and_then(|hooks| hooks.get_mut("state"))
+                    .and_then(|state| state.as_table_like_mut())
+                else {
+                    return Ok(false);
+                };
+                let gone: Vec<String> = state
+                    .iter()
+                    .map(|(key, _)| key.to_string())
+                    .filter(|key| prefixes.iter().any(|prefix| key.starts_with(prefix)))
+                    .collect();
+                for key in &gone {
+                    state.remove(key);
+                }
+                Ok(!gone.is_empty())
+            })
+            .err()
+        })
+        .collect();
+    if failed.is_empty() {
+        Ok(())
+    } else {
+        Err(failed.join("; "))
     }
-    if changed {
-        write_whole(config, &document.to_string())?;
-    }
-    Ok(())
 }
 
 /// A table that has no header of its own until it holds a value directly.
@@ -1231,34 +1320,90 @@ fn implicit_table() -> toml_edit::Item {
     toml_edit::Item::Table(table)
 }
 
-/// Whether every account's Codex configuration trusts every hook Chord
-/// wrote in the folder's hooks file, under the path Codex resolves the
-/// folder to. `configs` holds each account's configuration as read, and
-/// one that cannot be read counts as one with no trust in it.
-fn codex_hooks_trusted(
+/// What the accounts' Codex configurations lack of the trust of Chord's
+/// hooks in a folder's hooks file. Codex keys a hook by the path it loaded
+/// the file from, which is the folder resolved; [`codex_hook_trust`]
+/// writes the folder as given as well only for a Codex that does not
+/// resolve links, so only the resolved path is asked about. `configs`
+/// holds each account's configuration as read, and one that cannot be
+/// read counts as one with no trust in it.
+struct CodexHookTrust {
+    /// Some trust Chord writes is not there.
+    missing: bool,
+    /// A hook running one of Chord's commands, in a group the user changed
+    /// and Chord gives no trust, is not trusted as it now stands: its
+    /// trust is not there, holds the hash of the group as Chord wrote it,
+    /// or, where Chord can make the hash Codex gives the group as it
+    /// stands, as [`codex_group_hash`] does, holds another.
+    edited: bool,
+}
+
+fn codex_hooks_trust(
     home: &Path,
     folder: &Path,
     configs: &[Option<toml_edit::DocumentMut>],
-) -> bool {
+) -> CodexHookTrust {
     let resolved = codex_keys(folder).remove(0);
     let prefix = Path::new(&resolved).join(".codex").join("hooks.json");
     let prefix = format!("{}:", prefix.display());
-    let trust: Vec<(String, String)> = codex_hook_trust(home, folder)
+    let held = |config: &Option<toml_edit::DocumentMut>, key: &str| {
+        config
+            .as_ref()
+            .and_then(|config| config.get("hooks"))
+            .and_then(|hooks| hooks.get("state"))
+            .and_then(|state| state.get(key))
+            .and_then(|entry| entry.get("trusted_hash"))
+            .and_then(|held| held.as_str())
+            .map(str::to_string)
+    };
+    let missing = codex_hook_trust(home, folder)
         .into_iter()
         .filter(|(key, _)| key.starts_with(&prefix))
-        .collect();
-    configs.iter().all(|config| {
-        trust.iter().all(|(key, hash)| {
-            config
-                .as_ref()
-                .and_then(|config| config.get("hooks"))
-                .and_then(|hooks| hooks.get("state"))
-                .and_then(|state| state.get(key))
-                .and_then(|entry| entry.get("trusted_hash"))
-                .and_then(|held| held.as_str())
-                == Some(hash.as_str())
-        })
-    })
+        .any(|(key, hash)| {
+            configs
+                .iter()
+                .any(|config| held(config, &key).as_deref() != Some(hash.as_str()))
+        });
+    let hooks = read_settings(&codex_hooks_path(folder));
+    let session = activity_command(home);
+    let reports = reports_command(home);
+    let mut edited = false;
+    for (event, groups) in hooks
+        .get("hooks")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+    {
+        let Some(label) = codex_event_label(event) else {
+            continue;
+        };
+        for (n, group) in groups.as_array().into_iter().flatten().enumerate() {
+            let handlers = group.get("hooks").and_then(Value::as_array);
+            for (j, handler) in handlers.into_iter().flatten().enumerate() {
+                let Some(command) = handler
+                    .get("command")
+                    .and_then(Value::as_str)
+                    .filter(|command| *command == session || *command == reports)
+                else {
+                    continue;
+                };
+                if is_bare_group(group, command) {
+                    continue;
+                }
+                let key = format!("{prefix}{label}:{n}:{j}");
+                let standing = (j == 0).then(|| codex_group_hash(label, group)).flatten();
+                let as_written = codex_hook_hash(label, command);
+                edited |= configs
+                    .iter()
+                    .any(|config| match (held(config, &key), &standing) {
+                        (None, _) => true,
+                        (Some(held), Some(standing)) => held != *standing,
+                        (Some(held), None) => held == as_written,
+                    });
+            }
+        }
+    }
+    CodexHookTrust { missing, edited }
 }
 
 /// Adds the hooks, leaving every other setting and every other hook alone.
@@ -1268,7 +1413,10 @@ fn codex_hooks_trusted(
 /// cannot be read is left as it is, and the project's own answer stands.
 /// Each account's state is read and written once, however many worktrees
 /// there are, and loses the server of any worktree of the project's that
-/// git no longer lists or whose folder is gone.
+/// git no longer lists or whose folder is gone. Hooks a harness could not
+/// be had to trust, in the project or a worktree, leave the rest of the
+/// install to go on, and what the harness said is the error once it is
+/// done.
 pub fn install(
     home: &Path,
     project: &Path,
@@ -1281,13 +1429,14 @@ pub fn install(
         env,
     };
     crate::migrate::project(home, project);
-    add_hooks(&ctx, project, &[])?;
+    let mut untrusted = add_hooks(&ctx, project, &[])?;
     let listed = sharing(project);
     let mut trees = Vec::new();
     for tree in &listed {
         crate::migrate::project(home, tree);
         let leave = tracked(tree);
-        if add_hooks(&ctx, tree, &leave).is_ok() {
+        if let Ok(more) = add_hooks(&ctx, tree, &leave) {
+            untrusted.extend(more);
             trees.push((tree.clone(), leave));
         }
     }
@@ -1316,6 +1465,9 @@ pub fn install(
         }
     }
     exclude_from_git(project);
+    if !untrusted.is_empty() {
+        return Err(untrusted.join("\n"));
+    }
     Ok(status(home, project, accounts, env))
 }
 
@@ -1363,7 +1515,8 @@ fn has_hooks_in(settings: &Map<String, Value>, home: &Path, failures: bool) -> b
 /// still there, or when the project does not share with its worktrees, as
 /// [`sharing`] says. None of the files is written where the worktree's
 /// checkout tracks it, so the worktree shows no change, and a worktree that
-/// has them all is left as it is.
+/// has them all is left as it is. Hooks a harness could not be had to
+/// trust leave the rest to go on, as in [`install`].
 pub fn share(
     home: &Path,
     project: &Path,
@@ -1381,7 +1534,7 @@ pub fn share(
         accounts,
         env,
     };
-    add_hooks(&ctx, worktree, &leave)?;
+    let untrusted = add_hooks(&ctx, worktree, &leave)?;
     touch_events(home)?;
     if daemon_path(home).is_file() {
         for installer in installers() {
@@ -1392,14 +1545,17 @@ pub fn share(
         }
     }
     exclude_from_git(project);
+    if !untrusted.is_empty() {
+        return Err(untrusted.join("\n"));
+    }
     Ok(true)
 }
 
 /// Takes out of the harnesses' own state what [`share`] put there for a
 /// worktree that is gone: the server each harness's installer pointed it
 /// at for the worktree per account, in the order the harnesses are
-/// offered. Its own files went with it. The first that fails stops the
-/// rest.
+/// offered, and the trust each harness's records give the hooks it had.
+/// Its own files went with it. The first that fails stops the rest.
 pub fn forget(
     home: &Path,
     worktree: &Path,
@@ -1414,6 +1570,9 @@ pub fn forget(
     };
     for installer in installers() {
         installer.point_accounts(&ctx, &[], &|other| other == key)?;
+    }
+    for installer in installers() {
+        installer.untrust_hooks(&ctx, worktree)?;
     }
     Ok(())
 }
@@ -1522,13 +1681,18 @@ pub(crate) fn tracked_of<'a>(folder: &Path, files: &[&'a str]) -> Vec<&'a str> {
 /// Adds the hooks to every harness's files in a folder, all but those named
 /// in `leave`, which are not read or written, each harness's as its
 /// installer writes them and then has its harness trust them, in the order
-/// the harnesses are offered. The first that fails stops the rest.
-fn add_hooks(ctx: &InstallCtx, folder: &Path, leave: &[&str]) -> Result<(), String> {
+/// the harnesses are offered. The first that fails to write its hooks
+/// stops the rest. One that cannot have its harness trust them does not,
+/// and what each such says is returned.
+fn add_hooks(ctx: &InstallCtx, folder: &Path, leave: &[&str]) -> Result<Vec<String>, String> {
+    let mut untrusted = Vec::new();
     for installer in installers() {
         installer.add_hooks(ctx, folder, leave)?;
-        installer.trust_hooks(ctx, folder, leave)?;
+        if let Err(error) = installer.trust_hooks(ctx, folder, leave) {
+            untrusted.push(error);
+        }
     }
-    Ok(())
+    Ok(untrusted)
 }
 
 /// Adds the hooks to Claude Code's local settings in a folder, unless
@@ -2174,6 +2338,15 @@ fn write_settings(path: &Path, settings: &Map<String, Value>) -> Result<(), Stri
 
 /// Writes a file whole, as [`write_settings`] describes.
 pub(crate) fn write_whole(path: &Path, text: &str) -> Result<(), String> {
+    write_whole_over(path, text, None).map(|_| ())
+}
+
+/// Writes a file whole, as [`write_whole`] does, where `read` is the text
+/// the new text was made from: the file is read again right before its
+/// new text is moved over it, and is left as it is, with false returned,
+/// when its text is no longer `read`. A file that is not there reads as
+/// empty.
+fn write_whole_over(path: &Path, text: &str, read: Option<&str>) -> Result<bool, String> {
     let path = dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let parent = path
         .parent()
@@ -2186,7 +2359,7 @@ pub(crate) fn write_whole(path: &Path, text: &str) -> Result<(), String> {
         .unwrap_or_default();
     remove_stale_writes(parent, &name);
     let temporary = parent.join(written_first(&name));
-    let written = (|| {
+    let written = (|| -> std::io::Result<bool> {
         use std::io::Write;
         let mut file = std::fs::OpenOptions::new()
             .write(true)
@@ -2197,13 +2370,58 @@ pub(crate) fn write_whole(path: &Path, text: &str) -> Result<(), String> {
         }
         file.write_all(text.as_bytes())?;
         file.sync_all()?;
-        std::fs::rename(&temporary, &path)
+        if let Some(read) = read {
+            let now = match std::fs::read_to_string(&path) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+                now => now?,
+            };
+            if now != read {
+                std::fs::remove_file(&temporary)?;
+                return Ok(false);
+            }
+        }
+        std::fs::rename(&temporary, &path)?;
+        Ok(true)
     })();
-    if let Err(e) = written {
+    written.map_err(|e| {
         let _ = std::fs::remove_file(&temporary);
-        return Err(format!("could not write {}: {e}", path.display()));
+        format!("could not write {}: {e}", path.display())
+    })
+}
+
+/// Changes a TOML file that other programs rewrite too, Codex's config
+/// among them: the file is read, changed by `change`, which says whether
+/// it changed anything, and written back only if its text is still the
+/// text that was read. A file another writer changed in between is read
+/// and changed again, once; one that changes under that as well is an
+/// error. A file that is not there reads as empty, and one that is not
+/// TOML is left alone. The state lock is held throughout, so no writer in
+/// this process comes between.
+pub(crate) fn edit_toml(
+    path: &Path,
+    change: impl Fn(&mut toml_edit::DocumentMut) -> Result<bool, String>,
+) -> Result<(), String> {
+    let _state = lock_state();
+    for _ in 0..2 {
+        let text = match std::fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(error) => return Err(format!("could not read {}: {error}", path.display())),
+        };
+        let mut document = text
+            .parse::<toml_edit::DocumentMut>()
+            .map_err(|e| format!("{} is not TOML ({e}); leaving it alone", path.display()))?;
+        if !change(&mut document)? {
+            return Ok(());
+        }
+        if write_whole_over(path, &document.to_string(), Some(&text))? {
+            return Ok(());
+        }
     }
-    Ok(())
+    Err(format!(
+        "{} kept changing while Chord wrote it; leaving it alone",
+        path.display()
+    ))
 }
 
 #[cfg(test)]
@@ -4551,7 +4769,9 @@ mod tests {
     /// trust of the hooks Chord wrote, at the place each holds in the
     /// hooks file, and none to the user's own hook or to Chord's command
     /// with a setting the user added. Until then the status says the hooks
-    /// are untrusted, and so out of date.
+    /// are untrusted, and so out of date. The command the user changed
+    /// keeps the status untrusted, but not out of date, since no install
+    /// trusts it.
     #[test]
     fn an_install_trusts_only_the_codex_hooks_chord_wrote() {
         let (home, project) = fixture("codex-hook-trust");
@@ -4614,13 +4834,281 @@ mod tests {
         let text = std::fs::read_to_string(&codex).unwrap();
         assert!(text.starts_with("# mine\nmodel = \"o3\"\n"), "{text}");
         let status = status(&home, &project, &accounts, &none);
-        assert!(status.installed && !status.untrusted && !status.outdated);
+        assert!(status.installed && status.untrusted && !status.outdated);
 
         std::fs::write(&codex, "model = \"o3\"\n").unwrap();
         let status = super::status(&home, &project, &accounts, &none);
         assert!(status.installed && status.untrusted && status.outdated);
         let status = install(&home, &project, &accounts, &none).unwrap();
-        assert!(!status.untrusted && !status.outdated);
+        assert!(status.untrusted && !status.outdated);
+    }
+
+    /// The keys of the Codex hook trust a config holds for a folder's hooks
+    /// file, with their hashes, in order.
+    fn hook_trust_in(config: &Path, folder: &Path) -> Vec<(String, String)> {
+        let file = Path::new(&codex_keys(folder).remove(0))
+            .join(".codex")
+            .join("hooks.json");
+        let prefix = format!("{}:", file.display());
+        let text = std::fs::read_to_string(config).unwrap_or_default();
+        let document: toml_edit::DocumentMut = text.parse().unwrap();
+        let mut found: Vec<(String, String)> = document
+            .get("hooks")
+            .and_then(|hooks| hooks.get("state"))
+            .and_then(|state| state.as_table_like())
+            .into_iter()
+            .flat_map(|state| state.iter())
+            .filter_map(|(key, entry)| {
+                let place = key.strip_prefix(&prefix)?.to_string();
+                Some((place, entry["trusted_hash"].as_str()?.to_string()))
+            })
+            .collect();
+        found.sort();
+        found
+    }
+
+    /// An install changes only the trust entries of Chord's hooks in a
+    /// Codex config. Another hook's entry keeps its own settings, its
+    /// comments and its place, hooks the user defined in the config are
+    /// left as written, and an entry of Chord's whose hash is no longer the
+    /// hook's is changed where it stands, its other settings kept. A
+    /// reinstall after Chord's hooks change, here the daemon's prompt hook
+    /// going in, adds that hook's entry and repeats none.
+    #[test]
+    fn an_install_changes_only_the_trust_of_chord_s_codex_hooks() {
+        let (home, project) = fixture("codex-hook-trust-kept");
+        let none = HashMap::new();
+        let codex = home.join(".codex/config.toml");
+        std::fs::create_dir_all(codex.parent().unwrap()).unwrap();
+        let file = Path::new(&codex_keys(&project).remove(0))
+            .join(".codex")
+            .join("hooks.json");
+        let stop = format!("{}:stop:0:0", file.display());
+        let before = format!(
+            "# mine\nmodel = \"o3\"\n\n[[hooks.Stop]]\n[[hooks.Stop.hooks]]\ntype = \"command\"\ncommand = \"echo user\"\n\n# the other one\n[hooks.state.\"/other/.codex/hooks.json:stop:0:0\"]\nenabled = false # off\n\n[hooks.state.\"{stop}\"]\nenabled = true # kept\ntrusted_hash = \"sha256:old\"\n\n[mcp_servers.other]\ncommand = \"other\"\n"
+        );
+        std::fs::write(&codex, &before).unwrap();
+
+        install(&home, &project, &[], &none).unwrap();
+
+        let session = activity_command(&home);
+        let text = std::fs::read_to_string(&codex).unwrap();
+        let expected_head = before.replace(
+            "trusted_hash = \"sha256:old\"",
+            &format!("trusted_hash = \"{}\"", codex_hook_hash("stop", &session)),
+        );
+        let (head, _) = expected_head.split_once("[mcp_servers.other]").unwrap();
+        assert!(text.starts_with(head), "{text}");
+        assert!(
+            text.contains("[mcp_servers.other]\ncommand = \"other\"\n"),
+            "{text}"
+        );
+        assert_eq!(
+            hook_trust_in(&codex, &project),
+            [
+                (
+                    "permission_request:0:0".to_string(),
+                    codex_hook_hash("permission_request", &session)
+                ),
+                ("stop:0:0".to_string(), codex_hook_hash("stop", &session)),
+                (
+                    "user_prompt_submit:0:0".to_string(),
+                    codex_hook_hash("user_prompt_submit", &session)
+                ),
+            ]
+        );
+
+        let daemon = daemon_path(&home);
+        std::fs::create_dir_all(daemon.parent().unwrap()).unwrap();
+        std::fs::write(&daemon, "").unwrap();
+        let status = install(&home, &project, &[], &none).unwrap();
+        assert!(!status.untrusted, "{status:?}");
+        let trust = hook_trust_in(&codex, &project);
+        assert_eq!(
+            trust,
+            [
+                (
+                    "permission_request:0:0".to_string(),
+                    codex_hook_hash("permission_request", &session)
+                ),
+                ("stop:0:0".to_string(), codex_hook_hash("stop", &session)),
+                (
+                    "user_prompt_submit:0:0".to_string(),
+                    codex_hook_hash("user_prompt_submit", &session)
+                ),
+                (
+                    "user_prompt_submit:1:0".to_string(),
+                    codex_hook_hash("user_prompt_submit", &reports_command(&home))
+                ),
+            ]
+        );
+        let text = std::fs::read_to_string(&codex).unwrap();
+        for (place, _) in &trust {
+            let key = format!("{}:{place}", file.display());
+            assert_eq!(text.matches(&key).count(), 1, "{key} in {text}");
+        }
+    }
+
+    /// A Codex config Chord cannot change, one that is not TOML or one
+    /// whose hooks are an inline table, is left as it is while every other
+    /// account's is given the trust and the rest of the install goes on.
+    /// The install then fails, saying that Codex will not run the hooks
+    /// until they are trusted and naming each config left alone, and the
+    /// status says the hooks are untrusted.
+    #[test]
+    fn a_codex_config_chord_cannot_change_is_named_and_the_rest_installed() {
+        let (home, project) = fixture("codex-hook-trust-bad");
+        let accounts = [
+            Dirs::each(&[("codex", "~/codex-inline")]),
+            Dirs::each(&[("codex", "~/codex-good")]),
+        ];
+        let none = HashMap::new();
+        let broken = home.join(".codex/config.toml");
+        let inline = home.join("codex-inline/config.toml");
+        let good = home.join("codex-good/config.toml");
+        for (config, text) in [
+            (&broken, "model = [[[\n"),
+            (&inline, "hooks = { state = {} }\n"),
+            (&good, "model = \"o3\"\n"),
+        ] {
+            std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+            std::fs::write(config, text).unwrap();
+        }
+
+        let error = install(&home, &project, &accounts, &none).unwrap_err();
+
+        assert!(
+            error.contains("Codex will not run Chord's hooks")
+                && error.contains("until they are trusted"),
+            "{error}"
+        );
+        for config in [&broken, &inline] {
+            assert!(error.contains(&config.display().to_string()), "{error}");
+        }
+        assert!(!error.contains(&good.display().to_string()), "{error}");
+        assert_eq!(std::fs::read_to_string(&broken).unwrap(), "model = [[[\n");
+        assert_eq!(
+            std::fs::read_to_string(&inline).unwrap(),
+            "hooks = { state = {} }\n"
+        );
+        assert_eq!(hook_trust_in(&good, &project).len(), 3);
+        assert!(claude_has_hooks(&home, &project), "the rest went in");
+        let status = status(&home, &project, &accounts, &none);
+        assert!(status.installed && status.untrusted && status.outdated);
+    }
+
+    /// Forgetting a worktree takes the trust of its hooks out of each
+    /// account's Codex config, and leaves every other entry.
+    #[test]
+    fn forgetting_a_worktree_takes_its_codex_hook_trust_away() {
+        let (home, tree) = fixture("codex-hook-trust-forget");
+        let other = Scratch::new("hook-codex-hook-trust-forget-other");
+        let accounts = [Dirs::each(&[("codex", "~/codex-work")])];
+        let none = HashMap::new();
+        let ctx = InstallCtx {
+            home: &home,
+            accounts: &accounts,
+            env: &none,
+        };
+        let configs = [
+            home.join(".codex/config.toml"),
+            home.join("codex-work/config.toml"),
+        ];
+        for config in &configs {
+            std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+            std::fs::write(config, "# mine\nmodel = \"o3\"\n").unwrap();
+        }
+        for folder in [&tree, &other] {
+            add_hooks(&ctx, folder, &[]).unwrap();
+        }
+        for config in &configs {
+            assert_eq!(hook_trust_in(config, &tree).len(), 3);
+        }
+
+        forget(&home, &tree, &accounts, &none).unwrap();
+
+        for config in &configs {
+            assert!(hook_trust_in(config, &tree).is_empty());
+            assert_eq!(hook_trust_in(config, &other).len(), 3);
+            let text = std::fs::read_to_string(config).unwrap();
+            assert!(text.starts_with("# mine\nmodel = \"o3\"\n"), "{text}");
+        }
+    }
+
+    /// A hook running Chord's command that the user changed gets no trust
+    /// from Chord, and the status says it is untrusted, though not out of
+    /// date, until the user trusts it as it now stands: while there is no
+    /// trust for it, or the trust is the hash of the hook as Chord wrote
+    /// it. Trust by the hash Codex gives the changed hook counts.
+    #[test]
+    fn a_chord_hook_the_user_changed_is_untrusted_until_trusted_as_it_stands() {
+        let (home, project) = fixture("codex-hook-trust-edited");
+        let none = HashMap::new();
+        let codex = home.join(".codex/config.toml");
+        std::fs::create_dir_all(codex.parent().unwrap()).unwrap();
+        std::fs::write(&codex, "").unwrap();
+        let session = activity_command(&home);
+        std::fs::create_dir_all(project.join(".codex")).unwrap();
+        let edited = json!({"hooks": [{"type": "command", "command": session, "timeout": 5}]});
+        std::fs::write(
+            codex_hooks_path(&project),
+            json!({"hooks": {"Stop": [edited]}}).to_string(),
+        )
+        .unwrap();
+        install(&home, &project, &[], &none).unwrap();
+        let file = Path::new(&codex_keys(&project).remove(0))
+            .join(".codex")
+            .join("hooks.json");
+        let key = format!("{}:stop:0:0", file.display());
+        assert!(
+            !hook_trust_in(&codex, &project)
+                .iter()
+                .any(|(place, _)| place == "stop:0:0"),
+            "no trust for the changed hook"
+        );
+        let with = |hash: &str| {
+            let mut document: toml_edit::DocumentMut =
+                std::fs::read_to_string(&codex).unwrap().parse().unwrap();
+            document["hooks"]["state"][&key] = toml_edit::table();
+            document["hooks"]["state"][&key]["trusted_hash"] = toml_edit::value(hash);
+            std::fs::write(&codex, document.to_string()).unwrap();
+            status(&home, &project, &[], &none)
+        };
+        let unasked = status(&home, &project, &[], &none);
+        assert!(unasked.untrusted && !unasked.outdated, "{unasked:?}");
+        let before_the_change = with(&codex_hook_hash("stop", &session));
+        assert!(before_the_change.untrusted && !before_the_change.outdated);
+        let as_it_stands = codex_command_hash("stop", &session, 5, false);
+        assert_eq!(
+            codex_group_hash("stop", &edited).as_deref(),
+            Some(&*as_it_stands)
+        );
+        let trusted = with(&as_it_stands);
+        assert!(!trusted.untrusted && !trusted.outdated, "{trusted:?}");
+    }
+
+    /// A config another writer changes between Chord's read and its write
+    /// is read and changed again, so the other writer's change stays.
+    #[test]
+    fn a_toml_file_changed_under_an_edit_is_edited_again() {
+        let dir = Scratch::new("hook-edit-toml-race");
+        let config = dir.join("config.toml");
+        std::fs::write(&config, "a = 1\n").unwrap();
+        let reads = std::cell::Cell::new(0);
+        edit_toml(&config, |document| {
+            reads.set(reads.get() + 1);
+            if reads.get() == 1 {
+                std::fs::write(&config, "a = 1\nb = 2\n").unwrap();
+            }
+            document["c"] = toml_edit::value(3);
+            Ok(true)
+        })
+        .unwrap();
+        assert_eq!(reads.get(), 2);
+        assert_eq!(
+            std::fs::read_to_string(&config).unwrap(),
+            "a = 1\nb = 2\nc = 3\n"
+        );
     }
 
     /// A worktree whose checkout tracks its hooks file holds hooks the user

@@ -154,6 +154,12 @@ pub trait Installer: Send + Sync {
         Ok(())
     }
 
+    /// Takes away the trust [`Installer::trust_hooks`] gave the hooks of a
+    /// folder that is gone, under every account. Nothing, by default.
+    fn untrust_hooks(&self, _ctx: &InstallCtx, _folder: &Path) -> Result<(), String> {
+        Ok(())
+    }
+
     /// Gives the folder `to` the trust the harness's own trust question
     /// recorded for the folder `from`, under every account, where that
     /// says yes. Both are resolved paths. A file that cannot be read is
@@ -424,6 +430,10 @@ impl Installer for CodexInstaller {
             return Ok(());
         }
         hook::trust_codex_hooks(ctx, folder)
+    }
+
+    fn untrust_hooks(&self, ctx: &InstallCtx, folder: &Path) -> Result<(), String> {
+        hook::untrust_codex_hooks(ctx, folder)
     }
 
     /// Codex's hooks are written alongside Claude Code's and not asked
