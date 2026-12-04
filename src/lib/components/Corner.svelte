@@ -174,6 +174,13 @@
     box-shadow: 0 0 0 1px var(--head-rule);
   }
 
+  /* Over a background with cards, the chosen mode wears the card's paint
+     and ink, so it reads as the card it switches. */
+  :global(:root[data-background][data-cards]) .mode button.on {
+    background: var(--paint-card);
+    color: var(--tint-card-ink);
+  }
+
   .right:focus-visible,
   .mode button:focus-visible {
     outline: 2px solid var(--accent);
