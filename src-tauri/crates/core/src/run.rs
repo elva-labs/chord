@@ -1140,8 +1140,8 @@ impl Runs {
 
     /// Takes back the end of a lead's run, with the waivers the user gave
     /// it before it ended, so it holds again from now on. Nothing for a
-    /// run that has not ended.
-    fn reopen(&self, lead: &str) -> Result<(), String> {
+    /// run that has not ended. True when it had ended.
+    fn reopen(&self, lead: &str) -> Result<bool, String> {
         let ended = self
             .conn
             .execute("DELETE FROM ended WHERE lead = ?1", params![lead])
@@ -1157,7 +1157,7 @@ impl Runs {
                     .map_err(failed)?;
             }
         }
-        Ok(())
+        Ok(ended)
     }
 
     /// Deletes a lead's run with everything kept of it.
@@ -1554,40 +1554,48 @@ pub fn begin(home: &Path, lead: &str, team: &Team, folder: &Path) -> Result<Run,
     })
 }
 
-/// Engages again the run of a lead started again leading the team named:
-/// the run it has goes on with its record and the team it began with,
-/// whatever that team has become since, and an ended one holds again
-/// from then on without the waivers the user gave it before it ended, as
-/// [`begin`] reopens it. True when the lead has a run of that team, ended
-/// or not; false when it has none, or one of another team, for the
-/// caller to begin one.
-pub fn rejoin(home: &Path, lead: &str, name: &str) -> Result<bool, String> {
+/// How a lead started again went on with the run it had.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Rejoined {
+    /// Its run goes on as it was.
+    Kept,
+    /// Its run had ended, and holds again.
+    Reopened,
+    /// No run of it is kept.
+    NotKept,
+}
+
+/// Engages again the run of a lead started again: the run it has goes on
+/// with its record and the team it began with, whatever team the start
+/// names and whatever that team has become since, and an ended one holds
+/// again from then on without the waivers the user gave it before it
+/// ended, as [`begin`] reopens it. Never begins a run.
+pub fn rejoin(home: &Path, lead: &str) -> Result<Rejoined, String> {
     let lead = lead.trim();
     if lead.is_empty() {
-        return Ok(false);
+        return Ok(Rejoined::NotKept);
     }
     let Some(runs) = Runs::existing(home)? else {
-        return Ok(false);
+        return Ok(Rejoined::NotKept);
     };
     runs.at_once(|runs| {
         runs.prune()?;
-        let team: Option<String> = runs
+        let kept = runs
             .conn
-            .query_row(
-                "SELECT team FROM runs WHERE lead = ?1",
-                params![lead],
-                |row| row.get(0),
-            )
+            .query_row("SELECT 1 FROM runs WHERE lead = ?1", params![lead], |_| {
+                Ok(())
+            })
             .optional()
-            .map_err(failed)?;
-        let led = team
-            .and_then(|team| serde_json::from_str::<Team>(&team).ok())
-            .is_some_and(|team| team.name.eq_ignore_ascii_case(name.trim()));
-        if !led {
-            return Ok(false);
+            .map_err(failed)?
+            .is_some();
+        if !kept {
+            return Ok(Rejoined::NotKept);
         }
-        runs.reopen(lead)?;
-        Ok(true)
+        Ok(if runs.reopen(lead)? {
+            Rejoined::Reopened
+        } else {
+            Rejoined::Kept
+        })
     })
 }
 

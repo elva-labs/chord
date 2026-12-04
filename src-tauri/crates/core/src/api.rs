@@ -138,6 +138,9 @@ pub struct Core {
     /// while it held files the workbench did not write, each good for one
     /// start.
     passes: Arc<std::sync::Mutex<Vec<Pass>>>,
+    /// The tokens of the leads whose start is under way, whose runs no end
+    /// asked meanwhile ends.
+    leading: Arc<std::sync::Mutex<Vec<String>>>,
 }
 
 /// One start in the chats folder the user let go: of the agent, under the
@@ -345,6 +348,41 @@ impl Sink for Overheard {
     }
 }
 
+/// A lead's start under way, by its token, for as long as the guard lives.
+struct Leading<'a> {
+    leading: &'a std::sync::Mutex<Vec<String>>,
+    token: Option<String>,
+}
+
+impl<'a> Leading<'a> {
+    fn new(leading: &'a std::sync::Mutex<Vec<String>>, token: Option<&str>) -> Self {
+        let token = token
+            .map(str::trim)
+            .filter(|token| !token.is_empty())
+            .map(str::to_string);
+        if let Some(token) = &token {
+            leading
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .push(token.clone());
+        }
+        Self { leading, token }
+    }
+}
+
+impl Drop for Leading<'_> {
+    fn drop(&mut self) {
+        let Some(token) = &self.token else { return };
+        let mut leading = self
+            .leading
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(at) = leading.iter().position(|lead| lead == token) {
+            leading.remove(at);
+        }
+    }
+}
+
 impl Core {
     pub fn new(sink: Arc<dyn Sink>) -> Self {
         Self::at_home(sink, home_directory())
@@ -400,6 +438,7 @@ impl Core {
             held: Arc::new(crate::rewind::Held::new(home.as_deref())),
             sign_ins: Arc::default(),
             passes: Arc::default(),
+            leading: Arc::default(),
             home,
         }
     }
@@ -1117,10 +1156,11 @@ impl Core {
     /// says otherwise it reads only and delegates only. A later start of
     /// the lead needs no `team`: its run holds on, and it is told the team
     /// the run began with. With `again`, a lead whose row says it leads
-    /// `team` is started again as that run's lead: its run goes on as it
-    /// began, an ended one holding again, and one no longer kept begins
-    /// with the team as in use; a team no longer in use leaves it to start
-    /// leading none. With `joining`, the session is
+    /// `team` is started again as the lead of the run its token has kept:
+    /// that run goes on under the team it began with, an ended one holding
+    /// again, and no run is ever begun. Where none is kept, or agents are
+    /// switched off, it starts leading none and says why in `led_none`;
+    /// settings that cannot be read refuse the start. With `joining`, the session is
     /// recorded in the run the session that asked for it is in, as one of
     /// the team's agents; one the team does not have is not started.
     #[allow(clippy::too_many_arguments)]
@@ -1183,7 +1223,8 @@ impl Core {
             undo: None,
             compaction: None,
         };
-        self.lead_again(&mut run)?;
+        let _leading = Leading::new(&self.leading, run.team.as_ref().and(run.token.as_deref()));
+        let led_none = self.lead_again(&mut run)?;
         // A conversation held at the point it went back to goes on from
         // there.
         let at = run
@@ -1191,6 +1232,33 @@ impl Core {
             .as_deref()
             .and_then(|session| self.held_at(&run, session));
         self.start_run(run, at)
+            .map(|started| crate::integrated::Started {
+                led_none,
+                ..started
+            })
+    }
+
+    /// Whether the lead with this token runs here, or is being started: a
+    /// session that is being stopped does not.
+    fn lead_live(&self, token: &str) -> bool {
+        let starting = self
+            .leading
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .iter()
+            .any(|lead| lead == token);
+        if starting {
+            return true;
+        }
+        let ids: Vec<String> = self
+            .runs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .iter()
+            .filter(|(_, run)| run.token.as_deref().map(str::trim) == Some(token))
+            .map(|(id, _)| id.clone())
+            .collect();
+        ids.iter().any(|id| self.integrated.running(id))
     }
 
     /// Whether a session starts reading only: as `said`, else as the member
@@ -1468,39 +1536,45 @@ impl Core {
     }
 
     /// Engages the run of a lead started again with its team before it is
-    /// told the team: the run it has goes on, and the lead is told the team
-    /// that run began with. A lead with no run of that team kept begins one
-    /// with the team as in use, and with the team no longer in use, or
-    /// agents switched off, starts leading none.
-    fn lead_again(&self, run: &mut Run) -> Result<(), String> {
+    /// told the team: the run its token has kept goes on under the team it
+    /// began with, which the lead is told, and no run is begun. Answers why
+    /// it leads none where it does: no run kept, the team no longer in use,
+    /// or agents switched off. Settings that cannot be read refuse it.
+    fn lead_again(&self, run: &mut Run) -> Result<Option<crate::integrated::LedNone>, String> {
+        use crate::integrated::LedNone;
         if !run.again {
-            return Ok(());
+            return Ok(None);
         }
-        let Some(name) = run.team.clone() else {
-            return Ok(());
+        let Some(name) = run.team.take() else {
+            return Ok(None);
         };
-        let token = run
+        let stored = self.settings()?.load();
+        if stored.unreadable {
+            return Err(format!(
+                "The settings cannot be read, so the team {name} is not known."
+            ));
+        }
+        if !self.switched_on(|settings| settings.agents_on) {
+            return Ok(Some(LedNone::Off));
+        }
+        let home = self.home.as_deref().ok_or("no home directory")?;
+        let lead = run
             .token
             .as_deref()
             .map(str::trim)
-            .filter(|token| !token.is_empty());
-        let (Some(home), Some(lead)) = (self.home.as_deref(), token) else {
-            run.team = None;
-            return Ok(());
-        };
-        if !self.switched_on(|settings| settings.agents_on) {
-            run.team = None;
-            return Ok(());
+            .filter(|token| !token.is_empty())
+            .ok_or("A lead started with a team needs its token.")?;
+        match crate::run::rejoin(home, lead)? {
+            crate::run::Rejoined::Kept => Ok(None),
+            crate::run::Rejoined::Reopened => {
+                self.run_changed(lead);
+                Ok(None)
+            }
+            crate::run::Rejoined::NotKept if stored.settings.team_named(&name).is_none() => {
+                Ok(Some(LedNone::Gone))
+            }
+            crate::run::Rejoined::NotKept => Ok(Some(LedNone::NotKept)),
         }
-        if crate::run::rejoin(home, lead, &name)? {
-            self.run_changed(lead);
-            run.team = None;
-            return Ok(());
-        }
-        if self.team_named(&name).is_err() {
-            run.team = None;
-        }
-        Ok(())
     }
 
     /// The team of the run a start's token leads, while that run goes on
@@ -2659,8 +2733,13 @@ impl Core {
 
     /// Ends the run the session with this token leads, true when it led
     /// one. See [`crate::run::end`].
+    /// A lead that runs here, or is being started, keeps its run: only a
+    /// lead stopped, or with no session here, has its run ended.
     pub fn run_end(&self, token: &str) -> Result<bool, String> {
         let home = self.home.as_deref().ok_or("no home directory")?;
+        if self.lead_live(token.trim()) {
+            return Ok(false);
+        }
         let ended = crate::run::end(home, token)?;
         if ended {
             self.run_changed(token);
@@ -3378,6 +3457,7 @@ mod tests {
             held: Arc::new(crate::rewind::Held::new(Some(home))),
             sign_ins: Arc::default(),
             passes: Arc::default(),
+            leading: Arc::default(),
         }
     }
 
@@ -4196,6 +4276,7 @@ mod tests {
                 id: "int-1".into(),
                 session_id: Some("s-1".into()),
                 compaction,
+                led_none: None,
             })
             .unwrap()
         };
@@ -4739,7 +4820,8 @@ mod tests {
     }
 
     #[test]
-    fn a_lead_started_again_with_its_team_engages_its_run_ended_or_not() {
+    fn a_lead_started_again_with_its_team_engages_its_kept_run_and_never_begins_one() {
+        use crate::integrated::LedNone;
         let home = Scratch::new("api-team-again");
         let folder = Scratch::new("api-team-again-folder");
         let core = Core {
@@ -4776,6 +4858,10 @@ mod tests {
             undo: None,
             compaction: None,
         };
+        let told = |run: &mut Run| {
+            core.tell_lead(run).unwrap();
+            run.instructions.clone().unwrap_or_default()
+        };
         let first = Run {
             again: false,
             session: None,
@@ -4787,26 +4873,63 @@ mod tests {
         // Started again with the team its row says, the ended run holds
         // again, and the lead is told the team that run began with.
         let mut lead = again("lead", "Quick fix");
-        core.lead_again(&mut lead).unwrap();
+        assert_eq!(core.lead_again(&mut lead).unwrap(), None);
         assert_eq!(lead.team, None);
         let state = crate::run::state(&home, "lead").unwrap().unwrap();
         assert_eq!(state.run.team.name, crate::team::QUICK_FIX);
-        core.tell_lead(&mut lead).unwrap();
-        assert!(lead
-            .instructions
-            .as_deref()
-            .is_some_and(|told| told.starts_with("You lead the Chord team \"Quick fix\".")));
-        // One whose run is no longer kept begins one with the team in use.
+        assert!(told(&mut lead).starts_with("You lead the Chord team \"Quick fix\"."));
+        // Naming another team, it goes on with the run it has, under that
+        // run's team, which it is told: nothing is begun or removed.
+        let mut other = again("lead", crate::team::SHIP_WITH_CHECKS);
+        assert_eq!(core.lead_again(&mut other).unwrap(), None);
+        let state = crate::run::state(&home, "lead").unwrap().unwrap();
+        assert_eq!(state.run.team.name, crate::team::QUICK_FIX);
+        assert!(told(&mut other).starts_with("You lead the Chord team \"Quick fix\"."));
+        // With no run kept it leads none, and says why: the team is in use
+        // but its run is no longer kept, or the team is gone.
         let mut fresh = again("fresh", "quick fix");
-        core.lead_again(&mut fresh).unwrap();
-        assert_eq!(fresh.team.as_deref(), Some("quick fix"));
-        core.engage(&fresh, folder.path(), None).unwrap();
-        assert!(crate::run::state(&home, "fresh").unwrap().is_some());
-        // A team no longer in use leaves the lead to start leading none.
+        assert_eq!(core.lead_again(&mut fresh).unwrap(), Some(LedNone::NotKept));
+        assert_eq!(fresh.team, None);
+        assert!(core.engage(&fresh, folder.path(), None).unwrap().is_none());
+        assert!(crate::run::state(&home, "fresh").unwrap().is_none());
         let mut gone = again("gone", "Nobody");
-        core.lead_again(&mut gone).unwrap();
+        assert_eq!(core.lead_again(&mut gone).unwrap(), Some(LedNone::Gone));
         assert_eq!(gone.team, None);
-        assert!(core.engage(&gone, folder.path(), None).unwrap().is_none());
+        // Agents switched off, it leads none and its ended run stays ended.
+        assert!(crate::run::end(&home, "lead").unwrap());
+        let settings = crate::settings::settings_path(&home);
+        std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+        std::fs::write(&settings, r#"{ "agentsOn": false }"#).unwrap();
+        let mut off = again("lead", "quick fix");
+        assert_eq!(core.lead_again(&mut off).unwrap(), Some(LedNone::Off));
+        assert_eq!(off.team, None);
+        assert!(crate::run::state(&home, "lead").unwrap().is_none());
+        // Settings that cannot be read refuse the start.
+        std::fs::write(&settings, "{ not json").unwrap();
+        let mut unread = again("lead", "quick fix");
+        let refused = core.lead_again(&mut unread).unwrap_err();
+        assert!(refused.contains("cannot be read"), "{refused}");
+        assert!(crate::run::state(&home, "lead").unwrap().is_none());
+        // A start that does not say again is untouched.
+        let mut plain = Run {
+            again: false,
+            ..again("lead", "quick fix")
+        };
+        assert_eq!(core.lead_again(&mut plain).unwrap(), None);
+        assert_eq!(plain.team.as_deref(), Some("quick fix"));
+    }
+
+    #[test]
+    fn a_lead_being_started_keeps_its_run_from_an_end_asked_meanwhile() {
+        let (home, _dir) = crate::run::tests::started("api-end-live", crate::team::QUICK_FIX, &[]);
+        let core = core_at(home.path());
+        {
+            let _starting = Leading::new(&core.leading, Some("lead"));
+            assert!(!core.run_end("lead").unwrap());
+            assert!(crate::run::state(home.path(), "lead").unwrap().is_some());
+        }
+        assert!(core.run_end("lead").unwrap());
+        assert!(crate::run::state(home.path(), "lead").unwrap().is_none());
     }
 
     #[test]

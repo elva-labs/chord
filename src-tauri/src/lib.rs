@@ -283,7 +283,7 @@ async fn integrated_start(
             let id = started["id"].as_str().ok_or("no session id")?;
             let id = with_host_id(&host, id);
             remote::integrated_started(&host, &id);
-            Ok(json!({ "id": id, "sessionId": started["sessionId"] }))
+            Ok(json!({ "id": id, "sessionId": started["sessionId"], "ledNone": started["ledNone"] }))
         }
     })
     .await
