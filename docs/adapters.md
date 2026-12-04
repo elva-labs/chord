@@ -51,7 +51,7 @@ which has one entry for each mode described.
 | ------------- | ------------------------------------------------------------------ | -------------------------------------------------------- | --- |
 | Binary        | `claude`, on the login shell's PATH                                | `codex`, likewise                                        | `agy`, likewise |
 | Start         | `claude --session-id <uuid>`                                       | `codex --no-daemon`, see [naming the session](#naming-the-session-to-its-tools) | `agy` |
-| Resume        | `claude --resume <id>`                                             | `codex resume <id> --no-daemon`                          | `agy --conversation=<id>` |
+| Resume        | `claude --resume <id>`                                             | `codex resume <id> --no-daemon`, see [naming the session](#naming-the-session-to-its-tools) | `agy --conversation=<id>` |
 | Session id    | Chosen by Chord, known from the first byte                 | Minted by Codex; the core watches for it                 | Minted by `agy`; Chord's hook hands it over with the first prompt |
 | Past sessions | Its transcripts under its configuration directory                  | Its SQLite index under its home                          | Its SQLite index under its folder |
 | Earlier messages | Read from the session's transcript                              | Read through its own app-server, from the thread's turns and items | Read from the conversation's transcript |

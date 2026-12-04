@@ -1122,11 +1122,12 @@ pub const CODEX_TOO_OLD: &str = "This Codex is older than 0.47.0, which passes C
 pub const CODEX_NO_DAEMON: (u64, u64, u64) = (0, 156, 0);
 
 /// What `codex --version` was found to say of each binary, by its path,
-/// its size and when it last changed, so each is asked once.
+/// its size and when it last changed, so each is asked once: its version,
+/// or none where it gave none.
 type CodexVersions = Vec<(
     PathBuf,
     Option<(u64, std::time::SystemTime)>,
-    (u64, u64, u64),
+    Option<(u64, u64, u64)>,
 )>;
 static CODEX_VERSIONS: std::sync::Mutex<CodexVersions> = std::sync::Mutex::new(Vec::new());
 
@@ -1136,8 +1137,8 @@ const CODEX_VERSION_DEADLINE: std::time::Duration = std::time::Duration::from_se
 
 /// The version of the Codex at `binary`, from what `codex --version`
 /// prints: `codex-cli 0.169.0`. None when it cannot be run, prints no
-/// version or does not answer in time, and then it is asked again next
-/// time.
+/// version or does not answer in time. Either answer holds until the
+/// binary changes.
 fn codex_version(
     binary: &Path,
     project: &Path,
@@ -1158,22 +1159,23 @@ fn codex_version(
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     };
     if let Some(version) = known(&versions()) {
-        return Some(version);
+        return version;
     }
     let mut command = process(binary, vars);
     prepare_process(&mut command, project, vars);
     command
         .arg("--version")
         .stdout(std::process::Stdio::piped());
-    let (_, text) = crate::setup::run_until(&mut command, CODEX_VERSION_DEADLINE)?;
-    let version = text
-        .split_whitespace()
-        .rev()
-        .find_map(crate::version::numbers)?;
+    let version =
+        crate::setup::run_until(&mut command, CODEX_VERSION_DEADLINE).and_then(|(_, text)| {
+            text.split_whitespace()
+                .rev()
+                .find_map(crate::version::numbers)
+        });
     let mut versions = versions();
     versions.retain(|(path, _, _)| path != binary);
     versions.push((binary.to_path_buf(), stamp, version));
-    Some(version)
+    version
 }
 
 /// What Codex is given as developer instructions for a session with the
@@ -2191,6 +2193,22 @@ mod tests {
                 "{says}"
             );
         }
+    }
+
+    /// A Codex whose version cannot be read is asked once, like one whose
+    /// version can, until the binary changes.
+    #[cfg(unix)]
+    #[test]
+    fn a_codex_that_gives_no_version_is_asked_once() {
+        let dir = Scratch::new("adapter-codex-no-version");
+        let bin = dir.join("codex");
+        let asked = dir.join("asked");
+        let script = format!("#!/bin/sh\necho once >> '{}'\n", asked.display());
+        crate::executable::write(&bin, script.as_bytes()).unwrap();
+        let vars = vars_with_path(&dir);
+        assert_eq!(codex_version(&bin, &dir, &vars), None);
+        assert_eq!(codex_version(&bin, &dir, &vars), None);
+        assert_eq!(std::fs::read_to_string(&asked).unwrap(), "once\n");
     }
 
     #[test]
