@@ -2204,6 +2204,7 @@ mod tests {
                 token: None,
                 prompt: None,
                 model: None,
+                effort: None,
                 mode: None,
                 orchestrator: false,
                 instructions: None,
