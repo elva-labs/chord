@@ -4,7 +4,7 @@
   import type { Conversation } from "$lib/conversation.svelte";
   import { core, type GateStanding, type RunGateState, type RunSeen } from "$lib/core";
   import { clock } from "$lib/limits.svelte";
-  import { endRun, followRun, leadGone, readRun, runs, seenOf, waive } from "$lib/runs.svelte";
+  import { endRun, followRun, hadRun, leadGone, readRun, runs, seenOf, waive } from "$lib/runs.svelte";
   import { byKey, byToken, select } from "$lib/sessions.svelte";
   import Icon from "./Icon.svelte";
 
@@ -18,9 +18,11 @@
    * record. A gate that holds is waived from its row, saying why
    * in no more than the core takes. Where the run's lead has no row, the
    * run is ended from here once the user says so, and a refusal of either
-   * is said where it was asked. A running lead whose row says it leads a
-   * team, read to be in no run, says its run has ended and that it holds
-   * again from the session's next start, which engages it again.
+   * is said where it was asked. A running lead that has been spoken to,
+   * whose row says it leads a team and which is read to be in no run, says
+   * nothing is held: that its run has ended and holds again from its next
+   * start where this window read it in that run, and only that its run is
+   * not running otherwise.
    */
   interface Props {
     sessionKey: string;
@@ -63,17 +65,19 @@
     return { count: count.replace(/^Gates\s*/, ""), why: why.join(" · ") };
   });
   let gone = $derived(run !== null && leadGone(run));
-  /** The team a running lead's row says it leads while its run is read to
-      have ended. */
+  /** The team a running lead spoken to says it leads while it is read to
+      be in no run. */
   let endedTeam = $derived.by(() => {
-    if (run !== null || !(sessionKey in runs.of)) return null;
+    if (run !== null || !(sessionKey in runs.of) || conversation.untouched) return null;
     const session = byKey(sessionKey);
     return session?.status === "running" ? session.team : null;
   });
   let endedWords = $derived(
     endedTeam === null
       ? ""
-      : `The run of ${endedTeam} has ended, so nothing is held. It holds again from this session's next start.`,
+      : hadRun.has(sessionKey)
+        ? `The run of ${endedTeam} has ended, so nothing is held. It holds again from this session's next start.`
+        : `The run of ${endedTeam} is not running, so nothing is held.`,
   );
   let shown = $derived(run?.gates.find((gate) => gate.gate.id === record) ?? null);
 
@@ -314,7 +318,7 @@
     {#if ending}
       <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
       <div class="wpop" role="group" aria-labelledby="gate-end-{sessionKey}" bind:this={endSheet} onkeydown={endKeys} data-testid="gate-end-ask">
-        <p id="gate-end-{sessionKey}"><b>End this run?</b> Its gates stop holding, for good.</p>
+        <p id="gate-end-{sessionKey}"><b>End this run?</b> Its gates stop holding. It holds again if its lead is started again.</p>
         {#if endRefused !== null}<p class="refused" role="alert" data-testid="gate-end-problem">{endRefused}</p>{/if}
         <div class="acts">
           <button type="button" class="quiet" onclick={cancelEnd}>Cancel</button>

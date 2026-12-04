@@ -465,7 +465,14 @@ export interface IntegratedStarted {
   /** Whether the user's own figure for the agent wins over any given,
       where the core says. */
   compactsAsSet?: boolean;
+  /** Why a lead started again with its team leads none, where it does:
+      the team is no longer in use, no run of it is kept, or agents and
+      teams are switched off. */
+  ledNone?: LedNone;
 }
+
+/** Why a lead started again with its team leads none. */
+export type LedNone = "gone" | "notKept" | "off";
 
 /** Where `integratedTrust` records the user's yes. */
 export type IntegratedTrustOptions = Pick<

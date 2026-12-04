@@ -1,3 +1,4 @@
+import { SvelteSet } from "svelte/reactivity";
 import { core, type RunSeen, type RunState } from "$lib/core";
 import { byKey, byToken } from "$lib/sessions.svelte";
 
@@ -12,6 +13,10 @@ import { byKey, byToken } from "$lib/sessions.svelte";
 /** The run each followed session leads or is a member of, by session key;
     null where it is in none. */
 export const runs = $state({ of: {} as Record<string, RunState | null> });
+
+/** The sessions read to be in a run at some point while this window ran,
+    by key: only such a session can say its run has ended. */
+export const hadRun = new SvelteSet<string>();
 
 /** How long a burst of moves is gathered before the runs are read. */
 export const BURST = 100;
@@ -38,6 +43,7 @@ export async function readRun(key: string, keepGone = false): Promise<void> {
   }
   if (latest.get(key) !== read || !followers.has(key)) return;
   if (state === null && keepGone) return;
+  if (state !== null) hadRun.add(key);
   runs.of[key] = state;
 }
 
