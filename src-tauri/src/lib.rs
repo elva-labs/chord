@@ -109,12 +109,14 @@ async fn setup_checks(core: State<'_, Arc<Core>>, fresh: Option<bool>) -> Result
 /// this machine's when no path is given.
 #[tauri::command]
 async fn agent_harnesses(
+    core: State<'_, Arc<Core>>,
     remotes: State<'_, Arc<Remotes>>,
     path: Option<String>,
 ) -> Result<Value, String> {
+    let core = Arc::clone(&core);
     let remotes = Arc::clone(&remotes);
     blocking(move || match path.as_deref().map(route) {
-        None | Some(Route::Local(_)) => value(chord_core::adapter::harnesses()),
+        None | Some(Route::Local(_)) => value(core.harnesses()),
         Some(Route::Remote { host, .. }) => remotes
             .connection(&host)?
             .call("agent_harnesses", Value::Null),

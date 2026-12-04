@@ -752,7 +752,7 @@ pub fn dispatch(
         "home" => Ok(json!(core
             .home()
             .map(|home| home.to_string_lossy().to_string()))),
-        "agent_harnesses" => value(crate::adapter::harnesses_at(core.home())),
+        "agent_harnesses" => value(core.harnesses()),
         "agent_detect" => {
             let p: AgentParams = parse(params)?;
             value(core.detect(&p.id)?)

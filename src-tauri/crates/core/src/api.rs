@@ -548,6 +548,12 @@ impl Core {
         self.home.as_deref()
     }
 
+    /// The harnesses this machine drives, described as its own settings
+    /// have them stand: the list a window, local or remote, is given.
+    pub fn harnesses(&self) -> Vec<adapter::Harness> {
+        adapter::harnesses_at(self.home())
+    }
+
     fn settings(&self) -> Result<&Arc<crate::settings::Store>, String> {
         self.settings
             .as_ref()
@@ -1031,6 +1037,7 @@ impl Core {
                 server: server.as_deref(),
                 configured: configured.as_deref(),
                 write: write.as_mut().map(|write| write as &mut adapter::WriteFile),
+                env: Some((project, vars)),
             },
         )?;
         let through_cmd = cfg!(windows)
@@ -3285,6 +3292,25 @@ mod tests {
 
     /// A core whose home is the given directory, with no plugins and no
     /// settings.
+    #[test]
+    fn the_local_harnesses_stand_where_the_users_tool_permission_puts_them() {
+        let home = Scratch::new("api-harness-standings");
+        let core = core_at(&home);
+        let standings = |core: &Core| {
+            let described = core.harnesses();
+            let agy = described.iter().find(|h| h.id == "antigravity").unwrap();
+            agy.modes
+                .iter()
+                .map(|mode| mode.standing)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(standings(&core), [1, 2, 4, 0]);
+        let settings = home.join(".gemini/antigravity-cli/settings.json");
+        std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+        std::fs::write(&settings, r#"{"toolPermission":"strict"}"#).unwrap();
+        assert_eq!(standings(&core), [1, 1, 1, 0]);
+    }
+
     fn core_at(home: &Path) -> Core {
         Core {
             sessions: Arc::new(Sessions::default()),

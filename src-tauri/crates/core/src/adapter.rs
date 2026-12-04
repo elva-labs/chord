@@ -429,15 +429,14 @@ pub struct AntigravityExtras {
     /// Whether the user's own settings trust the session's folder or the
     /// project it is a worktree of, so the session is given that trust.
     pub trusted: bool,
-    /// Whether the user's `toolPermission` is `always-proceed`, under which
-    /// a hook's `force_ask` is not known to hold.
-    pub always_proceeds: bool,
+    /// The user's `toolPermission`.
+    pub permission: crate::antigravity::ToolPermission,
 }
 
 static NO_ANTIGRAVITY_EXTRAS: AntigravityExtras = AntigravityExtras {
     start_file: None,
     trusted: false,
-    always_proceeds: false,
+    permission: crate::antigravity::ToolPermission::RequestReview,
 };
 
 static NO_CLAUDE_CODE_EXTRAS: ClaudeCodeExtras = ClaudeCodeExtras {
@@ -542,6 +541,10 @@ pub struct TerminalCtx<'a> {
     /// given, which goes when the session does, and answers with where it
     /// is. None where there is no home to write it in.
     pub write: Option<&'a mut WriteFile<'a>>,
+    /// The folder the session runs in and the captured environment, for a
+    /// harness that asks its program something before it starts. None where
+    /// they are not known.
+    pub env: Option<(&'a Path, &'a HashMap<String, String>)>,
 }
 
 /// What a watch of a terminal session is started with, once its process

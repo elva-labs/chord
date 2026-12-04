@@ -303,19 +303,31 @@ fn a_model_goes_as_its_flag() {
 fn an_effort_goes_as_its_flag_on_a_start_and_a_resume() {
     let dir = stand_in("antigravity-effort");
     let vars = vars_with_path(&dir);
-    let ctx = LaunchCtx {
+    let named = LaunchCtx {
         model: Some("gemini-4-neon"),
-        effort: Some("-xhigh"),
+        effort: Some("high"),
         mode: Some("plan"),
         ..ctx(&dir, &vars)
     };
-    let started = run(Antigravity.launch(&ctx, "s-1").unwrap(), &dir).0[1..].to_vec();
+    let started = run(Antigravity.launch(&named, "s-1").unwrap(), &dir).0[1..].to_vec();
     assert_eq!(
         started,
-        ["--mode=plan", "--model=gemini-4-neon", "--effort=-xhigh"]
+        ["--mode=plan", "--model=gemini-4-neon", "--effort=high"]
     );
-    let resumed = run(Antigravity.resume(&ctx, "s-1").unwrap(), &dir).0[1..].to_vec();
-    assert!(resumed.contains(&"--effort=-xhigh".to_string()));
+    let resumed = run(Antigravity.resume(&named, "s-1").unwrap(), &dir).0[1..].to_vec();
+    assert!(resumed.contains(&"--effort=high".to_string()));
+    for other in ["minimal", "-xhigh", "", "High"] {
+        let odd = LaunchCtx {
+            effort: Some(other),
+            mode: Some("plan"),
+            ..ctx(&dir, &vars)
+        };
+        let args = run(Antigravity.launch(&odd, "s-1").unwrap(), &dir).0;
+        assert!(
+            !args.iter().any(|arg| arg.starts_with("--effort")),
+            "{other:?}"
+        );
+    }
     assert!(ANTIGRAVITY_HARNESS.caps.terminal_effort);
 }
 
@@ -342,7 +354,7 @@ fn the_modes_stand_where_the_users_tool_permission_puts_them() {
     assert_eq!(standings(r#"{"toolPermission":"strict"}"#), [1, 1, 1, 0]);
     assert_eq!(
         standings(r#"{"toolPermission":"always-proceed"}"#),
-        [5, 5, 5, 0]
+        [4, 4, 4, 0]
     );
     assert_eq!(
         standings(r#"{"toolPermission":"proceed-in-sandbox"}"#),
@@ -351,11 +363,19 @@ fn the_modes_stand_where_the_users_tool_permission_puts_them() {
     assert_eq!(standings(r#"{"toolPermission":"nonsense"}"#), [1, 2, 4, 0]);
     assert_eq!(standings("not json"), [1, 2, 4, 0]);
     for permission in [
+        ToolPermission::RequestReview,
         ToolPermission::Strict,
         ToolPermission::AlwaysProceed,
         ToolPermission::ProceedInSandbox,
     ] {
         let modes = modes_for(permission);
+        for mode in modes.iter().filter(|mode| mode.kept) {
+            assert!(
+                0 < mode.standing && mode.standing < 5,
+                "{permission:?} {}",
+                mode.id
+            );
+        }
         assert_eq!(modes.iter().filter(|mode| mode.asks_first).count(), 1);
         assert_eq!(
             modes.iter().map(|mode| mode.id).collect::<Vec<_>>(),
@@ -370,7 +390,7 @@ fn the_modes_stand_where_the_users_tool_permission_puts_them() {
 #[test]
 fn a_workflow_is_refused_in_a_terminal_under_always_proceed() {
     let mut extras = Extras::Antigravity(AntigravityExtras {
-        always_proceeds: true,
+        permission: ToolPermission::AlwaysProceed,
         ..AntigravityExtras::default()
     });
     let told = |extras: &mut Extras| {
@@ -381,11 +401,56 @@ fn a_workflow_is_refused_in_a_terminal_under_always_proceed() {
                 server: None,
                 configured: Some(Path::new("/home/ada/.chord/bin/chord-remote")),
                 write: None,
+                env: None,
             },
         )
     };
     assert_eq!(
         told(&mut extras),
+        Err(ANTIGRAVITY_ALWAYS_PROCEEDS.to_string())
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_workflow_is_refused_in_a_terminal_on_an_agy_older_than_the_hold_unless_strict() {
+    let dir = Scratch::new("antigravity-old-hold");
+    let project = Scratch::new("antigravity-old-hold-project");
+    let versioned = |version: &str| {
+        crate::executable::write(
+            dir.join("agy"),
+            format!("#!/bin/sh\necho 'agy version {version}'\n").as_bytes(),
+        )
+        .unwrap();
+        vars_with_path(&dir)
+    };
+    let told = |permission: ToolPermission, vars: &HashMap<String, String>| {
+        let mut extras = Extras::Antigravity(AntigravityExtras {
+            permission,
+            ..AntigravityExtras::default()
+        });
+        let mut write = |_: &str, _: &str| Ok(PathBuf::from("/tmp/start.json"));
+        Antigravity.terminal_extras(
+            &mut extras,
+            TerminalCtx {
+                instructions: Some("Direct."),
+                server: None,
+                configured: Some(Path::new("/home/ada/.chord/bin/chord-remote")),
+                write: Some(&mut write),
+                env: Some((&project, vars)),
+            },
+        )
+    };
+    let old = versioned("1.5.23");
+    assert_eq!(
+        told(ToolPermission::RequestReview, &old),
+        Err(ANTIGRAVITY_HOLD_TOO_OLD.to_string())
+    );
+    assert_eq!(told(ToolPermission::Strict, &old), Ok(()));
+    let current = versioned("1.5.24");
+    assert_eq!(told(ToolPermission::RequestReview, &current), Ok(()));
+    assert_eq!(
+        told(ToolPermission::AlwaysProceed, &current),
         Err(ANTIGRAVITY_ALWAYS_PROCEEDS.to_string())
     );
 }
@@ -571,6 +636,7 @@ fn a_workflow_s_instructions_reach_a_new_and_a_resumed_conversation() {
                 server: None,
                 configured: Some(Path::new("/home/ada/.chord/bin/chord-remote")),
                 write: Some(&mut write),
+                env: None,
             },
         )
         .unwrap();
@@ -617,6 +683,7 @@ fn a_workflow_s_instructions_reach_a_new_and_a_resumed_conversation() {
                 server: Some(Path::new("/home/ada/.chord/bin/chord-remote")),
                 configured: None,
                 write: Some(&mut write),
+                env: None,
             },
         )
         .unwrap_err();
@@ -634,6 +701,7 @@ fn a_workflow_s_instructions_reach_a_new_and_a_resumed_conversation() {
                 server: None,
                 configured: Some(Path::new("/home/ada/.chord/bin/chord-remote")),
                 write: None,
+                env: None,
             },
         )
         .unwrap_err();
@@ -652,6 +720,7 @@ fn a_workflow_s_instructions_reach_a_new_and_a_resumed_conversation() {
                 server: None,
                 configured: Some(Path::new("/home/ada/.chord/bin/chord-remote")),
                 write: Some(&mut write),
+                env: None,
             },
         )
         .unwrap();

@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetSwitches, switches } from "$lib/switches.svelte";
 import type { HarnessId, SpawnOptions, Transcript, Workflow } from "$lib/core";
 import { describeMadeUp } from "../madeUpHarness";
-import { startAtOwnEffort } from "$lib/sessionAgents.svelte";
+import { startAtEffort, startAtOwnEffort } from "$lib/sessionAgents.svelte";
+import { adoptLastChosen, resetLastChosen } from "$lib/lastChosen.svelte";
 import { hook } from "$lib/hook.svelte";
 import { applyDetect, resetHarnesses } from "$lib/harness.svelte";
 import { stash } from "$lib/exits";
@@ -1183,6 +1184,15 @@ describe("the effort a terminal start names", () => {
     const unnamed = create(A, null, taking);
     await launch(unnamed.key, 80, 24, () => {});
     expect(spawned.at(-1)?.effort).toBeUndefined();
+    const asAgent = create(A, null, taking);
+    startAtEffort(asAgent.key, "low");
+    await launch(asAgent.key, 80, 24, () => {});
+    expect(spawned.at(-1)?.effort).toBe("low");
+    adoptLastChosen({ "taking-effort": { effort: "medium" } });
+    const carried = create(A, null, taking);
+    await launch(carried.key, 80, 24, () => {});
+    expect(spawned.at(-1)?.effort).toBe("medium");
+    resetLastChosen();
   });
 });
 

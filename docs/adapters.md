@@ -417,24 +417,34 @@ rules, since a list there would replace the user's own for the session.
 The mode goes as `--mode`, or in those settings for Default, the model as
 `--model` where the start names one, and the first prompt with
 `--prompt-interactive`. An effort the start names goes as `--effort`, on a
-resume too, so the session runs at it; with none named, it runs at what
-its model and the user's settings say. A resume names the conversation
-with `--conversation`.
+resume too, so the session runs at it, when it is one `agy` takes: `low`,
+`medium`, `high`, `xhigh` or `max`. With none named, or one it does not take,
+the session runs at what its model and the user's settings say. A resume
+sets back an effort the user changed inside the terminal. A resume names
+the conversation with `--conversation`.
 
 The user's `toolPermission` setting changes what each mode does, and Chord
-reads it from the same settings file. Under `strict` every call asks, so
-Default, Accept edits and Auto stand on one step. Under `always-proceed`
-nothing asks in those three, which stand at the top of the scale. Under
-`proceed-in-sandbox` a command that runs in the sandbox goes unasked, so
-Accept edits stands between Default and Auto. A missing file, or a value
-not known, is `request-review`, the setting `agy` ships with. The modes the
-window shows are read again when it asks the machine for its harnesses.
+reads it from the same settings file and shows each mode's standing under
+it; the [integrated sessions page](integrated.md) says where the standings
+are used. Under `strict` every call asks, so Default, Accept edits and Auto
+stand on one step. Under `always-proceed` nothing asks in those three, which
+stand one step below the top of the scale, since a mode a session keeps
+never stands at the top. Default is still the mode a session begins in
+unless told otherwise, though under `always-proceed` it no longer asks
+before a change. Under `proceed-in-sandbox` a command that runs in the
+sandbox goes unasked and an edit asks as the mode says, so Accept edits
+stands between Default and Auto; without a sandbox the setting's effect is
+not known here. A missing file, or a value not known, is `request-review`,
+the setting `agy` ships with. The window reads the standings when it starts,
+so a change to the setting shows after a restart.
 
-A team's hold on a push is a hook that asks first. Before 1.5.24, `agy` let
-the hook go unasked in Default, Accept edits and Auto for file reads and
-writes, and nothing says it asks for a command under `always-proceed` on
-any version. So a session that follows a workflow is not started in a
-terminal while `toolPermission` is `always-proceed`; the start says why.
+A team's hold on a push is a hook that asks first. Chord has no source
+showing that `agy` asks for that hook in a mode other than `strict` on a
+version before 1.5.24, nor under `always-proceed` on any version. So a
+session that follows a workflow is not started in a terminal while
+`toolPermission` is `always-proceed`, nor on an `agy` older than 1.5.24
+unless `toolPermission` is `strict`; the start says why. A version `agy`
+does not print is let through.
 
 `agy` takes no hooks and no tool server for one session. It reads both
 from global files under `~/.gemini/config`, which it shares with the
