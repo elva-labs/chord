@@ -16,6 +16,15 @@
 //! Each call holds an exclusive lock on `account.lock` in the app's folder,
 //! so that calls from every store and every process run one at a time.
 //!
+//! The store also carries whether the system is asleep: from the moment it
+//! says it is going to sleep until it wakes fully, with a user at it. While
+//! it is, the sign-in starts no refresh and the sync runs no pass, so a
+//! refresh token is never spent in a wake too short to read the answer.
+//! [`AccountStore::sleeping`] sets it and waits, bounded, for a call under
+//! way to save; [`AccountStore::awake`] clears it. A store made by
+//! [`AccountStore::new`] has a flag of its own; the system's is one for the
+//! process.
+//!
 //! The items, under one service name:
 //!
 //! - `index`: the ids of the accounts with items here, and the one the
@@ -35,7 +44,9 @@ mod record;
 use std::fmt;
 use std::fs::File;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use zeroize::Zeroizing;
 
@@ -173,6 +184,19 @@ pub struct AccountStore {
 struct Shared {
     keychain: Mutex<Box<dyn Keychain>>,
     home: PathBuf,
+    /// The system is going to sleep, or has woken without a user at it.
+    asleep: AtomicBool,
+    /// The wait for the store that [`AccountStore::settle`] started last.
+    settling: Mutex<Option<Arc<Settling>>>,
+}
+
+/// One wait for the store to be free, which every settle shares while it
+/// lasts.
+#[derive(Default)]
+struct Settling {
+    /// Whether the store was taken, once the wait has ended.
+    taken: Mutex<Option<bool>>,
+    ended: Condvar,
 }
 
 /// The keychain, for the length of one call.
@@ -195,6 +219,8 @@ impl AccountStore {
             shared: Arc::new(Shared {
                 keychain: Mutex::new(Box::new(keychain)),
                 home: home.to_path_buf(),
+                asleep: AtomicBool::new(false),
+                settling: Mutex::new(None),
             }),
         }
     }
@@ -216,6 +242,77 @@ impl AccountStore {
         let store = Self::new(keychain::SystemKeychain::new()?, &home);
         *system = Some(store.clone());
         Ok(store)
+    }
+
+    /// Whether the system is between going to sleep and waking fully.
+    pub fn asleep(&self) -> bool {
+        self.shared.asleep.load(Ordering::SeqCst)
+    }
+
+    /// The system is going to sleep: no refresh starts until
+    /// [`awake`](Self::awake). Waits up to `within` for a call holding the
+    /// store, such as a refresh whose answer is being read, to end and
+    /// save, and answers whether it did.
+    pub fn sleeping(&self, within: Duration) -> bool {
+        self.shared.asleep.store(true, Ordering::SeqCst);
+        self.settle(within)
+    }
+
+    /// The system woke fully, with a user at it.
+    pub fn awake(&self) {
+        self.shared.asleep.store(false, Ordering::SeqCst);
+    }
+
+    /// Waits up to `within` for every call holding the store, in this
+    /// process and others, to end, and answers whether they did. The store
+    /// is taken on a thread of its own, which goes on waiting after a
+    /// timeout and lets the store go as soon as it has it. A settle made
+    /// while that thread still waits shares it.
+    pub fn settle(&self, within: Duration) -> bool {
+        let settling = {
+            let mut slot = self
+                .shared
+                .settling
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let waiting = slot.as_ref().filter(|settling| {
+                settling
+                    .taken
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .is_none()
+            });
+            match waiting {
+                Some(settling) => settling.clone(),
+                None => {
+                    let settling = Arc::new(Settling::default());
+                    let taking = settling.clone();
+                    let store = self.clone();
+                    let spawned = std::thread::Builder::new()
+                        .name("account-settle".into())
+                        .spawn(move || {
+                            let taken = store.lock().is_ok();
+                            *taking.taken.lock().unwrap_or_else(PoisonError::into_inner) =
+                                Some(taken);
+                            taking.ended.notify_all();
+                        });
+                    if spawned.is_err() {
+                        return false;
+                    }
+                    *slot = Some(settling.clone());
+                    settling
+                }
+            }
+        };
+        let taken = settling
+            .taken
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let (taken, _) = settling
+            .ended
+            .wait_timeout_while(taken, within, |taken| taken.is_none())
+            .unwrap_or_else(PoisonError::into_inner);
+        taken.unwrap_or(false)
     }
 
     fn lock(&self) -> Result<Held<'_>, Error> {

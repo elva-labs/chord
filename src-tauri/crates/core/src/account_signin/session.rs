@@ -64,7 +64,13 @@ impl<'a> Session<'a> {
                 if let Some(tokens) = state.record.tokens() {
                     state.refresh = Some(copy(tokens.refresh()));
                 }
-                (self.save)(state.record)?;
+                if let Err(error) = (self.save)(state.record) {
+                    if matches!(answer, Refreshed::Token(_)) {
+                        let home = self.client.store.home();
+                        refreshes::note(home, None, refreshes::Outcome::SaveFailed);
+                    }
+                    return Err(error.into());
+                }
                 answer.into_result()
             }
             Change::Leave(answer) => answer.into_result(),

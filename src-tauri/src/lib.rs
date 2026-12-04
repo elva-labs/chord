@@ -19,6 +19,7 @@ mod leaving;
 mod menu;
 mod notices;
 mod page_files;
+mod power;
 #[cfg(all(debug_assertions, target_os = "macos"))]
 mod probe;
 pub mod remote;
@@ -3178,6 +3179,7 @@ pub fn run() {
                 Ok(account) => account.launch(),
                 Err(error) => eprintln!("account: {error}"),
             }
+            power::install(&core);
             let local_daemon = Arc::new(ssh::LocalDaemon::default());
             if let Some(moved) = &moved {
                 // The entries the move renamed run the daemon under its new

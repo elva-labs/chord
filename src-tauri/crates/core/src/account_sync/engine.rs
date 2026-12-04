@@ -887,6 +887,11 @@ impl Engine {
         &self.folder
     }
 
+    /// The store the account's keys and tokens are kept in.
+    pub fn store(&self) -> &AccountStore {
+        &self.store
+    }
+
     /// This machine's device id and the account's epoch keys, from the
     /// keychain.
     fn keys(&self) -> Result<(Id, EpochKeys), Error> {

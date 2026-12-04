@@ -1278,3 +1278,21 @@ fn i_have_lost_my_key_sets_the_account_up_again_from_here() {
     assert_eq!(world.server.state().keys.as_ref().unwrap().aspk, aspk);
     assert_eq!(world.server.state().resets, 1);
 }
+
+#[test]
+fn the_account_sleeps_until_a_full_wake_or_focus() {
+    let world = World::new(true);
+    world.running();
+
+    assert!(world.here.sleeping(Duration::from_secs(5)));
+    assert!(world.store.asleep());
+    world.here.woke();
+    assert!(!world.store.asleep());
+
+    assert!(world.here.sleeping(Duration::from_secs(5)));
+    world.here.focused();
+    assert!(!world.store.asleep());
+
+    assert!(world.here.ending(Duration::from_secs(5)));
+    assert!(world.store.asleep());
+}
