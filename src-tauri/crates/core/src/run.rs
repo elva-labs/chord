@@ -1138,6 +1138,28 @@ impl Runs {
         Ok(())
     }
 
+    /// Takes back the end of a lead's run, with the waivers the user gave
+    /// it before it ended, so it holds again from now on. Nothing for a
+    /// run that has not ended.
+    fn reopen(&self, lead: &str) -> Result<(), String> {
+        let ended = self
+            .conn
+            .execute("DELETE FROM ended WHERE lead = ?1", params![lead])
+            .map_err(failed)?
+            > 0;
+        if ended {
+            for table in ["waivers", "waived"] {
+                self.conn
+                    .execute(
+                        &format!("DELETE FROM {table} WHERE lead = ?1"),
+                        params![lead],
+                    )
+                    .map_err(failed)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Deletes a lead's run with everything kept of it.
     fn remove(&self, lead: &str) -> Result<(), String> {
         for table in RUN_TABLES.iter().chain(&["ended"]) {
@@ -1504,23 +1526,9 @@ pub fn begin(home: &Path, lead: &str, team: &Team, folder: &Path) -> Result<Run,
     let runs = Runs::open(home)?;
     runs.at_once(|runs| {
         runs.prune()?;
-        let ended = runs
-            .conn
-            .execute("DELETE FROM ended WHERE lead = ?1", params![lead])
-            .map_err(failed)?
-            > 0;
+        runs.reopen(lead)?;
         if let Some(run) = runs.run(lead)? {
             if run.team == *team {
-                if ended {
-                    for table in ["waivers", "waived"] {
-                        runs.conn
-                            .execute(
-                                &format!("DELETE FROM {table} WHERE lead = ?1"),
-                                params![lead],
-                            )
-                            .map_err(failed)?;
-                    }
-                }
                 return Ok(run);
             }
             runs.remove(lead)?;
@@ -1543,6 +1551,43 @@ pub fn begin(home: &Path, lead: &str, team: &Team, folder: &Path) -> Result<Run,
             runs.insert_gate(lead, index as i64 + 1, gate, false)?;
         }
         Ok(run)
+    })
+}
+
+/// Engages again the run of a lead started again leading the team named:
+/// the run it has goes on with its record and the team it began with,
+/// whatever that team has become since, and an ended one holds again
+/// from then on without the waivers the user gave it before it ended, as
+/// [`begin`] reopens it. True when the lead has a run of that team, ended
+/// or not; false when it has none, or one of another team, for the
+/// caller to begin one.
+pub fn rejoin(home: &Path, lead: &str, name: &str) -> Result<bool, String> {
+    let lead = lead.trim();
+    if lead.is_empty() {
+        return Ok(false);
+    }
+    let Some(runs) = Runs::existing(home)? else {
+        return Ok(false);
+    };
+    runs.at_once(|runs| {
+        runs.prune()?;
+        let team: Option<String> = runs
+            .conn
+            .query_row(
+                "SELECT team FROM runs WHERE lead = ?1",
+                params![lead],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(failed)?;
+        let led = team
+            .and_then(|team| serde_json::from_str::<Team>(&team).ok())
+            .is_some_and(|team| team.name.eq_ignore_ascii_case(name.trim()));
+        if !led {
+            return Ok(false);
+        }
+        runs.reopen(lead)?;
+        Ok(true)
     })
 }
 

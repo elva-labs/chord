@@ -196,6 +196,9 @@ struct Run {
     /// The team a lead is started with, by name: its run begins with the
     /// session.
     team: Option<String>,
+    /// Whether the lead is started again leading `team`, as its row says,
+    /// rather than beginning its run: see [`Core::integrated_start`].
+    again: bool,
     /// What the session that asked for this one says of it, so it joins
     /// the run that session is in.
     joining: Option<crate::run::Joining>,
@@ -1113,7 +1116,11 @@ impl Core {
     /// the team's members and gates in their place, and unless the team
     /// says otherwise it reads only and delegates only. A later start of
     /// the lead needs no `team`: its run holds on, and it is told the team
-    /// the run began with. With `joining`, the session is
+    /// the run began with. With `again`, a lead whose row says it leads
+    /// `team` is started again as that run's lead: its run goes on as it
+    /// began, an ended one holding again, and one no longer kept begins
+    /// with the team as in use; a team no longer in use leaves it to start
+    /// leading none. With `joining`, the session is
     /// recorded in the run the session that asked for it is in, as one of
     /// the team's agents; one the team does not have is not started.
     #[allow(clippy::too_many_arguments)]
@@ -1139,11 +1146,12 @@ impl Core {
         made_worktree: bool,
         plugin_start: Option<&str>,
         team: Option<&str>,
+        again: bool,
         joining: Option<crate::run::Joining>,
         wrap_up_at: Option<u64>,
     ) -> Result<crate::integrated::Started, String> {
         let reads_only = self.starts_reading_only(reads_only, token);
-        let run = Run {
+        let mut run = Run {
             agent: agent.to_string(),
             project: project.to_path_buf(),
             cwd: cwd.map(Path::to_path_buf),
@@ -1169,11 +1177,13 @@ impl Core {
                 .map(str::trim)
                 .filter(|team| !team.is_empty())
                 .map(str::to_string),
+            again,
             joining,
             wrap_up_at,
             undo: None,
             compaction: None,
         };
+        self.lead_again(&mut run)?;
         // A conversation held at the point it went back to goes on from
         // there.
         let at = run
@@ -1454,6 +1464,42 @@ impl Core {
         run.instructions = Some(crate::team::lead_instructions(&team));
         run.start_only = team.start_only;
         run.reads_only = run.reads_only || team.start_only;
+        Ok(())
+    }
+
+    /// Engages the run of a lead started again with its team before it is
+    /// told the team: the run it has goes on, and the lead is told the team
+    /// that run began with. A lead with no run of that team kept begins one
+    /// with the team as in use, and with the team no longer in use, or
+    /// agents switched off, starts leading none.
+    fn lead_again(&self, run: &mut Run) -> Result<(), String> {
+        if !run.again {
+            return Ok(());
+        }
+        let Some(name) = run.team.clone() else {
+            return Ok(());
+        };
+        let token = run
+            .token
+            .as_deref()
+            .map(str::trim)
+            .filter(|token| !token.is_empty());
+        let (Some(home), Some(lead)) = (self.home.as_deref(), token) else {
+            run.team = None;
+            return Ok(());
+        };
+        if !self.switched_on(|settings| settings.agents_on) {
+            run.team = None;
+            return Ok(());
+        }
+        if crate::run::rejoin(home, lead, &name)? {
+            self.run_changed(lead);
+            run.team = None;
+            return Ok(());
+        }
+        if self.team_named(&name).is_err() {
+            run.team = None;
+        }
         Ok(())
     }
 
@@ -4029,6 +4075,7 @@ mod tests {
                 false,
                 None,
                 None,
+                false,
                 None,
                 None,
             )
@@ -4212,6 +4259,7 @@ mod tests {
             made_worktree: false,
             plugin_start: None,
             team: None,
+            again: false,
             joining: None,
             wrap_up_at: None,
             undo: None,
@@ -4601,6 +4649,7 @@ mod tests {
                     false,
                     None,
                     None,
+                    false,
                     None,
                     None,
                 )
@@ -4653,6 +4702,7 @@ mod tests {
             made_worktree: false,
             plugin_start: None,
             team: None,
+            again: false,
             joining: None,
             wrap_up_at: None,
             undo: None,
@@ -4689,6 +4739,77 @@ mod tests {
     }
 
     #[test]
+    fn a_lead_started_again_with_its_team_engages_its_run_ended_or_not() {
+        let home = Scratch::new("api-team-again");
+        let folder = Scratch::new("api-team-again-folder");
+        let core = Core {
+            settings: Some(Arc::new(crate::settings::Store::new(
+                &home,
+                Arc::new(Recorder::default()),
+            ))),
+            ..core_at(&home)
+        };
+        let again = |token: &str, team: &str| Run {
+            agent: "claude-code".into(),
+            project: folder.path().to_path_buf(),
+            cwd: None,
+            session: Some("conversation".into()),
+            token: Some(token.into()),
+            model: None,
+            mode: None,
+            effort: None,
+            config_dir: None,
+            profile: None,
+            instructions: None,
+            start_only: false,
+            afresh: false,
+            compact_at: None,
+            cache_ttl: None,
+            reads_only: false,
+            starter: None,
+            made_worktree: false,
+            plugin_start: None,
+            team: Some(team.into()),
+            again: true,
+            joining: None,
+            wrap_up_at: None,
+            undo: None,
+            compaction: None,
+        };
+        let first = Run {
+            again: false,
+            session: None,
+            ..again("lead", "quick fix")
+        };
+        core.engage(&first, folder.path(), None).unwrap();
+        assert!(crate::run::end(&home, "lead").unwrap());
+        assert!(crate::run::state(&home, "lead").unwrap().is_none());
+        // Started again with the team its row says, the ended run holds
+        // again, and the lead is told the team that run began with.
+        let mut lead = again("lead", "Quick fix");
+        core.lead_again(&mut lead).unwrap();
+        assert_eq!(lead.team, None);
+        let state = crate::run::state(&home, "lead").unwrap().unwrap();
+        assert_eq!(state.run.team.name, crate::team::QUICK_FIX);
+        core.tell_lead(&mut lead).unwrap();
+        assert!(lead
+            .instructions
+            .as_deref()
+            .is_some_and(|told| told.starts_with("You lead the Chord team \"Quick fix\".")));
+        // One whose run is no longer kept begins one with the team in use.
+        let mut fresh = again("fresh", "quick fix");
+        core.lead_again(&mut fresh).unwrap();
+        assert_eq!(fresh.team.as_deref(), Some("quick fix"));
+        core.engage(&fresh, folder.path(), None).unwrap();
+        assert!(crate::run::state(&home, "fresh").unwrap().is_some());
+        // A team no longer in use leaves the lead to start leading none.
+        let mut gone = again("gone", "Nobody");
+        core.lead_again(&mut gone).unwrap();
+        assert_eq!(gone.team, None);
+        assert!(core.engage(&gone, folder.path(), None).unwrap().is_none());
+    }
+
+    #[test]
     fn a_lead_started_with_a_team_begins_its_run_and_its_starts_join_it() {
         let home = Scratch::new("api-team-start");
         let folder = Scratch::new("api-team-start-folder");
@@ -4720,6 +4841,7 @@ mod tests {
             made_worktree: false,
             plugin_start: None,
             team: team.map(str::to_string),
+            again: false,
             joining,
             wrap_up_at: None,
             undo: None,
@@ -4873,6 +4995,7 @@ mod tests {
                 false,
                 None,
                 None,
+                false,
                 None,
                 None,
             );
@@ -4919,6 +5042,7 @@ mod tests {
                 false,
                 None,
                 team,
+                false,
                 joining,
                 None,
             )
@@ -5815,6 +5939,7 @@ mod tests {
             made_worktree: false,
             plugin_start: None,
             team: None,
+            again: false,
             joining: None,
             wrap_up_at: None,
             undo: None,

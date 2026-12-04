@@ -192,6 +192,9 @@ struct IntegratedStartParams {
     /// The team a lead is started with, by name.
     #[serde(default)]
     team: Option<String>,
+    /// Whether the lead is started again leading `team`, as its row says.
+    #[serde(default)]
+    again: bool,
     /// What the session that asked for this one says of it, for a session
     /// the start tool starts.
     #[serde(default)]
@@ -815,6 +818,7 @@ pub fn dispatch(
                 p.made_worktree,
                 p.plugin_start.as_deref(),
                 p.team.as_deref(),
+                p.again,
                 p.joining,
                 p.wrap_up_at,
             )?)
@@ -1929,6 +1933,7 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(start.team.as_deref(), Some("Quick fix"));
+        assert!(!start.again);
         let joining = start.joining.unwrap();
         assert_eq!(
             (
@@ -1941,6 +1946,14 @@ mod tests {
         let start: IntegratedStartParams =
             parse(json!({ "agent": "claude-code", "project": "/p" })).unwrap();
         assert_eq!((start.team, start.joining), (None, None));
+        let start: IntegratedStartParams = parse(json!({
+            "agent": "claude-code",
+            "project": "/p",
+            "team": "Quick fix",
+            "again": true,
+        }))
+        .unwrap();
+        assert!(start.again);
     }
 
     #[test]
