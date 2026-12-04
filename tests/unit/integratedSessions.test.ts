@@ -38,6 +38,7 @@ import {
   trust,
   unspoken,
   workAs,
+  lead,
 } from "$lib/integrated.svelte";
 import { going, lineage, resetGoingOn, wentOn, wholeOf } from "$lib/goingOn.svelte";
 import {
@@ -5178,5 +5179,45 @@ describe("a harness the window knows by its description alone", () => {
     await launch(two.key);
     expect(byKey(two.key)!.model).toBeNull();
     expect(byKey(two.key)!.runsOn).toBe("claude-sonnet-5-5");
+  });
+});
+
+describe("a team's lead", () => {
+  const starts = () => fake.calls.flatMap((call) => (call.method === "start" ? [call.options] : []));
+
+  it("begins its team's run on its first start", async () => {
+    const { session } = await started();
+    lead(session.key, "Quick fix");
+    await settled();
+    expect(byKey(session.key)!.team).toBe("Quick fix");
+    expect(starts().at(-1)).toMatchObject({ team: "Quick fix", token: session.token });
+    expect(starts().at(-1)!.again).toBeUndefined();
+  });
+
+  it("taken up again with its token, starts again as its team's lead so an ended run holds again", async () => {
+    sessions.tokens["lead-conversation"] = { token: "lead-token", project: PROJECT, team: "Quick fix" };
+    const { session } = await started({ resumedFrom: "lead-conversation" });
+    expect(session.token).toBe("lead-token");
+    expect(session.team).toBe("Quick fix");
+    expect(starts().at(-1)).toMatchObject({ token: "lead-token", team: "Quick fix", again: true });
+  });
+
+  it("taken up again under a token not kept for it, starts leading no team", async () => {
+    sessions.tokens["lead-conversation"] = { token: "lead-token", project: PROJECT };
+    const { session } = await started({ resumedFrom: "lead-conversation" });
+    expect(session.team).toBeNull();
+    expect(starts().at(-1)!.team).toBeUndefined();
+    expect(starts().at(-1)!.again).toBeUndefined();
+  });
+
+  it("starts again leading no team while agents are switched off", async () => {
+    sessions.tokens["lead-conversation"] = { token: "lead-token", project: PROJECT, team: "Quick fix" };
+    try {
+      setAgentsOn(false);
+      await started({ resumedFrom: "lead-conversation" });
+      expect(starts().at(-1)!.team).toBeUndefined();
+    } finally {
+      setAgentsOn(true);
+    }
   });
 });

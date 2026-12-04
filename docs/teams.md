@@ -53,6 +53,11 @@ the team's members, each with its agent, its brief and the folder it works
 in, the plan the lead writes, the verdicts on its gates, the lead's keeps of
 approvals and the user's waivers. It is kept in a small database in Chord's directory in the user's home, and nothing of it is written into
 the project. A lead started again with the team goes on with the run it has.
+Each later start of a lead whose session keeps its team, a resume, a fresh
+conversation it goes on with from its notes, or a start after the window
+opens again, goes on with its run and the team the run began with. A run
+that had ended holds again from then, without the waivers it had, and one
+no longer kept begins again with the team as it is now.
 The lead starts only the team's agents in its run, and a session it starts
 outside the team is refused.
 
@@ -70,8 +75,10 @@ A member that only reads as it joins the run starts again and goes on
 reading only while the run has not ended and agents are switched on, unless
 reading only was switched off for its session.
 
-A run ends when its lead's session is closed for good. An ended run is kept
-for 30 days and then removed.
+A run ends when its lead's session is closed for good, unless another row
+in the window still answers as that session, as one resumed from History
+beside one that stopped does. An ended run is kept for 30 days and then
+removed.
 
 The plan is kept in versions, each with a hash of its text and the paths it
 names, the paths sorted, so the same paths in another order are the same
@@ -327,7 +334,9 @@ names a folder where it waits for the user. A member whose
 lead has no row in the window offers End run, which asks first and then ends
 the run by its lead, and says so when the run cannot be ended. The line is
 read again when the run moves, once for a burst of moves, after a waiver or
-End run, when the session comes into sight and when a turn ends.
+End run, when the session comes into sight and when a turn ends. A running
+lead whose chip names a team while its run has ended says so on the line,
+and that the run holds again from the session's next start.
 
 The line gives the same reason a lead's stop is held for, so a Codex lead
 sent back to work is going on for the reason the line shows.

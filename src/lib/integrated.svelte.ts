@@ -814,14 +814,20 @@ function joiningOf(key: string, starting: Session): { joining?: Joining } {
   return { joining: { by, agent: agent.title, ...(starting.prompt ? { brief: starting.prompt } : {}) } };
 }
 
-/** What a start tells the core of the run it is in: the team it leads on
-    the run's first start, which the core holds for the run from there by
-    the lead's token, else the run it joins as another's agent. Never both,
-    and no team while agents are switched off. */
-function runOfStart(key: string, link: Link, starting: Session): { team?: string; joining?: Joining } {
+/** What a start tells the core of the run it is in: the team it leads,
+    which begins the run on its first start and engages it again on every
+    later one, an ended run's too, so a row that says it leads a team
+    always runs as its lead; else the run it joins as another's agent.
+    Never both, and no team while agents are switched off. */
+function runOfStart(
+  key: string,
+  link: Link,
+  starting: Session,
+): { team?: string; again?: boolean; joining?: Joining } {
   if (starting.team === null) return joiningOf(key, starting);
   if (!switches.agents) return {};
-  return starting.resumedFrom === null && link.conversation.untouched ? { team: starting.team } : {};
+  const first = starting.resumedFrom === null && link.conversation.untouched;
+  return first ? { team: starting.team } : { team: starting.team, again: true };
 }
 
 /** Asks the core to start the agent behind a row, as the row is now and

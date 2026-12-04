@@ -5,7 +5,7 @@
   import { core, type GateStanding, type RunGateState, type RunSeen } from "$lib/core";
   import { clock } from "$lib/limits.svelte";
   import { endRun, followRun, leadGone, readRun, runs, seenOf, waive } from "$lib/runs.svelte";
-  import { byToken, select } from "$lib/sessions.svelte";
+  import { byKey, byToken, select } from "$lib/sessions.svelte";
   import Icon from "./Icon.svelte";
 
   /**
@@ -18,7 +18,9 @@
    * record. A gate that holds is waived from its row, saying why
    * in no more than the core takes. Where the run's lead has no row, the
    * run is ended from here once the user says so, and a refusal of either
-   * is said where it was asked.
+   * is said where it was asked. A running lead whose row says it leads a
+   * team, read to be in no run, says its run has ended and that it holds
+   * again from the session's next start, which engages it again.
    */
   interface Props {
     sessionKey: string;
@@ -61,6 +63,18 @@
     return { count: count.replace(/^Gates\s*/, ""), why: why.join(" · ") };
   });
   let gone = $derived(run !== null && leadGone(run));
+  /** The team a running lead's row says it leads while its run is read to
+      have ended. */
+  let endedTeam = $derived.by(() => {
+    if (run !== null || !(sessionKey in runs.of)) return null;
+    const session = byKey(sessionKey);
+    return session?.status === "running" ? session.team : null;
+  });
+  let endedWords = $derived(
+    endedTeam === null
+      ? ""
+      : `The run of ${endedTeam} has ended, so nothing is held. It holds again from this session's next start.`,
+  );
   let shown = $derived(run?.gates.find((gate) => gate.gate.id === record) ?? null);
 
   const WORDS: Record<GateStanding, string> = {
@@ -357,6 +371,16 @@
       </ul>
     {/if}
   </div>
+{:else if endedTeam !== null}
+  <div class="gbox quiet" data-testid="gate-line-ended">
+    <div class="gbar">
+      <span class="toggle still">
+        <span class="shield"><Icon name="shield" size={13} /></span>
+        <b>Gates</b>
+        <span class="why" title={endedWords} data-testid="gate-line-ended-why">{endedWords}</span>
+      </span>
+    </div>
+  </div>
 {/if}
 
 {#if shown !== null}
@@ -501,6 +525,10 @@
     white-space: nowrap;
     text-align: left;
     cursor: pointer;
+  }
+
+  .toggle.still {
+    cursor: default;
   }
 
   .quiet .toggle {

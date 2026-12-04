@@ -105,6 +105,44 @@ async function open(page: Page, lead?: string, settings: Record<string, unknown>
   return own;
 }
 
+test("a lead whose run is read to have ended says so, until its run is read again", async ({ page }) => {
+  const team = { name: "Ship with checks", members: [{ agent: "Reviewer" }], gates: [{ who: "Reviewer", when: "change" }] };
+  await installFakeCore(page, { open: [PROJECT], settings: { integrated: ["claude-code"], teams: [team] } });
+  await page.goto("/");
+  await page.getByTestId("start-agent").click();
+  await startNew(page);
+  await page.locator("[data-testid='more-chip']:visible").click();
+  await page.getByTestId("more-option").filter({ hasText: "Agent" }).click();
+  await page.getByTestId("agent-option").filter({ hasText: "Ship with checks" }).click();
+  await expect(page.locator("[data-testid='agent-chip']:visible")).toHaveText("Ship with checks");
+
+  // The fake holds no run for it, as the core holds none for an ended one.
+  const ended = page.getByTestId("gate-line-ended");
+  await expect(ended).toBeVisible();
+  await expect(page.getByTestId("gate-line-ended-why")).toHaveText(
+    "The run of Ship with checks has ended, so nothing is held. It holds again from this session's next start.",
+  );
+  await expect(page.getByTestId("gate-line")).toHaveCount(0);
+  const box = await ended.boundingBox();
+  const composer = await page.getByTestId("composer-input").boundingBox();
+  expect(box!.y + box!.height).toBeLessThanOrEqual(composer!.y);
+
+  const own = await token(page);
+  await page.evaluate(
+    ([own, state]) => {
+      const w = window as unknown as {
+        __runs?: Record<string, unknown>;
+        __runChanged: (changed: { lead: string }) => void;
+      };
+      (w.__runs ??= {})[own] = state;
+      w.__runChanged({ lead: own });
+    },
+    [own, run(own, "Gates 1 of 2 · Reviewer has not reviewed the change")] as const,
+  );
+  await expect(page.getByTestId("gate-line")).toBeVisible();
+  await expect(ended).toHaveCount(0);
+});
+
 test("shows the run's gates in one line, and each gate's standing behind it", async ({ page }) => {
   await open(page);
   await expect(page.getByTestId("gate-line-count")).toHaveText("1 of 2");

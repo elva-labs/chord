@@ -433,6 +433,10 @@ export interface IntegratedStartOptions {
   /** The team a lead session is started with, by name: the team's run
       begins before the first turn and its gates hold from then on. */
   team?: string;
+  /** The lead is started again leading `team`, as its row says: its run
+      goes on, an ended one holding again, and one no longer kept begins
+      with the team as in use. */
+  again?: boolean;
   /** For a session another started as one of its agents: the starter's
       token, the agent's title and the prompt it is started with. Where the
       starter is in a team's run, the session joins it, and an agent the

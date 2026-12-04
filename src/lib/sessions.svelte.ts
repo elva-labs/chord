@@ -3241,9 +3241,12 @@ export function close(key: string, keepShells = false) {
   const plugin = forgetPluginStart(key);
   if (plugin !== null && !keepShells) void letGoOf(plugin.project, plugin.request);
   // A lead's row closed for good ends its team's run, so its holds lift;
-  // a row closed for one that takes its place keeps it. A failure leaves
-  // the run as it was, for the user to end.
-  if (!keepShells && session.kind === "integrated" && session.token !== "")
+  // a row closed for one that takes its place keeps it, and so does a
+  // row whose token another row still answers to, as a row resumed from
+  // history beside one that stopped does: that run goes on there. A
+  // failure leaves the run as it was, for the user to end.
+  const heldElsewhere = sessions.all.some((row) => row.key !== key && row.token === session.token);
+  if (!keepShells && !heldElsewhere && session.kind === "integrated" && session.token !== "")
     void Promise.resolve()
       .then(() => core().runEnd(session.project, session.token))
       .catch(() => {});
