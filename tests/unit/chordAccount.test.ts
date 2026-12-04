@@ -1149,12 +1149,17 @@ describe("the words of setting up", () => {
 
   it("says when a machine joined, from when the window saw it join", () => {
     const answer = { pairing: "p", state: "joined" as const, label: "MacBook Air", suggestNewKey: false };
-    adoptOverview(signedIn({ answers: [{ ...answer, state: "waiting" }] }));
-    const seen = Date.now();
-    adoptOverview(signedIn({ answers: [answer] }));
-    expect(answerSaid(answer, seen).sub).toBe("Just now");
-    adoptOverview(signedIn({ answers: [answer] }));
-    expect(answerSaid(answer, seen + 5 * 60_000).sub).toBe("5 min ago");
+    vi.useFakeTimers();
+    try {
+      adoptOverview(signedIn({ answers: [{ ...answer, state: "waiting" }] }));
+      const seen = Date.now();
+      adoptOverview(signedIn({ answers: [answer] }));
+      expect(answerSaid(answer, seen).sub).toBe("Just now");
+      adoptOverview(signedIn({ answers: [answer] }));
+      expect(answerSaid(answer, seen + 5 * 60_000).sub).toBe("5 min ago");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("gives no time for an answer already joined when the window first saw it", () => {
