@@ -759,6 +759,7 @@ impl Core {
         prompt: Option<&str>,
         model: Option<&str>,
         mode: Option<&str>,
+        effort: Option<&str>,
         config_dir: Option<&str>,
         profile: Option<&str>,
         instructions: Option<&str>,
@@ -787,6 +788,7 @@ impl Core {
             prompt,
             model,
             mode,
+            effort,
             config_dir,
             profile,
             instructions,
@@ -915,6 +917,7 @@ impl Core {
         prompt: Option<&str>,
         model: Option<&str>,
         mode: Option<&str>,
+        effort: Option<&str>,
         config_dir: Option<&str>,
         profile: Option<&str>,
         instructions: Option<&str>,
@@ -1051,6 +1054,9 @@ impl Core {
             prompt: prompt.as_deref(),
             model,
             mode: mode.filter(|mode| !mode.trim().is_empty()),
+            effort: effort
+                .filter(|effort| !effort.trim().is_empty())
+                .filter(|_| adapter.caps().terminal_effort),
             config_dir: expanded.as_deref(),
             orchestrator,
             instructions,
@@ -4052,6 +4058,7 @@ mod tests {
                     None,
                     None,
                     None,
+                    None,
                     instructions,
                     true,
                     false,
@@ -4222,6 +4229,7 @@ mod tests {
                     None,
                     None,
                     None,
+                    None,
                     config_dir,
                     None,
                     None,
@@ -4289,6 +4297,7 @@ mod tests {
         let spawned = core_at(&home).spawn(
             "claude-code",
             &home,
+            None,
             None,
             None,
             None,
@@ -4444,6 +4453,7 @@ mod tests {
                 None,
                 None,
                 None,
+                None,
                 Some(&config),
                 None,
                 None,
@@ -4502,6 +4512,7 @@ mod tests {
             core.prepare(
                 agent,
                 &folder,
+                None,
                 None,
                 None,
                 None,
@@ -5977,6 +5988,7 @@ mod tests {
                         every.then_some("Begin here."),
                         every.then_some(model),
                         every.then_some(mode),
+                        None,
                         every.then_some("~/work"),
                         every.then_some("fast"),
                         every.then_some(told),
@@ -6427,6 +6439,7 @@ mod tests {
                 Some("big"),
                 None,
                 None,
+                None,
                 Some("a-profile"),
                 None,
                 false,
@@ -6621,8 +6634,8 @@ mod tests {
                     .and_then(|account| given(account, harness.id));
                 let prepared = core
                     .prepare(
-                        harness.id, &project, None, None, None, None, None, None, given, None,
-                        None, false, false, None, None, false, &vars,
+                        harness.id, &project, None, None, None, None, None, None, None, given,
+                        None, None, false, false, None, None, false, &vars,
                     )
                     .unwrap();
                 let mut env: Vec<String> = prepared
@@ -6761,8 +6774,8 @@ mod tests {
         );
         let prepared = core
             .prepare(
-                "third", &project, None, None, None, None, None, None, given, None, None, false,
-                false, None, None, false, &vars,
+                "third", &project, None, None, None, None, None, None, None, given, None, None,
+                false, false, None, None, false, &vars,
             )
             .unwrap();
         let named: Vec<(String, String)> = prepared

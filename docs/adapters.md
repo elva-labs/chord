@@ -416,9 +416,25 @@ a permission and when it is ready for input. It gives no permission
 rules, since a list there would replace the user's own for the session.
 The mode goes as `--mode`, or in those settings for Default, the model as
 `--model` where the start names one, and the first prompt with
-`--prompt-interactive`. No reasoning effort is given, so the session runs
-at what its model and the user's settings say. A resume names the
-conversation with `--conversation`.
+`--prompt-interactive`. An effort the start names goes as `--effort`, on a
+resume too, so the session runs at it; with none named, it runs at what
+its model and the user's settings say. A resume names the conversation
+with `--conversation`.
+
+The user's `toolPermission` setting changes what each mode does, and Chord
+reads it from the same settings file. Under `strict` every call asks, so
+Default, Accept edits and Auto stand on one step. Under `always-proceed`
+nothing asks in those three, which stand at the top of the scale. Under
+`proceed-in-sandbox` a command that runs in the sandbox goes unasked, so
+Accept edits stands between Default and Auto. A missing file, or a value
+not known, is `request-review`, the setting `agy` ships with. The modes the
+window shows are read again when it asks the machine for its harnesses.
+
+A team's hold on a push is a hook that asks first. Before 1.5.24, `agy` let
+the hook go unasked in Default, Accept edits and Auto for file reads and
+writes, and nothing says it asks for a command under `always-proceed` on
+any version. So a session that follows a workflow is not started in a
+terminal while `toolPermission` is `always-proceed`; the start says why.
 
 `agy` takes no hooks and no tool server for one session. It reads both
 from global files under `~/.gemini/config`, which it shares with the

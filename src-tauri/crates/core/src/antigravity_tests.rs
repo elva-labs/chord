@@ -77,6 +77,7 @@ fn ctx<'a>(project: &'a Path, vars: &'a HashMap<String, String>) -> LaunchCtx<'a
         start_only: false,
         server: None,
         wakes: false,
+        effort: None,
         extras: &NO_EXTRAS,
     }
 }
@@ -275,7 +276,7 @@ fn each_mode_goes_as_its_flag_and_any_other_is_refused() {
 
 #[cfg(unix)]
 #[test]
-fn a_model_goes_as_its_flag_and_no_effort_is_sent() {
+fn a_model_goes_as_its_flag() {
     let dir = stand_in("antigravity-model");
     let vars = vars_with_path(&dir);
     let launched = |model: Option<&str>| {
@@ -295,6 +296,98 @@ fn a_model_goes_as_its_flag_and_no_effort_is_sent() {
         ["--mode=plan", "--model=gemini-4-neon-high"]
     );
     assert_eq!(launched(None), ["--mode=plan"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_effort_goes_as_its_flag_on_a_start_and_a_resume() {
+    let dir = stand_in("antigravity-effort");
+    let vars = vars_with_path(&dir);
+    let ctx = LaunchCtx {
+        model: Some("gemini-4-neon"),
+        effort: Some("-xhigh"),
+        mode: Some("plan"),
+        ..ctx(&dir, &vars)
+    };
+    let started = run(Antigravity.launch(&ctx, "s-1").unwrap(), &dir).0[1..].to_vec();
+    assert_eq!(
+        started,
+        ["--mode=plan", "--model=gemini-4-neon", "--effort=-xhigh"]
+    );
+    let resumed = run(Antigravity.resume(&ctx, "s-1").unwrap(), &dir).0[1..].to_vec();
+    assert!(resumed.contains(&"--effort=-xhigh".to_string()));
+    assert!(ANTIGRAVITY_HARNESS.caps.terminal_effort);
+}
+
+#[test]
+fn the_modes_stand_where_the_users_tool_permission_puts_them() {
+    let home = Scratch::new("antigravity-tool-permission");
+    let path = home.join(".gemini/antigravity-cli/settings.json");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let standings = |text: &str| {
+        std::fs::write(&path, text).unwrap();
+        let described = crate::adapter::harnesses_at(Some(&home));
+        let modes = described
+            .iter()
+            .find(|h| h.id == "antigravity")
+            .unwrap()
+            .modes;
+        modes.iter().map(|mode| mode.standing).collect::<Vec<_>>()
+    };
+    assert_eq!(standings("{}"), [1, 2, 4, 0]);
+    assert_eq!(
+        standings(r#"{"toolPermission":"request-review"}"#),
+        [1, 2, 4, 0]
+    );
+    assert_eq!(standings(r#"{"toolPermission":"strict"}"#), [1, 1, 1, 0]);
+    assert_eq!(
+        standings(r#"{"toolPermission":"always-proceed"}"#),
+        [5, 5, 5, 0]
+    );
+    assert_eq!(
+        standings(r#"{"toolPermission":"proceed-in-sandbox"}"#),
+        [1, 3, 4, 0]
+    );
+    assert_eq!(standings(r#"{"toolPermission":"nonsense"}"#), [1, 2, 4, 0]);
+    assert_eq!(standings("not json"), [1, 2, 4, 0]);
+    for permission in [
+        ToolPermission::Strict,
+        ToolPermission::AlwaysProceed,
+        ToolPermission::ProceedInSandbox,
+    ] {
+        let modes = modes_for(permission);
+        assert_eq!(modes.iter().filter(|mode| mode.asks_first).count(), 1);
+        assert_eq!(
+            modes.iter().map(|mode| mode.id).collect::<Vec<_>>(),
+            ANTIGRAVITY_MODES
+                .iter()
+                .map(|mode| mode.id)
+                .collect::<Vec<_>>()
+        );
+    }
+}
+
+#[test]
+fn a_workflow_is_refused_in_a_terminal_under_always_proceed() {
+    let mut extras = Extras::Antigravity(AntigravityExtras {
+        always_proceeds: true,
+        ..AntigravityExtras::default()
+    });
+    let told = |extras: &mut Extras| {
+        Antigravity.terminal_extras(
+            extras,
+            TerminalCtx {
+                instructions: Some("Direct."),
+                server: None,
+                configured: Some(Path::new("/home/ada/.chord/bin/chord-remote")),
+                write: None,
+            },
+        )
+    };
+    assert_eq!(
+        told(&mut extras),
+        Err(ANTIGRAVITY_ALWAYS_PROCEEDS.to_string())
+    );
 }
 
 #[cfg(unix)]
@@ -493,6 +586,7 @@ fn a_workflow_s_instructions_reach_a_new_and_a_resumed_conversation() {
         instructions: Some(told),
         orchestrator: true,
         prompt: Some("Begin."),
+        effort: None,
         extras: &extras,
         ..ctx(&dir, &vars)
     };

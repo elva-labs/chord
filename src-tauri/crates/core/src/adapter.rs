@@ -109,6 +109,9 @@ pub struct Caps {
     /// Its terminal draws a bullet before each thing a turn says or does,
     /// which tells a turn's output from housekeeping.
     pub draws_turn_bullets: bool,
+    /// Its terminal takes a reasoning effort on its command line, so an
+    /// effort chosen for a session reaches a terminal start and resume.
+    pub terminal_effort: bool,
     /// How many times its terminal is pressed Ctrl+C to quit it, for one
     /// that writes down state as it shuts down. 0 for one that is hung
     /// up on at once.
@@ -158,6 +161,7 @@ impl Caps {
         turn_usage: false,
         forgets_instructions: false,
         draws_turn_bullets: false,
+        terminal_effort: false,
         quit_presses: 0,
         asks_before_start: false,
         cold_after_minutes: None,
@@ -313,6 +317,11 @@ pub struct LaunchCtx<'a> {
     /// The model to run on, by the name the agent takes on its command
     /// line, when the caller chose one. The agent's own default otherwise.
     pub model: Option<&'a str>,
+    /// The reasoning effort to run at, by the name the agent takes on its
+    /// command line, when the caller chose one and the agent's terminal
+    /// takes one ([`Caps::terminal_effort`]). The agent's own default
+    /// otherwise.
+    pub effort: Option<&'a str>,
     /// The mode to start in, by the name the agent's integrated sessions
     /// offer it under, when the caller knows the one the conversation last
     /// ran in. The agent's own settings decide otherwise. Only a mode a
@@ -420,11 +429,15 @@ pub struct AntigravityExtras {
     /// Whether the user's own settings trust the session's folder or the
     /// project it is a worktree of, so the session is given that trust.
     pub trusted: bool,
+    /// Whether the user's `toolPermission` is `always-proceed`, under which
+    /// a hook's `force_ask` is not known to hold.
+    pub always_proceeds: bool,
 }
 
 static NO_ANTIGRAVITY_EXTRAS: AntigravityExtras = AntigravityExtras {
     start_file: None,
     trusted: false,
+    always_proceeds: false,
 };
 
 static NO_CLAUDE_CODE_EXTRAS: ClaudeCodeExtras = ClaudeCodeExtras {
@@ -1392,6 +1405,7 @@ pub static CLAUDE_CODE_HARNESS: Harness = Harness {
         turn_usage: true,
         forgets_instructions: true,
         draws_turn_bullets: true,
+        terminal_effort: false,
         quit_presses: 5,
         asks_before_start: false,
         // Its cache lasts an hour, and five minutes where another session
@@ -1638,6 +1652,7 @@ pub static CODEX_HARNESS: Harness = Harness {
         turn_usage: false,
         forgets_instructions: false,
         draws_turn_bullets: false,
+        terminal_effort: false,
         quit_presses: 0,
         asks_before_start: true,
         // Codex records no lifetime for its cache, which is taken to be an
@@ -1820,6 +1835,22 @@ pub fn adapters() -> impl Iterator<Item = &'static dyn AgentAdapter> {
 /// offered. What the window learns them from.
 pub fn harnesses() -> Vec<Harness> {
     adapters().map(|adapter| *adapter.harness()).collect()
+}
+
+/// The harnesses as they stand on the machine whose home is `home`: each
+/// mode's standing is what a session in it really does under the user's own
+/// settings, which only Antigravity CLI's permission setting moves.
+pub fn harnesses_at(home: Option<&Path>) -> Vec<Harness> {
+    let mut described = harnesses();
+    if let Some(home) = home {
+        for harness in &mut described {
+            if harness.id == crate::antigravity::ANTIGRAVITY_HARNESS.id {
+                harness.modes =
+                    crate::antigravity::modes_for(crate::antigravity::user_tool_permission(home));
+            }
+        }
+    }
+    described
 }
 
 /// Every harness's id, in the order they are offered.
@@ -2070,6 +2101,7 @@ mod tests {
             start_only: false,
             server: None,
             wakes: false,
+            effort: None,
             extras: &crate::adapter::NO_EXTRAS,
         };
         let Surface::Pty(resumed) = Codex.resume(&ctx, "abc").unwrap();
@@ -2113,6 +2145,7 @@ mod tests {
             start_only: false,
             server: None,
             wakes: false,
+            effort: None,
             extras: &crate::adapter::NO_EXTRAS,
         };
         let argv = |surface: Surface| {
@@ -2163,6 +2196,7 @@ mod tests {
             start_only: false,
             server: None,
             wakes: false,
+            effort: None,
             extras: &crate::adapter::NO_EXTRAS,
         };
         let Surface::Pty(claude) = ClaudeCode.launch(&ctx, "abc").unwrap();
@@ -2203,6 +2237,7 @@ mod tests {
             start_only: false,
             server: None,
             wakes: false,
+            effort: None,
             extras: &crate::adapter::NO_EXTRAS,
         };
         let argv = |surface: Surface| {
@@ -2274,6 +2309,7 @@ mod tests {
             start_only: false,
             server: None,
             wakes: false,
+            effort: None,
             extras: &crate::adapter::NO_EXTRAS,
         };
         let argv = |surface: Surface| {
@@ -2356,6 +2392,7 @@ mod tests {
             start_only: true,
             server: Some(server),
             wakes: false,
+            effort: None,
             extras: &given,
         };
         let argv = |surface: Surface| {
@@ -2470,6 +2507,7 @@ mod tests {
         let ctx = LaunchCtx {
             start_only: false,
             server: None,
+            effort: None,
             extras: &unnamed,
             model: None,
             mode: None,
@@ -2493,6 +2531,7 @@ mod tests {
         // Claude Code is told to read them rather than the record it keeps.
         let afresh = claude(true, true, false);
         let changed = LaunchCtx {
+            effort: None,
             extras: &afresh,
             ..ctx
         };
@@ -2508,6 +2547,7 @@ mod tests {
             ]
         );
         let ctx = LaunchCtx {
+            effort: None,
             extras: &unnamed,
             ..changed
         };
@@ -2515,6 +2555,7 @@ mod tests {
         let told_nothing = claude(false, false, false);
         let plain = LaunchCtx {
             instructions: None,
+            effort: None,
             extras: &told_nothing,
             ..ctx
         };
@@ -2525,6 +2566,7 @@ mod tests {
         let let_go = claude(true, false, false);
         let without = LaunchCtx {
             start_only: false,
+            effort: None,
             extras: &let_go,
             ..plain
         };
@@ -2593,6 +2635,7 @@ mod tests {
             start_only: true,
             server: None,
             wakes: true,
+            effort: None,
             extras: &crate::adapter::NO_EXTRAS,
         };
         let settings = codex_workflow(&ctx, false, false).unwrap();
@@ -2760,6 +2803,7 @@ mod tests {
             start_only: false,
             server: Some(&daemon),
             wakes: false,
+            effort: None,
             extras: &crate::adapter::NO_EXTRAS,
         };
         let named_settings = codex_workflow(&named, false, false).unwrap();
@@ -2784,6 +2828,7 @@ mod tests {
         });
         let configured = LaunchCtx {
             server: None,
+            effort: None,
             extras: &pointed,
             ..named
         };
@@ -2847,6 +2892,7 @@ mod tests {
             start_only: false,
             server: None,
             wakes: false,
+            effort: None,
             extras: &crate::adapter::NO_EXTRAS,
         };
         let Surface::Pty(command) = ClaudeCode.launch(&ctx, "abc-123").unwrap();
@@ -2883,6 +2929,7 @@ mod tests {
             start_only: false,
             server: None,
             wakes: false,
+            effort: None,
             extras: &crate::adapter::NO_EXTRAS,
         };
         let Surface::Pty(command) = ClaudeCode.launch(&unnamed, "abc-123").unwrap();
@@ -2911,6 +2958,7 @@ mod tests {
             start_only: false,
             server: None,
             wakes: false,
+            effort: None,
             extras: &NO_EXTRAS,
         }
     }
@@ -2979,6 +3027,7 @@ mod tests {
             start_only: false,
             server: None,
             wakes: false,
+            effort: None,
             extras: &extras,
         };
         let given = ["-c", "model=gpt-6.1-terra", "-c", "model_provider=ollama"];
@@ -3019,6 +3068,7 @@ mod tests {
             start_only: false,
             server: None,
             wakes: false,
+            effort: None,
             extras: &crate::adapter::NO_EXTRAS,
         };
         // No server anywhere: nothing is said of one, since an entry Codex
@@ -3034,6 +3084,7 @@ mod tests {
             ..Default::default()
         });
         let configured = LaunchCtx {
+            effort: None,
             extras: &pointed,
             ..ctx
         };
@@ -3194,6 +3245,7 @@ mod tests {
             start_only: false,
             server: None,
             wakes: false,
+            effort: None,
             extras: &crate::adapter::NO_EXTRAS,
         };
         let says = |text: &str| {
@@ -3251,6 +3303,7 @@ mod tests {
                 start_only: false,
                 server: None,
                 wakes: false,
+                effort: None,
                 extras: &crate::adapter::NO_EXTRAS,
             };
             let Surface::Pty(command) = adapter.launch(&ctx, "abc").unwrap();
@@ -3292,6 +3345,7 @@ mod tests {
                 start_only: false,
                 server: None,
                 wakes,
+                effort: None,
                 extras: &crate::adapter::NO_EXTRAS,
             };
             let Surface::Pty(command) = adapter.launch(&ctx, "abc").unwrap();
@@ -3327,6 +3381,7 @@ mod tests {
             start_only: false,
             server: None,
             wakes: false,
+            effort: None,
             extras: &crate::adapter::NO_EXTRAS,
         };
         let error = ClaudeCode.launch(&ctx, "id").unwrap_err();
@@ -3352,6 +3407,7 @@ mod tests {
             start_only: false,
             server: None,
             wakes: false,
+            effort: None,
             extras: &crate::adapter::NO_EXTRAS,
         };
 
@@ -3383,6 +3439,7 @@ mod tests {
             start_only: false,
             server: None,
             wakes: false,
+            effort: None,
             extras,
         };
         let argv = |surface: Surface| {
@@ -3629,6 +3686,7 @@ mod tests {
             start_only: false,
             server: None,
             wakes: false,
+            effort: None,
             extras: &extras,
         };
         for surface in [
@@ -3659,6 +3717,7 @@ mod tests {
             start_only: false,
             server: None,
             wakes: false,
+            effort: None,
             extras: &crate::adapter::NO_EXTRAS,
         };
 
@@ -3696,6 +3755,7 @@ mod tests {
             start_only: false,
             server: None,
             wakes: false,
+            effort: None,
             extras: &crate::adapter::NO_EXTRAS,
         };
 
@@ -3730,6 +3790,7 @@ mod tests {
             start_only: false,
             server: None,
             wakes: false,
+            effort: None,
             extras: &crate::adapter::NO_EXTRAS,
         };
 
@@ -3759,6 +3820,7 @@ mod tests {
             start_only: false,
             server: None,
             wakes: false,
+            effort: None,
             extras: &crate::adapter::NO_EXTRAS,
         };
 

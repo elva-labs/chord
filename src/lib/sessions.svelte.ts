@@ -12,7 +12,7 @@ import {
 import { SvelteSet } from "svelte/reactivity";
 import { accountToStart, dirFor, loadPicked, names } from "$lib/accounts.svelte";
 import { loadPickedProfiles } from "$lib/codexProfiles.svelte";
-import { loadPickedAgents } from "$lib/sessionAgents.svelte";
+import { agentStartsAt, loadPickedAgents, ownStartsAt } from "$lib/sessionAgents.svelte";
 import { HARNESS_DEFAULT, commandModel } from "$lib/models";
 import { catalogName, resolvedModel } from "$lib/modelCatalog.svelte";
 import { orchestratorPrompt } from "$lib/workflowInstructions";
@@ -2637,6 +2637,22 @@ export function restoredOnScreen(key: string) {
 }
 
 /**
+ * The effort a terminal start names, for an agent whose terminal takes one: the
+ * one the row's starter named, else its agent's, else the effort its
+ * conversation last ran at, else the one last chosen for a new session.
+ * Null where none is named, and the terminal runs at its settings'.
+ */
+function terminalEffort(session: Session, carried: Carried | null): string | null {
+  return (
+    ownStartsAt(session.key) ??
+    (switches.agents ? agentStartsAt(session.key) : null) ??
+    (session.resumedFrom === null ? null : ranOn(session.resumedFrom, session.agent)?.effort) ??
+    carried?.effort ??
+    null
+  );
+}
+
+/**
  * Starts the process behind a row. The terminal supplies its grid and takes
  * the bytes; everything about what the process is lives here.
  */
@@ -2668,6 +2684,7 @@ export async function launch(
   session.modeNamed = mode;
   session.modeSeen = null;
   const back = bringingBack.delete(key);
+  const effort = capsOf(session.agent).terminalEffort ? terminalEffort(session, carried) : null;
   // A briefing taken for a start that fails goes back for the next one.
   let briefing: string | null = null;
   try {
@@ -2700,6 +2717,7 @@ export async function launch(
         prompt,
         model: commandModel(session.agent, session.model) ?? undefined,
         mode: mode ?? undefined,
+        ...(effort === null ? {} : { effort }),
         configDir: dirFor(session.account, session.agent),
         profile: session.profile ?? undefined,
         ...told,
@@ -2712,7 +2730,7 @@ export async function launch(
         onOutput(bytes);
       },
     );
-    if (started(key, ptyId, sessionId)) return true;
+    if (started(key, ptyId, sessionId, effort)) return true;
     // The row was closed while the process was coming up. Nothing owns it
     // now, so it must not be left running.
     core()
@@ -2740,6 +2758,7 @@ export function started(
   key: string,
   ptyId: string,
   sessionId: string | null,
+  effort: string | null = null,
 ): boolean {
   const session = byKey(key);
   if (session === null) return false;
@@ -2754,8 +2773,8 @@ export function started(
     // A run in the mode kept for the conversation holds that record until
     // it ends.
     holdMode(sessionId);
-    // A terminal names no effort, and runs at its settings'.
-    keepRanOn(session, sessionId, null);
+    // A terminal that was given no effort runs at its settings'.
+    keepRanOn(session, sessionId, effort);
     keepToken(session);
     identifiedZoom(key, sessionId);
     adopt(session.project, sessionId);

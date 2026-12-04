@@ -318,6 +318,9 @@ the user allows in those settings apply before anything is asked of the
 window. A Codex session takes the approval policy and the sandbox of the
 user's configuration.
 
+The standing of Antigravity CLI's modes follows the user's `toolPermission`,
+which the harness's description gives as the machine's settings say.
+
 Antigravity CLI's terminal starts in the `agentMode` of the user's settings,
 which is Auto where they name none, but its ACP server opens every
 conversation, a resumed one too, in Default. So an Antigravity CLI session
