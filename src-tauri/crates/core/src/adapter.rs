@@ -1118,21 +1118,62 @@ pub const CODEX_NAMES_ITSELF: (u64, u64, u64) = (0, 47, 0);
 /// would name no session, so it could not direct one.
 pub const CODEX_TOO_OLD: &str = "This Codex is older than 0.47.0, which passes Chord's tool server none of the session's variables, so its calls cannot say which session they come from and it cannot direct a workflow. Update Codex, or choose Claude Code for the workflow's orchestrator.";
 
+/// The first Codex that takes `--no-daemon`.
+pub const CODEX_NO_DAEMON: (u64, u64, u64) = (0, 156, 0);
+
+/// What `codex --version` was found to say of each binary, by its path,
+/// its size and when it last changed, so each is asked once.
+type CodexVersions = Vec<(
+    PathBuf,
+    Option<(u64, std::time::SystemTime)>,
+    (u64, u64, u64),
+)>;
+static CODEX_VERSIONS: std::sync::Mutex<CodexVersions> = std::sync::Mutex::new(Vec::new());
+
+/// How long `codex --version` is given to answer. A session's start waits
+/// on it.
+const CODEX_VERSION_DEADLINE: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// The version of the Codex at `binary`, from what `codex --version`
-/// prints: `codex-cli 0.169.0`. None when it cannot be run or prints no
-/// version.
+/// prints: `codex-cli 0.169.0`. None when it cannot be run, prints no
+/// version or does not answer in time, and then it is asked again next
+/// time.
 fn codex_version(
     binary: &Path,
     project: &Path,
     vars: &HashMap<String, String>,
 ) -> Option<(u64, u64, u64)> {
+    let stamp = std::fs::metadata(binary)
+        .ok()
+        .and_then(|meta| Some((meta.len(), meta.modified().ok()?)));
+    let known = |versions: &CodexVersions| {
+        versions
+            .iter()
+            .find(|(path, at, _)| path == binary && at == &stamp)
+            .map(|(_, _, version)| *version)
+    };
+    let versions = || {
+        CODEX_VERSIONS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    };
+    if let Some(version) = known(&versions()) {
+        return Some(version);
+    }
     let mut command = process(binary, vars);
     prepare_process(&mut command, project, vars);
-    let output = command.arg("--version").output().ok()?;
-    String::from_utf8_lossy(&output.stdout)
+    command
+        .arg("--version")
+        .stdout(std::process::Stdio::piped());
+    let (_, text) = crate::setup::run_until(&mut command, CODEX_VERSION_DEADLINE)?;
+    let version = text
         .split_whitespace()
         .rev()
-        .find_map(crate::version::numbers)
+        .find_map(crate::version::numbers)?;
+    let mut versions = versions();
+    versions.retain(|(path, _, _)| path != binary);
+    versions.push((binary.to_path_buf(), stamp, version));
+    Some(version)
 }
 
 /// What Codex is given as developer instructions for a session with the
@@ -1683,6 +1724,21 @@ impl Codex {
         }
     }
 
+    /// The flag that keeps the session's threads in its own process. The
+    /// Codex TUI otherwise runs them in a background server shared by
+    /// every TUI under the same `CODEX_HOME`, which starts the tool server
+    /// and runs the hooks with the variables of the process that started
+    /// it, so a session's calls and hooks would carry another session's
+    /// `CHORD_SESSION`, `CHORD_ROLE` and `CHORD_WAKE`. A Codex too old for
+    /// the flag refuses it, so one older than [`CODEX_NO_DAEMON`], or whose
+    /// version cannot be read, is not given it.
+    fn own_process(&self, ctx: &LaunchCtx) -> Option<&'static str> {
+        let binary = self.detect(ctx.env)?;
+        codex_version(&binary, ctx.project, ctx.env)
+            .is_some_and(|version| version >= CODEX_NO_DAEMON)
+            .then_some("--no-daemon")
+    }
+
     /// Whether the Codex found is a script, which Windows runs through the
     /// command interpreter.
     fn script(&self, ctx: &LaunchCtx) -> bool {
@@ -1704,7 +1760,8 @@ impl AgentAdapter for Codex {
         let workflow = codex_workflow(ctx, cfg!(windows), self.script(ctx))?;
         self.names_itself(ctx)?;
         let mode = codex_mode(ctx)?;
-        let mut args: Vec<&str> = workflow.iter().map(String::as_str).collect();
+        let mut args: Vec<&str> = self.own_process(ctx).into_iter().collect();
+        args.extend(workflow.iter().map(String::as_str));
         args.extend(mode.iter().map(String::as_str));
         self.command(ctx, &with_prompt(ctx, args))
     }
@@ -1714,6 +1771,7 @@ impl AgentAdapter for Codex {
         self.names_itself(ctx)?;
         let mode = codex_mode(ctx)?;
         let mut args = vec!["resume", session];
+        args.extend(self.own_process(ctx));
         args.extend(workflow.iter().map(String::as_str));
         args.extend(mode.iter().map(String::as_str));
         self.command(ctx, &with_prompt(ctx, args))
@@ -2081,6 +2139,58 @@ mod tests {
         assert_eq!(&argv[1..], ["resume", "abc"]);
         let Surface::Pty(fresh) = Codex.launch(&ctx, "ignored").unwrap();
         assert_eq!(fresh.get_argv().len(), 1, "no id is handed to codex");
+    }
+
+    /// A Codex that takes `--no-daemon` is started and resumed with it, so
+    /// its threads run in the session's own process with the session's
+    /// variables. One too old for the flag, or whose version cannot be
+    /// read, is started without it.
+    #[cfg(unix)]
+    #[test]
+    fn codex_runs_its_threads_in_its_own_process_where_it_can() {
+        for (says, flag) in [
+            ("codex-cli 0.173.0", true),
+            ("codex-cli 0.156.0", true),
+            ("codex-cli 0.155.0", false),
+            ("", false),
+        ] {
+            let dir = Scratch::new("adapter-codex-daemon");
+            let bin = dir.join("codex");
+            crate::executable::write(&bin, format!("#!/bin/sh\necho '{says}'\n").as_bytes())
+                .unwrap();
+            let vars = vars_with_path(&dir);
+            let ctx = LaunchCtx {
+                project: Path::new("/tmp"),
+                env: &vars,
+                config_dir: None,
+                session: None,
+                token: None,
+                prompt: None,
+                model: None,
+                mode: None,
+                orchestrator: false,
+                instructions: None,
+                start_only: false,
+                server: None,
+                wakes: false,
+                extras: &crate::adapter::NO_EXTRAS,
+            };
+            let argv = |surface: Surface| {
+                let Surface::Pty(command) = surface;
+                command
+                    .get_argv()
+                    .iter()
+                    .map(|arg| arg.to_string_lossy().to_string())
+                    .collect::<Vec<_>>()
+            };
+            let own: &[&str] = if flag { &["--no-daemon"] } else { &[] };
+            assert_eq!(argv(Codex.launch(&ctx, "").unwrap())[1..], *own, "{says}");
+            assert_eq!(
+                argv(Codex.resume(&ctx, "abc").unwrap())[1..],
+                [&["resume", "abc"][..], own].concat(),
+                "{says}"
+            );
+        }
     }
 
     #[test]

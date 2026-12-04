@@ -158,6 +158,7 @@ file 0
 2. Report.
 == codex, start, none
 arg HOME/bin/codex
+arg --no-daemon
 env COLORTERM=truecolor
 env KEEP_ME=yes
 env PATH=HOME/bin
@@ -166,12 +167,14 @@ env TERM=xterm-256color
 arg HOME/bin/codex
 arg resume
 arg thread-1
+arg --no-daemon
 env COLORTERM=truecolor
 env KEEP_ME=yes
 env PATH=HOME/bin
 env TERM=xterm-256color
 == codex, start, every extra, server named
 arg HOME/bin/codex
+arg --no-daemon
 arg -c
 arg model=gpt-6.1-terra
 arg -c
@@ -210,6 +213,7 @@ env TERM=xterm-256color
 arg HOME/bin/codex
 arg resume
 arg thread-1
+arg --no-daemon
 arg -c
 arg model=gpt-6.1-terra
 arg -c
@@ -246,6 +250,7 @@ env PATH=HOME/bin
 env TERM=xterm-256color
 == codex, start, every extra, server configured
 arg HOME/bin/codex
+arg --no-daemon
 arg -c
 arg model=gpt-6.1-terra
 arg -c
@@ -283,6 +288,7 @@ env TERM=xterm-256color
 arg HOME/bin/codex
 arg resume
 arg thread-1
+arg --no-daemon
 arg -c
 arg model=gpt-6.1-terra
 arg -c
