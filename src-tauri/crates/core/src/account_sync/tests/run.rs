@@ -193,6 +193,27 @@ fn the_runner_reaches_the_account_only_once_the_system_is_awake() {
 }
 
 #[test]
+fn the_runner_finds_the_system_awake_without_being_woken() {
+    let world = World::new();
+    let a = world.machine(2);
+    let clock = Clock::at(T0);
+    let runner = runner(&world, &a, &clock);
+    running(&runner);
+    let read = runner.last_synced();
+    let b = world.machine(3).started(T0);
+    b.change(json!({"palette": "rose"}), T0 + 10);
+    b.engine.flush(T0 + 5_000, false).unwrap();
+    assert!(a.store.sleeping(Duration::from_secs(5)));
+    clock.advance(FEED_EVERY_MS);
+    pass(&runner, || runner.wake());
+    assert_eq!(runner.last_synced(), read, "the feed is not read");
+
+    a.store.awake();
+    until("caught up", || a.settings().palette == "rose");
+    running(&runner);
+}
+
+#[test]
 fn the_runner_waits_for_the_users_choice() {
     let world = World::new();
     let a = world.machine(2);

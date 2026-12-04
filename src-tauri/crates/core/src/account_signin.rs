@@ -412,9 +412,16 @@ impl Client {
         // Fetched before the lock is taken, so that the lock is held for the
         // refresh alone.
         let endpoints = self.endpoints()?;
-        let (outcome, _) = self.store.update_waiting(&id, |account| {
-            self.refresh_record(account, &endpoints, stale)
-        })?;
+        let mut rotated = false;
+        let changed = self.store.update_waiting(&id, |account| {
+            let change = self.refresh_record(account, &endpoints, stale);
+            rotated = matches!(change, Ok(Change::Save(Refreshed::Token(_))));
+            change
+        });
+        if rotated && changed.is_err() {
+            refreshes::note(self.store.home(), None, refreshes::Outcome::SaveFailed);
+        }
+        let (outcome, _) = changed?;
         outcome.into_result()
     }
 
@@ -437,14 +444,24 @@ impl Client {
         let held_device = oauth::device_of(tokens.access(), account.id()).ok();
         let home = self.store.home();
         if self.store.asleep() {
-            refreshes::note(home, 1, refreshes::Outcome::Asleep);
+            refreshes::note(home, Some(1), refreshes::Outcome::Asleep);
             return Err(Error::Network(ASLEEP.into()));
         }
+        let mut attempt = 1;
         let mut answer = oauth::refresh(&*self.http, endpoints, &refresh);
-        refreshes::note(home, 1, refreshes::Outcome::Answered(&answer));
-        if matches!(answer, Err(Refusal::Network(_))) && !self.store.asleep() {
-            answer = oauth::refresh(&*self.http, endpoints, &refresh);
-            refreshes::note(home, 2, refreshes::Outcome::Answered(&answer));
+        if let Err(refusal @ Refusal::Network(_)) = &answer {
+            refreshes::note(home, Some(attempt), refreshes::Outcome::Refused(refusal));
+            attempt = 2;
+            if self.store.asleep() {
+                refreshes::note(home, Some(attempt), refreshes::Outcome::Asleep);
+            } else {
+                answer = oauth::refresh(&*self.http, endpoints, &refresh);
+                if let Err(refusal) = &answer {
+                    refreshes::note(home, Some(attempt), refreshes::Outcome::Refused(refusal));
+                }
+            }
+        } else if let Err(refusal) = &answer {
+            refreshes::note(home, Some(attempt), refreshes::Outcome::Refused(refusal));
         }
         match answer {
             Ok(TokenAnswer {
@@ -455,7 +472,16 @@ impl Client {
             }) => {
                 // A token for another account or device is not kept. The
                 // spent refresh token will be refused at the next refresh.
-                let device = oauth::device_of(&access, account.id())?;
+                let device = oauth::device_of(&access, account.id());
+                let kept =
+                    matches!(&device, Ok(device) if held_device.is_none_or(|held| held == *device));
+                let outcome = if kept {
+                    refreshes::Outcome::Rotated
+                } else {
+                    refreshes::Outcome::NotKept
+                };
+                refreshes::note(home, Some(attempt), outcome);
+                let device = device?;
                 if held_device.is_some_and(|held| held != device) {
                     return Err(Error::Invalid("an access token for another device"));
                 }

@@ -1473,6 +1473,11 @@ fn a_refreshed_token_for_another_account_or_device_is_not_kept() {
         assert!(matches!(refused, Error::Invalid(_)), "{claim}: {refused:?}");
         assert_eq!(tokens_of(&machine.kept().unwrap()), before, "{claim}");
         assert_eq!(machine.fake.seen(|seen| seen.refreshes), 1, "{claim}");
+        assert_eq!(
+            logged(&machine),
+            [(1, "rotated_not_kept".to_string())],
+            "{claim}"
+        );
     }
 }
 
@@ -1606,7 +1611,7 @@ fn presented(request: &Request) -> String {
         .unwrap_or_default()
 }
 
-/// The refresh log's lines, as attempt and outcome.
+/// The refresh log's lines, as attempt, 0 when there is none, and outcome.
 fn logged(machine: &Machine) -> Vec<(u64, String)> {
     let text = std::fs::read_to_string(refreshes::path(machine.home.path())).unwrap_or_default();
     text.lines()
@@ -1614,7 +1619,7 @@ fn logged(machine: &Machine) -> Vec<(u64, String)> {
             let line: Value = serde_json::from_str(line).unwrap();
             assert!(line["at"].as_u64().is_some_and(|at| at > 0));
             (
-                line["attempt"].as_u64().unwrap(),
+                line["attempt"].as_u64().unwrap_or(0),
                 line["outcome"].as_str().unwrap().to_string(),
             )
         })
@@ -1702,6 +1707,74 @@ fn a_refused_refresh_is_logged_and_not_made_again() {
     assert_eq!(
         logged(&machine),
         [(1, "rotated".to_string()), (1, "invalid_grant".to_string())]
+    );
+}
+
+#[test]
+fn a_refresh_the_issuer_answered_is_not_made_again() {
+    for (answer, outcome) in [
+        (RefreshAnswer::Unavailable, "status"),
+        (RefreshAnswer::InvalidClient, "refused"),
+    ] {
+        let machine = Machine::new();
+        let client = machine.client();
+        machine.signed_in(&client);
+        machine.age_tokens();
+        let before = tokens_of(&machine.kept().unwrap());
+        machine.fake.set(|b| b.refresh = answer);
+
+        assert!(client.access_token().is_err());
+
+        assert_eq!(machine.fake.seen(|seen| seen.refreshes), 1, "{outcome}");
+        assert_eq!(tokens_of(&machine.kept().unwrap()), before);
+        assert_eq!(logged(&machine), [(1, outcome.to_string())]);
+    }
+}
+
+#[test]
+fn a_refresh_is_not_made_again_once_the_system_is_going_to_sleep() {
+    let machine = Machine::new();
+    machine.signed_in(&machine.client());
+    machine.age_tokens();
+    let before = tokens_of(&machine.kept().unwrap());
+    let store = Arc::new(std::sync::OnceLock::<AccountStore>::new());
+    let sent = Arc::new(Mutex::new(0));
+    let (heard, sleeper) = (sent.clone(), store.clone());
+    let client = machine.client_over(Intercept::new(move |request| {
+        request.url.ends_with("/connect/token").then(|| {
+            *heard.lock().unwrap() += 1;
+            // The sleep comes while the request is under way, and waits
+            // for the store this refresh holds no longer than given.
+            assert!(!sleeper.get().unwrap().sleeping(Duration::from_millis(10)));
+            Err(Failure("connection reset".into()))
+        })
+    }));
+    let _ = store.set(client.store().clone());
+
+    assert!(matches!(client.access_token(), Err(Error::Network(_))));
+
+    assert_eq!(*sent.lock().unwrap(), 1);
+    assert_eq!(tokens_of(&machine.kept().unwrap()), before);
+    assert_eq!(
+        logged(&machine),
+        [(1, "network".to_string()), (2, "asleep".to_string())]
+    );
+}
+
+#[test]
+fn a_rotation_that_could_not_be_saved_is_logged() {
+    let machine = Machine::new();
+    let client = machine.client();
+    machine.signed_in(&client);
+    machine.age_tokens();
+    machine.keychain.stop_after(Some(0));
+
+    assert!(client.access_token().is_err());
+
+    assert_eq!(machine.fake.seen(|seen| seen.refreshes), 1);
+    assert_eq!(
+        logged(&machine),
+        [(1, "rotated".to_string()), (0, "save_failed".to_string())]
     );
 }
 

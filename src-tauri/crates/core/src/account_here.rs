@@ -917,11 +917,12 @@ impl AccountHere {
     /// The system is going to sleep: no refresh starts and the runner runs
     /// no pass until [`woke`](Self::woke). Waits up to `within` for a
     /// refresh under way to save, and answers whether nothing was left
-    /// holding the store. The sleep may go on either way.
+    /// holding the store. The sleep may go on either way. Before the store
+    /// is first reached there is nothing under way, and nothing is done.
     pub fn sleeping(&self, within: Duration) -> bool {
-        match self.inner.wiring() {
-            Ok(wiring) => wiring.store.sleeping(within),
-            Err(_) => true,
+        match self.inner.wiring.get() {
+            Some(wiring) => wiring.store.sleeping(within),
+            None => true,
         }
     }
 
