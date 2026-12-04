@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetSwitches, switches } from "$lib/switches.svelte";
 import type { HarnessId, SpawnOptions, Transcript, Workflow } from "$lib/core";
 import { describeMadeUp } from "../madeUpHarness";
+import { startAtEffort, startAtOwnEffort } from "$lib/sessionAgents.svelte";
+import { adoptLastChosen, resetLastChosen } from "$lib/lastChosen.svelte";
 import { hook } from "$lib/hook.svelte";
 import { applyDetect, resetHarnesses } from "$lib/harness.svelte";
 import { stash } from "$lib/exits";
@@ -1159,6 +1161,38 @@ describe("a conversation taken up again on a row of its own", () => {
     const own = create(A, "sid-y");
     await launch(own.key, 80, 24, () => {});
     expect(spawned.at(-1)?.model).toBeUndefined();
+  });
+});
+
+describe("the effort a terminal start names", () => {
+  it("is given only where the agent's terminal takes one, from the starter, else the last run", async () => {
+    const plain = describeMadeUp("plain-effort");
+    const taking = describeMadeUp("taking-effort", { terminalEffort: true });
+    const without = create(A, null, plain);
+    startAtOwnEffort(without.key, "high");
+    await launch(without.key, 80, 24, () => {});
+    expect(spawned.at(-1)?.effort).toBeUndefined();
+    const named = create(A, null, taking);
+    startAtOwnEffort(named.key, "xhigh");
+    await launch(named.key, 80, 24, () => {});
+    expect(spawned.at(-1)?.effort).toBe("xhigh");
+    const id = byKey(named.key)!.id!;
+    close(named.key);
+    const again = create(A, id, taking);
+    await launch(again.key, 80, 24, () => {});
+    expect(spawned.at(-1)?.effort).toBe("xhigh");
+    const unnamed = create(A, null, taking);
+    await launch(unnamed.key, 80, 24, () => {});
+    expect(spawned.at(-1)?.effort).toBeUndefined();
+    const asAgent = create(A, null, taking);
+    startAtEffort(asAgent.key, "low");
+    await launch(asAgent.key, 80, 24, () => {});
+    expect(spawned.at(-1)?.effort).toBe("low");
+    adoptLastChosen({ "taking-effort": { effort: "medium" } });
+    const carried = create(A, null, taking);
+    await launch(carried.key, 80, 24, () => {});
+    expect(spawned.at(-1)?.effort).toBe("medium");
+    resetLastChosen();
   });
 });
 

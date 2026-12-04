@@ -109,12 +109,14 @@ async fn setup_checks(core: State<'_, Arc<Core>>, fresh: Option<bool>) -> Result
 /// this machine's when no path is given.
 #[tauri::command]
 async fn agent_harnesses(
+    core: State<'_, Arc<Core>>,
     remotes: State<'_, Arc<Remotes>>,
     path: Option<String>,
 ) -> Result<Value, String> {
+    let core = Arc::clone(&core);
     let remotes = Arc::clone(&remotes);
     blocking(move || match path.as_deref().map(route) {
-        None | Some(Route::Local(_)) => value(chord_core::adapter::harnesses()),
+        None | Some(Route::Local(_)) => value(core.harnesses()),
         Some(Route::Remote { host, .. }) => remotes
             .connection(&host)?
             .call("agent_harnesses", Value::Null),
@@ -141,6 +143,7 @@ async fn pty_spawn(
     prompt: Option<String>,
     model: Option<String>,
     mode: Option<String>,
+    effort: Option<String>,
     config_dir: Option<String>,
     profile: Option<String>,
     instructions: Option<String>,
@@ -175,6 +178,7 @@ async fn pty_spawn(
                 prompt.as_deref(),
                 model.as_deref(),
                 mode.as_deref(),
+                effort.as_deref(),
                 config_dir.as_deref(),
                 profile.as_deref(),
                 instructions.as_deref(),
@@ -196,7 +200,7 @@ async fn pty_spawn(
             let connection = remotes.connection(&host)?;
             let spawned = connection.call(
                 "pty_spawn",
-                json!({ "agent": agent, "project": rest, "cwd": cwd, "session": session, "token": token, "prompt": prompt, "model": model, "mode": mode, "configDir": config_dir, "profile": profile, "instructions": instructions, "startOnly": start_only.unwrap_or(false), "afresh": afresh.unwrap_or(false), "compactAt": compact_at, "cacheTtl": cache_ttl, "bringBack": bring_back.unwrap_or(false), "starter": starter, "madeWorktree": made_worktree.unwrap_or(false), "pluginStart": plugin_start, "cols": cols, "rows": rows }),
+                json!({ "agent": agent, "project": rest, "cwd": cwd, "session": session, "token": token, "prompt": prompt, "model": model, "mode": mode, "effort": effort, "configDir": config_dir, "profile": profile, "instructions": instructions, "startOnly": start_only.unwrap_or(false), "afresh": afresh.unwrap_or(false), "compactAt": compact_at, "cacheTtl": cache_ttl, "bringBack": bring_back.unwrap_or(false), "starter": starter, "madeWorktree": made_worktree.unwrap_or(false), "pluginStart": plugin_start, "cols": cols, "rows": rows }),
             )?;
             let id = spawned["ptyId"].as_str().ok_or("no pty id")?.to_string();
             connection.attach_output(&id, to_channel(on_output));

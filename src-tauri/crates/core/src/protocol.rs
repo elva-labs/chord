@@ -109,6 +109,8 @@ struct SpawnParams {
     #[serde(default)]
     mode: Option<String>,
     #[serde(default)]
+    effort: Option<String>,
+    #[serde(default)]
     config_dir: Option<String>,
     /// The Codex profile a Codex session runs under, by name.
     #[serde(default)]
@@ -750,7 +752,7 @@ pub fn dispatch(
         "home" => Ok(json!(core
             .home()
             .map(|home| home.to_string_lossy().to_string()))),
-        "agent_harnesses" => value(crate::adapter::harnesses()),
+        "agent_harnesses" => value(core.harnesses()),
         "agent_detect" => {
             let p: AgentParams = parse(params)?;
             value(core.detect(&p.id)?)
@@ -773,6 +775,7 @@ pub fn dispatch(
                 p.prompt.as_deref(),
                 p.model.as_deref(),
                 p.mode.as_deref(),
+                p.effort.as_deref(),
                 p.config_dir.as_deref(),
                 p.profile.as_deref(),
                 p.instructions.as_deref(),
