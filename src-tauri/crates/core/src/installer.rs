@@ -50,6 +50,9 @@ pub struct Part {
     /// Whether it is in place in a form the next install brings up to
     /// date. Asked only where every harness's part is installed.
     pub outdated: bool,
+    /// Whether the hooks are in place where the harness does not yet trust
+    /// them to run, which the next install brings about as well.
+    pub untrusted: bool,
 }
 
 /// How Chord's hooks and its tool server are installed for a harness, read
@@ -134,6 +137,26 @@ pub trait Installer: Send + Sync {
     /// server, unless `leave` names the file it is kept in. What else is in
     /// it stays. Nothing, by default.
     fn unpoint_folder(&self, _folder: &Path, _leave: &[&str]) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// Has the harness trust the hooks [`Installer::add_hooks`] wrote in a
+    /// folder, for a harness that runs a folder's hooks only once trusted,
+    /// all but those in the files `leave` names. Called where the hooks are
+    /// installed for good, never for a folder that is only looked at.
+    /// Nothing, by default.
+    fn trust_hooks(
+        &self,
+        _ctx: &InstallCtx,
+        _folder: &Path,
+        _leave: &[&str],
+    ) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// Takes away the trust [`Installer::trust_hooks`] gave the hooks of a
+    /// folder that is gone, under every account. Nothing, by default.
+    fn untrust_hooks(&self, _ctx: &InstallCtx, _folder: &Path) -> Result<(), String> {
         Ok(())
     }
 
@@ -397,6 +420,20 @@ impl Installer for CodexInstaller {
 
     fn add_hooks(&self, ctx: &InstallCtx, folder: &Path, leave: &[&str]) -> Result<(), String> {
         hook::add_codex_hooks(ctx.home, folder, leave)
+    }
+
+    /// Codex runs a project's hooks only once trusted, so each account's
+    /// config is given the trust of the hooks Chord wrote, and of none the
+    /// user wrote.
+    fn trust_hooks(&self, ctx: &InstallCtx, folder: &Path, leave: &[&str]) -> Result<(), String> {
+        if leave.contains(&hook::CODEX_HOOKS) {
+            return Ok(());
+        }
+        hook::trust_codex_hooks(ctx, folder)
+    }
+
+    fn untrust_hooks(&self, ctx: &InstallCtx, folder: &Path) -> Result<(), String> {
+        hook::untrust_codex_hooks(ctx, folder)
     }
 
     /// Codex's hooks are written alongside Claude Code's and not asked

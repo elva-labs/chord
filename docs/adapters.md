@@ -50,8 +50,8 @@ which has one entry for each mode described.
 |               | Claude Code                                                        | Codex CLI                                                | Antigravity CLI |
 | ------------- | ------------------------------------------------------------------ | -------------------------------------------------------- | --- |
 | Binary        | `claude`, on the login shell's PATH                                | `codex`, likewise                                        | `agy`, likewise |
-| Start         | `claude --session-id <uuid>`                                       | `codex`                                                  | `agy` |
-| Resume        | `claude --resume <id>`                                             | `codex resume <id>`                                      | `agy --conversation=<id>` |
+| Start         | `claude --session-id <uuid>`                                       | `codex --no-daemon`, see [naming the session](#naming-the-session-to-its-tools) | `agy` |
+| Resume        | `claude --resume <id>`                                             | `codex resume <id> --no-daemon`, see [naming the session](#naming-the-session-to-its-tools) | `agy --conversation=<id>` |
 | Session id    | Chosen by Chord, known from the first byte                 | Minted by Codex; the core watches for it                 | Minted by `agy`; Chord's hook hands it over with the first prompt |
 | Past sessions | Its transcripts under its configuration directory                  | Its SQLite index under its home                          | Its SQLite index under its folder |
 | Earlier messages | Read from the session's transcript                              | Read through its own app-server, from the thread's turns and items | Read from the conversation's transcript |
@@ -149,7 +149,9 @@ The core asks every installer, in the order harnesses are offered, to add
 its hooks to a project and its worktrees and to point its harness at the
 server, to take both out again, and to forget the server of a worktree
 that is gone. It asks each whether its part is in place for the status and
-whether a terminal's turns are heard to end. The installer also copies the
+whether a terminal's turns are heard to end. An installer whose harness
+runs a folder's hooks only once trusted has it trust the hooks Chord wrote,
+wherever they are installed. The installer also copies the
 trust its harness was given for a project to the project's worktrees, says
 whether one of its files in the chats folder holds more than Chord wrote
 there, names the files the move from Chord's earlier name edits and how,
@@ -316,6 +318,17 @@ and a Codex whose version cannot be read is started all the same. An
 in-Chord Codex session gives the server the two variables' values in the
 thread's own configuration rather than their names, and runs only on a
 Codex far newer than that, so it needs no such check.
+
+The Codex TUI by default runs its threads in a background server shared by
+every TUI under the same `CODEX_HOME`, and that server starts the tool
+server and runs the hooks with the environment of the TUI that started it.
+A session's calls and hooks would then carry another session's variables.
+So a terminal Codex session is started and resumed with `--no-daemon`,
+which keeps its threads in its own process. The flag exists from Codex
+0.156.0 on, and an older Codex refuses it, so it is given only where
+`codex --version` says 0.156.0 or later; a Codex whose version cannot be
+read is started without it. The version is asked once for each binary
+until the file changes.
 
 ## Under a workflow
 

@@ -40,6 +40,34 @@ rest as they are.
 For Codex, entries in the project's `.codex/hooks.json` for prompt
 submitted, stop and permission request, appending to the same log.
 
+Codex runs a project's hook only once the user has trusted it, which its
+`/hooks` review records in the account's `config.toml` as a hash of the
+hook under a key naming the hooks file's path, the event and the hook's
+place in the file. Installing writes that record for each hook Chord wrote,
+in the Codex config of every account whose Codex home is there, for the
+project and for each worktree that gets the hooks. Only an entry exactly as
+Chord writes it is trusted: the user's own hooks, and Chord's command with
+anything the user added to it, keep whatever trust the user gave them. A
+hooks file a worktree's checkout tracks is not trusted at all, and Chord
+never turns Codex's hook trust off to run its hooks. Where an account's
+config lacks the trust of one of Chord's hooks, the status says the hooks
+are untrusted, and out of date, so the next install writes it. A config
+Chord cannot change, one that is not TOML or keeps its hooks in an inline
+table, is left as it is while the rest of the install goes on, and the
+install's error names it and says Codex will not run the hooks until they
+are trusted. One of Chord's hooks the user changed also leaves the status
+untrusted until the user trusts it as it now stands in `/hooks`, though not
+out of date, since no install trusts it. A change to the config that
+another program makes while Chord writes it is kept: Chord reads the file
+again before putting its own version in place, and starts over once if it
+changed. When a worktree is removed, the trust of its hooks goes from every
+account's config.
+
+Codex knows a hook by its place in the file, so taking Chord's hooks out
+moves any of the user's own hooks that came after them up one place, and
+Codex holds those as changed, and does not run them, until the user trusts
+them again in `/hooks`. Installing only adds at the end and moves none.
+
 For Antigravity CLI, which reads hooks only from a global file, a set
 named `chord` in `~/.gemini/config/hooks.json`, written while any project
 has the hooks and taken out once none has: one when a new conversation
