@@ -98,6 +98,9 @@ export interface HarnessCaps {
   /** Its terminal draws a bullet before each thing a turn says or does,
       which tells a turn's output from housekeeping. */
   drawsTurnBullets: boolean;
+  /** Its terminal takes a reasoning effort on its command line, so an
+      effort chosen for a session reaches a terminal start and resume. */
+  terminalEffort: boolean;
   /** How many times its terminal is pressed Ctrl+C to quit it: 0 for one
       that is hung up on at once. */
   quitPresses: number;
@@ -340,6 +343,9 @@ export interface SpawnOptions {
   /** How long Claude Code keeps its prompt cache, `5m` or `1h`, where the
       user set no lifetime of their own. Its own default when left out. */
   cacheTtl?: "5m" | "1h";
+  /** The reasoning effort to start at, for an agent whose terminal takes one
+      (`terminalEffort`). Its own default when left out. */
+  effort?: string;
   /** For a Claude Code conversation resumed in a terminal while it is held
       at the point it went back to (`integratedHeld`): the user agreed to
       bring back what that point left out, which the terminal shows and

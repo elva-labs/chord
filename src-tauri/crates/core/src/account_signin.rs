@@ -17,6 +17,14 @@
 //! store locked against every thread and process, and decides from the
 //! record as it stands under the lock.
 //!
+//! A refresh that reads no answer is made once more at once, under the same
+//! lock and with the same token: the request may have reached the issuer
+//! and rotated the token with only the answer lost, and an issuer with a
+//! reuse leeway takes a spent refresh token again for a short while. While the
+//! store says the system is asleep no refresh starts, since a wake too short
+//! to read the answer would spend the token for nothing. Each attempt is
+//! written to a local log, which holds no token.
+//!
 //! The issuer's endpoints come from its discovery document, fetched once
 //! per [`Client`] and checked: it names the configured issuer, and every
 //! endpoint is on the issuer's origin.
@@ -38,6 +46,7 @@ pub mod http;
 mod discovery;
 mod loopback;
 mod oauth;
+pub(crate) mod refreshes;
 pub(crate) mod session;
 
 use std::fmt;
@@ -62,6 +71,9 @@ pub const DEFAULT_ISSUER: &str = "https://chord.elva.land/";
 /// The environment variable that names another issuer in a debug build. A
 /// release build ignores it.
 pub const ISSUER_VARIABLE: &str = "CHORD_ACCOUNT_ISSUER";
+
+/// Why no refresh was made while the system is asleep.
+const ASLEEP: &str = "the system is going to sleep";
 
 /// The client id Chord is registered under.
 pub const CLIENT_ID: &str = "chord-desktop";
@@ -94,7 +106,8 @@ pub enum Error {
     /// than this machine's loopback address.
     Address(String),
     /// The issuer could not be reached, did not answer in time, or sent more
-    /// than is read. Nothing kept was changed.
+    /// than is read, or no refresh was made because the system is asleep.
+    /// Nothing kept was changed.
     Network(String),
     /// The issuer answered with a status that carries no answer, such as a
     /// 5xx. Nothing kept was changed.
@@ -399,9 +412,16 @@ impl Client {
         // Fetched before the lock is taken, so that the lock is held for the
         // refresh alone.
         let endpoints = self.endpoints()?;
-        let (outcome, _) = self.store.update_waiting(&id, |account| {
-            self.refresh_record(account, &endpoints, stale)
-        })?;
+        let mut rotated = false;
+        let changed = self.store.update_waiting(&id, |account| {
+            let change = self.refresh_record(account, &endpoints, stale);
+            rotated = matches!(change, Ok(Change::Save(Refreshed::Token(_))));
+            change
+        });
+        if rotated && changed.is_err() {
+            refreshes::note(self.store.home(), None, refreshes::Outcome::SaveFailed);
+        }
+        let (outcome, _) = changed?;
         outcome.into_result()
     }
 
@@ -422,7 +442,28 @@ impl Client {
         }
         let refresh = copy(tokens.refresh());
         let held_device = oauth::device_of(tokens.access(), account.id()).ok();
-        match oauth::refresh(&*self.http, endpoints, &refresh) {
+        let home = self.store.home();
+        if self.store.asleep() {
+            refreshes::note(home, Some(1), refreshes::Outcome::Asleep);
+            return Err(Error::Network(ASLEEP.into()));
+        }
+        let mut attempt = 1;
+        let mut answer = oauth::refresh(&*self.http, endpoints, &refresh);
+        if let Err(refusal @ Refusal::Network(_)) = &answer {
+            refreshes::note(home, Some(attempt), refreshes::Outcome::Refused(refusal));
+            attempt = 2;
+            if self.store.asleep() {
+                refreshes::note(home, Some(attempt), refreshes::Outcome::Asleep);
+            } else {
+                answer = oauth::refresh(&*self.http, endpoints, &refresh);
+                if let Err(refusal) = &answer {
+                    refreshes::note(home, Some(attempt), refreshes::Outcome::Refused(refusal));
+                }
+            }
+        } else if let Err(refusal) = &answer {
+            refreshes::note(home, Some(attempt), refreshes::Outcome::Refused(refusal));
+        }
+        match answer {
             Ok(TokenAnswer {
                 access,
                 refresh: rotated,
@@ -431,7 +472,16 @@ impl Client {
             }) => {
                 // A token for another account or device is not kept. The
                 // spent refresh token will be refused at the next refresh.
-                let device = oauth::device_of(&access, account.id())?;
+                let device = oauth::device_of(&access, account.id());
+                let kept =
+                    matches!(&device, Ok(device) if held_device.is_none_or(|held| held == *device));
+                let outcome = if kept {
+                    refreshes::Outcome::Rotated
+                } else {
+                    refreshes::Outcome::NotKept
+                };
+                refreshes::note(home, Some(attempt), outcome);
+                let device = device?;
                 if held_device.is_some_and(|held| held != device) {
                     return Err(Error::Invalid("an access token for another device"));
                 }

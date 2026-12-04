@@ -58,6 +58,8 @@ pub fn take_opened(launches: State<'_, Launches>) -> Vec<String> {
 /// is asked to exit with sessions running, it goes off the screen and the
 /// sessions are stopped apart from the main thread, so that no agent
 /// outlives it and nothing on screen waits for them; see the ending module.
+/// At the exit a refresh of the account's tokens under way is given a few
+/// seconds to save; see the power module.
 pub fn on_event(app: &AppHandle, event: RunEvent) {
     if let RunEvent::ExitRequested { code, api, .. } = &event {
         let Some(core) = app.try_state::<std::sync::Arc<chord_core::Core>>() else {
@@ -87,6 +89,7 @@ pub fn on_event(app: &AppHandle, event: RunEvent) {
     }
     if let RunEvent::Exit = event {
         if let Some(core) = app.try_state::<std::sync::Arc<chord_core::Core>>() {
+            crate::power::ending(&core);
             core.sign_in_cancel_all();
             core.integrated_stop_all();
         }

@@ -22,6 +22,12 @@
 //! listed again whenever this machine's settings change, and once nothing
 //! differs the records are set up without asking.
 //!
+//! While the account store says the system is asleep, the runner runs no
+//! pass: it stamps local changes and waits to be woken, and looks at the
+//! store again every [`ASLEEP_LOOK_MS`]. What was due is done in the first
+//! pass once the system wakes fully. A pass that fails because the system
+//! went to sleep under it is not reported as a failure and adds no wait.
+//!
 //! A pass that ends with [`Error::NewKeys`] waits as any failed pass does;
 //! whoever fetches the account's new keys wakes the runner after.
 //!
@@ -49,6 +55,12 @@ pub const MOST_BACKOFF_MS: u64 = 5 * 60 * 1000;
 /// The longest the thread sleeps before it looks at the time again, so a
 /// machine waking from sleep catches up.
 const LONGEST_SLEEP: Duration = Duration::from_secs(60);
+/// How often the runner looks whether the system has woken while the
+/// account store says it is asleep.
+#[cfg(not(test))]
+pub const ASLEEP_LOOK_MS: u64 = 60_000;
+#[cfg(test)]
+pub const ASLEEP_LOOK_MS: u64 = 50;
 
 /// The time in milliseconds since the Unix epoch.
 pub trait Time: Send + Sync {
@@ -318,7 +330,12 @@ impl Looping {
             };
             self.feed_owed |= feed;
             let now = self.time.now();
-            let wake_at = if now < self.retry_at {
+            let wake_at = if self.engine.store().asleep() {
+                if changed {
+                    let _ = self.engine.note_local(now);
+                }
+                Some(now.saturating_add(ASLEEP_LOOK_MS))
+            } else if now < self.retry_at {
                 if changed {
                     // Stamping reaches only this machine.
                     let _ = self.engine.note_local(now);
@@ -338,6 +355,9 @@ impl Looping {
                         });
                         inbox.passes += 1;
                         return;
+                    }
+                    Err(_) if self.engine.store().asleep() => {
+                        Some(now.saturating_add(ASLEEP_LOOK_MS))
                     }
                     Err(error) => {
                         let doubled = if self.backoff == 0 {

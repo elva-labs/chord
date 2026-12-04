@@ -9,8 +9,12 @@
 //! and stays in the TUI. Each value is joined to its flag, so one that
 //! begins with a dash is never read as a flag of its own.
 //!
-//! No start gives it a reasoning effort, so `--effort` is never sent and a
-//! session runs at the effort its model and the user's settings give it.
+//! A start that names a reasoning effort `agy` takes (`low`, `medium`,
+//! `high`, `xhigh` or `max`) passes it as `--effort`, joined to its flag as
+//! the model is, on a start and on a resume. Any other value is left out, so
+//! a session given none runs at the effort its model and the user's settings
+//! give it. A resume gives the effort the window kept for the conversation,
+//! which sets back one the user changed inside the terminal with `/effort`.
 //!
 //! Chord installs its hooks and its tool server into the user's own
 //! configuration and reads the records it keeps, so its capabilities are
@@ -63,7 +67,26 @@ pub const ANTIGRAVITY_TOOLLESS: &str = "This session runs without Chord's tools,
 /// the run's holds are kept by its hooks, which leave a conversation be,
 /// so a push it runs in Auto, which it does not ask about, would go past
 /// the run's gate.
-pub const ANTIGRAVITY_NO_RUNS: &str = "Antigravity CLI cannot take part in a team as a conversation: a push it runs in Auto would go past the team's gate, which it keeps only in a terminal. Start it in a terminal for the team, or choose another agent.";
+pub const ANTIGRAVITY_NO_RUNS: &str = "Antigravity CLI cannot take part in a team as a conversation: a push it runs in Auto would go past the team's gate, which it keeps only in a terminal. Start it in a terminal for the team, which needs Antigravity CLI 1.5.24 or later, or its tool permission on strict, and never always-proceed, or choose another agent.";
+
+/// Why a session that follows a workflow does not start in a terminal under
+/// `toolPermission` `always-proceed`: a team's gate holds a push by a hook
+/// that asks first, and `agy` is not known to ask for it under that setting.
+pub const ANTIGRAVITY_HOLD_TOO_OLD: &str = "This Antigravity CLI is older than 1.5.24, and a team's hold on a push is not known to ask first in its modes other than strict, so this session cannot follow a workflow. Update Antigravity CLI, set its tool permission to strict, or choose another agent for the workflow.";
+
+/// Why a session that follows a workflow does not start in a terminal under
+/// `toolPermission` `always-proceed`: a team's gate holds a push by a hook
+/// that asks first, and `agy` is not known to ask for it under that setting.
+pub const ANTIGRAVITY_ALWAYS_PROCEEDS: &str = "Antigravity CLI is set to always-proceed, under which a team's hold on a push is not known to ask first, so this session cannot follow a workflow. Set its tool permission to request-review or strict, or choose another agent for the workflow.";
+
+/// The efforts `agy --help` lists for `--effort`.
+const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+
+/// The first Antigravity CLI that Chord has reason to take a hook's
+/// `force_ask` to hold in a mode that is not `strict`: its changelog for
+/// 1.5.24 fixes non-strict modes bypassing `force_ask` hooks. Nothing shows
+/// the hold asking in those modes on an older one.
+pub const ANTIGRAVITY_HOLDS_FROM: (u64, u64, u64) = (1, 5, 24);
 
 /// Antigravity CLI's modes, in the order its Shift+Tab goes through them.
 ///
@@ -89,10 +112,9 @@ pub const ANTIGRAVITY_NO_RUNS: &str = "Antigravity CLI cannot take part in a tea
 /// through the session's own settings, as `agentMode` `""`, the value the
 /// setting holds for it.
 ///
-/// The standings hold for the user's `toolPermission` setting left as it
-/// comes, `request-review`. Under `always-proceed`, `agy` 1.5.21 runs a
-/// command in Default without asking, so Default then asks no more than
-/// Auto does. Chord does not read that setting.
+/// These standings hold for the user's `toolPermission` setting left as it
+/// comes, `request-review`. The setting moves what each mode does, so
+/// [`modes_for`] gives the modes as they stand under the user's own.
 pub(crate) const ANTIGRAVITY_MODES: &[PermissionMode] = &[
     PermissionMode {
         asks_first: true,
@@ -102,6 +124,80 @@ pub(crate) const ANTIGRAVITY_MODES: &[PermissionMode] = &[
     plain_mode("auto", "Auto", 4, true, true),
     plain_mode("plan", "Plan", 0, true, false),
 ];
+
+/// The user's `toolPermission` setting of Antigravity CLI, which decides
+/// what each of its modes asks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ToolPermission {
+    /// Every call asks, Auto and Accept edits included.
+    Strict,
+    /// Nothing asks in any mode that can run commands. The three modes
+    /// stand one step below the top of the scale, which a mode a session
+    /// keeps never reaches.
+    AlwaysProceed,
+    /// A command that runs in the sandbox goes unasked, and an edit asks as
+    /// its mode says, so Accept edits asks for nothing it can run inside the
+    /// sandbox. The standings are those of a machine that has a sandbox;
+    /// what the setting does without one is not known here.
+    ProceedInSandbox,
+    /// The setting as `agy` ships it, which [`ANTIGRAVITY_MODES`] describes.
+    #[default]
+    RequestReview,
+}
+
+/// Default, Accept edits and Auto at one standing each, and Plan.
+const fn flat_modes(
+    default: u8,
+    accept_edits: u8,
+    auto: u8,
+    description: &'static str,
+) -> [PermissionMode; 4] {
+    [
+        PermissionMode {
+            asks_first: true,
+            description: Some(description),
+            ..plain_mode("default", "Default", default, true, true)
+        },
+        PermissionMode {
+            description: Some(description),
+            ..plain_mode("accept-edits", "Accept edits", accept_edits, true, true)
+        },
+        PermissionMode {
+            description: Some(description),
+            ..plain_mode("auto", "Auto", auto, true, true)
+        },
+        plain_mode("plan", "Plan", 0, true, false),
+    ]
+}
+
+static STRICT_MODES: [PermissionMode; 4] = flat_modes(
+    1,
+    1,
+    1,
+    "Your tool permission is strict, so every call asks in this mode.",
+);
+static ALWAYS_PROCEED_MODES: [PermissionMode; 4] = flat_modes(
+    4,
+    4,
+    4,
+    "Your tool permission is always-proceed, so nothing asks in this mode.",
+);
+static PROCEED_IN_SANDBOX_MODES: [PermissionMode; 4] = flat_modes(
+    1,
+    3,
+    4,
+    "Your tool permission is proceed-in-sandbox, so a command that runs in the sandbox goes unasked and an edit asks as this mode says.",
+);
+
+/// Antigravity CLI's modes as they stand under `permission`.
+pub fn modes_for(permission: ToolPermission) -> &'static [PermissionMode] {
+    match permission {
+        ToolPermission::Strict => &STRICT_MODES,
+        ToolPermission::AlwaysProceed => &ALWAYS_PROCEED_MODES,
+        ToolPermission::ProceedInSandbox => &PROCEED_IN_SANDBOX_MODES,
+        ToolPermission::RequestReview => ANTIGRAVITY_MODES,
+    }
+}
 
 /// What Antigravity CLI is and what Chord can do with it.
 ///
@@ -193,6 +289,7 @@ pub static ANTIGRAVITY_HARNESS: Harness = Harness {
         goes_on_from_notes: true,
         send_now: SendNow::Steers,
         heard: !cfg!(windows),
+        terminal_effort: true,
         ..Caps::NONE
     },
     modes: ANTIGRAVITY_MODES,
@@ -321,6 +418,29 @@ pub fn user_trusts(home: &Path, folder: &Path) -> bool {
         .any(|listed| wanted.contains(&resolve(Path::new(listed))))
 }
 
+/// The user's own `toolPermission`, as their settings file holds it:
+/// `request-review` where the file is missing, is not JSON or holds a value
+/// not known here. The file is only read.
+pub fn user_tool_permission(home: &Path) -> ToolPermission {
+    let Ok(text) = std::fs::read_to_string(user_settings_path(home)) else {
+        return ToolPermission::RequestReview;
+    };
+    let Ok(settings) =
+        serde_json::from_str::<serde_json::Value>(text.strip_prefix('\u{feff}').unwrap_or(&text))
+    else {
+        return ToolPermission::RequestReview;
+    };
+    match settings
+        .get("toolPermission")
+        .and_then(|value| value.as_str())
+    {
+        Some("strict") => ToolPermission::Strict,
+        Some("always-proceed") => ToolPermission::AlwaysProceed,
+        Some("proceed-in-sandbox") => ToolPermission::ProceedInSandbox,
+        _ => ToolPermission::RequestReview,
+    }
+}
+
 /// The mode `agy` starts a conversation in when none is named, by the
 /// user's own settings: their `agentMode`, the empty string standing for
 /// Default, and Auto where they hold none or there is no settings file,
@@ -382,6 +502,9 @@ impl Antigravity {
         if let Some(model) = ctx.model {
             args.push(format!("--model={model}"));
         }
+        if let Some(effort) = ctx.effort.filter(|effort| EFFORTS.contains(effort)) {
+            args.push(format!("--effort={effort}"));
+        }
         if let Some(prompt) = prompt {
             args.push(format!("--prompt-interactive={prompt}"));
         }
@@ -419,6 +542,7 @@ impl AgentAdapter for Antigravity {
     fn extras(&self, ctx: &ExtrasCtx) -> Result<Extras, String> {
         Ok(Extras::Antigravity(AntigravityExtras {
             trusted: ctx.home.is_some_and(|home| user_trusts(home, ctx.project)),
+            permission: ctx.home.map(user_tool_permission).unwrap_or_default(),
             ..AntigravityExtras::default()
         }))
     }
@@ -448,6 +572,20 @@ impl AgentAdapter for Antigravity {
         let Some(text) = ctx.instructions else {
             return Ok(());
         };
+        match extras.antigravity().permission {
+            ToolPermission::AlwaysProceed => return Err(ANTIGRAVITY_ALWAYS_PROCEEDS.into()),
+            ToolPermission::Strict => {}
+            _ => {
+                let version = ctx
+                    .env
+                    .and_then(|(project, vars)| agy_version(&self.detect(vars)?, project, vars));
+                if version.is_some_and(|version| {
+                    crate::version::older_than(&version, ANTIGRAVITY_HOLDS_FROM)
+                }) {
+                    return Err(ANTIGRAVITY_HOLD_TOO_OLD.into());
+                }
+            }
+        }
         let (None, Some(write)) = (ctx.server, ctx.write) else {
             return Err(ANTIGRAVITY_NO_TOOLS.into());
         };
@@ -482,6 +620,20 @@ impl AgentAdapter for Antigravity {
     fn limits(&self) -> Option<&'static dyn crate::limits::Reader> {
         Some(&crate::limits::ANTIGRAVITY_LIMITS)
     }
+}
+
+/// The version `agy --version` prints for the binary, None where it cannot
+/// be run in time or prints none.
+fn agy_version(binary: &Path, project: &Path, vars: &HashMap<String, String>) -> Option<String> {
+    let mut command = crate::adapter::process(binary, vars);
+    crate::adapter::prepare_process(&mut command, project, vars);
+    command
+        .arg("--version")
+        .stdout(std::process::Stdio::piped());
+    let (_, text) = crate::setup::run_until(&mut command, std::time::Duration::from_secs(5))?;
+    text.split_whitespace()
+        .find(|word| crate::version::numbers(word).is_some())
+        .map(str::to_string)
 }
 
 /// What a resumed conversation is first prompted with: a workflow's

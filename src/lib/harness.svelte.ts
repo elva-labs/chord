@@ -120,6 +120,7 @@ const UNDESCRIBED: HarnessCaps = {
   turnUsage: false,
   forgetsInstructions: false,
   drawsTurnBullets: false,
+  terminalEffort: false,
   quitPresses: 0,
   asksBeforeStart: false,
   coldAfterMinutes: null,
