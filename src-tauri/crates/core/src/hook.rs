@@ -4885,7 +4885,7 @@ mod tests {
             .join("hooks.json");
         let stop = format!("{}:stop:0:0", file.display());
         let before = format!(
-            "# mine\nmodel = \"o3\"\n\n[[hooks.Stop]]\n[[hooks.Stop.hooks]]\ntype = \"command\"\ncommand = \"echo user\"\n\n# the other one\n[hooks.state.\"/other/.codex/hooks.json:stop:0:0\"]\nenabled = false # off\n\n[hooks.state.\"{stop}\"]\nenabled = true # kept\ntrusted_hash = \"sha256:old\"\n\n[mcp_servers.other]\ncommand = \"other\"\n"
+            "# mine\nmodel = \"o3\"\n\n[[hooks.Stop]]\n[[hooks.Stop.hooks]]\ntype = \"command\"\ncommand = \"echo user\"\n\n# the other one\n[hooks.state.\"/other/.codex/hooks.json:stop:0:0\"]\nenabled = false # off\n\n[hooks.state.'{stop}']\nenabled = true # kept\ntrusted_hash = \"sha256:old\"\n\n[mcp_servers.other]\ncommand = \"other\"\n"
         );
         std::fs::write(&codex, &before).unwrap();
 
@@ -4943,9 +4943,15 @@ mod tests {
             ]
         );
         let text = std::fs::read_to_string(&codex).unwrap();
+        let tables: Vec<String> = text
+            .lines()
+            .filter_map(|line| line.strip_prefix("[hooks.state.")?.strip_suffix(']'))
+            .map(|key| key.parse::<toml_edit::Key>().unwrap().get().to_string())
+            .collect();
         for (place, _) in &trust {
             let key = format!("{}:{place}", file.display());
-            assert_eq!(text.matches(&key).count(), 1, "{key} in {text}");
+            let count = tables.iter().filter(|table| **table == key).count();
+            assert_eq!(count, 1, "{key} in {text}");
         }
     }
 
@@ -4963,9 +4969,9 @@ mod tests {
             Dirs::each(&[("codex", "~/codex-good")]),
         ];
         let none = HashMap::new();
-        let broken = home.join(".codex/config.toml");
-        let inline = home.join("codex-inline/config.toml");
-        let good = home.join("codex-good/config.toml");
+        let broken = home.join(".codex").join("config.toml");
+        let inline = home.join("codex-inline").join("config.toml");
+        let good = home.join("codex-good").join("config.toml");
         for (config, text) in [
             (&broken, "model = [[[\n"),
             (&inline, "hooks = { state = {} }\n"),
