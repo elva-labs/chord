@@ -22,6 +22,11 @@
 //! listed again whenever this machine's settings change, and once nothing
 //! differs the records are set up without asking.
 //!
+//! While the account store says the system is asleep, the runner runs no
+//! pass: it stamps local changes and waits to be woken, and looks again at
+//! least every minute. What was due is done in the first pass once the
+//! system wakes fully.
+//!
 //! A pass that ends with [`Error::NewKeys`] waits as any failed pass does;
 //! whoever fetches the account's new keys wakes the runner after.
 //!
@@ -318,7 +323,12 @@ impl Looping {
             };
             self.feed_owed |= feed;
             let now = self.time.now();
-            let wake_at = if now < self.retry_at {
+            let wake_at = if self.engine.store().asleep() {
+                if changed {
+                    let _ = self.engine.note_local(now);
+                }
+                None
+            } else if now < self.retry_at {
                 if changed {
                     // Stamping reaches only this machine.
                     let _ = self.engine.note_local(now);

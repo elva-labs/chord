@@ -157,6 +157,42 @@ fn a_failed_pass_is_tried_again_after_a_wait_that_grows() {
 }
 
 #[test]
+fn the_runner_reaches_the_account_only_once_the_system_is_awake() {
+    let world = World::new();
+    let a = world.machine(2);
+    let clock = Clock::at(T0);
+    let runner = runner(&world, &a, &clock);
+    running(&runner);
+    let read = runner.last_synced();
+    let b = world.machine(3).started(T0);
+    b.change(json!({"palette": "rose"}), T0 + 10);
+    b.engine.flush(T0 + 5_000, false).unwrap();
+    assert!(a.store.sleeping(Duration::from_secs(5)));
+    let puts = world.puts();
+
+    a.set(json!({"look": "terminal"}));
+    until("stamped", || {
+        a.state()
+            .mirror("look", "main")
+            .is_some_and(|mirror| mirror.pending.contains("look"))
+    });
+    clock.advance(FEED_EVERY_MS + DEBOUNCE_MS);
+    pass(&runner, || runner.focused(clock.now()));
+    pass(&runner, || runner.wake());
+    assert_eq!(runner.last_synced(), read, "the feed is not read");
+    assert_eq!(world.puts(), puts, "nothing is written");
+    assert_eq!(a.settings().palette, "teal");
+
+    a.store.awake();
+    runner.wake();
+    until("caught up", || a.settings().palette == "rose");
+    until("written", || {
+        value_of(&world.held("look"), "look") == json!("terminal")
+    });
+    until("read", || runner.last_synced() > read);
+}
+
+#[test]
 fn the_runner_waits_for_the_users_choice() {
     let world = World::new();
     let a = world.machine(2);

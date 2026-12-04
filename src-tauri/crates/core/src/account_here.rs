@@ -25,6 +25,12 @@
 //! on sign-out, when a new sign-in replaces it, and once it has stopped for
 //! good, as when the machine was removed or its sign-in ran out.
 //!
+//! The app says when the system is going to sleep and when it has woken
+//! fully. From the first until the second, no refresh starts and the runner
+//! runs no pass, and going to sleep waits, bounded, for a refresh under way
+//! to save. The window gaining focus also counts as a full wake. The app's
+//! end waits the same way, and no refresh starts after it begins.
+//!
 //! When the runner waits for keys of a newer epoch, the account's keys are
 //! asked for and the runner woken once the keyring holds that epoch. Until
 //! the client takes up a new epoch the overview says which one is wanted.
@@ -899,10 +905,44 @@ impl AccountHere {
 
     /// The app's window gained focus.
     pub fn focused(&self) {
+        if let Some(wiring) = self.inner.wiring.get() {
+            wiring.store.awake();
+        }
         if let Some(runner) = self.inner.runner() {
             runner.focused(self.inner.time.now());
         }
         self.inner.retry_keys(true);
+    }
+
+    /// The system is going to sleep: no refresh starts and the runner runs
+    /// no pass until [`woke`](Self::woke). Waits up to `within` for a
+    /// refresh under way to save, and answers whether nothing was left
+    /// holding the store. The sleep may go on either way.
+    pub fn sleeping(&self, within: Duration) -> bool {
+        match self.inner.wiring() {
+            Ok(wiring) => wiring.store.sleeping(within),
+            Err(_) => true,
+        }
+    }
+
+    /// The system woke fully, with a user at it: refreshes may start again
+    /// and the runner looks at what is due.
+    pub fn woke(&self) {
+        if let Some(wiring) = self.inner.wiring.get() {
+            wiring.store.awake();
+        }
+        if let Some(runner) = self.inner.runner() {
+            runner.wake();
+        }
+    }
+
+    /// The app is ending: no refresh starts from now, and a refresh under way
+    /// is given up to `within` to save. Answers whether it did.
+    pub fn ending(&self, within: Duration) -> bool {
+        match self.inner.wiring.get() {
+            Some(wiring) => wiring.store.sleeping(within),
+            None => true,
+        }
     }
 
     #[cfg(test)]

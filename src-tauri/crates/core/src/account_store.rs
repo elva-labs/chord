@@ -16,6 +16,15 @@
 //! Each call holds an exclusive lock on `account.lock` in the app's folder,
 //! so that calls from every store and every process run one at a time.
 //!
+//! The store also carries whether the system is asleep: from the moment it
+//! says it is going to sleep until it wakes fully, with a user at it. While
+//! it is, the sign-in starts no refresh and the sync runs no pass, so a
+//! refresh token is never spent in a wake too short to read the answer.
+//! [`AccountStore::sleeping`] sets it and waits, bounded, for a call under
+//! way to save; [`AccountStore::awake`] clears it. A store made by
+//! [`AccountStore::new`] has a flag of its own; the system's is one for the
+//! process.
+//!
 //! The items, under one service name:
 //!
 //! - `index`: the ids of the accounts with items here, and the one the
@@ -35,7 +44,9 @@ mod record;
 use std::fmt;
 use std::fs::File;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use zeroize::Zeroizing;
 
@@ -173,6 +184,8 @@ pub struct AccountStore {
 struct Shared {
     keychain: Mutex<Box<dyn Keychain>>,
     home: PathBuf,
+    /// The system is going to sleep, or has woken without a user at it.
+    asleep: AtomicBool,
 }
 
 /// The keychain, for the length of one call.
@@ -195,6 +208,7 @@ impl AccountStore {
             shared: Arc::new(Shared {
                 keychain: Mutex::new(Box::new(keychain)),
                 home: home.to_path_buf(),
+                asleep: AtomicBool::new(false),
             }),
         }
     }
@@ -216,6 +230,40 @@ impl AccountStore {
         let store = Self::new(keychain::SystemKeychain::new()?, &home);
         *system = Some(store.clone());
         Ok(store)
+    }
+
+    /// Whether the system is between going to sleep and waking fully.
+    pub fn asleep(&self) -> bool {
+        self.shared.asleep.load(Ordering::SeqCst)
+    }
+
+    /// The system is going to sleep: no refresh starts until
+    /// [`awake`](Self::awake). Waits up to `within` for a call holding the
+    /// store, such as a refresh whose answer is being read, to end and
+    /// save, and answers whether it did.
+    pub fn sleeping(&self, within: Duration) -> bool {
+        self.shared.asleep.store(true, Ordering::SeqCst);
+        self.settle(within)
+    }
+
+    /// The system woke fully, with a user at it.
+    pub fn awake(&self) {
+        self.shared.asleep.store(false, Ordering::SeqCst);
+    }
+
+    /// Waits up to `within` for every call holding the store, in this
+    /// process and others, to end, and answers whether they did. The store
+    /// is taken on a thread of its own, which goes on waiting after a
+    /// timeout and lets the store go as soon as it has it.
+    pub fn settle(&self, within: Duration) -> bool {
+        let (done, settled) = mpsc::channel();
+        let store = self.clone();
+        let taking = std::thread::Builder::new()
+            .name("account-settle".into())
+            .spawn(move || {
+                let _ = done.send(store.lock().is_ok());
+            });
+        taking.is_ok() && settled.recv_timeout(within).unwrap_or(false)
     }
 
     fn lock(&self) -> Result<Held<'_>, Error> {

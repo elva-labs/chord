@@ -17,6 +17,14 @@
 //! store locked against every thread and process, and decides from the
 //! record as it stands under the lock.
 //!
+//! A refresh that reads no answer is made once more at once, under the same
+//! lock and with the same token: the request may have reached the issuer
+//! and rotated the token with only the answer lost, and an issuer with a
+//! reuse leeway takes a spent refresh token again for a short while. While the
+//! store says the system is asleep no refresh starts, since a wake too short
+//! to read the answer would spend the token for nothing. Each attempt is
+//! written to a local log, which holds no token.
+//!
 //! The issuer's endpoints come from its discovery document, fetched once
 //! per [`Client`] and checked: it names the configured issuer, and every
 //! endpoint is on the issuer's origin.
@@ -38,6 +46,7 @@ pub mod http;
 mod discovery;
 mod loopback;
 mod oauth;
+pub(crate) mod refreshes;
 pub(crate) mod session;
 
 use std::fmt;
@@ -62,6 +71,9 @@ pub const DEFAULT_ISSUER: &str = "https://chord.elva.land/";
 /// The environment variable that names another issuer in a debug build. A
 /// release build ignores it.
 pub const ISSUER_VARIABLE: &str = "CHORD_ACCOUNT_ISSUER";
+
+/// Why no refresh was made while the system is asleep.
+const ASLEEP: &str = "the system is going to sleep";
 
 /// The client id Chord is registered under.
 pub const CLIENT_ID: &str = "chord-desktop";
@@ -94,7 +106,8 @@ pub enum Error {
     /// than this machine's loopback address.
     Address(String),
     /// The issuer could not be reached, did not answer in time, or sent more
-    /// than is read. Nothing kept was changed.
+    /// than is read, or no refresh was made because the system is asleep.
+    /// Nothing kept was changed.
     Network(String),
     /// The issuer answered with a status that carries no answer, such as a
     /// 5xx. Nothing kept was changed.
@@ -422,7 +435,18 @@ impl Client {
         }
         let refresh = copy(tokens.refresh());
         let held_device = oauth::device_of(tokens.access(), account.id()).ok();
-        match oauth::refresh(&*self.http, endpoints, &refresh) {
+        let home = self.store.home();
+        if self.store.asleep() {
+            refreshes::note(home, 1, refreshes::Outcome::Asleep);
+            return Err(Error::Network(ASLEEP.into()));
+        }
+        let mut answer = oauth::refresh(&*self.http, endpoints, &refresh);
+        refreshes::note(home, 1, refreshes::Outcome::Answered(&answer));
+        if matches!(answer, Err(Refusal::Network(_))) && !self.store.asleep() {
+            answer = oauth::refresh(&*self.http, endpoints, &refresh);
+            refreshes::note(home, 2, refreshes::Outcome::Answered(&answer));
+        }
+        match answer {
             Ok(TokenAnswer {
                 access,
                 refresh: rotated,

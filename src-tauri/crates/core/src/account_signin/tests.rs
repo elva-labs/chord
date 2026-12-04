@@ -57,6 +57,9 @@ struct Behaviour {
     access_claims: Map<String, Value>,
     refresh: RefreshAnswer,
     refresh_delay: Duration,
+    /// A spent refresh token is taken again, as within the issuer's reuse
+    /// leeway.
+    reuse_leeway: bool,
     /// The token answer's `expires_in`.
     expires_in: u64,
     /// The account the tokens are for.
@@ -73,6 +76,7 @@ impl Default for Behaviour {
             access_claims: Map::new(),
             refresh: RefreshAnswer::Rotate,
             refresh_delay: Duration::ZERO,
+            reuse_leeway: false,
             expires_in: 900,
             subject: account(),
         }
@@ -92,6 +96,7 @@ struct Seen {
     requests: HashMap<String, HashMap<String, String>>,
     codes: HashMap<String, Grant>,
     live_refresh: HashSet<String>,
+    spent_refresh: HashSet<String>,
     refreshes: usize,
     revoked: Vec<String>,
     issued: usize,
@@ -358,8 +363,15 @@ fn token(
                 RefreshAnswer::InvalidClient => return oauth_error(stream, "invalid_client"),
                 RefreshAnswer::Garbled => return respond(stream, 200, "", "{\"access_token\":"),
                 RefreshAnswer::Rotate => {
-                    // A refresh token is taken once.
-                    if !state.lock().unwrap().seen.live_refresh.remove(&presented) {
+                    // A refresh token is taken once, or again within the
+                    // leeway when the fake has one.
+                    let mut state = state.lock().unwrap();
+                    let leeway = state.behaviour.reuse_leeway;
+                    let seen = &mut state.seen;
+                    if seen.live_refresh.remove(&presented) {
+                        seen.spent_refresh.insert(presented);
+                    } else if !(leeway && seen.spent_refresh.contains(&presented)) {
+                        drop(state);
                         return oauth_error(stream, "invalid_grant");
                     }
                 }
@@ -1577,4 +1589,186 @@ fn signing_in_to_a_second_account_leaves_the_first_as_it_was() {
     assert!(left.key().is_some());
     assert_eq!(tokens_of(&left), first);
     assert!(machine.fake.seen(|seen| seen.revoked.is_empty()));
+}
+
+// A refresh around sleep and lost answers.
+
+/// The refresh token each request to the token endpoint carried.
+fn presented(request: &Request) -> String {
+    let body = request
+        .body
+        .as_deref()
+        .map(|b| b.to_vec())
+        .unwrap_or_default();
+    url::form_urlencoded::parse(&body)
+        .find(|(key, _)| key == "refresh_token")
+        .map(|(_, value)| value.into_owned())
+        .unwrap_or_default()
+}
+
+/// The refresh log's lines, as attempt and outcome.
+fn logged(machine: &Machine) -> Vec<(u64, String)> {
+    let text = std::fs::read_to_string(refreshes::path(machine.home.path())).unwrap_or_default();
+    text.lines()
+        .map(|line| {
+            let line: Value = serde_json::from_str(line).unwrap();
+            assert!(line["at"].as_u64().is_some_and(|at| at > 0));
+            (
+                line["attempt"].as_u64().unwrap(),
+                line["outcome"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn a_refresh_whose_answer_is_lost_is_made_again_at_once_with_the_same_token() {
+    let machine = Machine::new();
+    machine.signed_in(&machine.client());
+    machine.age_tokens();
+    machine.fake.set(|b| b.reuse_leeway = true);
+    let (_, spent, _) = tokens_of(&machine.kept().unwrap());
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let heard = sent.clone();
+    let client = machine.client_over(Intercept::new(move |request| {
+        if !request.url.ends_with("/connect/token") {
+            return None;
+        }
+        let mut sent = heard.lock().unwrap();
+        sent.push(presented(request));
+        if sent.len() > 1 {
+            return None;
+        }
+        // The issuer takes the token and rotates it; its answer is lost.
+        Ureq::new().send(request).unwrap();
+        Some(Err(Failure("connection reset".into())))
+    }));
+
+    let access = client.access_token().unwrap();
+
+    assert_eq!(*sent.lock().unwrap(), [spent.clone(), spent.clone()]);
+    assert_eq!(machine.fake.seen(|seen| seen.refreshes), 2);
+    let (kept_access, kept_refresh, _) = tokens_of(&machine.kept().unwrap());
+    assert_eq!(kept_access, *access);
+    assert_ne!(kept_refresh, spent);
+    assert_eq!(
+        logged(&machine),
+        [(1, "network".to_string()), (2, "rotated".to_string())]
+    );
+    let log = std::fs::read_to_string(refreshes::path(machine.home.path())).unwrap();
+    assert!(!log.contains(&spent) && !log.contains(&kept_refresh) && !log.contains(&*access));
+}
+
+#[test]
+fn a_refresh_is_made_again_once_only() {
+    let machine = Machine::new();
+    machine.signed_in(&machine.client());
+    machine.age_tokens();
+    let before = tokens_of(&machine.kept().unwrap());
+    let sent = Arc::new(Mutex::new(0));
+    let heard = sent.clone();
+    let client = machine.client_over(Intercept::new(move |request| {
+        request.url.ends_with("/connect/token").then(|| {
+            *heard.lock().unwrap() += 1;
+            Err(Failure("connection refused".into()))
+        })
+    }));
+
+    assert!(matches!(client.access_token(), Err(Error::Network(_))));
+
+    assert_eq!(*sent.lock().unwrap(), 2);
+    assert_eq!(tokens_of(&machine.kept().unwrap()), before);
+    assert_eq!(
+        logged(&machine),
+        [(1, "network".to_string()), (2, "network".to_string())]
+    );
+}
+
+#[test]
+fn a_refused_refresh_is_logged_and_not_made_again() {
+    let machine = Machine::new();
+    let client = machine.client();
+    machine.signed_in(&client);
+    machine.age_tokens();
+    client.access_token().unwrap();
+    machine.age_tokens();
+    machine
+        .fake
+        .set(|b| b.refresh = RefreshAnswer::InvalidGrant);
+
+    assert_eq!(client.access_token().unwrap_err(), Error::SignedOut);
+
+    assert_eq!(machine.fake.seen(|seen| seen.refreshes), 2);
+    assert_eq!(
+        logged(&machine),
+        [(1, "rotated".to_string()), (1, "invalid_grant".to_string())]
+    );
+}
+
+#[test]
+fn no_refresh_starts_while_the_system_is_asleep() {
+    let machine = Machine::new();
+    let client = machine.client();
+    machine.signed_in(&client);
+    machine.age_tokens();
+    let before = tokens_of(&machine.kept().unwrap());
+
+    assert!(client.store().sleeping(Duration::from_secs(5)));
+    assert!(matches!(client.access_token(), Err(Error::Network(_))));
+    assert_eq!(machine.fake.seen(|seen| seen.refreshes), 0);
+    assert_eq!(tokens_of(&machine.kept().unwrap()), before);
+    assert_eq!(logged(&machine), [(1, "asleep".to_string())]);
+
+    client.store().awake();
+    client.access_token().unwrap();
+    assert_eq!(machine.fake.seen(|seen| seen.refreshes), 1);
+}
+
+#[test]
+fn going_to_sleep_waits_for_a_refresh_under_way_to_save() {
+    let machine = Machine::new();
+    let client = machine.client();
+    machine.signed_in(&client);
+    machine.age_tokens();
+    let (_, spent, _) = tokens_of(&machine.kept().unwrap());
+    machine
+        .fake
+        .set(|b| b.refresh_delay = Duration::from_millis(500));
+    let refreshing = {
+        let client = client.clone();
+        thread::spawn(move || client.access_token().unwrap())
+    };
+    while machine.fake.seen(|seen| seen.refreshes) == 0 {
+        thread::sleep(Duration::from_millis(5));
+    }
+
+    assert!(client.store().sleeping(Duration::from_secs(10)));
+
+    // Read through a store of its own, which waits for no one in this
+    // process: the rotated token was saved before the sleep went ahead.
+    assert_ne!(tokens_of(&machine.kept().unwrap()).1, spent);
+    refreshing.join().unwrap();
+}
+
+#[test]
+fn going_to_sleep_waits_for_a_stuck_call_no_longer_than_it_is_given() {
+    let machine = Machine::new();
+    let client = machine.client();
+    machine.signed_in(&client);
+    machine.age_tokens();
+    machine
+        .fake
+        .set(|b| b.refresh_delay = Duration::from_secs(2));
+    let refreshing = {
+        let client = client.clone();
+        thread::spawn(move || client.access_token())
+    };
+    while machine.fake.seen(|seen| seen.refreshes) == 0 {
+        thread::sleep(Duration::from_millis(5));
+    }
+
+    let started = Instant::now();
+    assert!(!client.store().sleeping(Duration::from_millis(100)));
+    assert!(started.elapsed() < Duration::from_secs(1));
+    let _ = refreshing.join();
 }
