@@ -41,11 +41,15 @@ chord-core = { path = "crates/core", features = ["test-support"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", features = ["NSButton", "NSControl", "NSResponder", "NSView", "NSWindow", "NSImage", "NSBitmapImageRep", "NSImageRep", "NSGraphics", "NSEvent", "NSApplication", "NSGraphicsContext", "NSScreen", "NSPasteboard", "block2"] }
+objc2-app-kit = { version = "0.3", features = ["NSButton", "NSControl", "NSResponder", "NSView", "NSWindow", "NSImage", "NSBitmapImageRep", "NSImageRep", "NSGraphics", "NSEvent", "NSApplication", "NSGraphicsContext", "NSScreen", "NSPasteboard", "NSWorkspace", "block2"] }
 objc2-foundation = { version = "0.3", features = ["NSGeometry", "NSNotification", "NSOperation", "NSString", "NSArray", "NSError", "NSDictionary", "NSData", "NSValue", "NSBundle", "NSUserDefaults", "NSUserNotification", "block2"] }
 objc2-web-kit = { version = "0.3", features = ["WKWebView", "WKContentWorld", "WKFrameInfo", "WKSnapshotConfiguration", "objc2-app-kit", "block2"] }
 block2 = "0.6"
 objc2-local-authentication = { version = "0.3.2", features = ["LAContext", "block2"] }
+# The system's sleep, heard from the root power domain on a run loop of its
+# own, so a refresh of the account's tokens is not cut off by it.
+objc2-io-kit = { version = "0.3.2", default-features = false, features = ["std", "libc", "pwr_mgt"] }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFRunLoop"] }
 
 # The embedded browser's tabs are laid over the window's own webview in a
 # GTK layer of the app's own, and read their history from WebKitGTK.
