@@ -50,6 +50,9 @@ objc2-local-authentication = { version = "0.3.2", features = ["LAContext", "bloc
 # own, so a refresh of the account's tokens is not cut off by it.
 objc2-io-kit = { version = "0.3.2", default-features = false, features = ["std", "libc", "pwr_mgt"] }
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFRunLoop"] }
+# Whether the display is awake when the system has powered on, a full wake
+# that did not post the workspace's own.
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "libc", "CGDirectDisplay", "CGDisplayConfiguration"] }
 
 # The embedded browser's tabs are laid over the window's own webview in a
 # GTK layer of the app's own, and read their history from WebKitGTK.

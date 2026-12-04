@@ -12,13 +12,16 @@
 //! neither the windows nor the sleep for longer than [`SLEEP_WAIT`]. Every
 //! sleep, the lid's and a maintenance sleep's alike, sends "will sleep"
 //! first; the sleep waits for the answer. A full wake is the workspace's
-//! "did wake", which a maintenance wake does not post; the root domain's
-//! "has powered on" comes with both and is not used.
+//! "did wake" or "screens did wake", which a maintenance wake does not
+//! post, or the root domain's "has powered on" with the main display awake.
+//! "Has powered on" alone comes with both kinds of wake, and also after a
+//! sleep that was called off once "will sleep" was answered. The window
+//! gaining focus also counts as a full wake.
 //!
 //! On Linux and Windows the account is told of neither, so nothing holds a
-//! sleep for a refresh there. The window gaining focus counts as a full
-//! wake on every system.
+//! sleep for a refresh there.
 
+use std::io::Write;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -37,7 +40,10 @@ pub const QUIT_WAIT: Duration = Duration::from_secs(5);
 fn going_to_sleep(core: &Core) {
     if let Ok(account) = core.account() {
         if !account.sleeping(SLEEP_WAIT) {
-            eprintln!("account: a call to the account was still under way at sleep");
+            let _ = writeln!(
+                std::io::stderr(),
+                "account: a call to the account was still under way at sleep"
+            );
         }
     }
 }
@@ -76,12 +82,16 @@ mod mac {
     use std::sync::{Arc, OnceLock};
 
     use chord_core::Core;
-    use objc2_app_kit::{NSWorkspace, NSWorkspaceDidWakeNotification};
+    use objc2_app_kit::{
+        NSWorkspace, NSWorkspaceDidWakeNotification, NSWorkspaceScreensDidWakeNotification,
+    };
     use objc2_core_foundation::{kCFRunLoopDefaultMode, CFRunLoop};
+    use objc2_core_graphics::{CGDisplayIsAsleep, CGMainDisplayID};
     use objc2_foundation::NSNotification;
     use objc2_io_kit::{
-        io_object_t, io_service_t, kIOMessageCanSystemSleep, kIOMessageSystemWillSleep,
-        IOAllowPowerChange, IONotificationPort, IONotificationPortRef, IORegisterForSystemPower,
+        io_object_t, io_service_t, kIOMessageCanSystemSleep, kIOMessageSystemHasPoweredOn,
+        kIOMessageSystemWillSleep, IOAllowPowerChange, IONotificationPort, IONotificationPortRef,
+        IORegisterForSystemPower,
     };
 
     /// The core the notifications are for, set once.
@@ -104,19 +114,20 @@ mod mac {
                 super::woke(core);
             }
         });
-        // The workspace's own centre, which is where it posts the wake. The
-        // observation lasts as long as the app.
-        let token = unsafe {
-            NSWorkspace::sharedWorkspace()
-                .notificationCenter()
-                .addObserverForName_object_queue_usingBlock(
-                    Some(NSWorkspaceDidWakeNotification),
-                    None,
-                    None,
-                    &block,
-                )
-        };
-        std::mem::forget(token);
+        // The workspace's own centre, which is where it posts the wakes. The
+        // observations last as long as the app.
+        let centre = NSWorkspace::sharedWorkspace().notificationCenter();
+        for name in unsafe {
+            [
+                NSWorkspaceDidWakeNotification,
+                NSWorkspaceScreensDidWakeNotification,
+            ]
+        } {
+            let token = unsafe {
+                centre.addObserverForName_object_queue_usingBlock(Some(name), None, None, &block)
+            };
+            std::mem::forget(token);
+        }
     }
 
     /// Registers for the root domain's notifications and runs this thread's
@@ -145,21 +156,28 @@ mod mac {
 
     /// A message from the root power domain. "Can sleep" and "will sleep"
     /// must be answered; the first at once, the second once the account
-    /// has nothing left to save.
+    /// has nothing left to save. "Has powered on" is not answered. A panic
+    /// is caught here, short of IOKit, and the answer is given regardless.
     unsafe extern "C-unwind" fn heard(
         _refcon: *mut c_void,
         _service: io_service_t,
         message: u32,
         argument: *mut c_void,
     ) {
-        let root = ROOT.load(Ordering::SeqCst);
-        if message == kIOMessageCanSystemSleep {
-            IOAllowPowerChange(root, argument as isize);
-        } else if message == kIOMessageSystemWillSleep {
-            if let Some(core) = CORE.get() {
+        let _ = std::panic::catch_unwind(|| {
+            let Some(core) = CORE.get() else {
+                return;
+            };
+            if message == kIOMessageSystemWillSleep {
                 super::going_to_sleep(core);
+            } else if message == kIOMessageSystemHasPoweredOn
+                && !CGDisplayIsAsleep(CGMainDisplayID())
+            {
+                super::woke(core);
             }
-            IOAllowPowerChange(root, argument as isize);
+        });
+        if message == kIOMessageCanSystemSleep || message == kIOMessageSystemWillSleep {
+            IOAllowPowerChange(ROOT.load(Ordering::SeqCst), argument as isize);
         }
     }
 }
