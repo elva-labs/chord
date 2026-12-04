@@ -140,6 +140,7 @@ impl Bench {
             false,
             None,
             None,
+            false,
             None,
             self.wrap_up_at.take(),
         )?;

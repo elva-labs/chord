@@ -433,6 +433,10 @@ export interface IntegratedStartOptions {
   /** The team a lead session is started with, by name: the team's run
       begins before the first turn and its gates hold from then on. */
   team?: string;
+  /** The lead is started again leading `team`, as its row says: its run
+      goes on, an ended one holding again, and one no longer kept begins
+      with the team as in use. */
+  again?: boolean;
   /** For a session another started as one of its agents: the starter's
       token, the agent's title and the prompt it is started with. Where the
       starter is in a team's run, the session joins it, and an agent the
@@ -461,7 +465,14 @@ export interface IntegratedStarted {
   /** Whether the user's own figure for the agent wins over any given,
       where the core says. */
   compactsAsSet?: boolean;
+  /** Why a lead started again with its team leads none, where it does:
+      the team is no longer in use, no run of it is kept, or agents and
+      teams are switched off. */
+  ledNone?: LedNone;
 }
+
+/** Why a lead started again with its team leads none. */
+export type LedNone = "gone" | "notKept" | "off";
 
 /** Where `integratedTrust` records the user's yes. */
 export type IntegratedTrustOptions = Pick<

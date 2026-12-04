@@ -1304,4 +1304,25 @@ describe("a team's run", () => {
     close(gone.key);
     await vi.waitFor(() => expect(ended).toEqual([[A, gone.token]]));
   });
+
+  it("goes on when a row closed for good shares its token with a row still open", async () => {
+    const ended: [string, string][] = [];
+    const core = (window as unknown as { __CHORD_CORE__: Record<string, unknown> }).__CHORD_CORE__;
+    core.runEnd = async (project: string, token: string) => {
+      ended.push([project, token]);
+      return true;
+    };
+    setKind("claude-code", "integrated");
+    // A row that stopped, and the same session resumed beside it, which
+    // took up its token.
+    const stopped = create(A, null, "claude-code", null);
+    const goesOn = create(A, null, "claude-code", null);
+    const token = byKey(stopped.key)!.token;
+    byKey(goesOn.key)!.token = token;
+    close(stopped.key);
+    await settle();
+    expect(ended).toEqual([]);
+    close(goesOn.key);
+    await vi.waitFor(() => expect(ended).toEqual([[A, token]]));
+  });
 });

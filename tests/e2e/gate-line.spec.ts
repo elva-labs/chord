@@ -105,6 +105,56 @@ async function open(page: Page, lead?: string, settings: Record<string, unknown>
   return own;
 }
 
+test("a lead read to be in no run says nothing is held, and that its run ended only once it had one", async ({ page }) => {
+  const team = { name: "Ship with checks", members: [{ agent: "Reviewer" }], gates: [{ who: "Reviewer", when: "change" }] };
+  await installFakeCore(page, { open: [PROJECT], settings: { integrated: ["claude-code"], teams: [team] } });
+  await page.goto("/");
+  await page.getByTestId("start-agent").click();
+  await startNew(page);
+  await page.locator("[data-testid='more-chip']:visible").click();
+  await page.getByTestId("more-option").filter({ hasText: "Agent" }).click();
+  await page.getByTestId("agent-option").filter({ hasText: "Ship with checks" }).click();
+  await expect(page.locator("[data-testid='agent-chip']:visible")).toHaveText("Ship with checks");
+  const ended = page.getByTestId("gate-line-ended");
+  const why = page.getByTestId("gate-line-ended-why");
+  // A new lead nothing was said to has no run to speak of yet.
+  await expect(ended).toHaveCount(0);
+
+  // Spoken to with no run read, it claims nothing of the past.
+  await page.getByTestId("composer-input").fill("Add refresh tokens");
+  await page.keyboard.press("Enter");
+  await expect(why).toHaveText("The run of Ship with checks is not running, so nothing is held.");
+  await expect(page.getByTestId("gate-line")).toHaveCount(0);
+
+  // Once it has been read in its run, the run's end says it ended.
+  const own = await token(page);
+  const tell = (state: unknown) =>
+    page.evaluate(
+      ([own, state]) => {
+        const w = window as unknown as {
+          __runs?: Record<string, unknown>;
+          __runChanged: (changed: { lead: string }) => void;
+        };
+        w.__runs ??= {};
+        if (state === null) delete w.__runs[own];
+        else w.__runs[own] = state;
+        w.__runChanged({ lead: own });
+      },
+      [own, state] as const,
+    );
+  await tell(run(own, "Gates 1 of 2 · Reviewer has not reviewed the change"));
+  await expect(page.getByTestId("gate-line")).toBeVisible();
+  await expect(ended).toHaveCount(0);
+  await tell(null);
+  await expect(why).toHaveText(
+    "The run of Ship with checks has ended, so nothing is held. It holds again from this session's next start.",
+  );
+  await expect(page.getByTestId("gate-line")).toHaveCount(0);
+  const box = await ended.boundingBox();
+  const composer = await page.getByTestId("composer-input").boundingBox();
+  expect(box!.y + box!.height).toBeLessThanOrEqual(composer!.y);
+});
+
 test("shows the run's gates in one line, and each gate's standing behind it", async ({ page }) => {
   await open(page);
   await expect(page.getByTestId("gate-line-count")).toHaveText("1 of 2");
@@ -550,6 +600,7 @@ test("offers to end the run from a member when its lead has no row", async ({ pa
   // It asks first; Escape leaves the run as it was.
   const ask = page.getByTestId("gate-end-ask");
   await expect(ask).toContainText("End this run?");
+  await expect(ask).toContainText("It holds again if its lead is started again.");
   await expect(page.getByTestId("gate-end-confirm")).toBeFocused();
   await page.keyboard.press("Escape");
   await expect(ask).toHaveCount(0);

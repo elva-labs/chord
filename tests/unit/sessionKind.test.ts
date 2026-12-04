@@ -149,7 +149,9 @@ describe("a session's kind", () => {
 
   it("is told to whatever stops an integrated session when its row is closed", () => {
     const stopped: string[] = [];
-    onIntegratedClose((session) => stopped.push(session.key));
+    onIntegratedClose((session) => {
+      stopped.push(session.key);
+    });
     const terminal = create(PROJECT, null, "claude-code");
     const integrated = create(PROJECT, null, "claude-code", null, null, null, null, undefined, "integrated");
     close(terminal.key);

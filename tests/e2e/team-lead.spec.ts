@@ -90,13 +90,14 @@ test("keeps the team for the run once something is said", async ({ page }) => {
   for (const start of await starts(page)) expect(start.options?.team && start.options?.joining).toBeFalsy();
 
   // After a reload the session is taken up again: the chip still shows
-  // the team, and the start that resumes it names none, so the run the
-  // core holds carries on with the team as it began.
+  // the team, and the start that resumes it leads the team again, so the
+  // run the core holds goes on with the team as it began, an ended one
+  // holding again.
   await page.reload();
   await expect(chip(page, "agent")).toHaveText("Ship with checks");
   await expect(chip(page, "agent")).toBeDisabled();
   await expect.poll(async () => (await starts(page)).at(-1)?.options?.session).toBeTruthy();
-  for (const start of await starts(page)) expect(start.options?.team).toBeUndefined();
+  expect((await starts(page)).at(-1)?.options).toMatchObject({ team: "Ship with checks", again: true });
 });
 
 test("a team that does not start only leads without reading only", async ({ page }) => {

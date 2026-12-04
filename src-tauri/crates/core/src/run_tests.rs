@@ -1852,6 +1852,30 @@ fn an_ended_run_holds_nothing_and_its_lead_started_again_with_the_team_reopens_i
 }
 
 #[test]
+fn a_lead_rejoined_keeps_its_run_reopens_an_ended_one_and_begins_none() {
+    let (home, _dir) = started("rejoin", QUICK_FIX, &[("dev", "Developer", false)]);
+    waived(home.path(), 1, "Checked it myself.").unwrap();
+    // A run that goes on keeps its waivers.
+    assert_eq!(rejoin(home.path(), "lead").unwrap(), Rejoined::Kept);
+    let runs = Runs::open(home.path()).unwrap();
+    assert_eq!(runs.waivers("lead").unwrap().len(), 1);
+    assert!(end(home.path(), "lead").unwrap());
+    // A lead with no run kept rejoins nothing, and nothing is begun.
+    assert_eq!(rejoin(home.path(), "stranger").unwrap(), Rejoined::NotKept);
+    assert!(state(home.path(), "stranger").unwrap().is_none());
+    assert_eq!(rejoin(home.path(), " ").unwrap(), Rejoined::NotKept);
+    assert_eq!(rejoin(home.path(), "lead").unwrap(), Rejoined::Reopened);
+    let state = state(home.path(), "lead").unwrap().unwrap();
+    assert_eq!(state.run.team.name, QUICK_FIX);
+    assert_eq!(runs.members("lead").unwrap().len(), 1);
+    assert!(
+        runs.waivers("lead").unwrap().is_empty(),
+        "a reopened run holds again without the waivers it had"
+    );
+    assert_eq!(runs.lead_of("dev").unwrap().as_deref(), Some("lead"));
+}
+
+#[test]
 fn a_start_as_its_leads_run_ends_joins_no_run() {
     let (home, dir) = started("join-ended", QUICK_FIX, &[]);
     assert!(end(home.path(), "lead").unwrap());

@@ -911,6 +911,20 @@ pub struct Started {
     /// Where the session was started to compact, where the core knows.
     #[serde(flatten)]
     pub compaction: Option<Compaction>,
+    /// Why a lead started again with its team leads none, where it does.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub led_none: Option<LedNone>,
+}
+
+/// Why a lead started again with the team its row says leads none: the
+/// team is no longer in use, no run of it is kept, or agents and teams are
+/// switched off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LedNone {
+    Gone,
+    NotKept,
+    Off,
 }
 
 /// Where a session was started to compact: the context, in tokens, its
@@ -3302,6 +3316,12 @@ impl Sessions {
             .ok_or_else(|| "no such session".to_string())
     }
 
+    /// Whether a session is here and not being stopped.
+    pub fn running(&self, id: &str) -> bool {
+        self.get(id)
+            .is_ok_and(|live| !live.stopping.load(Ordering::SeqCst))
+    }
+
     /// Whether a session is still here: it goes when its process ends.
     pub fn holds(&self, id: &str) -> bool {
         self.inner.lock().expect("sessions lock").contains_key(id)
@@ -3374,6 +3394,7 @@ pub fn start(
         id: id.clone(),
         session_id: launch.session.map(str::to_string),
         compaction: None,
+        led_none: None,
     };
     on_start(&started);
     let (lines, queued) = mpsc::channel::<Line>();

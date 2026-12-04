@@ -45,6 +45,7 @@ import {
   type IntegratedImage,
   type IntegratedState,
   type Joining,
+  type LedNone,
   type PermissionChoice,
   type SignInOutcome,
 } from "$lib/core";
@@ -814,25 +815,26 @@ function joiningOf(key: string, starting: Session): { joining?: Joining } {
   return { joining: { by, agent: agent.title, ...(starting.prompt ? { brief: starting.prompt } : {}) } };
 }
 
-/** What a start tells the core of the run it is in: the team it leads on
-    the run's first start, which the core holds for the run from there by
-    the lead's token, else the run it joins as another's agent. Never both,
-    and no team while agents are switched off. */
-function runOfStart(key: string, link: Link, starting: Session): { team?: string; joining?: Joining } {
+/** What a start tells the core of the run it is in: the team it leads,
+    which begins the run on its first start and engages it again on every
+    later one, an ended run's too, so a row that says it leads a team
+    always runs as its lead; else the run it joins as another's agent.
+    Never both, and no team while agents are switched off. */
+function runOfStart(
+  key: string,
+  link: Link,
+  starting: Session,
+): { team?: string; again?: boolean; joining?: Joining } {
   if (starting.team === null) return joiningOf(key, starting);
   if (!switches.agents) return {};
-  return starting.resumedFrom === null && link.conversation.untouched ? { team: starting.team } : {};
+  const first = starting.resumedFrom === null && link.conversation.untouched;
+  return first ? { team: starting.team } : { team: starting.team, again: true };
 }
 
 /** Asks the core to start the agent behind a row, as the row is now and
     told what it is told, and takes the run up once it is. */
 async function begin(key: string, link: Link, starting: Session, told: Told) {
-  if (starting.team !== null && !switches.agents && starting.resumedFrom === null && link.conversation.untouched)
-    link.conversation.apply({
-      type: "notice",
-      level: "info",
-      message: `Started without the team ${starting.team}: agents and teams are switched off.`,
-    });
+  if (starting.team !== null && !switches.agents) startedWithout(link, starting.team, "off");
   link.ranOn = { agent: starting.agent, told: toldText(told.instructions, told.startOnly), team: starting.team };
   link.granted = [];
   settleAutoResume(key);
@@ -888,6 +890,7 @@ async function begin(key: string, link: Link, starting: Session, told: Told) {
     return;
   }
   link.handle = started.id;
+  if (started.ledNone !== undefined) ledNone(row, link, started.ledNone);
   link.ranWith = { compactAt: started.compactAt, compactsAsSet: started.compactsAsSet };
   heardRanWith(hostOf(row.project), link.ranWith);
   byHandle.set(started.id, key);
@@ -915,6 +918,31 @@ async function begin(key: string, link: Link, starting: Session, told: Told) {
     link.prompted = true;
     send(key, row.prompt, [], starterOf(key) ?? pluginMarkFor(key));
   }
+}
+
+/** Says in the conversation that a lead's start leads none of its team,
+    and why: on every such start. */
+function startedWithout(link: Link, team: string, why: LedNone) {
+  const words =
+    why === "off"
+      ? "agents and teams are switched off"
+      : why === "gone"
+        ? "it is no longer in use"
+        : "its run is no longer kept";
+  link.conversation.apply({ type: "notice", level: "info", message: `Started without the team ${team}: ${words}.` });
+}
+
+/** A lead started again leads none of its team, as the core answered. A
+    team gone, or a run no longer kept, leaves the row leading none from
+    now on; agents switched off leave it the team for when they are on. */
+function ledNone(row: Session, link: Link, why: LedNone) {
+  const team = row.team;
+  if (team === null) return;
+  startedWithout(link, team, why);
+  if (why === "off") return;
+  row.team = null;
+  if (link.ranOn !== null) link.ranOn = { ...link.ranOn, team: null };
+  keepToken(row);
 }
 
 function startFailed(key: string, link: Link, error: unknown) {
@@ -1042,7 +1070,7 @@ async function restart(key: string, session: Session, link: Link) {
   link.handle = null;
   byHandle.delete(handle);
   stopped.add(handle);
-  core()
+  const stopping = core()
     .integratedStop(handle)
     .catch(() => {});
   link.conversation.restarted(session.model, sameAgent);
@@ -1060,7 +1088,12 @@ async function restart(key: string, session: Session, link: Link) {
     // The core holds a team's run by its lead's token until it ends, and
     // tells a start under that token it leads the team: a run that led a
     // team and starts again leading none ends the team's run first.
-    if (link.ranOn?.team != null && session.team === null) await core().runEnd(session.project, session.token);
+    // The core keeps the run of a lead it still runs, so the end waits
+    // for the stop.
+    if (link.ranOn?.team != null && session.team === null) {
+      await stopping;
+      await core().runEnd(session.project, session.token);
+    }
     await begin(key, link, session, toldFor(session));
   } catch (error) {
     startFailed(key, link, error);
@@ -3093,8 +3126,9 @@ onAgentsSwitched((on) => {
   }
 });
 
-/** The row is closed: its agent is stopped, and its last words let go. */
-function stop(session: Session) {
+/** The row is closed: its agent is stopped, and its last words let go.
+    Settles once the core has the stop, or could not be asked. */
+async function stop(session: Session): Promise<void> {
   const link = links.get(session.key);
   cancelSignIn(session.key);
   links.delete(session.key);
@@ -3106,9 +3140,11 @@ function stop(session: Session) {
   const handle = link.handle;
   byHandle.delete(handle);
   stopped.add(handle);
-  core()
+  await core()
     .integratedStop(handle)
-    .catch(() => stopped.delete(handle));
+    .catch(() => {
+      stopped.delete(handle);
+    });
 }
 
 onIntegratedClose(stop);

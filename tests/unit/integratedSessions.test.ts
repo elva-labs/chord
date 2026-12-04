@@ -13,6 +13,7 @@ import {
   goOnAfterLimit,
   goOnIfCold,
   handleOf,
+  lead,
   interrupt,
   lastWords,
   launch,
@@ -597,6 +598,23 @@ describe("a row at rest whose conversation went cold and large", () => {
     const sent = fake.calls.filter((call) => call.method === "send").at(-1) as { text: string };
     expect(sent.text).toBe("BRIEFING\n\n/rename ARM64 Containers");
     expect(wentOn(row.key)).toMatchObject({ briefing: null, spoken: true });
+  });
+
+  it("starts a lead that goes on from its notes again as its team's lead", async () => {
+    const judged = judging();
+    const row = create(PROJECT, null, "claude-code", null, null, null, null, undefined, "integrated");
+    await launch(row.key);
+    lead(row.key, "Quick fix");
+    await settled();
+    const handle = handleOf(row.key)!;
+    fake.emit(handle, { type: "context", used: 400_000, size: 1_000_000 });
+    await settled();
+    const going = goOnIfCold(row.key, Date.now(), true);
+    judged(COLD);
+    expect(await going).toBe(true);
+    expect(handleOf(row.key)).not.toBe(handle);
+    const starts = fake.calls.filter((call) => call.method === "start");
+    expect(starts.at(-1)).toMatchObject({ options: { session: undefined, team: "Quick fix", again: true } });
   });
 
   it("starts no Codex run at rest again when a limit resets", async () => {
@@ -5178,5 +5196,119 @@ describe("a harness the window knows by its description alone", () => {
     await launch(two.key);
     expect(byKey(two.key)!.model).toBeNull();
     expect(byKey(two.key)!.runsOn).toBe("claude-sonnet-5-5");
+  });
+});
+
+describe("a team's lead", () => {
+  const starts = () => fake.calls.flatMap((call) => (call.method === "start" ? [call.options] : []));
+
+  it("begins its team's run on its first start", async () => {
+    const { session } = await started();
+    lead(session.key, "Quick fix");
+    await settled();
+    expect(byKey(session.key)!.team).toBe("Quick fix");
+    expect(starts().at(-1)).toMatchObject({ team: "Quick fix", token: session.token });
+    expect(starts().at(-1)!.again).toBeUndefined();
+  });
+
+  it("taken up again with its token, starts again as its team's lead so an ended run holds again", async () => {
+    sessions.tokens["lead-conversation"] = { token: "lead-token", project: PROJECT, team: "Quick fix" };
+    const { session } = await started({ resumedFrom: "lead-conversation" });
+    expect(session.token).toBe("lead-token");
+    expect(session.team).toBe("Quick fix");
+    expect(starts().at(-1)).toMatchObject({ token: "lead-token", team: "Quick fix", again: true });
+  });
+
+  it("taken up again under a token not kept for it, starts leading no team", async () => {
+    sessions.tokens["lead-conversation"] = { token: "lead-token", project: PROJECT };
+    const { session } = await started({ resumedFrom: "lead-conversation" });
+    expect(session.team).toBeNull();
+    expect(starts().at(-1)!.team).toBeUndefined();
+    expect(starts().at(-1)!.again).toBeUndefined();
+  });
+
+  it("starts again leading no team while agents are switched off, and says so on every start", async () => {
+    sessions.tokens["lead-conversation"] = { token: "lead-token", project: PROJECT, team: "Quick fix" };
+    try {
+      setAgentsOn(false);
+      const { key, handle } = await started({ resumedFrom: "lead-conversation" });
+      expect(starts().at(-1)!.team).toBeUndefined();
+      fake.end(handle, true);
+      await settled();
+      await resume(key);
+      await settled();
+      expect(starts().at(-1)!.team).toBeUndefined();
+      expect(notesOf(key).filter((text) => text === OFF)).toHaveLength(2);
+      // The row keeps the team, for when agents are on again.
+      expect(byKey(key)!.team).toBe("Quick fix");
+    } finally {
+      setAgentsOn(true);
+    }
+  });
+
+  const OFF = "Started without the team Quick fix: agents and teams are switched off.";
+  const notesOf = (key: string) => conversationOf(key).entries.flatMap((entry) => (entry.kind === "note" ? [entry.text] : []));
+  /** Has the core answer every start that it led none, and why. */
+  function ledNone(why: string) {
+    const core = (window as unknown as { __CHORD_CORE__: Record<string, unknown> }).__CHORD_CORE__;
+    core.integratedStart = async (start: Parameters<FakeIntegrated["start"]>[0]) => ({ ...fake.start(start), ledNone: why });
+  }
+
+  it("leads none once the core says its team is gone, says so, and stops naming the team", async () => {
+    sessions.tokens["lead-conversation"] = { token: "lead-token", project: PROJECT, team: "Quick fix" };
+    ledNone("gone");
+    const { key, handle } = await started({ resumedFrom: "lead-conversation" });
+    expect(notesOf(key)).toContain("Started without the team Quick fix: it is no longer in use.");
+    expect(byKey(key)!.team).toBeNull();
+    expect(sessions.tokens[byKey(key)!.id!]?.team).toBeUndefined();
+    // Its next start leads none and says nothing more of the team.
+    fake.end(handle, true);
+    await settled();
+    await resume(key);
+    await settled();
+    expect(starts().at(-1)!.team).toBeUndefined();
+    expect(notesOf(key).filter((text) => text.startsWith("Started without the team"))).toHaveLength(1);
+  });
+
+  it("says so on every start the core leads none for a run no longer kept, or agents off", async () => {
+    sessions.tokens["lead-conversation"] = { token: "lead-token", project: PROJECT, team: "Quick fix" };
+    ledNone("off");
+    const { key, handle } = await started({ resumedFrom: "lead-conversation" });
+    expect(notesOf(key)).toEqual([OFF]);
+    expect(byKey(key)!.team).toBe("Quick fix");
+    fake.end(handle, true);
+    await settled();
+    ledNone("notKept");
+    await resume(key);
+    await settled();
+    expect(starts().at(-1)).toMatchObject({ team: "Quick fix", again: true });
+    expect(notesOf(key)).toEqual([OFF, "Started without the team Quick fix: its run is no longer kept."]);
+    expect(byKey(key)!.team).toBeNull();
+  });
+
+  it("closed for good, ends its run only once the core has its stop", async () => {
+    const { session } = await started();
+    lead(session.key, "Quick fix");
+    await settled();
+    const core = (window as unknown as { __CHORD_CORE__: Record<string, unknown> }).__CHORD_CORE__;
+    const order: string[] = [];
+    let stopped: () => void = () => {};
+    core.integratedStop = (id: string) =>
+      new Promise<void>((resolve) => {
+        order.push("stop");
+        stopped = () => {
+          fake.stop(id);
+          resolve();
+        };
+      });
+    core.runEnd = async () => {
+      order.push("runEnd");
+      return true;
+    };
+    close(session.key);
+    await settled();
+    expect(order).toEqual(["stop"]);
+    stopped();
+    await vi.waitFor(() => expect(order).toEqual(["stop", "runEnd"]));
   });
 });
