@@ -15,26 +15,37 @@
     openSetUp,
     removeMachine,
     said,
+    showKey,
     setPart,
     signIn,
     signOut,
     updateChord,
   } from "$lib/chordAccount.svelte";
-  import type { AccountMachine, AccountSyncPart } from "$lib/core";
+  import { core, type AccountMachine, type AccountSyncPart } from "$lib/core";
   import Switch from "./Switch.svelte";
   import AccountGlyph from "./AccountGlyph.svelte";
   import AccountPicture from "./AccountPicture.svelte";
   import AccountWaitingList from "./AccountWaitingList.svelte";
   import AccountRequests from "./AccountRequests.svelte";
   import AccountKeyGroup from "./AccountKeyGroup.svelte";
+  import AccountYourData from "./AccountYourData.svelte";
+  import {
+    askEverywhere,
+    cancelEverywhere,
+    deletedRead,
+    leaving,
+    signOutEverywhere,
+  } from "$lib/accountLeaving.svelte";
   import { KIND_NAMES, pluginName } from "$lib/accountChanges";
 
   /**
    * The Settings page of the Chord account: the account card, the
    * machines asking to join, the changes from other machines waiting for a
    * yes, what syncs, the names merged from two machines, the account's
-   * machines and the account key. Signed out it is the
-   * card alone, with the way to sign in. A state with more to it than a
+   * machines with signing every one out, the account key, and the
+   * account's data with its export and deletion, then the links to the
+   * account's terms and privacy page. Signed out it is the card alone,
+   * with the way to sign in, and after a deletion a line saying so. A state with more to it than a
    * line, such as a sign-in that ran out, opens under the card with its
    * way out, unless a row further down already says it. Sign out and
    * removing a machine each ask first, in the row they start from. A call
@@ -80,7 +91,31 @@
   onDestroy(() => {
     chordAccount.signOutAsked = false;
     chordAccount.keyNotKept = false;
+    cancelEverywhere();
+    deletedRead();
   });
+
+  /** The question before signing every machine out, by how many there are. */
+  function everywhereQuestion(): string {
+    const count = chordAccount.machines?.length ?? 0;
+    if (count === 1) return "Sign out this machine?";
+    if (count > 1) return `Sign out all ${count} machines?`;
+    return "Sign out every machine?";
+  }
+
+  /** Opens one of the account's own pages in the system's browser. */
+  function openPage(event: MouseEvent, page: "terms" | "privacy") {
+    event.preventDefault();
+    void core()
+      .openUrl(`${overview.pages}${page}`)
+      .catch(() => {});
+  }
+
+  /** Shows the account key further down, before signing every machine out. */
+  async function keyFirst() {
+    if (!(await showKey())) return;
+    document.querySelector('[data-testid="account-key"]')?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }
 
   function machineName(machine: AccountMachine): string {
     return machine.label ?? "Unnamed machine";
@@ -92,6 +127,10 @@
   }
 
   let machines = $derived(chordAccount.machines ?? []);
+  /** Signed out everywhere, the card says to sign in again, and the steps
+      that need the account wait until then. */
+  let live = $derived(overview.signedIn && overview.signedOutEverywhere === null);
+  let everywhereOpen = $derived(leaving.everywhereAsked || leaving.everywhereUnknown);
 </script>
 
 <section data-testid="settings-chord-account">
@@ -243,6 +282,27 @@
       <p class="s-after bad" role="alert" data-testid="chord-account-error">{cardError}</p>
     {/if}
   </div>
+
+  {#if !overview.signedIn && leaving.deleted}
+    <div class="s-grp">
+      <div class="s-card">
+        <div class="s-row" data-testid="chord-account-deleted">
+          <span class="who">
+            <span class="ok"><AccountGlyph name="check" size={14} /></span>
+            <span class="s-name"
+              ><span>Your Chord account is deleted</span><small
+                >Everything stored on it is removed. This machine is signed out, and its settings and sessions stay as
+                they are.</small
+              ></span
+            >
+          </span>
+          <div class="s-ctl">
+            <button class="s-quiet" onclick={deletedRead} data-testid="chord-account-deleted-ok">OK</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  {/if}
 
   {#if overview.signedIn}
     <AccountRequests {now} />
@@ -439,8 +499,59 @@
         {#if chordAccount.machines === null}
           <div class="s-empty" data-testid="machines-reading">Reading the machines</div>
         {/if}
+        {#if live}
+          <div class="s-row" data-testid="account-everywhere">
+            <span class="s-name"
+              ><span>Sign out everywhere</span><small>Signs out every machine, this one too.</small></span
+            >
+            <div class="s-ctl">
+              <button
+                class="s-btn"
+                onclick={askEverywhere}
+                disabled={everywhereOpen || leaving.everywhereBusy}
+                data-testid="account-everywhere-open">Sign out everywhere</button
+              >
+            </div>
+          </div>
+          {#if everywhereOpen}
+            <div class="s-inset" data-testid="account-everywhere-ask" data-unknown={leaving.everywhereUnknown ? "true" : null}>
+              {#if leaving.everywhereUnknown}
+                <p data-testid="account-everywhere-unknown">
+                  <b>No answer came.</b> It is not known whether every machine was signed out. Nothing changed on this
+                  machine and syncing goes on. Try again to find out.
+                </p>
+              {:else}
+                <p>
+                  <b>{everywhereQuestion()}</b> Nothing is removed from any of them. With no machine left to approve from,
+                  the first one you sign in on again will ask for your account key, so make sure you have it.
+                </p>
+              {/if}
+              <div class="s-line">
+                {#if overview.keys === "held" && !leaving.everywhereUnknown}
+                  <button
+                    class="s-btn first"
+                    onclick={() => void keyFirst()}
+                    disabled={chordAccount.shownKey !== null || chordAccount.keyAsk !== null}
+                    data-testid="account-everywhere-key">Show my key first</button
+                  >
+                {/if}
+                <span class="push"></span>
+                <button class="s-btn" onclick={cancelEverywhere} data-testid="account-everywhere-cancel">Cancel</button>
+                <button
+                  class="s-btn danger"
+                  onclick={() => void signOutEverywhere()}
+                  disabled={leaving.everywhereBusy}
+                  data-testid="account-everywhere-confirm"
+                  >{leaving.everywhereUnknown ? "Try again" : "Sign out everywhere"}</button
+                >
+              </div>
+            </div>
+          {/if}
+        {/if}
       </div>
-      {#if chordAccount.machinesError !== null}
+      {#if leaving.everywhereError !== null}
+        <p class="s-after bad" role="alert" data-testid="account-everywhere-error">{leaving.everywhereError}</p>
+      {:else if chordAccount.machinesError !== null}
         <p class="s-after bad" data-testid="machines-error">{chordAccount.machinesError}</p>
       {/if}
     </div>
@@ -449,6 +560,19 @@
   {#if overview.signedIn && overview.keys === "held"}
     <AccountKeyGroup {now} />
   {/if}
+
+  {#if live}
+    <AccountYourData />
+  {/if}
+
+  <p class="s-after pages" data-testid="chord-account-pages">
+    <a href="{overview.pages}terms" onclick={(event) => openPage(event, "terms")} data-testid="chord-account-terms"
+      >Terms</a
+    >
+    <a href="{overview.pages}privacy" onclick={(event) => openPage(event, "privacy")} data-testid="chord-account-privacy"
+      >Privacy</a
+    >
+  </p>
 </section>
 
 <style>
@@ -478,6 +602,32 @@
 
   .gap {
     margin-left: 7px;
+  }
+
+  .ok {
+    display: inline-flex;
+    flex: none;
+    color: var(--add);
+  }
+
+  .push {
+    flex: 1;
+  }
+
+  .pages {
+    display: flex;
+    gap: 14px;
+    margin-top: -6px;
+  }
+
+  .pages a {
+    color: var(--ink-3);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+
+  .pages a:hover {
+    color: var(--ink-2);
   }
 
   .state {

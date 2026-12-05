@@ -11,6 +11,7 @@ import {
   revealItemInDir,
 } from "@tauri-apps/plugin-opener";
 import { playChime } from "$lib/chime";
+import { ACCOUNT_PAGES } from "$lib/accountPages";
 
 /**
  * The one place the frontend talks to the Rust core.
@@ -2296,8 +2297,7 @@ export interface NotesKept {
 /** The event the core tells a new account overview by. */
 export const ACCOUNT_CHANGED = "account_changed";
 
-/** Where the account's own pages are when the core has not said. */
-export const ACCOUNT_PAGES = "https://chord.elva.land/";
+export { ACCOUNT_PAGES };
 
 /** Whether the Chord account's keys are held on this machine. `notHere`
     is an account set up on another machine and not on this one; `none` an

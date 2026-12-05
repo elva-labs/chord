@@ -1,5 +1,5 @@
+import { ACCOUNT_PAGES } from "$lib/accountPages";
 import {
-  ACCOUNT_PAGES,
   core,
   type AccountAnswer,
   type AccountKeyRefused,
