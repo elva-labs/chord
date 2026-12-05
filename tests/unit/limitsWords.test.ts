@@ -49,6 +49,9 @@ describe("the words for each failure", () => {
     expect(failureWords(AGY_ID, AGY, failed("signedOut"), null)).toBe(
       "Antigravity CLI is not signed in. Run agy in a terminal to sign in.",
     );
+    expect(failureWords(AGY_ID, AGY, failed("noPlan"), null)).toBe(
+      "This account has no plan limits to show. A login with an API key or a cloud provider has none. Run agy in a terminal to sign in.",
+    );
     expect(failureWords(AGY_ID, AGY, failed("noFolder"), "~/.gemini")).toBe(
       "Nobody has signed in to Antigravity CLI with this account yet. Its folder, ~/.gemini, is not there.",
     );

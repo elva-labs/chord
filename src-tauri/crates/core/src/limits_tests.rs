@@ -1022,6 +1022,80 @@ fn a_late_report_adds_the_windows_the_held_one_lacks_and_moves_none() {
 }
 
 #[test]
+fn a_plan_only_report_sets_and_updates_the_plan_without_moving_figures() {
+    let clock = Clock::new();
+    let home = Scratch::new("limits-plan-only");
+    let file = home.join(".chord").join(LIMITS_FILE);
+    let store = limits(&clock, Some(file.clone()));
+    // Plan arrives before the first usage read (as from Antigravity ACP).
+    store.heard(
+        "antigravity",
+        Path::new(DIR),
+        &json!({
+            "type": "limits",
+            "agent": "antigravity",
+            "plan": "Google AI Pro",
+            "windows": [],
+            "readAt": null,
+            "takenAt": 0,
+        }),
+    );
+    // Usage read arrives with windows and no plan; it inherits the plan.
+    store.poll("antigravity", Path::new(DIR), true, || {
+        Ok(Event::Limits {
+            agent: "antigravity".into(),
+            plan: None,
+            windows: vec![window(LimitKind::Session, None, 20.0)],
+            read_at: Some(T0),
+            taken_at: T0,
+        })
+    });
+    assert!(matches!(
+        store.held("antigravity", Path::new(DIR)),
+        Some(Event::Limits {
+            plan: Some(ref plan),
+            read_at: Some(T0),
+            taken_at: T0,
+            ref windows,
+            ..
+        }) if plan == "Google AI Pro" && windows.len() == 1
+    ));
+
+    // A later plan-only report updates the plan without changing timestamps
+    // or windows, and persists the updated plan.
+    store.heard(
+        "antigravity",
+        Path::new(DIR),
+        &json!({
+            "type": "limits",
+            "agent": "antigravity",
+            "plan": "Google AI Ultra",
+            "windows": [],
+            "readAt": null,
+            "takenAt": 0,
+        }),
+    );
+    assert!(matches!(
+        store.held("antigravity", Path::new(DIR)),
+        Some(Event::Limits {
+            plan: Some(ref plan),
+            read_at: Some(T0),
+            taken_at: T0,
+            ref windows,
+            ..
+        }) if plan == "Google AI Ultra" && windows.len() == 1
+    ));
+    let reloaded = limits(&clock, Some(file));
+    assert!(matches!(
+        reloaded.held("antigravity", Path::new(DIR)),
+        Some(Event::Limits {
+            plan: Some(ref plan),
+            ..
+        }) if plan == "Google AI Ultra"
+    ));
+}
+
+#[test]
 fn the_last_full_read_of_each_account_is_kept_across_a_restart() {
     let clock = Clock::new();
     let home = Scratch::new("limits-kept");
@@ -1138,7 +1212,7 @@ const AGY_FIGURES: &str = r#"{"status":"SUCCESS","command":{"name":"usage","data
 fn agy_stand_in() -> (Scratch, HashMap<String, String>) {
     stand_in(
         "agy",
-        "#!/bin/sh\nhere=\"$(dirname \"$0\")\"\necho started >> \"$here/starts\"\ncat > /dev/null\ncat \"$here/answer\"\necho\n",
+        "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 1.5.24; exit 0; fi\nhere=\"$(dirname \"$0\")\"\necho started >> \"$here/starts\"\ncat > /dev/null\ncat \"$here/answer\"\necho\n",
         None,
     )
 }
