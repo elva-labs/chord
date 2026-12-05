@@ -82,6 +82,8 @@ describe("the harnesses the core describes", () => {
 
   it("are what the fake core answers with, as the core's own test has them", () => {
     expect(fakeIntegrated().harnesses()).toEqual(described);
+    for (const id of HARNESSES) expect(capsOf(id).carries).toBe(false);
+    expect(capsOf("unknown").carries).toBe(false);
   });
 
   it("take a harness only the core knows into every list and label", () => {

@@ -36,6 +36,7 @@ export const NO_CAPS: HarnessCaps = {
   asksBeforeStart: false,
   coldAfterMinutes: null,
   startedColdAfterMinutes: null,
+  carries: false,
 };
 
 /** A harness the window has never heard of, as a core might describe it:

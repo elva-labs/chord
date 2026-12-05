@@ -115,6 +115,8 @@ export interface HarnessCaps {
   /** The same for a conversation another session started, where that one
       keeps its cache for less long, or null where it does not. */
   startedColdAfterMinutes: number | null;
+  /** Its conversations can be carried to another machine and continued there. */
+  carries: boolean;
 }
 
 /** A harness as the core describes it: every list and label naming a

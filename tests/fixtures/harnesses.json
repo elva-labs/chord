@@ -41,7 +41,8 @@
       "quitPresses": 5,
       "asksBeforeStart": false,
       "coldAfterMinutes": 58,
-      "startedColdAfterMinutes": 4
+      "startedColdAfterMinutes": 4,
+      "carries": false
     },
     "modes": [
       {
@@ -148,7 +149,8 @@
       "quitPresses": 0,
       "asksBeforeStart": true,
       "coldAfterMinutes": 58,
-      "startedColdAfterMinutes": null
+      "startedColdAfterMinutes": null,
+      "carries": false
     },
     "modes": [
       {
@@ -238,7 +240,8 @@
       "quitPresses": 0,
       "asksBeforeStart": false,
       "coldAfterMinutes": null,
-      "startedColdAfterMinutes": null
+      "startedColdAfterMinutes": null,
+      "carries": false
     },
     "modes": [
       {

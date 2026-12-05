@@ -58,6 +58,7 @@ pub mod antigravity_models;
 pub mod antigravity_pty;
 pub mod api;
 pub mod browser;
+pub mod carry;
 pub mod chats;
 pub mod claude_history;
 pub mod claude_stream;
