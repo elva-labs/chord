@@ -130,7 +130,8 @@ back. A harness whose adapter gives no reader, or an id no adapter has,
 lists no past sessions, has no titles from its records and no history, is
 taken up whole, is never held, and cannot go back, rather than an error.
 Only Claude Code holds a conversation at a point, and Claude Code and
-Codex give their terminal turns to the usage log; a reader leaves out what its harness does not keep.
+Codex give their terminal turns to the usage log; a reader leaves out
+what its harness does not keep.
 
 The installed agents a session can be started as are read the same way, by
 a reader of the harness's own agents that its adapter gives, harness by
