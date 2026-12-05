@@ -4,18 +4,20 @@
  *
  * Mermaid lays a diagram out in a frame of its own, never in the window,
  * one frame for each document drawn, removed once its diagrams are done.
- * The frame is sandboxed with scripts allowed and nothing else, and its
- * document carries a policy that loads nothing: no network, no files,
- * images and fonts only from `data:` addresses. Scripts run there only
- * when they carry the frame's nonce, a fresh random value each time: the
- * frame's own, and Mermaid's code, which reaches it as text in a message
- * and is run as a script the frame makes. An image shape, an image in a
+ * The frame loads its document from an address the app serves it at, so
+ * it takes no policy from the window. It is sandboxed with scripts allowed
+ * and nothing else, and its document carries a policy that loads nothing:
+ * no network, no files, images and fonts only from `data:` addresses.
+ * Scripts run there only when they carry the frame's nonce, a fresh random
+ * value each time: the frame's own, and Mermaid's code, which reaches it
+ * as text in a message and is run as a script the frame makes. An image shape, an image in a
  * label, a style's `url()` or an `@import` a diagram names is asked for
  * there and goes nowhere.
  *
  * That policy does not cover the frame navigating itself. The window's
- * does: its `frame-src 'none'` stops a frame navigating anywhere, the
- * frame's own start included. A diagram's text also never becomes markup
+ * does: its `frame-src` lets a frame load only what the app serves, where
+ * an address names a document by a random token and a page's file comes
+ * with a policy that runs and loads nothing. A diagram's text also never becomes markup
  * or script there: Mermaid's strict mode makes labels text, and only
  * scripts with the nonce run.
  *
@@ -27,6 +29,7 @@
  */
 
 import type { MermaidConfig } from "mermaid";
+import { serveFrame } from "$lib/pageFrame";
 import { resolvedTheme } from "$lib/theme.svelte";
 
 /** What a frame's document may load: nothing but `data:` images and
@@ -101,6 +104,7 @@ export function diagrams() {
     element: HTMLIFrameElement;
     ready: Promise<Window>;
     listen: (e: MessageEvent) => void;
+    forget: () => void;
   } | null = null;
   const waiting = new Map<number, (drawn: Drawn) => void>();
   let count = 0;
@@ -109,7 +113,9 @@ export function diagrams() {
     if (made !== null) return made.ready;
     const element = document.createElement("iframe");
     let listen: (e: MessageEvent) => void = () => {};
+    let fail: () => void = () => {};
     const ready = new Promise<Window>((resolve, reject) => {
+      fail = () => reject(new Error("Diagrams could not be drawn"));
       listen = (e: MessageEvent) => {
         const inside = element.contentWindow;
         if (inside === null || e.source !== inside) return;
@@ -138,10 +144,18 @@ export function diagrams() {
     // Laid out, for Mermaid measures its labels, but never seen.
     element.style.cssText =
       "position:fixed;left:-10000px;top:0;width:1200px;height:800px;border:0;visibility:hidden;pointer-events:none";
-    element.srcdoc = frameDocument(freshNonce());
+    const forget = serveFrame(
+      frameDocument(freshNonce()),
+      (address) => (element.src = address),
+      () => {
+        // The next diagram asks for a frame afresh.
+        close();
+        fail();
+      },
+    );
     window.addEventListener("message", listen);
     document.body.append(element);
-    made = { element, ready, listen };
+    made = { element, ready, listen, forget };
     return ready;
   }
 
@@ -178,6 +192,7 @@ export function diagrams() {
   function close() {
     if (made === null) return;
     window.removeEventListener("message", made.listen);
+    made.forget();
     made.element.remove();
     made = null;
     waiting.clear();

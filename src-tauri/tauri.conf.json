@@ -23,8 +23,7 @@
       }
     ],
     "security": {
-      "csp": { "frame-src": "'none'" },
-      "dangerousDisableAssetCspModification": true
+      "csp": null
     }
   },
   "bundle": {

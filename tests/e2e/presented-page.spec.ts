@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { PROJECT, installFakeCore } from "./fake";
+import { FRAME_ROOT, PROJECT, installFakeCore } from "./fake";
 
 /**
  * A presented HTML page loads the files in its own folder and nothing
@@ -55,6 +55,7 @@ async function serve(page: Page) {
   const asked = { files: [] as string[], remote: [] as string[], shotWidth: 1600 };
   await page.route("http://chord-page.localhost/**", (route) => {
     const url = route.request().url();
+    if (url.startsWith(FRAME_ROOT)) return route.fallback();
     asked.files.push(url);
     const file = DRAWN.exec(url)?.[2];
     if (file === SHOT) return route.fulfill({ contentType: "image/svg+xml", body: shotSvg(asked.shotWidth) });

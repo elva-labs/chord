@@ -1,5 +1,6 @@
 <script lang="ts">
   import { typeWhole } from "$lib/conductor.svelte";
+  import { pagePolicy, serveFrame } from "$lib/pageFrame";
   import { contextFor, leftPage, type PluginPage, pluginViews, send, showAsked, spendAct } from "$lib/pluginView.svelte";
   import { activeSession, typed } from "$lib/sessions.svelte";
   import { showPlace } from "$lib/show.svelte";
@@ -9,7 +10,9 @@
 
   /**
    * A plugin's page, in a frame of its own: scripts may run, but with no
-   * origin, no storage, no navigation of the window and no forms. The frame
+   * origin, no storage, no navigation of the window and no forms. It is
+   * held to a presented page's policy with no folder of its own, so it
+   * loads nothing from the network or from files. The frame
    * takes the page's height, which the page reports through the bridge put
    * in front of it.
    *
@@ -44,7 +47,24 @@
   const BRIDGE =
     '<script>(function(){var handler=null,target=null,onTarget=null,onContext=null;window.workbench={context:null,open:function(path,from,to,note){parent.postMessage({workbench:"open",path:path,from:from,to:to,note:note===undefined?null:note},"*")},agent:function(text){parent.postMessage({workbench:"agent",text:text},"*")},send:function(payload){parent.postMessage({workbench:"send",payload:payload},"*")},onData:function(fn){handler=fn},onTarget:function(fn){onTarget=fn;if(target!==null)fn(target)},onContext:function(fn){onContext=fn;if(window.workbench.context!==null)fn(window.workbench.context)},show:function(session){parent.postMessage({workbench:"show",session:session},"*")}};addEventListener("message",function(e){var m=e.data;if(m&&m.workbench==="data"&&handler)handler(m.data);if(m&&m.workbench==="target"){target=m.target;if(onTarget)onTarget(target)}if(m&&m.workbench==="context"){var c=m.context,s=document.documentElement.style;window.workbench.context=c;for(var k in c.tokens)s.setProperty("--workbench-"+k,c.tokens[k]);var y=document.getElementById("workbench-clear");if(m.clear){if(!y){y=document.createElement("style");y.id="workbench-clear";document.documentElement.appendChild(y)}y.textContent=":root{color-scheme:"+c.scheme+"!important;background:transparent!important}html body{background:transparent!important}"}else if(y)y.remove();if(onContext)onContext(c)}});function h(){var c=document.body?document.body.children:[],m=0;for(var i=0;i<c.length;i++){var b=c[i].getBoundingClientRect().bottom;if(b>m)m=b}return m>0?m+16:document.documentElement.scrollHeight}function r(){parent.postMessage({workbenchHeight:h()},"*")}addEventListener("load",r);if(window.ResizeObserver&&document.documentElement)new ResizeObserver(r).observe(document.documentElement);setTimeout(r,0)})()<\/script>';
 
+  /** What goes in front of the page: its policy, then the bridge. */
+  const PRELUDE = `<meta http-equiv="Content-Security-Policy" content="${pagePolicy(null)}">` + BRIDGE;
+
   let frame: HTMLIFrameElement;
+  /** Where the frame loads the page from, and the page it is. */
+  let served = $state<{ address: string; html: string } | null>(null);
+  /** Whether the app could not serve the page to its frame. */
+  let failed = $state(false);
+
+  $effect(() => {
+    const html = page.html;
+    failed = false;
+    return serveFrame(
+      PRELUDE + html,
+      (address) => (served = { address, html }),
+      () => (failed = true),
+    );
+  });
   let height = $state(360);
   /** The page the frame has loaded, which is when it can be messaged. */
   let loaded = $state<string | null>(null);
@@ -166,22 +186,32 @@
   });
 </script>
 
+{#if failed}
+  <p class="failed" data-testid="plugin-page-failed">This page could not be drawn</p>
+{/if}
 <iframe
   bind:this={frame}
-  srcdoc={BRIDGE + page.html}
+  src={served?.address}
   sandbox="allow-scripts"
   title={page.plugin}
   onload={() => {
-    loaded = page.html;
+    loaded = served?.html ?? null;
     loads += 1;
   }}
   onblur={() => leftPage(page.key, page.project)}
   class:waiting={loaded === null}
   style:height="{height}px"
+  hidden={failed}
   data-testid="plugin-page"
 ></iframe>
 
 <style>
+  .failed {
+    margin: 0;
+    font-size: 12.5px;
+    color: var(--ink-3);
+  }
+
   /* The frame is painted in the canvas colour of the scheme it inherits, the
      same scheme the page inside reads as prefers-color-scheme. A strip the
      frame gains before the page repaints, while a column moves, is then the

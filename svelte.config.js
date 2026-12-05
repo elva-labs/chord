@@ -4,6 +4,7 @@
 // See: https://v2.tauri.app/start/frontend/sveltekit/ for more info
 import adapter from "@sveltejs/adapter-static";
 import { vitePreprocess } from "@sveltejs/vite-plugin-svelte";
+import { windowPolicy } from "./window-policy.js";
 
 /** @type {import('@sveltejs/kit').Config} */
 const config = {
@@ -12,6 +13,7 @@ const config = {
     adapter: adapter({
       fallback: "index.html",
     }),
+    csp: { mode: "hash", directives: windowPolicy },
   },
 };
 

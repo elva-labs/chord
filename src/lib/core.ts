@@ -3013,6 +3013,11 @@ export interface Core {
       path from the document. Refused unless it is an image in the project
       and no hidden file. */
   readDocumentImage(root: string, document: string, file: string): Promise<Media>;
+  /** An image on the web a Markdown document names, fetched by the core
+      once the user loaded it, since the window loads none from the web
+      itself. Rejects with why when it could not be fetched or is not an
+      image. */
+  fetchWebImage(address: string): Promise<Media>;
   /** How big a file is, and whether it is a folder, read where it is. */
   fileInfo(path: string): Promise<FileInfo>;
   /** The address an HTML page's relative references resolve against:
@@ -3022,6 +3027,12 @@ export interface Core {
   /** What a file a page names beside it is, or rejects with why the page
       may not load it. `file` is relative to the page's folder, decoded. */
   checkPageFile(page: string, file: string): Promise<{ mime: string; size: number }>;
+  /** The address a frame of the window's loads `html` from, served by the
+      app with a policy that holds it to no network. A document loaded
+      from there takes no policy from the window. */
+  pageFrame(html: string): Promise<string>;
+  /** Lets the document at an address `pageFrame` gave go. */
+  forgetPageFrame(address: string): Promise<void>;
   onDiffRequest(handler: (request: DiffRequest) => void): Promise<() => void>;
   onTerminalRequest(
     handler: (request: TerminalRequest) => void,
@@ -3727,10 +3738,13 @@ const tauriCore: Core = {
   mediaGone: (files) => invoke<boolean[]>("media_gone", { files }),
   readDocumentImage: (root, document, file) =>
     invoke<Media>("read_document_image", { root, document, file }),
+  fetchWebImage: (address) => invoke<Media>("fetch_web_image", { address }),
   fileInfo: (path) => invoke<FileInfo>("file_info", { path }),
   pageFilesBase: (page) => invoke<string>("page_files_base", { page }),
   checkPageFile: (page, file) =>
     invoke<{ mime: string; size: number }>("check_page_file", { page, file }),
+  pageFrame: (html) => invoke<string>("page_frame", { html }),
+  forgetPageFrame: (address) => invoke<void>("forget_page_frame", { address }),
   async onDiffRequest(handler) {
     return listen<DiffRequest>("diff_request", (event) =>
       handler(event.payload),
@@ -4257,6 +4271,9 @@ const detachedCore: Core = {
   async readDocumentImage() {
     throw new Error("no core");
   },
+  async fetchWebImage() {
+    throw new Error("no core");
+  },
   async fileInfo() {
     throw new Error("no core");
   },
@@ -4266,6 +4283,10 @@ const detachedCore: Core = {
   async checkPageFile() {
     throw new Error("no core");
   },
+  async pageFrame() {
+    throw new Error("no core");
+  },
+  async forgetPageFrame() {},
   async onDiffRequest() {
     return () => {};
   },

@@ -28,9 +28,13 @@ it does for the first page that asks. Before any test runs, the tier loads
 the app once and waits for its panes, so no test's first wait includes that
 compile.
 
-The dev server sends the window's content security policy, read from the
-app's configuration, so the browser tier runs under it as a packaged window
-does.
+The dev server sends the window's content security policy, the one the
+packaged window carries, so the browser tier runs under it. The fake core
+serves the documents of the window's frames from addresses of their own, as
+the app does, under the policy the app holds every frame to. Without Tauri
+naming the platform, the dev server's policy names the app's scheme in the
+forms of every platform, so the browser tier and a probe build both load
+their frames.
 
 A change of shape may wait a frame or two before its columns set off, and
 frames can be far apart in a headless browser, so a test never takes a grid
@@ -225,8 +229,10 @@ there. See [browser](browser.md) for what a tab's placement follows.
 
 Two environment variables drive it. `CHORD_PROBE_STEPS` names a file of
 steps to run, one per line: `resize:<width>x<height>` resizes the window,
-`evalin:<label>:<script>` runs `script` in the child webview `label` names,
-and anything else runs as a script in the main webview. `CHORD_PROBE_REPORT`
+`evalin:<label>:<script>` runs `script` in the webview `label` names,
+and anything else runs as a script in the main webview. A script runs as a
+function body, with no `eval`, which the window's policy refuses, and what
+it returns is reported. `CHORD_PROBE_REPORT`
 names where the report goes, defaulting to a file in the system's temp
 directory; it is written as JSON, a step's own result beside the frames
 found after it, and echoed to stderr too.

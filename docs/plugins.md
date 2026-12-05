@@ -767,7 +767,10 @@ when it has none of the three.
 A plugin's view is a page it sends, written out or read from a file in its
 own directory, shown in the changes pane's viewer in a frame sandboxed as a presented page's is: scripts run,
 but the frame has no origin, no storage and no way at the window or the
-machine. A bridge passes a fixed set of messages between the frame and the
+machine. It is held to the policy a presented page is, with no folder of
+its own: a page loads nothing from the network or from files, and carries
+its own scripts, styles, fonts and images, the last two as `data:` or
+`blob:` addresses. A bridge passes a fixed set of messages between the frame and the
 plugin, through the app: data from the plugin to the page, and from the
 page a request to open a file at lines, to put text in the agent's prompt,
 or a message for the plugin. The page reaches nothing else. A page opened

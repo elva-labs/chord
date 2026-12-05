@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { installFakeCore, PROJECT, type GitFixture } from "./fake";
+import { FRAME_ROOT, installFakeCore, PROJECT, type GitFixture } from "./fake";
 
 /**
  * A Markdown document drawn in the viewer fetches an image from the web
@@ -41,19 +41,23 @@ const REPORT = [
 ].join("\n");
 
 /** Every request the page sends anywhere but the dev server, each
-    answered with a pixel. Read where it reaches the network: Chromium also
-    reports a request a frame's policy blocked before it was sent. */
-async function watch(page: Page): Promise<string[]> {
+    answered with a pixel, and every image the core fetched for the window.
+    Read where it reaches the network: Chromium also reports a request a
+    frame's policy blocked before it was sent. */
+async function watch(page: Page): Promise<() => Promise<string[]>> {
   const origin = new URL(test.info().project.use.baseURL!).origin;
-  const fetched: string[] = [];
+  const sent: string[] = [];
   await page.route(
-    (url) => url.origin !== origin,
+    (url) => url.origin !== origin && !url.href.startsWith(FRAME_ROOT),
     (route) => {
-      fetched.push(route.request().url());
+      sent.push(route.request().url());
       return route.fulfill({ status: 200, contentType: "image/png", body: PIXEL });
     },
   );
-  return fetched;
+  return async () => [
+    ...sent,
+    ...(await page.evaluate(() => (window as unknown as { __webFetches?: string[] }).__webFetches ?? [])),
+  ];
 }
 
 /** Diagrams that name the web: by a directive's font, an image shape
@@ -112,7 +116,7 @@ test("fetches an image from the web only once the user loads it", async ({ page 
   );
   await expect(document.locator("img")).toHaveCount(0);
   await settle(page);
-  expect(fetched).toEqual([]);
+  expect(await fetched()).toEqual([]);
 
   // The place says where the image is from and shows its address whole,
   // inside the document's width.
@@ -136,10 +140,12 @@ test("fetches an image from the web only once the user loads it", async ({ page 
   const image = document.getByAltText("chart");
   await expect(image).toHaveJSProperty("complete", true);
   await expect(image).toHaveJSProperty("naturalWidth", 1);
+  // Drawn from what the core fetched: the window loads nothing from the web.
+  await expect(image).toHaveAttribute("src", /^data:image\/png;base64,/);
   await expect(held).toHaveCount(2);
   await expect(held.first().getByRole("button", { name: "Load the image from other.example" })).toBeFocused();
   await settle(page);
-  expect(fetched).toEqual([CHART]);
+  expect(await fetched()).toEqual([CHART]);
 
   // The document changes on disk and is drawn again: the image loaded
   // stays, and a new address waits.
@@ -159,7 +165,7 @@ test("fetches an image from the web only once the user loads it", async ({ page 
   await expect(held.last().locator("code.held-address")).toHaveText(NEW);
   await expect(document.getByAltText("chart")).toHaveJSProperty("naturalWidth", 1);
   await settle(page);
-  expect(fetched.filter((url) => url !== CHART)).toEqual([]);
+  expect((await fetched()).filter((url) => url !== CHART)).toEqual([]);
 
   // Load all, from the keyboard, loads every image still held and leaves
   // the keyboard on the document.
@@ -171,7 +177,7 @@ test("fetches an image from the web only once the user loads it", async ({ page 
   await expect(page.getByTestId("held-all")).toHaveCount(0);
   for (const alt of ["chart", "logo", "shot", "new"])
     await expect(document.getByAltText(alt)).toHaveJSProperty("naturalWidth", 1);
-  expect([...new Set(fetched)].sort()).toEqual([CHART, LOGO, NEW, SHOT].sort());
+  expect([...new Set(await fetched())].sort()).toEqual([CHART, LOGO, NEW, SHOT].sort());
 });
 
 test("holds a document's images again once the view has shown another file", async ({ page }) => {
@@ -194,7 +200,7 @@ test("holds a document's images again once the view has shown another file", asy
   await expect(page.getByTestId("held-load-all")).toBeVisible();
   await expect(document.locator("img")).toHaveCount(0);
   await settle(page);
-  expect([...new Set(fetched)].sort()).toEqual([CHART, LOGO, SHOT].sort());
+  expect([...new Set(await fetched())].sort()).toEqual([CHART, LOGO, SHOT].sort());
 });
 
 test("loads nothing a held image's HTML could reach some other way", async ({ page }) => {
@@ -218,7 +224,7 @@ test("loads nothing a held image's HTML could reach some other way", async ({ pa
   await expect(document.getByRole("heading", { name: "Routes" })).toBeVisible();
   await expect(document.getByTestId("held-image")).toHaveCount(1);
   await settle(page);
-  expect(fetched).toEqual([]);
+  expect(await fetched()).toEqual([]);
 });
 
 test("draws a diagram in a document that names the web as a picture, and fetches nothing", async ({
@@ -243,7 +249,7 @@ test("draws a diagram in a document that names the web as a picture, and fetches
   // The frame they were laid out in is gone once they are drawn.
   await expect(page.getByTestId("diagram-frame")).toHaveCount(0);
   await settle(page);
-  expect(fetched).toEqual([]);
+  expect(await fetched()).toEqual([]);
 });
 
 test("draws a diagram file that names the web as a picture, and fetches nothing", async ({ page }) => {
@@ -271,5 +277,5 @@ test("draws a diagram file that names the web as a picture, and fetches nothing"
   expect(svgs[3]).toContain("plain");
   await expect(page.getByTestId("diagram-frame")).toHaveCount(0);
   await settle(page);
-  expect(fetched).toEqual([]);
+  expect(await fetched()).toEqual([]);
 });

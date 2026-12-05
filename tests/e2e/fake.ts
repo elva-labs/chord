@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { expect, type Page } from "@playwright/test";
 import { fakeIntegrated, type FakeIntegrated } from "../fakeIntegrated";
 
@@ -107,6 +108,22 @@ export const WITH_WORKFLOW = {
 /** Where the fake keeps the settings file the core would keep, in the
     page's storage so a reload finds it the way a restart finds the file. */
 export const SETTINGS_FILE = "fake.settings";
+
+/** Where the app serves frames' documents on Windows, the form the fake
+    core gives. */
+export const FRAME_ROOT = "http://chord-page.localhost/frame/";
+
+/** The policy the app holds every frame's document to, from the file the
+    app reads it from, with the scheme as Windows takes it. */
+export const FRAME_POLICY = readFileSync(new URL("../../src-tauri/frame-policy.txt", import.meta.url), "utf8")
+  .split("\n")
+  .filter((line) => line.trim() !== "")
+  .map((line) => line.replaceAll("PAGES", "http://chord-page.localhost"))
+  .join("; ");
+
+/** What the app answers a frame with whose document it no longer keeps. */
+const FRAME_GONE = `<!doctype html><script>parent.postMessage({workbenchFrameGone:location.href},"*")</script>`;
+const FRAME_GONE_POLICY = "default-src 'none'; script-src 'unsafe-inline'; sandbox allow-scripts";
 /** Where the fake keeps the user's stylesheet the same way. */
 export const STYLES_FILE = "fake.userStyles";
 
@@ -229,6 +246,17 @@ export async function backgroundAtRest(page: Page) {
   await expect(page.locator(":root")).toHaveAttribute("data-background-rested", "");
 }
 
+/** The pages that serve frames' documents already: a test may install the
+    fake core on a page more than once. */
+/** Each page's frame documents, by token. */
+const framed = new WeakMap<Page, Map<string, string>>();
+
+/** Lets every frame document the fake keeps for `page` go, as the app does
+    with the oldest once it keeps too many. */
+export function forgetFrameDocuments(page: Page) {
+  framed.get(page)?.clear();
+}
+
 export async function installFakeCore(
   page: Page,
   options: {
@@ -300,6 +328,32 @@ export async function installFakeCore(
     }[];
   } = {},
 ) {
+  // Frames' documents, served as the app serves them: from an address of
+  // their own, so a frame takes no policy from the window. A spec that
+  // routes these addresses itself falls back to this for a frame's.
+  if (!framed.has(page)) {
+    const frames = new Map<string, string>();
+    framed.set(page, frames);
+    await page.exposeBinding("__frameDocument", (_source, id: string, html: string) => {
+      frames.set(id, html);
+    });
+    await page.route(`${FRAME_ROOT}*`, (route) => {
+      const html = frames.get(route.request().url().slice(FRAME_ROOT.length));
+      return html === undefined
+        ? route.fulfill({
+            status: 404,
+            contentType: "text/html; charset=utf-8",
+            headers: { "Content-Security-Policy": FRAME_GONE_POLICY },
+            body: FRAME_GONE,
+          })
+        : route.fulfill({
+            contentType: "text/html; charset=utf-8",
+            headers: { "Content-Security-Policy": FRAME_POLICY },
+            body: html,
+          });
+    });
+  }
+
   // The scripted integrated session, as `window.__integrated`, for a test
   // to drive with `page.evaluate`.
   const integratedOptions = {
@@ -1954,6 +2008,18 @@ export async function installFakeCore(
           return found;
         },
 
+        // An image on the web, fetched by the core: each address asked for
+        // is kept in `__webFetches`, and every one is a red pixel.
+        fetchWebImage: async (address: string) => {
+          const w = window as unknown as { __webFetches?: string[] };
+          (w.__webFetches ??= []).push(address);
+          return {
+            mime: "image/png",
+            data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC",
+            size: 70,
+          };
+        },
+
         // A page's folder at an address of its own for each drawing, as the
         // app serves it on Windows, so a test can answer for its files with
         // a route: the page's path in base64, then the drawing's number.
@@ -1962,6 +2028,23 @@ export async function installFakeCore(
           w.__drawings = (w.__drawings ?? 0) + 1;
           return `http://chord-page.localhost/${btoa(page).replace(/[^a-z0-9]/gi, "")}-${w.__drawings}/`;
         },
+        // A frame's document at an address of its own, as the app serves it
+        // on Windows, answered by the route `installFakeCore` sets up.
+        // `__pageFrameRefused` makes it refuse, as an app that cannot keep
+        // the document would.
+        pageFrame: async (html: string) => {
+          const w = window as unknown as {
+            __frames?: number;
+            __pageFrameRefused?: boolean;
+            __frameDocument: (id: string, html: string) => Promise<void>;
+          };
+          if (w.__pageFrameRefused) throw new Error("the document could not be kept");
+          w.__frames = (w.__frames ?? 0) + 1;
+          const id = `${Date.now().toString(36)}-${w.__frames}`;
+          await w.__frameDocument(id, html);
+          return `http://chord-page.localhost/frame/${id}`;
+        },
+        forgetPageFrame: async () => {},
         // Why a page may not load a file, from `__pageRefusals` by the path
         // the page gave; any other is there.
         checkPageFile: async (_page: string, file: string) => {

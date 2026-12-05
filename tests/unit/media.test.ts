@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   arrived,
+  blobOf,
   heldFrom,
   itemsFor,
   listed,
@@ -15,13 +16,20 @@ import {
   ownerFor,
   heldIn,
   presented,
-  render,
+  render as renderFetched,
   renderSaid,
   resetMedia,
   saidBlocks,
   settled,
 } from "$lib/media.svelte";
 import { closeViewer, files } from "$lib/files.svelte";
+
+/** Markdown drawn as `render` draws it, with each image from the web the
+    document is allowed drawn as if the core had fetched it to its own
+    address, so a test reads where each image points. */
+const ITSELF = { get: (address: string) => address } as unknown as ReadonlyMap<string, string>;
+const render = (markdown: string, allowed?: ReadonlySet<string>, web: ReadonlyMap<string, string> = ITSELF) =>
+  renderFetched(markdown, allowed, web);
 import { layout } from "$lib/layout.svelte";
 import {
   sessions,
@@ -46,6 +54,8 @@ const project = vi.hoisted(() => ({
     "![shot](docs/shot.png?raw=1) ![again](docs/icon.png) ![spaced](docs/my%20icon.png) ![gone](docs/gone.png) ![said](docs/said.png)",
   ].join("\n"),
   reads: [] as { root: string; document: string; file: string }[],
+  /** The addresses on the web the core was asked to fetch. */
+  fetched: [] as string[],
   /** Other documents by their path, and other images of the project by
       their path in it: how large each is and how long its read takes. */
   documents: new Map<string, string>(),
@@ -109,6 +119,10 @@ vi.mock("$lib/core", () => ({
       if (disk.offline) throw "the host is unreachable";
       return files.map((file) => disk.away.has(file));
     },
+    async fetchWebImage(address: string) {
+      project.fetched.push(address);
+      return { mime: "image/png", data: "BBBB", size: 3 };
+    },
     async readDocumentImage(root: string, document: string, file: string) {
       project.reads.push({ root, document, file });
       const sized = project.files.get(file);
@@ -140,6 +154,7 @@ const request = (
 beforeEach(() => {
   localStorage.clear();
   project.reads.length = 0;
+  project.fetched.length = 0;
   project.documents.clear();
   project.files.clear();
   resetMedia();
@@ -150,6 +165,14 @@ beforeEach(() => {
   resetSessions();
   workspace.open.push(repo("/one"), repo("/two"));
   workspace.active = "/one";
+});
+
+describe("a PDF's bytes", () => {
+  it("come out of their data: address as a blob of their type", async () => {
+    const blob = blobOf("data:application/pdf;base64,JVBERi0=");
+    expect(blob.type).toBe("application/pdf");
+    expect(await blob.text()).toBe("%PDF-");
+  });
 });
 
 describe("whose media it is", () => {
@@ -1077,10 +1100,11 @@ describe("the HTML a document may draw", () => {
     expect(drawn).toEqual([
       ["data:image/png;base64,AAAA"],
       [],
-      ["https://evil.example/a.png"],
+      ["data:image/png;base64,BBBB"],
       ["data:image/gif;base64,R0lGOD"],
-      ["https://evil.example/c.png"],
+      ["data:image/png;base64,BBBB"],
     ]);
+    expect(project.fetched.sort()).toEqual(["https://evil.example/a.png", "https://evil.example/c.png"]);
     expect(box.textContent).toContain('<img src="https://evil.example/miss.png" alt="here">');
     expect(box.textContent).toContain("markdown");
     // An image of the project in a picture from the web is not even read.
@@ -1166,9 +1190,9 @@ describe("the line over a document that holds images back", () => {
 });
 
 describe("an image from the web in a document", () => {
-  const drawn = (markdown: string, allowed?: ReadonlySet<string>) => {
+  const drawn = (markdown: string, allowed?: ReadonlySet<string>, web?: ReadonlyMap<string, string>) => {
     const box = document.createElement("div");
-    box.innerHTML = render(markdown, allowed);
+    box.innerHTML = render(markdown, allowed, web);
     return box;
   };
 
@@ -1293,9 +1317,17 @@ describe("an image from the web in a document", () => {
   it("draws an image whose address was allowed, and still holds back any other", () => {
     const markdown = "![a](https://one.example/a.png) ![b](https://two.example/b.png) ![a again](https://one.example/a.png)";
     expect(heldIn(markdown)).toEqual(["https://one.example/a.png", "https://two.example/b.png"]);
-    const box = drawn(markdown, new Set(["https://one.example/a.png"]));
-    expect([...box.querySelectorAll("img")].map((image) => image.getAttribute("alt"))).toEqual(["a", "a again"]);
+    const allowed = new Set(["https://one.example/a.png"]);
+    const box = drawn(markdown, allowed, new Map([["https://one.example/a.png", "data:image/png;base64,AA=="]]));
+    const images = [...box.querySelectorAll("img")];
+    expect(images.map((image) => image.getAttribute("alt"))).toEqual(["a", "a again"]);
+    // From the bytes the core fetched, never from the web.
+    expect(images.map((image) => image.getAttribute("src"))).toEqual(["data:image/png;base64,AA==", "data:image/png;base64,AA=="]);
     expect(held(box)).toEqual([["https://two.example/b.png"]]);
+    // Allowed and not fetched, it is its text.
+    const unfetched = drawn(markdown, allowed, new Map());
+    expect(unfetched.querySelectorAll("img")).toHaveLength(0);
+    expect(unfetched.textContent).toContain("a again");
     expect(heldIn(markdown, new Set(["https://one.example/a.png"]))).toEqual(["https://two.example/b.png"]);
   });
 
@@ -1321,9 +1353,14 @@ describe("an image from the web in a document", () => {
     expect("html" in first && first.held).toEqual(["https://track.example/a.png", "https://track.example/b.png"]);
     expect("html" in first && first.html).not.toContain('src="https');
     expect("html" in first && first.html).toContain('src="data:image/png');
+    expect(project.fetched).toEqual([]);
     const again = await load("/one/web.md", "/one", undefined, null, new Set(["https://track.example/b.png"]));
     expect("html" in again && again.held).toEqual(["https://track.example/a.png"]);
-    expect("html" in again && again.html).toContain('<img src="https://track.example/b.png" alt="b">');
+    expect("html" in again && again.html).toContain('<img src="data:image/png;base64,BBBB" alt="b">');
+    expect(project.fetched).toEqual(["https://track.example/b.png"]);
+    // Drawn again, it is not fetched again.
+    await load("/one/web.md", "/one", undefined, null, new Set(["https://track.example/b.png"]));
+    expect(project.fetched).toEqual(["https://track.example/b.png"]);
   });
 });
 

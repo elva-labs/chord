@@ -1,6 +1,6 @@
 <script lang="ts">
   import { untrack } from "svelte";
-  import { heldFrom, load, type Loaded } from "$lib/media.svelte";
+  import { blobOf, heldFrom, load, type Loaded } from "$lib/media.svelte";
   import { core } from "$lib/core";
   import { fences, renderDiagram, type Diagram } from "$lib/mermaid";
   import MediaPage from "$lib/components/MediaPage.svelte";
@@ -102,6 +102,22 @@
     });
     return () => {
       current = false;
+    };
+  });
+
+  /** A PDF is embedded from a `blob:` address of its bytes, the only kind
+      of address the window lets an embedded object load, and one that
+      markup in a document cannot make. */
+  let pdf = $state<string | null>(null);
+
+  $effect(() => {
+    const now = loaded;
+    if (now === null || !("url" in now) || now.mime !== "application/pdf") return;
+    const address = URL.createObjectURL(blobOf(now.url));
+    pdf = address;
+    return () => {
+      URL.revokeObjectURL(address);
+      pdf = null;
     };
   });
 
@@ -209,7 +225,9 @@
     <figure class="diagram" data-testid="media-diagram"><img src={drawn.src} alt={drawn.alt} /></figure>
   {/if}
 {:else if loaded.mime === "application/pdf"}
-  <embed src={loaded.url} type="application/pdf" title={alt} />
+  {#if pdf !== null}
+    <embed src={pdf} type="application/pdf" title={alt} />
+  {/if}
 {:else}
   {@const shown = loaded}
   <img src={shown.url} {alt} oncontextmenu={(e) => imageMenu(e, shown.url, shown.from ?? path)} data-testid="media-image" />

@@ -14,6 +14,8 @@ mod browser_keys;
 mod browser_page;
 mod chrome;
 mod ending;
+#[cfg(target_os = "macos")]
+mod frame_ipc;
 mod launch;
 mod leaving;
 mod menu;
@@ -1638,6 +1640,14 @@ async fn read_document_image(
         move |core, root| core.read_document_image(Path::new(root), &document, &file),
     )
     .await
+}
+
+/// An image from the web a Markdown document names, fetched once the user
+/// loaded it. Fetched on this machine, as the window would, wherever the
+/// document is.
+#[tauri::command]
+async fn fetch_web_image(address: String) -> Result<chord_core::show::Media, String> {
+    blocking(move || chord_core::web_images::fetch(&address)).await
 }
 
 /// How much a session keeps in its notes, read where its project is, and
@@ -3312,6 +3322,11 @@ pub fn run() {
             welcome::at_launch(app.handle());
             Ok(())
         })
+        .on_page_load(|_, _| {
+            // Before the first page's scripts run, so no frame is drawn yet.
+            #[cfg(target_os = "macos")]
+            frame_ipc::install();
+        })
         .on_window_event(|window, event| {
             leaving::on_window_event(window, event);
             welcome::on_window_event(window, event);
@@ -3339,6 +3354,7 @@ pub fn run() {
             forget_media,
             media_gone,
             read_document_image,
+            fetch_web_image,
             notes_kept,
             notes_briefing,
             run_end,
@@ -3352,6 +3368,8 @@ pub fn run() {
             file_info,
             check_page_file,
             page_files::page_files_base,
+            page_files::page_frame,
+            page_files::forget_page_frame,
             set_selection,
             project_info,
             sessions_list,

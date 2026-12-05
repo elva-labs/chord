@@ -2,20 +2,79 @@
  * The frames an HTML page the agent presented is drawn in, and the policy
  * they hold it to.
  *
+ * The outer frame loads its document from an address the app serves it at
+ * (see `serveFrame`), so it takes no policy from the window.
+ *
  * The page sits in a frame inside a frame, both sandboxed with scripts
  * allowed and nothing else, so neither has an origin, storage, forms,
  * popups or a way to navigate anything above it. A policy's `frame-src`
  * binds the frames inside a document, so the outer frame, which holds only
  * the inner one, stops the page navigating its own frame anywhere, and the
- * window's `frame-src 'none'` stops the outer frame navigating. Both
- * frames' documents carry the same policy: nothing from the network, and
- * of files only those in the page's own folder, which the app serves at
- * the page's base address under a token for that page.
+ * window's `frame-src` lets the outer frame go only where the app serves
+ * a document by a random token or a file under a policy that runs nothing.
+ * Both frames' documents carry the same policy: nothing from the network,
+ * and of files only those in the page's own folder, which the app serves
+ * at the page's base address under a token for that page.
  *
  * A line of script put in front of the page reports its height, catches
  * a click on a link, and tells the window what did not load, so the
  * window can say why.
  */
+
+import { core } from "$lib/core";
+
+/** What a frame is answered with in place of a document the app no
+    longer keeps: it posts its own address to the window (see `serveFrame`). */
+export const GONE = "workbenchFrameGone";
+
+/** Asks the app for the address a frame loads `html` from, and hands it to
+    `use` once given. The function returned lets the document go, and one
+    still being asked for is let go as soon as it is given. `failed` is told
+    when the app cannot serve the document.
+
+    The app keeps a bounded number of documents and lets the oldest go, so
+    a frame that stays open while many others are drawn, and loads again,
+    can find its document gone. The app then answers with a page that posts
+    its address to the window, and the document is handed over again under
+    a new address. A document goes only once that many newer ones are kept,
+    so this never repeats without them. */
+export function serveFrame(
+  html: string,
+  use: (address: string) => void,
+  failed: () => void,
+): () => void {
+  let current = true;
+  let given: string | null = null;
+  const forget = (address: string) => void core().forgetPageFrame(address).catch(() => {});
+  const ask = () =>
+    core()
+      .pageFrame(html)
+      .then(
+        (address) => {
+          if (current) {
+            given = address;
+            use(address);
+          } else forget(address);
+        },
+        () => {
+          if (current) failed();
+        },
+      );
+  const gone = (e: MessageEvent) => {
+    const data = e.data as Record<string, unknown> | null;
+    if (!current || given === null || data === null || typeof data !== "object") return;
+    if (data[GONE] !== given) return;
+    given = null;
+    void ask();
+  };
+  window.addEventListener("message", gone);
+  void ask();
+  return () => {
+    current = false;
+    window.removeEventListener("message", gone);
+    if (given !== null) forget(given);
+  };
+}
 
 /** What may be loaded from the page's folder: anything at its base
     address, which names this page's folder and no other. Without one the

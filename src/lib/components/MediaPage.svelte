@@ -7,6 +7,7 @@
     openedKind,
     outerDocument,
     plainWhy,
+    serveFrame,
     type Opened,
   } from "$lib/pageFrame";
 
@@ -90,11 +91,26 @@
   });
 
   let own = $derived(drawing === null || drawing.base === "" ? null : drawing.base);
-  let srcdoc = $derived(drawing === null ? null : outerDocument(drawing.html, own, title));
+  let outer = $derived(drawing === null ? null : outerDocument(drawing.html, own, title));
+  /** Where the frame loads the drawing from. */
+  let address = $state<string | null>(null);
+  /** Whether the app could not serve the page to its frame. */
+  let unserved = $state(false);
+
+  $effect(() => {
+    const drawn = outer;
+    if (drawn === null) return;
+    unserved = false;
+    return serveFrame(
+      drawn,
+      (given) => (address = given),
+      () => (unserved = true),
+    );
+  });
 
   // A page drawn again misses afresh.
   $effect(() => {
-    void srcdoc;
+    void outer;
     missed = [];
     uncounted = 0;
     asked = new Set();
@@ -123,7 +139,7 @@
       return;
     }
     asked.add(url);
-    const drawn = srcdoc;
+    const drawn = outer;
     const plain = plainWhy(url, how, own);
     inner()?.postMessage({ workbenchWhy: { url, name, why: plain ?? "did not load" } }, "*");
     let why = plain ?? "is outside the page's folder";
@@ -135,7 +151,7 @@
           (error: unknown) => reasonOf(error),
         );
     }
-    if (drawn !== srcdoc || listed(name, why)) return;
+    if (drawn !== outer || listed(name, why)) return;
     missed = [...missed, { url, name, why }];
   }
 
@@ -233,10 +249,12 @@
   });
 </script>
 
-{#if srcdoc !== null}
+{#if unserved}
+  <p class="failed" data-testid="media-page-failed">This page could not be drawn</p>
+{:else if address !== null}
   <iframe
     bind:this={frame}
-    {srcdoc}
+    src={address}
     sandbox="allow-scripts"
     {title}
     style:height="{height}px"
@@ -281,6 +299,12 @@
 {/if}
 
 <style>
+  .failed {
+    margin: 0;
+    font-size: 12.5px;
+    color: var(--ink-3);
+  }
+
   iframe {
     width: 100%;
     border: 1px solid var(--rule);
