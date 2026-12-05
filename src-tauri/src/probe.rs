@@ -8,10 +8,11 @@
 //!
 //! `CHORD_PROBE_STEPS` names a file of steps, one per line, run in
 //! order a few seconds after startup. A line is `resize:<width>x<height>`,
-//! which resizes the window, or otherwise a script evaluated in the main
-//! webview, as a JSON string literal or as raw text;
-//! `evalin:<label>:<script>` evaluates in the child webview of that label
-//! instead, as a page's own script would run. A script may stash a
+//! which resizes the window, or otherwise a script run in the main webview,
+//! as a JSON string literal or as raw text; `evalin:<label>:<script>` runs
+//! in the webview of that label instead. A script runs as a function body,
+//! as a page's own script would, with no `eval`, which the window's policy
+//! refuses, and what it returns is reported. A script may stash a
 //! value on `window.__probe` for a later step to read, which is how a
 //! promise's result crosses from one step to the next: evaluating a script
 //! never waits for the promise it returns.
@@ -105,20 +106,6 @@ async fn run_script(webview: &tauri::Webview, wrapped: String) -> Result<String,
     }
 }
 
-/// Runs `script` in `webview` and hands back its result as JSON text. The
-/// script is wrapped so its value comes back through `JSON.stringify`,
-/// reaching it by way of an indirect `eval` of a JSON-encoded string so
-/// arbitrary text round-trips without hand-escaping. A page whose Content
-/// Security Policy withholds `unsafe-eval` refuses this indirection outright
-/// (WebKit reports it as a bare "A JavaScript exception occurred", with no
-/// further detail); [`eval_in_page`] runs the script directly instead, for
-/// exactly that case.
-async fn eval_in(webview: &tauri::Webview, script: &str) -> Result<String, String> {
-    let literal = serde_json::to_string(script).map_err(|e| e.to_string())?;
-    let wrapped = format!("JSON.stringify((0,eval)({literal}))");
-    run_script(webview, wrapped).await
-}
-
 /// Runs `script` in `webview` the way the page's own script would: as a
 /// function body, with no indirection through `eval`, so a page whose
 /// Content Security Policy withholds `unsafe-eval` still runs it. `script`
@@ -140,7 +127,7 @@ async fn native_webviews(window: &tauri::Window) -> Value {
         if name.contains("WebView") {
             let frame = view.convertRect_toView(view.bounds(), None);
             // `view` is dynamically a `WKWebView`, named as much above; the
-            // cast reaches its `URL` property the same way `eval_in` reaches
+            // cast reaches its `URL` property the same way `run_script` reaches
             // `evaluateJavaScript:`.
             let url = unsafe {
                 let webview = &*(view as *const NSView as *const objc2_web_kit::WKWebView);
@@ -681,7 +668,7 @@ async fn run_steps(window: tauri::Window, main: tauri::Webview, steps_path: &str
             quit = true;
             "the app quits once the report is written".to_string()
         } else {
-            format!("{:?}", eval_in(&main, &script).await)
+            format!("{:?}", eval_in_page(&main, &script).await)
         };
 
         std::thread::sleep(Duration::from_millis(1500));

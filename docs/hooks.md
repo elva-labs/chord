@@ -301,7 +301,9 @@ document's own project, named by its path from the document. An image
 from the web is not fetched until the user asks for it, since a document
 can carry data out in an image's address: in its place the document says
 an image from that host was not loaded, shows the address in full, and
-offers Load. When it holds back more than one, a line above the document
+offers Load. A loaded image is fetched by the app, not the window, and
+drawn from what came back; one that is not an image, is larger than 8 MB
+or could not be fetched shows as its text. When it holds back more than one, a line above the document
 names how many and the hosts they are from, with a count for each when
 there are several, and offers Load all. A picture is held back and loaded
 as one. What was loaded stays loaded, by address, while the document is

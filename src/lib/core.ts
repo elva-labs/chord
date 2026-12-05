@@ -2964,6 +2964,11 @@ export interface Core {
       path from the document. Refused unless it is an image in the project
       and no hidden file. */
   readDocumentImage(root: string, document: string, file: string): Promise<Media>;
+  /** An image on the web a Markdown document names, fetched by the core
+      once the user loaded it, since the window loads none from the web
+      itself. Rejects with why when it could not be fetched or is not an
+      image. */
+  fetchWebImage(address: string): Promise<Media>;
   /** How big a file is, and whether it is a folder, read where it is. */
   fileInfo(path: string): Promise<FileInfo>;
   /** The address an HTML page's relative references resolve against:
@@ -3673,6 +3678,7 @@ const tauriCore: Core = {
   mediaGone: (files) => invoke<boolean[]>("media_gone", { files }),
   readDocumentImage: (root, document, file) =>
     invoke<Media>("read_document_image", { root, document, file }),
+  fetchWebImage: (address) => invoke<Media>("fetch_web_image", { address }),
   fileInfo: (path) => invoke<FileInfo>("file_info", { path }),
   pageFilesBase: (page) => invoke<string>("page_files_base", { page }),
   checkPageFile: (page, file) =>
@@ -4196,6 +4202,9 @@ const detachedCore: Core = {
     return files.map(() => false);
   },
   async readDocumentImage() {
+    throw new Error("no core");
+  },
+  async fetchWebImage() {
     throw new Error("no core");
   },
   async fileInfo() {

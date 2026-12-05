@@ -233,6 +233,10 @@ export async function backgroundAtRest(page: Page) {
   await expect(page.locator(":root")).toHaveAttribute("data-background-rested", "");
 }
 
+/** The pages that serve frames' documents already: a test may install the
+    fake core on a page more than once. */
+const framed = new WeakSet<Page>();
+
 export async function installFakeCore(
   page: Page,
   options: {
@@ -307,16 +311,19 @@ export async function installFakeCore(
   // Frames' documents, served as the app serves them: from an address of
   // their own, so a frame takes no policy from the window. A spec that
   // routes these addresses itself falls back to this for a frame's.
-  const frames = new Map<string, string>();
-  await page.exposeBinding("__frameDocument", (_source, id: string, html: string) => {
-    frames.set(id, html);
-  });
-  await page.route(`${FRAME_ROOT}*`, (route) => {
-    const html = frames.get(route.request().url().slice(FRAME_ROOT.length));
-    return html === undefined
-      ? route.fulfill({ status: 404, contentType: "text/plain", body: "is no frame's document" })
-      : route.fulfill({ contentType: "text/html; charset=utf-8", body: html });
-  });
+  if (!framed.has(page)) {
+    framed.add(page);
+    const frames = new Map<string, string>();
+    await page.exposeBinding("__frameDocument", (_source, id: string, html: string) => {
+      frames.set(id, html);
+    });
+    await page.route(`${FRAME_ROOT}*`, (route) => {
+      const html = frames.get(route.request().url().slice(FRAME_ROOT.length));
+      return html === undefined
+        ? route.fulfill({ status: 404, contentType: "text/plain", body: "is no frame's document" })
+        : route.fulfill({ contentType: "text/html; charset=utf-8", body: html });
+    });
+  }
 
   // The scripted integrated session, as `window.__integrated`, for a test
   // to drive with `page.evaluate`.
@@ -1939,6 +1946,18 @@ export async function installFakeCore(
           const found = w.__images?.[file];
           if (found === undefined) throw new Error(`${file} is not there`);
           return found;
+        },
+
+        // An image on the web, fetched by the core: each address asked for
+        // is kept in `__webFetches`, and every one is a red pixel.
+        fetchWebImage: async (address: string) => {
+          const w = window as unknown as { __webFetches?: string[] };
+          (w.__webFetches ??= []).push(address);
+          return {
+            mime: "image/png",
+            data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC",
+            size: 70,
+          };
         },
 
         // A page's folder at an address of its own for each drawing, as the

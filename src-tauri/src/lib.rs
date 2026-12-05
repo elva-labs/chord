@@ -1640,6 +1640,14 @@ async fn read_document_image(
     .await
 }
 
+/// An image from the web a Markdown document names, fetched once the user
+/// loaded it. Fetched on this machine, as the window would, wherever the
+/// document is.
+#[tauri::command]
+async fn fetch_web_image(address: String) -> Result<chord_core::show::Media, String> {
+    blocking(move || chord_core::web_images::fetch(&address)).await
+}
+
 /// How much a session keeps in its notes, read where its project is, and
 /// with `page`, the path of their readable copy as the window names it.
 #[tauri::command]
@@ -3247,6 +3255,7 @@ pub fn run() {
             forget_media,
             media_gone,
             read_document_image,
+            fetch_web_image,
             notes_kept,
             notes_briefing,
             run_end,

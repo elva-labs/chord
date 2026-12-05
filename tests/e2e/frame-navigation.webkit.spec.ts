@@ -2,9 +2,10 @@ import { expect, test, type Page } from "@playwright/test";
 import { installFakeCore } from "./fake";
 
 /**
- * The window's policy, `frame-src 'none'`, stops a frame in the window
- * navigating itself, which no policy of the frame's own document can. It
- * runs in Chromium and in WebKit, the app's own webview on macOS.
+ * The window's policy, whose `frame-src` names only the addresses the app
+ * serves its frames' documents at, stops a frame in the window navigating
+ * itself anywhere else, which no policy of the frame's own document can.
+ * It runs in Chromium and in WebKit, the app's own webview on macOS.
  */
 
 const AWAY = "https://away.example/";
@@ -18,11 +19,16 @@ const WAYS = {
   data: `<script>location.href = 'data:text/html,<script>location.href="${AWAY}data"<\\/script>'</script>`,
 };
 
-/** Puts a sandboxed `srcdoc` frame holding `body` in the window. It says
-    it ran before it tries to leave. */
+/** Puts a sandboxed frame holding `body` in the window, its document
+    served as the app serves a frame's. It says it ran before it tries to
+    leave. */
 async function frame(page: Page, body: string) {
-  await page.evaluate((html) => {
-    const w = window as unknown as { __ran: number; __refused: string[] };
+  await page.evaluate(async (html) => {
+    const w = window as unknown as {
+      __ran: number;
+      __refused: string[];
+      __CHORD_CORE__: { pageFrame: (html: string) => Promise<string> };
+    };
     w.__ran = 0;
     w.__refused = [];
     document.addEventListener("securitypolicyviolation", (e) =>
@@ -33,7 +39,9 @@ async function frame(page: Page, body: string) {
     });
     const element = document.createElement("iframe");
     element.sandbox.add("allow-scripts");
-    element.srcdoc = `<script>parent.postMessage("ran", "*")</script>${html}`;
+    element.src = await w.__CHORD_CORE__.pageFrame(
+      `<script>parent.postMessage("ran", "*")</script>${html}`,
+    );
     document.body.append(element);
   }, body);
 }
@@ -57,7 +65,7 @@ async function open(page: Page) {
 }
 
 for (const [way, body] of Object.entries(WAYS)) {
-  test(`a sandboxed srcdoc frame cannot navigate itself: ${way}`, async ({ page }) => {
+  test(`a sandboxed frame cannot navigate itself: ${way}`, async ({ page }) => {
     const asked = await open(page);
     await frame(page, body);
     await expect.poll(async () => (await seen(page)).refused).toContain("frame-src");

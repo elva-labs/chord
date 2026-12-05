@@ -893,6 +893,12 @@ let speaking = false;
 let allowedHere: ReadonlySet<string> = new Set();
 let heldBack: string[] = [];
 
+/** The images on the web fetched for the document, as `data:` addresses
+    by the address the document names, and the allowed addresses it names
+    that are not among them. */
+let webHere: ReadonlyMap<string, string> = new Map();
+let webWanted = new Set<string>();
+
 /** The addresses held back by the tag being read, which it draws a
     placeholder for once it is drawn at all. */
 let pending: string[] = [];
@@ -906,7 +912,10 @@ let pictureHeld: string[][] = [];
     when the image is shown as its text. An image written into the
     address itself, a `data:` image, is drawn. One on the web, an address
     `IMAGE` allows, is drawn only when the user allowed that address, and
-    held back otherwise, so nothing is fetched until they do. One by a
+    held back otherwise, so nothing is fetched until they do. Once allowed
+    it is drawn from the bytes the core fetched for it, and shows as its
+    text until they are there or when they could not be fetched: the
+    window loads no image from the web itself. One by a
     path relative to the document is drawn from the file of its project
     `load` read for it while the images of the project drawn before it
     leave room for it. Any other, an absolute path, a protocol-relative
@@ -920,7 +929,10 @@ function image(address: string): string | { held: string } | null {
   if (speaking) return null;
   if (IMAGE.test(src)) {
     if (mixes("web")) return null;
-    return allowedHere.has(src) ? src : { held: src };
+    if (!allowedHere.has(src)) return { held: src };
+    const fetched = webHere.get(src);
+    if (fetched === undefined) webWanted.add(src);
+    return fetched ?? null;
   }
   if (src === "" || /^[a-z][a-z0-9+.-]*:|^[/\\#?]/i.test(src) || mixes("project")) return null;
   const read = local.get(src);
@@ -1178,6 +1190,8 @@ function clear() {
   full = false;
   allowedHere = new Set();
   heldBack = [];
+  webHere = new Map();
+  webWanted = new Set();
   pending = [];
   pictureHeld = [];
 }
@@ -1185,21 +1199,29 @@ function clear() {
 /** A document drawn as `render` draws it, except that an image named by a
     path relative to it is drawn from `images`, the files of its project
     read for it by that path, as far as `image` allows, and an image from
-    the web is drawn when `allowed` holds its address. Also the addresses
-    of the images it names in its project that are not among `images`, and
-    the addresses on the web it holds back. */
+    the web is drawn from `web` when `allowed` holds its address. Also the
+    addresses of the images it names in its project that are not among
+    `images`, the addresses on the web it holds back, and those allowed
+    that are not among `web`. */
 function drawDocument(
   markdown: string,
   images: ReadonlyMap<string, ProjectImage>,
   allowed: ReadonlySet<string> = new Set(),
-): { html: string; wanted: string[]; held: string[] } {
+  web: ReadonlyMap<string, string> = new Map(),
+): { html: string; wanted: string[]; held: string[]; web: string[] } {
   clear();
   local = images;
   allowedHere = allowed;
+  webHere = web;
   try {
     const options = { ...marked.defaults, async: false, gfm: true };
     const html = new Scoped({ ...options, renderer }).parse(marked.lexer(markdown, options));
-    return { html: html + closeFrom(0), wanted: [...wanted], held: [...heldBack] };
+    return {
+      html: html + closeFrom(0),
+      wanted: [...wanted],
+      held: [...heldBack],
+      web: [...webWanted],
+    };
   } finally {
     clear();
   }
@@ -1210,13 +1232,18 @@ function drawDocument(
     link or an image may point only where `LINK` and `IMAGE` allow, since
     the document is the agent's and the window is the app's. An image from
     the web is held back, drawn as a placeholder that names its address,
-    unless `allowed` holds that address. An image named by a path relative
+    unless `allowed` holds that address; then it is drawn from `web`, the
+    `data:` address of what was fetched for it, and as its text without. An image named by a path relative
     to the document is shown as its text here; `load` draws it from the
     document's project. A `<picture>` draws images from the web or from
     the project, never both. An element the document leaves open is closed
     at the end of its block, or of the document. */
-export function render(markdown: string, allowed: ReadonlySet<string> = new Set()): string {
-  return drawDocument(markdown, new Map(), allowed).html;
+export function render(
+  markdown: string,
+  allowed: ReadonlySet<string> = new Set(),
+  web: ReadonlyMap<string, string> = new Map(),
+): string {
+  return drawDocument(markdown, new Map(), allowed, web).html;
 }
 
 /** The addresses on the web a document holds back when `allowed` are
@@ -1730,6 +1757,56 @@ function named(address: string): string {
   }
 }
 
+/** How many bytes of images fetched from the web are kept for drawing a
+    document again; past that, the oldest go. */
+const WEB_KEPT = 32 * 1024 * 1024;
+
+/** Images fetched from the web, as `data:` addresses by the address they
+    were fetched from, oldest first, with their size. */
+const webKept = new Map<string, { src: string; size: number }>();
+let webKeptBytes = 0;
+
+/** The images at `addresses` on the web, fetched by the core, four at a
+    time, as `data:` addresses by the address. One kept from before is not
+    fetched again. One that could not be fetched, or is not an image, is
+    left out, and so is any not begun once `stale` says the document is no
+    longer wanted. */
+async function fetchWebImages(
+  addresses: string[],
+  stale: () => boolean,
+): Promise<Map<string, string>> {
+  const fetched = new Map<string, string>();
+  const queue = addresses.slice(0, IMAGES_READ);
+  const fetcher = async () => {
+    for (let address = queue.shift(); address !== undefined && !stale(); address = queue.shift()) {
+      const kept = webKept.get(address);
+      if (kept !== undefined) {
+        webKept.delete(address);
+        webKept.set(address, kept);
+        fetched.set(address, kept.src);
+        continue;
+      }
+      try {
+        const found = await core().fetchWebImage(address);
+        if (!found.mime.startsWith("image/")) continue;
+        const src = `data:${found.mime};base64,${found.data}`;
+        fetched.set(address, src);
+        webKept.set(address, { src, size: found.size });
+        webKeptBytes += found.size;
+        for (const [old, { size }] of webKept) {
+          if (webKeptBytes <= WEB_KEPT || old === address) break;
+          webKept.delete(old);
+          webKeptBytes -= size;
+        }
+      } catch {
+        // Not fetched: it shows as its text.
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: 4 }, fetcher));
+  return fetched;
+}
+
 /** The images a document at `at` in the project at `root` names by
     `addresses`, in the order it first names them, read where the project
     is, four at a time, by those addresses. One the document may not draw
@@ -1803,10 +1880,14 @@ async function loadAt(
       const markdown = decode(found.data);
       const first = drawDocument(markdown, new Map(), allowed);
       const at = root === null ? null : relativeTo(path, root);
-      if (root === null || !at || first.wanted.length === 0)
-        return { mime: found.mime, html: first.html, held: first.held };
-      const images = await readImages(root, at, first.wanted, stale);
-      const drawn = images.size === 0 ? first : drawDocument(markdown, images, allowed);
+      const [images, web] = await Promise.all([
+        root === null || !at || first.wanted.length === 0
+          ? new Map<string, ProjectImage>()
+          : readImages(root, at, first.wanted, stale),
+        fetchWebImages(first.web, stale),
+      ]);
+      const drawn =
+        images.size === 0 && web.size === 0 ? first : drawDocument(markdown, images, allowed, web);
       return { mime: found.mime, html: drawn.html, held: drawn.held };
     }
     if (found.mime === "text/html") {
@@ -1829,4 +1910,6 @@ export function resetMedia() {
   media.missed = 0;
   keeping.clear();
   doubted.clear();
+  webKept.clear();
+  webKeptBytes = 0;
 }
