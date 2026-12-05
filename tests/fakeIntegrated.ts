@@ -556,7 +556,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
     messageClosesQuestions: true,
     turnModels: false,
     sendNow: "steers",
-    turnUsage: false,
+    turnUsage: true,
     forgetsInstructions: false,
     drawsTurnBullets: false,
     terminalEffort: false,
@@ -748,7 +748,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
     "The conversation was compacted after this message, so it cannot go back to before it.";
   const TAKEN_INTO =
     "Codex took this message into a turn that was running, which goes back with the message that began it.";
-  const OLDER = "This conversation was kept by an older Codex and cannot go back.";
+  const OLDER = "This conversation was kept by an older Codex and cannot go back. Run `codex migrate-rollouts --apply` in a terminal, then try again.";
   const NO_FILES = "Codex cannot put files back.";
   const UNSHOWN = "The files to put back changed since they were shown. Look at them again.";
   const TERMINAL_HELD =

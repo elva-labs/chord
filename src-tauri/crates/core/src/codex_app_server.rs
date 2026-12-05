@@ -430,7 +430,7 @@ const NOT_LOGGED_IN: &str =
 const SYSTEM_ERROR: &str = "Codex reported an error of its own on the thread";
 
 /// Why a thread kept in the older format cannot go back.
-pub(crate) const OLDER: &str = "This conversation was kept by an older Codex and cannot go back.";
+pub(crate) const OLDER: &str = "This conversation was kept by an older Codex and cannot go back. Run `codex migrate-rollouts --apply` in a terminal, then try again.";
 
 /// Why a thread Codex does not keep cannot go back.
 const UNKEPT: &str = "Codex does not keep this conversation, so it cannot go back.";

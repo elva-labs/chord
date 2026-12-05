@@ -1869,10 +1869,10 @@ read off the lines around it. The events are:
 
 - **turn**: a turn ended, by the agent or by an error. For a
   conversation, the tokens the agent reported for it, how it ended and the
-  context's size. For Claude Code in a terminal, the core reads the turn
-  from its transcript: the fresh input, the cache reads, the cache writes
-  by their lifetime, the output, the number of requests, and the context
-  the last one left. A compaction within the turn counts as part of it.
+  context's size. For Claude Code or Codex in a terminal, the core reads
+  the turn from the conversation's transcript or rollout: the fresh input,
+  the cache reads, the cache writes by their lifetime, the output, the
+  number of requests, and the context the last one left. A compaction within the turn counts as part of it.
 - **resume**: a conversation was taken up again, whole or from its notes,
   with its context and how long it had rested where its transcript says,
   the id that held nothing where it went on with an earlier one or fresh

@@ -50,10 +50,10 @@ describe("the usage log", () => {
     ]);
   });
 
-  it("names no conversation for the core to read of a terminal Codex turn", () => {
+  it("names the conversation for the core to read of a terminal Codex turn", () => {
     logUsage(row({ agent: "codex", account: "work" }), "turn");
     expect(logged).toHaveLength(1);
-    expect(logged[0][3]).toBeUndefined();
+    expect(logged[0][3]).toMatchObject({ agent: "codex", session: "sid-1" });
   });
 
   it("names the model the agent says the session runs on, where it said one", () => {

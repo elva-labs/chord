@@ -1153,12 +1153,22 @@ const CODEX_VERSION_DEADLINE: std::time::Duration = std::time::Duration::from_se
 
 /// The version of the Codex at `binary`, from what `codex --version`
 /// prints: `codex-cli 0.169.0`. None when it cannot be run, prints no
-/// version or does not answer in time. Either answer holds until the
-/// binary changes.
+/// version or does not answer in time. An answer holds until the binary
+/// changes, except that a Codex which did not answer in time is asked
+/// again next time.
 fn codex_version(
     binary: &Path,
     project: &Path,
     vars: &HashMap<String, String>,
+) -> Option<(u64, u64, u64)> {
+    codex_version_within(binary, project, vars, CODEX_VERSION_DEADLINE)
+}
+
+fn codex_version_within(
+    binary: &Path,
+    project: &Path,
+    vars: &HashMap<String, String>,
+    deadline: std::time::Duration,
 ) -> Option<(u64, u64, u64)> {
     let stamp = std::fs::metadata(binary)
         .ok()
@@ -1182,12 +1192,11 @@ fn codex_version(
     command
         .arg("--version")
         .stdout(std::process::Stdio::piped());
-    let version =
-        crate::setup::run_until(&mut command, CODEX_VERSION_DEADLINE).and_then(|(_, text)| {
-            text.split_whitespace()
-                .rev()
-                .find_map(crate::version::numbers)
-        });
+    let (_, text) = crate::setup::run_until(&mut command, deadline)?;
+    let version = text
+        .split_whitespace()
+        .rev()
+        .find_map(crate::version::numbers);
     let mut versions = versions();
     versions.retain(|(path, _, _)| path != binary);
     versions.push((binary.to_path_buf(), stamp, version));
@@ -1695,7 +1704,7 @@ pub static CODEX_HARNESS: Harness = Harness {
         message_closes_questions: true,
         turn_models: false,
         send_now: SendNow::Steers,
-        turn_usage: false,
+        turn_usage: true,
         forgets_instructions: false,
         draws_turn_bullets: false,
         terminal_effort: false,
@@ -2245,6 +2254,27 @@ mod tests {
         assert_eq!(codex_version(&bin, &dir, &vars), None);
         assert_eq!(codex_version(&bin, &dir, &vars), None);
         assert_eq!(std::fs::read_to_string(&asked).unwrap(), "once\n");
+    }
+
+    /// A Codex that does not answer in time is asked again, not remembered
+    /// as one that gives no version.
+    #[cfg(unix)]
+    #[test]
+    fn a_codex_that_does_not_answer_in_time_is_asked_again() {
+        let dir = Scratch::new("adapter-codex-slow-version");
+        let bin = dir.join("codex");
+        let asked = dir.join("asked");
+        let script = format!(
+            "#!/bin/sh\necho again >> '{}'\nexec /bin/sleep 5\n",
+            asked.display()
+        );
+        crate::executable::write(&bin, script.as_bytes()).unwrap();
+        let vars = vars_with_path(&dir);
+        let within = std::time::Duration::from_secs(2);
+        let first = codex_version_within(&bin, &dir, &vars, within);
+        let second = codex_version_within(&bin, &dir, &vars, within);
+        assert_eq!((first, second), (None, None));
+        assert_eq!(std::fs::read_to_string(&asked).unwrap(), "again\nagain\n");
     }
 
     #[test]

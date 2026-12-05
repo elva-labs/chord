@@ -85,7 +85,7 @@ capability, with what the window does with it:
 | `commands` | A conversation takes slash commands, listed once ready. | Offers them in the composer and sends one as a command. | yes | no | yes |
 | `turnModels` | Its record of a conversation names each turn's model. | Shows each turn under its model rather than the harness's name. | yes | no | yes |
 | `sendNow` | What sending waiting messages now does: interrupts the turn or steers it. | Says so on the button that sends them. | interrupts | steers | steers |
-| `turnUsage` | Its records give a terminal turn's tokens and context. | Asks the core to read them into the usage log at each turn's end. | yes | no | no |
+| `turnUsage` | Its records give a terminal turn's tokens and context. | Asks the core to read them into the usage log at each turn's end. | yes | yes | no |
 | `forgetsInstructions` | Resumed afresh, it lets go of the instructions it was first given. | Tells the user where a resumed session keeps the instructions of its start. | yes | no | no |
 
 A harness's installed agents are read per harness in the core and shown in
@@ -129,8 +129,9 @@ captured environment and the points conversations are held at after going
 back. A harness whose adapter gives no reader, or an id no adapter has,
 lists no past sessions, has no titles from its records and no history, is
 taken up whole, is never held, and cannot go back, rather than an error.
-Only Claude Code holds a conversation at a point and gives its terminal
-turns to the usage log; a reader leaves out what its harness does not keep.
+Only Claude Code holds a conversation at a point, and Claude Code and
+Codex give their terminal turns to the usage log; a reader leaves out
+what its harness does not keep.
 
 The installed agents a session can be started as are read the same way, by
 a reader of the harness's own agents that its adapter gives, harness by
