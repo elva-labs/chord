@@ -14,6 +14,8 @@ mod browser_keys;
 mod browser_page;
 mod chrome;
 mod ending;
+#[cfg(target_os = "macos")]
+mod frame_ipc;
 mod launch;
 mod leaving;
 mod menu;
@@ -3227,6 +3229,11 @@ pub fn run() {
             launch::request(app.handle(), launch::folders(std::env::args(), &cwd));
             welcome::at_launch(app.handle());
             Ok(())
+        })
+        .on_page_load(|_, _| {
+            // Before the first page's scripts run, so no frame is drawn yet.
+            #[cfg(target_os = "macos")]
+            frame_ipc::install();
         })
         .on_window_event(|window, event| {
             leaving::on_window_event(window, event);

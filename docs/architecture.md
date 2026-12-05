@@ -107,5 +107,7 @@ app from addresses of its own, under a random token for each document, so
 a frame takes no policy from the window and runs only under its own. Each
 is held to no network and to a sandbox with no origin, and a frame may load
 only what the app serves for frames, so none can navigate itself to the
-web. An image from the web that a Markdown document names, once the user
+web. A frame cannot call the core either: on macOS, where WebKit lets a
+frame post to the window's message handler, a message from anything but
+the window's own page is dropped before the app reads it. An image from the web that a Markdown document names, once the user
 loads it, is fetched by the core and drawn from its bytes.
