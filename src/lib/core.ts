@@ -2296,6 +2296,9 @@ export interface NotesKept {
 /** The event the core tells a new account overview by. */
 export const ACCOUNT_CHANGED = "account_changed";
 
+/** Where the account's own pages are when the core has not said. */
+export const ACCOUNT_PAGES = "https://chord.elva.land/";
+
 /** Whether the Chord account's keys are held on this machine. `notHere`
     is an account set up on another machine and not on this one; `none` an
     account with no keys yet; `gone` an account reset elsewhere; `unknown`
@@ -2485,6 +2488,12 @@ export interface AccountOverview {
   met: AccountMet[];
   offeredPlugins: AccountOfferedPlugin[];
   switches: { look: boolean; agentsAndPreferences: boolean };
+  /** The account was signed out everywhere, and from where, while this
+      machine has not signed in since. */
+  signedOutEverywhere: "thisMachine" | "anotherMachine" | null;
+  /** The address of the account's own pages, ending in a slash: its
+      terms and privacy page are under it. */
+  pages: string;
 }
 
 /** The overview of a machine in no account. */
@@ -2516,6 +2525,8 @@ export const SIGNED_OUT: AccountOverview = {
   met: [],
   offeredPlugins: [],
   switches: { look: true, agentsAndPreferences: true },
+  signedOutEverywhere: null,
+  pages: ACCOUNT_PAGES,
 };
 
 /** One of the account's machines. Times are seconds since the Unix epoch;
@@ -2535,6 +2546,38 @@ export interface AccountMachine {
 export type AccountSignOut =
   | { outcome: "signedOut"; removed: boolean; revoked: boolean }
   | { outcome: "keyNotKept" };
+
+/** How signing every machine out went. `unknown`: no answer came and the
+    account could not be read to tell, so nothing changed here. */
+export type AccountEverywhere = { outcome: "signedOut" } | { outcome: "unknown" };
+
+/** How deleting the account went. `otherLogin`: the sign-in was by
+    another GitHub account than the one typed, or for another Chord
+    account, with the login that signed in when known. `unknown`: no
+    answer came and the account could not be read to tell. Only `deleted`
+    deleted anything. */
+export type AccountDeleted =
+  | { outcome: "deleted" }
+  | { outcome: "cancelled" }
+  | { outcome: "otherLogin"; login: string | null }
+  | { outcome: "unknown" };
+
+/** What an export of the account is doing. */
+export type AccountExportStage = "account" | "settings" | "history" | "transcripts" | "writing";
+
+/** How far an export is; `total` is known once a listing is whole. */
+export interface AccountExportProgress {
+  stage: AccountExportStage;
+  done: number;
+  total: number | null;
+}
+
+/** Where an export was written. */
+export interface AccountExported {
+  path: string;
+  name: string;
+  bytes: number;
+}
 
 /** How an approval went: `applied` is false when the change no longer
     waited, so nothing was laid here. */
@@ -3089,6 +3132,17 @@ export interface Core {
   accountSignIn(): Promise<AccountOverview>;
   accountSignInCancel(): Promise<void>;
   accountSignOut(): Promise<AccountSignOut>;
+  /** Signs every machine on the account out, this one too. */
+  accountSignOutEverywhere(): Promise<AccountEverywhere>;
+  /** Deletes the account once a sign-in through GitHub again, opened in
+      the browser, shows the user is `login`. A sign-in made for it in the
+      last minutes is used again. */
+  accountDelete(login: string): Promise<AccountDeleted>;
+  /** Writes what the account holds into a zip in the Downloads folder,
+      named for `day` (YYYY-MM-DD); null when it was cancelled. */
+  accountExport(day: string): Promise<AccountExported | null>;
+  accountExportCancel(): Promise<void>;
+  onAccountExportProgress(handler: (progress: AccountExportProgress) => void): Promise<() => void>;
   accountMachines(): Promise<AccountMachine[]>;
   /** Removes another machine, and answers the machines left. Refuses this
       machine. */
@@ -3752,6 +3806,13 @@ const tauriCore: Core = {
   accountSignIn: () => invoke<AccountOverview>("account_sign_in"),
   accountSignInCancel: () => invoke<void>("account_sign_in_cancel"),
   accountSignOut: () => invoke<AccountSignOut>("account_sign_out"),
+  accountSignOutEverywhere: () => invoke<AccountEverywhere>("account_sign_out_everywhere"),
+  accountDelete: (login) => invoke<AccountDeleted>("account_delete", { login }),
+  accountExport: (day) => invoke<AccountExported | null>("account_export", { day }),
+  accountExportCancel: () => invoke<void>("account_export_cancel"),
+  async onAccountExportProgress(handler) {
+    return listen<AccountExportProgress>("account_export_progress", (event) => handler(event.payload));
+  },
   accountMachines: () => invoke<AccountMachine[]>("account_machines"),
   accountMachineRemove: (id) => invoke<AccountMachine[]>("account_machine_remove", { id }),
   accountSwitch: (part, on) => invoke<AccountOverview>("account_switch", { part, on }),
@@ -4279,6 +4340,19 @@ const detachedCore: Core = {
   async accountSignInCancel() {},
   async accountSignOut() {
     return { outcome: "signedOut", removed: false, revoked: false };
+  },
+  async accountSignOutEverywhere() {
+    throw new Error("no core");
+  },
+  async accountDelete() {
+    throw new Error("no core");
+  },
+  async accountExport() {
+    throw new Error("no core");
+  },
+  async accountExportCancel() {},
+  async onAccountExportProgress() {
+    return () => {};
   },
   async accountMachines() {
     return [];
