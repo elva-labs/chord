@@ -31,7 +31,10 @@ compile.
 The dev server sends the window's content security policy, the one the
 packaged window carries, so the browser tier runs under it. The fake core
 serves the documents of the window's frames from addresses of their own, as
-the app does.
+the app does, under the policy the app holds every frame to. Without Tauri
+naming the platform, the dev server's policy names the app's scheme in the
+forms of every platform, so the browser tier and a probe build both load
+their frames.
 
 A change of shape may wait a frame or two before its columns set off, and
 frames can be far apart in a headless browser, so a test never takes a grid

@@ -113,7 +113,9 @@ export function diagrams() {
     if (made !== null) return made.ready;
     const element = document.createElement("iframe");
     let listen: (e: MessageEvent) => void = () => {};
+    let fail: () => void = () => {};
     const ready = new Promise<Window>((resolve, reject) => {
+      fail = () => reject(new Error("Diagrams could not be drawn"));
       listen = (e: MessageEvent) => {
         const inside = element.contentWindow;
         if (inside === null || e.source !== inside) return;
@@ -142,7 +144,15 @@ export function diagrams() {
     // Laid out, for Mermaid measures its labels, but never seen.
     element.style.cssText =
       "position:fixed;left:-10000px;top:0;width:1200px;height:800px;border:0;visibility:hidden;pointer-events:none";
-    const forget = serveFrame(frameDocument(freshNonce()), (address) => (element.src = address));
+    const forget = serveFrame(
+      frameDocument(freshNonce()),
+      (address) => (element.src = address),
+      () => {
+        // The next diagram asks for a frame afresh.
+        close();
+        fail();
+      },
+    );
     window.addEventListener("message", listen);
     document.body.append(element);
     made = { element, ready, listen, forget };

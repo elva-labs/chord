@@ -22,7 +22,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use chord_core::page_files::{PageFile, PageFileWire};
 use chord_core::Core;
@@ -42,28 +42,45 @@ pub const SCHEME: &str = "chord-page";
 const DOCUMENT_POLICY: &str =
     "default-src 'none'; img-src data:; style-src 'unsafe-inline'; sandbox";
 
+/// The scheme as a source in a policy, as each platform's webview takes
+/// it: the scheme itself, or the address Windows takes it at.
+const PAGES: &str = if cfg!(any(windows, target_os = "android")) {
+    "http://chord-page.localhost"
+} else {
+    "chord-page:"
+};
+
 /// What a frame's document may do at most: run the scripts it carries,
 /// load images, media, fonts and styles from what it carries and from a
 /// page's folder, and nothing from the network. It opens no frame, worker
 /// or plugin, sends no form, and runs in a sandbox with no origin. The
-/// document's own policy narrows this to what that frame needs.
-const FRAME_POLICY: &str = "default-src 'none'; \
-    script-src 'unsafe-inline' 'unsafe-eval'; \
-    style-src 'unsafe-inline' chord-page: http://chord-page.localhost; \
-    img-src chord-page: http://chord-page.localhost data: blob:; \
-    media-src chord-page: http://chord-page.localhost data: blob:; \
-    font-src chord-page: http://chord-page.localhost data:; \
-    connect-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; \
-    object-src 'none'; manifest-src 'none'; form-action 'none'; \
-    base-uri chord-page: http://chord-page.localhost; webrtc 'block'; \
-    sandbox allow-scripts";
+/// document's own policy narrows this to what that frame needs. Kept one
+/// directive a line with `PAGES` for the scheme, in a file the browser
+/// tests serve their frames under too.
+static FRAME_POLICY: LazyLock<String> = LazyLock::new(|| {
+    include_str!("../frame-policy.txt")
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| line.replace("PAGES", PAGES))
+        .collect::<Vec<_>>()
+        .join("; ")
+});
+
+/// What a frame is answered with when its document is no longer kept: a
+/// page that tells the window its own address, so the window hands the
+/// document over again. It runs only its own line of script.
+const GONE: &str =
+    "<!doctype html><script>parent.postMessage({workbenchFrameGone:location.href},\"*\")</script>";
+const GONE_POLICY: &str = "default-src 'none'; script-src 'unsafe-inline'; sandbox allow-scripts";
 
 /// The path under the scheme that frames' documents are served at, before
 /// each one's token. No drawing's token is this word.
 const FRAMES: &str = "frame";
 
 /// How many bytes of frames' documents are kept, and how many documents.
-/// Past either, the oldest goes; a frame that loads it again gets nothing.
+/// Past either, the oldest goes. A frame loads its document again when its
+/// element is moved or it reloads, and one that finds it gone is answered
+/// with `GONE`.
 const FRAME_BYTES: usize = 64 * 1024 * 1024;
 const FRAMES_KEPT: usize = 256;
 
@@ -196,7 +213,9 @@ impl Pages {
     }
 }
 
-/// The scheme's root, as each platform's webview takes a custom one.
+/// The scheme's root, as each platform's webview takes a custom one. On
+/// Windows it is `http://`, as the window's own address is while no window
+/// asks for `https://`, which a test holds to.
 fn root() -> String {
     if cfg!(any(windows, target_os = "android")) {
         format!("http://{SCHEME}.localhost/")
@@ -341,11 +360,23 @@ async fn read(
 fn framed(document: &str) -> Response<Vec<u8>> {
     Response::builder()
         .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
-        .header(header::CONTENT_SECURITY_POLICY, FRAME_POLICY)
+        .header(header::CONTENT_SECURITY_POLICY, FRAME_POLICY.as_str())
         .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
         .header(header::CACHE_CONTROL, "no-store")
         .body(document.as_bytes().to_vec())
         .expect("a frame's document")
+}
+
+/// The answer for a frame whose document is no longer kept.
+fn gone() -> Response<Vec<u8>> {
+    Response::builder()
+        .status(StatusCode::NOT_FOUND)
+        .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
+        .header(header::CONTENT_SECURITY_POLICY, GONE_POLICY)
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .header(header::CACHE_CONTROL, "no-store")
+        .body(GONE.as_bytes().to_vec())
+        .expect("a gone frame's answer")
 }
 
 async fn answer(app: AppHandle, request: Request<Vec<u8>>) -> Response<Vec<u8>> {
@@ -357,7 +388,7 @@ async fn answer(app: AppHandle, request: Request<Vec<u8>>) -> Response<Vec<u8>> 
     if token == FRAMES {
         return match app.state::<Arc<Pages>>().frame_document(rest) {
             Some(document) => framed(&document),
-            None => refused(StatusCode::NOT_FOUND, "is no frame's document"),
+            None => gone(),
         };
     }
     let Some(drawing) = app.state::<Arc<Pages>>().drawing(token) else {
@@ -482,10 +513,38 @@ mod tests {
         assert!(policy.contains("frame-src 'none'"));
         assert!(policy.ends_with("sandbox allow-scripts"));
         assert!(!policy.contains("https:"));
-        assert_eq!(
-            policy.matches("http:").count(),
-            policy.matches("http://chord-page.localhost").count()
-        );
+        assert!(!policy.contains("PAGES"));
+        assert!(policy.contains(&format!("img-src {PAGES} data: blob:")));
+        if cfg!(windows) {
+            assert!(!policy.contains("chord-page:"));
+        } else {
+            assert!(!policy.contains("http:"));
+        }
+    }
+
+    #[test]
+    fn answers_a_frame_whose_document_is_gone_with_its_address() {
+        let response = gone();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        let policy = response.headers()[header::CONTENT_SECURITY_POLICY]
+            .to_str()
+            .unwrap();
+        assert!(policy.starts_with("default-src 'none';"));
+        assert!(policy.ends_with("sandbox allow-scripts"));
+        let body = String::from_utf8(response.into_body()).unwrap();
+        assert!(body.contains("workbenchFrameGone:location.href"));
+    }
+
+    /// The scheme's root is taken as `http://` on Windows, which holds only
+    /// while no window asks for `https://`: a window on `https://` would
+    /// refuse every frame as mixed content.
+    #[test]
+    fn no_window_takes_its_pages_over_https() {
+        let config: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        for window in config["app"]["windows"].as_array().unwrap() {
+            assert_ne!(window["useHttpsScheme"], serde_json::json!(true));
+        }
     }
 
     #[test]

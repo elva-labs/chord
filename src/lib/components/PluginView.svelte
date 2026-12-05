@@ -53,10 +53,17 @@
   let frame: HTMLIFrameElement;
   /** Where the frame loads the page from, and the page it is. */
   let served = $state<{ address: string; html: string } | null>(null);
+  /** Whether the app could not serve the page to its frame. */
+  let failed = $state(false);
 
   $effect(() => {
     const html = page.html;
-    return serveFrame(PRELUDE + html, (address) => (served = { address, html }));
+    failed = false;
+    return serveFrame(
+      PRELUDE + html,
+      (address) => (served = { address, html }),
+      () => (failed = true),
+    );
   });
   let height = $state(360);
   /** The page the frame has loaded, which is when it can be messaged. */
@@ -179,6 +186,9 @@
   });
 </script>
 
+{#if failed}
+  <p class="failed" data-testid="plugin-page-failed">This page could not be drawn</p>
+{/if}
 <iframe
   bind:this={frame}
   src={served?.address}
@@ -191,10 +201,17 @@
   onblur={() => leftPage(page.key, page.project)}
   class:waiting={loaded === null}
   style:height="{height}px"
+  hidden={failed}
   data-testid="plugin-page"
 ></iframe>
 
 <style>
+  .failed {
+    margin: 0;
+    font-size: 12.5px;
+    color: var(--ink-3);
+  }
+
   /* The frame is painted in the canvas colour of the scheme it inherits, the
      same scheme the page inside reads as prefers-color-scheme. A strip the
      frame gains before the page repaints, while a column moves, is then the

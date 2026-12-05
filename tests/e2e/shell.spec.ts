@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { PROJECT, SETTINGS_FILE, asLinux, columnsAtRest, foldedWidth, installFakeCore, startNew, sessionBox, sessionRowOf } from "./fake";
+import { FRAME_ROOT, PROJECT, SETTINGS_FILE, asLinux, columnsAtRest, foldedWidth, forgetFrameDocuments, installFakeCore, startNew, sessionBox, sessionRowOf } from "./fake";
 
 const SESSIONS = "section[data-pane='sessions']";
 const AGENT = "section[data-pane='agent']";
@@ -886,6 +886,26 @@ test.describe("the file viewer", () => {
     );
   });
 
+  test("says so when a presented page or a diagram cannot be drawn", async ({ page }) => {
+    await page.evaluate(
+      (project) => {
+        const w = window as unknown as {
+          __pageFrameRefused: boolean;
+          __presentRequest: (request: unknown) => void;
+        };
+        w.__pageFrameRefused = true;
+        w.__presentRequest({
+          files: [`${project}/out/report.html`, `${project}/out/flow.mmd`],
+          caption: "The report and the flow.",
+          cwd: project,
+        });
+      },
+      PROJECT,
+    );
+    await expect(page.getByTestId("media-page-failed")).toHaveText("This page could not be drawn");
+    await expect(page.getByTestId("media-error")).toHaveText("Diagrams could not be drawn");
+  });
+
   // Lines selected with the mouse stay marked once the keyboard has gone to
   // the agent, and are what the selection tool is told; a click in the
   // viewer lets them go.
@@ -1633,6 +1653,61 @@ test.describe("the file viewer", () => {
     const inner = page.frameLocator("[data-testid='plugin-page']");
     await expect(inner.locator("#fetch")).toHaveText("blocked");
     expect(reached).toEqual([]);
+  });
+
+  // The app's own policy for frames is the ceiling: a document that brings
+  // no policy of its own still reaches nothing.
+  test("holds a frame's document to no network without a policy of its own", async ({ page }) => {
+    const reached: string[] = [];
+    await page.route("https://remote.example/**", (route) => {
+      reached.push(route.request().url());
+      return route.fulfill({ contentType: "text/plain", body: "out" });
+    });
+    await page.evaluate(async (root) => {
+      const w = window as unknown as { __frameDocument: (id: string, html: string) => Promise<void> };
+      await w.__frameDocument(
+        "bare",
+        "<p id='fetch'>waiting</p><p id='image'>waiting</p>" +
+          "<img src='https://remote.example/pixel.png' onload=\"document.getElementById('image').textContent='reached'\" onerror=\"document.getElementById('image').textContent='blocked'\">" +
+          "<script>fetch('https://remote.example/data').then(function(){" +
+          "document.getElementById('fetch').textContent='reached'},function(){" +
+          "document.getElementById('fetch').textContent='blocked'})</script>",
+      );
+      const frame = document.createElement("iframe");
+      frame.sandbox.add("allow-scripts");
+      frame.dataset.testid = "bare-frame";
+      frame.src = `${root}bare`;
+      document.body.append(frame);
+    }, FRAME_ROOT);
+    const inner = page.frameLocator("[data-testid='bare-frame']");
+    await expect(inner.locator("#fetch")).toHaveText("blocked");
+    await expect(inner.locator("#image")).toHaveText("blocked");
+    expect(reached).toEqual([]);
+  });
+
+  // The app lets the oldest documents go once it keeps too many; a frame
+  // that loads again then is handed its document anew.
+  test("hands a plugin's page over again when its frame finds it gone", async ({ page }) => {
+    await pushView(page, { html: "<p id='here'>here</p>", open: true });
+    const frame = page.getByTestId("plugin-page");
+    const inner = page.frameLocator("[data-testid='plugin-page']");
+    await expect(inner.locator("#here")).toHaveText("here");
+    const first = await frame.getAttribute("src");
+    forgetFrameDocuments(page);
+    await frame.evaluate((element: HTMLIFrameElement) => {
+      element.src = element.src;
+    });
+    await expect(frame).not.toHaveAttribute("src", first ?? "");
+    await expect(inner.locator("#here")).toHaveText("here");
+  });
+
+  test("says so when a plugin's page cannot be drawn", async ({ page }) => {
+    await page.evaluate(() => {
+      (window as unknown as { __pageFrameRefused: boolean }).__pageFrameRefused = true;
+    });
+    await pushView(page, { html: "<p>never</p>", open: true });
+    await expect(page.getByTestId("plugin-page-failed")).toHaveText("This page could not be drawn");
+    await expect(page.getByTestId("plugin-page")).toBeHidden();
   });
 
   // Wide is the viewer as a file opens it, beside the tree; full is the

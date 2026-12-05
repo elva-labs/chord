@@ -23,27 +23,55 @@
 
 import { core } from "$lib/core";
 
+/** What a frame is answered with in place of a document the app no
+    longer keeps: it posts its own address to the window (see `serveFrame`). */
+export const GONE = "workbenchFrameGone";
+
 /** Asks the app for the address a frame loads `html` from, and hands it to
     `use` once given. The function returned lets the document go, and one
-    still being asked for is let go as soon as it is given. A document the
-    app cannot serve is never shown. */
-export function serveFrame(html: string, use: (address: string) => void): () => void {
+    still being asked for is let go as soon as it is given. `failed` is told
+    when the app cannot serve the document.
+
+    The app keeps a bounded number of documents and lets the oldest go, so
+    a frame that stays open while many others are drawn, and loads again,
+    can find its document gone. The app then answers with a page that posts
+    its address to the window, and the document is handed over again under
+    a new address. A document goes only once that many newer ones are kept,
+    so this never repeats without them. */
+export function serveFrame(
+  html: string,
+  use: (address: string) => void,
+  failed: () => void,
+): () => void {
   let current = true;
   let given: string | null = null;
   const forget = (address: string) => void core().forgetPageFrame(address).catch(() => {});
-  core()
-    .pageFrame(html)
-    .then(
-      (address) => {
-        if (current) {
-          given = address;
-          use(address);
-        } else forget(address);
-      },
-      () => {},
-    );
+  const ask = () =>
+    core()
+      .pageFrame(html)
+      .then(
+        (address) => {
+          if (current) {
+            given = address;
+            use(address);
+          } else forget(address);
+        },
+        () => {
+          if (current) failed();
+        },
+      );
+  const gone = (e: MessageEvent) => {
+    const data = e.data as Record<string, unknown> | null;
+    if (!current || given === null || data === null || typeof data !== "object") return;
+    if (data[GONE] !== given) return;
+    given = null;
+    void ask();
+  };
+  window.addEventListener("message", gone);
+  void ask();
   return () => {
     current = false;
+    window.removeEventListener("message", gone);
     if (given !== null) forget(given);
   };
 }
