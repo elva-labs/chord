@@ -2126,174 +2126,145 @@ mod tests {
     #[test]
     fn a_harness_providing_carry_round_trips_a_conversation_through_the_contract() {
         use crate::carry::{
-            CanPlace, Carried, Carry, CarryCtx, Conversation, Entry, Error, Growth, Origin,
-            PathMap, Placed, Platform, RelativePath, TakenOut, Target, Version,
+            read_regular_under, CanPlace, Carried, CarriedFile, Carry, CarryCtx, Content,
+            Conversation, Entry, Error, Growth, Origin, Placed, Platform, Receipt, RelativePath,
+            TakenOut, Target, Version,
         };
 
-        struct ToyCarry {
-            version: Version,
-        }
+        struct ToyCarry(Version);
 
-        impl ToyCarry {
-            fn session_id(conversation: &Conversation) -> Result<&str, Error> {
-                if conversation.version() != 1 {
-                    return Err(Error::Incompatible(format!(
-                        "unsupported conversation handle version {}",
-                        conversation.version()
-                    )));
-                }
-                conversation
-                    .data()
-                    .get("id")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| Error::Failed("conversation handle has no id".into()))
-            }
+        fn valid_id(raw: &str) -> Result<&str, Error> {
+            let ok = !raw.is_empty()
+                && !raw.starts_with('-')
+                && raw.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+            ok.then_some(raw).ok_or_else(|| Error::InvalidPath {
+                path: raw.into(),
+                reason: "invalid conversation id".into(),
+            })
         }
 
         impl Carry for ToyCarry {
+            fn conversation(
+                &self,
+                ctx: &CarryCtx,
+                session: &str,
+                _folder: &Path,
+            ) -> Result<Conversation, Error> {
+                let id = valid_id(session)?;
+                if !ctx.account_dir.join(format!("{id}.log")).is_file() {
+                    return Err(Error::NotFound(format!("{id} not found")));
+                }
+                Ok(Conversation::new(1, json!(id)))
+            }
+
             fn version(&self, _ctx: &CarryCtx) -> Result<Version, Error> {
-                Ok(self.version.clone())
+                Ok(self.0.clone())
             }
 
             fn can_place(&self, from: &Version, here: &Version) -> CanPlace {
                 if from.format != here.format {
-                    return CanPlace::No(format!(
-                        "storage format {} is not compatible with {}",
-                        from.format.as_deref().unwrap_or("none"),
-                        here.format.as_deref().unwrap_or("none"),
-                    ));
+                    CanPlace::No("incompatible format".into())
+                } else {
+                    CanPlace::Yes
                 }
-                if from.release != here.release {
-                    return CanPlace::Warn(format!(
-                        "written by {}, this machine runs {}",
-                        from.release, here.release
-                    ));
-                }
-                CanPlace::Yes
             }
 
-            fn take_out(
-                &self,
-                ctx: &CarryCtx,
-                conversation: &Conversation,
-            ) -> Result<TakenOut, Error> {
-                let id = Self::session_id(conversation)?;
-                let root = ctx.account_dir.join("sessions");
-                let log = RelativePath::new(format!("{id}.jsonl"))?;
-                let meta = RelativePath::new(format!("{id}.meta.json"))?;
-                if !log.join_under(&root).is_file() {
-                    return Err(Error::NotFound(format!(
-                        "conversation {id} was not found under this account"
-                    )));
-                }
-                let mut entries = vec![Entry {
-                    path: log,
-                    growth: Growth::Append,
-                }];
-                if meta.join_under(&root).is_file() {
-                    entries.push(Entry {
-                        path: meta,
-                        growth: Growth::Replace,
-                    });
-                }
-                Ok(TakenOut { root, entries })
+            fn take_out(&self, ctx: &CarryCtx, conv: &Conversation) -> Result<TakenOut, Error> {
+                let id = valid_id(conv.data().as_str().unwrap_or(""))?;
+                Ok(TakenOut {
+                    root: ctx.account_dir.to_path_buf(),
+                    entries: vec![
+                        Entry {
+                            path: RelativePath::new(format!("{id}.log"))?,
+                            growth: Growth::Append,
+                            content: Content::File,
+                        },
+                        Entry {
+                            path: RelativePath::new(format!("{id}.snap"))?,
+                            growth: Growth::Replace,
+                            content: Content::Bytes(b"snap".to_vec()),
+                        },
+                    ],
+                })
             }
 
             fn place(
                 &self,
                 ctx: &CarryCtx,
                 carried: &Carried,
-                from: &Origin,
-                to: &Target,
+                _from: &Origin,
+                _to: &Target,
+                record_receipt: &mut dyn FnMut(&Receipt) -> Result<(), Error>,
             ) -> Result<Placed, Error> {
-                let here = self.version(ctx)?;
-                if let CanPlace::No(reason) = self.can_place(&carried.version, &here) {
-                    return Err(Error::Incompatible(reason));
-                }
-                let id = Self::session_id(&carried.conversation)?;
-                let root = ctx.account_dir.join("sessions");
-                let primary = RelativePath::new(format!("{id}.jsonl"))?.join_under(&root);
-                if primary.exists() {
-                    return Err(Error::Conflict(format!(
-                        "conversation {id} already exists on this machine"
-                    )));
-                }
-                std::fs::create_dir_all(&root)
-                    .map_err(|err| Error::io("could not create sessions folder", err))?;
-
-                let map = PathMap::new(from, to);
-                let mut written = Vec::new();
+                carried.check_unique_paths()?;
+                let id = valid_id(carried.conversation.data().as_str().unwrap_or(""))?;
+                let allowed = [format!("{id}.log"), format!("{id}.snap")];
                 for file in &carried.files {
-                    let dest = file.path.join_under(&root);
-                    if let Some(parent) = dest.parent() {
-                        std::fs::create_dir_all(parent)
-                            .map_err(|err| Error::io("could not create folder", err))?;
+                    if !allowed.iter().any(|ok| ok == file.path.as_str()) {
+                        return Err(Error::InvalidPath {
+                            path: file.path.as_str().into(),
+                            reason: "path is outside this conversation".into(),
+                        });
                     }
-                    let bytes = if file.path.as_str().ends_with(".jsonl") {
-                        let text = String::from_utf8(file.bytes.clone())
-                            .map_err(|_| Error::Failed("transcript is not valid UTF-8".into()))?;
-                        let mut out = String::new();
-                        for line in text.lines() {
-                            let mut value: Value = serde_json::from_str(line).map_err(|err| {
-                                Error::Failed(format!("invalid JSON line: {err}"))
-                            })?;
-                            map.rewrite_json(&mut value);
-                            out.push_str(&serde_json::to_string(&value).unwrap());
-                            out.push('\n');
-                        }
-                        out.into_bytes()
-                    } else {
-                        file.bytes.clone()
-                    };
-                    std::fs::write(&dest, bytes)
-                        .map_err(|err| Error::io(format!("could not write {}", file.path), err))?;
-                    written.push(file.path.as_str().to_string());
                 }
-
-                let receipt = json!({ "files": written });
-                Ok(Placed::new(carried.conversation.clone(), id, receipt))
+                let log = &carried.files[0];
+                let dest = log.path.join_under(ctx.account_dir);
+                let previous = if dest.exists() {
+                    let local = read_regular_under(ctx.account_dir, &log.path)?;
+                    if !log.bytes.starts_with(&local) {
+                        return Err(Error::Conflict("local conversation diverged".into()));
+                    }
+                    Some(String::from_utf8_lossy(&local).into_owned())
+                } else {
+                    None
+                };
+                let receipt = Receipt::new(
+                    1,
+                    json!({ "file": log.path.as_str(), "len": log.bytes.len(), "prev": previous }),
+                );
+                record_receipt(&receipt)?;
+                std::fs::write(&dest, &log.bytes).map_err(|e| Error::io("write", e))?;
+                Ok(Placed {
+                    conversation: carried.conversation.clone(),
+                    session: id.into(),
+                    receipt,
+                })
             }
 
-            fn unplace(&self, ctx: &CarryCtx, placed: &Placed) -> Result<(), Error> {
-                let root = ctx.account_dir.join("sessions");
-                let Some(files) = placed.receipt().get("files").and_then(Value::as_array) else {
+            fn unplace(&self, ctx: &CarryCtx, receipt: &Receipt) -> Result<(), Error> {
+                let path = receipt.data()["file"].as_str().unwrap_or_default();
+                let expected = receipt.data()["len"].as_u64().unwrap_or(0) as usize;
+                let dest = RelativePath::new(path)?.join_under(ctx.account_dir);
+                if std::fs::read(&dest).is_ok_and(|b| b.len() > expected) {
                     return Ok(());
-                };
-                for entry in files {
-                    let Some(raw) = entry.as_str() else {
-                        continue;
-                    };
-                    let rel = RelativePath::new(raw)?;
-                    let dest = rel.join_under(&root);
-                    if dest.exists() {
-                        std::fs::remove_file(&dest)
-                            .map_err(|err| Error::io(format!("could not remove {raw}"), err))?;
+                }
+                match receipt.data()["prev"].as_str() {
+                    Some(old) => std::fs::write(&dest, old).map_err(|e| Error::io("restore", e))?,
+                    None if dest.exists() => {
+                        std::fs::remove_file(&dest).map_err(|e| Error::io("remove", e))?
                     }
+                    None => {}
                 }
                 Ok(())
             }
         }
 
-        struct ToyHarness {
-            description: Description,
-            carry: ToyCarry,
-        }
-
+        struct ToyHarness(Description, ToyCarry);
         impl Harness for ToyHarness {
             fn describe(&self) -> &Description {
-                &self.description
+                &self.0
             }
-            fn detect(&self, _vars: &HashMap<String, String>) -> Option<PathBuf> {
+            fn detect(&self, _: &HashMap<String, String>) -> Option<PathBuf> {
                 None
             }
-            fn launch(&self, _ctx: &LaunchCtx, _session: &str) -> Result<Surface, String> {
+            fn launch(&self, _: &LaunchCtx, _: &str) -> Result<Surface, String> {
                 Err("no terminal".into())
             }
             fn resume(&self, ctx: &LaunchCtx, session: &str) -> Result<Surface, String> {
                 self.launch(ctx, session)
             }
             fn carry(&self) -> Option<&dyn Carry> {
-                Some(&self.carry)
+                Some(&self.1)
             }
         }
 
@@ -2302,91 +2273,54 @@ mod tests {
         description.caps.carries = true;
         let mut registry = Registry::default();
         registry
-            .register(std::sync::Arc::new(ToyHarness {
+            .register(std::sync::Arc::new(ToyHarness(
                 description,
-                carry: ToyCarry {
-                    version: Version::with_format("2.0.0", "v1"),
-                },
-            }))
+                ToyCarry(Version::new("2.0.0")),
+            )))
             .unwrap();
 
         let harness = registry.adapter_for("carrier").unwrap();
         assert!(harness.caps().carries);
-        let carry = harness.carry().expect("test harness provides carry");
+        let carry = harness.carry().unwrap();
 
-        let origin_account = Scratch::new("carry-origin");
-        let target_account = Scratch::new("carry-target");
+        let (origin_dir, target_dir) = (Scratch::new("carry-a"), Scratch::new("carry-b"));
         let vars = HashMap::new();
         let origin_ctx = CarryCtx {
-            account_dir: origin_account.path(),
+            account_dir: origin_dir.path(),
             vars: &vars,
         };
         let target_ctx = CarryCtx {
-            account_dir: target_account.path(),
+            account_dir: target_dir.path(),
             vars: &vars,
         };
 
-        // Version and compatibility checks.
-        let here = carry.version(&target_ctx).unwrap();
-        assert_eq!(here, Version::with_format("2.0.0", "v1"));
-        assert_eq!(
-            carry.can_place(&Version::with_format("2.0.0", "v1"), &here),
-            CanPlace::Yes
-        );
-        assert!(matches!(
-            carry.can_place(&Version::with_format("2.1.0", "v1"), &here),
-            CanPlace::Warn(_)
-        ));
-        assert!(matches!(
-            carry.can_place(&Version::with_format("3.0.0", "v2"), &here),
-            CanPlace::No(_)
-        ));
+        std::fs::write(origin_dir.join("conv-1.log"), b"t1\nt2\n").unwrap();
+        let conv = carry
+            .conversation(&origin_ctx, "conv-1", Path::new("/p"))
+            .unwrap();
+        let version = carry.version(&origin_ctx).unwrap();
+        assert_eq!(carry.can_place(&version, &version), CanPlace::Yes);
 
-        // Seed a conversation on the origin machine.
-        let sessions_dir = origin_account.join("sessions");
-        std::fs::create_dir_all(&sessions_dir).unwrap();
-        let original_line = json!({
-            "cwd": "/Users/sam/code/chord/.claude/worktrees/feat",
-            "file": "/Users/sam/code/chord/.claude/worktrees/feat/src/carry.rs",
-            "homeFile": "/Users/sam/.gitconfig",
-            "command": "cargo test --manifest-path /Users/sam/code/chord/Cargo.toml",
-        });
-        std::fs::write(
-            sessions_dir.join("conv-42.jsonl"),
-            format!("{}\n", serde_json::to_string(&original_line).unwrap()),
-        )
-        .unwrap();
-        std::fs::write(sessions_dir.join("conv-42.meta.json"), b"{\"turns\":2}").unwrap();
-
-        // Take out from origin (read-only).
-        let conversation = Conversation::new(1, json!({ "id": "conv-42" }));
-        let taken = carry.take_out(&origin_ctx, &conversation).unwrap();
-        assert_eq!(taken.root, sessions_dir);
-        assert_eq!(
-            taken.entries,
-            vec![
-                Entry {
-                    path: RelativePath::new("conv-42.jsonl").unwrap(),
-                    growth: Growth::Append,
+        let taken = carry.take_out(&origin_ctx, &conv).unwrap();
+        let files = taken
+            .entries
+            .iter()
+            .map(|e| CarriedFile {
+                path: e.path.clone(),
+                bytes: match &e.content {
+                    Content::File => read_regular_under(&taken.root, &e.path).unwrap(),
+                    Content::Bytes(bytes) => bytes.clone(),
                 },
-                Entry {
-                    path: RelativePath::new("conv-42.meta.json").unwrap(),
-                    growth: Growth::Replace,
-                },
-            ]
-        );
-        let from_version = carry.version(&origin_ctx).unwrap();
-        let carried = taken.collect(conversation.clone(), from_version).unwrap();
-
-        // Keep an unrelated conversation on the target to verify it is untouched.
-        let target_sessions = target_account.join("sessions");
-        std::fs::create_dir_all(&target_sessions).unwrap();
-        std::fs::write(target_sessions.join("existing.jsonl"), b"{\"keep\":true}\n").unwrap();
-
-        // Place onto the target machine with mapped paths.
+            })
+            .collect();
+        let carried = Carried {
+            conversation: conv,
+            version,
+            files,
+        };
         let origin = Origin {
-            project_root: "/Users/sam/code/chord".into(),
-            folder: "/Users/sam/code/chord/.claude/worktrees/feat".into(),
+            project_root: "/Users/sam/chord".into(),
+            folder: "/Users/sam/chord".into(),
             home: "/Users/sam".into(),
             platform: Platform::Macos,
         };
@@ -2396,39 +2330,54 @@ mod tests {
             home: PathBuf::from("/home/alex"),
             platform: Platform::Linux,
         };
-        let placed = carry
-            .place(&target_ctx, &carried, &origin, &target)
-            .unwrap();
-        assert_eq!(placed.session, "conv-42");
-        assert_eq!(placed.conversation, conversation);
 
-        // Verify path rewriting on the placed transcript.
-        let placed_text = std::fs::read_to_string(target_sessions.join("conv-42.jsonl")).unwrap();
-        let placed_line: Value = serde_json::from_str(placed_text.trim()).unwrap();
-        assert_eq!(placed_line["cwd"], "/home/alex/chord");
-        assert_eq!(placed_line["file"], "/home/alex/chord/src/carry.rs");
-        assert_eq!(placed_line["homeFile"], "/home/alex/.gitconfig");
+        // Untrusted path outside the allow-list is refused before writing or recording a receipt.
+        let mut bad = carried.clone();
+        bad.files.push(CarriedFile {
+            path: RelativePath::new("settings.json").unwrap(),
+            bytes: b"{}".to_vec(),
+        });
+        assert!(matches!(
+            carry.place(&target_ctx, &bad, &origin, &target, &mut |_| Ok(())),
+            Err(Error::InvalidPath { .. })
+        ));
+        assert!(!target_dir.join("settings.json").exists());
+
+        // Older local prefix is replaced after recording the receipt, and restored by unplace.
+        std::fs::write(target_dir.join("conv-1.log"), b"t1\n").unwrap();
+        let mut receipt_before_write = false;
+        let placed = carry
+            .place(&target_ctx, &carried, &origin, &target, &mut |_| {
+                receipt_before_write =
+                    std::fs::read(target_dir.join("conv-1.log")).unwrap() == b"t1\n";
+                Ok(())
+            })
+            .unwrap();
+        assert!(receipt_before_write);
         assert_eq!(
-            placed_line["command"],
-            "cargo test --manifest-path /Users/sam/code/chord/Cargo.toml"
+            std::fs::read(target_dir.join("conv-1.log")).unwrap(),
+            b"t1\nt2\n"
+        );
+        carry.unplace(&target_ctx, &placed.receipt).unwrap();
+        assert_eq!(
+            std::fs::read(target_dir.join("conv-1.log")).unwrap(),
+            b"t1\n"
         );
 
-        // Placing again refuses to overwrite an existing conversation.
-        let conflict = carry
-            .place(&target_ctx, &carried, &origin, &target)
-            .unwrap_err();
-        assert!(matches!(conflict, Error::Conflict(_)));
-
-        // Taking out from target round-trips the placed conversation.
-        let taken_again = carry.take_out(&target_ctx, &placed.conversation).unwrap();
-        assert_eq!(taken_again.entries.len(), 2);
-
-        // Unplacing removes only what was placed and is safe to repeat.
-        carry.unplace(&target_ctx, &placed).unwrap();
-        assert!(!target_sessions.join("conv-42.jsonl").exists());
-        assert!(!target_sessions.join("conv-42.meta.json").exists());
-        assert!(target_sessions.join("existing.jsonl").exists());
-        carry.unplace(&target_ctx, &placed).unwrap();
+        // A grown conversation is left untouched by unplace and refused by place as a conflict.
+        let placed = carry
+            .place(&target_ctx, &carried, &origin, &target, &mut |_| Ok(()))
+            .unwrap();
+        std::fs::write(target_dir.join("conv-1.log"), b"t1\nt2\nt3\n").unwrap();
+        carry.unplace(&target_ctx, &placed.receipt).unwrap();
+        assert_eq!(
+            std::fs::read(target_dir.join("conv-1.log")).unwrap(),
+            b"t1\nt2\nt3\n"
+        );
+        assert!(matches!(
+            carry.place(&target_ctx, &carried, &origin, &target, &mut |_| Ok(())),
+            Err(Error::Conflict(_))
+        ));
     }
 
     #[test]
