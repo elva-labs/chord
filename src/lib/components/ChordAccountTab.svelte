@@ -15,7 +15,6 @@
     openSetUp,
     removeMachine,
     said,
-    showKey,
     setPart,
     signIn,
     signOut,
@@ -103,6 +102,13 @@
     return "Sign out every machine?";
   }
 
+  /** What signing every machine out does, by how many there are. */
+  function everywhereBody(): string {
+    if (chordAccount.machines?.length === 1)
+      return "It stops syncing until you sign in again with GitHub. Nothing is removed from it, and it keeps your account key, so signing in again needs no approval.";
+    return "Each stops syncing until you sign in on it again with GitHub. Nothing is removed from any of them, and each keeps your account key, so signing in again needs no approval.";
+  }
+
   /** Opens one of the account's own pages in the system's browser. */
   function openPage(event: MouseEvent, page: "terms" | "privacy") {
     event.preventDefault();
@@ -111,11 +117,6 @@
       .catch(() => {});
   }
 
-  /** Shows the account key further down, before signing every machine out. */
-  async function keyFirst() {
-    if (!(await showKey())) return;
-    document.querySelector('[data-testid="account-key"]')?.scrollIntoView({ block: "nearest", behavior: "smooth" });
-  }
 
   function machineName(machine: AccountMachine): string {
     return machine.label ?? "Unnamed machine";
@@ -522,19 +523,11 @@
                 </p>
               {:else}
                 <p>
-                  <b>{everywhereQuestion()}</b> Nothing is removed from any of them. With no machine left to approve from,
-                  the first one you sign in on again will ask for your account key, so make sure you have it.
+                  <b>{everywhereQuestion()}</b>
+                  {everywhereBody()}
                 </p>
               {/if}
               <div class="s-line">
-                {#if overview.keys === "held" && !leaving.everywhereUnknown}
-                  <button
-                    class="s-btn first"
-                    onclick={() => void keyFirst()}
-                    disabled={chordAccount.shownKey !== null || chordAccount.keyAsk !== null}
-                    data-testid="account-everywhere-key">Show my key first</button
-                  >
-                {/if}
                 <span class="push"></span>
                 <button class="s-btn" onclick={cancelEverywhere} data-testid="account-everywhere-cancel">Cancel</button>
                 <button

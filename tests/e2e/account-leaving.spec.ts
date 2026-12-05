@@ -47,7 +47,7 @@ test.beforeEach(async ({ page }) => {
 });
 
 test.describe("sign out everywhere", () => {
-  test("asks under its row, offers the key first, and leaves the card saying to sign in again", async ({ page }) => {
+  test("asks under its row, says each machine keeps its key, and leaves the card saying to sign in again", async ({ page }) => {
     const row = page.getByTestId("account-everywhere");
     await row.getByTestId("account-everywhere-open").click();
     const ask = page.getByTestId("account-everywhere-ask");
@@ -55,13 +55,10 @@ test.describe("sign out everywhere", () => {
     const under = await box(row);
     const asked = await box(ask);
     expect(Math.abs(asked.y - (under.y + under.height))).toBeLessThanOrEqual(1.5);
-    // The key first sits at the left, the cancel and the step at the right.
-    const first = await box(ask.getByTestId("account-everywhere-key"));
+    await expect(ask).toContainText("each keeps your account key");
+    // Cancel and the step sit at the right.
     const confirm = await box(ask.getByTestId("account-everywhere-confirm"));
-    expect(first.x).toBeLessThan(asked.x + 30);
     expect(confirm.x + confirm.width).toBeGreaterThan(asked.x + asked.width - 30);
-    await ask.getByTestId("account-everywhere-key").click();
-    await expect(page.getByTestId("account-key-row")).toHaveAttribute("data-shown", "true");
 
     await ask.getByTestId("account-everywhere-confirm").click();
     await expect(page.getByTestId("chord-account-card")).toHaveAttribute("data-state", "signedOutEverywhere");
@@ -78,7 +75,6 @@ test.describe("sign out everywhere", () => {
     await page.getByTestId("account-everywhere-confirm").click();
     const ask = page.getByTestId("account-everywhere-ask");
     await expect(ask.getByTestId("account-everywhere-unknown")).toContainText("Nothing changed on this machine");
-    await expect(ask.getByTestId("account-everywhere-key")).toHaveCount(0);
     await expect(ask.getByTestId("account-everywhere-confirm")).toHaveText("Try again");
     await expect(page.getByTestId("chord-account-card")).toHaveAttribute("data-state", "upToDate");
 
