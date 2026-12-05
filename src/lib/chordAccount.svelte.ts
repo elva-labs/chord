@@ -1,3 +1,4 @@
+import { ACCOUNT_PAGES } from "$lib/accountPages";
 import {
   core,
   type AccountAnswer,
@@ -70,6 +71,8 @@ function signedOut(): AccountOverview {
     kept: [],
     offeredPlugins: [],
     switches: { look: true, agentsAndPreferences: true },
+    signedOutEverywhere: null,
+    pages: ACCOUNT_PAGES,
   };
 }
 
@@ -217,7 +220,9 @@ export type AccountErrorAt =
   | "saveKey"
   | "request"
   | "newKey"
-  | "join";
+  | "join"
+  | "delete"
+  | "export";
 
 export interface AccountError {
   at: AccountErrorAt;
@@ -268,6 +273,8 @@ const FAILED: Record<AccountErrorAt, string> = {
   request: "The answer did not go through.",
   newKey: "No new key was made.",
   join: "This machine could not finish joining your account.",
+  delete: "The account was not deleted.",
+  export: "The export did not finish.",
 };
 
 /** The words of a failure that look like the network. */
@@ -522,6 +529,7 @@ export type AccountState =
   | "signedOut"
   | "signingIn"
   | "signInAgain"
+  | "signedOutEverywhere"
   | "removed"
   | "update"
   | "request"
@@ -628,6 +636,20 @@ export function said(overview: AccountOverview, now: number): AccountSaid {
       words: "A machine asks to join",
       line: "A machine asks to join your account",
       icon: "info",
+    };
+  if (overview.signedOutEverywhere !== null)
+    return {
+      ...base,
+      state: "signedOutEverywhere",
+      tone: "warn",
+      words: "Sign in again",
+      line: "Signed out everywhere",
+      icon: "warn",
+      body:
+        overview.signedOutEverywhere === "thisMachine"
+          ? "Every machine on your account is signed out, this one too. Nothing was removed from any of them. Sign in again to go on syncing here."
+          : "Your account was signed out everywhere from another machine. Nothing was removed from this one. Sign in again to go on syncing here.",
+      action: "signInAgain",
     };
   if (overview.signInRanOut || reason === "signInRanOut")
     return {

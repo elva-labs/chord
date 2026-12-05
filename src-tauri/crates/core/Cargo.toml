@@ -65,6 +65,8 @@ keyring-core = "1.1.0"
 # `_ring` is the half of ureq's `rustls` feature that picks ring without
 # `webpki-roots`.
 ureq = { version = "3.5.2", default-features = false, features = ["rustls-no-provider", "_ring", "platform-verifier"] }
+# Writes the export of what the account holds, as one zip.
+zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 apple-native-keyring-store = { version = "1.0.3", features = ["keychain"] }

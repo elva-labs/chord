@@ -57,6 +57,15 @@ pub(crate) struct State {
     /// Rotations asked for, refused or not, by the hour of [`State::now`]
     /// they were asked in.
     pub rotations: BTreeMap<u64, u64>,
+    /// Every machine was signed out, so every token held is refused as
+    /// `signed_out`.
+    pub signed_out: bool,
+    /// The account was deleted, so every token is refused.
+    pub deleted: bool,
+    /// Who signs in at the issuer.
+    pub issuer: super::issuer::Issuer,
+    /// Deleting the account is refused as needing a recent sign-in.
+    pub sign_in_required: bool,
 }
 
 /// Rotations an account may ask for in an hour, as the API's default.
@@ -317,9 +326,18 @@ impl Server {
 
 impl State {
     fn route(&mut self, sent: &Sent, path: &str, query: &str) -> Scripted {
+        if let Some(answer) = self.issue(sent, path) {
+            return answer;
+        }
         let Some(did) = did(sent) else {
             return refuse(ErrorCode::Unauthorized);
         };
+        if self.deleted {
+            return refuse(ErrorCode::Unauthorized);
+        }
+        if self.signed_out {
+            return refuse(ErrorCode::SignedOut);
+        }
         if self.removed.contains(&did) {
             return refuse(ErrorCode::DeviceRevoked);
         }
@@ -394,6 +412,42 @@ impl State {
                     rotations: Vec::new(),
                 });
                 self.register(did, create.device)
+            }
+            (Method::Get, ["account"]) => json(
+                200,
+                &crate::account_crypto::wire::Account {
+                    id: Id::from([1; 16]),
+                    created: 1,
+                    terms_version: "1".into(),
+                    terms_accepted: 1,
+                    usage: Default::default(),
+                    limits: Default::default(),
+                    settings: Default::default(),
+                    feed: self.feed.len() as u64,
+                },
+            ),
+            (Method::Post, ["account", "sign-out-everywhere"]) => {
+                if !self.devices.contains_key(&did) {
+                    return refuse(ErrorCode::DeviceRequired);
+                }
+                self.signed_out = true;
+                let ids: Vec<Id> = self.devices.keys().copied().collect();
+                self.removed.extend(ids);
+                self.devices.clear();
+                json(204, &())
+            }
+            (Method::Delete, ["account"]) => {
+                if !self.devices.contains_key(&did) {
+                    return refuse(ErrorCode::DeviceRequired);
+                }
+                if self.sign_in_required {
+                    return refuse(ErrorCode::SignInRequired);
+                }
+                self.deleted = true;
+                self.keys = None;
+                self.devices.clear();
+                self.records.clear();
+                json(204, &())
             }
             (Method::Post, ["account", "reset"]) => {
                 self.resets += 1;
@@ -515,6 +569,9 @@ impl State {
                 )
             }
             (Method::Get, ["changes"]) => self.changes(query),
+            (Method::Get, ["history"]) => json(200, &serde_json::json!({ "entries": [] })),
+            (Method::Get, ["transcripts"]) => json(200, &serde_json::json!({ "transcripts": [] })),
+            (Method::Get, ["assets"]) => json(200, &serde_json::json!({ "assets": [] })),
             _ => refuse(ErrorCode::NotFound),
         }
     }

@@ -1797,7 +1797,9 @@ was deleted. The core says nothing is stored only where it looked and
 found nothing: no transcript in the account's folders for the project,
 or for Codex, no thread in its index and no rollout under `sessions/` or
 `archived_sessions/`, or for Antigravity CLI, no record of it in the
-folder the CLI keeps its conversations in. Claude Code names a project's
+folder the CLI keeps its conversations in or a cleaned conversation whose
+stored database and index entry were both removed even while its readable
+log remains. Claude Code names a project's
 folder after its path, and where that name runs past 200 characters, by
 its first 200, a dash and a short hash of the path; the core looks under
 both, and where the shortened folder is not there it cannot tell it

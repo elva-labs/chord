@@ -28,7 +28,7 @@
     ],
     "SessionStart": [
       {
-        "command": "[ -n \"$CHORD_SESSION\" ] && [ \"$CHORD_VIEW\" != conversation ] || exit 0; mkdir -p 'HOME/.chord' && awk 1 >> 'HOME/.chord/sessions.jsonl' && mkdir -p 'HOME/.chord/antigravity/ids' && case \"$CHORD_SESSION\" in *[!A-Za-z0-9-]*) ;; *) printf '%s\\n' \"$ANTIGRAVITY_CONVERSATION_ID\" > 'HOME/.chord/antigravity/ids'/\"$CHORD_SESSION\" ;; esac; if [ -f \"$CHORD_SESSION_START\" ]; then cat \"$CHORD_SESSION_START\"; fi",
+        "command": "[ -n \"$CHORD_SESSION\" ] && [ \"$CHORD_VIEW\" != conversation ] || exit 0; mkdir -p 'HOME/.chord' && { 'HOME/.chord/bin/chord-remote' antigravity-start 'HOME/.chord/sessions.jsonl' 2>/dev/null || awk 1 >> 'HOME/.chord/sessions.jsonl'; }",
         "type": "command"
       }
     ],

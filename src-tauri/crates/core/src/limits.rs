@@ -394,6 +394,7 @@ impl Reader for AntigravityLimits {
             match failure {
                 Failure::Missing => Unread::Missing,
                 Failure::SignedOut => Unread::SignedOut,
+                Failure::NoPlan => Unread::NoPlan,
                 Failure::Unknown => Unread::Unknown,
                 Failure::Late => Unread::Late,
                 Failure::Failed(words) => words.map_or_else(Unread::ended, Unread::failed),
@@ -802,9 +803,26 @@ impl Account {
     }
 
     /// Takes figures over those held where they stand over them, and their
-    /// read where it is newer than any before. Says whether it was, which
-    /// is when the file is written.
+    /// read where it is newer than any before. A plan-only report (with no
+    /// windows, as from an ACP session's `_meta`) updates the plan on held
+    /// figures without moving their timestamps or dropping their windows.
+    /// Says whether what the file keeps changed, which is when it is
+    /// written.
     fn take(&mut self, figures: Figures) -> bool {
+        if figures.windows.is_empty() {
+            if let Some(mut held) = self.figures.take() {
+                if !held.windows.is_empty() {
+                    let changed = figures.plan.is_some() && figures.plan != held.plan;
+                    if changed {
+                        held.plan = figures.plan;
+                    }
+                    let save = changed && held.read_at.is_some();
+                    self.figures = Some(held);
+                    return save;
+                }
+                self.figures = Some(held);
+            }
+        }
         let read_newer = figures.read_at > self.last_read;
         if read_newer {
             self.last_read = figures.read_at;

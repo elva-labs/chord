@@ -2,7 +2,7 @@
 //! upgrading it, to see whether what Chord depends on still holds.
 //!
 //! The contract tests hold the driver to the protocol's schema and to a
-//! capture of what `agy` 1.5.20 said, with no `agy` at all. These run
+//! capture of what `agy` 1.5.24 said, with no `agy` at all. These run
 //! Chord's own driver, the one a conversation uses, against the real `agy`,
 //! with every line either side writes held to the same schema, and judge
 //! three things the capture cannot show:
@@ -17,7 +17,7 @@
 //!   `timeoutSeconds` of -1 is not cut off, which Chord's waiting tools,
 //!   which wait up to half an hour, need.
 //!
-//! Each fails with a plain message saying what 1.5.20 did, what the
+//! Each fails with a plain message saying what 1.5.24 did, what the
 //! installed one does, and what to look at.
 //!
 //! The tests are ignored: they run the real `agy` on the PATH, signed in with
@@ -62,9 +62,9 @@ use crate::integrated::{answer, send, start, stop, Choice, Launch, Sessions, INT
 use crate::scratch::Scratch;
 use crate::version::numbers;
 
-/// Every message `agy acp` 1.5.20 wrote, which names the version the
+/// Every message `agy acp` 1.5.24 wrote, which names the version the
 /// contract tests were captured on.
-const CAPTURE: &str = include_str!("../fixtures/acp/agy-1.5.20.jsonl");
+const CAPTURE: &str = include_str!("../fixtures/acp/agy-1.5.24.jsonl");
 
 /// What the model is asked, which uses no tool and takes one word to answer.
 const ASK: &str = "Reply with the single word: ok";
@@ -89,7 +89,7 @@ const SCRUBBED: [&str; 4] = [SESSION_VAR, ROLE_VAR, WAKE_VAR, VIEW_VAR];
 
 // What the checks judge.
 
-/// The version `agy` 1.5.20's capture says it is.
+/// The version `agy` 1.5.24's capture says it is.
 fn captured_version() -> String {
     CAPTURE
         .lines()
@@ -104,7 +104,7 @@ fn captured_version() -> String {
 }
 
 /// Whether the hooks' log, one payload a line, shows a held `Stop` as
-/// 1.5.20 sent it: a second `Stop` with `executionNum` above 0.
+/// 1.5.24 sent it: a second `Stop` with `executionNum` above 0.
 fn held_stop(log: &str) -> Result<(), String> {
     let stops: Vec<Value> = log
         .lines()
@@ -121,7 +121,7 @@ fn held_stop(log: &str) -> Result<(), String> {
     };
     if second["executionNum"].as_u64().is_none_or(|n| n == 0) {
         return Err(format!(
-            "The Stop after one answered continue carries executionNum {}, where 1.5.20 sent 1. \
+            "The Stop after one answered continue carries executionNum {}, where 1.5.24 sent 1. \
              Chord tells a held stop's second round by executionNum above 0 and would read \
              this one as a first stop. Look at the hooks' payloads in the installed `agy`.",
             second["executionNum"]
@@ -161,13 +161,13 @@ fn call_of(heard: &[String]) -> Call {
 }
 
 /// Whether a call of 200 seconds on an entry with `timeoutSeconds` of -1
-/// got through, as 1.5.20's did.
+/// got through, as 1.5.24's did.
 fn negative_limit(call: &Call) -> Result<(), String> {
     match call {
         Call::Answered => Ok(()),
         Call::TimedOut(after) => Err(format!(
             "An MCP call on an entry with timeoutSeconds of -1 now stops after {after}. \
-             1.5.20 lifted the limit, and Chord's waiting tools, which wait up to half an \
+             1.5.24 lifted the limit, and Chord's waiting tools, which wait up to half an \
              hour, depend on it: they would be cut off. Look at `timeoutSeconds` in the \
              installed `agy`'s documentation and change what Chord writes for its entry."
         )),
@@ -427,7 +427,7 @@ fn conclude(version: &str, found: Vec<String>) {
             .collect::<Vec<_>>()
             .join("\n\n")
     );
-    eprintln!("agy {version}: nothing differs from 1.5.20's behaviour.");
+    eprintln!("agy {version}: nothing differs from 1.5.24's behaviour.");
 }
 
 /// What the driver and `agy` wrote that is not the protocol's, as a finding.
@@ -567,7 +567,7 @@ fn agy_upgrade_check_mcp_negative_timeout() {
     conclude(&version, found);
 }
 
-// The judgments, against what 1.5.20 sent.
+// The judgments, against what 1.5.24 sent.
 
 fn stop_payload(execution: u64) -> String {
     json!({
@@ -581,11 +581,11 @@ fn stop_payload(execution: u64) -> String {
 
 #[test]
 fn the_capture_names_the_version_it_was_taken_on() {
-    assert_eq!(captured_version(), "1.5.20");
+    assert_eq!(captured_version(), "1.5.24");
 }
 
 #[test]
-fn a_held_stop_as_1_5_20_sent_it_passes() {
+fn a_held_stop_as_1_5_24_sent_it_passes() {
     let log = [stop_payload(0), stop_payload(1)].join("\n");
     assert_eq!(held_stop(&log), Ok(()));
 }

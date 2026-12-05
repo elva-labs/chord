@@ -259,6 +259,8 @@ pub(super) fn revoke(
 pub(super) struct IdClaims {
     pub account: Id,
     pub profile: Profile,
+    /// When the user signed in at the issuer, in seconds since the epoch.
+    pub auth_time: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -290,6 +292,7 @@ pub(super) fn check_id_token(
         aud: Audience,
         azp: Option<String>,
         exp: u64,
+        auth_time: Option<u64>,
         nonce: Option<String>,
         preferred_username: Option<String>,
         picture: Option<String>,
@@ -329,6 +332,7 @@ pub(super) fn check_id_token(
             picture: shown(claims.picture),
             name: shown(claims.name),
         },
+        auth_time: claims.auth_time,
     })
 }
 

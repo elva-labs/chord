@@ -735,6 +735,7 @@ fn the_pushed_request_carries_max_age_and_the_device_hint() {
     let options = SignInOptions {
         max_age: Some(0),
         device_token: Some(Zeroizing::new("held-access-token".into())),
+        only_account: None,
     };
 
     let mut browser = None;
@@ -748,6 +749,48 @@ fn the_pushed_request_carries_max_age_and_the_device_hint() {
     let pushed = machine.fake.seen(|seen| seen.pushed[0].clone());
     assert_eq!(pushed["max_age"], "0");
     assert_eq!(pushed["device_token"], "held-access-token");
+}
+
+#[test]
+fn a_sign_in_for_another_account_than_asked_keeps_nothing() {
+    let machine = Machine::new();
+    let client = machine.client();
+    let options = SignInOptions {
+        max_age: Some(0),
+        only_account: Some(Id::from([9; 16])),
+        ..SignInOptions::default()
+    };
+
+    let mut browser = None;
+    let signed = client.sign_in(&options, &Cancel::new(), |link| {
+        browser = Some(browse(link))
+    });
+    browser.unwrap().join().unwrap();
+
+    assert_eq!(signed, Err(Error::OtherAccount));
+    assert!(machine.kept().is_none(), "nothing of the sign-in is kept");
+    assert_eq!(machine.fake.seen(|seen| seen.revoked.len()), 1);
+}
+
+#[test]
+fn a_sign_in_for_the_account_asked_is_kept() {
+    let machine = Machine::new();
+    let client = machine.client();
+    let options = SignInOptions {
+        only_account: Some(account()),
+        ..SignInOptions::default()
+    };
+
+    let mut browser = None;
+    let signed = client
+        .sign_in(&options, &Cancel::new(), |link| {
+            browser = Some(browse(link))
+        })
+        .unwrap();
+    browser.unwrap().join().unwrap();
+
+    assert_eq!(signed.account, account());
+    assert!(machine.kept().is_some());
 }
 
 #[test]

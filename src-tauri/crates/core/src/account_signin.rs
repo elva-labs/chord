@@ -140,6 +140,9 @@ pub enum Error {
     /// because keys made here may have reached the account unconfirmed.
     /// Nothing was changed.
     KeyNotKept,
+    /// The sign-in named another account than the one asked for, and
+    /// nothing of it was kept.
+    OtherAccount,
 }
 
 impl fmt::Display for Error {
@@ -162,6 +165,9 @@ impl fmt::Display for Error {
             Error::KeyNotKept => f.write_str(
                 "signing out would delete an account key that has not been kept anywhere else",
             ),
+            Error::OtherAccount => {
+                f.write_str("the sign-in was for another account than this machine's")
+            }
         }
     }
 }
@@ -184,6 +190,9 @@ pub struct SignInOptions {
     /// The access token this machine holds, as a hint that the new tokens
     /// keep its device id. The issuer ignores a hint it does not accept.
     pub device_token: Option<Zeroizing<String>>,
+    /// The account the sign-in must name. One that names another is
+    /// [`Error::OtherAccount`], and nothing is kept of it.
+    pub only_account: Option<Id>,
 }
 
 /// Ends a sign-in's wait for the browser when set. Clones are the same
@@ -216,6 +225,9 @@ pub struct SignedIn {
     /// under until the device is registered again.
     pub device: Id,
     pub profile: Profile,
+    /// When the user signed in at the issuer, the ID token's `auth_time`,
+    /// in seconds since the epoch, when it says.
+    pub auth_time: Option<u64>,
 }
 
 /// What a sign-out does when an account key may exist only on this
@@ -309,7 +321,9 @@ impl Client {
     /// is in the account the issuer named, with its tokens and profile
     /// saved, and what was kept for any other account stays as it was. A
     /// refresh token the account held before is revoked, as far as the
-    /// issuer can be reached, and the sign-in succeeds either way.
+    /// issuer can be reached, and the sign-in succeeds either way. When
+    /// `options` names the account it must be and the issuer named
+    /// another, the new refresh token is revoked and nothing is kept.
     pub fn sign_in(
         &self,
         options: &SignInOptions,
@@ -348,6 +362,15 @@ impl Client {
             .ok_or(Error::Invalid("no ID token"))?;
         let claims = oauth::check_id_token(id_token, &self.issuer, &secrets.nonce, now())?;
         let device = oauth::device_of(&answer.access, &claims.account)?;
+        if options
+            .only_account
+            .is_some_and(|only| only != claims.account)
+        {
+            if let Some(refresh) = answer.refresh.as_ref() {
+                let _ = oauth::revoke(&*self.http, &endpoints, refresh);
+            }
+            return Err(Error::OtherAccount);
+        }
         let refresh = answer
             .refresh
             .clone()
@@ -372,6 +395,7 @@ impl Client {
             account: claims.account,
             device,
             profile: claims.profile,
+            auth_time: claims.auth_time,
         })
     }
 

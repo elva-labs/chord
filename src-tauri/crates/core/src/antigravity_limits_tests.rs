@@ -6,7 +6,7 @@ use super::*;
 use crate::limits::Unread;
 use crate::scratch::Scratch;
 
-/// An answer in the shape `agy` 1.5.20 gives, with made-up figures.
+/// An answer in the shape `agy usage --json` gives, with made-up figures.
 fn usage() -> Value {
     json!({
         "conversation_id": "", "status": "SUCCESS", "response": "made-up text",
@@ -29,12 +29,25 @@ fn usage() -> Value {
     })
 }
 
-/// A folder holding a stand-in `agy` running `script`, and the
-/// environment that finds it.
+/// A folder holding a stand-in `agy` reporting `version` on `--version`
+/// (or failing `--version` when `None`) and running `script` otherwise,
+/// and the environment that finds it.
 #[cfg(unix)]
-fn stand_in(name: &str, script: &str) -> (Scratch, HashMap<String, String>) {
+fn stand_in_version(
+    name: &str,
+    version: Option<&str>,
+    script: &str,
+) -> (Scratch, HashMap<String, String>) {
     let dir = Scratch::new(name);
-    crate::executable::write(dir.join("agy"), format!("#!/bin/sh\n{script}\n")).unwrap();
+    let version_branch = match version {
+        Some(v) => format!("if [ \"$1\" = --version ]; then echo '{v}'; exit 0; fi"),
+        None => "if [ \"$1\" = --version ]; then exit 1; fi".to_string(),
+    };
+    crate::executable::write(
+        dir.join("agy"),
+        format!("#!/bin/sh\n{version_branch}\n{script}\n"),
+    )
+    .unwrap();
     let vars = HashMap::from([
         (
             "PATH".to_string(),
@@ -43,6 +56,13 @@ fn stand_in(name: &str, script: &str) -> (Scratch, HashMap<String, String>) {
         ("HOME".to_string(), dir.display().to_string()),
     ]);
     (dir, vars)
+}
+
+/// A folder holding a stand-in `agy` 1.5.24 running `script`, and the
+/// environment that finds it.
+#[cfg(unix)]
+fn stand_in(name: &str, script: &str) -> (Scratch, HashMap<String, String>) {
+    stand_in_version(name, Some("1.5.24"), script)
 }
 
 #[cfg(unix)]
@@ -113,6 +133,16 @@ fn an_answer_is_read_as_windows_or_as_why_there_are_none() {
         assert_eq!(answered(&unknown), Err(Failure::Unknown), "{unknown}");
     }
     assert_eq!(
+        answered(
+            &json!({"status": "ERROR", "error": "quota is not available with GEMINI_API_KEY"})
+        ),
+        Err(Failure::NoPlan)
+    );
+    assert_eq!(
+        answered(&json!({"status": "ERROR", "error": "invalid API key"})),
+        Err(Failure::Failed(Some("invalid API key".into())))
+    );
+    assert_eq!(
         answered(&json!({"status": "ERROR", "error": "the service is down"})),
         Err(Failure::Failed(Some("the service is down".into())))
     );
@@ -146,7 +176,7 @@ fn a_stand_in_s_answer_is_read_with_the_usage_command_in_the_folder_given() {
     assert!(read_at.is_some());
     assert_eq!(
         std::fs::read_to_string(dir.join("args")).unwrap().trim(),
-        "-p /usage --output-format json"
+        "usage --json"
     );
     assert_eq!(
         dunce::canonicalize(std::fs::read_to_string(dir.join("cwd")).unwrap().trim()).unwrap(),
@@ -286,4 +316,71 @@ fn the_reader_reads_nothing_without_an_account_s_directory() {
         ),
         Err(Unread::NoFolder)
     ));
+}
+
+#[cfg(unix)]
+#[test]
+fn an_older_agy_asks_print_usage_directly_without_trying_usage_subcommand() {
+    let answer = usage().to_string();
+    let (dir, vars) = stand_in_version(
+        "agy-limits-older-version",
+        Some("1.5.21"),
+        &format!("echo \"$@\" >> \"$(dirname \"$0\")/calls\"\necho '{answer}'"),
+    );
+    let Event::Limits { windows, .. } = ask_within(&vars, &dir, Duration::from_secs(10)).unwrap()
+    else {
+        panic!("not limits");
+    };
+    assert_eq!(windows.len(), 3);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("calls")).unwrap(),
+        "-p /usage --output-format json\n"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unreadable_version_tries_usage_and_falls_back_to_print_usage() {
+    let answer = usage().to_string();
+    let (dir, vars) = stand_in_version(
+        "agy-limits-fallback",
+        None,
+        &format!(
+            "echo \"$@\" >> \"$(dirname \"$0\")/calls\"\nif [ \"$1\" = usage ]; then\n  echo 'flags provided but not defined: -json' >&2\n  exit 2\nfi\necho '{answer}'"
+        ),
+    );
+    let Event::Limits { windows, .. } = ask_within(&vars, &dir, Duration::from_secs(10)).unwrap()
+    else {
+        panic!("not limits");
+    };
+    assert_eq!(windows.len(), 3);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("calls")).unwrap(),
+        "usage --json\n-p /usage --output-format json\n"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn an_api_key_login_with_no_quota_reads_as_no_plan() {
+    let (dir, vars) = stand_in(
+        "agy-limits-api-key",
+        "echo 'Usage quota is not available when using an API key.' >&2\nexit 2",
+    );
+    assert_eq!(
+        ask_within(&vars, &dir, Duration::from_secs(10)),
+        Err(Failure::NoPlan)
+    );
+    let reader = crate::adapter::adapter_for("antigravity")
+        .and_then(|adapter| adapter.limits())
+        .unwrap();
+    let error = reader
+        .read(
+            &vars,
+            Some(&dir.join(".gemini")),
+            &dir,
+            Instant::now() + Duration::from_secs(10),
+        )
+        .unwrap_err();
+    assert_eq!(error, Unread::NoPlan);
 }

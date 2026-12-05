@@ -479,7 +479,7 @@ impl AccountHere {
 
 impl Inner {
     /// The account the machine is in.
-    fn account(&self) -> Result<Id, String> {
+    pub(super) fn account(&self) -> Result<Id, String> {
         self.slot()
             .seen
             .as_ref()

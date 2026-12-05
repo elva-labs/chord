@@ -570,9 +570,12 @@ impl Records for AntigravityRecords {
         Ok(crate::antigravity_history::read(&path))
     }
 
-    /// Judged from the conversation's readable record. Missing where the
-    /// CLI's folder of conversations is there and holds no record of it;
-    /// whole where that folder cannot be read, which says nothing either way.
+    /// Judged from the conversation's stored state and readable record.
+    /// Missing where both `conversations/` and `conversation_summaries.db`
+    /// are readable and neither holds the conversation (as after
+    /// `agy conversations clean`, which leaves the readable log behind), or
+    /// where `brain/` is readable and holds no readable record of it; whole
+    /// where none of that says it is gone.
     fn going_on(
         &self,
         ctx: &RecordsCtx,
@@ -581,6 +584,9 @@ impl Records for AntigravityRecords {
         session: &str,
         take: &TakeUp,
     ) -> GoingOn {
+        if crate::antigravity_index::cleaned(&ctx.dir, session) {
+            return crate::going_on::missing(take.notes);
+        }
         let Some(path) = crate::antigravity_index::transcript_path(&ctx.dir, session) else {
             return crate::going_on::whole();
         };
