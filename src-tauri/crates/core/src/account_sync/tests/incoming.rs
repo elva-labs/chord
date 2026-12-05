@@ -292,15 +292,9 @@ fn unknown_kinds_and_change_types_are_passed_over_and_the_position_moves() {
     {
         let mut state = world.server.state();
         state.push_raw(json!({"type": "telepathy", "feed": 99, "mind": "read"}));
-        let mut project = world.sealed(
-            "project",
-            "QUFBQUFBQUFBQUFBQUFBQQ",
-            1,
-            3,
-            b"not even sealed",
-        );
-        project.body = Some(b"garbage".to_vec().into());
-        state.put_raw(project);
+        let mut unknown = world.sealed("work", "QUFBQUFBQUFBQUFBQUFBQQ", 1, 3, b"not even sealed");
+        unknown.body = Some(b"garbage".to_vec().into());
+        state.put_raw(unknown);
         state.push_raw(json!({"type": "keys", "feed": 101, "epoch": 1}));
         state.push_raw(json!({"type": "device", "feed": 102, "device_id": id(7), "removed": true}));
     }

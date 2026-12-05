@@ -36,7 +36,7 @@ pub mod state;
 
 pub use approval::{Answered, Waiting};
 pub use engine::{trusted_location, Engine, Error, Local, Pulled, Skipped, Why};
-pub use items::Plugin;
+pub use items::{Plugin, ProjectRecord};
 pub use join::{Choice, Clash, Differences, Keep, Names, Started};
 pub use run::{Runner, Status, SystemClock, Time};
 pub use state::Met;

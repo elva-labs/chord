@@ -24,7 +24,7 @@ pub(crate) mod hybrid;
 mod rng;
 
 pub use chord_account_wire as wire;
-pub use derive::{AccountSecrets, AccountSigningKey, Kek};
+pub use derive::{AccountSecrets, AccountSigningKey, Kek, ProjectIdKey};
 
 use std::fmt;
 
