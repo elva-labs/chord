@@ -9,8 +9,17 @@
 //! answered: a browser tab is a webview of its own and gets nothing. Which
 //! files a page may load is the core's rule, applied where the files are, a
 //! remote machine included.
+//!
+//! The documents the window draws in frames of their own, a presented page,
+//! a plugin's page and the frame Mermaid lays diagrams out in, are served
+//! under the same scheme. The window hands one over and is given its
+//! address, under a token drawn at random, and the frame loads it from
+//! there. A document loaded from an address of its own takes no policy from
+//! the window, so the window's policy can be strict while the frames run
+//! their own scripts. Each is answered with a policy that holds every frame
+//! to the most any of them needs, and the document's own policy narrows it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -32,6 +41,31 @@ pub const SCHEME: &str = "chord-page";
 /// nothing, in a sandbox with no origin.
 const DOCUMENT_POLICY: &str =
     "default-src 'none'; img-src data:; style-src 'unsafe-inline'; sandbox";
+
+/// What a frame's document may do at most: run the scripts it carries,
+/// load images, media, fonts and styles from what it carries and from a
+/// page's folder, and nothing from the network. It opens no frame, worker
+/// or plugin, sends no form, and runs in a sandbox with no origin. The
+/// document's own policy narrows this to what that frame needs.
+const FRAME_POLICY: &str = "default-src 'none'; \
+    script-src 'unsafe-inline' 'unsafe-eval'; \
+    style-src 'unsafe-inline' chord-page: http://chord-page.localhost; \
+    img-src chord-page: http://chord-page.localhost data: blob:; \
+    media-src chord-page: http://chord-page.localhost data: blob:; \
+    font-src chord-page: http://chord-page.localhost data:; \
+    connect-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; \
+    object-src 'none'; manifest-src 'none'; form-action 'none'; \
+    base-uri chord-page: http://chord-page.localhost; webrtc 'block'; \
+    sandbox allow-scripts";
+
+/// The path under the scheme that frames' documents are served at, before
+/// each one's token. No drawing's token is this word.
+const FRAMES: &str = "frame";
+
+/// How many bytes of frames' documents are kept, and how many documents.
+/// Past either, the oldest goes; a frame that loads it again gets nothing.
+const FRAME_BYTES: usize = 64 * 1024 * 1024;
+const FRAMES_KEPT: usize = 256;
 
 /// How many of one drawing's files are read at once. The rest wait their
 /// turn, so a page that asks for files over and over holds no more than
@@ -84,10 +118,45 @@ impl Drawing {
     }
 }
 
-/// The drawings of pages, by token.
+/// The documents frames load, by token, oldest first.
+#[derive(Default)]
+struct Frames {
+    kept: VecDeque<(String, Arc<str>)>,
+    bytes: usize,
+}
+
+impl Frames {
+    fn keep(&mut self, token: String, document: Arc<str>, bytes_at_most: usize, at_most: usize) {
+        self.bytes += document.len();
+        self.kept.push_back((token, document));
+        while self.kept.len() > 1 && (self.bytes > bytes_at_most || self.kept.len() > at_most) {
+            if let Some((_, gone)) = self.kept.pop_front() {
+                self.bytes -= gone.len();
+            }
+        }
+    }
+
+    fn get(&self, token: &str) -> Option<Arc<str>> {
+        self.kept
+            .iter()
+            .find(|(kept, _)| kept == token)
+            .map(|(_, document)| Arc::clone(document))
+    }
+
+    fn forget(&mut self, token: &str) {
+        if let Some(at) = self.kept.iter().position(|(kept, _)| kept == token) {
+            if let Some((_, gone)) = self.kept.remove(at) {
+                self.bytes -= gone.len();
+            }
+        }
+    }
+}
+
+/// The drawings of pages, and the documents of frames, by token.
 #[derive(Default)]
 pub struct Pages {
     known: Mutex<HashMap<String, Arc<Drawing>>>,
+    frames: Mutex<Frames>,
 }
 
 impl Pages {
@@ -105,16 +174,46 @@ impl Pages {
     fn drawing(&self, token: &str) -> Option<Arc<Drawing>> {
         self.known.lock().expect("pages lock").get(token).cloned()
     }
+
+    /// A token for a frame's document.
+    fn frame(&self, document: String) -> String {
+        let token = uuid::Uuid::new_v4().simple().to_string();
+        self.frames.lock().expect("frames lock").keep(
+            token.clone(),
+            Arc::from(document),
+            FRAME_BYTES,
+            FRAMES_KEPT,
+        );
+        token
+    }
+
+    fn frame_document(&self, token: &str) -> Option<Arc<str>> {
+        self.frames.lock().expect("frames lock").get(token)
+    }
+
+    fn forget_frame(&self, token: &str) {
+        self.frames.lock().expect("frames lock").forget(token);
+    }
 }
 
-/// The address a page's relative references resolve against: the scheme
-/// as each platform's webview takes a custom one, and the page's token.
-fn base(token: &str) -> String {
+/// The scheme's root, as each platform's webview takes a custom one.
+fn root() -> String {
     if cfg!(any(windows, target_os = "android")) {
-        format!("http://{SCHEME}.localhost/{token}/")
+        format!("http://{SCHEME}.localhost/")
     } else {
-        format!("{SCHEME}://localhost/{token}/")
+        format!("{SCHEME}://localhost/")
     }
+}
+
+/// The address a page's relative references resolve against: the scheme's
+/// root and the page's token.
+fn base(token: &str) -> String {
+    format!("{}{token}/", root())
+}
+
+/// The address a frame loads its document from.
+fn frame_address(token: &str) -> String {
+    format!("{}{FRAMES}/{token}", root())
 }
 
 /// The base address for a drawing of a page, `page` as the window names
@@ -122,6 +221,29 @@ fn base(token: &str) -> String {
 #[tauri::command]
 pub async fn page_files_base(pages: State<'_, Arc<Pages>>, page: String) -> Result<String, String> {
     Ok(base(&pages.give(&page)))
+}
+
+/// The address of a document for a frame of the window's, `html` as the
+/// frame is to show it.
+#[tauri::command]
+pub async fn page_frame(pages: State<'_, Arc<Pages>>, html: String) -> Result<String, String> {
+    Ok(frame_address(&pages.frame(html)))
+}
+
+/// Lets a frame's document go once its frame is gone.
+#[tauri::command]
+pub async fn forget_page_frame(
+    pages: State<'_, Arc<Pages>>,
+    address: String,
+) -> Result<(), String> {
+    if let Some(token) = address
+        .strip_prefix(&root())
+        .and_then(|rest| rest.strip_prefix(FRAMES))
+        .and_then(|rest| rest.strip_prefix('/'))
+    {
+        pages.forget_frame(token);
+    }
+    Ok(())
 }
 
 /// `%XX` escapes decoded, the result read as UTF-8. A `%` with no two hex
@@ -215,12 +337,29 @@ async fn read(
     .await
 }
 
+/// A frame's document, under the policy every frame is held to.
+fn framed(document: &str) -> Response<Vec<u8>> {
+    Response::builder()
+        .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
+        .header(header::CONTENT_SECURITY_POLICY, FRAME_POLICY)
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .header(header::CACHE_CONTROL, "no-store")
+        .body(document.as_bytes().to_vec())
+        .expect("a frame's document")
+}
+
 async fn answer(app: AppHandle, request: Request<Vec<u8>>) -> Response<Vec<u8>> {
     if request.method() != "GET" {
         return refused(StatusCode::METHOD_NOT_ALLOWED, "only read");
     }
     let path = request.uri().path().trim_start_matches('/');
     let (token, rest) = path.split_once('/').unwrap_or((path, ""));
+    if token == FRAMES {
+        return match app.state::<Arc<Pages>>().frame_document(rest) {
+            Some(document) => framed(&document),
+            None => refused(StatusCode::NOT_FOUND, "is no frame's document"),
+        };
+    }
     let Some(drawing) = app.state::<Arc<Pages>>().drawing(token) else {
         return refused(StatusCode::NOT_FOUND, "is outside the page's folder");
     };
@@ -300,6 +439,53 @@ mod tests {
         assert_eq!(page(&again).as_deref(), Some("/p/site/page.html"));
         assert_eq!(page("up.png"), None);
         assert!(base(&first).ends_with(&format!("/{first}/")));
+    }
+
+    #[test]
+    fn keeps_frames_documents_by_token_until_forgotten_or_crowded_out() {
+        let pages = Pages::default();
+        let first = pages.frame("<p>one</p>".into());
+        let second = pages.frame("<p>two</p>".into());
+        assert_ne!(first, second);
+        assert_ne!(first, FRAMES);
+        assert_eq!(pages.frame_document(&first).as_deref(), Some("<p>one</p>"));
+        assert!(frame_address(&first).ends_with(&format!("/{FRAMES}/{first}")));
+        assert_eq!(pages.drawing(FRAMES).map(|_| ()), None);
+
+        pages.forget_frame(&first);
+        assert_eq!(pages.frame_document(&first), None);
+        assert_eq!(pages.frame_document(&second).as_deref(), Some("<p>two</p>"));
+
+        // Past the bytes or the count kept, the oldest goes, never the
+        // newest.
+        let mut frames = Frames::default();
+        frames.keep("a".into(), Arc::from("12345"), 8, 3);
+        frames.keep("b".into(), Arc::from("1234"), 8, 3);
+        assert!(frames.get("a").is_none());
+        assert!(frames.get("b").is_some());
+        frames.keep("c".into(), Arc::from("123456789"), 8, 3);
+        assert!(frames.get("b").is_none());
+        assert!(frames.get("c").is_some());
+        frames.keep("d".into(), Arc::from(""), 100, 1);
+        assert!(frames.get("c").is_none());
+        assert_eq!(frames.bytes, 0);
+    }
+
+    #[test]
+    fn holds_a_frame_to_no_network_and_a_sandbox() {
+        let response = framed("<p>page</p>");
+        let policy = response.headers()[header::CONTENT_SECURITY_POLICY]
+            .to_str()
+            .unwrap();
+        assert!(policy.starts_with("default-src 'none';"));
+        assert!(policy.contains("connect-src 'none'"));
+        assert!(policy.contains("frame-src 'none'"));
+        assert!(policy.ends_with("sandbox allow-scripts"));
+        assert!(!policy.contains("https:"));
+        assert_eq!(
+            policy.matches("http:").count(),
+            policy.matches("http://chord-page.localhost").count()
+        );
     }
 
     #[test]

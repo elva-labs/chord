@@ -2973,6 +2973,12 @@ export interface Core {
   /** What a file a page names beside it is, or rejects with why the page
       may not load it. `file` is relative to the page's folder, decoded. */
   checkPageFile(page: string, file: string): Promise<{ mime: string; size: number }>;
+  /** The address a frame of the window's loads `html` from, served by the
+      app with a policy that holds it to no network. A document loaded
+      from there takes no policy from the window. */
+  pageFrame(html: string): Promise<string>;
+  /** Lets the document at an address `pageFrame` gave go. */
+  forgetPageFrame(address: string): Promise<void>;
   onDiffRequest(handler: (request: DiffRequest) => void): Promise<() => void>;
   onTerminalRequest(
     handler: (request: TerminalRequest) => void,
@@ -3671,6 +3677,8 @@ const tauriCore: Core = {
   pageFilesBase: (page) => invoke<string>("page_files_base", { page }),
   checkPageFile: (page, file) =>
     invoke<{ mime: string; size: number }>("check_page_file", { page, file }),
+  pageFrame: (html) => invoke<string>("page_frame", { html }),
+  forgetPageFrame: (address) => invoke<void>("forget_page_frame", { address }),
   async onDiffRequest(handler) {
     return listen<DiffRequest>("diff_request", (event) =>
       handler(event.payload),
@@ -4199,6 +4207,10 @@ const detachedCore: Core = {
   async checkPageFile() {
     throw new Error("no core");
   },
+  async pageFrame() {
+    throw new Error("no core");
+  },
+  async forgetPageFrame() {},
   async onDiffRequest() {
     return () => {};
   },

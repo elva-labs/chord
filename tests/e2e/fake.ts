@@ -107,6 +107,10 @@ export const WITH_WORKFLOW = {
 /** Where the fake keeps the settings file the core would keep, in the
     page's storage so a reload finds it the way a restart finds the file. */
 export const SETTINGS_FILE = "fake.settings";
+
+/** Where the app serves frames' documents on Windows, the form the fake
+    core gives. */
+export const FRAME_ROOT = "http://chord-page.localhost/frame/";
 /** Where the fake keeps the user's stylesheet the same way. */
 export const STYLES_FILE = "fake.userStyles";
 
@@ -300,6 +304,20 @@ export async function installFakeCore(
     }[];
   } = {},
 ) {
+  // Frames' documents, served as the app serves them: from an address of
+  // their own, so a frame takes no policy from the window. A spec that
+  // routes these addresses itself falls back to this for a frame's.
+  const frames = new Map<string, string>();
+  await page.exposeBinding("__frameDocument", (_source, id: string, html: string) => {
+    frames.set(id, html);
+  });
+  await page.route(`${FRAME_ROOT}*`, (route) => {
+    const html = frames.get(route.request().url().slice(FRAME_ROOT.length));
+    return html === undefined
+      ? route.fulfill({ status: 404, contentType: "text/plain", body: "is no frame's document" })
+      : route.fulfill({ contentType: "text/html; charset=utf-8", body: html });
+  });
+
   // The scripted integrated session, as `window.__integrated`, for a test
   // to drive with `page.evaluate`.
   const integratedOptions = {
@@ -1931,6 +1949,19 @@ export async function installFakeCore(
           w.__drawings = (w.__drawings ?? 0) + 1;
           return `http://chord-page.localhost/${btoa(page).replace(/[^a-z0-9]/gi, "")}-${w.__drawings}/`;
         },
+        // A frame's document at an address of its own, as the app serves it
+        // on Windows, answered by the route `installFakeCore` sets up.
+        pageFrame: async (html: string) => {
+          const w = window as unknown as {
+            __frames?: number;
+            __frameDocument: (id: string, html: string) => Promise<void>;
+          };
+          w.__frames = (w.__frames ?? 0) + 1;
+          const id = `${Date.now().toString(36)}-${w.__frames}`;
+          await w.__frameDocument(id, html);
+          return `http://chord-page.localhost/frame/${id}`;
+        },
+        forgetPageFrame: async () => {},
         // Why a page may not load a file, from `__pageRefusals` by the path
         // the page gave; any other is there.
         checkPageFile: async (_page: string, file: string) => {

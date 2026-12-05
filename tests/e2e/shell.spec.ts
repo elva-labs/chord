@@ -1614,6 +1614,27 @@ test.describe("the file viewer", () => {
     await expect(page.getByTestId("viewer")).toHaveCount(0);
   });
 
+  // A plugin's page is held to a presented page's policy: its script
+  // reaches nothing on the network, and nor does anything it names.
+  test("lets a plugin's page reach nothing on the network", async ({ page }) => {
+    const reached: string[] = [];
+    await page.route("https://remote.example/**", (route) => {
+      reached.push(route.request().url());
+      return route.fulfill({ contentType: "text/plain", body: "out" });
+    });
+    await pushView(page, {
+      open: true,
+      html:
+        "<p id='fetch'>waiting</p><img src='https://remote.example/pixel.png'>" +
+        "<script>fetch('https://remote.example/data').then(function(){" +
+        "document.getElementById('fetch').textContent='reached'},function(){" +
+        "document.getElementById('fetch').textContent='blocked'})</script>",
+    });
+    const inner = page.frameLocator("[data-testid='plugin-page']");
+    await expect(inner.locator("#fetch")).toHaveText("blocked");
+    expect(reached).toEqual([]);
+  });
+
   // Wide is the viewer as a file opens it, beside the tree; full is the
   // whole pane, the tree away while the page shows.
   test("gives the whole pane to a page that asked for it", async ({ page }) => {

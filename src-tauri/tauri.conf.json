@@ -23,7 +23,7 @@
       }
     ],
     "security": {
-      "csp": { "frame-src": "'none'" },
+      "csp": { "frame-src": "chord-page: http://chord-page.localhost" },
       "dangerousDisableAssetCspModification": true
     }
   },

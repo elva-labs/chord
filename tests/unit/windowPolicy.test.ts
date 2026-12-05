@@ -11,8 +11,8 @@ import { readFileSync } from "node:fs";
 describe("window policy", () => {
   const { security } = JSON.parse(readFileSync("src-tauri/tauri.conf.json", "utf8")).app;
 
-  it("lets no frame navigate", () => {
-    expect(security.csp).toEqual({ "frame-src": "'none'" });
+  it("lets a frame load only what the app serves for frames", () => {
+    expect(security.csp).toEqual({ "frame-src": "chord-page: http://chord-page.localhost" });
   });
 
   it("is given to a packaged window as it is written", () => {

@@ -3260,6 +3260,8 @@ pub fn run() {
             file_info,
             check_page_file,
             page_files::page_files_base,
+            page_files::page_frame,
+            page_files::forget_page_frame,
             set_selection,
             project_info,
             sessions_list,

@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { installFakeCore, PROJECT, type GitFixture } from "./fake";
+import { FRAME_ROOT, installFakeCore, PROJECT, type GitFixture } from "./fake";
 
 /**
  * A Markdown document drawn in the viewer fetches an image from the web
@@ -47,7 +47,7 @@ async function watch(page: Page): Promise<string[]> {
   const origin = new URL(test.info().project.use.baseURL!).origin;
   const fetched: string[] = [];
   await page.route(
-    (url) => url.origin !== origin,
+    (url) => url.origin !== origin && !url.href.startsWith(FRAME_ROOT),
     (route) => {
       fetched.push(route.request().url());
       return route.fulfill({ status: 200, contentType: "image/png", body: PIXEL });
