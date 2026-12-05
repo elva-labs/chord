@@ -52,6 +52,7 @@ pub static ANTIGRAVITY: Profile = Profile {
     },
     meta: Meta {
         system_prompt_append: Some(&["antigravity", "systemPrompt", "append"]),
+        tier: Some(&["antigravity", "tier"]),
     },
     modes: crate::antigravity::ANTIGRAVITY_MODES,
     settings_mode: Some(crate::antigravity::user_mode),

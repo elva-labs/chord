@@ -141,6 +141,11 @@ pub struct Meta {
     /// `session/load` the agent takes text to add to its system prompt, as
     /// the keys leading to it. None where it takes none.
     pub system_prompt_append: Option<&'static [&'static str]>,
+    /// Where under `_meta` of `session/new`, `session/resume` and
+    /// `session/load` answers the agent names the account's plan tier, as
+    /// the keys leading to a string or an object with `name` (or `id`).
+    /// None where it names none.
+    pub tier: Option<&'static [&'static str]>,
 }
 
 /// How an agent is held to reading only.
@@ -543,6 +548,9 @@ struct AcpDriver {
     version: Option<String>,
     /// The agent's id for the conversation, once it has one.
     session: Option<String>,
+    /// The account's plan tier from `_meta`, emitted once the session is
+    /// ready.
+    plan: Option<String>,
     ready: bool,
     /// The settings still to make before the session is ready.
     opening: VecDeque<Setting>,
@@ -648,6 +656,7 @@ impl AcpDriver {
             caps: Caps::default(),
             version: None,
             session: None,
+            plan: None,
             ready: false,
             opening: VecDeque::new(),
             mode_refused: None,
@@ -772,6 +781,16 @@ impl AcpDriver {
             return;
         };
         self.session = Some(session);
+        self.plan = self
+            .profile
+            .meta
+            .tier
+            .and_then(|path| nested_get(&result["_meta"], path))
+            .and_then(|tier| {
+                text(tier)
+                    .or_else(|| text(&tier["name"]))
+                    .or_else(|| text(&tier["id"]))
+            });
         self.config.options(&result["configOptions"]);
         self.config.modes(&result["modes"]);
         self.remember_efforts();
@@ -805,6 +824,15 @@ impl AcpDriver {
         self.ready = true;
         let ready = self.ready_event();
         out.events.push(ready);
+        if let Some(plan) = self.plan.take() {
+            out.events.push(Event::Limits {
+                agent: self.profile.name.to_string(),
+                plan: Some(plan),
+                windows: vec![],
+                read_at: None,
+                taken_at: 0,
+            });
+        }
         self.told = Some(self.settings());
         if let Some(tools) = self.profile.own_tools.filter(|_| self.toolless) {
             out.events.push(Event::Notice {
@@ -2352,6 +2380,11 @@ fn nested(path: &[&str], value: Value) -> Value {
     path.iter()
         .rev()
         .fold(value, |inner, key| json!({ *key: inner }))
+}
+
+/// The member at `path` inside `value`, or None where any key is missing.
+fn nested_get<'a>(value: &'a Value, path: &[&str]) -> Option<&'a Value> {
+    path.iter().try_fold(value, |inner, key| inner.get(*key))
 }
 
 fn text(value: &Value) -> Option<String> {

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { IntegratedLimitWindow } from "$lib/core";
+import type { HarnessId, IntegratedLimitWindow } from "$lib/core";
 import {
   ageOf,
   figuresOf,
@@ -267,8 +267,62 @@ describe("what a report says", () => {
     expect(planName("plus")).toBe("Plus");
     expect(planName("max_20x")).toBe("Max 20x");
     expect(planName("default_claude_max_5x")).toBe("Max 5x");
+    expect(planName("Google AI Pro")).toBe("Google AI Pro");
+    expect(planName("Google AI Ultra")).toBe("Google AI Ultra");
     expect(planName("galaxy_brain")).toBe("galaxy_brain");
     expect(planName(null)).toBeNull();
     expect(planName(" ")).toBeNull();
+  });
+
+  it("merges a plan-only report onto held figures without moving timestamps", () => {
+    const agy = "antigravity" as HarnessId;
+    resetLimits();
+    heardLimits(
+      null,
+      null,
+      report({
+        agent: agy,
+        plan: null,
+        readAt: SECONDS - 600,
+        takenAt: SECONDS - 600,
+        windows: [window({ kind: "session", percent: 25 })],
+      }),
+    );
+    heardLimits(
+      null,
+      null,
+      report({
+        agent: agy,
+        plan: "Google AI Pro",
+        readAt: null,
+        takenAt: 0,
+        windows: [],
+      }),
+    );
+    const held = limitsOf(null, agy, null);
+    expect(held?.plan).toBe("Google AI Pro");
+    expect(held?.readAt).toBe(SECONDS - 600);
+    expect(held?.takenAt).toBe(SECONDS - 600);
+    expect(held?.windows).toHaveLength(1);
+    // A plan-only report arriving first is kept when figures arrive later.
+    resetLimits();
+    heardLimits(
+      null,
+      null,
+      report({ agent: agy, plan: "Google AI Pro", readAt: null, takenAt: 0, windows: [] }),
+    );
+    heardLimits(
+      null,
+      null,
+      report({
+        agent: agy,
+        plan: null,
+        readAt: SECONDS,
+        takenAt: SECONDS,
+        windows: [window({ kind: "weekly", percent: 40 })],
+      }),
+    );
+    expect(limitsOf(null, agy, null)?.plan).toBe("Google AI Pro");
+    expect(limitsOf(null, agy, null)?.windows).toHaveLength(1);
   });
 });
