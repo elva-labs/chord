@@ -1088,6 +1088,7 @@ test.describe("the file viewer", () => {
       "type",
       "application/pdf",
     );
+    await expect(files.nth(2).locator("embed")).toHaveAttribute("src", /^blob:/);
 
     // The section under the tree counts the call in its header, folded
     // until asked, and lists it when opened.

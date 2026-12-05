@@ -1732,6 +1732,14 @@ export function sentHtml(parts: readonly SentPart[], opens: (path: string) => bo
   }
 }
 
+/** The bytes a base64 `data:` address holds, as a blob of its type. */
+export function blobOf(address: string): Blob {
+  const comma = address.indexOf(",");
+  const type = address.slice("data:".length, comma).replace(/;base64$/, "");
+  const bytes = Uint8Array.from(atob(address.slice(comma + 1)), (char) => char.charCodeAt(0));
+  return new Blob([bytes], { type });
+}
+
 function decode(base64: string): string {
   const bytes = Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
   return new TextDecoder().decode(bytes);

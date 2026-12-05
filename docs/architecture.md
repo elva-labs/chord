@@ -95,11 +95,14 @@ configuration, and only there.
 
 The window carries a content security policy. It runs only the app's own
 scripts, and reaches the network only through the core: its requests go to
-the core alone, and the only image it loads from the web is the picture of
-the user's Chord account. Styles may be written into the page, which the
-themes and the user's stylesheet need, and images, fonts and media may come
-from the app, from `data:` and `blob:` addresses, and from the files a
-presented page loads.
+the core alone, besides reading `blob:` addresses it made itself, and the
+only image it loads from the web is the picture of the user's Chord
+account. Styles may be written into the page, which the themes and the
+user's stylesheet need, and images, fonts and media may come from the app,
+from `data:` and `blob:` addresses, and from the files a presented page
+loads. The only object it embeds is a PDF the viewer shows, from a `blob:`
+address of its bytes, which markup in a document cannot make. The app's
+own scheme is named only in the form the platform's webview takes it.
 
 What the window draws in frames of its own, a presented HTML page, a
 plugin's page and the frame Mermaid lays diagrams out in, is served by the
@@ -109,5 +112,9 @@ is held to no network and to a sandbox with no origin, and a frame may load
 only what the app serves for frames, so none can navigate itself to the
 web. A frame cannot call the core either: on macOS, where WebKit lets a
 frame post to the window's message handler, a message from anything but
-the window's own page is dropped before the app reads it. An image from the web that a Markdown document names, once the user
-loads it, is fetched by the core and drawn from its bytes.
+the window's own page is dropped before the app reads it. The app keeps a
+bounded number of frame documents and lets the oldest go; a frame that
+loads again after its document went is handed it anew, and a page the app
+cannot serve says it could not be drawn. An image from the web that a
+Markdown document names, once the user loads it, is fetched by the core
+and drawn from its bytes.

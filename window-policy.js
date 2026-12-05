@@ -1,6 +1,20 @@
-/** Where the app serves the files a presented page loads and the documents
-    of its own frames: the scheme, and the address Windows takes it at. */
-const FRAMES = /** @type {const} */ (["chord-page:", "http://chord-page.localhost"]);
+/**
+ * Where the app serves the files a presented page loads and the documents
+ * of its own frames, as the platform the app is built for takes the
+ * scheme: the scheme itself, or the address Windows takes it at. Tauri
+ * names the platform while it builds or serves the window; the browser
+ * tests and a page built without it get both.
+ *
+ * @param {string | undefined} platform
+ * @returns {NonNullable<NonNullable<import("@sveltejs/kit").KitConfig["csp"]>["directives"]>["frame-src"] & {}}
+ */
+export function framesFor(platform) {
+  if (platform === "windows" || platform === "android") return ["http://chord-page.localhost"];
+  if (platform) return ["chord-page:"];
+  return ["chord-page:", "http://chord-page.localhost"];
+}
+
+const FRAMES = framesFor(process.env.TAURI_ENV_PLATFORM);
 
 /** Where the picture of the user's Chord account is, from GitHub. */
 const PICTURES = /** @type {const} */ ("https://avatars.githubusercontent.com");
@@ -24,12 +38,13 @@ export const windowPolicy = {
   "media-src": ["self", "data:", "blob:", ...FRAMES],
   "font-src": ["self", "data:"],
   // Tauri's calls to the core, by its scheme and by the address Windows
-  // takes it at.
-  "connect-src": ["self", "ipc:", "http://ipc.localhost"],
+  // takes it at, and blobs the window made itself, which WebKit's PDF
+  // viewer reads an embedded PDF through.
+  "connect-src": ["self", "ipc:", "http://ipc.localhost", "blob:"],
   "frame-src": [...FRAMES],
   "worker-src": ["self"],
-  // A PDF the viewer shows, embedded from its bytes.
-  "object-src": ["data:"],
+  // A PDF the viewer shows, embedded from a blob of its bytes.
+  "object-src": ["blob:"],
   "base-uri": ["self"],
   "form-action": ["none"],
 };

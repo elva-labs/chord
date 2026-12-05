@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import config from "../../svelte.config.js";
-import { windowPolicy } from "../../window-policy.js";
+import { framesFor, windowPolicy } from "../../window-policy.js";
 
 /**
  * The window's policy runs only the app's own scripts and reaches no
@@ -29,16 +29,25 @@ describe("window policy", () => {
 
   it("reaches no network but the app's own calls and its account picture", () => {
     expect(network(policy["connect-src"])).toEqual(["http://ipc.localhost"]);
-    expect(network(policy["img-src"])).toEqual([
-      "http://chord-page.localhost",
-      "https://avatars.githubusercontent.com",
-    ]);
-    expect(network(policy["media-src"])).toEqual(["http://chord-page.localhost"]);
+    const frames = network(framesFor(process.env.TAURI_ENV_PLATFORM));
+    expect(network(policy["img-src"])).toEqual([...frames, "https://avatars.githubusercontent.com"]);
+    expect(network(policy["media-src"])).toEqual(frames);
     for (const directive of ["font-src", "style-src", "object-src"])
       expect(network(policy[directive])).toEqual([]);
   });
 
   it("lets a frame load only what the app serves for frames", () => {
-    expect(policy["frame-src"]).toEqual(["chord-page:", "http://chord-page.localhost"]);
+    expect(policy["frame-src"]).toEqual(framesFor(process.env.TAURI_ENV_PLATFORM));
+  });
+
+  it("names the frames' scheme only as the platform built for takes it", () => {
+    expect(framesFor("darwin")).toEqual(["chord-page:"]);
+    expect(framesFor("linux")).toEqual(["chord-page:"]);
+    expect(framesFor("windows")).toEqual(["http://chord-page.localhost"]);
+    expect(framesFor(undefined)).toEqual(["chord-page:", "http://chord-page.localhost"]);
+  });
+
+  it("embeds only a blob the window made, never a data: document", () => {
+    expect(policy["object-src"]).toEqual(["blob:"]);
   });
 });

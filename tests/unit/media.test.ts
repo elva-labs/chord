@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   arrived,
+  blobOf,
   heldFrom,
   itemsFor,
   listed,
@@ -164,6 +165,14 @@ beforeEach(() => {
   resetSessions();
   workspace.open.push(repo("/one"), repo("/two"));
   workspace.active = "/one";
+});
+
+describe("a PDF's bytes", () => {
+  it("come out of their data: address as a blob of their type", async () => {
+    const blob = blobOf("data:application/pdf;base64,JVBERi0=");
+    expect(blob.type).toBe("application/pdf");
+    expect(await blob.text()).toBe("%PDF-");
+  });
 });
 
 describe("whose media it is", () => {
