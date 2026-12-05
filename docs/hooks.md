@@ -303,7 +303,14 @@ can carry data out in an image's address: in its place the document says
 an image from that host was not loaded, shows the address in full, and
 offers Load. A loaded image is fetched by the app, not the window, and
 drawn from what came back; one that is not an image, is larger than 8 MB
-or could not be fetched shows as its text. When it holds back more than one, a line above the document
+or could not be fetched shows as its text. The app judges where it
+connects at each step of the fetch, redirects included, by the address
+the host resolves to then. It never fetches from a link-local address, a
+cloud's metadata service, or an address that routes nowhere, such as an
+unspecified, broadcast, multicast or reserved one. It fetches from the
+user's own machine and its private networks only when the address loaded
+names them, as a dev server's screenshot does, and refuses a redirect from
+a host on the internet into them. When it holds back more than one, a line above the document
 names how many and the hosts they are from, with a count for each when
 there are several, and offers Load all. A picture is held back and loaded
 as one. What was loaded stays loaded, by address, while the document is
