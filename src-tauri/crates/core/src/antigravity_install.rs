@@ -941,7 +941,17 @@ fn is_subagent(line: &Value) -> bool {
 /// and a turn an error ended are let end, so a lead that stops twice in a
 /// row or a subagent finishing its task is not kept going. None where it
 /// ends.
-pub fn stop_answer(home: &Path, session: Option<&str>, input: &str) -> Option<String> {
+#[cfg(test)]
+pub(crate) fn test_stop_answer(home: &Path, session: Option<&str>, input: &str) -> Option<String> {
+    stop_answer(crate::adapter::test_registry(), home, session, input)
+}
+
+pub fn stop_answer(
+    registry: &crate::adapter::Registry,
+    home: &Path,
+    session: Option<&str>,
+    input: &str,
+) -> Option<String> {
     let token = session.filter(|token| !token.trim().is_empty())?;
     let payload: Value = serde_json::from_str(input).ok()?;
     if payload["hookEventName"] != "Stop"
@@ -951,7 +961,7 @@ pub fn stop_answer(home: &Path, session: Option<&str>, input: &str) -> Option<St
     {
         return None;
     }
-    let reason = crate::run::stop_held(home, token)?;
+    let reason = crate::run::stop_held(registry, home, token)?;
     Some(json!({ "decision": "continue", "reason": reason }).to_string())
 }
 
@@ -961,7 +971,17 @@ pub fn stop_answer(home: &Path, session: Option<&str>, input: &str) -> Option<St
 /// [`crate::run::command_held`] says. The answer asks in every mode and
 /// leaves the user's own `ask` list alone, which `--settings` would
 /// replace. None for any other call, which then goes as it would.
-pub fn hold_answer(home: &Path, session: Option<&str>, input: &str) -> Option<String> {
+#[cfg(test)]
+pub(crate) fn test_hold_answer(home: &Path, session: Option<&str>, input: &str) -> Option<String> {
+    hold_answer(crate::adapter::test_registry(), home, session, input)
+}
+
+pub fn hold_answer(
+    registry: &crate::adapter::Registry,
+    home: &Path,
+    session: Option<&str>,
+    input: &str,
+) -> Option<String> {
     let token = session.filter(|token| !token.trim().is_empty())?;
     let payload: Value = serde_json::from_str(input).ok()?;
     let call = &payload["toolCall"];
@@ -969,7 +989,7 @@ pub fn hold_answer(home: &Path, session: Option<&str>, input: &str) -> Option<St
         return None;
     }
     let command = call["args"]["CommandLine"].as_str()?;
-    let reason = crate::run::command_held(home, token, command)?;
+    let reason = crate::run::command_held(registry, home, token, command)?;
     Some(json!({ "decision": "force_ask", "reason": reason }).to_string())
 }
 
@@ -1002,9 +1022,14 @@ pub fn approve_hook(home: &Path) {
 /// `chord-remote antigravity-hold`, run by the `PreToolUse` hook on shell
 /// commands: prints the push hold's answer where [`hold_answer`] gives
 /// one, and nothing otherwise.
-pub fn hold_hook(home: &Path) {
+pub fn hold_hook(registry: &crate::adapter::Registry, home: &Path) {
     let input = stdin_text();
-    if let Some(answer) = hold_answer(home, var(crate::adapter::SESSION_VAR).as_deref(), &input) {
+    if let Some(answer) = hold_answer(
+        registry,
+        home,
+        var(crate::adapter::SESSION_VAR).as_deref(),
+        &input,
+    ) {
         println!("{answer}");
     }
 }
@@ -1075,9 +1100,18 @@ pub fn start_hook(home: &Path, log: &Path) -> Result<(), String> {
 /// `chord-remote antigravity-stop <log>`, run by the `Stop` hook: prints
 /// the team hold's answer where [`stop_answer`] gives one, and otherwise
 /// adds the payload to the session log at `log` as a line of its own.
-pub fn stop_hook(home: &Path, log: &Path) -> Result<(), String> {
+pub fn stop_hook(
+    registry: &crate::adapter::Registry,
+    home: &Path,
+    log: &Path,
+) -> Result<(), String> {
     let input = stdin_text();
-    if let Some(answer) = stop_answer(home, var(crate::adapter::SESSION_VAR).as_deref(), &input) {
+    if let Some(answer) = stop_answer(
+        registry,
+        home,
+        var(crate::adapter::SESSION_VAR).as_deref(),
+        &input,
+    ) {
         println!("{answer}");
         return Ok(());
     }

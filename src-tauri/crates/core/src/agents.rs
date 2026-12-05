@@ -172,7 +172,7 @@ fn is_word(text: &str) -> bool {
         && !text.chars().any(|c| c.is_control() || c.is_whitespace())
 }
 
-fn check(agent: &Agent) -> Result<(), String> {
+fn check(registry: &crate::adapter::Registry, agent: &Agent) -> Result<(), String> {
     let title = agent.title.trim();
     if !fits_title(title) {
         return Err(format!(
@@ -202,7 +202,7 @@ fn check(agent: &Agent) -> Result<(), String> {
         ));
     }
     if let Some(model) = &agent.model {
-        crate::workflow::check_harness(&crate::adapter::agent_ids(), title, &model.harness)?;
+        crate::workflow::check_harness(registry, &registry.agent_ids(), title, &model.harness)?;
         if !is_word(&model.model) {
             return Err(format!(
                 "{title} names a model that is one word, {LONGEST_WORD} characters at most, not {:?}",
@@ -223,9 +223,13 @@ fn check(agent: &Agent) -> Result<(), String> {
 /// The agent an entry holds, its title and description trimmed, or the
 /// reason it will not do beside the agents read before it. Titles are
 /// unique, ignoring case, and a shipped agent is changed once.
-fn one(entry: &Value, earlier: &[Agent]) -> Result<Agent, String> {
+fn one(
+    registry: &crate::adapter::Registry,
+    entry: &Value,
+    earlier: &[Agent],
+) -> Result<Agent, String> {
     let mut agent: Agent = serde_json::from_value(entry.clone()).map_err(|_| ONE_SHAPE)?;
-    check(&agent)?;
+    check(registry, &agent)?;
     agent.title = agent.title.trim().to_string();
     agent.description = agent.description.trim().to_string();
     if earlier
@@ -256,7 +260,12 @@ fn own_count(agents: &[Agent]) -> usize {
 
 /// The agents a value holds, or the reason one will not do. A change sets
 /// the agents this way, whole or not at all.
-pub fn read(value: &Value) -> Result<Vec<Agent>, String> {
+#[cfg(test)]
+pub(crate) fn test_read(value: &Value) -> Result<Vec<Agent>, String> {
+    read(&crate::adapter::Registry::default(), value)
+}
+
+pub fn read(registry: &crate::adapter::Registry, value: &Value) -> Result<Vec<Agent>, String> {
     let list = value.as_array().ok_or(SHAPE)?;
     let most = format!("the settings hold {MOST_AGENTS} agents of your own at most");
     if list.len() > MOST_AGENTS + SHIPPED_TITLES.len() {
@@ -264,7 +273,7 @@ pub fn read(value: &Value) -> Result<Vec<Agent>, String> {
     }
     let mut agents: Vec<Agent> = Vec::with_capacity(list.len());
     for entry in list {
-        let agent = one(entry, &agents)?;
+        let agent = one(registry, entry, &agents)?;
         agents.push(agent);
     }
     if own_count(&agents) > MOST_AGENTS {
@@ -277,11 +286,19 @@ pub fn read(value: &Value) -> Result<Vec<Agent>, String> {
 /// that does not read or keep the rules, one whose title or shipped agent
 /// an earlier one has, and one of the user's own past the most the
 /// settings hold is set aside with the reason, and the rest are used.
-pub fn read_lenient(list: &[Value]) -> (Vec<Agent>, Vec<SetAside>) {
+#[cfg(test)]
+pub(crate) fn test_read_lenient(list: &[Value]) -> (Vec<Agent>, Vec<SetAside>) {
+    read_lenient(&crate::adapter::Registry::default(), list)
+}
+
+pub fn read_lenient(
+    registry: &crate::adapter::Registry,
+    list: &[Value],
+) -> (Vec<Agent>, Vec<SetAside>) {
     let mut agents: Vec<Agent> = Vec::new();
     let mut aside = Vec::new();
     for (at, entry) in list.iter().enumerate() {
-        let reason = match one(entry, &agents) {
+        let reason = match one(registry, entry, &agents) {
             Ok(agent) if agent.shipped.is_some() || own_count(&agents) < MOST_AGENTS => {
                 agents.push(agent);
                 continue;
@@ -930,13 +947,14 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn one(fields: Value) -> Result<Vec<Agent>, String> {
-        read(&json!([fields]))
+    #[cfg(test)]
+    fn test_one(fields: Value) -> Result<Vec<Agent>, String> {
+        test_read(&json!([fields]))
     }
 
     #[test]
     fn an_agent_reads_only_as_the_user_has_it_or_as_it_ships() {
-        let own = read(&json!([
+        let own = test_read(&json!([
             { "title": "Linter", "description": "Lints.", "readsOnly": true },
             { "shipped": "Developer", "title": "Builder", "description": "Mine.", "readsOnly": true },
             { "shipped": "Reviewer", "title": "Reviewer", "description": "Mine." },
@@ -987,13 +1005,13 @@ mod tests {
 
     #[test]
     fn an_agent_is_a_title_and_a_description_and_the_rest_may_be_left_out() {
-        let read = one(json!({ "title": " Migrations ", "description": "Checks migrations.\n\nYou read them.\n" })).unwrap();
+        let read = test_one(json!({ "title": " Migrations ", "description": "Checks migrations.\n\nYou read them.\n" })).unwrap();
         assert_eq!(read[0].title, "Migrations");
         assert_eq!(read[0].description, "Checks migrations.\n\nYou read them.");
         assert_eq!(read[0].model, None);
         assert_eq!(read[0].effort, None);
         assert!(!read[0].reads_only);
-        let full = one(json!({
+        let full = test_one(json!({
             "title": "Migrations",
             "description": "Checks migrations.",
             "model": { "harness": "codex", "model": "gpt-5.5" },
@@ -1022,7 +1040,7 @@ mod tests {
         let with = |field: &str, value: Value| {
             let mut fields = base();
             fields[field] = value;
-            one(fields).unwrap_err()
+            test_one(fields).unwrap_err()
         };
         assert!(with("title", json!("  ")).contains("title"));
         assert!(with("title", json!("x".repeat(LONGEST_TITLE + 1))).contains("title"));
@@ -1053,7 +1071,7 @@ mod tests {
         assert!(with("model", json!({ "agent": "codex", "model": "gpt" })).contains("an agent is"));
         assert!(with("effort", json!("very high")).contains("effort"));
         assert!(with("readsOnly", json!("yes")).contains("an agent is"));
-        assert!(read(&json!({ "Migrations": {} }))
+        assert!(test_read(&json!({ "Migrations": {} }))
             .unwrap_err()
             .contains("agents is a list"));
     }
@@ -1068,7 +1086,7 @@ mod tests {
             "readsOnly": false,
             "colour": "red",
         });
-        let read = one(written.clone()).unwrap();
+        let read = test_one(written.clone()).unwrap();
         assert_eq!(read[0].later["colour"], json!("red"));
         assert_eq!(
             read[0].model.as_ref().unwrap().later["profile"],
@@ -1088,7 +1106,7 @@ mod tests {
             json!(7),
         ];
         list.extend((0..MOST_AGENTS).map(|n| agent(&format!("Agent {n}"))));
-        let (kept, aside) = read_lenient(&list);
+        let (kept, aside) = test_read_lenient(&list);
         assert_eq!(kept.len(), MOST_AGENTS);
         assert_eq!(kept[0].title, "Migrations");
         assert_eq!(
@@ -1119,37 +1137,39 @@ mod tests {
     #[test]
     fn titles_are_unique_ignoring_case_and_the_list_has_a_limit() {
         let agent = |title: &str| json!({ "title": title, "description": "Does it." });
-        let twice = read(&json!([agent("Migrations"), agent("migrations ")])).unwrap_err();
+        let twice = test_read(&json!([agent("Migrations"), agent("migrations ")])).unwrap_err();
         assert!(twice.contains("already"), "{twice}");
         let most: Vec<Value> = (0..MOST_AGENTS)
             .map(|n| agent(&format!("Agent {n}")))
             .collect();
         assert_eq!(
-            read(&Value::Array(most.clone())).unwrap().len(),
+            test_read(&Value::Array(most.clone())).unwrap().len(),
             MOST_AGENTS
         );
         let mut over = most;
         over.push(agent("One more"));
-        assert!(read(&Value::Array(over)).unwrap_err().contains("at most"));
+        assert!(test_read(&Value::Array(over))
+            .unwrap_err()
+            .contains("at most"));
     }
 
     #[test]
     fn a_shipped_agent_the_user_changed_stands_in_its_place() {
         let changed = |shipped: &str, title: &str| json!({ "shipped": shipped, "title": title, "description": "Mine." });
-        let kept = one(changed("Reviewer", "Code reviewer")).unwrap();
+        let kept = test_one(changed("Reviewer", "Code reviewer")).unwrap();
         assert_eq!(kept[0].shipped.as_deref(), Some("Reviewer"));
         assert_eq!(
             serde_json::to_value(&kept[0]).unwrap()["shipped"],
             json!("Reviewer")
         );
-        assert!(one(changed("Reviewer", "reviewer")).is_ok());
-        assert!(one(changed("Reviewer", "Tester"))
+        assert!(test_one(changed("Reviewer", "reviewer")).is_ok());
+        assert!(test_one(changed("Reviewer", "Tester"))
             .unwrap_err()
             .contains("Chord ships"));
-        assert!(one(changed("Planner", "Planner"))
+        assert!(test_one(changed("Planner", "Planner"))
             .unwrap_err()
             .contains("not an agent Chord ships"));
-        let twice = read(&json!([
+        let twice = test_read(&json!([
             changed("Reviewer", "Reviewer"),
             changed("Reviewer", "Second look")
         ]))
@@ -1161,16 +1181,16 @@ mod tests {
             .collect();
         list.extend(SHIPPED_TITLES.iter().map(|title| changed(title, title)));
         assert_eq!(
-            read(&Value::Array(list.clone())).unwrap().len(),
+            test_read(&Value::Array(list.clone())).unwrap().len(),
             MOST_AGENTS + SHIPPED_TITLES.len()
         );
-        let (kept, aside) = read_lenient(&list);
+        let (kept, aside) = test_read_lenient(&list);
         assert_eq!((kept.len(), aside.len()), (list.len(), 0));
         list.push(json!({ "title": "One more", "description": "Does it." }));
-        assert!(read(&Value::Array(list.clone()))
+        assert!(test_read(&Value::Array(list.clone()))
             .unwrap_err()
             .contains("at most"));
-        let (_, aside) = read_lenient(&list);
+        let (_, aside) = test_read_lenient(&list);
         assert_eq!(aside[0].title, "One more");
     }
 

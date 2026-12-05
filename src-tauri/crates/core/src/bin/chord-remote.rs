@@ -40,9 +40,12 @@ impl Sink for Events {
     }
 }
 
-fn serve() {
+fn serve(registry: chord_core::adapter::Registry) {
     let out = Arc::new(Stdout(Mutex::new(std::io::stdout())));
-    let core = Arc::new(Core::new(Arc::new(Events(Arc::clone(&out)))));
+    let core = Arc::new(Core::with_registry(
+        Arc::new(Events(Arc::clone(&out))),
+        registry,
+    ));
     if let Err(error) = core.start() {
         eprintln!("session log: {error}");
     }
@@ -133,7 +136,7 @@ fn connect(args: impl Iterator<Item = String>) {
 /// one: the daemon's folder, the pairings and the agents' settings. Says so
 /// when asked to, on stdout, which `serve` keeps for the protocol, and
 /// says whether it went through; why not goes to stderr.
-fn migrate(say: bool) -> bool {
+fn migrate(registry: &chord_core::adapter::Registry, say: bool) -> bool {
     let Some(home) = chord_core::api::home_directory() else {
         return true;
     };
@@ -144,7 +147,7 @@ fn migrate(say: bool) -> bool {
         return true;
     }
     let env = &chord_core::env::environment().vars;
-    match chord_core::migrate::run(&home, Some(&chord_core::pair::own_path()), env) {
+    match chord_core::migrate::run(registry, &home, Some(&chord_core::pair::own_path()), env) {
         Ok(Some(note)) => {
             if say {
                 println!(
@@ -163,27 +166,28 @@ fn migrate(say: bool) -> bool {
 }
 
 fn main() {
+    let registry = chord_core::adapter::Registry::default();
     let mut args = std::env::args().skip(1);
     match args.next().as_deref() {
         Some("serve") => {
             if chord_core::migrate::on_start() {
-                migrate(false);
+                migrate(&registry, false);
             }
-            serve()
+            serve(registry)
         }
         Some("connect") => {
             if chord_core::migrate::on_start() {
-                migrate(true);
+                migrate(&registry, true);
             }
             connect(args)
         }
         Some("migrate") => {
-            if !migrate(true) {
+            if !migrate(&registry, true) {
                 std::process::exit(1);
             }
         }
         Some("mcp") => match chord_core::api::home_directory() {
-            Some(home) => chord_core::mcp::serve(&home),
+            Some(home) => chord_core::mcp::serve(&registry, &home),
             None => {
                 eprintln!("no home directory");
                 std::process::exit(1);
@@ -217,16 +221,18 @@ fn main() {
         }
         Some(chord_core::antigravity_install::HOLD_COMMAND) => {
             if let Some(home) = chord_core::api::home_directory() {
-                chord_core::antigravity_install::hold_hook(&home);
+                chord_core::antigravity_install::hold_hook(&registry, &home);
             }
         }
         Some(chord_core::antigravity_install::STOP_COMMAND) => {
             let (Some(home), Some(log)) = (chord_core::api::home_directory(), args.next()) else {
                 std::process::exit(2);
             };
-            if let Err(error) =
-                chord_core::antigravity_install::stop_hook(&home, std::path::Path::new(&log))
-            {
+            if let Err(error) = chord_core::antigravity_install::stop_hook(
+                &registry,
+                &home,
+                std::path::Path::new(&log),
+            ) {
                 eprintln!("{error}");
                 std::process::exit(1);
             }

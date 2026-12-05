@@ -425,6 +425,7 @@ impl Engine {
         self.local
             .update(&mut |current, stored| {
                 let mut here = Here {
+                    registry: self.local.registry().clone(),
                     settings: current.clone(),
                     stored,
                     style: style.clone(),
@@ -454,7 +455,7 @@ impl Engine {
                     else {
                         continue;
                     };
-                    let next = crate::settings::apply(&here.settings, &laid)?;
+                    let next = crate::settings::apply(&here.registry, &here.settings, &laid)?;
                     if let Value::Object(laid) = laid {
                         change.extend(laid);
                     }
@@ -627,7 +628,7 @@ fn renamed_lay(
             };
             references(kind, &here.settings, &name, &new_name, &mut change);
             let change = Value::Object(change);
-            if crate::settings::apply(&here.settings, &change).is_ok() {
+            if crate::settings::apply(&here.registry, &here.settings, &change).is_ok() {
                 return Some(Lay::Settings(change));
             }
         }

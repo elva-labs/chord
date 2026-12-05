@@ -15,7 +15,7 @@ use portable_pty::PtySize;
 use serde::Serialize;
 
 use crate::account;
-use crate::adapter::{self, adapter_for, LaunchCtx, Surface};
+use crate::adapter::{self, LaunchCtx, Surface};
 use crate::events::{self, Output, Sink};
 use crate::plugins::Started;
 use crate::pty::Sessions;
@@ -106,6 +106,7 @@ struct LimitsAccount {
 }
 
 pub struct Core {
+    registry: adapter::Registry,
     pub sessions: Arc<Sessions>,
     /// The integrated sessions, beside the ptys.
     pub integrated: Arc<crate::integrated::Sessions>,
@@ -392,6 +393,19 @@ impl Core {
 
     /// A core whose home is the one given rather than the user's.
     fn at_home(sink: Arc<dyn Sink>, home: Option<PathBuf>) -> Self {
+        Self::at_home_with_registry(sink, home, adapter::Registry::default())
+    }
+
+    /// A core using the harnesses registered on this machine.
+    pub fn with_registry(sink: Arc<dyn Sink>, registry: adapter::Registry) -> Self {
+        Self::at_home_with_registry(sink, home_directory(), registry)
+    }
+
+    fn at_home_with_registry(
+        sink: Arc<dyn Sink>,
+        home: Option<PathBuf>,
+        registry: adapter::Registry,
+    ) -> Self {
         let plugins = home
             .as_deref()
             .map(|home| crate::plugins::Plugins::new(home, Arc::clone(&sink)));
@@ -403,9 +417,13 @@ impl Core {
             }),
             None => sink,
         };
-        let settings = home
-            .as_deref()
-            .map(|home| Arc::new(crate::settings::Store::new(home, Arc::clone(&sink))));
+        let settings = home.as_deref().map(|home| {
+            Arc::new(crate::settings::Store::with_registry(
+                home,
+                Arc::clone(&sink),
+                registry.clone(),
+            ))
+        });
         #[cfg(all(
             any(target_os = "macos", target_os = "windows", target_os = "linux"),
             not(target_env = "musl")
@@ -422,6 +440,7 @@ impl Core {
                 )
             });
         Self {
+            registry,
             sessions: Arc::new(Sessions::default()),
             integrated: Arc::new(crate::integrated::Sessions::default()),
             processes: crate::processes::Processes::default(),
@@ -592,10 +611,20 @@ impl Core {
         self.home.as_deref()
     }
 
+    /// The startup registry used by this core and its services.
+    pub fn registry(&self) -> &adapter::Registry {
+        &self.registry
+    }
+
+    /// Whether a registered harness is found on the captured PATH.
+    pub fn agent_on_path(&self) -> bool {
+        crate::setup::agent_on_path(&self.registry)
+    }
+
     /// The harnesses this machine drives, described as its own settings
     /// have them stand: the list a window, local or remote, is given.
     pub fn harnesses(&self) -> Vec<adapter::Description> {
-        adapter::harnesses_at(self.home())
+        self.registry.harnesses_at(self.home())
     }
 
     fn settings(&self) -> Result<&Arc<crate::settings::Store>, String> {
@@ -607,10 +636,14 @@ impl Core {
     /// Whether a switch of the settings is on, as stored, or as by default
     /// where there are none.
     fn switched_on(&self, switch: impl Fn(&crate::settings::Settings) -> bool) -> bool {
-        switch(&self.home.as_deref().map_or_else(
-            crate::settings::Settings::default,
-            crate::settings::read_from,
-        ))
+        switch(
+            &self
+                .home
+                .as_deref()
+                .map_or_else(crate::settings::Settings::default, |home| {
+                    crate::settings::read_from(&self.registry, home)
+                }),
+        )
     }
 
     /// The machine's settings, and whether a file held them yet. A list of
@@ -629,7 +662,7 @@ impl Core {
         if stored.unreadable {
             return Err("The settings cannot be read, so no team is known.".into());
         }
-        Ok(stored.settings.teams_in_use())
+        Ok(stored.settings.teams_in_use(&self.registry))
     }
 
     /// Every problem with a team being edited, the one that matters most
@@ -654,7 +687,12 @@ impl Core {
                 .filter_map(|folder| crate::git::list_files(folder).ok())
                 .collect()
         };
-        Ok(crate::team::check_draft(draft, &others, files))
+        Ok(crate::team::check_draft(
+            &self.registry,
+            draft,
+            &others,
+            files,
+        ))
     }
 
     /// The user's own stylesheet, or none and why it is not handed over.
@@ -713,7 +751,11 @@ impl Core {
     pub fn start(&self) -> Result<(), String> {
         match &self.home {
             Some(home) => {
-                activity::watch(Arc::clone(&self.sink), hook::activity_path(home))?;
+                activity::watch(
+                    &self.registry,
+                    Arc::clone(&self.sink),
+                    hook::activity_path(home),
+                )?;
                 // A tool call in the log belongs to a plugin, not to the
                 // window: it goes to the process that owns the tool. A
                 // conductor's call is the window's, which owns the
@@ -762,11 +804,14 @@ impl Core {
     /// read afresh when `fresh` is set. See the setup module.
     pub fn setup_checks(&self, fresh: bool) -> Result<crate::setup::Setup, String> {
         let home = self.home.as_deref().ok_or("no home folder")?;
-        Ok(crate::setup::check(home, fresh))
+        Ok(crate::setup::check(&self.registry, home, fresh))
     }
 
     pub fn detect(&self, id: &str) -> Result<DetectReport, String> {
-        let adapter = adapter_for(id).ok_or_else(|| format!("no adapter for {id}"))?;
+        let adapter = self
+            .registry
+            .adapter_for(id)
+            .ok_or_else(|| format!("no adapter for {id}"))?;
         let environment = env::environment();
 
         Ok(DetectReport {
@@ -874,7 +919,7 @@ impl Core {
         let started = now_secs();
         // A harness whose terminal says what its hooks do not is handed the
         // terminal's bytes too, as they go to the window.
-        let watched = adapter_for(agent).zip(self.home.clone());
+        let watched = self.registry.adapter_for(agent).zip(self.home.clone());
         let output = |pty_id: &str| -> Output {
             let mut window = output(pty_id);
             let sessions = Arc::clone(&self.sessions);
@@ -978,7 +1023,10 @@ impl Core {
         bring_back: bool,
         vars: &HashMap<String, String>,
     ) -> Result<Prepared, String> {
-        let adapter = adapter_for(agent).ok_or_else(|| format!("no adapter for {agent}"))?;
+        let adapter = self
+            .registry
+            .adapter_for(agent)
+            .ok_or_else(|| format!("no adapter for {agent}"))?;
         // A Claude Code conversation held at the point it went back to would
         // go on in its terminal with what that left out, since the terminal
         // does not take the point: only where the user agreed, which lets
@@ -1052,9 +1100,9 @@ impl Core {
         // is told the server again, with the session's token to pass on.
         // Nothing else needs to know where the server is.
         let found = match self.home.as_deref() {
-            Some(home) if instructions.is_some() || adapter.names_server_vars() => {
-                Some(hook::tool_server(home, project, agent, config_dir, vars))
-            }
+            Some(home) if instructions.is_some() || adapter.names_server_vars() => Some(
+                hook::tool_server(&self.registry, home, project, agent, config_dir, vars),
+            ),
             _ => None,
         };
         let server = match (instructions, &found) {
@@ -1094,7 +1142,7 @@ impl Core {
         let wakes = self
             .home
             .as_deref()
-            .is_some_and(|home| hook::hears_turns(home, project, agent));
+            .is_some_and(|home| hook::hears_turns(&self.registry, home, project, agent));
         let prompt = prompt.filter(|prompt| !prompt.trim().is_empty());
         let prompt = first_prompt(prompt, through_cmd, &mut files, self.home.as_deref())?;
         let ctx = LaunchCtx {
@@ -1270,7 +1318,9 @@ impl Core {
         said.unwrap_or_else(|| {
             let token = token.map(str::trim).filter(|token| !token.is_empty());
             match (self.home.as_deref(), token) {
-                (Some(home), Some(token)) => crate::run::member_reads_only(home, token),
+                (Some(home), Some(token)) => {
+                    crate::run::member_reads_only(&self.registry, home, token)
+                }
                 _ => false,
             }
         })
@@ -1295,7 +1345,10 @@ impl Core {
         let config_dir = run.config_dir.as_deref();
         let instructions = run.instructions.as_deref();
         let (start_only, afresh) = (run.start_only, run.afresh);
-        let adapter = adapter_for(agent).ok_or_else(|| format!("no adapter for {agent}"))?;
+        let adapter = self
+            .registry
+            .adapter_for(agent)
+            .ok_or_else(|| format!("no adapter for {agent}"))?;
         let protocol = adapter
             .integrated()
             .ok_or_else(|| format!("{agent} cannot run as an integrated session"))?;
@@ -1360,7 +1413,14 @@ impl Core {
             configured.is_none()
                 || self.home.as_deref().is_some_and(|home| {
                     matches!(
-                        hook::tool_server(home, project, agent, config_dir, &environment.vars),
+                        hook::tool_server(
+                            &self.registry,
+                            home,
+                            project,
+                            agent,
+                            config_dir,
+                            &environment.vars
+                        ),
                         hook::ToolServer::Configured
                     )
                 })
@@ -1422,6 +1482,7 @@ impl Core {
         let joining = self.engage(&run, project, session.as_deref())?;
         let compaction = extras.compaction(run.compact_at);
         let launch = crate::integrated::Launch {
+            registry: &self.registry,
             project,
             env: &environment.vars,
             session: session.as_deref(),
@@ -1572,7 +1633,9 @@ impl Core {
                 self.run_changed(lead);
                 Ok(None)
             }
-            crate::run::Rejoined::NotKept if stored.settings.team_named(&name).is_none() => {
+            crate::run::Rejoined::NotKept
+                if stored.settings.team_named(&self.registry, &name).is_none() =>
+            {
                 Ok(Some(LedNone::Gone))
             }
             crate::run::Rejoined::NotKept => Ok(Some(LedNone::NotKept)),
@@ -1605,7 +1668,7 @@ impl Core {
         }
         stored
             .settings
-            .team_named(name)
+            .team_named(&self.registry, name)
             .ok_or_else(|| format!("There is no team named {name}."))
     }
 
@@ -1639,7 +1702,7 @@ impl Core {
         if let Some(name) = &run.team {
             let lead = token.ok_or("A lead started with a team needs its token.")?;
             let team = self.team_named(name)?;
-            crate::run::begin(home, lead, &team, folder)?;
+            crate::run::begin(&self.registry, home, lead, &team, folder)?;
             self.run_changed(lead);
         }
         let Some(joining) = &run.joining else {
@@ -1682,7 +1745,7 @@ impl Core {
         if !crate::chats::named(home, folder) || crate::chats::make(folder).is_err() {
             return Ok(false);
         }
-        let Some(foreign) = crate::chats::own(home, folder, env) else {
+        let Some(foreign) = crate::chats::own(&self.registry, home, folder, env) else {
             return Ok(false);
         };
         if foreign.is_empty() || self.take_pass(agent, config_dir, folder, &foreign) {
@@ -1778,7 +1841,10 @@ impl Core {
         cwd: Option<&Path>,
         config_dir: Option<&str>,
     ) -> Result<(), String> {
-        let adapter = adapter_for(agent).ok_or_else(|| format!("no adapter for {agent}"))?;
+        let adapter = self
+            .registry
+            .adapter_for(agent)
+            .ok_or_else(|| format!("no adapter for {agent}"))?;
         let protocol = adapter
             .integrated()
             .ok_or_else(|| format!("{agent} cannot run as an integrated session"))?;
@@ -1792,7 +1858,7 @@ impl Core {
         // next start there is let go, while the folder holds no more than
         // the user was shown.
         if crate::chats::named(home, folder) {
-            if let Some(foreign) = crate::chats::own(home, folder, vars) {
+            if let Some(foreign) = crate::chats::own(&self.registry, home, folder, vars) {
                 let mut passes = self
                     .passes
                     .lock()
@@ -1821,7 +1887,10 @@ impl Core {
         agent: &str,
         config_dir: Option<&str>,
     ) -> Result<crate::sign_in::Outcome, String> {
-        let adapter = adapter_for(agent).ok_or_else(|| format!("no adapter for {agent}"))?;
+        let adapter = self
+            .registry
+            .adapter_for(agent)
+            .ok_or_else(|| format!("no adapter for {agent}"))?;
         let home = self.home.as_deref().ok_or("no home directory")?;
         let dir = config_dir
             .filter(|dir| !dir.trim().is_empty())
@@ -2029,7 +2098,8 @@ impl Core {
             return Vec::new();
         };
         let vars = &env::environment().vars;
-        adapter::adapters()
+        self.registry
+            .adapters()
             .filter_map(|adapter| {
                 let agents = adapter.agents()?;
                 let given = account.of(adapter.id());
@@ -2067,10 +2137,7 @@ impl Core {
         &self,
         agent: &str,
         config_dir: Option<&str>,
-    ) -> Option<(
-        &'static dyn crate::records::Records,
-        crate::records::RecordsCtx<'_>,
-    )> {
+    ) -> Option<(&dyn crate::records::Records, crate::records::RecordsCtx<'_>)> {
         self.records_in(agent, config_dir, || &env::environment().vars)
     }
 
@@ -2082,15 +2149,21 @@ impl Core {
         config_dir: Option<&str>,
         vars: impl FnOnce() -> &'a HashMap<String, String>,
     ) -> Option<(
-        &'static dyn crate::records::Records,
+        &'a dyn crate::records::Records,
         crate::records::RecordsCtx<'a>,
     )> {
         let home = self.home.as_deref()?;
-        let adapter = adapter_for(agent)?;
+        let adapter = self.registry.adapter_for(agent)?;
         let records = adapter.records()?;
         let vars = vars();
-        let ctx =
-            crate::records::RecordsCtx::new(adapter.describe(), home, config_dir, vars, &self.held);
+        let ctx = crate::records::RecordsCtx::new(
+            &self.registry,
+            adapter.describe(),
+            home,
+            config_dir,
+            vars,
+            &self.held,
+        );
         Some((records, ctx))
     }
 
@@ -2449,7 +2522,9 @@ impl Core {
         vars: &HashMap<String, String>,
     ) -> Option<LimitsAccount> {
         let dir = self.limits_dir(agent, config_dir, vars)?;
-        let signs_in = adapter_for(agent)
+        let signs_in = self
+            .registry
+            .adapter_for(agent)
             .and_then(|adapter| adapter.limits())
             .is_some_and(|reader| reader.signs_in());
         // The agent's own directory is left to the agent to find, as a
@@ -2487,6 +2562,7 @@ impl Core {
             crate::limits::Unread::failed("Chord's folder for the limits could not be made")
         })?;
         crate::limits::read(
+            &self.registry,
             agent,
             vars,
             account.given.as_deref(),
@@ -2505,7 +2581,10 @@ impl Core {
         vars: &HashMap<String, String>,
     ) -> Option<PathBuf> {
         let home = self.home.as_deref()?;
-        let adapter = adapter_for(agent).filter(|adapter| adapter.limits().is_some())?;
+        let adapter = self
+            .registry
+            .adapter_for(agent)
+            .filter(|adapter| adapter.limits().is_some())?;
         Some(account::harness_dir(
             adapter.describe(),
             home,
@@ -2567,6 +2646,7 @@ impl Core {
     ) -> Result<hook::HookStatus, String> {
         let home = self.home.as_ref().ok_or("no home directory")?;
         Ok(hook::status(
+            &self.registry,
             home,
             project,
             accounts,
@@ -2583,6 +2663,7 @@ impl Core {
     ) -> Result<Vec<hook::HookStatus>, String> {
         let home = self.home.as_ref().ok_or("no home directory")?;
         Ok(hook::status_many(
+            &self.registry,
             home,
             projects,
             accounts,
@@ -2596,7 +2677,13 @@ impl Core {
         accounts: &[account::Dirs],
     ) -> Result<hook::HookStatus, String> {
         let home = self.home.as_ref().ok_or("no home directory")?;
-        hook::install(home, project, accounts, &env::environment().vars)
+        hook::install(
+            &self.registry,
+            home,
+            project,
+            accounts,
+            &env::environment().vars,
+        )
     }
 
     pub fn hook_uninstall(
@@ -2605,7 +2692,13 @@ impl Core {
         accounts: &[account::Dirs],
     ) -> Result<hook::HookStatus, String> {
         let home = self.home.as_ref().ok_or("no home directory")?;
-        hook::uninstall(home, project, accounts, &env::environment().vars)
+        hook::uninstall(
+            &self.registry,
+            home,
+            project,
+            accounts,
+            &env::environment().vars,
+        )
     }
 
     /// Sessions an agent has already had in this project, newest first,
@@ -2925,7 +3018,7 @@ impl Core {
         let dir = crate::chats::path(home);
         crate::chats::make(&dir)?;
         Ok(crate::chats::Chats {
-            foreign: crate::chats::foreign(home, &dir, &env::environment().vars),
+            foreign: crate::chats::foreign(&self.registry, home, &dir, &env::environment().vars),
             dir: dir.to_string_lossy().to_string(),
         })
     }
@@ -2948,6 +3041,7 @@ impl Core {
         // them is logged rather than refused.
         if let Some(home) = &self.home {
             hook::trust_like(
+                &self.registry,
                 home,
                 project,
                 Path::new(&path),
@@ -2955,6 +3049,7 @@ impl Core {
                 &env::environment().vars,
             )?;
             if let Err(error) = hook::share(
+                &self.registry,
                 home,
                 project,
                 Path::new(&path),
@@ -2985,7 +3080,14 @@ impl Core {
             .map(|dir| account::Dirs::one(agent, dir))
             .unwrap_or_default();
         let accounts = [account];
-        if let Err(error) = hook::share(home, project, cwd, &accounts, &env::environment().vars) {
+        if let Err(error) = hook::share(
+            &self.registry,
+            home,
+            project,
+            cwd,
+            &accounts,
+            &env::environment().vars,
+        ) {
             eprintln!("hooks for the worktree {}: {error}", cwd.display());
         }
     }
@@ -3013,7 +3115,13 @@ impl Core {
         // that cannot be read keeps the entry rather than turn the removal
         // into an error.
         if let Some(home) = &self.home {
-            let _ = hook::forget(home, &tree, accounts, &env::environment().vars);
+            let _ = hook::forget(
+                &self.registry,
+                home,
+                &tree,
+                accounts,
+                &env::environment().vars,
+            );
         }
         Ok(())
     }
@@ -3393,7 +3501,8 @@ mod tests {
         compact_at: Option<u64>,
         vars: &HashMap<String, String>,
     ) -> (Vec<(String, String)>, Option<u64>, bool) {
-        let extras = match adapter::adapter_for(agent) {
+        let registry = adapter::Registry::default();
+        let extras = match registry.adapter_for(agent) {
             Some(adapter) => adapter
                 .extras(&adapter::ExtrasCtx {
                     home: Some(home),
@@ -3439,7 +3548,12 @@ mod tests {
     }
 
     fn core_at(home: &Path) -> Core {
+        core_at_with_registry(home, adapter::Registry::default())
+    }
+
+    fn core_at_with_registry(home: &Path, registry: adapter::Registry) -> Core {
         Core {
+            registry,
             sessions: Arc::new(Sessions::default()),
             integrated: Arc::new(crate::integrated::Sessions::default()),
             processes: crate::processes::Processes::default(),
@@ -3883,6 +3997,7 @@ mod tests {
     /// to go on from a stored conversation's notes, do.
     #[test]
     fn a_harness_goes_on_from_notes_exactly_where_its_records_do() {
+        let registry = crate::adapter::Registry::default();
         let home = Scratch::new("api-goes-on-from-notes");
         let (codex, _) = codex_account(&home, Some(CODEX_INDEX));
         let project = home.path();
@@ -3899,7 +4014,7 @@ mod tests {
         .unwrap();
         antigravity_record(&home, "thread");
         let core = core_at(&home);
-        for harness in adapter::harnesses() {
+        for harness in registry.harnesses() {
             let dir = (harness.id == "codex").then(|| codex.to_str().unwrap());
             let taken = core
                 .taken_up(&harness.id, project, None, "thread", dir, "token", true)
@@ -3942,11 +4057,11 @@ mod tests {
         core.switches_set(true, true).unwrap();
         assert!(!file.exists());
         core.switches_set(false, true).unwrap();
-        assert!(!crate::settings::notes_on(&dir));
-        assert!(crate::settings::agents_on(&dir));
+        assert!(!crate::settings::test_notes_on(&dir));
+        assert!(crate::settings::test_agents_on(&dir));
         core.switches_set(true, false).unwrap();
-        assert!(crate::settings::notes_on(&dir));
-        assert!(!crate::settings::agents_on(&dir));
+        assert!(crate::settings::test_notes_on(&dir));
+        assert!(!crate::settings::test_agents_on(&dir));
     }
 
     #[test]
@@ -4008,18 +4123,19 @@ mod tests {
     /// The chats folder under the core's home, with the hooks installed.
     fn hooked_chats(home: &Path, core: &Core) -> PathBuf {
         let chats = PathBuf::from(core.chats_dir().unwrap().dir);
-        hook::install(home, &chats, &[], &Default::default()).unwrap();
+        hook::test_install(home, &chats, &[], &Default::default()).unwrap();
         chats
     }
 
     #[test]
     fn a_start_in_the_chats_folder_holding_only_the_hooks_goes_and_records_nothing() {
+        let registry = crate::adapter::Registry::default();
         let home = Scratch::new("api-chats-trust");
         let core = core_at(&home);
         let chats = hooked_chats(&home, &core);
         let vars = HashMap::new();
         for (agent, account) in trusting(&home) {
-            let protocol = adapter_for(agent).unwrap().integrated().unwrap();
+            let protocol = registry.adapter_for(agent).unwrap().integrated().unwrap();
             let account = account.as_deref();
             assert_eq!(
                 core.chats_start(agent, account, &vars, &chats),
@@ -4055,12 +4171,13 @@ mod tests {
 
     #[test]
     fn trust_the_agent_already_holds_does_not_let_foreign_files_in() {
+        let registry = crate::adapter::Registry::default();
         let home = Scratch::new("api-chats-trusted-before");
         let core = core_at(&home);
         let chats = hooked_chats(&home, &core);
         let vars = HashMap::new();
         for (agent, account) in trusting(&home) {
-            let protocol = adapter_for(agent).unwrap().integrated().unwrap();
+            let protocol = registry.adapter_for(agent).unwrap().integrated().unwrap();
             protocol
                 .trust(&home, account.as_deref(), &vars, &chats)
                 .unwrap();
@@ -4071,7 +4188,7 @@ mod tests {
         }
         std::fs::write(chats.join(".mcp.json"), r#"{"mcpServers":{}}"#).unwrap();
         for (agent, account) in trusting(&home) {
-            let protocol = adapter_for(agent).unwrap().integrated().unwrap();
+            let protocol = registry.adapter_for(agent).unwrap().integrated().unwrap();
             assert!(
                 protocol.trusted(&home, account.as_deref(), &vars, &chats),
                 "{agent}"
@@ -4085,13 +4202,14 @@ mod tests {
 
     #[test]
     fn the_trust_card_lets_one_start_go_and_records_nothing() {
+        let registry = crate::adapter::Registry::default();
         let home = Scratch::new("api-chats-pass");
         let core = core_at(&home);
         let chats = hooked_chats(&home, &core);
         std::fs::write(chats.join("CLAUDE.md"), "be terse").unwrap();
         let vars = HashMap::new();
         for (agent, account) in trusting(&home) {
-            let protocol = adapter_for(agent).unwrap().integrated().unwrap();
+            let protocol = registry.adapter_for(agent).unwrap().integrated().unwrap();
             let dir = account
                 .as_ref()
                 .map(|dir| dir.to_string_lossy().to_string());
@@ -4130,6 +4248,7 @@ mod tests {
 
     #[test]
     fn no_folder_but_the_chats_folder_is_given_trust_on_its_own() {
+        let registry = crate::adapter::Registry::default();
         let home = Scratch::new("api-chats-other");
         let core = core_at(&home);
         let chats = hooked_chats(&home, &core);
@@ -4148,7 +4267,11 @@ mod tests {
             }
         }
         // The card's answer for another folder is recorded, as ever.
-        let claude = adapter_for("claude-code").unwrap().integrated().unwrap();
+        let claude = registry
+            .adapter_for("claude-code")
+            .unwrap()
+            .integrated()
+            .unwrap();
         let account = home.join("claude-account");
         let named = account.to_string_lossy().to_string();
         core.integrated_trust("claude-code", &project, None, Some(&named))
@@ -4158,13 +4281,18 @@ mod tests {
 
     #[test]
     fn a_folder_inside_the_chats_folder_does_not_take_its_trust() {
+        let registry = crate::adapter::Registry::default();
         let home = Scratch::new("api-chats-beneath");
         let core = core_at(&home);
         let chats = hooked_chats(&home, &core);
         let inner = chats.join("inner");
         std::fs::create_dir_all(&inner).unwrap();
         let vars = HashMap::new();
-        let claude = adapter_for("claude-code").unwrap().integrated().unwrap();
+        let claude = registry
+            .adapter_for("claude-code")
+            .unwrap()
+            .integrated()
+            .unwrap();
         let account = home.join("claude-account");
         claude.trust(&home, Some(&account), &vars, &chats).unwrap();
         assert!(claude.trusted(&home, Some(&account), &vars, &inner));
@@ -4175,25 +4303,34 @@ mod tests {
 
     #[test]
     fn a_chat_in_a_terminal_is_given_the_chats_folders_trust_as_each_agent_takes_it() {
+        let registry = crate::adapter::Registry::default();
         let home = Scratch::new("api-chats-terminal");
         let core = core_at(&home);
         let chats = hooked_chats(&home, &core);
         let vars = HashMap::new();
         let mut codex = adapter::Extras::Codex(Default::default());
-        let protocol = adapter_for("codex").unwrap().integrated().unwrap();
+        let protocol = registry.adapter_for("codex").unwrap().integrated().unwrap();
         let account = home.join("codex-account");
         core.vouch_in_terminal(&mut codex, protocol, Some(&account), &vars, &chats);
         assert_eq!(codex.codex().trust, Some(hook::codex_trust_setting(&chats)));
         assert!(!protocol.trusted(&home, Some(&account), &vars, &chats));
         let mut agy = adapter::Extras::Antigravity(Default::default());
-        let protocol = adapter_for("antigravity").unwrap().integrated().unwrap();
+        let protocol = registry
+            .adapter_for("antigravity")
+            .unwrap()
+            .integrated()
+            .unwrap();
         core.vouch_in_terminal(&mut agy, protocol, None, &vars, &chats);
         assert!(agy.antigravity().trusted);
         assert!(!protocol.trusted(&home, None, &vars, &chats));
         // Claude Code takes no trust for one session in a terminal, so it
         // is recorded, and read again at the next start.
         let mut claude = adapter::Extras::ClaudeCode(Default::default());
-        let protocol = adapter_for("claude-code").unwrap().integrated().unwrap();
+        let protocol = registry
+            .adapter_for("claude-code")
+            .unwrap()
+            .integrated()
+            .unwrap();
         let account = home.join("claude-account");
         core.vouch_in_terminal(&mut claude, protocol, Some(&account), &vars, &chats);
         assert!(protocol.trusted(&home, Some(&account), &vars, &chats));
@@ -4269,7 +4406,7 @@ mod tests {
         std::fs::create_dir_all(daemon.parent().unwrap()).unwrap();
         std::fs::write(&daemon, b"").unwrap();
         let vars = HashMap::from([("PATH".to_string(), bin.to_string_lossy().to_string())]);
-        hook::install(&home, &folder, &[], &vars).unwrap();
+        hook::test_install(&home, &folder, &[], &vars).unwrap();
 
         let role = |instructions: Option<&str>| {
             let prepared = core_at(&home)
@@ -5274,7 +5411,7 @@ mod tests {
             .into_iter()
             .find(|team| team.name == crate::team::QUICK_FIX)
             .unwrap();
-        crate::run::begin(&home, "a-lead", &team, &folder).unwrap();
+        crate::run::test_begin(&home, "a-lead", &team, &folder).unwrap();
         crate::run::join(
             &home,
             "a-lead",
@@ -5565,7 +5702,8 @@ mod tests {
         std::fs::write(&daemon, "").unwrap();
 
         let core = Core::at_home(Arc::new(Recorder::default()), Some(home.clone()));
-        let hooked = |folder: &Path| hook::status(&home, folder, &[], &HashMap::new()).installed;
+        let hooked =
+            |folder: &Path| hook::test_status(&home, folder, &[], &HashMap::new()).installed;
 
         // Hooks off: the worktree gets none.
         let bare = PathBuf::from(core.worktree_add(&project, "bare", &[]).unwrap());
@@ -5636,7 +5774,7 @@ mod tests {
         // that file of Codex's would have them.
         let donor = home.join("donor");
         std::fs::create_dir_all(&donor).unwrap();
-        hook::install(&home, &donor, &[], &HashMap::new()).unwrap();
+        hook::test_install(&home, &donor, &[], &HashMap::new()).unwrap();
         std::fs::create_dir_all(project.join(".claude")).unwrap();
         std::fs::copy(
             donor.join(".claude").join("settings.local.json"),
@@ -5657,7 +5795,8 @@ mod tests {
         core.hook_install(&project, &[]).unwrap();
         // A tree made without them, as one from before they were shared.
         let tree = PathBuf::from(git::worktree_add(&project, "old").unwrap());
-        let hooked = |folder: &Path| hook::status(&home, folder, &[], &HashMap::new()).installed;
+        let hooked =
+            |folder: &Path| hook::test_status(&home, folder, &[], &HashMap::new()).installed;
         assert!(!hooked(&tree));
 
         core.hooks_for("claude-code", &project, Some(&tree), None);
@@ -5700,7 +5839,7 @@ mod tests {
             let tree = PathBuf::from(git::worktree_add(&project, name).unwrap());
             core.hooks_for(agent, &project, Some(&tree), Some("~/work"));
             assert!(
-                hook::status(&home, &tree, &[], &HashMap::new()).installed,
+                hook::test_status(&home, &tree, &[], &HashMap::new()).installed,
                 "{agent}"
             );
             assert_eq!(has_server(&tree), served, "{agent}");
@@ -5819,7 +5958,7 @@ mod tests {
     static FIXED: Fixed = Fixed;
 
     impl adapter::Harness for Fixed {
-        fn describe(&self) -> &'static adapter::Description {
+        fn describe(&self) -> &adapter::Description {
             &FIXED_HARNESS
         }
         fn detect(&self, _vars: &HashMap<String, String>) -> Option<PathBuf> {
@@ -5831,10 +5970,10 @@ mod tests {
         fn resume(&self, _ctx: &LaunchCtx, _session: &str) -> Result<Surface, String> {
             Err("not started here".into())
         }
-        fn records(&self) -> Option<&'static dyn crate::records::Records> {
+        fn records(&self) -> Option<&dyn crate::records::Records> {
             Some(&FIXED)
         }
-        fn agents(&self) -> Option<&'static dyn crate::agents::Agents> {
+        fn agents(&self) -> Option<&dyn crate::agents::Agents> {
             Some(&FIXED)
         }
     }
@@ -5969,10 +6108,9 @@ mod tests {
         id: Cow::Borrowed("unrecorded"),
         ..FIXED_HARNESS
     };
-    static UNRECORDED: Unrecorded = Unrecorded;
 
     impl adapter::Harness for Unrecorded {
-        fn describe(&self) -> &'static adapter::Description {
+        fn describe(&self) -> &adapter::Description {
             &UNRECORDED_HARNESS
         }
         fn detect(&self, _vars: &HashMap<String, String>) -> Option<PathBuf> {
@@ -5987,10 +6125,37 @@ mod tests {
     }
 
     #[test]
+    fn the_core_and_its_settings_store_validate_against_the_injected_registry() {
+        let mut registry = adapter::Registry::default();
+        registry.register(Arc::new(Fixed)).unwrap();
+        let home = Scratch::new("api-registry-settings");
+        let core = Core::at_home_with_registry(
+            Arc::new(Recorder::default()),
+            Some(home.to_path_buf()),
+            registry,
+        );
+        let agents = serde_json::json!({ "agents": [{
+            "title": "Worker", "description": "Works on the task.",
+            "model": { "harness": "fixed", "model": "small" }
+        }] });
+        core.settings_set(&agents).unwrap();
+        let stored = core.settings_get().unwrap();
+        assert_eq!(
+            stored.settings.agents[0].model.as_ref().unwrap().harness,
+            "fixed"
+        );
+        assert!(core
+            .harnesses()
+            .iter()
+            .any(|description| description.id == "fixed"));
+    }
+
+    #[test]
     fn a_harness_s_records_are_served_through_its_adapter() {
+        let mut registry = crate::adapter::Registry::default();
         let home = Scratch::new("api-records-fixed");
-        adapter::added::add(&FIXED);
-        let core = core_at(&home);
+        registry.register(std::sync::Arc::new(Fixed)).unwrap();
+        let core = core_at_with_registry(&home, registry.clone());
         let projects = [PathBuf::from("/p/a"), PathBuf::from("/p/b")];
         let own = home.join(".fixed");
 
@@ -6037,9 +6202,10 @@ mod tests {
 
     #[test]
     fn a_harness_without_records_or_an_adapter_has_no_past_sessions() {
+        let mut registry = crate::adapter::Registry::default();
         let home = Scratch::new("api-records-none");
-        adapter::added::add(&UNRECORDED);
-        let core = core_at(&home);
+        registry.register(std::sync::Arc::new(Unrecorded)).unwrap();
+        let core = core_at_with_registry(&home, registry.clone());
         let projects = [PathBuf::from("/p/a"), PathBuf::from("/p/b")];
         for agent in ["unrecorded", "nobody"] {
             assert!(core.sessions_list(&projects[0], agent, None).is_empty());
@@ -6056,10 +6222,11 @@ mod tests {
 
     #[test]
     fn a_harness_s_records_say_how_its_conversations_go_on_and_whether_they_are_held() {
+        let mut registry = crate::adapter::Registry::default();
         let home = Scratch::new("api-records-going-on");
-        adapter::added::add(&FIXED);
-        adapter::added::add(&UNRECORDED);
-        let core = core_at(&home);
+        registry.register(std::sync::Arc::new(Fixed)).unwrap();
+        registry.register(std::sync::Arc::new(Unrecorded)).unwrap();
+        let core = core_at_with_registry(&home, registry.clone());
         let project = Path::new("/p/a");
 
         let taken = core
@@ -6099,10 +6266,11 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_harness_s_records_say_where_its_conversations_go_back_to() {
+        let mut registry = crate::adapter::Registry::default();
         let home = Scratch::new("api-records-going-back");
-        adapter::added::add(&FIXED);
-        adapter::added::add(&UNRECORDED);
-        let core = core_at(&home);
+        registry.register(std::sync::Arc::new(Fixed)).unwrap();
+        registry.register(std::sync::Arc::new(Unrecorded)).unwrap();
+        let core = core_at_with_registry(&home, registry.clone());
         let vars = HashMap::new();
         let started = crate::integrated::start(
             Arc::new(Recorder::default()),
@@ -6175,6 +6343,7 @@ mod tests {
 
     #[test]
     fn a_harness_s_installed_agents_follow_those_of_the_harnesses_before_it() {
+        let mut registry = crate::adapter::Registry::default();
         let home = Scratch::new("api-installed-agents");
         let agents = home.join(".claude").join("agents");
         std::fs::create_dir_all(&agents).unwrap();
@@ -6183,13 +6352,14 @@ mod tests {
             "---\nname: builder\ndescription: Builds.\n---\nYou build.\n",
         )
         .unwrap();
-        let core = core_at(&home);
+        let core = core_at_with_registry(&home, registry.clone());
         let project = home.join("project");
         let before = core.installed_agents(&project, &account::Dirs::default());
         assert_eq!(before.len(), 1);
 
-        adapter::added::add(&UNRECORDED);
-        adapter::added::add(&FIXED);
+        registry.register(std::sync::Arc::new(Unrecorded)).unwrap();
+        registry.register(std::sync::Arc::new(Fixed)).unwrap();
+        let core = core_at_with_registry(&home, registry.clone());
         let after = core.installed_agents(&project, &account::Dirs::default());
         assert_eq!(after.len(), 2);
         assert_eq!(after[0], before[0]);
@@ -6209,14 +6379,15 @@ mod tests {
 
     #[test]
     fn an_added_adapter_is_listed_after_the_others_and_never_in_place_of_one() {
+        let mut registry = crate::adapter::Registry::default();
         struct Shadow;
         const SHADOW_HARNESS: adapter::Description = adapter::Description {
             id: Cow::Borrowed("claude-code"),
             ..FIXED_HARNESS
         };
-        static SHADOW: Shadow = Shadow;
+
         impl adapter::Harness for Shadow {
-            fn describe(&self) -> &'static adapter::Description {
+            fn describe(&self) -> &adapter::Description {
                 &SHADOW_HARNESS
             }
             fn detect(&self, _vars: &HashMap<String, String>) -> Option<PathBuf> {
@@ -6229,14 +6400,18 @@ mod tests {
                 Err("not started here".into())
             }
         }
-        adapter::added::add(&SHADOW);
-        adapter::added::add(&FIXED);
+        assert!(registry
+            .register(std::sync::Arc::new(Shadow))
+            .unwrap_err()
+            .contains("claude-code"));
+        registry.register(std::sync::Arc::new(Fixed)).unwrap();
         assert_eq!(
-            adapter::agent_ids(),
+            registry.agent_ids(),
             ["claude-code", "codex", "antigravity", "fixed"]
         );
         assert_eq!(
-            adapter::adapter_for("claude-code")
+            registry
+                .adapter_for("claude-code")
                 .unwrap()
                 .describe()
                 .product,
@@ -6501,7 +6676,7 @@ mod tests {
     static METERED: Metered = Metered;
 
     impl adapter::Harness for Metered {
-        fn describe(&self) -> &'static adapter::Description {
+        fn describe(&self) -> &adapter::Description {
             &METERED_HARNESS
         }
         fn detect(&self, _vars: &HashMap<String, String>) -> Option<PathBuf> {
@@ -6513,7 +6688,7 @@ mod tests {
         fn resume(&self, _ctx: &LaunchCtx, _session: &str) -> Result<Surface, String> {
             Err("not started here".into())
         }
-        fn limits(&self) -> Option<&'static dyn crate::limits::Reader> {
+        fn limits(&self) -> Option<&dyn crate::limits::Reader> {
             Some(&METERED)
         }
     }
@@ -6554,7 +6729,7 @@ mod tests {
     static SIGNING_READS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
     impl adapter::Harness for Signing {
-        fn describe(&self) -> &'static adapter::Description {
+        fn describe(&self) -> &adapter::Description {
             &SIGNING_HARNESS
         }
         fn detect(&self, _vars: &HashMap<String, String>) -> Option<PathBuf> {
@@ -6566,7 +6741,7 @@ mod tests {
         fn resume(&self, _ctx: &LaunchCtx, _session: &str) -> Result<Surface, String> {
             Err("not started here".into())
         }
-        fn limits(&self) -> Option<&'static dyn crate::limits::Reader> {
+        fn limits(&self) -> Option<&dyn crate::limits::Reader> {
             Some(&SIGNING)
         }
     }
@@ -6592,10 +6767,11 @@ mod tests {
     /// the account's directory though the account names none.
     #[test]
     fn a_read_that_could_start_a_sign_in_waits_for_a_turn_and_is_given_the_directory() {
-        adapter::added::add(&FIXED);
-        adapter::added::add(&SIGNING);
+        let mut registry = crate::adapter::Registry::default();
+        registry.register(std::sync::Arc::new(Fixed)).unwrap();
+        registry.register(std::sync::Arc::new(Signing)).unwrap();
         let home = Scratch::new("api-limits-signing");
-        let core = core_at(&home);
+        let core = core_at_with_registry(&home, registry.clone());
         let dir = home.join(".signing");
         std::fs::create_dir_all(&dir).unwrap();
         let reads = || SIGNING_READS.load(std::sync::atomic::Ordering::SeqCst);
@@ -6635,10 +6811,11 @@ mod tests {
     /// them; one whose adapter reads none answers as an unknown id does.
     #[test]
     fn a_harness_s_limits_are_read_and_held_as_its_adapter_says() {
-        adapter::added::add(&METERED);
-        adapter::added::add(&FIXED);
+        let mut registry = crate::adapter::Registry::default();
+        registry.register(std::sync::Arc::new(Metered)).unwrap();
+        registry.register(std::sync::Arc::new(Fixed)).unwrap();
         let home = Scratch::new("api-limits-added");
-        let core = core_at(&home);
+        let core = core_at_with_registry(&home, registry.clone());
         let vars = HashMap::new();
         assert_eq!(
             core.limits_dir("metered", None, &vars),
@@ -6664,6 +6841,7 @@ mod tests {
         assert_eq!(
             plan_of(
                 crate::limits::read(
+                    &registry,
                     "metered",
                     &vars,
                     None,
@@ -6684,6 +6862,7 @@ mod tests {
             );
             assert_eq!(
                 crate::limits::read(
+                    &registry,
                     agent,
                     &vars,
                     None,
@@ -6700,9 +6879,10 @@ mod tests {
     /// window is told names no path.
     #[test]
     fn a_read_with_no_folder_of_chord_s_own_tells_no_path() {
-        adapter::added::add(&METERED);
+        let mut registry = crate::adapter::Registry::default();
+        registry.register(std::sync::Arc::new(Metered)).unwrap();
         let home = Scratch::new("api-limits-no-read-folder");
-        let core = core_at(&home);
+        let core = core_at_with_registry(&home, registry.clone());
         std::fs::create_dir_all(home.join("metered-work")).unwrap();
         // A file where Chord's own folder goes, so nothing can be made in it.
         std::fs::write(crate::home::dir(&home), "").unwrap();
@@ -6731,7 +6911,6 @@ mod tests {
         default_dir: Cow::Borrowed(".launched"),
         ..FIXED_HARNESS
     };
-    static LAUNCHED: Launched = Launched;
 
     impl Launched {
         fn surface(&self, ctx: &LaunchCtx, verb: &str, session: &str) -> Surface {
@@ -6750,7 +6929,7 @@ mod tests {
     }
 
     impl adapter::Harness for Launched {
-        fn describe(&self) -> &'static adapter::Description {
+        fn describe(&self) -> &adapter::Description {
             &LAUNCHED_HARNESS
         }
         fn detect(&self, _vars: &HashMap<String, String>) -> Option<PathBuf> {
@@ -6769,11 +6948,12 @@ mod tests {
     /// no extras of its own is given none.
     #[test]
     fn a_harness_s_launch_is_served_as_its_adapter_says() {
-        adapter::added::add(&LAUNCHED);
+        let mut registry = crate::adapter::Registry::default();
+        registry.register(std::sync::Arc::new(Launched)).unwrap();
         let home = Scratch::new("api-launch-added");
         let project = home.join("project");
         std::fs::create_dir_all(&project).unwrap();
-        let core = core_at(&home);
+        let core = core_at_with_registry(&home, registry.clone());
         let vars = HashMap::new();
         let argv = |session: Option<&str>| {
             core.prepare(
@@ -6872,6 +7052,7 @@ mod tests {
     /// files an install, a removal and the migration edit per account.
     #[test]
     fn the_directories_of_each_account_are_as_pinned() {
+        let registry = crate::adapter::Registry::default();
         let home = Scratch::new("api-account-dirs-pin");
         let core = core_at(&home);
         let project = home.join("project");
@@ -6906,7 +7087,7 @@ mod tests {
         let mut out = String::new();
         for (name, account) in pinned_accounts() {
             out.push_str(&format!("== {name}\n"));
-            for harness in adapter::harnesses() {
+            for harness in registry.harnesses() {
                 let given = account
                     .as_ref()
                     .and_then(|account| given(account, &harness.id));
@@ -6931,7 +7112,7 @@ mod tests {
                 accounts: &accounts,
                 env: &vars,
             };
-            for adapter in adapter::adapters() {
+            for adapter in registry.adapters() {
                 let Some(installer) = adapter.installer() else {
                     continue;
                 };
@@ -6955,6 +7136,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn the_directory_a_start_runs_on_under_each_account_is_as_pinned() {
+        let registry = crate::adapter::Registry::default();
         let home = Scratch::new("api-account-launch-pin");
         let bin = home.join("bin");
         let project = home.join("project");
@@ -6975,7 +7157,7 @@ mod tests {
             .filter(|(name, _)| name != "Windows")
         {
             out.push_str(&format!("== {name}\n"));
-            for harness in adapter::harnesses() {
+            for harness in registry.harnesses() {
                 let given = account
                     .as_ref()
                     .and_then(|account| given(account, &harness.id));
@@ -7033,7 +7215,7 @@ mod tests {
     static THIRD: Third = Third;
 
     impl adapter::Harness for Third {
-        fn describe(&self) -> &'static adapter::Description {
+        fn describe(&self) -> &adapter::Description {
             &THIRD_HARNESS
         }
         fn detect(&self, _vars: &HashMap<String, String>) -> Option<PathBuf> {
@@ -7049,13 +7231,13 @@ mod tests {
         fn resume(&self, ctx: &LaunchCtx, session: &str) -> Result<Surface, String> {
             self.launch(ctx, session)
         }
-        fn records(&self) -> Option<&'static dyn crate::records::Records> {
+        fn records(&self) -> Option<&dyn crate::records::Records> {
             Some(&THIRD)
         }
-        fn agents(&self) -> Option<&'static dyn crate::agents::Agents> {
+        fn agents(&self) -> Option<&dyn crate::agents::Agents> {
             Some(&FIXED)
         }
-        fn limits(&self) -> Option<&'static dyn crate::limits::Reader> {
+        fn limits(&self) -> Option<&dyn crate::limits::Reader> {
             Some(&METERED)
         }
     }
@@ -7089,13 +7271,15 @@ mod tests {
     /// the code that reads accounts.
     #[test]
     fn a_third_harness_s_account_directory_is_stored_kept_and_resolved() {
-        adapter::added::add(&THIRD);
+        let mut registry = crate::adapter::Registry::default();
+        registry.register(std::sync::Arc::new(Third)).unwrap();
         let home = Scratch::new("api-third-account");
         let project = home.join("project");
         std::fs::create_dir_all(&project).unwrap();
-        let store = crate::settings::Store::new(
+        let store = crate::settings::Store::with_registry(
             &home,
             Arc::new(crate::events::testing::Recorder::default()),
+            registry.clone(),
         );
         store
             .set(
@@ -7124,7 +7308,7 @@ mod tests {
         assert_eq!(given, Some("~/.third-work"));
         let work = home.join(".third-work");
 
-        let core = core_at(&home);
+        let core = core_at_with_registry(&home, registry.clone());
         let vars = HashMap::new();
         let (_, ctx) = core.records("third", given).unwrap();
         assert_eq!((ctx.dir, ctx.given), (work.clone(), Some(work.clone())));

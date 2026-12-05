@@ -974,6 +974,8 @@ struct Payload<'a> {
 
 /// What an agent needs to be started as an integrated session.
 pub struct Launch<'a> {
+    /// The core's startup registry.
+    pub registry: &'a crate::adapter::Registry,
     /// Where it runs.
     pub project: &'a Path,
     /// The captured login-shell environment.
@@ -6139,6 +6141,7 @@ pub(crate) mod tests {
             Arc::clone(&sessions),
             &Minting,
             &Launch {
+                registry: crate::adapter::test_registry(),
                 token: Some("rev"),
                 home: Some(&home),
                 ..bare(&vars)
@@ -6158,9 +6161,12 @@ pub(crate) mod tests {
         assert_eq!(member.token, "rev");
         assert_eq!(member.session.as_deref(), Some(FRESH));
         for named in [FRESH, JOINED, &FRESH[..8], &JOINED[..8]] {
-            assert!(crate::run::leads_member(&home, "lead", named), "{named}");
+            assert!(
+                crate::run::test_leads_member(&home, "lead", named),
+                "{named}"
+            );
         }
-        assert!(!crate::run::leads_member(
+        assert!(!crate::run::test_leads_member(
             &home,
             "lead",
             "0badc0de-0000-4000-8000-000000000003"
@@ -6815,6 +6821,7 @@ pub(crate) mod tests {
     #[cfg(unix)]
     pub(crate) fn bare(vars: &HashMap<String, String>) -> Launch<'_> {
         Launch {
+            registry: crate::adapter::test_registry(),
             project: Path::new("/"),
             env: vars,
             session: None,
@@ -6840,6 +6847,7 @@ pub(crate) mod tests {
     fn a_start_says_no_conversation_id_it_does_not_know() {
         let vars = HashMap::new();
         let launch = |session| Launch {
+            registry: crate::adapter::test_registry(),
             session,
             resume: session.is_some(),
             ..bare(&vars)
@@ -7616,6 +7624,7 @@ pub(crate) mod tests {
                         (true, _) => &codex,
                     };
                     let launch = Launch {
+                        registry: crate::adapter::test_registry(),
                         project: &project,
                         env: &vars,
                         session: (resume || agent == "claude-code").then_some(session),

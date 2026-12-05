@@ -13,7 +13,7 @@ use super::*;
 use crate::adapter::ExtrasCtx;
 #[cfg(unix)]
 use crate::adapter::Surface;
-use crate::adapter::{adapter_for, NO_EXTRAS};
+use crate::adapter::NO_EXTRAS;
 use crate::scratch::Scratch;
 
 #[test]
@@ -176,7 +176,8 @@ fn trust_given(dir: &Path, project: &Path, extras: &Extras) -> serde_json::Value
 
 #[test]
 fn it_is_described_and_found_by_its_id() {
-    let adapter = adapter_for("antigravity").unwrap();
+    let registry = crate::adapter::Registry::default();
+    let adapter = registry.adapter_for("antigravity").unwrap();
     assert_eq!(adapter.describe().product, "Antigravity CLI");
     assert_eq!(adapter.describe().binary, "agy");
     assert!(!adapter.takes_id());
@@ -328,17 +329,18 @@ fn an_effort_goes_as_its_flag_on_a_start_and_a_resume() {
             "{other:?}"
         );
     }
-    assert!(ANTIGRAVITY_HARNESS.caps.terminal_effort);
+    assert!(Antigravity.caps().terminal_effort);
 }
 
 #[test]
 fn the_modes_stand_where_the_users_tool_permission_puts_them() {
+    let registry = crate::adapter::Registry::default();
     let home = Scratch::new("antigravity-tool-permission");
     let path = home.join(".gemini/antigravity-cli/settings.json");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     let standings = |text: &str| {
         std::fs::write(&path, text).unwrap();
-        let described = crate::adapter::harnesses_at(Some(&home));
+        let described = registry.harnesses_at(Some(&home));
         let modes = &described
             .iter()
             .find(|h| h.id == "antigravity")

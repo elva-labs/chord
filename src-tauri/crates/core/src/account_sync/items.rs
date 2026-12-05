@@ -69,6 +69,7 @@ pub struct Plugin {
 /// What this machine holds of everything that syncs.
 #[derive(Debug, Clone)]
 pub struct Here {
+    pub registry: crate::adapter::Registry,
     pub settings: Settings,
     /// Whether the settings are the file's rather than the defaults.
     pub stored: bool,
@@ -351,7 +352,7 @@ pub fn lay_checked(
         change.insert(field.to_string(), value);
         let change = Value::Object(change);
         if check {
-            settings::apply(settings, &change)?;
+            settings::apply(&here.registry, settings, &change)?;
         }
         Ok(Some(Lay::Settings(change)))
     };
@@ -425,7 +426,7 @@ pub fn lay_checked(
             // give; they become its own with the first team laid, so none
             // the user saw is lost.
             let list = settings
-                .teams_in_use()
+                .teams_in_use(&here.registry)
                 .iter()
                 .map(|team| serde_json::to_value(team).unwrap_or_default())
                 .collect();

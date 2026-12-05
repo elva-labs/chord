@@ -312,6 +312,7 @@ impl Protocol for ClaudeStream {
 
     fn driver(&self, launch: &Launch) -> Box<dyn Driver> {
         let mut stream = Stream::new(
+            launch.registry,
             launch.session.unwrap_or_default(),
             launch.model,
             launch.mode,
@@ -621,6 +622,7 @@ const STOP_FEEDBACK: &str = "Stop hook feedback:";
 
 /// One session's reading of the stream.
 struct Stream {
+    registry: crate::adapter::Registry,
     session: String,
     model: Option<String>,
     mode: Option<String>,
@@ -1267,8 +1269,15 @@ const NOT_LOGGED_IN: &str =
     "This account is not signed in to Claude Code. Run claude auth login in a terminal to sign in.";
 
 impl Stream {
-    fn new(session: &str, model: Option<&str>, mode: Option<&str>, effort: Option<&str>) -> Self {
+    fn new(
+        registry: &crate::adapter::Registry,
+        session: &str,
+        model: Option<&str>,
+        mode: Option<&str>,
+        effort: Option<&str>,
+    ) -> Self {
         Self {
+            registry: registry.clone(),
             session: session.to_string(),
             model: model.map(str::to_string),
             mode: mode.map(str::to_string),
@@ -2431,7 +2440,9 @@ impl Stream {
             .then(|| input["tool_input"]["command"].as_str())
             .flatten()
             .zip(self.run.as_ref())
-            .and_then(|(command, (home, token))| crate::run::command_held(home, token, command));
+            .and_then(|(command, (home, token))| {
+                crate::run::command_held(&self.registry, home, token, command)
+            });
         let decided = |decision: &str, reason: &str| {
             json!({
                 "hookSpecificOutput": {
@@ -2470,10 +2481,12 @@ impl Stream {
             return false;
         };
         match crate::show::lead_tool(tool) {
-            Some("start") => crate::run::leads(home, token),
+            Some("start") => crate::run::leads(&self.registry, home, token),
             Some(_) => input["tool_input"]["session"]
                 .as_str()
-                .is_some_and(|session| crate::run::leads_member(home, token, session)),
+                .is_some_and(|session| {
+                    crate::run::leads_member(&self.registry, home, token, session)
+                }),
             None => false,
         }
     }
@@ -2486,7 +2499,7 @@ impl Stream {
     fn stopping(&mut self, id: &str, input: &Value) -> Value {
         let held = match &self.run {
             Some((home, token)) if input["stop_hook_active"] != true => {
-                crate::run::stop_hold(home, token)
+                crate::run::stop_hold(&self.registry, home, token)
             }
             _ => None,
         };
@@ -2527,7 +2540,7 @@ impl Stream {
             self.wrap_up_told = false;
         }
         let held = || match &self.run {
-            Some((home, token)) => crate::run::stop_hold(home, token).is_some(),
+            Some((home, token)) => crate::run::stop_hold(&self.registry, home, token).is_some(),
             None => false,
         };
         let tell = reached && !in_subagent && !self.wrap_up_told && !held();
@@ -3247,7 +3260,13 @@ mod tests {
     const M3: &str = "33333333-3333-4333-8333-333333333333";
 
     fn stream() -> Stream {
-        Stream::new("s-1", Some("haiku"), None, None)
+        Stream::new(
+            crate::adapter::test_registry(),
+            "s-1",
+            Some("haiku"),
+            None,
+            None,
+        )
     }
 
     fn events(stream: &mut Stream, lines: &[Value]) -> Vec<Event> {
@@ -5547,7 +5566,7 @@ mod tests {
         // A member of another lead's run is not this lead's.
         let elsewhere = "e15e0000-0000-4000-8000-000000000004";
         let team = crate::run::tests::team(crate::team::QUICK_FIX);
-        crate::run::begin(&home, "lead2", &team, &folder).unwrap();
+        crate::run::test_begin(&home, "lead2", &team, &folder).unwrap();
         crate::run::join(
             &home,
             "lead2",
@@ -6537,7 +6556,7 @@ mod tests {
 
     #[test]
     fn ready_says_which_model_each_offer_stands_for() {
-        let mut stream = Stream::new("s-1", None, None, None);
+        let mut stream = Stream::new(crate::adapter::test_registry(), "s-1", None, None, None);
         let out = opened(&mut stream, json!({"apiProvider":"firstParty"}), json!({}));
         let Event::Ready { models, .. } = &out[0] else {
             panic!("{out:?}");
@@ -6553,7 +6572,13 @@ mod tests {
     fn a_mode_the_agent_did_not_start_in_is_said_after_ready() {
         // Asked for auto, which the agent has not got here: it starts in
         // its default, and the session says so in a line of its own.
-        let mut stream = Stream::new("s-1", None, Some("auto"), None);
+        let mut stream = Stream::new(
+            crate::adapter::test_registry(),
+            "s-1",
+            None,
+            Some("auto"),
+            None,
+        );
         let out = opened(&mut stream, json!({"apiProvider":"firstParty"}), json!({}));
         assert!(
             matches!(&out[0], Event::Ready { mode, .. } if mode.as_deref() == Some("default")),
@@ -6567,7 +6592,7 @@ mod tests {
         // Asked for the mode it starts in, nothing more is said; nor where
         // no mode was asked for and the agent chose by its own settings.
         for asked in [Some("default"), None] {
-            let mut stream = Stream::new("s-1", None, asked, None);
+            let mut stream = Stream::new(crate::adapter::test_registry(), "s-1", None, asked, None);
             let out = opened(&mut stream, json!({"apiProvider":"firstParty"}), json!({}));
             assert_eq!(out.len(), 1, "{asked:?}: {out:?}");
         }

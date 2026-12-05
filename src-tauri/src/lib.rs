@@ -3240,13 +3240,13 @@ async fn remote_dirs(
 /// reads its folder, and says how it went when one was moved. A move that
 /// fails leaves the app on the folder that holds its files, and is tried
 /// again on the next start.
-fn migrate() -> Option<Result<(), String>> {
+fn migrate(registry: &chord_core::adapter::Registry) -> Option<Result<(), String>> {
     let home = chord_core::api::home_directory()?;
     if !chord_core::migrate::on_start() || !chord_core::migrate::needed(&home) {
         return None;
     }
     let env = &chord_core::env::environment().vars;
-    let moved = chord_core::migrate::run(&home, None, env).map(|_| ());
+    let moved = chord_core::migrate::run(registry, &home, None, env).map(|_| ());
     if let Err(error) = &moved {
         eprintln!("moving the earlier install over: {error}");
     }
@@ -3270,7 +3270,8 @@ fn tell_move_failed(app: &tauri::AppHandle, error: &str) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let moved = migrate();
+    let registry = chord_core::adapter::Registry::default();
+    let moved = migrate(&registry);
     let builder = tauri::Builder::default();
     // The single instance plugin has to be the first one registered. A
     // debug build goes without: it has the installed app's identifier, and
@@ -3295,7 +3296,10 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .setup(move |app| {
-            let core = Arc::new(Core::new(Arc::new(TauriSink(app.handle().clone()))));
+            let core = Arc::new(Core::with_registry(
+                Arc::new(TauriSink(app.handle().clone())),
+                registry,
+            ));
             if let Err(error) = core.start() {
                 eprintln!("session log: {error}");
             }

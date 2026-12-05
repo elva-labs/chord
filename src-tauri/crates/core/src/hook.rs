@@ -218,8 +218,8 @@ pub(crate) const CODEX_CONFIG: &str = ".codex/config.toml";
 /// The files the hooks write in a folder, as paths inside it: each
 /// harness's, as its installer names them, in the order the harnesses are
 /// offered.
-fn files() -> Vec<&'static str> {
-    installers()
+fn files(registry: &crate::adapter::Registry) -> Vec<&'static str> {
+    installers(registry)
         .flat_map(|installer| installer.files().iter().copied())
         .collect()
 }
@@ -243,7 +243,26 @@ pub enum ToolServer {
 /// daemon is named. `config_dir` is the account's directory for the agent,
 /// spelled as the settings spell it, and `env` the environment the agent is
 /// started with.
+#[cfg(test)]
+pub(crate) fn test_tool_server(
+    home: &Path,
+    dir: &Path,
+    agent: &str,
+    config_dir: Option<&str>,
+    env: &HashMap<String, String>,
+) -> ToolServer {
+    tool_server(
+        &crate::adapter::Registry::default(),
+        home,
+        dir,
+        agent,
+        config_dir,
+        env,
+    )
+}
+
 pub fn tool_server(
+    registry: &crate::adapter::Registry,
     home: &Path,
     dir: &Path,
     agent: &str,
@@ -255,7 +274,7 @@ pub fn tool_server(
         return ToolServer::Missing;
     }
     let command = daemon.to_string_lossy().to_string();
-    let installed = installer_for(agent)
+    let installed = installer_for(registry, agent)
         .is_some_and(|installer| installer.points_at(home, env, dir, config_dir, &command));
     if installed {
         ToolServer::Configured
@@ -302,13 +321,22 @@ pub(crate) fn codex_points_at(dir: &Path, command: &str) -> bool {
 }
 
 /// Every harness's installer, in the order the harnesses are offered.
-pub(crate) fn installers() -> impl Iterator<Item = &'static dyn Installer> {
-    crate::adapter::adapters().filter_map(|adapter| adapter.installer())
+pub(crate) fn installers(
+    registry: &crate::adapter::Registry,
+) -> impl Iterator<Item = &dyn Installer> + '_ {
+    registry
+        .adapters()
+        .filter_map(|adapter| adapter.installer())
 }
 
 /// The installer of the harness `agent` names, where it has one.
-fn installer_for(agent: &str) -> Option<&'static dyn Installer> {
-    crate::adapter::adapter_for(agent).and_then(|adapter| adapter.installer())
+fn installer_for<'a>(
+    registry: &'a crate::adapter::Registry,
+    agent: &str,
+) -> Option<&'a dyn Installer> {
+    registry
+        .adapter_for(agent)
+        .and_then(|adapter| adapter.installer())
 }
 
 pub(crate) fn settings_path(project: &Path) -> PathBuf {
@@ -549,13 +577,30 @@ fn session_entry(home: &Path) -> Value {
 /// Installed is every harness's installer saying its part is in place, and
 /// out of date is one of them saying its part is in a form the next install
 /// brings up to date.
-pub fn status(
+#[cfg(test)]
+pub(crate) fn test_status(
     home: &Path,
     project: &Path,
     accounts: &[Dirs],
     env: &HashMap<String, String>,
 ) -> HookStatus {
-    status_many(home, &[project.to_path_buf()], accounts, env)
+    status(
+        &crate::adapter::Registry::default(),
+        home,
+        project,
+        accounts,
+        env,
+    )
+}
+
+pub fn status(
+    registry: &crate::adapter::Registry,
+    home: &Path,
+    project: &Path,
+    accounts: &[Dirs],
+    env: &HashMap<String, String>,
+) -> HookStatus {
+    status_many(registry, home, &[project.to_path_buf()], accounts, env)
         .pop()
         .expect("one answer for one project")
 }
@@ -563,24 +608,41 @@ pub fn status(
 /// The status of each project, in the order given, each harness's part
 /// asked of its installer for all of them at once. The settings file the
 /// status names is the first harness's hooks file.
+#[cfg(test)]
+pub(crate) fn test_status_many(
+    home: &Path,
+    projects: &[PathBuf],
+    accounts: &[Dirs],
+    env: &HashMap<String, String>,
+) -> Vec<HookStatus> {
+    status_many(
+        &crate::adapter::Registry::default(),
+        home,
+        projects,
+        accounts,
+        env,
+    )
+}
+
 pub fn status_many(
+    registry: &crate::adapter::Registry,
     home: &Path,
     projects: &[PathBuf],
     accounts: &[Dirs],
     env: &HashMap<String, String>,
 ) -> Vec<HookStatus> {
     for project in projects {
-        crate::migrate::project(home, project);
+        crate::migrate::project(registry, home, project);
     }
     let ctx = InstallCtx {
         home,
         accounts,
         env,
     };
-    let parts: Vec<Vec<Part>> = installers()
+    let parts: Vec<Vec<Part>> = installers(registry)
         .map(|installer| installer.status(&ctx, projects))
         .collect();
-    let first = installers().next();
+    let first = installers(registry).next();
     let events = events_path(home).to_string_lossy().to_string();
     projects
         .iter()
@@ -689,7 +751,26 @@ pub(crate) fn codex_status(ctx: &InstallCtx, projects: &[PathBuf]) -> Vec<Part> 
 /// answer in its own records, under every account, in the order the
 /// harnesses are offered, and only where the project's says yes. The
 /// first that fails stops the rest.
+#[cfg(test)]
+pub(crate) fn test_trust_like(
+    home: &Path,
+    project: &Path,
+    worktree: &Path,
+    accounts: &[Dirs],
+    env: &HashMap<String, String>,
+) -> Result<(), String> {
+    trust_like(
+        &crate::adapter::Registry::default(),
+        home,
+        project,
+        worktree,
+        accounts,
+        env,
+    )
+}
+
 pub fn trust_like(
+    registry: &crate::adapter::Registry,
     home: &Path,
     project: &Path,
     worktree: &Path,
@@ -708,7 +789,7 @@ pub fn trust_like(
         accounts,
         env,
     };
-    for installer in installers() {
+    for installer in installers(registry) {
         installer.trust_like(&ctx, &from, &to)?;
     }
     Ok(())
@@ -1419,7 +1500,24 @@ fn codex_hooks_trust(
 /// be had to trust, in the project or a worktree, leave the rest of the
 /// install to go on, and what the harness said is the error once it is
 /// done.
+#[cfg(test)]
+pub(crate) fn test_install(
+    home: &Path,
+    project: &Path,
+    accounts: &[Dirs],
+    env: &HashMap<String, String>,
+) -> Result<HookStatus, String> {
+    install(
+        &crate::adapter::Registry::default(),
+        home,
+        project,
+        accounts,
+        env,
+    )
+}
+
 pub fn install(
+    registry: &crate::adapter::Registry,
     home: &Path,
     project: &Path,
     accounts: &[Dirs],
@@ -1430,14 +1528,14 @@ pub fn install(
         accounts,
         env,
     };
-    crate::migrate::project(home, project);
-    let mut untrusted = add_hooks(&ctx, project, &[])?;
+    crate::migrate::project(registry, home, project);
+    let mut untrusted = add_hooks(registry, &ctx, project, &[])?;
     let listed = sharing(project);
     let mut trees = Vec::new();
     for tree in &listed {
-        crate::migrate::project(home, tree);
-        let leave = tracked(tree);
-        if let Ok(more) = add_hooks(&ctx, tree, &leave) {
+        crate::migrate::project(registry, home, tree);
+        let leave = tracked(registry, tree);
+        if let Ok(more) = add_hooks(registry, &ctx, tree, &leave) {
             untrusted.extend(more);
             trees.push((tree.clone(), leave));
         }
@@ -1450,33 +1548,38 @@ pub fn install(
     if daemon_path(home).is_file() {
         let mut folders = vec![project.to_path_buf()];
         folders.extend(trees.iter().map(|(tree, _)| tree.clone()));
-        for installer in installers() {
+        for installer in installers(registry) {
             installer.point_accounts(&ctx, &folders, &gone)?;
         }
-        for installer in installers() {
+        for installer in installers(registry) {
             installer.point_folder(&ctx, project, &[])?;
         }
         for (tree, leave) in &trees {
-            for installer in installers() {
+            for installer in installers(registry) {
                 let _ = installer.point_folder(&ctx, tree, leave);
             }
         }
     } else {
-        for installer in installers() {
+        for installer in installers(registry) {
             installer.point_accounts(&ctx, &[], &gone)?;
         }
     }
-    exclude_from_git(project);
+    exclude_from_git(registry, project);
     if !untrusted.is_empty() {
         return Err(untrusted.join("\n"));
     }
-    Ok(status(home, project, accounts, env))
+    Ok(status(registry, home, project, accounts, env))
 }
 
 /// Whether the project has the hooks in its own files, as every harness's
 /// installer says, whatever else is or is not in place.
-fn has_hooks(home: &Path, project: &Path) -> bool {
-    installers().all(|installer| installer.has_hooks(home, project))
+#[cfg(test)]
+fn test_has_hooks(home: &Path, project: &Path) -> bool {
+    has_hooks(&crate::adapter::Registry::default(), home, project)
+}
+
+fn has_hooks(registry: &crate::adapter::Registry, home: &Path, project: &Path) -> bool {
+    installers(registry).all(|installer| installer.has_hooks(home, project))
 }
 
 /// Whether Claude Code's local settings in the folder hold the hooks,
@@ -1489,8 +1592,18 @@ pub(crate) fn claude_has_hooks(home: &Path, folder: &Path) -> bool {
 /// folder: the agent's own hooks there write the stop to the session log,
 /// which is how the window learns a turn ended. A harness with no
 /// installer has no hooks, and its turns are not heard.
-pub fn hears_turns(home: &Path, folder: &Path, agent: &str) -> bool {
-    installer_for(agent).is_some_and(|installer| installer.hears_turns(home, folder))
+#[cfg(test)]
+pub(crate) fn test_hears_turns(home: &Path, folder: &Path, agent: &str) -> bool {
+    hears_turns(&crate::adapter::Registry::default(), home, folder, agent)
+}
+
+pub fn hears_turns(
+    registry: &crate::adapter::Registry,
+    home: &Path,
+    folder: &Path,
+    agent: &str,
+) -> bool {
+    installer_for(registry, agent).is_some_and(|installer| installer.hears_turns(home, folder))
 }
 
 /// Whether the hooks file `settings` writes the stop to the session log.
@@ -1519,34 +1632,53 @@ fn has_hooks_in(settings: &Map<String, Value>, home: &Path, failures: bool) -> b
 /// checkout tracks it, so the worktree shows no change, and a worktree that
 /// has them all is left as it is. Hooks a harness could not be had to
 /// trust leave the rest to go on, as in [`install`].
-pub fn share(
+#[cfg(test)]
+pub(crate) fn test_share(
     home: &Path,
     project: &Path,
     worktree: &Path,
     accounts: &[Dirs],
     env: &HashMap<String, String>,
 ) -> Result<bool, String> {
-    if !has_hooks(home, project) || !shares_with(project, worktree) {
+    share(
+        &crate::adapter::Registry::default(),
+        home,
+        project,
+        worktree,
+        accounts,
+        env,
+    )
+}
+
+pub fn share(
+    registry: &crate::adapter::Registry,
+    home: &Path,
+    project: &Path,
+    worktree: &Path,
+    accounts: &[Dirs],
+    env: &HashMap<String, String>,
+) -> Result<bool, String> {
+    if !has_hooks(registry, home, project) || !shares_with(project, worktree) {
         return Ok(false);
     }
-    crate::migrate::project(home, worktree);
-    let leave = tracked(worktree);
+    crate::migrate::project(registry, home, worktree);
+    let leave = tracked(registry, worktree);
     let ctx = InstallCtx {
         home,
         accounts,
         env,
     };
-    let untrusted = add_hooks(&ctx, worktree, &leave)?;
+    let untrusted = add_hooks(registry, &ctx, worktree, &leave)?;
     touch_events(home)?;
     if daemon_path(home).is_file() {
-        for installer in installers() {
+        for installer in installers(registry) {
             installer.point_accounts(&ctx, &[worktree.to_path_buf()], &|_| false)?;
         }
-        for installer in installers() {
+        for installer in installers(registry) {
             installer.point_folder(&ctx, worktree, &leave)?;
         }
     }
-    exclude_from_git(project);
+    exclude_from_git(registry, project);
     if !untrusted.is_empty() {
         return Err(untrusted.join("\n"));
     }
@@ -1558,7 +1690,24 @@ pub fn share(
 /// at for the worktree per account, in the order the harnesses are
 /// offered, and the trust each harness's records give the hooks it had.
 /// Its own files went with it. The first that fails stops the rest.
+#[cfg(test)]
+pub(crate) fn test_forget(
+    home: &Path,
+    worktree: &Path,
+    accounts: &[Dirs],
+    env: &HashMap<String, String>,
+) -> Result<(), String> {
+    forget(
+        &crate::adapter::Registry::default(),
+        home,
+        worktree,
+        accounts,
+        env,
+    )
+}
+
 pub fn forget(
+    registry: &crate::adapter::Registry,
     home: &Path,
     worktree: &Path,
     accounts: &[Dirs],
@@ -1570,10 +1719,10 @@ pub fn forget(
         accounts,
         env,
     };
-    for installer in installers() {
+    for installer in installers(registry) {
         installer.point_accounts(&ctx, &[], &|other| other == key)?;
     }
-    for installer in installers() {
+    for installer in installers(registry) {
         installer.untrust_hooks(&ctx, worktree)?;
     }
     Ok(())
@@ -1655,8 +1804,8 @@ fn state_key(folder: &Path) -> String {
 /// Which of the files the hooks write the checkout a folder is in tracks.
 /// Those are the checkout's own, and writing into one would show as a
 /// change to it.
-fn tracked(folder: &Path) -> Vec<&'static str> {
-    tracked_of(folder, &files())
+fn tracked(registry: &crate::adapter::Registry, folder: &Path) -> Vec<&'static str> {
+    tracked_of(folder, &files(registry))
 }
 
 /// Which of `files`, as paths inside a folder, the checkout the folder is
@@ -1686,9 +1835,19 @@ pub(crate) fn tracked_of<'a>(folder: &Path, files: &[&'a str]) -> Vec<&'a str> {
 /// the harnesses are offered. The first that fails to write its hooks
 /// stops the rest. One that cannot have its harness trust them does not,
 /// and what each such says is returned.
-fn add_hooks(ctx: &InstallCtx, folder: &Path, leave: &[&str]) -> Result<Vec<String>, String> {
+#[cfg(test)]
+fn test_add_hooks(ctx: &InstallCtx, folder: &Path, leave: &[&str]) -> Result<Vec<String>, String> {
+    add_hooks(&crate::adapter::Registry::default(), ctx, folder, leave)
+}
+
+fn add_hooks(
+    registry: &crate::adapter::Registry,
+    ctx: &InstallCtx,
+    folder: &Path,
+    leave: &[&str],
+) -> Result<Vec<String>, String> {
     let mut untrusted = Vec::new();
-    for installer in installers() {
+    for installer in installers(registry) {
         installer.add_hooks(ctx, folder, leave)?;
         if let Err(error) = installer.trust_hooks(ctx, folder, leave) {
             untrusted.push(error);
@@ -2136,7 +2295,7 @@ pub(crate) fn unpoint_codex(folder: &Path) -> Result<(), String> {
 /// this for its local settings when it writes them first; here the app may
 /// be first, and Codex does not do it at all. A project outside any
 /// repository has nothing to exclude from.
-fn exclude_from_git(project: &Path) {
+fn exclude_from_git(registry: &crate::adapter::Registry, project: &Path) {
     let Ok(repo) = git2::Repository::discover(project) else {
         return;
     };
@@ -2151,7 +2310,7 @@ fn exclude_from_git(project: &Path) {
     let exclude = repo.commondir().join("info").join("exclude");
     let mut text = std::fs::read_to_string(&exclude).unwrap_or_default();
     let before = text.len();
-    for file in files() {
+    for file in files(registry) {
         let line = format!(
             "/{}",
             inside.join(file).to_string_lossy().replace('\\', "/")
@@ -2180,17 +2339,34 @@ fn exclude_from_git(project: &Path) {
 /// account loses the server of the project and of every folder in its
 /// worktrees' folder, listed by git or not. Then each harness's server
 /// goes from the project's own configuration, and from each worktree's.
-pub fn uninstall(
+#[cfg(test)]
+pub(crate) fn test_uninstall(
     home: &Path,
     project: &Path,
     accounts: &[Dirs],
     env: &HashMap<String, String>,
 ) -> Result<HookStatus, String> {
-    remove_hooks(home, project, &[])?;
+    uninstall(
+        &crate::adapter::Registry::default(),
+        home,
+        project,
+        accounts,
+        env,
+    )
+}
+
+pub fn uninstall(
+    registry: &crate::adapter::Registry,
+    home: &Path,
+    project: &Path,
+    accounts: &[Dirs],
+    env: &HashMap<String, String>,
+) -> Result<HookStatus, String> {
+    remove_hooks(registry, home, project, &[])?;
     let mut trees = Vec::new();
     for tree in sharing(project) {
-        let leave = tracked(&tree);
-        if remove_hooks(home, &tree, &leave).is_ok() {
+        let leave = tracked(registry, &tree);
+        if remove_hooks(registry, home, &tree, &leave).is_ok() {
             trees.push((tree, leave));
         }
     }
@@ -2202,26 +2378,31 @@ pub fn uninstall(
         env,
     };
     let drop = |key: &str| key == own || under(&bases, key);
-    for installer in installers() {
+    for installer in installers(registry) {
         installer.point_accounts(&ctx, &[], &drop)?;
     }
-    for installer in installers() {
+    for installer in installers(registry) {
         installer.unpoint_folder(project, &[])?;
     }
     for (tree, leave) in &trees {
-        for installer in installers() {
+        for installer in installers(registry) {
             let _ = installer.unpoint_folder(tree, leave);
         }
     }
-    Ok(status(home, project, accounts, env))
+    Ok(status(registry, home, project, accounts, env))
 }
 
 /// Takes the hooks out of every harness's files in a folder, all but those
 /// named in `leave`, which are not read or written, each harness's as its
 /// installer takes them out, in the order the harnesses are offered. The
 /// first that fails stops the rest.
-fn remove_hooks(home: &Path, folder: &Path, leave: &[&str]) -> Result<(), String> {
-    for installer in installers() {
+fn remove_hooks(
+    registry: &crate::adapter::Registry,
+    home: &Path,
+    folder: &Path,
+    leave: &[&str],
+) -> Result<(), String> {
+    for installer in installers(registry) {
         installer.remove_hooks(home, folder, leave)?;
     }
     Ok(())
@@ -2465,15 +2646,15 @@ mod tests {
     fn turns_are_heard_where_the_agent_has_the_hooks() {
         let (home, project) = fixture("hears-turns");
         for agent in ["claude-code", "codex"] {
-            assert!(!hears_turns(&home, &project, agent), "{agent}");
+            assert!(!test_hears_turns(&home, &project, agent), "{agent}");
         }
-        install(&home, &project, &[], &HashMap::new()).unwrap();
+        test_install(&home, &project, &[], &HashMap::new()).unwrap();
         for agent in ["claude-code", "codex"] {
-            assert!(hears_turns(&home, &project, agent), "{agent}");
+            assert!(test_hears_turns(&home, &project, agent), "{agent}");
         }
-        uninstall(&home, &project, &[], &HashMap::new()).unwrap();
+        test_uninstall(&home, &project, &[], &HashMap::new()).unwrap();
         for agent in ["claude-code", "codex"] {
-            assert!(!hears_turns(&home, &project, agent), "{agent}");
+            assert!(!test_hears_turns(&home, &project, agent), "{agent}");
         }
     }
 
@@ -2482,7 +2663,7 @@ mod tests {
         let (home, project) = fixture("server-pending");
         for agent in ["claude-code", "codex"] {
             assert_eq!(
-                tool_server(&home, &project, agent, None, &HashMap::new()),
+                test_tool_server(&home, &project, agent, None, &HashMap::new()),
                 ToolServer::Missing,
                 "{agent}"
             );
@@ -2490,15 +2671,15 @@ mod tests {
         with_daemon(&home);
         for agent in ["claude-code", "codex"] {
             assert_eq!(
-                tool_server(&home, &project, agent, None, &HashMap::new()),
+                test_tool_server(&home, &project, agent, None, &HashMap::new()),
                 ToolServer::Named(daemon_path(&home)),
                 "{agent}"
             );
         }
-        install(&home, &project, &[], &HashMap::new()).unwrap();
+        test_install(&home, &project, &[], &HashMap::new()).unwrap();
         for agent in ["claude-code", "codex"] {
             assert_eq!(
-                tool_server(&home, &project, agent, None, &HashMap::new()),
+                test_tool_server(&home, &project, agent, None, &HashMap::new()),
                 ToolServer::Configured,
                 "{agent}"
             );
@@ -2506,7 +2687,7 @@ mod tests {
         // Another account's Claude Code state was not written, so a session
         // under it still needs the server named.
         assert_eq!(
-            tool_server(
+            test_tool_server(
                 &home,
                 &project,
                 "claude-code",
@@ -2530,27 +2711,27 @@ mod tests {
         )]);
         let state = shell.join(".claude.json");
 
-        install(&home, &project, &[], &env).unwrap();
+        test_install(&home, &project, &[], &env).unwrap();
         assert!(state.exists(), "written where the agent reads it");
         assert!(
             !home.join(".claude.json").exists(),
             "nothing under the home"
         );
-        assert!(status(&home, &project, &[], &env).installed);
+        assert!(test_status(&home, &project, &[], &env).installed);
         assert_eq!(
-            tool_server(&home, &project, "claude-code", None, &env),
+            test_tool_server(&home, &project, "claude-code", None, &env),
             ToolServer::Configured
         );
         // Under the app's own environment the same project is not set up.
         let none = HashMap::new();
-        assert!(!status(&home, &project, &[], &none).installed);
+        assert!(!test_status(&home, &project, &[], &none).installed);
         assert_eq!(
-            tool_server(&home, &project, "claude-code", None, &none),
+            test_tool_server(&home, &project, "claude-code", None, &none),
             ToolServer::Named(daemon_path(&home))
         );
 
-        uninstall(&home, &project, &[], &env).unwrap();
-        assert!(!status(&home, &project, &[], &env).installed);
+        test_uninstall(&home, &project, &[], &env).unwrap();
+        assert!(!test_status(&home, &project, &[], &env).installed);
     }
 
     #[test]
@@ -2563,7 +2744,7 @@ mod tests {
             "{\"projects\": {\"/a\": {\"hasTrust",
         )
         .unwrap();
-        let error = install(&home, &project, &[], &HashMap::new()).unwrap_err();
+        let error = test_install(&home, &project, &[], &HashMap::new()).unwrap_err();
         assert!(error.contains("leaving it alone"), "{error}");
         assert_eq!(
             std::fs::read_to_string(claude_json_path(&home)).unwrap(),
@@ -2573,7 +2754,7 @@ mod tests {
         std::fs::write(claude_json_path(&home), "{}").unwrap();
         std::fs::create_dir_all(settings_path(&project).parent().unwrap()).unwrap();
         std::fs::write(settings_path(&project), "[1, 2").unwrap();
-        let error = install(&home, &project, &[], &HashMap::new()).unwrap_err();
+        let error = test_install(&home, &project, &[], &HashMap::new()).unwrap_err();
         assert!(error.contains("leaving it alone"), "{error}");
         assert_eq!(
             std::fs::read_to_string(settings_path(&project)).unwrap(),
@@ -2990,7 +3171,7 @@ mod tests {
         std::fs::create_dir_all(&own).unwrap();
         std::fs::write(own.join("config.toml"), &trusting).unwrap();
 
-        trust_like(&home, &project, &worktree, &[], &env).unwrap();
+        test_trust_like(&home, &project, &worktree, &[], &env).unwrap();
         assert!(codex_trusts(&shell.join("config.toml"), &worktree));
         assert!(
             !codex_trusts(&own.join("config.toml"), &worktree),
@@ -3012,7 +3193,7 @@ mod tests {
 
         // Neither agent has been told anything: nothing is written, and a
         // missing Codex config is left missing.
-        trust_like(&home, &project, &worktree, &[], &HashMap::new()).unwrap();
+        test_trust_like(&home, &project, &worktree, &[], &HashMap::new()).unwrap();
         assert!(!claude_json_path(&home).exists());
         assert!(
             !account::harness_dir(&CODEX_HARNESS, &home, None, &HashMap::new())
@@ -3042,7 +3223,7 @@ mod tests {
             ),
         )
         .unwrap();
-        trust_like(&home, &project, &worktree, &[], &HashMap::new()).unwrap();
+        test_trust_like(&home, &project, &worktree, &[], &HashMap::new()).unwrap();
         let state = read_settings(&claude_json_path(&home));
         assert_eq!(
             state["projects"][key(&worktree)]["hasTrustDialogAccepted"],
@@ -3062,7 +3243,7 @@ mod tests {
         let other = Scratch::new("hook-trust-other");
         let tree = other.join("tree");
         std::fs::create_dir_all(&tree).unwrap();
-        trust_like(&home, &other, &tree, &[], &HashMap::new()).unwrap();
+        test_trust_like(&home, &other, &tree, &[], &HashMap::new()).unwrap();
         let state = read_settings(&claude_json_path(&home));
         assert!(state["projects"].get(key(&tree)).is_none());
     }
@@ -3074,15 +3255,15 @@ mod tests {
     #[test]
     fn reports_not_installed_when_there_are_no_settings() {
         let (home, project) = fixture("none");
-        assert!(!status(&home, &project, &[], &HashMap::new()).installed);
+        assert!(!test_status(&home, &project, &[], &HashMap::new()).installed);
     }
 
     #[test]
     fn keeps_both_files_out_of_the_repository() {
         let (home, project) = fixture("exclude");
         git2::Repository::init(&project).unwrap();
-        install(&home, &project, &[], &HashMap::new()).unwrap();
-        install(&home, &project, &[], &HashMap::new()).unwrap();
+        test_install(&home, &project, &[], &HashMap::new()).unwrap();
+        test_install(&home, &project, &[], &HashMap::new()).unwrap();
         let exclude = std::fs::read_to_string(project.join(".git/info/exclude")).unwrap();
         let ours: Vec<&str> = exclude
             .lines()
@@ -3097,7 +3278,7 @@ mod tests {
         git2::Repository::init(&project).unwrap();
         let sub = project.join("packages").join("app");
         std::fs::create_dir_all(&sub).unwrap();
-        install(&home, &sub, &[], &HashMap::new()).unwrap();
+        test_install(&home, &sub, &[], &HashMap::new()).unwrap();
         let exclude = std::fs::read_to_string(project.join(".git/info/exclude")).unwrap();
         assert!(exclude.contains("/packages/app/.claude/settings.local.json"));
     }
@@ -3120,7 +3301,7 @@ mod tests {
             "model = \"o3\"\n\n[mcp_servers.other]\ncommand = \"other\"\n",
         )
         .unwrap();
-        install(&home, &project, &[], &HashMap::new()).unwrap();
+        test_install(&home, &project, &[], &HashMap::new()).unwrap();
 
         let key = dunce::canonicalize(&project)
             .unwrap()
@@ -3156,7 +3337,7 @@ mod tests {
         }
         assert!(document["mcp_servers"]["other"].get("tools").is_none());
 
-        uninstall(&home, &project, &[], &HashMap::new()).unwrap();
+        test_uninstall(&home, &project, &[], &HashMap::new()).unwrap();
         let state = read_settings(&claude_json_path(&home));
         assert!(state["projects"][&key]["mcpServers"].get("chord").is_none());
         let codex = std::fs::read_to_string(project.join(".codex/config.toml")).unwrap();
@@ -3168,9 +3349,9 @@ mod tests {
     fn a_codex_config_of_only_the_server_goes_with_it() {
         let (home, project) = fixture("server-only");
         with_daemon(&home);
-        install(&home, &project, &[], &HashMap::new()).unwrap();
+        test_install(&home, &project, &[], &HashMap::new()).unwrap();
         assert!(project.join(".codex/config.toml").exists());
-        uninstall(&home, &project, &[], &HashMap::new()).unwrap();
+        test_uninstall(&home, &project, &[], &HashMap::new()).unwrap();
         assert!(!project.join(".codex/config.toml").exists());
     }
 
@@ -3183,8 +3364,8 @@ mod tests {
     fn an_older_codex_entry_gets_its_tools_approvals_and_nothing_else() {
         let (home, project) = fixture("codex-approval");
         with_daemon(&home);
-        install(&home, &project, &[], &HashMap::new()).unwrap();
-        assert!(status(&home, &project, &[], &HashMap::new()).installed);
+        test_install(&home, &project, &[], &HashMap::new()).unwrap();
+        assert!(test_status(&home, &project, &[], &HashMap::new()).installed);
 
         let daemon = toml_edit::Value::from(daemon_path(&home).to_string_lossy().as_ref());
         let older = |entry: &str| {
@@ -3199,18 +3380,18 @@ mod tests {
             )
         };
         let config = project.join(".codex/config.toml");
-        let checked = || status(&home, &project, &[], &HashMap::new());
+        let checked = || test_status(&home, &project, &[], &HashMap::new());
         // The file before is read as installed and out of date, the install
         // makes it the file after, and it is then up to date and stays so.
         let brought = |before: &str, after: &str| {
             std::fs::write(&config, before).unwrap();
             let was = checked();
             assert!(was.installed && was.outdated, "{before}");
-            install(&home, &project, &[], &HashMap::new()).unwrap();
+            test_install(&home, &project, &[], &HashMap::new()).unwrap();
             assert_eq!(std::fs::read_to_string(&config).unwrap(), after);
             let now = checked();
             assert!(now.installed && !now.outdated, "{after}");
-            install(&home, &project, &[], &HashMap::new()).unwrap();
+            test_install(&home, &project, &[], &HashMap::new()).unwrap();
             assert_eq!(std::fs::read_to_string(&config).unwrap(), after);
         };
         // A file with nothing of the hooks' to bring up to date reads as
@@ -3219,7 +3400,7 @@ mod tests {
             std::fs::write(&config, file).unwrap();
             let was = checked();
             assert!(was.installed && !was.outdated, "{file}");
-            install(&home, &project, &[], &HashMap::new()).unwrap();
+            test_install(&home, &project, &[], &HashMap::new()).unwrap();
             assert_eq!(std::fs::read_to_string(&config).unwrap(), file);
         };
         // The approvals the hooks write, as dotted keys under `prefix`,
@@ -3276,7 +3457,7 @@ mod tests {
         brought(&header, &format!("{header}{approve}"));
         let empty = "model = \"o3\"\n\n# My MCP servers, keep this comment\n[mcp_servers]\n";
         std::fs::write(&config, empty).unwrap();
-        install(&home, &project, &[], &HashMap::new()).unwrap();
+        test_install(&home, &project, &[], &HashMap::new()).unwrap();
         assert_eq!(
             std::fs::read_to_string(&config).unwrap(),
             format!(
@@ -3339,7 +3520,7 @@ mod tests {
             ),
         )
         .unwrap();
-        install(&home, &project, &[], &HashMap::new()).unwrap();
+        test_install(&home, &project, &[], &HashMap::new()).unwrap();
         let written = std::fs::read_to_string(&config).unwrap();
         assert!(written.contains("# the subcommand"), "{written}");
         assert!(written.contains(&inline_approvals), "{written}");
@@ -3355,7 +3536,7 @@ mod tests {
         );
         let inline_servers = "mcp_servers = { other = { command = \"other\" } }\n";
         std::fs::write(&config, inline_servers).unwrap();
-        install(&home, &project, &[], &HashMap::new()).unwrap();
+        test_install(&home, &project, &[], &HashMap::new()).unwrap();
         assert_eq!(
             std::fs::read_to_string(&config).unwrap(),
             format!(
@@ -3363,7 +3544,7 @@ mod tests {
                  args = [\"mcp\"]{inline_approvals} }} }}\n"
             )
         );
-        uninstall(&home, &project, &[], &HashMap::new()).unwrap();
+        test_uninstall(&home, &project, &[], &HashMap::new()).unwrap();
         let written = std::fs::read_to_string(&config).unwrap();
         let document = written.parse::<toml_edit::DocumentMut>().unwrap();
         assert!(document["mcp_servers"].get("chord").is_none(), "{written}");
@@ -3374,11 +3555,11 @@ mod tests {
 
         // Servers that are not a table at all cannot be written to, and are
         // not read as out of date either.
-        install(&home, &project, &[], &HashMap::new()).unwrap();
+        test_install(&home, &project, &[], &HashMap::new()).unwrap();
         std::fs::write(&config, "mcp_servers = 3\n").unwrap();
         let was = checked();
         assert!(was.installed && !was.outdated);
-        assert!(install(&home, &project, &[], &HashMap::new()).is_err());
+        assert!(test_install(&home, &project, &[], &HashMap::new()).is_err());
     }
 
     // Taking the hooks away takes their entry out of a servers table the
@@ -3395,28 +3576,28 @@ mod tests {
             "# My MCP servers, keep this comment\r\n[mcp_servers]\r\n",
         ] {
             std::fs::write(&config, theirs).unwrap();
-            install(&home, &project, &[], &HashMap::new()).unwrap();
+            test_install(&home, &project, &[], &HashMap::new()).unwrap();
             assert!(std::fs::read_to_string(&config)
                 .unwrap()
                 .contains("[mcp_servers.chord]"));
-            uninstall(&home, &project, &[], &HashMap::new()).unwrap();
+            test_uninstall(&home, &project, &[], &HashMap::new()).unwrap();
             assert_eq!(std::fs::read_to_string(&config).unwrap(), theirs);
         }
         // A table the hooks made goes with their entry, and the file too
         // when nothing else is in it.
         std::fs::remove_file(&config).unwrap();
-        install(&home, &project, &[], &HashMap::new()).unwrap();
-        uninstall(&home, &project, &[], &HashMap::new()).unwrap();
+        test_install(&home, &project, &[], &HashMap::new()).unwrap();
+        test_uninstall(&home, &project, &[], &HashMap::new()).unwrap();
         assert!(!config.exists());
     }
 
     #[test]
     fn without_a_daemon_here_only_the_hooks_go_in() {
         let (home, project) = fixture("no-daemon");
-        install(&home, &project, &[], &HashMap::new()).unwrap();
+        test_install(&home, &project, &[], &HashMap::new()).unwrap();
         assert!(!claude_json_path(&home).exists());
         assert!(!project.join(".codex/config.toml").exists());
-        assert!(status(&home, &project, &[], &HashMap::new()).installed);
+        assert!(test_status(&home, &project, &[], &HashMap::new()).installed);
     }
 
     // Hooks from before there was a server: once a daemon is here, they
@@ -3424,29 +3605,29 @@ mod tests {
     #[test]
     fn a_daemon_arriving_later_asks_for_the_server() {
         let (home, project) = fixture("daemon-later");
-        install(&home, &project, &[], &HashMap::new()).unwrap();
+        test_install(&home, &project, &[], &HashMap::new()).unwrap();
         with_daemon(&home);
-        assert!(!status(&home, &project, &[], &HashMap::new()).installed);
-        install(&home, &project, &[], &HashMap::new()).unwrap();
-        assert!(status(&home, &project, &[], &HashMap::new()).installed);
+        assert!(!test_status(&home, &project, &[], &HashMap::new()).installed);
+        test_install(&home, &project, &[], &HashMap::new()).unwrap();
+        assert!(test_status(&home, &project, &[], &HashMap::new()).installed);
     }
 
     #[test]
     fn installs_and_reports_itself() {
         let (home, project) = fixture("install");
         assert!(
-            install(&home, &project, &[], &HashMap::new())
+            test_install(&home, &project, &[], &HashMap::new())
                 .unwrap()
                 .installed
         );
-        assert!(status(&home, &project, &[], &HashMap::new()).installed);
+        assert!(test_status(&home, &project, &[], &HashMap::new()).installed);
     }
 
     // The untracked settings file, so nobody finds this in a diff.
     #[test]
     fn writes_to_settings_local_not_the_shared_one() {
         let (home, project) = fixture("local");
-        install(&home, &project, &[], &HashMap::new()).unwrap();
+        test_install(&home, &project, &[], &HashMap::new()).unwrap();
 
         assert!(project.join(".claude/settings.local.json").exists());
         assert!(!project.join(".claude/settings.json").exists());
@@ -3455,7 +3636,7 @@ mod tests {
     #[test]
     fn only_reacts_to_tools_that_change_files() {
         let (home, project) = fixture("matcher");
-        install(&home, &project, &[], &HashMap::new()).unwrap();
+        test_install(&home, &project, &[], &HashMap::new()).unwrap();
 
         let entry = &settings_of(&project)["hooks"]["PostToolUse"][0];
         assert_eq!(entry["matcher"], MATCHER);
@@ -3465,7 +3646,7 @@ mod tests {
     #[test]
     fn writes_outside_the_project() {
         let (home, project) = fixture("outside");
-        install(&home, &project, &[], &HashMap::new()).unwrap();
+        test_install(&home, &project, &[], &HashMap::new()).unwrap();
 
         let command = settings_of(&project)["hooks"]["PostToolUse"][0]["hooks"][0]["command"]
             .as_str()
@@ -3488,8 +3669,8 @@ mod tests {
     #[test]
     fn installing_twice_adds_one_entry() {
         let (home, project) = fixture("twice");
-        install(&home, &project, &[], &HashMap::new()).unwrap();
-        install(&home, &project, &[], &HashMap::new()).unwrap();
+        test_install(&home, &project, &[], &HashMap::new()).unwrap();
+        test_install(&home, &project, &[], &HashMap::new()).unwrap();
 
         assert_eq!(
             settings_of(&project)["hooks"]["PostToolUse"]
@@ -3521,27 +3702,27 @@ mod tests {
                 .cloned()
                 .collect::<Vec<_>>()
         };
-        install(&home, &project, &[], &HashMap::new()).unwrap();
+        test_install(&home, &project, &[], &HashMap::new()).unwrap();
         assert!(shell_entries(&project).is_empty());
-        let without = status(&home, &project, &[], &HashMap::new());
+        let without = test_status(&home, &project, &[], &HashMap::new());
         assert!(without.installed && !without.outdated);
 
         assert!(set_hears_commands(&home, true));
         assert!(!set_hears_commands(&home, true));
-        assert!(status(&home, &project, &[], &HashMap::new()).outdated);
-        install(&home, &project, &[], &HashMap::new()).unwrap();
+        assert!(test_status(&home, &project, &[], &HashMap::new()).outdated);
+        test_install(&home, &project, &[], &HashMap::new()).unwrap();
         let shell = shell_entries(&project);
         assert_eq!(shell.len(), 1);
         assert_eq!(shell[0]["matcher"], COMMAND_MATCHER);
-        assert!(!status(&home, &project, &[], &HashMap::new()).outdated);
+        assert!(!test_status(&home, &project, &[], &HashMap::new()).outdated);
 
         set_hears_commands(&home, false);
         assert!(!hears_commands_path(&home).exists());
-        let lingering = status(&home, &project, &[], &HashMap::new());
+        let lingering = test_status(&home, &project, &[], &HashMap::new());
         assert!(lingering.installed && lingering.outdated);
-        install(&home, &project, &[], &HashMap::new()).unwrap();
+        test_install(&home, &project, &[], &HashMap::new()).unwrap();
         assert!(shell_entries(&project).is_empty());
-        assert!(!status(&home, &project, &[], &HashMap::new()).outdated);
+        assert!(!test_status(&home, &project, &[], &HashMap::new()).outdated);
         let others: Vec<_> = settings_of(&project)["hooks"]["PostToolUse"]
             .as_array()
             .unwrap()
@@ -3563,7 +3744,7 @@ mod tests {
         )
         .unwrap();
 
-        install(&home, &project, &[], &HashMap::new()).unwrap();
+        test_install(&home, &project, &[], &HashMap::new()).unwrap();
         let settings = settings_of(&project);
         assert_eq!(settings["model"], "opus");
         assert_eq!(settings["permissions"]["allow"][0], "Bash(ls:*)");
@@ -3579,14 +3760,14 @@ mod tests {
         )
         .unwrap();
 
-        install(&home, &project, &[], &HashMap::new()).unwrap();
+        test_install(&home, &project, &[], &HashMap::new()).unwrap();
         let entries = settings_of(&project)["hooks"]["PostToolUse"]
             .as_array()
             .unwrap()
             .clone();
         assert_eq!(entries.len(), 2);
 
-        uninstall(&home, &project, &[], &HashMap::new()).unwrap();
+        test_uninstall(&home, &project, &[], &HashMap::new()).unwrap();
         let after = settings_of(&project)["hooks"]["PostToolUse"]
             .as_array()
             .unwrap()
@@ -3598,9 +3779,9 @@ mod tests {
     #[test]
     fn uninstalling_removes_it() {
         let (home, project) = fixture("uninstall");
-        install(&home, &project, &[], &HashMap::new()).unwrap();
+        test_install(&home, &project, &[], &HashMap::new()).unwrap();
         assert!(
-            !uninstall(&home, &project, &[], &HashMap::new())
+            !test_uninstall(&home, &project, &[], &HashMap::new())
                 .unwrap()
                 .installed
         );
@@ -3610,8 +3791,8 @@ mod tests {
     #[test]
     fn uninstalling_the_only_hook_leaves_no_empty_scaffolding() {
         let (home, project) = fixture("scaffolding");
-        install(&home, &project, &[], &HashMap::new()).unwrap();
-        uninstall(&home, &project, &[], &HashMap::new()).unwrap();
+        test_install(&home, &project, &[], &HashMap::new()).unwrap();
+        test_uninstall(&home, &project, &[], &HashMap::new()).unwrap();
 
         let settings = settings_of(&project);
         assert!(settings.get("hooks").is_none(), "{settings}");
@@ -3621,7 +3802,7 @@ mod tests {
     fn uninstalling_when_it_was_never_there_is_not_an_error() {
         let (home, project) = fixture("absent");
         assert!(
-            !uninstall(&home, &project, &[], &HashMap::new())
+            !test_uninstall(&home, &project, &[], &HashMap::new())
                 .unwrap()
                 .installed
         );
@@ -3635,13 +3816,13 @@ mod tests {
 
         // The file may be one being written, or one the user is mid-way
         // through: it is theirs, and not ours to start over.
-        let error = install(&home, &project, &[], &HashMap::new()).unwrap_err();
+        let error = test_install(&home, &project, &[], &HashMap::new()).unwrap_err();
         assert!(error.contains("leaving it alone"), "{error}");
         assert_eq!(
             std::fs::read_to_string(settings_path(&project)).unwrap(),
             "{ not json"
         );
-        assert!(!status(&home, &project, &[], &HashMap::new()).installed);
+        assert!(!test_status(&home, &project, &[], &HashMap::new()).installed);
     }
 
     #[test]
@@ -3660,7 +3841,7 @@ mod tests {
     #[test]
     fn installing_creates_the_events_file() {
         let (home, project) = fixture("touch");
-        install(&home, &project, &[], &HashMap::new()).unwrap();
+        test_install(&home, &project, &[], &HashMap::new()).unwrap();
         assert!(events_path(&home).exists());
     }
 
@@ -3682,7 +3863,7 @@ mod tests {
     #[test]
     fn installs_the_session_hooks_for_both_agents() {
         let (home, project) = fixture("sessions");
-        install(&home, &project, &[], &HashMap::new()).unwrap();
+        test_install(&home, &project, &[], &HashMap::new()).unwrap();
 
         let claude = settings_of(&project);
         // No Claude Code on the PATH says it knows the failed-turn event.
@@ -3702,7 +3883,7 @@ mod tests {
                 .contains("sessions.jsonl"));
         }
         assert!(activity_path(&home).exists());
-        assert!(status(&home, &project, &[], &HashMap::new()).installed);
+        assert!(test_status(&home, &project, &[], &HashMap::new()).installed);
     }
 
     /// An environment whose PATH holds a Claude Code that says this version.
@@ -3724,7 +3905,7 @@ mod tests {
     fn brings_a_project_without_the_failed_turn_hook_up_to_date() {
         let (home, project) = fixture("sessions-older");
         let env = claude_saying(&home.join("bin-new"), "2.1.325");
-        install(&home, &project, &[], &env).unwrap();
+        test_install(&home, &project, &[], &env).unwrap();
         let mut older = settings_of(&project);
         assert!(older["hooks"].get("StopFailure").is_some());
         older["hooks"]
@@ -3732,11 +3913,11 @@ mod tests {
             .unwrap()
             .remove("StopFailure");
         std::fs::write(settings_path(&project), older.to_string()).unwrap();
-        assert!(!status(&home, &project, &[], &env).installed);
+        assert!(!test_status(&home, &project, &[], &env).installed);
 
-        install(&home, &project, &[], &env).unwrap();
+        test_install(&home, &project, &[], &env).unwrap();
         let claude = settings_of(&project);
-        assert!(status(&home, &project, &[], &env).installed);
+        assert!(test_status(&home, &project, &[], &env).installed);
         for event in ["UserPromptSubmit", "Stop", "StopFailure", "Notification"] {
             assert_eq!(
                 claude["hooks"][event].as_array().unwrap().len(),
@@ -3748,7 +3929,7 @@ mod tests {
                 "{event}"
             );
         }
-        uninstall(&home, &project, &[], &env).unwrap();
+        test_uninstall(&home, &project, &[], &env).unwrap();
         assert!(settings_of(&project).get("hooks").is_none());
     }
 
@@ -3761,34 +3942,34 @@ mod tests {
     fn gives_the_failed_turn_hook_only_to_a_claude_code_that_knows_it() {
         let (home, project) = fixture("sessions-old-claude");
         let old = claude_saying(&home.join("bin-old"), "2.1.77");
-        install(&home, &project, &[], &old).unwrap();
+        test_install(&home, &project, &[], &old).unwrap();
         assert!(settings_of(&project)["hooks"].get("StopFailure").is_none());
-        assert!(status(&home, &project, &[], &old).installed);
+        assert!(test_status(&home, &project, &[], &old).installed);
 
         let first = claude_saying(&home.join("bin-first"), "2.1.78");
-        assert!(!status(&home, &project, &[], &first).installed);
-        install(&home, &project, &[], &first).unwrap();
+        assert!(!test_status(&home, &project, &[], &first).installed);
+        test_install(&home, &project, &[], &first).unwrap();
         assert!(settings_of(&project)["hooks"].get("StopFailure").is_some());
-        assert!(status(&home, &project, &[], &first).installed);
+        assert!(test_status(&home, &project, &[], &first).installed);
 
         // Taken out whatever the Claude Code there says now.
-        uninstall(&home, &project, &[], &old).unwrap();
+        test_uninstall(&home, &project, &[], &old).unwrap();
         assert!(settings_of(&project).get("hooks").is_none());
 
         // One that says no version is taken for one that does not know it.
         let mute = claude_saying(&home.join("bin-mute"), "claude");
-        install(&home, &project, &[], &mute).unwrap();
+        test_install(&home, &project, &[], &mute).unwrap();
         assert!(settings_of(&project)["hooks"].get("StopFailure").is_none());
     }
 
     #[test]
     fn uninstalling_takes_the_session_hooks_too_and_an_empty_codex_file_with_them() {
         let (home, project) = fixture("sessions-off");
-        install(&home, &project, &[], &HashMap::new()).unwrap();
-        uninstall(&home, &project, &[], &HashMap::new()).unwrap();
+        test_install(&home, &project, &[], &HashMap::new()).unwrap();
+        test_uninstall(&home, &project, &[], &HashMap::new()).unwrap();
         assert!(settings_of(&project).get("hooks").is_none());
         assert!(!codex_hooks_path(&project).exists());
-        assert!(!status(&home, &project, &[], &HashMap::new()).installed);
+        assert!(!test_status(&home, &project, &[], &HashMap::new()).installed);
     }
 
     #[test]
@@ -3800,10 +3981,10 @@ mod tests {
             r#"{"description":"mine","hooks":{"Stop":[{"hooks":[{"type":"command","command":"say done"}]}]}}"#,
         )
         .unwrap();
-        install(&home, &project, &[], &HashMap::new()).unwrap();
+        test_install(&home, &project, &[], &HashMap::new()).unwrap();
         let hooks = codex_hooks_of(&project);
         assert_eq!(hooks["hooks"]["Stop"].as_array().unwrap().len(), 2);
-        uninstall(&home, &project, &[], &HashMap::new()).unwrap();
+        test_uninstall(&home, &project, &[], &HashMap::new()).unwrap();
         let hooks = codex_hooks_of(&project);
         assert_eq!(hooks["description"], "mine");
         assert_eq!(hooks["hooks"]["Stop"].as_array().unwrap().len(), 1);
@@ -3828,8 +4009,8 @@ mod tests {
     fn puts_the_prompt_hook_that_asks_beside_the_one_that_logs() {
         let (home, project) = fixture("reports");
         with_daemon(&home);
-        install(&home, &project, &[], &HashMap::new()).unwrap();
-        install(&home, &project, &[], &HashMap::new()).unwrap();
+        test_install(&home, &project, &[], &HashMap::new()).unwrap();
+        test_install(&home, &project, &[], &HashMap::new()).unwrap();
         for hooks in [settings_of(&project), codex_hooks_of(&project)] {
             let commands = commands_of(&hooks, PROMPT_EVENT);
             assert_eq!(commands, [activity_command(&home), reports_command(&home)]);
@@ -3841,8 +4022,8 @@ mod tests {
                 commands[1]
             );
         }
-        assert!(status(&home, &project, &[], &HashMap::new()).installed);
-        uninstall(&home, &project, &[], &HashMap::new()).unwrap();
+        assert!(test_status(&home, &project, &[], &HashMap::new()).installed);
+        test_uninstall(&home, &project, &[], &HashMap::new()).unwrap();
         assert!(settings_of(&project).get("hooks").is_none());
         assert!(!codex_hooks_path(&project).exists());
     }
@@ -3850,12 +4031,12 @@ mod tests {
     #[test]
     fn without_a_daemon_no_prompt_hook_asks() {
         let (home, project) = fixture("reports-no-daemon");
-        install(&home, &project, &[], &HashMap::new()).unwrap();
+        test_install(&home, &project, &[], &HashMap::new()).unwrap();
         assert_eq!(
             commands_of(&settings_of(&project), PROMPT_EVENT),
             [activity_command(&home)]
         );
-        assert!(status(&home, &project, &[], &HashMap::new()).installed);
+        assert!(test_status(&home, &project, &[], &HashMap::new()).installed);
     }
 
     // Hooks put in by a version before the prompt hook asked: they keep
@@ -3865,16 +4046,16 @@ mod tests {
     fn hooks_from_before_gain_the_prompt_hook_and_keep_their_own() {
         let (home, project) = fixture("reports-later");
         with_daemon(&home);
-        install(&home, &project, &[], &HashMap::new()).unwrap();
+        test_install(&home, &project, &[], &HashMap::new()).unwrap();
         for path in [settings_path(&project), codex_hooks_path(&project)] {
             let mut hooks = read_settings(&path);
             let entries = hooks["hooks"][PROMPT_EVENT].as_array_mut().unwrap();
             entries.retain(|entry| !runs(entry, &[reports_command(&home)]));
             write_settings(&path, &hooks).unwrap();
         }
-        assert!(!status(&home, &project, &[], &HashMap::new()).installed);
-        install(&home, &project, &[], &HashMap::new()).unwrap();
-        assert!(status(&home, &project, &[], &HashMap::new()).installed);
+        assert!(!test_status(&home, &project, &[], &HashMap::new()).installed);
+        test_install(&home, &project, &[], &HashMap::new()).unwrap();
+        assert!(test_status(&home, &project, &[], &HashMap::new()).installed);
         for hooks in [settings_of(&project), codex_hooks_of(&project)] {
             assert_eq!(
                 commands_of(&hooks, PROMPT_EVENT),
@@ -3886,13 +4067,13 @@ mod tests {
     #[test]
     fn is_not_installed_until_every_hook_is_there() {
         let (home, project) = fixture("partial");
-        install(&home, &project, &[], &HashMap::new()).unwrap();
+        test_install(&home, &project, &[], &HashMap::new()).unwrap();
         let mut settings = read_settings(&settings_path(&project));
         remove_entries(&mut settings, "Stop", &home);
         write_settings(&settings_path(&project), &settings).unwrap();
-        assert!(!status(&home, &project, &[], &HashMap::new()).installed);
-        install(&home, &project, &[], &HashMap::new()).unwrap();
-        assert!(status(&home, &project, &[], &HashMap::new()).installed);
+        assert!(!test_status(&home, &project, &[], &HashMap::new()).installed);
+        test_install(&home, &project, &[], &HashMap::new()).unwrap();
+        assert!(test_status(&home, &project, &[], &HashMap::new()).installed);
     }
     /// A repository with one commit, holding `files` as given.
     fn committed(project: &Path, files: &[(&str, &str)]) {
@@ -3948,13 +4129,13 @@ mod tests {
         with_daemon(&home);
         let theirs = "model = \"o3\"\n";
         committed(&project, &[(CODEX_CONFIG, theirs)]);
-        install(&home, &project, &[], &HashMap::new()).unwrap();
+        test_install(&home, &project, &[], &HashMap::new()).unwrap();
 
         let tree = PathBuf::from(crate::git::worktree_add(&project, "fix").unwrap());
-        assert!(share(&home, &project, &tree, &[], &HashMap::new()).unwrap());
+        assert!(test_share(&home, &project, &tree, &[], &HashMap::new()).unwrap());
 
         assert!(
-            has_hooks(&home, &tree),
+            test_has_hooks(&home, &tree),
             "Claude Code's hooks are in the tree"
         );
         let codex = codex_hooks_of(&tree);
@@ -3980,13 +4161,13 @@ mod tests {
         with_daemon(&home);
         let theirs = "model = \"o3\"\n";
         committed(&project, &[(CODEX_CONFIG, theirs)]);
-        install(&home, &project, &[], &HashMap::new()).unwrap();
+        test_install(&home, &project, &[], &HashMap::new()).unwrap();
         let tree = PathBuf::from(crate::git::worktree_add(&project, "fix").unwrap());
-        assert!(share(&home, &project, &tree, &[], &HashMap::new()).unwrap());
+        assert!(test_share(&home, &project, &tree, &[], &HashMap::new()).unwrap());
 
-        uninstall(&home, &project, &[], &HashMap::new()).unwrap();
+        test_uninstall(&home, &project, &[], &HashMap::new()).unwrap();
 
-        assert!(!has_hooks(&home, &tree));
+        assert!(!test_has_hooks(&home, &tree));
         assert!(!codex_hooks_path(&tree).exists());
         assert_eq!(
             std::fs::read_to_string(tree.join(CODEX_CONFIG)).unwrap(),
@@ -4002,7 +4183,7 @@ mod tests {
         committed(&project, &[]);
 
         let tree = PathBuf::from(crate::git::worktree_add(&project, "fix").unwrap());
-        assert!(!share(&home, &project, &tree, &[], &HashMap::new()).unwrap());
+        assert!(!test_share(&home, &project, &tree, &[], &HashMap::new()).unwrap());
         assert!(!tree.join(".claude").exists());
         assert!(!tree.join(".codex").exists());
         assert!(!claude_json_path(&home).exists());
@@ -4017,15 +4198,15 @@ mod tests {
         with_daemon(&home);
         committed(&project, &[]);
         let tree = PathBuf::from(crate::git::worktree_add(&project, "fix").unwrap());
-        assert!(!share(&home, &project, &tree, &[], &HashMap::new()).unwrap());
+        assert!(!test_share(&home, &project, &tree, &[], &HashMap::new()).unwrap());
 
-        install(&home, &project, &[], &HashMap::new()).unwrap();
-        assert!(has_hooks(&home, &tree));
+        test_install(&home, &project, &[], &HashMap::new()).unwrap();
+        assert!(test_has_hooks(&home, &tree));
         assert!(server_for(&home, &tree).is_some());
         assert_eq!(porcelain(&tree), "");
 
-        uninstall(&home, &project, &[], &HashMap::new()).unwrap();
-        assert!(!has_hooks(&home, &tree));
+        test_uninstall(&home, &project, &[], &HashMap::new()).unwrap();
+        assert!(!test_has_hooks(&home, &tree));
         assert!(!codex_hooks_path(&tree).exists());
         assert!(server_for(&home, &tree).is_none());
         assert_eq!(porcelain(&tree), "");
@@ -4038,15 +4219,15 @@ mod tests {
         let (home, project) = fixture("share-gone");
         with_daemon(&home);
         committed(&project, &[]);
-        install(&home, &project, &[], &HashMap::new()).unwrap();
+        test_install(&home, &project, &[], &HashMap::new()).unwrap();
         let tree = PathBuf::from(crate::git::worktree_add(&project, "fix").unwrap());
-        share(&home, &project, &tree, &[], &HashMap::new()).unwrap();
+        test_share(&home, &project, &tree, &[], &HashMap::new()).unwrap();
 
         // The hooks' files are no work of the tree's: it still goes.
         crate::git::worktree_remove(&project, "fix").unwrap();
         assert!(!tree.exists());
         assert!(server_for(&home, &tree).is_some());
-        forget(&home, &tree, &[], &HashMap::new()).unwrap();
+        test_forget(&home, &tree, &[], &HashMap::new()).unwrap();
         assert!(server_for(&home, &tree).is_none());
         assert!(
             server_for(&home, &project).is_some(),
@@ -4076,16 +4257,16 @@ mod tests {
         std::fs::remove_dir_all(&gone).unwrap();
         std::fs::remove_file(hollow.join(".git")).unwrap();
 
-        install(&home, &project, &[], &HashMap::new()).unwrap();
+        test_install(&home, &project, &[], &HashMap::new()).unwrap();
         assert!(!gone.exists(), "the deleted folder stays deleted");
         assert!(!hollow.join(".claude").exists());
         assert!(!hollow.join(".codex").exists());
         assert!(server_for(&home, &gone).is_none());
         assert!(server_for(&home, &hollow).is_none());
-        assert!(!share(&home, &project, &gone, &[], &HashMap::new()).unwrap());
+        assert!(!test_share(&home, &project, &gone, &[], &HashMap::new()).unwrap());
         assert!(!gone.exists());
 
-        uninstall(&home, &project, &[], &HashMap::new()).unwrap();
+        test_uninstall(&home, &project, &[], &HashMap::new()).unwrap();
         assert!(!gone.exists());
     }
 
@@ -4102,12 +4283,12 @@ mod tests {
         std::fs::write(project.join("main.rs"), "fn main() {}\n").unwrap();
         committed(&repo, &[]);
         let exclude = repo.join(".git").join("info").join("exclude");
-        install(&home, &project, &[], &HashMap::new()).unwrap();
+        test_install(&home, &project, &[], &HashMap::new()).unwrap();
         let excluded = std::fs::read_to_string(&exclude).unwrap();
 
         let tree = PathBuf::from(crate::git::worktree_add(&project, "fix").unwrap());
-        assert!(!share(&home, &project, &tree, &[], &HashMap::new()).unwrap());
-        install(&home, &project, &[], &HashMap::new()).unwrap();
+        assert!(!test_share(&home, &project, &tree, &[], &HashMap::new()).unwrap());
+        test_install(&home, &project, &[], &HashMap::new()).unwrap();
         assert!(!tree.join(".claude").exists());
         assert!(!tree.join(".codex").exists());
         assert!(server_for(&home, &tree).is_none());
@@ -4123,7 +4304,7 @@ mod tests {
         std::fs::write(repo.join(CODEX_CONFIG), "model = \"o3\"\n").unwrap();
         assert!(porcelain(&repo).contains("?? .codex/config.toml"));
 
-        uninstall(&home, &project, &[], &HashMap::new()).unwrap();
+        test_uninstall(&home, &project, &[], &HashMap::new()).unwrap();
         assert_eq!(std::fs::read_to_string(&exclude).unwrap(), excluded);
         assert!(porcelain(&repo).contains("?? .codex/config.toml"));
     }
@@ -4152,11 +4333,11 @@ mod tests {
         let (home, project) = fixture("share-stale");
         with_daemon(&home);
         committed(&project, &[]);
-        install(&home, &project, &[], &HashMap::new()).unwrap();
+        test_install(&home, &project, &[], &HashMap::new()).unwrap();
         let kept = PathBuf::from(crate::git::worktree_add(&project, "kept").unwrap());
         let removed = PathBuf::from(crate::git::worktree_add(&project, "removed").unwrap());
-        share(&home, &project, &kept, &[], &HashMap::new()).unwrap();
-        share(&home, &project, &removed, &[], &HashMap::new()).unwrap();
+        test_share(&home, &project, &kept, &[], &HashMap::new()).unwrap();
+        test_share(&home, &project, &removed, &[], &HashMap::new()).unwrap();
         let removed_key = state_key(&removed);
         git_in(
             &project,
@@ -4188,7 +4369,7 @@ mod tests {
             json!({ "mcpServers": { SERVER_NAME: { "command": "z" } } }),
         );
 
-        install(&home, &project, &[], &HashMap::new()).unwrap();
+        test_install(&home, &project, &[], &HashMap::new()).unwrap();
         assert!(project_state(&home, &removed_key)["mcpServers"]
             .get(SERVER_NAME)
             .is_none());
@@ -4211,7 +4392,7 @@ mod tests {
             &old,
             json!({ "mcpServers": { SERVER_NAME: { "command": "x" } } }),
         );
-        uninstall(&home, &project, &[], &HashMap::new()).unwrap();
+        test_uninstall(&home, &project, &[], &HashMap::new()).unwrap();
         assert!(server_for(&home, &kept).is_none());
         assert!(project_state(&home, &old)["mcpServers"]
             .get(SERVER_NAME)
@@ -4243,22 +4424,22 @@ mod tests {
 
         assert_eq!(
             changes_during(|| {
-                install(&home, &project, &accounts, &HashMap::new()).unwrap();
+                test_install(&home, &project, &accounts, &HashMap::new()).unwrap();
             }),
             2
         );
         for tree in &trees {
-            assert!(has_hooks(&home, tree));
-            assert!(status(&home, tree, &accounts, &HashMap::new()).installed);
+            assert!(test_has_hooks(&home, tree));
+            assert!(test_status(&home, tree, &accounts, &HashMap::new()).installed);
         }
         assert_eq!(
             changes_during(|| {
-                uninstall(&home, &project, &accounts, &HashMap::new()).unwrap();
+                test_uninstall(&home, &project, &accounts, &HashMap::new()).unwrap();
             }),
             2
         );
         for tree in &trees {
-            assert!(!has_hooks(&home, tree));
+            assert!(!test_has_hooks(&home, tree));
             assert!(server_for(&home, tree).is_none());
         }
     }
@@ -4301,9 +4482,9 @@ mod tests {
         let (home, projects) = many_projects("batch-same", 4);
         with_daemon(&home);
         let accounts = work_account();
-        install(&home, &projects[0], &accounts, &HashMap::new()).unwrap();
+        test_install(&home, &projects[0], &accounts, &HashMap::new()).unwrap();
         // Hooks without the server, as a setup from before the server has.
-        install(&home, &projects[1], &accounts, &HashMap::new()).unwrap();
+        test_install(&home, &projects[1], &accounts, &HashMap::new()).unwrap();
         let mut state = read_settings(&claude_json_path(&home));
         let key = dunce::canonicalize(&projects[1]).unwrap();
         state["projects"]
@@ -4312,10 +4493,10 @@ mod tests {
             .remove(key.to_string_lossy().as_ref());
         write_settings(&claude_json_path(&home), &state).unwrap();
 
-        let batch = status_many(&home, &projects, &accounts, &HashMap::new());
+        let batch = test_status_many(&home, &projects, &accounts, &HashMap::new());
         assert_eq!(batch.len(), projects.len());
         for (project, answer) in projects.iter().zip(&batch) {
-            let alone = status(&home, project, &accounts, &HashMap::new());
+            let alone = test_status(&home, project, &accounts, &HashMap::new());
             assert_eq!(answer.installed, alone.installed);
             assert_eq!(answer.settings, alone.settings);
             assert_eq!(answer.events, alone.events);
@@ -4332,16 +4513,16 @@ mod tests {
         with_daemon(&home);
         let accounts = work_account();
         for project in projects.iter() {
-            install(&home, project, &accounts, &HashMap::new()).unwrap();
+            test_install(&home, project, &accounts, &HashMap::new()).unwrap();
         }
 
         let alone = reads_during(|| {
             for project in projects.iter() {
-                assert!(status(&home, project, &accounts, &HashMap::new()).installed);
+                assert!(test_status(&home, project, &accounts, &HashMap::new()).installed);
             }
         });
         let batch = reads_during(|| {
-            let answers = status_many(&home, &projects, &accounts, &HashMap::new());
+            let answers = test_status_many(&home, &projects, &accounts, &HashMap::new());
             assert!(answers.iter().all(|answer| answer.installed));
         });
         assert_eq!(alone, 60);
@@ -4354,7 +4535,7 @@ mod tests {
         let (home, projects) = many_projects("batch-none", 5);
         with_daemon(&home);
         let reads = reads_during(|| {
-            let answers = status_many(&home, &projects, &[], &HashMap::new());
+            let answers = test_status_many(&home, &projects, &[], &HashMap::new());
             assert!(answers.iter().all(|answer| !answer.installed));
         });
         assert_eq!(reads, 0);
@@ -4371,24 +4552,24 @@ mod tests {
         let (home, projects) = many_projects("batch-shared", 2);
         with_daemon(&home);
         let installed = |home: &Path| -> Vec<bool> {
-            status_many(home, &projects, &[], &HashMap::new())
+            test_status_many(home, &projects, &[], &HashMap::new())
                 .iter()
                 .map(|answer| answer.installed)
                 .collect()
         };
         assert_eq!(installed(&home), [false, false]);
-        install(&home, &projects[0], &[], &HashMap::new()).unwrap();
+        test_install(&home, &projects[0], &[], &HashMap::new()).unwrap();
         assert_eq!(installed(&home), [true, false]);
-        install(&home, &projects[1], &[], &HashMap::new()).unwrap();
+        test_install(&home, &projects[1], &[], &HashMap::new()).unwrap();
         assert_eq!(installed(&home), [true, true]);
-        uninstall(&home, &projects[0], &[], &HashMap::new()).unwrap();
+        test_uninstall(&home, &projects[0], &[], &HashMap::new()).unwrap();
         assert_eq!(installed(&home), [false, true]);
     }
 
     #[test]
     fn a_batch_of_none_is_none() {
         let (home, _) = fixture("batch-empty");
-        assert!(status_many(&home, &[], &[], &HashMap::new()).is_empty());
+        assert!(test_status_many(&home, &[], &[], &HashMap::new()).is_empty());
     }
 
     #[test]
@@ -4412,9 +4593,9 @@ mod tests {
                     let (home, accounts) = (&home, &accounts);
                     scope.spawn(move || {
                         if remove {
-                            uninstall(home, project, accounts, &HashMap::new()).unwrap();
+                            test_uninstall(home, project, accounts, &HashMap::new()).unwrap();
                         } else {
-                            install(home, project, accounts, &HashMap::new()).unwrap();
+                            test_install(home, project, accounts, &HashMap::new()).unwrap();
                         }
                     });
                 }
@@ -4431,7 +4612,7 @@ mod tests {
                 .all(|state| folders.iter().all(|folder| claude_trusts(state, folder)))
         };
         let all = |home: &Path| -> Vec<bool> {
-            status_many(home, &projects, &accounts, &HashMap::new())
+            test_status_many(home, &projects, &accounts, &HashMap::new())
                 .iter()
                 .map(|answer| answer.installed)
                 .collect()
@@ -4449,7 +4630,7 @@ mod tests {
         assert_eq!(all(&home), expected);
         assert!(kept
             .iter()
-            .all(|project| status(&home, project, &accounts, &HashMap::new()).installed));
+            .all(|project| test_status(&home, project, &accounts, &HashMap::new()).installed));
         assert!(trusted(&folders), "a trust write was lost beside removals");
     }
 
@@ -4496,7 +4677,7 @@ mod tests {
         let (home, project) = fixture("pinned-fresh");
         with_daemon(&home);
         let env = claude_saying(&home.join("bin-new"), "2.1.325");
-        install(&home, &project, &pinned_accounts(), &env).unwrap();
+        test_install(&home, &project, &pinned_accounts(), &env).unwrap();
         let files = written_by_install(&home, &project);
         assert_eq!(files, PINNED_FRESH);
     }
@@ -4528,7 +4709,7 @@ mod tests {
             r#"{"numStartups":3,"projects":{"/elsewhere":{"allowedTools":[]}},"userID":"x"}"#,
         )
         .unwrap();
-        install(&home, &project, &pinned_accounts(), &HashMap::new()).unwrap();
+        test_install(&home, &project, &pinned_accounts(), &HashMap::new()).unwrap();
         let files = written_by_install(&home, &project);
         assert_eq!(files, PINNED_THEIRS);
     }
@@ -4627,11 +4808,11 @@ mod tests {
         )
         .unwrap();
         let env = claude_saying(&home.join("bin-new"), "2.1.325");
-        install(&home, &project, &pinned_accounts(), &env).unwrap();
+        test_install(&home, &project, &pinned_accounts(), &env).unwrap();
         let tree = PathBuf::from(crate::git::worktree_add(&project, "fix").unwrap());
         let broken = PathBuf::from(crate::git::worktree_add(&project, "broken").unwrap());
         for folder in [&tree, &broken] {
-            assert!(share(&home, &project, folder, &pinned_accounts(), &env).unwrap());
+            assert!(test_share(&home, &project, folder, &pinned_accounts(), &env).unwrap());
         }
         std::fs::write(settings_path(&broken), "not json").unwrap();
         (home, project, tree, broken)
@@ -4642,7 +4823,7 @@ mod tests {
     fn the_files_left_by_an_uninstall_are_as_pinned() {
         let (home, project, tree, broken) = installed_beside_theirs("pinned-uninstall");
         let env = claude_saying(&home.join("bin-new"), "2.1.325");
-        uninstall(&home, &project, &pinned_accounts(), &env).unwrap();
+        test_uninstall(&home, &project, &pinned_accounts(), &env).unwrap();
         let mut files: Vec<(String, PathBuf)> = folder_files("PROJECT", &project);
         files.extend(folder_files("fix", &tree));
         files.extend(folder_files("broken", &broken));
@@ -4666,7 +4847,7 @@ mod tests {
     fn the_states_left_by_forgetting_a_worktree_are_as_pinned() {
         let (home, project, tree, _broken) = installed_beside_theirs("pinned-forget");
         crate::git::worktree_remove(&project, "fix").unwrap();
-        forget(&home, &tree, &pinned_accounts(), &HashMap::new()).unwrap();
+        test_forget(&home, &tree, &pinned_accounts(), &HashMap::new()).unwrap();
         let files = [
             ("~/.claude.json", claude_json_path(&home)),
             (
@@ -4726,7 +4907,7 @@ mod tests {
             format!("[projects.\"{from}\"]\ntrust_level = \"untrusted\"\n\n[projects.\"{to}\"]\nmodel = \"o4\"\n"),
         )
         .unwrap();
-        trust_like(&home, &project, &tree, &accounts, &none).unwrap();
+        test_trust_like(&home, &project, &tree, &accounts, &none).unwrap();
         let files = [
             ("~/.claude.json", claude_json_path(&home)),
             ("~/work/.claude.json", claude_work),
@@ -4800,7 +4981,7 @@ mod tests {
         )
         .unwrap();
 
-        install(&home, &project, &accounts, &none).unwrap();
+        test_install(&home, &project, &accounts, &none).unwrap();
 
         let file = Path::new(&codex_keys(&project).remove(0))
             .join(".codex")
@@ -4835,13 +5016,13 @@ mod tests {
         assert!(!home.join("codex-never").exists());
         let text = std::fs::read_to_string(&codex).unwrap();
         assert!(text.starts_with("# mine\nmodel = \"o3\"\n"), "{text}");
-        let status = status(&home, &project, &accounts, &none);
+        let status = test_status(&home, &project, &accounts, &none);
         assert!(status.installed && status.untrusted && !status.outdated);
 
         std::fs::write(&codex, "model = \"o3\"\n").unwrap();
-        let status = super::status(&home, &project, &accounts, &none);
+        let status = super::test_status(&home, &project, &accounts, &none);
         assert!(status.installed && status.untrusted && status.outdated);
-        let status = install(&home, &project, &accounts, &none).unwrap();
+        let status = test_install(&home, &project, &accounts, &none).unwrap();
         assert!(status.untrusted && !status.outdated);
     }
 
@@ -4891,7 +5072,7 @@ mod tests {
         );
         std::fs::write(&codex, &before).unwrap();
 
-        install(&home, &project, &[], &none).unwrap();
+        test_install(&home, &project, &[], &none).unwrap();
 
         let session = activity_command(&home);
         let text = std::fs::read_to_string(&codex).unwrap();
@@ -4923,7 +5104,7 @@ mod tests {
         let daemon = daemon_path(&home);
         std::fs::create_dir_all(daemon.parent().unwrap()).unwrap();
         std::fs::write(&daemon, "").unwrap();
-        let status = install(&home, &project, &[], &none).unwrap();
+        let status = test_install(&home, &project, &[], &none).unwrap();
         assert!(!status.untrusted, "{status:?}");
         let trust = hook_trust_in(&codex, &project);
         assert_eq!(
@@ -4983,7 +5164,7 @@ mod tests {
             std::fs::write(config, text).unwrap();
         }
 
-        let error = install(&home, &project, &accounts, &none).unwrap_err();
+        let error = test_install(&home, &project, &accounts, &none).unwrap_err();
 
         assert!(
             error.contains("Codex will not run Chord's hooks")
@@ -5001,7 +5182,7 @@ mod tests {
         );
         assert_eq!(hook_trust_in(&good, &project).len(), 3);
         assert!(claude_has_hooks(&home, &project), "the rest went in");
-        let status = status(&home, &project, &accounts, &none);
+        let status = test_status(&home, &project, &accounts, &none);
         assert!(status.installed && status.untrusted && status.outdated);
     }
 
@@ -5027,13 +5208,13 @@ mod tests {
             std::fs::write(config, "# mine\nmodel = \"o3\"\n").unwrap();
         }
         for folder in [&tree, &other] {
-            add_hooks(&ctx, folder, &[]).unwrap();
+            test_add_hooks(&ctx, folder, &[]).unwrap();
         }
         for config in &configs {
             assert_eq!(hook_trust_in(config, &tree).len(), 3);
         }
 
-        forget(&home, &tree, &accounts, &none).unwrap();
+        test_forget(&home, &tree, &accounts, &none).unwrap();
 
         for config in &configs {
             assert!(hook_trust_in(config, &tree).is_empty());
@@ -5063,7 +5244,7 @@ mod tests {
             json!({"hooks": {"Stop": [edited]}}).to_string(),
         )
         .unwrap();
-        install(&home, &project, &[], &none).unwrap();
+        test_install(&home, &project, &[], &none).unwrap();
         let file = Path::new(&codex_keys(&project).remove(0))
             .join(".codex")
             .join("hooks.json");
@@ -5080,9 +5261,9 @@ mod tests {
             document["hooks"]["state"][&key] = toml_edit::table();
             document["hooks"]["state"][&key]["trusted_hash"] = toml_edit::value(hash);
             std::fs::write(&codex, document.to_string()).unwrap();
-            status(&home, &project, &[], &none)
+            test_status(&home, &project, &[], &none)
         };
-        let unasked = status(&home, &project, &[], &none);
+        let unasked = test_status(&home, &project, &[], &none);
         assert!(unasked.untrusted && !unasked.outdated, "{unasked:?}");
         let before_the_change = with(&codex_hook_hash("stop", &session));
         assert!(before_the_change.untrusted && !before_the_change.outdated);
@@ -5137,7 +5318,7 @@ mod tests {
             json!({"hooks": {"Stop": [session_entry(&home)]}}).to_string(),
         )
         .unwrap();
-        add_hooks(&ctx, &tree, &[CODEX_HOOKS]).unwrap();
+        test_add_hooks(&ctx, &tree, &[CODEX_HOOKS]).unwrap();
         assert!(!home.join(".codex/config.toml").exists());
         crate::installer::CODEX_INSTALLER
             .add_hooks(&ctx, &tree, &[])
@@ -5176,7 +5357,7 @@ mod tests {
     const STAGED_SERVER: &str = ".staged/server";
 
     impl crate::adapter::Harness for Staged {
-        fn describe(&self) -> &'static crate::adapter::Description {
+        fn describe(&self) -> &crate::adapter::Description {
             &STAGED_HARNESS
         }
         fn detect(&self, _vars: &HashMap<String, String>) -> Option<PathBuf> {
@@ -5196,7 +5377,7 @@ mod tests {
         ) -> Result<crate::adapter::Surface, String> {
             Err("not started here".into())
         }
-        fn installer(&self) -> Option<&'static dyn Installer> {
+        fn installer(&self) -> Option<&dyn Installer> {
             Some(&STAGED)
         }
     }
@@ -5359,10 +5540,9 @@ mod tests {
             ..crate::adapter::Caps::NONE
         },
     };
-    static BARE: Bare = Bare;
 
     impl crate::adapter::Harness for Bare {
-        fn describe(&self) -> &'static crate::adapter::Description {
+        fn describe(&self) -> &crate::adapter::Description {
             &BARE_HARNESS
         }
         fn detect(&self, _vars: &HashMap<String, String>) -> Option<PathBuf> {
@@ -5408,7 +5588,7 @@ mod tests {
     static SHORT: Short = Short;
 
     impl crate::adapter::Harness for Short {
-        fn describe(&self) -> &'static crate::adapter::Description {
+        fn describe(&self) -> &crate::adapter::Description {
             &SHORT_HARNESS
         }
         fn detect(&self, _vars: &HashMap<String, String>) -> Option<PathBuf> {
@@ -5428,7 +5608,7 @@ mod tests {
         ) -> Result<crate::adapter::Surface, String> {
             Err("not started here".into())
         }
-        fn installer(&self) -> Option<&'static dyn Installer> {
+        fn installer(&self) -> Option<&dyn Installer> {
             Some(&SHORT)
         }
     }
@@ -5471,11 +5651,18 @@ mod tests {
 
     #[test]
     fn an_installer_that_answers_too_few_projects_reads_as_not_installed() {
+        let mut registry = crate::adapter::Registry::default();
         let (home, project) = fixture("installer-short");
-        crate::adapter::added::add(&SHORT);
+        registry.register(std::sync::Arc::new(Short)).unwrap();
         let other = project.join("other");
         std::fs::create_dir_all(&other).unwrap();
-        let answers = status_many(&home, &[project.to_path_buf(), other], &[], &HashMap::new());
+        let answers = status_many(
+            &registry,
+            &home,
+            &[project.to_path_buf(), other],
+            &[],
+            &HashMap::new(),
+        );
         assert_eq!(answers.len(), 2);
         assert!(answers.iter().all(|answer| !answer.installed));
         assert!(answers.iter().all(|answer| !answer.outdated));
@@ -5483,34 +5670,35 @@ mod tests {
 
     #[test]
     fn a_harness_s_hooks_status_server_and_turns_are_served_by_its_installer() {
+        let mut registry = crate::adapter::Registry::default();
         let (home, project) = fixture("installer-staged");
-        crate::adapter::added::add(&STAGED);
+        registry.register(std::sync::Arc::new(Staged)).unwrap();
         git2::Repository::init(&project).unwrap();
         let none = HashMap::new();
         let accounts = [Dirs::each(&[("claude-code", "~/.claude-work")])];
 
         // Nothing of its own is in place before the install.
-        assert!(!hears_turns(&home, &project, "staged"));
+        assert!(!hears_turns(&registry, &home, &project, "staged"));
         assert_eq!(
-            tool_server(&home, &project, "staged", None, &none),
+            tool_server(&registry, &home, &project, "staged", None, &none),
             ToolServer::Missing
         );
         with_daemon(&home);
         assert_eq!(
-            tool_server(&home, &project, "staged", None, &none),
+            tool_server(&registry, &home, &project, "staged", None, &none),
             ToolServer::Named(daemon_path(&home))
         );
 
-        let status = install(&home, &project, &accounts, &none).unwrap();
+        let status = install(&registry, &home, &project, &accounts, &none).unwrap();
         assert!(status.installed);
         assert_eq!(
             status.settings,
             settings_path(&project).to_string_lossy(),
             "the status names the first harness's file"
         );
-        assert!(hears_turns(&home, &project, "staged"));
+        assert!(hears_turns(&registry, &home, &project, "staged"));
         assert_eq!(
-            tool_server(&home, &project, "staged", None, &none),
+            tool_server(&registry, &home, &project, "staged", None, &none),
             ToolServer::Configured
         );
         assert_eq!(
@@ -5536,23 +5724,28 @@ mod tests {
 
         // Its part counts in the status, alone of the others.
         std::fs::remove_file(project.join(STAGED_SERVER)).unwrap();
-        assert!(!status_many(&home, &[project.to_path_buf()], &accounts, &none)[0].installed);
-        assert!(hears_turns(&home, &project, "staged"));
-        install(&home, &project, &accounts, &none).unwrap();
-        assert!(status_many(&home, &[project.to_path_buf()], &accounts, &none)[0].installed);
+        assert!(
+            !status_many(&registry, &home, &[project.to_path_buf()], &accounts, &none)[0].installed
+        );
+        assert!(hears_turns(&registry, &home, &project, "staged"));
+        install(&registry, &home, &project, &accounts, &none).unwrap();
+        assert!(
+            status_many(&registry, &home, &[project.to_path_buf()], &accounts, &none)[0].installed
+        );
     }
 
     #[test]
     fn a_harness_s_hooks_reach_a_worktree_through_its_installer() {
+        let mut registry = crate::adapter::Registry::default();
         let (home, project) = fixture("installer-staged-share");
-        crate::adapter::added::add(&STAGED);
+        registry.register(std::sync::Arc::new(Staged)).unwrap();
         with_daemon(&home);
         committed(&project, &[(STAGED_SERVER, "theirs")]);
-        install(&home, &project, &[], &HashMap::new()).unwrap();
+        install(&registry, &home, &project, &[], &HashMap::new()).unwrap();
 
         let tree = PathBuf::from(crate::git::worktree_add(&project, "fix").unwrap());
-        assert!(share(&home, &project, &tree, &[], &HashMap::new()).unwrap());
-        assert!(hears_turns(&home, &tree, "staged"));
+        assert!(share(&registry, &home, &project, &tree, &[], &HashMap::new()).unwrap());
+        assert!(hears_turns(&registry, &home, &tree, "staged"));
         // The checkout tracks its server file, so that is left as it was.
         assert_eq!(
             std::fs::read_to_string(tree.join(STAGED_SERVER)).unwrap(),
@@ -5566,25 +5759,26 @@ mod tests {
 
     #[test]
     fn a_harness_with_no_installer_is_named_the_server_and_its_turns_are_not_heard() {
+        let mut registry = crate::adapter::Registry::default();
         let (home, project) = fixture("installer-bare");
-        crate::adapter::added::add(&BARE);
+        registry.register(std::sync::Arc::new(Bare)).unwrap();
         let none = HashMap::new();
         for agent in ["bare", "nobody"] {
             assert_eq!(
-                tool_server(&home, &project, agent, None, &none),
+                tool_server(&registry, &home, &project, agent, None, &none),
                 ToolServer::Missing,
                 "{agent}"
             );
         }
         with_daemon(&home);
-        install(&home, &project, &[], &none).unwrap();
-        assert!(status(&home, &project, &[], &none).installed);
+        install(&registry, &home, &project, &[], &none).unwrap();
+        assert!(status(&registry, &home, &project, &[], &none).installed);
         for agent in ["bare", "nobody"] {
             // Claude Code's hooks and server are in the folder, and they are
             // not this harness's.
-            assert!(!hears_turns(&home, &project, agent), "{agent}");
+            assert!(!hears_turns(&registry, &home, &project, agent), "{agent}");
             assert_eq!(
-                tool_server(&home, &project, agent, None, &none),
+                tool_server(&registry, &home, &project, agent, None, &none),
                 ToolServer::Named(daemon_path(&home)),
                 "{agent}"
             );
@@ -5593,16 +5787,17 @@ mod tests {
 
     #[test]
     fn a_harness_s_removal_and_forgetting_are_served_by_its_installer() {
+        let mut registry = crate::adapter::Registry::default();
         let (home, project) = fixture("installer-staged-removal");
-        crate::adapter::added::add(&STAGED);
+        registry.register(std::sync::Arc::new(Staged)).unwrap();
         with_daemon(&home);
         committed(&project, &[]);
         let none = HashMap::new();
-        install(&home, &project, &[], &none).unwrap();
+        install(&registry, &home, &project, &[], &none).unwrap();
         let tree = PathBuf::from(crate::git::worktree_add(&project, "fix").unwrap());
         let gone = PathBuf::from(crate::git::worktree_add(&project, "gone").unwrap());
         for folder in [&tree, &gone] {
-            assert!(share(&home, &project, folder, &[], &none).unwrap());
+            assert!(share(&registry, &home, &project, folder, &[], &none).unwrap());
         }
         assert_eq!(
             staged_keys(&home),
@@ -5610,27 +5805,28 @@ mod tests {
         );
 
         crate::git::worktree_remove(&project, "gone").unwrap();
-        forget(&home, &gone, &[], &none).unwrap();
+        forget(&registry, &home, &gone, &[], &none).unwrap();
         assert_eq!(staged_keys(&home), [state_key(&project), state_key(&tree)]);
 
-        uninstall(&home, &project, &[], &none).unwrap();
+        uninstall(&registry, &home, &project, &[], &none).unwrap();
         assert!(staged_keys(&home).is_empty());
         for folder in [project.to_path_buf(), tree] {
             let folder = &folder;
             assert!(!folder.join(STAGED_HOOKS).exists());
             assert!(!folder.join(STAGED_SERVER).exists());
-            assert!(!hears_turns(&home, folder, "staged"));
+            assert!(!hears_turns(&registry, &home, folder, "staged"));
         }
-        assert!(!status(&home, &project, &[], &none).installed);
+        assert!(!status(&registry, &home, &project, &[], &none).installed);
     }
 
     #[test]
     fn a_harness_s_trust_reaches_a_worktree_through_its_installer() {
+        let mut registry = crate::adapter::Registry::default();
         let (home, project) = fixture("installer-staged-trust");
-        crate::adapter::added::add(&STAGED);
+        registry.register(std::sync::Arc::new(Staged)).unwrap();
         let tree = project.join(".claude/worktrees/fix");
         std::fs::create_dir_all(&tree).unwrap();
-        trust_like(&home, &project, &tree, &[], &HashMap::new()).unwrap();
+        trust_like(&registry, &home, &project, &tree, &[], &HashMap::new()).unwrap();
         assert_eq!(
             std::fs::read_to_string(home.join("staged-trust")).unwrap(),
             format!("{} -> {}\n", state_key(&project), state_key(&tree))
@@ -5639,29 +5835,31 @@ mod tests {
 
     #[test]
     fn a_harness_s_files_in_the_chats_folder_are_judged_by_its_installer() {
+        let mut registry = crate::adapter::Registry::default();
         let (home, _project) = fixture("installer-staged-chats");
-        crate::adapter::added::add(&STAGED);
+        registry.register(std::sync::Arc::new(Staged)).unwrap();
         with_daemon(&home);
         let dir = crate::chats::path(&home);
         crate::chats::make(&dir).unwrap();
-        install(&home, &dir, &[], &HashMap::new()).unwrap();
+        install(&registry, &home, &dir, &[], &HashMap::new()).unwrap();
         assert_eq!(
-            crate::chats::foreign(&home, &dir, &HashMap::new()),
+            crate::chats::foreign(&registry, &home, &dir, &HashMap::new()),
             Vec::<String>::new()
         );
 
         std::fs::write(dir.join(".staged/notes"), "theirs").unwrap();
         std::fs::write(dir.join(STAGED_HOOKS), "theirs").unwrap();
         assert_eq!(
-            crate::chats::foreign(&home, &dir, &HashMap::new()),
+            crate::chats::foreign(&registry, &home, &dir, &HashMap::new()),
             [STAGED_HOOKS, ".staged/notes"]
         );
     }
 
     #[test]
     fn a_harness_s_hook_events_reach_the_log_kinds_through_its_installer() {
-        crate::adapter::added::add(&STAGED);
-        let kind = |line: &str| crate::activity::classify(line).map(|event| event.kind);
+        let mut registry = crate::adapter::Registry::default();
+        registry.register(std::sync::Arc::new(Staged)).unwrap();
+        let kind = |line: &str| crate::activity::classify(&registry, line).map(|event| event.kind);
         assert_eq!(
             kind(r#"{"session_id":"s1","hook_event_name":"BeforeAgent"}"#).as_deref(),
             Some("prompt")
@@ -5682,27 +5880,28 @@ mod tests {
 
     #[test]
     fn a_harness_with_no_installer_has_nothing_removed_trusted_or_named() {
+        let mut registry = crate::adapter::Registry::default();
         let (home, project) = fixture("installer-bare-removal");
-        crate::adapter::added::add(&BARE);
+        registry.register(std::sync::Arc::new(Bare)).unwrap();
         let none = HashMap::new();
         let bare = project.join(".bare/hooks");
         std::fs::create_dir_all(bare.parent().unwrap()).unwrap();
         std::fs::write(&bare, activity_command(&home)).unwrap();
-        install(&home, &project, &[], &none).unwrap();
+        install(&registry, &home, &project, &[], &none).unwrap();
         let tree = project.join("tree");
         std::fs::create_dir_all(&tree).unwrap();
-        trust_like(&home, &project, &tree, &[], &none).unwrap();
-        uninstall(&home, &project, &[], &none).unwrap();
+        trust_like(&registry, &home, &project, &tree, &[], &none).unwrap();
+        uninstall(&registry, &home, &project, &[], &none).unwrap();
         assert_eq!(
             std::fs::read_to_string(&bare).unwrap(),
             activity_command(&home)
         );
         assert_eq!(
-            crate::chats::foreign(&home, &project, &HashMap::new()),
+            crate::chats::foreign(&registry, &home, &project, &HashMap::new()),
             Vec::<String>::new(),
             "its folder is not one Chord knows of"
         );
-        let kind = |line: &str| crate::activity::classify(line).map(|event| event.kind);
+        let kind = |line: &str| crate::activity::classify(&registry, line).map(|event| event.kind);
         assert_eq!(
             kind(r#"{"session_id":"s1","hook_event_name":"AfterAgent"}"#),
             None

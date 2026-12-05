@@ -202,8 +202,12 @@ fn is_word(text: &str) -> bool {
         && !text.chars().any(|c| c.is_control() || c.is_whitespace())
 }
 
-fn check_model(owner: &str, model: &Model) -> Result<(), String> {
-    workflow::check_harness(&crate::adapter::heard_ids(), owner, &model.harness)?;
+fn check_model(
+    registry: &crate::adapter::Registry,
+    owner: &str,
+    model: &Model,
+) -> Result<(), String> {
+    workflow::check_harness(registry, &registry.heard_ids(), owner, &model.harness)?;
     if !is_word(&model.model) {
         return Err(format!(
             "{owner} names a model that is one word, {LONGEST_WORD} characters at most, not {:?}",
@@ -246,7 +250,7 @@ fn name_problem(name: &str) -> Option<String> {
 
 /// Every rule a team breaks besides its name, in order: its agents, how
 /// many gates it has, each agent, then each gate.
-fn rest_problems(team: &Team) -> Vec<String> {
+fn rest_problems(registry: &crate::adapter::Registry, team: &Team) -> Vec<String> {
     let mut problems = Vec::new();
     let name = match team.name.trim() {
         "" => "the team",
@@ -280,7 +284,7 @@ fn rest_problems(team: &Team) -> Vec<String> {
             problems.push(format!("{owner} lists {MOST_MODELS} models at most"));
         }
         for (at, model) in member.models.iter().enumerate() {
-            if let Err(problem) = check_model(&owner, model) {
+            if let Err(problem) = check_model(registry, &owner, model) {
                 problems.push(problem);
             } else if member.models[..at]
                 .iter()
@@ -324,10 +328,15 @@ fn rest_problems(team: &Team) -> Vec<String> {
 /// Whether one team keeps the rules: a name, members each named once with
 /// models that exist, and gates each naming one of its members, with
 /// paths that will do. Refused, it gives the first rule it breaks.
-pub fn check_team(team: &Team) -> Result<(), String> {
+#[cfg(test)]
+pub(crate) fn test_check_team(team: &Team) -> Result<(), String> {
+    check_team(&crate::adapter::Registry::default(), team)
+}
+
+pub fn check_team(registry: &crate::adapter::Registry, team: &Team) -> Result<(), String> {
     match name_problem(&team.name)
         .into_iter()
-        .chain(rest_problems(team))
+        .chain(rest_problems(registry, team))
         .next()
     {
         Some(problem) => Err(problem),
@@ -351,7 +360,17 @@ pub struct Problem {
 /// in `files`, the files of each project it is checked against, which are
 /// listed only when a gate has a path that will do. A draft that is not a
 /// team at all has only that problem.
+#[cfg(test)]
+pub(crate) fn test_check_draft(
+    draft: &Value,
+    others: &[Team],
+    files: impl FnOnce() -> Vec<Vec<String>>,
+) -> Vec<Problem> {
+    check_draft(&crate::adapter::Registry::default(), draft, others, files)
+}
+
 pub fn check_draft(
+    registry: &crate::adapter::Registry,
     draft: &Value,
     others: &[Team],
     files: impl FnOnce() -> Vec<Vec<String>>,
@@ -378,7 +397,7 @@ pub fn check_draft(
             "the settings hold {MOST_TEAMS} teams at most"
         )));
     }
-    problems.extend(rest_problems(&team).into_iter().map(refused));
+    problems.extend(rest_problems(registry, &team).into_iter().map(refused));
     let globs: Vec<&String> = team
         .gates
         .iter()
@@ -424,9 +443,13 @@ const ONE_SHAPE: &str = "a team is a name, its agents, and its gates, each an ag
 
 /// The team an entry holds, its names trimmed, or the reason it will not
 /// do beside the teams read before it. Names are unique, ignoring case.
-fn one(entry: &Value, earlier: &[Team]) -> Result<Team, String> {
+fn one(
+    registry: &crate::adapter::Registry,
+    entry: &Value,
+    earlier: &[Team],
+) -> Result<Team, String> {
     let mut team: Team = serde_json::from_value(entry.clone()).map_err(|_| ONE_SHAPE)?;
-    check_team(&team)?;
+    check_team(registry, &team)?;
     team.name = team.name.trim().to_string();
     for member in &mut team.members {
         member.agent = member.agent.trim().to_string();
@@ -445,14 +468,19 @@ fn one(entry: &Value, earlier: &[Team]) -> Result<Team, String> {
 
 /// The teams a value holds, or the reason one will not do. A change sets
 /// the teams this way, whole or not at all.
-pub fn read(value: &Value) -> Result<Vec<Team>, String> {
+#[cfg(test)]
+pub(crate) fn test_read(value: &Value) -> Result<Vec<Team>, String> {
+    read(&crate::adapter::Registry::default(), value)
+}
+
+pub fn read(registry: &crate::adapter::Registry, value: &Value) -> Result<Vec<Team>, String> {
     let list = value.as_array().ok_or(SHAPE)?;
     if list.len() > MOST_TEAMS {
         return Err(format!("the settings hold {MOST_TEAMS} teams at most"));
     }
     let mut teams: Vec<Team> = Vec::with_capacity(list.len());
     for entry in list {
-        let team = one(entry, &teams)?;
+        let team = one(registry, entry, &teams)?;
         teams.push(team);
     }
     Ok(teams)
@@ -462,11 +490,19 @@ pub fn read(value: &Value) -> Result<Vec<Team>, String> {
 /// that does not read or keep the rules, one whose name an earlier one
 /// has, and one past the most the settings hold is set aside with the
 /// reason, and the rest are used.
-pub fn read_lenient(list: &[Value]) -> (Vec<Team>, Vec<SetAside>) {
+#[cfg(test)]
+pub(crate) fn test_read_lenient(list: &[Value]) -> (Vec<Team>, Vec<SetAside>) {
+    read_lenient(&crate::adapter::Registry::default(), list)
+}
+
+pub fn read_lenient(
+    registry: &crate::adapter::Registry,
+    list: &[Value],
+) -> (Vec<Team>, Vec<SetAside>) {
     let mut teams: Vec<Team> = Vec::new();
     let mut aside = Vec::new();
     for (at, entry) in list.iter().enumerate() {
-        let reason = match one(entry, &teams) {
+        let reason = match one(registry, entry, &teams) {
             Ok(team) if teams.len() < MOST_TEAMS => {
                 teams.push(team);
                 continue;
@@ -561,7 +597,12 @@ pub fn from_workflow(source: &workflow::Workflow) -> Team {
 /// Each team carries the workflow's agents and models over, and no
 /// orchestrator model, review limit or parallel count (see
 /// [`from_workflow`]).
-pub fn from_workflows(workflows: &Workflows) -> Vec<Team> {
+#[cfg(test)]
+pub(crate) fn test_from_workflows(workflows: &Workflows) -> Vec<Team> {
+    from_workflows(&crate::adapter::Registry::default(), workflows)
+}
+
+pub fn from_workflows(registry: &crate::adapter::Registry, workflows: &Workflows) -> Vec<Team> {
     let stock = Workflows::default().list;
     let mut teams: Vec<Team> = Vec::new();
     for source in workflows
@@ -573,7 +614,7 @@ pub fn from_workflows(workflows: &Workflows) -> Vec<Team> {
         let taken = teams
             .iter()
             .any(|kept| kept.name.eq_ignore_ascii_case(&team.name));
-        if teams.len() < MOST_TEAMS && !taken && check_team(&team).is_ok() {
+        if teams.len() < MOST_TEAMS && !taken && check_team(registry, &team).is_ok() {
             teams.push(team);
         }
     }
@@ -797,7 +838,7 @@ mod tests {
     fn the_shipped_teams_keep_their_own_rules() {
         let teams = shipped();
         for team in &teams {
-            check_team(team).unwrap();
+            test_check_team(team).unwrap();
         }
         let names: Vec<&str> = teams.iter().map(|team| team.name.as_str()).collect();
         assert_eq!(names, [SHIP_WITH_CHECKS, QUICK_FIX]);
@@ -887,7 +928,10 @@ mod tests {
                 "gates": [{ "who": "Reviewer", "when": "change" }],
             })
         );
-        assert_eq!(read(&json!([value])).unwrap(), vec![shipped()[1].clone()]);
+        assert_eq!(
+            test_read(&json!([value])).unwrap(),
+            vec![shipped()[1].clone()]
+        );
     }
 
     #[test]
@@ -898,7 +942,7 @@ mod tests {
             "gates": [{ "who": "Developer", "when": "plan", "letter": "A" }],
             "goal": "ship it",
         });
-        let teams = read(&json!([entry])).unwrap();
+        let teams = test_read(&json!([entry])).unwrap();
         assert_eq!(serde_json::to_value(&teams[0]).unwrap(), entry);
     }
 
@@ -910,7 +954,7 @@ mod tests {
             "gates": [{ "who": "Reviewer", "when": "change", "rounds": 0 }],
             "lead": { "harness": "nowhere", "model": "two words" },
         });
-        let teams = read(&json!([entry])).unwrap();
+        let teams = test_read(&json!([entry])).unwrap();
         assert_eq!(teams[0].gates.len(), 1);
         assert_eq!(serde_json::to_value(&teams[0]).unwrap(), entry);
     }
@@ -918,11 +962,12 @@ mod tests {
     fn with(change: impl FnOnce(&mut Value)) -> Result<Vec<Team>, String> {
         let mut value = serde_json::to_value(shipped()).unwrap();
         change(&mut value);
-        read(&value)
+        test_read(&value)
     }
 
     #[test]
     fn a_team_is_refused_when_it_breaks_a_rule() {
+        let registry = crate::adapter::Registry::default();
         assert!(with(|v| v[0]["name"] = json!(" ")).is_err());
         assert!(with(|v| v[0]["members"] = json!([])).is_err());
         assert!(with(|v| v[1]["name"] = json!("ship WITH checks"))
@@ -943,7 +988,7 @@ mod tests {
         .unwrap_err()
         .contains(&format!(
             "which is one of {}",
-            crate::adapter::heard_ids().join(", ")
+            registry.heard_ids().join(", ")
         )));
         // A member runs on a harness whose turns are heard, as a workflow's
         // steps do, which Antigravity CLI's are off Windows.
@@ -968,7 +1013,7 @@ mod tests {
             serde_json::to_value(&shipped()[1]).unwrap(),
             serde_json::to_value(&shipped()[1]).unwrap(),
         ];
-        let (teams, aside) = read_lenient(&list);
+        let (teams, aside) = test_read_lenient(&list);
         assert_eq!(teams.len(), 1);
         assert_eq!(aside.len(), 2);
         assert_eq!(aside[0].at, 0);
@@ -1006,7 +1051,7 @@ mod tests {
         let mut stored = stored_defaults();
         stored["list"][0]["name"] = json!("My build");
         stored["list"][1]["name"] = json!("My direct");
-        let teams = from_workflows(&workflow::read(&stored).unwrap());
+        let teams = test_from_workflows(&workflow::test_read(&stored).unwrap());
         let names: Vec<&str> = teams.iter().map(|team| team.name.as_str()).collect();
         assert_eq!(
             names,
@@ -1034,7 +1079,7 @@ mod tests {
             })
         );
         for team in &teams {
-            check_team(team).unwrap();
+            test_check_team(team).unwrap();
         }
     }
 
@@ -1055,7 +1100,7 @@ mod tests {
             "default": "Careful",
             "overrides": { "/Users/someone/project": "Careful" }
         });
-        let teams = from_workflows(&workflow::read(&stored).unwrap());
+        let teams = test_from_workflows(&workflow::test_read(&stored).unwrap());
         assert_eq!(teams.len(), 3);
         assert_eq!(
             serde_json::to_value(&teams[0]).unwrap(),
@@ -1072,7 +1117,7 @@ mod tests {
         // A step that allows any model makes the member allow any.
         let mut any = stored.clone();
         any["list"][0]["steps"][2]["models"] = json!([]);
-        let teams = from_workflows(&workflow::read(&any).unwrap());
+        let teams = test_from_workflows(&workflow::test_read(&any).unwrap());
         assert!(teams[0].members[0].models.is_empty());
     }
 
@@ -1080,7 +1125,7 @@ mod tests {
     fn a_workflow_named_like_a_shipped_team_keeps_the_name() {
         let mut stored = stored_defaults();
         stored["list"][1]["name"] = json!("quick fix");
-        let teams = from_workflows(&workflow::read(&stored).unwrap());
+        let teams = test_from_workflows(&workflow::test_read(&stored).unwrap());
         let names: Vec<&str> = teams.iter().map(|team| team.name.as_str()).collect();
         assert_eq!(names, ["quick fix", SHIP_WITH_CHECKS]);
     }
@@ -1097,7 +1142,7 @@ mod tests {
             })
             .collect();
         stored["list"] = Value::from(list);
-        let teams = from_workflows(&workflow::read(&stored).unwrap());
+        let teams = test_from_workflows(&workflow::test_read(&stored).unwrap());
         assert_eq!(teams.len(), MOST_TEAMS);
         assert!(!teams.iter().any(|team| team.name == QUICK_FIX));
     }
@@ -1180,17 +1225,17 @@ mod tests {
 
     #[test]
     fn a_workflow_equal_to_a_shipped_one_makes_no_team() {
-        let teams = from_workflows(&Workflows::default());
+        let teams = test_from_workflows(&Workflows::default());
         let names: Vec<&str> = teams.iter().map(|team| team.name.as_str()).collect();
         assert_eq!(names, [SHIP_WITH_CHECKS, QUICK_FIX]);
         // The stock workflows as an earlier version writes them read the same.
-        let teams = from_workflows(&workflow::read(&stored_defaults()).unwrap());
+        let teams = test_from_workflows(&workflow::test_read(&stored_defaults()).unwrap());
         let names: Vec<&str> = teams.iter().map(|team| team.name.as_str()).collect();
         assert_eq!(names, [SHIP_WITH_CHECKS, QUICK_FIX]);
         // One the user changed becomes a team.
         let mut changed = stored_defaults();
         changed["list"][0]["steps"][1]["limit"] = json!(4);
-        let teams = from_workflows(&workflow::read(&changed).unwrap());
+        let teams = test_from_workflows(&workflow::test_read(&changed).unwrap());
         let names: Vec<&str> = teams.iter().map(|team| team.name.as_str()).collect();
         assert_eq!(names, ["Build and review", SHIP_WITH_CHECKS, QUICK_FIX]);
     }
@@ -1207,7 +1252,7 @@ mod tests {
             vec!["src/main.rs".to_string()],
             vec!["docs/a.md".to_string()],
         ];
-        let problems = check_draft(&draft, &others, || files.clone());
+        let problems = test_check_draft(&draft, &others, || files.clone());
         let texts: Vec<&str> = problems.iter().map(|p| p.text.as_str()).collect();
         assert_eq!(
             texts,
@@ -1221,12 +1266,12 @@ mod tests {
         let quiet: Vec<bool> = problems.iter().map(|p| p.quiet).collect();
         assert_eq!(quiet, [false, false, false, true]);
         // With no project to check against, no path is hinted at.
-        assert!(check_draft(&draft, &others, Vec::new)
+        assert!(test_check_draft(&draft, &others, Vec::new)
             .iter()
             .all(|p| !p.quiet));
         // With no path that will do, no project's files are listed.
         let unlisted = |draft: Value| {
-            check_draft(&draft, &others, || panic!("the files were listed"));
+            test_check_draft(&draft, &others, || panic!("the files were listed"));
         };
         unlisted(
             json!({ "name": "Plain", "members": [{ "agent": "Reviewer" }],
@@ -1236,7 +1281,7 @@ mod tests {
             "gates": [{ "who": "Reviewer", "when": "change", "touches": ["../up"] }] }));
 
         let named = |name: &str| {
-            check_draft(
+            test_check_draft(
                 &json!({ "name": name, "members": [{ "agent": "Developer" }] }),
                 &others,
                 Vec::new,
@@ -1256,14 +1301,14 @@ mod tests {
         let full: Vec<Team> = (0..MOST_TEAMS)
             .map(|at| team(&format!("Team {at}"), &[DEVELOPER], vec![]))
             .collect();
-        let more = check_draft(
+        let more = test_check_draft(
             &json!({ "name": "One more", "members": [{ "agent": "Developer" }] }),
             &full,
             Vec::new,
         );
         assert_eq!(more[0].text, "The settings hold 16 teams at most.");
         // What is not a team at all says only that.
-        assert_eq!(check_draft(&json!(3), &others, Vec::new).len(), 1);
+        assert_eq!(test_check_draft(&json!(3), &others, Vec::new).len(), 1);
         // A team's name with a quotation mark is refused in the file too.
         assert!(with(|v| v[0]["name"] = json!("Say \"hi\"")).is_err());
         assert!(with(|v| v[1]["gates"][0]["touches"] = json!(["a`b"])).is_err());

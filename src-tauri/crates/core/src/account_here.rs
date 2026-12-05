@@ -118,6 +118,9 @@ impl HereLocal {
 }
 
 impl Local for HereLocal {
+    fn registry(&self) -> &crate::adapter::Registry {
+        self.settings.registry()
+    }
     fn read(&self) -> settings::Stored {
         self.settings.load()
     }

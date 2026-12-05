@@ -110,13 +110,14 @@ fn wanted(harnesses: &[adapter::Description]) -> Vec<Wanted<'_>> {
 
 /// Runs every check against the login shell's environment, read afresh
 /// when `fresh` is set so a program installed since the last read is found.
-pub fn check(home: &Path, fresh: bool) -> Setup {
+pub fn check(registry: &crate::adapter::Registry, home: &Path, fresh: bool) -> Setup {
     let environment = if fresh {
         env::refresh()
     } else {
         env::environment()
     };
     check_with(
+        registry,
         home,
         &environment.vars,
         environment.from_login_shell,
@@ -126,12 +127,17 @@ pub fn check(home: &Path, fresh: bool) -> Setup {
 
 /// Whether an agent is on the login shell's PATH. Nothing is run, so it
 /// answers at once.
-pub fn agent_on_path() -> bool {
-    agent_on_path_in(&env::environment().vars)
+pub fn agent_on_path(registry: &crate::adapter::Registry) -> bool {
+    agent_on_path_in(registry, &env::environment().vars)
 }
 
-fn agent_on_path_in(vars: &HashMap<String, String>) -> bool {
-    wanted(&adapter::harnesses())
+#[cfg(test)]
+fn test_agent_on_path_in(vars: &HashMap<String, String>) -> bool {
+    agent_on_path_in(&crate::adapter::Registry::default(), vars)
+}
+
+fn agent_on_path_in(registry: &crate::adapter::Registry, vars: &HashMap<String, String>) -> bool {
+    wanted(&registry.harnesses())
         .iter()
         .filter(|wanted| wanted.agent)
         .any(|wanted| find(wanted.binary, vars).is_some())
@@ -140,13 +146,30 @@ fn agent_on_path_in(vars: &HashMap<String, String>) -> bool {
 /// Runs every check against `vars`. `keychain` says whether the system's
 /// keychain holds an item of the service it is given. The checks run side
 /// by side, since each waits on a program of its own.
-fn check_with(
+#[cfg(test)]
+fn test_check_with(
     home: &Path,
     vars: &HashMap<String, String>,
     from_login_shell: bool,
     keychain: &(dyn Fn(&str) -> bool + Sync),
 ) -> Setup {
-    let described = adapter::harnesses();
+    check_with(
+        &crate::adapter::Registry::default(),
+        home,
+        vars,
+        from_login_shell,
+        keychain,
+    )
+}
+
+fn check_with(
+    registry: &crate::adapter::Registry,
+    home: &Path,
+    vars: &HashMap<String, String>,
+    from_login_shell: bool,
+    keychain: &(dyn Fn(&str) -> bool + Sync),
+) -> Setup {
+    let described = registry.harnesses();
     let wanted = wanted(&described);
     let checks = std::thread::scope(|scope| {
         let running: Vec<_> = wanted
@@ -614,7 +637,7 @@ mod tests {
         let bin = Scratch::new("setup-found-bin");
         program(&bin, "claude", "echo '2.1.3 (Claude Code)'");
         program(&bin, "codex", "echo 'codex-cli 0.63.0'");
-        let setup = check_with(&home, &vars(&bin), true, &no_keychain);
+        let setup = test_check_with(&home, &vars(&bin), true, &no_keychain);
         let ids: Vec<&str> = setup.checks.iter().map(|c| c.id.as_str()).collect();
         assert_eq!(ids, ["claude-code", "codex", "antigravity", "git"]);
         let claude = by_id(&setup, "claude-code");
@@ -641,7 +664,7 @@ mod tests {
         let home = Scratch::new("setup-none");
         let bin = Scratch::new("setup-none-bin");
         program(&bin, "git", "echo 'git version 2.50.1'");
-        let setup = check_with(&home, &vars(&bin), true, &no_keychain);
+        let setup = test_check_with(&home, &vars(&bin), true, &no_keychain);
         assert!(!setup.agent_found());
         assert_eq!(by_id(&setup, "git").version.as_deref(), Some("2.50.1"));
         assert_eq!(by_id(&setup, "claude-code").signed_in, None);
@@ -652,9 +675,9 @@ mod tests {
     fn an_agent_on_the_path_is_seen_without_running_it() {
         let bin = Scratch::new("setup-on-path-bin");
         program(&bin, "git", "echo 'git version 2.50.1'");
-        assert!(!agent_on_path_in(&vars(&bin)));
+        assert!(!test_agent_on_path_in(&vars(&bin)));
         program(&bin, "codex", "exit 1");
-        assert!(agent_on_path_in(&vars(&bin)));
+        assert!(test_agent_on_path_in(&vars(&bin)));
     }
 
     #[cfg(unix)]
@@ -663,7 +686,7 @@ mod tests {
         let home = Scratch::new("setup-fails");
         let bin = Scratch::new("setup-fails-bin");
         program(&bin, "codex", "echo 'codex-cli 0.63.0'; exit 3");
-        let setup = check_with(&home, &vars(&bin), true, &no_keychain);
+        let setup = test_check_with(&home, &vars(&bin), true, &no_keychain);
         let codex = by_id(&setup, "codex");
         assert!(codex.path.is_some());
         assert_eq!(codex.version, None);
@@ -678,7 +701,7 @@ mod tests {
         program(&bin, "codex", "echo 0.63.0");
         let signed = |setup: &Setup, id: &str| by_id(setup, id).signed_in;
 
-        let setup = check_with(&home, &vars(&bin), true, &no_keychain);
+        let setup = test_check_with(&home, &vars(&bin), true, &no_keychain);
         assert_eq!(signed(&setup, "claude-code"), Some(false));
         assert_eq!(signed(&setup, "codex"), Some(false));
 
@@ -686,7 +709,7 @@ mod tests {
         std::fs::write(home.join(".claude/.credentials.json"), "{}").unwrap();
         std::fs::create_dir_all(home.join(".codex")).unwrap();
         std::fs::write(home.join(".codex/auth.json"), "{}").unwrap();
-        let setup = check_with(&home, &vars(&bin), true, &no_keychain);
+        let setup = test_check_with(&home, &vars(&bin), true, &no_keychain);
         assert_eq!(signed(&setup, "claude-code"), Some(true));
         assert_eq!(signed(&setup, "codex"), Some(true));
     }
@@ -698,7 +721,7 @@ mod tests {
         let bin = Scratch::new("setup-claude-ways-bin");
         program(&bin, "claude", "echo 2.1.3");
         let signed = |vars: &HashMap<String, String>, keychain: &(dyn Fn(&str) -> bool + Sync)| {
-            by_id(&check_with(&home, vars, true, keychain), "claude-code").signed_in
+            by_id(&test_check_with(&home, vars, true, keychain), "claude-code").signed_in
         };
         let mut with_key = vars(&bin);
         with_key.insert("ANTHROPIC_API_KEY".to_string(), "sk-test".to_string());
@@ -728,8 +751,13 @@ mod tests {
         let home = Scratch::new("setup-codex-store");
         let bin = Scratch::new("setup-codex-store-bin");
         program(&bin, "codex", "echo 0.63.0");
-        let signed =
-            || by_id(&check_with(&home, &vars(&bin), true, &no_keychain), "codex").signed_in;
+        let signed = || {
+            by_id(
+                &test_check_with(&home, &vars(&bin), true, &no_keychain),
+                "codex",
+            )
+            .signed_in
+        };
         std::fs::create_dir_all(home.join(".codex")).unwrap();
         std::fs::write(
             home.join(".codex/config.toml"),
@@ -759,6 +787,7 @@ mod tests {
 
     #[test]
     fn a_row_is_wanted_for_each_harness_described_then_git() {
+        let registry = crate::adapter::Registry::default();
         fn rows(harnesses: &[adapter::Description]) -> Vec<(&str, &str, &str, bool)> {
             wanted(harnesses)
                 .iter()
@@ -766,7 +795,7 @@ mod tests {
                 .collect::<Vec<_>>()
         }
         assert_eq!(
-            rows(&adapter::harnesses()),
+            rows(&registry.harnesses()),
             [
                 ("claude-code", "Claude Code", "claude", true),
                 ("codex", "Codex", "codex", true),
@@ -774,7 +803,7 @@ mod tests {
                 ("git", "git", "git", false),
             ]
         );
-        let mut four = adapter::harnesses();
+        let mut four = registry.harnesses();
         four.push(adapter::Description {
             caps: adapter::CODEX_HARNESS.caps,
             ..adapter::MADE_UP_HARNESS
@@ -785,7 +814,8 @@ mod tests {
 
     #[test]
     fn every_check_says_where_to_install_it() {
-        for wanted in &wanted(&adapter::harnesses()) {
+        let registry = crate::adapter::Registry::default();
+        for wanted in &wanted(&registry.harnesses()) {
             assert!(install(wanted.id).link.starts_with("https://"));
         }
         assert!(install("claude-code").command.is_some());
@@ -803,7 +833,7 @@ mod tests {
         let bin = Scratch::new("setup-antigravity-bin");
         program(&bin, "agy", "echo 1.5.20");
         let signed = |vars: &HashMap<String, String>, keychain: &(dyn Fn(&str) -> bool + Sync)| {
-            let setup = check_with(&home, vars, true, keychain);
+            let setup = test_check_with(&home, vars, true, keychain);
             let antigravity = by_id(&setup, "antigravity");
             assert_eq!(antigravity.version.as_deref(), Some("1.5.20"));
             assert!(setup.agent_found());
@@ -865,7 +895,7 @@ mod tests {
         ] {
             let bin = Scratch::new("setup-antigravity-oldest-bin");
             program(&bin, "agy", &format!("echo '{printed}'"));
-            let setup = check_with(&home, &vars(&bin), true, &no_keychain);
+            let setup = test_check_with(&home, &vars(&bin), true, &no_keychain);
             assert_eq!(
                 by_id(&setup, "antigravity").older_than.as_deref(),
                 says,
@@ -876,7 +906,7 @@ mod tests {
         let bin = Scratch::new("setup-antigravity-oldest-others");
         program(&bin, "codex", "echo 'codex-cli 0.1.0'");
         program(&bin, "claude", "echo '0.0.1 (Claude Code)'");
-        let setup = check_with(&home, &vars(&bin), true, &no_keychain);
+        let setup = test_check_with(&home, &vars(&bin), true, &no_keychain);
         assert!(setup.checks.iter().all(|check| check.older_than.is_none()));
     }
 

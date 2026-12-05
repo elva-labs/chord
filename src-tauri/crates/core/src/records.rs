@@ -45,6 +45,8 @@ pub(crate) fn cannot_go_back(agent: &str) -> String {
 /// core from the account the call names, so the callers pass nothing that
 /// belongs to one harness.
 pub struct RecordsCtx<'a> {
+    /// The core's startup registry.
+    pub registry: &'a crate::adapter::Registry,
     /// The harness whose records they are.
     pub harness: &'a Description,
     /// The user's home.
@@ -67,6 +69,7 @@ impl<'a> RecordsCtx<'a> {
     /// The context for `harness` under the account whose directory for it
     /// is `config_dir`, or the harness's own.
     pub fn new(
+        registry: &'a crate::adapter::Registry,
         harness: &'a Description,
         home: &'a Path,
         config_dir: Option<&str>,
@@ -74,6 +77,7 @@ impl<'a> RecordsCtx<'a> {
         held: &'a Held,
     ) -> Self {
         Self {
+            registry,
             harness,
             home,
             dir: crate::account::harness_dir(harness, home, config_dir, vars),
@@ -567,7 +571,7 @@ impl Records for AntigravityRecords {
                     crate::account::shown(ctx.home, &ctx.dir)
                 )
             })?;
-        Ok(crate::antigravity_history::read(&path))
+        Ok(crate::antigravity_history::read(ctx.registry, &path))
     }
 
     /// Judged from the conversation's stored state and readable record.
@@ -632,7 +636,14 @@ mod tests {
         vars: &'a HashMap<String, String>,
         held: &'a Held,
     ) -> RecordsCtx<'a> {
-        RecordsCtx::new(harness, Path::new(HOME), config_dir, vars, held)
+        RecordsCtx::new(
+            crate::adapter::test_registry(),
+            harness,
+            Path::new(HOME),
+            config_dir,
+            vars,
+            held,
+        )
     }
 
     #[test]
@@ -787,6 +798,7 @@ mod tests {
         let held = Held::new(None);
         let vars = HashMap::new();
         let ctx = RecordsCtx::new(
+            crate::adapter::test_registry(),
             &ANTIGRAVITY_HARNESS,
             &home,
             Some("~/elsewhere"),

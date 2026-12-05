@@ -284,7 +284,7 @@ fn a_failure_is_told_as_its_kind() {
 fn an_agent_with_no_limits_is_not_read() {
     let none = HashMap::new();
     let folder = Scratch::new("limits-nobody");
-    assert!(read("nobody", &none, None, &folder, Duration::from_secs(1)).is_err());
+    assert!(test_read("nobody", &none, None, &folder, Duration::from_secs(1)).is_err());
 }
 
 /// Why a read that cannot be made was not: an agent whose limits are not
@@ -293,7 +293,7 @@ fn an_agent_with_no_limits_is_not_read() {
 fn a_read_that_cannot_be_made_says_why() {
     let vars = HashMap::from([("PATH".to_string(), "/nowhere".to_string())]);
     let folder = Scratch::new("limits-unread");
-    let error = |agent| read(agent, &vars, None, &folder, READ_WAIT).unwrap_err();
+    let error = |agent| test_read(agent, &vars, None, &folder, READ_WAIT).unwrap_err();
     assert_eq!(
         error("nobody"),
         Unread::failed("no limits are read for nobody")
@@ -400,7 +400,7 @@ fn written(dir: &Path, file: &str) -> String {
 fn claude_code_is_started_as_a_quiet_stream_under_the_account_and_asked_once() {
     let (dir, vars) = stand_in("claude", CLAUDE_STAND_IN, Some(&claude_usage()));
     let account = dir.join("account");
-    let event = read("claude-code", &vars, Some(&account), &work(&dir), READ_WAIT).unwrap();
+    let event = test_read("claude-code", &vars, Some(&account), &work(&dir), READ_WAIT).unwrap();
     assert_eq!(told(&event).2.len(), 3);
     let args = written(&dir, "args");
     let args: Vec<_> = args.lines().collect();
@@ -428,7 +428,7 @@ fn claude_code_is_started_as_a_quiet_stream_under_the_account_and_asked_once() {
 #[test]
 fn claude_code_under_its_own_directory_is_left_to_find_it() {
     let (dir, vars) = stand_in("claude", CLAUDE_STAND_IN, Some(&claude_usage()));
-    read("claude-code", &vars, None, &work(&dir), READ_WAIT).unwrap();
+    test_read("claude-code", &vars, None, &work(&dir), READ_WAIT).unwrap();
     assert_eq!(written(&dir, "config"), "");
 }
 
@@ -437,7 +437,7 @@ fn claude_code_under_its_own_directory_is_left_to_find_it() {
 fn a_read_that_is_not_answered_ends_at_its_deadline_and_the_process_with_it() {
     let (dir, vars) = stand_in("claude", CLAUDE_STAND_IN, None);
     let started = Instant::now();
-    let error = read(
+    let error = test_read(
         "claude-code",
         &vars,
         None,
@@ -462,7 +462,7 @@ fn a_missing_binary_is_an_error() {
     let vars = HashMap::from([("PATH".to_string(), "/nowhere".to_string())]);
     let folder = Scratch::new("limits-missing");
     for agent in ["claude-code", "codex"] {
-        let error = read(agent, &vars, None, &folder, READ_WAIT).unwrap_err();
+        let error = test_read(agent, &vars, None, &folder, READ_WAIT).unwrap_err();
         assert_eq!(error, Unread::Missing, "{agent}");
     }
 }
@@ -490,7 +490,7 @@ fn the_agents_are_read_in_a_folder_of_the_workbenchs_own_kept_to_the_user() {
 fn codex_is_started_with_its_plugins_off_under_the_account_and_asked_after_the_handshake() {
     let (dir, vars) = stand_in("codex", CODEX_STAND_IN, Some(&codex_rate_limits()));
     let account = dir.join("account");
-    let event = read("codex", &vars, Some(&account), &work(&dir), READ_WAIT).unwrap();
+    let event = test_read("codex", &vars, Some(&account), &work(&dir), READ_WAIT).unwrap();
     assert_eq!(told(&event).1, Some("team"));
     assert_eq!(
         written(&dir, "args").lines().collect::<Vec<_>>(),
@@ -522,7 +522,7 @@ fn the_real_agents_answer_with_no_turn() {
     let folder = Scratch::new("limits-real");
     for agent in ["claude-code", "codex"] {
         let started = Instant::now();
-        let event = read(agent, &vars, None, &folder, READ_WAIT)
+        let event = test_read(agent, &vars, None, &folder, READ_WAIT)
             .unwrap_or_else(|e| panic!("{agent}: {e:?}"));
         let (_, _, windows, read_at, _) = told(&event);
         eprintln!(

@@ -54,7 +54,7 @@ pub(crate) fn started(
     let dir = repo(label);
     write(&dir, "src/main.rs", "fn main() {}\n");
     commit(&dir);
-    begin(home.path(), "lead", &team(name), &dir).unwrap();
+    test_begin(home.path(), "lead", &team(name), &dir).unwrap();
     for (token, agent, reads_only) in members {
         join(
             home.path(),
@@ -144,7 +144,7 @@ fn a_lead_begun_again_with_its_runs_team_keeps_the_run_and_with_another_begins_a
     went_on(home.path(), "dev", FRESH).unwrap();
     plan(home.path(), "lead", "Fix it.", &[]).unwrap();
     waived(home.path(), 1, "Checked it myself.").unwrap();
-    let again = begin(home.path(), "lead", &team(QUICK_FIX), &dir).unwrap();
+    let again = test_begin(home.path(), "lead", &team(QUICK_FIX), &dir).unwrap();
     assert_eq!(again.team.name, QUICK_FIX);
     let kept = state(home.path(), "lead").unwrap().unwrap();
     assert_eq!(kept.plan.unwrap().version, 1);
@@ -156,7 +156,7 @@ fn a_lead_begun_again_with_its_runs_team_keeps_the_run_and_with_another_begins_a
         "a run going on keeps its waivers"
     );
 
-    let anew = begin(home.path(), "lead", &team(SHIP_WITH_CHECKS), &dir).unwrap();
+    let anew = test_begin(home.path(), "lead", &team(SHIP_WITH_CHECKS), &dir).unwrap();
     assert_eq!(anew.team.name, SHIP_WITH_CHECKS);
     let fresh = state(home.path(), "lead").unwrap().unwrap();
     assert_eq!(fresh.run.team.name, SHIP_WITH_CHECKS);
@@ -183,7 +183,7 @@ fn reading_a_run_that_is_not_there_makes_nothing() {
     let home = Scratch::new("run-none");
     assert_eq!(state(home.path(), "lead").unwrap(), None);
     assert!(!folder(home.path()).exists());
-    assert_eq!(start_held(home.path(), "lead", false).unwrap(), None);
+    assert_eq!(test_start_held(home.path(), "lead", false).unwrap(), None);
 }
 
 #[test]
@@ -289,9 +289,9 @@ fn a_member_that_went_on_under_a_new_id_is_named_by_it_and_by_the_ones_before() 
     );
     for session in [FRESH, JOINED, &FRESH[..8], &JOINED[..8]] {
         assert_eq!(named(home.path(), session).as_deref(), Some("rev"));
-        assert!(leads_member(home.path(), "lead", session), "{session}");
+        assert!(test_leads_member(home.path(), "lead", session), "{session}");
         assert_eq!(
-            start_outside(home.path(), "lead", None, Some(session)).unwrap(),
+            test_start_outside(home.path(), "lead", None, Some(session)).unwrap(),
             None,
             "a resume by {session} is the member's"
         );
@@ -383,7 +383,10 @@ fn a_name_that_fits_no_member_alone_or_a_store_that_cannot_be_read_names_none() 
     went_on(home.path(), "rev", FRESH).unwrap();
     let asked = |session: &str| {
         assert_eq!(named(home.path(), session), None, "{session}");
-        assert!(!leads_member(home.path(), "lead", session), "{session}");
+        assert!(
+            !test_leads_member(home.path(), "lead", session),
+            "{session}"
+        );
     };
     // An id no member went by, too little of one, and a start two
     // members' ids share now.
@@ -402,19 +405,21 @@ fn a_name_that_fits_no_member_alone_or_a_store_that_cannot_be_read_names_none() 
     asked("57b488af");
     assert_eq!(named(home.path(), FRESH).as_deref(), Some("rev"));
     // A member leads no run, and a caller in none has no members.
-    assert!(!leads_member(home.path(), "rev", FRESH));
+    assert!(!test_leads_member(home.path(), "rev", FRESH));
     assert_eq!(
         member_by_session(home.path(), "stranger", FRESH).unwrap(),
         None
     );
-    assert!(start_outside(home.path(), "lead", None, Some(STRANGER))
-        .unwrap()
-        .is_some());
+    assert!(
+        test_start_outside(home.path(), "lead", None, Some(STRANGER))
+            .unwrap()
+            .is_some()
+    );
 
     // Another lead's member is named in that lead's run alone, by the id it
     // went by as well.
     let theirs = "7e1a0000-0000-4000-8000-000000000009";
-    begin(home.path(), "other", &team(QUICK_FIX), &dir).unwrap();
+    test_begin(home.path(), "other", &team(QUICK_FIX), &dir).unwrap();
     join(
         home.path(),
         "other",
@@ -443,7 +448,7 @@ fn a_name_that_fits_no_member_alone_or_a_store_that_cannot_be_read_names_none() 
         );
         asked(session);
         assert!(
-            start_outside(home.path(), "lead", None, Some(session))
+            test_start_outside(home.path(), "lead", None, Some(session))
                 .unwrap()
                 .is_some(),
             "a resume by {session} is not the lead's member"
@@ -464,8 +469,8 @@ fn a_name_that_fits_no_member_alone_or_a_store_that_cannot_be_read_names_none() 
         .execute_batch(&format!("PRAGMA user_version = {}", SCHEMA + 1))
         .unwrap();
     assert!(member_by_session(home.path(), "lead", FRESH).is_err());
-    assert!(!leads_member(home.path(), "lead", FRESH));
-    assert!(!leads_member(home.path(), "lead", JOINED));
+    assert!(!test_leads_member(home.path(), "lead", FRESH));
+    assert!(!test_leads_member(home.path(), "lead", JOINED));
     assert!(went_on(home.path(), "rev", STRANGER).is_err());
 }
 
@@ -522,9 +527,11 @@ fn building_waits_for_the_plans_approval_and_a_new_plan_makes_it_out_of_date() {
         held.as_deref(),
         Some("Building is held: no plan is written yet.")
     );
-    assert!(start_held(home.path(), "lead", false).unwrap().is_some());
+    assert!(test_start_held(home.path(), "lead", false)
+        .unwrap()
+        .is_some());
     assert_eq!(
-        start_held(home.path(), "lead", true).unwrap(),
+        test_start_held(home.path(), "lead", true).unwrap(),
         None,
         "a reader starts"
     );
@@ -552,8 +559,8 @@ fn building_waits_for_the_plans_approval_and_a_new_plan_makes_it_out_of_date() {
         Standing::NotNeeded,
         "the plan touches nothing under infra"
     );
-    assert_eq!(start_held(home.path(), "lead", false).unwrap(), None);
-    assert_eq!(start_held(home.path(), "dev", false).unwrap(), None);
+    assert_eq!(test_start_held(home.path(), "lead", false).unwrap(), None);
+    assert_eq!(test_start_held(home.path(), "dev", false).unwrap(), None);
 
     plan(
         home.path(),
@@ -568,8 +575,10 @@ fn building_waits_for_the_plans_approval_and_a_new_plan_makes_it_out_of_date() {
         gate.reason,
         "Security reviewer's approval of the plan is out of date"
     );
-    assert!(start_held(home.path(), "lead", false).unwrap().is_some());
-    let told = stop_held(home.path(), "lead").unwrap();
+    assert!(test_start_held(home.path(), "lead", false)
+        .unwrap()
+        .is_some());
+    let told = test_stop_held(home.path(), "lead").unwrap();
     assert!(
         !told.contains("keep an approval"),
         "an approval of the plan is not kept: {told}"
@@ -730,26 +739,30 @@ fn a_verdict_keeps_who_gave_it_on_what() {
 fn the_lead_adds_gates_but_never_one_the_run_has() {
     let (home, _dir) = started("add", QUICK_FIX, &[("dev", "Developer", false)]);
     assert_eq!(
-        gate_add(home.path(), "dev", REVIEWER, When::Plan, None).unwrap_err(),
+        test_gate_add(home.path(), "dev", REVIEWER, When::Plan, None).unwrap_err(),
         ONLY_THE_LEAD
     );
-    let added = gate_add(home.path(), "lead", "reviewer", When::Plan, None).unwrap();
+    let added = test_gate_add(home.path(), "lead", "reviewer", When::Plan, None).unwrap();
     assert_eq!(
         (added.id, added.who.as_str(), added.added),
         (2, REVIEWER, true)
     );
-    assert!(gate_add(home.path(), "lead", REVIEWER, When::Change, None)
-        .unwrap_err()
-        .contains("twice"));
-    assert!(gate_add(home.path(), "lead", "Tester", When::Change, None).is_err());
-    assert!(start_held(home.path(), "lead", false).unwrap().is_some());
+    assert!(
+        test_gate_add(home.path(), "lead", REVIEWER, When::Change, None)
+            .unwrap_err()
+            .contains("twice")
+    );
+    assert!(test_gate_add(home.path(), "lead", "Tester", When::Change, None).is_err());
+    assert!(test_start_held(home.path(), "lead", false)
+        .unwrap()
+        .is_some());
 }
 
 #[test]
 fn a_run_in_a_folder_before_its_first_commit_reads_its_change() {
     let home = Scratch::new("run-home-fresh");
     let dir = repo("fresh");
-    begin(home.path(), "lead", &team(QUICK_FIX), &dir).unwrap();
+    test_begin(home.path(), "lead", &team(QUICK_FIX), &dir).unwrap();
     join(home.path(), "lead", "rev", "Reviewer", &dir, None, true, "").unwrap();
     write(&dir, "a.txt", "one\n");
     let state_now = state(home.path(), "lead").unwrap().unwrap();
@@ -763,7 +776,7 @@ fn a_run_in_a_folder_before_its_first_commit_reads_its_change() {
 fn a_folder_that_is_not_a_repository_holds_the_change() {
     let home = Scratch::new("run-home-plain");
     let dir = Scratch::new("run-plain");
-    begin(home.path(), "lead", &team(QUICK_FIX), &dir).unwrap();
+    test_begin(home.path(), "lead", &team(QUICK_FIX), &dir).unwrap();
     join(home.path(), "lead", "rev", "Reviewer", &dir, None, true, "").unwrap();
     let gate = standing(home.path(), REVIEWER, When::Change);
     assert_eq!(gate.standing, Standing::Waiting);
@@ -779,7 +792,7 @@ fn a_folder_that_is_not_a_repository_holds_the_change() {
 fn a_gate_on_some_paths_is_needed_when_the_change_cannot_be_read() {
     let home = Scratch::new("run-home-unread");
     let dir = Scratch::new("run-unread");
-    begin(home.path(), "lead", &team(SHIP_WITH_CHECKS), &dir).unwrap();
+    test_begin(home.path(), "lead", &team(SHIP_WITH_CHECKS), &dir).unwrap();
     plan(home.path(), "lead", "Add a page.", &["src/page.rs".into()]).unwrap();
     let gate = standing(home.path(), "Cloud architect", When::Plan);
     assert_eq!(
@@ -792,41 +805,41 @@ fn a_gate_on_some_paths_is_needed_when_the_change_cannot_be_read() {
 #[test]
 fn a_held_lead_goes_on_and_a_hand_over_is_refused_until_the_gates_pass() {
     let (home, dir) = started("stop", QUICK_FIX, &[("rev", "Reviewer", true)]);
-    let going_on = stop_held(home.path(), "lead").unwrap();
+    let going_on = test_stop_held(home.path(), "lead").unwrap();
     assert!(going_on.starts_with("Handing over is held: "), "{going_on}");
     assert_eq!(
-        stop_held(home.path(), "rev"),
+        test_stop_held(home.path(), "rev"),
         None,
         "a member ends its turn"
     );
-    assert_eq!(stop_held(home.path(), "other"), None);
+    assert_eq!(test_stop_held(home.path(), "other"), None);
 
-    let refused = command_held(home.path(), "lead", "git push origin main").unwrap();
+    let refused = test_command_held(home.path(), "lead", "git push origin main").unwrap();
     assert!(refused.starts_with("Handing over is held: "), "{refused}");
-    assert!(command_held(home.path(), "rev", "gh pr create --fill").is_some());
-    assert_eq!(command_held(home.path(), "lead", "git status"), None);
-    assert_eq!(command_held(home.path(), "other", "git push"), None);
+    assert!(test_command_held(home.path(), "rev", "gh pr create --fill").is_some());
+    assert_eq!(test_command_held(home.path(), "lead", "git status"), None);
+    assert_eq!(test_command_held(home.path(), "other", "git push"), None);
 
     for round in 1..=ROUNDS {
         write(&dir, "src/main.rs", &format!("// round {round}\n"));
         given(home.path(), "rev", When::Change, false, "Fix it.", None).unwrap();
     }
     assert_eq!(
-        stop_held(home.path(), "lead"),
+        test_stop_held(home.path(), "lead"),
         None,
         "a gate waiting for the user lets the lead stop"
     );
-    assert!(command_held(home.path(), "lead", "git push").is_some());
+    assert!(test_command_held(home.path(), "lead", "git push").is_some());
 
     waived(home.path(), 1, "Checked it myself.").unwrap();
-    assert_eq!(stop_held(home.path(), "lead"), None);
-    let uncommitted = command_held(home.path(), "lead", "git push").unwrap();
+    assert_eq!(test_stop_held(home.path(), "lead"), None);
+    let uncommitted = test_command_held(home.path(), "lead", "git push").unwrap();
     assert!(
         uncommitted.starts_with("Sending is held: the work in "),
         "the commit that goes out is not what the user checked: {uncommitted}"
     );
     commit(&dir);
-    assert_eq!(command_held(home.path(), "lead", "git push"), None);
+    assert_eq!(test_command_held(home.path(), "lead", "git push"), None);
 }
 
 #[test]
@@ -837,14 +850,14 @@ fn a_hand_over_is_refused_when_the_run_cannot_be_read() {
         std::fs::remove_file(entry.path()).unwrap();
     }
     std::fs::write(dir.join(FILE), "not a database, not at all").unwrap();
-    let refused = command_held(home.path(), "lead", "git push").unwrap();
+    let refused = test_command_held(home.path(), "lead", "git push").unwrap();
     assert!(
         refused.starts_with("Handing over is held: the team's run"),
         "{refused}"
     );
-    assert_eq!(command_held(home.path(), "lead", "git status"), None);
+    assert_eq!(test_command_held(home.path(), "lead", "git status"), None);
     assert_eq!(
-        stop_held(home.path(), "lead"),
+        test_stop_held(home.path(), "lead"),
         None,
         "a broken store never keeps a lead going"
     );
@@ -1078,7 +1091,7 @@ fn a_push_from_a_members_worktree_is_judged_on_the_change_there() {
     .unwrap();
     write(&tree_dir, "src/main.rs", "fn main() { work() }\n");
     assert!(
-        command_held(home.path(), "dev", "git push origin work").is_some(),
+        test_command_held(home.path(), "dev", "git push origin work").is_some(),
         "the change in the worktree is not approved"
     );
     let now = state(home.path(), "lead").unwrap().unwrap();
@@ -1106,16 +1119,16 @@ fn a_push_from_a_members_worktree_is_judged_on_the_change_there() {
     assert_eq!(gates[0].standing, Standing::Approved, "{}", gates[0].reason);
     let given = Runs::open(home.path()).unwrap().verdicts("lead").unwrap();
     assert!(same(given[0].folder.as_deref().unwrap(), &tree_dir));
-    let held = command_held(home.path(), "dev", "git push origin work").unwrap();
+    let held = test_command_held(home.path(), "dev", "git push origin work").unwrap();
     assert!(held.contains("is not all committed"), "{held}");
     assert_eq!(
-        stop_held(home.path(), "lead"),
+        test_stop_held(home.path(), "lead"),
         None,
         "the stop sends nothing"
     );
     commit(&tree_dir);
     assert_eq!(
-        command_held(home.path(), "dev", "git push origin work"),
+        test_command_held(home.path(), "dev", "git push origin work"),
         None,
         "the approved tree is the one committed"
     );
@@ -1123,8 +1136,8 @@ fn a_push_from_a_members_worktree_is_judged_on_the_change_there() {
     write(&tree_dir, "src/main.rs", "fn main() { more() }\n");
     let gate = standing(home.path(), REVIEWER, When::Change);
     assert_eq!(gate.standing, Standing::OutOfDate, "{}", gate.reason);
-    assert!(command_held(home.path(), "dev", "git push origin work").is_some());
-    assert!(command_held(home.path(), "lead", "git push origin work").is_some());
+    assert!(test_command_held(home.path(), "dev", "git push origin work").is_some());
+    assert!(test_command_held(home.path(), "lead", "git push origin work").is_some());
 
     write(&dir, "README.md", "lead's own\n");
     let gate = standing(home.path(), REVIEWER, When::Change);
@@ -1142,7 +1155,7 @@ fn a_push_from_a_members_worktree_is_judged_on_the_change_there() {
     commit(&tree_dir);
     commit(&dir);
     assert_eq!(
-        command_held(home.path(), "dev", "git push origin work"),
+        test_command_held(home.path(), "dev", "git push origin work"),
         None
     );
     let _ = std::fs::remove_dir_all(&tree_dir);
@@ -1268,16 +1281,16 @@ fn a_push_or_a_pull_request_is_judged_in_the_folders_on_the_branch_it_sends() {
     }
     given_in(home.path(), Some(&trees[0])).unwrap();
     assert_eq!(
-        command_held(home.path(), "lead", "git push origin one"),
+        test_command_held(home.path(), "lead", "git push origin one"),
         None
     );
     assert_eq!(
-        command_held(home.path(), "dev-one", "gh pr create --head one --fill"),
+        test_command_held(home.path(), "dev-one", "gh pr create --head one --fill"),
         None
     );
     let held_path = format!("git -C '{}' push origin HEAD", trees[0].display());
-    assert_eq!(command_held(home.path(), "lead", &held_path), None);
-    let held = command_held(home.path(), "lead", "git push origin two").unwrap();
+    assert_eq!(test_command_held(home.path(), "lead", &held_path), None);
+    let held = test_command_held(home.path(), "lead", "git push origin two").unwrap();
     assert_eq!(
         held,
         format!(
@@ -1292,28 +1305,28 @@ fn a_push_or_a_pull_request_is_judged_in_the_folders_on_the_branch_it_sends() {
         "gh pr merge 3",
     ] {
         assert!(
-            command_held(home.path(), "lead", unknown).is_some_and(
+            test_command_held(home.path(), "lead", unknown).is_some_and(
                 |held| held.ends_with("wait until every gate passes or the user waives it.")
             ),
             "{unknown}"
         );
     }
     assert_eq!(
-        command_held(home.path(), "lead", "git push origin one two"),
+        test_command_held(home.path(), "lead", "git push origin one two"),
         Some(held)
     );
     assert_eq!(
-        command_held(home.path(), "lead", "git push origin main"),
+        test_command_held(home.path(), "lead", "git push origin main"),
         None,
         "nothing changed in the lead's folder"
     );
 
     write(&trees[0], "src/one.rs", "fn work() { more() }\n");
-    assert!(command_held(home.path(), "lead", "git push origin one").is_some());
+    assert!(test_command_held(home.path(), "lead", "git push origin one").is_some());
 
-    gate_add(home.path(), "lead", REVIEWER, When::Plan, None).unwrap();
+    test_gate_add(home.path(), "lead", REVIEWER, When::Plan, None).unwrap();
     git(&trees[0], &["checkout", "-q", "--", "src/one.rs"]);
-    let plan_held = command_held(home.path(), "lead", "git push origin one").unwrap();
+    let plan_held = test_command_held(home.path(), "lead", "git push origin one").unwrap();
     assert!(plan_held.contains("no plan is written yet"), "{plan_held}");
     for tree_dir in trees {
         let _ = std::fs::remove_dir_all(&tree_dir);
@@ -1342,7 +1355,7 @@ fn a_line_that_moves_a_branch_before_pushing_it_is_judged_in_every_folder() {
     }
     given_in(home.path(), Some(&one)).unwrap();
     assert_eq!(
-        command_held(home.path(), "lead", "git push origin main"),
+        test_command_held(home.path(), "lead", "git push origin main"),
         None,
         "nothing changed in the lead's folder"
     );
@@ -1350,7 +1363,7 @@ fn a_line_that_moves_a_branch_before_pushing_it_is_judged_in_every_folder() {
         "git merge two && git push origin main",
         "git commit -am x && git push origin one",
     ] {
-        let held = command_held(home.path(), "lead", line).unwrap();
+        let held = test_command_held(home.path(), "lead", line).unwrap();
         assert!(
             held.ends_with("wait until every gate passes or the user waives it."),
             "{line}: {held}"
@@ -1383,12 +1396,12 @@ fn a_branch_is_looked_for_only_in_the_repository_the_push_runs_in() {
     }
     given_in(home.path(), Some(&one)).unwrap();
     let every = |line: &str| {
-        command_held(home.path(), "lead", line).is_some_and(|held| {
+        test_command_held(home.path(), "lead", line).is_some_and(|held| {
             held.ends_with("wait until every gate passes or the user waives it.")
         })
     };
     assert_eq!(
-        command_held(
+        test_command_held(
             home.path(),
             "lead",
             &format!("git -C '{}' push origin one", dir.display())
@@ -1414,7 +1427,7 @@ fn a_branch_is_looked_for_only_in_the_repository_the_push_runs_in() {
     );
 
     assert_eq!(
-        command_held(home.path(), "lead", "git push origin one"),
+        test_command_held(home.path(), "lead", "git push origin one"),
         None
     );
     let other = repo("by-repository-other");
@@ -1473,7 +1486,7 @@ fn a_push_by_branch_is_held_while_the_files_there_differ_from_its_commit() {
         "nothing changed in two since its base: {:?}",
         now.places
     );
-    let held = command_held(home.path(), "dev-two", "git push origin two").unwrap();
+    let held = test_command_held(home.path(), "dev-two", "git push origin two").unwrap();
     assert_eq!(
         held,
         format!(
@@ -1481,10 +1494,10 @@ fn a_push_by_branch_is_held_while_the_files_there_differ_from_its_commit() {
             two.display()
         )
     );
-    assert!(command_held(home.path(), "dev-two", "git push").is_some());
+    assert!(test_command_held(home.path(), "dev-two", "git push").is_some());
     git(&two, &["commit", "-qm", "revert"]);
     assert_eq!(
-        command_held(home.path(), "dev-two", "git push origin two"),
+        test_command_held(home.path(), "dev-two", "git push origin two"),
         None
     );
     for tree_dir in [one, two] {
@@ -1511,14 +1524,14 @@ fn a_members_folder_that_is_gone_is_left_out_of_the_change() {
     write(&dir, "src/main.rs", "fn main() { lead() }\n");
     commit(&dir);
     given_in(home.path(), Some(&dir)).unwrap();
-    assert!(command_held(home.path(), "lead", "git push").is_some());
+    assert!(test_command_held(home.path(), "lead", "git push").is_some());
 
     std::fs::remove_dir_all(&tree_dir).unwrap();
     let now = state(home.path(), "lead").unwrap().unwrap();
     assert_eq!(now.places.len(), 1);
     assert_eq!(now.gone, vec![tree_dir]);
-    assert_eq!(command_held(home.path(), "lead", "git push"), None);
-    assert_eq!(stop_held(home.path(), "lead"), None);
+    assert_eq!(test_command_held(home.path(), "lead", "git push"), None);
+    assert_eq!(test_stop_held(home.path(), "lead"), None);
 }
 
 #[test]
@@ -1528,7 +1541,7 @@ fn paths_in_a_run_in_a_subfolder_are_measured_from_it() {
     write(&dir, "apps/web/src/main.rs", "fn main() {}\n");
     commit(&dir);
     let web = dir.join("apps/web");
-    begin(home.path(), "lead", &team(SHIP_WITH_CHECKS), &web).unwrap();
+    test_begin(home.path(), "lead", &team(SHIP_WITH_CHECKS), &web).unwrap();
     plan(home.path(), "lead", "Add a page.", &["src/page.rs".into()]).unwrap();
     let architect = || standing(home.path(), "Cloud architect", When::Plan).standing;
     assert_eq!(architect(), Standing::NotNeeded);
@@ -1566,7 +1579,7 @@ fn a_commit_in_a_worktree_before_its_member_joined_is_in_the_change() {
     let now = state(home.path(), "lead").unwrap().unwrap();
     assert_eq!(now.paths, vec!["src/early.rs"]);
     assert!(
-        command_held(home.path(), "dev", "git push origin early").is_some(),
+        test_command_held(home.path(), "dev", "git push origin early").is_some(),
         "the commit made before joining is not approved"
     );
     let _ = std::fs::remove_dir_all(&tree_dir);
@@ -1733,7 +1746,7 @@ fn a_store_kept_by_a_later_build_is_not_read() {
         .unwrap();
     let refused = Runs::open(home.path()).err().unwrap();
     assert!(refused.contains("kept by a later Chord"), "{refused}");
-    assert!(command_held(home.path(), "lead", "git push").is_some());
+    assert!(test_command_held(home.path(), "lead", "git push").is_some());
 }
 
 #[test]
@@ -1828,7 +1841,7 @@ fn a_start_outside_any_run_makes_no_store() {
 fn an_ended_run_holds_nothing_and_its_lead_started_again_with_the_team_reopens_it() {
     let (home, dir) = started("end", QUICK_FIX, &[("dev", "Developer", false)]);
     plan(home.path(), "lead", "Fix it.", &[]).unwrap();
-    assert!(command_held(home.path(), "lead", "git push").is_some());
+    assert!(test_command_held(home.path(), "lead", "git push").is_some());
     waived(home.path(), 1, "Checked it myself.").unwrap();
     // A member's end ends nothing.
     assert!(!end(home.path(), "dev").unwrap());
@@ -1839,8 +1852,8 @@ fn an_ended_run_holds_nothing_and_its_lead_started_again_with_the_team_reopens_i
         Runs::open(home.path()).unwrap().lead_of("dev").unwrap(),
         None
     );
-    assert!(command_held(home.path(), "lead", "git push").is_none());
-    begin(home.path(), "lead", &team(QUICK_FIX), &dir).unwrap();
+    assert!(test_command_held(home.path(), "lead", "git push").is_none());
+    test_begin(home.path(), "lead", &team(QUICK_FIX), &dir).unwrap();
     let runs = Runs::open(home.path()).unwrap();
     assert_eq!(runs.members("lead").unwrap().len(), 1);
     assert!(runs.latest_plan("lead").unwrap().is_some());
@@ -1848,7 +1861,7 @@ fn an_ended_run_holds_nothing_and_its_lead_started_again_with_the_team_reopens_i
         runs.waivers("lead").unwrap().is_empty(),
         "a reopened run holds again without the waivers it had"
     );
-    assert!(command_held(home.path(), "lead", "git push").is_some());
+    assert!(test_command_held(home.path(), "lead", "git push").is_some());
 }
 
 #[test]
@@ -1914,7 +1927,7 @@ fn a_run_ended_long_ago_is_deleted_and_a_recent_one_kept() {
     let (home, dir) = started("prune", QUICK_FIX, &[("dev", "Developer", false)]);
     went_on(home.path(), "dev", JOINED).unwrap();
     went_on(home.path(), "dev", FRESH).unwrap();
-    begin(home.path(), "recent", &team(QUICK_FIX), &dir).unwrap();
+    test_begin(home.path(), "recent", &team(QUICK_FIX), &dir).unwrap();
     join(
         home.path(),
         "recent",
@@ -2043,10 +2056,10 @@ fn a_run_holds_nothing_while_agents_are_off_and_holds_again_once_on() {
     let (home, _dir) = started("paused", SHIP_WITH_CHECKS, &[("dev", "Developer", false)]);
     let holds = |home: &Path| {
         (
-            start_held(home, "lead", false).unwrap().is_some(),
-            stop_held(home, "lead").is_some(),
-            command_held(home, "lead", "git push origin main").is_some(),
-            start_outside(home, "lead", Some("Designer"), None)
+            test_start_held(home, "lead", false).unwrap().is_some(),
+            test_stop_held(home, "lead").is_some(),
+            test_command_held(home, "lead", "git push origin main").is_some(),
+            test_start_outside(home, "lead", Some("Designer"), None)
                 .unwrap()
                 .is_some(),
         )
@@ -2071,17 +2084,17 @@ fn a_member_reads_only_as_it_joined_a_run_that_holds() {
         &[("rev", REVIEWER, true), ("dev", "Developer", false)],
     );
     let home = home.path();
-    assert!(member_reads_only(home, "rev"));
+    assert!(test_member_reads_only(home, "rev"));
     for token in ["dev", "lead", "stranger"] {
-        assert!(!member_reads_only(home, token), "{token}");
+        assert!(!test_member_reads_only(home, token), "{token}");
     }
     agents_switched(home, false);
-    assert!(!member_reads_only(home, "rev"));
+    assert!(!test_member_reads_only(home, "rev"));
     agents_switched(home, true);
-    assert!(member_reads_only(home, "rev"));
+    assert!(test_member_reads_only(home, "rev"));
     assert!(end(home, "lead").unwrap());
-    assert!(!member_reads_only(home, "rev"));
-    assert!(!member_reads_only(Path::new("/nowhere-at-all"), "rev"));
+    assert!(!test_member_reads_only(home, "rev"));
+    assert!(!test_member_reads_only(Path::new("/nowhere-at-all"), "rev"));
 }
 
 /// Runs git in `dir` and says what it printed, failing the test when git
@@ -2120,7 +2133,7 @@ fn on_a_branch_of(label: &str, of: &str, files: &[(&str, &str)]) -> (Scratch, Sc
     );
     git(&dir, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
     git(&dir, &["checkout", "-q", "-b", "work"]);
-    begin(home.path(), "lead", &team(of), &dir).unwrap();
+    test_begin(home.path(), "lead", &team(of), &dir).unwrap();
     join(home.path(), "lead", "rev", REVIEWER, &dir, None, true, "").unwrap();
     (home, dir)
 }
@@ -2233,7 +2246,7 @@ fn a_clean_rebase_keeps_the_approval_and_an_edit_after_it_does_not() {
     );
     assert_eq!(now.gates[0].standing, Standing::Approved);
     assert_eq!(
-        command_held(home.path(), "lead", "git push origin work"),
+        test_command_held(home.path(), "lead", "git push origin work"),
         None
     );
 
@@ -2288,7 +2301,7 @@ fn a_branch_made_from_another_remotes_branch_keeps_that_remotes_work_in_the_chan
     let now = state(home.path(), "lead").unwrap().unwrap();
     assert_eq!(now.places[0].base.as_deref(), Some(start.as_str()));
     assert_eq!(now.paths, vec!["list.txt", "payload.rs"]);
-    assert!(command_held(home.path(), "lead", "git push origin fix").is_some());
+    assert!(test_command_held(home.path(), "lead", "git push origin fix").is_some());
 }
 
 /// A function body with `parts` between its first line and its last two.
@@ -2325,7 +2338,7 @@ fn a_line_moved_past_lines_main_brought_before_the_approval_is_out_of_date() {
         Standing::OutOfDate,
         "the guard is below the cache the reader saw it above"
     );
-    assert!(command_held(home.path(), "lead", "git push origin work").is_some());
+    assert!(test_command_held(home.path(), "lead", "git push origin work").is_some());
 }
 
 #[test]
@@ -2467,7 +2480,7 @@ fn untracked_files_stay_in_the_change_after_a_rebase() {
     main_moves(&dir, &[("README.md", "main's own\n")]);
     rebased(&dir, &[]);
     assert_eq!(change_standing(home.path()), Standing::Approved);
-    let held = command_held(home.path(), "lead", "git push origin work").unwrap();
+    let held = test_command_held(home.path(), "lead", "git push origin work").unwrap();
     assert!(held.contains("is not all committed"), "{held}");
 
     std::fs::remove_file(dir.join("notes.txt")).unwrap();
@@ -2488,7 +2501,7 @@ fn a_rebase_in_a_run_in_a_subfolder_keeps_the_approval_and_its_paths() {
     git(&dir, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
     git(&dir, &["checkout", "-q", "-b", "work"]);
     let web = dir.join("apps/web");
-    begin(home.path(), "lead", &team(QUICK_FIX), &web).unwrap();
+    test_begin(home.path(), "lead", &team(QUICK_FIX), &web).unwrap();
     join(home.path(), "lead", "rev", REVIEWER, &web, None, true, "").unwrap();
     write(&web, "src/main.rs", "fn main() { page() }\n");
     commit(&dir);
@@ -2624,7 +2637,7 @@ fn a_folder_whose_work_is_all_in_the_remotes_default_branch_is_no_longer_judged(
         "the remote's branch moved by hand says nothing of the remote"
     );
     assert_eq!(now.gates[0].folders.len(), 2);
-    assert!(command_held(home.path(), "dev", "git push origin dev").is_some());
+    assert!(test_command_held(home.path(), "dev", "git push origin dev").is_some());
     asked_in(home.path(), &tree_dir).unwrap();
 
     git(&dir, &["update-ref", "refs/remotes/origin/main", "main"]);
@@ -2639,7 +2652,7 @@ fn a_folder_whose_work_is_all_in_the_remotes_default_branch_is_no_longer_judged(
         "merged work takes its asks with it"
     );
     assert_eq!(
-        command_held(home.path(), "dev", "git push origin dev"),
+        test_command_held(home.path(), "dev", "git push origin dev"),
         None,
         "a merged folder's branch is not held by the others"
     );
@@ -2924,7 +2937,7 @@ fn a_reader_ahead_of_the_lead_is_anchored_at_the_base_it_read_on() {
     write(&dir, "src/lib.rs", &served(&[CACHE, GUARD]));
     commit(&dir);
     assert_eq!(change_standing(home.path()), Standing::OutOfDate);
-    assert!(command_held(home.path(), "lead", "git push origin work").is_some());
+    assert!(test_command_held(home.path(), "lead", "git push origin work").is_some());
     let _ = std::fs::remove_dir_all(&own);
 }
 
@@ -2935,7 +2948,7 @@ fn a_reader_ahead_of_a_lead_that_resolves_the_other_way_goes_out_of_date() {
     approved_from(home.path(), &own).unwrap();
     rebased(&dir, &[("src/lib.rs", &served(&[CACHE, GUARD]))]);
     assert_eq!(change_standing(home.path()), Standing::OutOfDate);
-    assert!(command_held(home.path(), "lead", "git push origin work").is_some());
+    assert!(test_command_held(home.path(), "lead", "git push origin work").is_some());
     let _ = std::fs::remove_dir_all(&own);
 }
 
@@ -2961,7 +2974,7 @@ fn a_reader_behind_the_lead_approves_a_conflict_resolved_either_way() {
             "{name}: the reader's base is the start"
         );
         assert_eq!(
-            command_held(home.path(), "lead", "git push origin work"),
+            test_command_held(home.path(), "lead", "git push origin work"),
             None,
             "{name}"
         );
@@ -3001,12 +3014,36 @@ fn read_now(home: &Path, folder: Option<&Path>) -> String {
         .unwrap_or_default()
 }
 
-fn kept(home: &Path, reason: &str) -> Result<Keep, String> {
-    keep(home, "lead", 1, None, &read_now(home, None), reason)
+#[cfg(test)]
+pub(crate) fn test_kept(home: &Path, reason: &str) -> Result<Keep, String> {
+    kept(crate::adapter::test_registry(), home, reason)
 }
 
-fn kept_in(home: &Path, folder: &Path, reason: &str) -> Result<Keep, String> {
+fn kept(registry: &crate::adapter::Registry, home: &Path, reason: &str) -> Result<Keep, String> {
     keep(
+        registry,
+        home,
+        "lead",
+        1,
+        None,
+        &read_now(home, None),
+        reason,
+    )
+}
+
+#[cfg(test)]
+pub(crate) fn test_kept_in(home: &Path, folder: &Path, reason: &str) -> Result<Keep, String> {
+    kept_in(crate::adapter::test_registry(), home, folder, reason)
+}
+
+fn kept_in(
+    registry: &crate::adapter::Registry,
+    home: &Path,
+    folder: &Path,
+    reason: &str,
+) -> Result<Keep, String> {
+    keep(
+        registry,
         home,
         "lead",
         1,
@@ -3021,7 +3058,7 @@ fn the_lead_keeps_an_out_of_date_approval_for_the_change_as_it_is_now() {
     let (home, dir) = started("keep-one", QUICK_FIX, &[("rev", "Reviewer", true)]);
     write(&dir, "src/main.rs", "fn main() { run() }\n");
     given(home.path(), "rev", When::Change, true, "", None).unwrap();
-    let refused = kept(home.path(), "Nothing changed.").unwrap_err();
+    let refused = test_kept(home.path(), "Nothing changed.").unwrap_err();
     assert_eq!(
         refused,
         "Reviewer approved the change, and that approval stands, so there is nothing to keep."
@@ -3030,14 +3067,14 @@ fn the_lead_keeps_an_out_of_date_approval_for_the_change_as_it_is_now() {
     write(&dir, "src/main.rs", "fn main() { start() }\n");
     assert_eq!(change_gate(home.path()).standing, Standing::OutOfDate);
     assert_eq!(
-        kept(home.path(), " ").unwrap_err(),
+        test_kept(home.path(), " ").unwrap_err(),
         "Keeping an approval says why the change since needs no second look."
     );
-    let long = kept(home.path(), &"a".repeat(REASON_MOST + 1)).unwrap_err();
+    let long = test_kept(home.path(), &"a".repeat(REASON_MOST + 1)).unwrap_err();
     assert!(long.contains("reason"), "{long}");
 
     let verdicts = Runs::open(home.path()).unwrap().verdicts("lead").unwrap();
-    let keep = kept(home.path(), " Renamed the call the review named. ").unwrap();
+    let keep = test_kept(home.path(), " Renamed the call the review named. ").unwrap();
     assert_eq!(
         (keep.gate, keep.verdict, keep.token.as_str()),
         (1, verdicts[0].id, "lead")
@@ -3066,7 +3103,7 @@ fn the_lead_keeps_an_out_of_date_approval_for_the_change_as_it_is_now() {
         "keeping writes no verdict"
     );
     assert_eq!(
-        kept(home.path(), "Again.").unwrap_err(),
+        test_kept(home.path(), "Again.").unwrap_err(),
         "The approval is kept already, for the change as it is now."
     );
 
@@ -3083,16 +3120,16 @@ fn the_lead_keeps_an_out_of_date_approval_for_the_change_as_it_is_now() {
         (Standing::OutOfDate, None),
         "a keep holds for its change alone"
     );
-    assert!(command_held(home.path(), "lead", "git push origin main").is_some());
+    assert!(test_command_held(home.path(), "lead", "git push origin main").is_some());
     assert_eq!(
-        kept(home.path(), "Formatting only.").unwrap_err(),
+        test_kept(home.path(), "Formatting only.").unwrap_err(),
         KEPT_ONCE
     );
     assert_eq!(change_gate(home.path()).standing, Standing::OutOfDate);
 
     given(home.path(), "rev", When::Change, true, "", None).unwrap();
     write(&dir, "src/main.rs", "fn main() { begin()  }\n");
-    kept(home.path(), "Formatting only.").unwrap();
+    test_kept(home.path(), "Formatting only.").unwrap();
     assert_eq!(
         change_gate(home.path()).standing,
         Standing::Kept,
@@ -3109,7 +3146,7 @@ fn the_lead_keeps_an_out_of_date_approval_for_the_change_as_it_is_now() {
     )
     .unwrap();
     assert_eq!(change_gate(home.path()).standing, Standing::Waiting);
-    let refused = kept(home.path(), "No.").unwrap_err();
+    let refused = test_kept(home.path(), "No.").unwrap_err();
     assert!(
         refused.starts_with(
             "Only an approval that is out of date is kept, and Reviewer asked for changes"
@@ -3128,7 +3165,7 @@ fn a_keep_of_a_change_that_moved_on_since_the_lead_read_it_is_refused() {
     write(&dir, "src/main.rs", "fn main() { stop() }\n");
     let now = read_now(home.path(), None);
     assert_ne!(read, now);
-    let moved = keep(home.path(), "lead", 1, None, &read, "A rename.").unwrap_err();
+    let moved = test_keep(home.path(), "lead", 1, None, &read, "A rename.").unwrap_err();
     assert!(
         moved.ends_with(&format!(
             " is not the one read: it is {now} now, not {read}. Read it again with the gates tool and keep the approval for it."
@@ -3146,7 +3183,7 @@ fn a_keep_of_a_change_that_moved_on_since_the_lead_read_it_is_refused() {
     );
 
     let tree = git::tree_hash(&dir).unwrap();
-    let by_tree = keep(home.path(), "lead", 1, None, &tree, "A rename.").unwrap();
+    let by_tree = test_keep(home.path(), "lead", 1, None, &tree, "A rename.").unwrap();
     assert_eq!(
         by_tree.on, now,
         "a keep named by its tree is kept for the change"
@@ -3157,7 +3194,7 @@ fn a_keep_of_a_change_that_moved_on_since_the_lead_read_it_is_refused() {
 #[test]
 fn a_held_lead_is_told_to_keep_only_where_a_keep_could_move_a_gate_on() {
     const KEEP: &str = " keep an approval that is out of date where";
-    let told = |home: &Path| stop_held(home, "lead").unwrap();
+    let told = |home: &Path| test_stop_held(home, "lead").unwrap();
     let (home, dir) = started("stop-keep", QUICK_FIX, &[("rev", "Reviewer", true)]);
     write(&dir, "src/main.rs", "fn main() { run() }\n");
     let waiting = told(home.path());
@@ -3172,7 +3209,7 @@ fn a_held_lead_is_told_to_keep_only_where_a_keep_could_move_a_gate_on() {
     write(&dir, "src/main.rs", "fn main() { start() }\n");
     let out_of_date = told(home.path());
     assert!(out_of_date.contains(KEEP), "{out_of_date}");
-    let hold = stop_hold(home.path(), "lead").unwrap();
+    let hold = test_stop_hold(home.path(), "lead").unwrap();
     assert!(
         hold.held.starts_with("Handing over is held: "),
         "{}",
@@ -3181,8 +3218,8 @@ fn a_held_lead_is_told_to_keep_only_where_a_keep_could_move_a_gate_on() {
     assert_eq!(hold.told, out_of_date);
     assert!(out_of_date.starts_with(&hold.held));
 
-    kept(home.path(), "A rename.").unwrap();
-    assert_eq!(stop_held(home.path(), "lead"), None);
+    test_kept(home.path(), "A rename.").unwrap();
+    assert_eq!(test_stop_held(home.path(), "lead"), None);
     write(&dir, "src/main.rs", "fn main() { begin() }\n");
     let kept_once = told(home.path());
     assert!(!kept_once.contains(KEEP), "kept once already: {kept_once}");
@@ -3208,7 +3245,7 @@ fn a_kept_approval_holds_uncommitted_work_from_going_out_as_an_approval_does() {
     commit(&dir);
     given(home.path(), "rev", When::Change, true, "", None).unwrap();
     write(&dir, "src/main.rs", "fn main() { start() }\n");
-    kept(home.path(), "A rename.").unwrap();
+    test_kept(home.path(), "A rename.").unwrap();
     let held = state(home.path(), "lead")
         .unwrap()
         .unwrap()
@@ -3222,27 +3259,27 @@ fn no_approval_is_kept_that_was_never_given_was_kept_once_asked_for_changes_or_w
 {
     let (home, dir) = started("keep-none", QUICK_FIX, &[("rev", "Reviewer", true)]);
     write(&dir, "src/main.rs", "fn main() { run() }\n");
-    let never = kept(home.path(), "Small.").unwrap_err();
+    let never = test_kept(home.path(), "Small.").unwrap_err();
     assert_eq!(
         never,
         "Only an approval that is out of date is kept, and Reviewer has not approved the change yet."
     );
     assert_eq!(
-        keep(home.path(), "lead", 9, None, "", "Small.").unwrap_err(),
+        test_keep(home.path(), "lead", 9, None, "", "Small.").unwrap_err(),
         "The run has no gate 9."
     );
-    let plan_gate = gate_add(home.path(), "lead", REVIEWER, When::Plan, None).unwrap();
+    let plan_gate = test_gate_add(home.path(), "lead", REVIEWER, When::Plan, None).unwrap();
     assert_eq!(
-        keep(home.path(), "lead", plan_gate.id, None, "", "Small.").unwrap_err(),
+        test_keep(home.path(), "lead", plan_gate.id, None, "", "Small.").unwrap_err(),
         "Reviewer's gate is on the plan, and only an approval of the change is kept: a plan is read again whenever it changes."
     );
 
     given(home.path(), "rev", When::Change, true, "", None).unwrap();
     write(&dir, "src/main.rs", "fn main() { go() }\n");
-    kept(home.path(), "A rename.").unwrap();
+    test_kept(home.path(), "A rename.").unwrap();
     write(&dir, "src/main.rs", "fn main() { went() }\n");
     assert_eq!(
-        kept(home.path(), "Another rename.").unwrap_err(),
+        test_kept(home.path(), "Another rename.").unwrap_err(),
         "This approval was kept once already; ask the gate's agent again."
     );
 
@@ -3256,7 +3293,7 @@ fn no_approval_is_kept_that_was_never_given_was_kept_once_asked_for_changes_or_w
     )
     .unwrap();
     write(&dir, "src/main.rs", "fn main() { start() }\n");
-    let asked = kept(home.path(), "Tested.").unwrap_err();
+    let asked = test_kept(home.path(), "Tested.").unwrap_err();
     assert!(
         asked.starts_with(
             "Only an approval that is out of date is kept, and Reviewer asked for changes"
@@ -3268,12 +3305,12 @@ fn no_approval_is_kept_that_was_never_given_was_kept_once_asked_for_changes_or_w
         given(home.path(), "rev", When::Change, false, "Again.", None).unwrap();
     }
     assert_eq!(
-        kept(home.path(), "Tested.").unwrap_err(),
+        test_kept(home.path(), "Tested.").unwrap_err(),
         "Reviewer's gate asked for changes as many times as its rounds and waits for the user, so the lead keeps none of it."
     );
     waived(home.path(), 1, "Checked it myself.").unwrap();
     assert_eq!(
-        kept(home.path(), "Tested.").unwrap_err(),
+        test_kept(home.path(), "Tested.").unwrap_err(),
         "The user waived Reviewer's gate, so there is nothing to keep."
     );
     assert_eq!(
@@ -3294,7 +3331,7 @@ fn only_the_lead_keeps_and_only_while_its_run_holds() {
     given(home.path(), "rev", When::Change, true, "", None).unwrap();
     write(&dir, "src/main.rs", "fn main() { start() }\n");
     assert_eq!(
-        keep(
+        test_keep(
             home.path(),
             "rev",
             1,
@@ -3307,15 +3344,18 @@ fn only_the_lead_keeps_and_only_while_its_run_holds() {
     );
     agents_switched(home.path(), false);
     assert_eq!(
-        kept(home.path(), "Small.").unwrap_err(),
+        test_kept(home.path(), "Small.").unwrap_err(),
         "Agents and teams are switched off in the settings, so no gate holds and no approval is kept."
     );
     agents_switched(home.path(), true);
     assert!(end(home.path(), "lead").unwrap());
-    assert_eq!(kept(home.path(), "Small.").unwrap_err(), ONLY_THE_LEAD);
+    assert_eq!(test_kept(home.path(), "Small.").unwrap_err(), ONLY_THE_LEAD);
 
     let empty = Scratch::new("run-home-keep-nostore");
-    assert_eq!(kept(empty.path(), "Small.").unwrap_err(), ONLY_THE_LEAD);
+    assert_eq!(
+        test_kept(empty.path(), "Small.").unwrap_err(),
+        ONLY_THE_LEAD
+    );
     assert!(
         !folder(empty.path()).join(FILE).exists(),
         "no store is made"
@@ -3369,7 +3409,7 @@ fn a_gate_counts_its_rounds_in_each_folder_and_waits_for_the_user_only_where_it_
     );
     let now = state(home.path(), "lead").unwrap().unwrap();
     assert!(!now.waits_for_the_user());
-    assert!(stop_held(home.path(), "lead").is_some());
+    assert!(test_stop_held(home.path(), "lead").is_some());
 
     let refused = given_in(home.path(), Some(&tree_dir)).unwrap_err();
     assert_eq!(
@@ -3381,7 +3421,7 @@ fn a_gate_counts_its_rounds_in_each_folder_and_waits_for_the_user_only_where_it_
     );
     given_in(home.path(), Some(&dir)).unwrap();
     write(&dir, "src/main.rs", "fn main() { lead2() }\n");
-    kept_in(home.path(), &dir, "A rename.").unwrap();
+    test_kept_in(home.path(), &dir, "A rename.").unwrap();
     let gate = change_gate(home.path());
     assert!(gate.at_limit, "only the folder at its limit holds");
     assert!(
@@ -3391,7 +3431,7 @@ fn a_gate_counts_its_rounds_in_each_folder_and_waits_for_the_user_only_where_it_
     );
     let now = state(home.path(), "lead").unwrap().unwrap();
     assert!(now.waits_for_the_user());
-    assert_eq!(stop_held(home.path(), "lead"), None);
+    assert_eq!(test_stop_held(home.path(), "lead"), None);
     let _ = std::fs::remove_dir_all(&tree_dir);
 }
 
@@ -3537,7 +3577,7 @@ fn a_keep_is_refused_in_a_folder_at_its_limit_while_the_gate_goes_on_in_another(
         ]
     );
     assert!(!gate.at_limit);
-    let refused = kept_in(home.path(), &trees[0], "A rename.").unwrap_err();
+    let refused = test_kept_in(home.path(), &trees[0], "A rename.").unwrap_err();
     assert_eq!(
         refused,
         format!(
@@ -3573,19 +3613,19 @@ fn a_keep_in_two_folders_names_the_folder_and_the_gate_stands_kept_once_none_is_
 
     write(&dir, "src/main.rs", "fn main() { lead2() }\n");
     write(&tree_dir, "src/main.rs", "fn main() { work2() }\n");
-    let several = kept(home.path(), "Small.").unwrap_err();
+    let several = test_kept(home.path(), "Small.").unwrap_err();
     assert!(
         several.starts_with("Reviewer's approval is out of date in more than one folder, so keeping it names the folder: "),
         "{several}"
     );
     let elsewhere = Scratch::new("run-keep-elsewhere");
-    let stranger = kept_in(home.path(), elsewhere.path(), "Small.").unwrap_err();
+    let stranger = test_kept_in(home.path(), elsewhere.path(), "Small.").unwrap_err();
     assert!(
         stranger.contains("is not a folder Reviewer's gate is judged in"),
         "{stranger}"
     );
 
-    let keep_lead = kept_in(home.path(), &dir, "A comment.").unwrap();
+    let keep_lead = test_kept_in(home.path(), &dir, "A comment.").unwrap();
     assert!(same(&keep_lead.folder, &dir));
     let gate = change_gate(home.path());
     assert_eq!(
@@ -3595,10 +3635,10 @@ fn a_keep_in_two_folders_names_the_folder_and_the_gate_stands_kept_once_none_is_
     );
     let standings: Vec<Standing> = gate.folders.iter().map(|f| f.standing).collect();
     assert_eq!(standings, [Standing::Kept, Standing::OutOfDate]);
-    let again = kept_in(home.path(), &dir, "Again.").unwrap_err();
+    let again = test_kept_in(home.path(), &dir, "Again.").unwrap_err();
     assert!(again.starts_with("The approval is kept already"), "{again}");
 
-    kept(home.path(), "A rename.").unwrap();
+    test_kept(home.path(), "A rename.").unwrap();
     assert_eq!(change_gate(home.path()).standing, Standing::Kept);
 
     given_in(home.path(), Some(&tree_dir)).unwrap();
@@ -3623,7 +3663,7 @@ fn a_keep_holds_through_a_clean_rebase_and_ends_when_the_lines_differ() {
         &LETTERS.replace("g\n", "G\n").replace("c\n", "C\n"),
     );
     commit(&dir);
-    kept(home.path(), "Capitalised a line, as the review asked.").unwrap();
+    test_kept(home.path(), "Capitalised a line, as the review asked.").unwrap();
     assert_eq!(change_standing(home.path()), Standing::Kept);
 
     main_moves(&dir, &[("list.txt", &format!("top\n{LETTERS}"))]);
@@ -3634,7 +3674,7 @@ fn a_keep_holds_through_a_clean_rebase_and_ends_when_the_lines_differ() {
         "the same lines on a new base, as an approval holds"
     );
     assert_eq!(
-        command_held(home.path(), "lead", "git push origin work"),
+        test_command_held(home.path(), "lead", "git push origin work"),
         None
     );
 
@@ -3656,15 +3696,17 @@ fn a_gate_added_after_a_keep_waits_and_the_kept_one_stays_kept() {
     write(&dir, "src/main.rs", "fn main() { run() }\n");
     given(home.path(), "rev", When::Change, true, "", None).unwrap();
     write(&dir, "src/main.rs", "fn main() { start() }\n");
-    let keep = kept(home.path(), "A rename.").unwrap();
+    let keep = test_kept(home.path(), "A rename.").unwrap();
 
-    let added = gate_add(home.path(), "lead", REVIEWER, When::Plan, None).unwrap();
+    let added = test_gate_add(home.path(), "lead", REVIEWER, When::Plan, None).unwrap();
     let now = state(home.path(), "lead").unwrap().unwrap();
     let of = |id: i64| now.gates.iter().find(|gate| gate.gate.id == id).unwrap();
     assert_eq!(of(1).standing, Standing::Kept);
     assert_eq!(of(1).kept.as_ref().map(|k| k.id), Some(keep.id));
     assert_eq!(of(added.id).standing, Standing::Waiting);
-    assert!(start_held(home.path(), "lead", false).unwrap().is_some());
+    assert!(test_start_held(home.path(), "lead", false)
+        .unwrap()
+        .is_some());
 }
 
 #[test]
@@ -3683,12 +3725,12 @@ fn a_verdict_read_in_the_reviewers_own_folder_is_kept_only_in_the_folder_it_is_o
     );
     assert_eq!(change_standing(home.path()), Standing::OutOfDate);
 
-    let refused = kept_in(home.path(), &own, "A borrow.").unwrap_err();
+    let refused = test_kept_in(home.path(), &own, "A borrow.").unwrap_err();
     assert!(
         refused.contains("is not a folder Reviewer's gate is judged in"),
         "{refused}"
     );
-    let keep = kept_in(home.path(), &dir, "A borrow.").unwrap();
+    let keep = test_kept_in(home.path(), &dir, "A borrow.").unwrap();
     assert_eq!(keep.verdict, given[0].id);
     assert!(same(&keep.folder, &dir));
     assert_eq!(change_standing(home.path()), Standing::Kept);
@@ -3759,7 +3801,7 @@ fn a_store_from_before_keeps_follow_ups_and_trees_reads_them_as_none() {
     write(&dir, "src/main.rs", "fn main() { run() }\n");
     given(home.path(), "rev", When::Change, true, "", None).unwrap();
     write(&dir, "src/main.rs", "fn main() { start() }\n");
-    kept(home.path(), "A rename.").unwrap();
+    test_kept(home.path(), "A rename.").unwrap();
     let file = folder(home.path()).join(FILE);
     Connection::open(&file)
         .unwrap()
@@ -3783,7 +3825,7 @@ fn a_store_from_before_keeps_follow_ups_and_trees_reads_them_as_none() {
         .unwrap();
     assert_eq!(runs.verdicts("lead").unwrap()[0].follow_ups, "");
     assert_eq!(runs.verdicts("lead").unwrap()[0].tree, None);
-    kept(home.path(), "A rename.").unwrap();
+    test_kept(home.path(), "A rename.").unwrap();
     assert_eq!(change_gate(home.path()).standing, Standing::Kept);
 }
 
@@ -3793,7 +3835,7 @@ fn a_keep_whose_verdict_is_gone_is_pruned_and_one_whose_run_is_removed_goes_with
     write(&dir, "src/main.rs", "fn main() { run() }\n");
     given(home.path(), "rev", When::Change, true, "", None).unwrap();
     write(&dir, "src/main.rs", "fn main() { start() }\n");
-    kept(home.path(), "A rename.").unwrap();
+    test_kept(home.path(), "A rename.").unwrap();
     let runs = Runs::open(home.path()).unwrap();
     // A keep an older build left after removing its verdicts.
     runs.conn
@@ -3825,7 +3867,7 @@ fn a_waiver_covers_the_change_it_was_given_for_and_a_new_commit_holds_again() {
     commit(&dir);
     waived(home.path(), 1, "Checked it myself.").unwrap();
     assert_eq!(reviewer(home.path()).standing, Standing::Waived);
-    assert_eq!(command_held(home.path(), "lead", "git push"), None);
+    assert_eq!(test_command_held(home.path(), "lead", "git push"), None);
 
     write(&dir, "src/main.rs", "fn main() { two() }\n");
     commit(&dir);
@@ -3836,7 +3878,7 @@ fn a_waiver_covers_the_change_it_was_given_for_and_a_new_commit_holds_again() {
         format!("{EARLIER}Reviewer has not approved the change yet")
     );
     assert_eq!(gate.waiver.unwrap().reason, "Checked it myself.");
-    let held = command_held(home.path(), "lead", "git push").unwrap();
+    let held = test_command_held(home.path(), "lead", "git push").unwrap();
     assert!(held.contains(EARLIER), "{held}");
     assert!(state(home.path(), "lead")
         .unwrap()
@@ -3850,7 +3892,7 @@ fn a_waiver_covers_the_change_it_was_given_for_and_a_new_commit_holds_again() {
         Standing::Approved,
         "a review passes it as well as a new waiver"
     );
-    assert_eq!(command_held(home.path(), "lead", "git push"), None);
+    assert_eq!(test_command_held(home.path(), "lead", "git push"), None);
 }
 
 #[test]
@@ -3882,12 +3924,12 @@ fn a_waiver_does_not_cover_a_folder_that_joins_the_run_after_it() {
         .folders
         .iter()
         .all(|place| place.reason.starts_with(EARLIER)));
-    assert!(command_held(home.path(), "dev", "git push origin joined").is_some());
+    assert!(test_command_held(home.path(), "dev", "git push origin joined").is_some());
 
     waived(home.path(), 1, "Both checked.").unwrap();
     assert_eq!(reviewer(home.path()).standing, Standing::Waived);
     assert_eq!(
-        command_held(home.path(), "dev", "git push origin joined"),
+        test_command_held(home.path(), "dev", "git push origin joined"),
         None
     );
 }
@@ -3903,13 +3945,13 @@ fn a_waiver_given_before_anything_changed_covers_only_that_and_a_new_one_covers_
     assert_eq!(gate.standing, Standing::Waiting);
     assert!(gate.reason.starts_with(EARLIER), "{}", gate.reason);
     commit(&dir);
-    assert!(command_held(home.path(), "lead", "git push").is_some());
+    assert!(test_command_held(home.path(), "lead", "git push").is_some());
 
     waived(home.path(), 1, "Checked it myself.").unwrap();
     let gate = reviewer(home.path());
     assert_eq!(gate.standing, Standing::Waived);
     assert_eq!(gate.waiver.unwrap().reason, "Checked it myself.");
-    assert_eq!(command_held(home.path(), "lead", "git push"), None);
+    assert_eq!(test_command_held(home.path(), "lead", "git push"), None);
     assert_eq!(
         Runs::open(home.path())
             .unwrap()
@@ -4040,7 +4082,7 @@ fn a_waiver_on_the_plan_is_refused_when_the_plan_changed_since_the_user_was_show
 fn a_waiver_is_refused_while_the_change_cannot_be_read() {
     let home = Scratch::new("run-home-waive-unread");
     let dir = Scratch::new("run-waive-unread");
-    begin(home.path(), "lead", &team(QUICK_FIX), &dir).unwrap();
+    test_begin(home.path(), "lead", &team(QUICK_FIX), &dir).unwrap();
     join(home.path(), "lead", "rev", "Reviewer", &dir, None, true, "").unwrap();
     let refused = waived(home.path(), 1, "Checked it myself.").unwrap_err();
     assert!(
@@ -4062,7 +4104,7 @@ fn a_waiver_is_refused_while_the_change_cannot_be_read() {
 fn a_waiver_recorded_on_a_change_that_could_not_be_read_covers_nothing() {
     let home = Scratch::new("run-home-waive-unread-row");
     let dir = Scratch::new("run-waive-unread-row");
-    begin(home.path(), "lead", &team(QUICK_FIX), &dir).unwrap();
+    test_begin(home.path(), "lead", &team(QUICK_FIX), &dir).unwrap();
     join(home.path(), "lead", "rev", "Reviewer", &dir, None, true, "").unwrap();
     let runs = Runs::open(home.path()).unwrap();
     let covers = serde_json::to_string(&[Covered {
@@ -4101,7 +4143,7 @@ fn a_rebase_that_keeps_the_lines_keeps_the_waiver_and_a_waiver_on_what_was_shown
     );
     assert_eq!(reviewer(home.path()).standing, Standing::Waived);
     assert_eq!(
-        command_held(home.path(), "lead", "git push origin work"),
+        test_command_held(home.path(), "lead", "git push origin work"),
         None
     );
 
@@ -4142,7 +4184,7 @@ fn a_folder_that_leaves_the_run_leaves_the_waiver_standing() {
     std::fs::remove_dir_all(&tree_dir).unwrap();
     assert_eq!(state(home.path(), "lead").unwrap().unwrap().places.len(), 1);
     assert_eq!(reviewer(home.path()).standing, Standing::Waived);
-    assert_eq!(command_held(home.path(), "lead", "git push"), None);
+    assert_eq!(test_command_held(home.path(), "lead", "git push"), None);
 }
 
 /// Removes the lead's run as a Chord that knows only `waivers` does,
@@ -4174,7 +4216,7 @@ fn a_waiver_an_older_build_leaves_behind_holds_no_later_run() {
     waived(home.path(), 1, "Checked it myself.").unwrap();
 
     removed_by_an_older_build(home.path());
-    begin(home.path(), "lead", &team(SHIP_WITH_CHECKS), &dir).unwrap();
+    test_begin(home.path(), "lead", &team(SHIP_WITH_CHECKS), &dir).unwrap();
     let now = state(home.path(), "lead").unwrap().unwrap();
     assert!(
         now.gates.iter().all(|gate| gate.waiver.is_none()),
@@ -4182,7 +4224,7 @@ fn a_waiver_an_older_build_leaves_behind_holds_no_later_run() {
     );
 
     removed_by_an_older_build(home.path());
-    begin(home.path(), "lead", &team(QUICK_FIX), &dir).unwrap();
+    test_begin(home.path(), "lead", &team(QUICK_FIX), &dir).unwrap();
     let runs = Runs::open(home.path()).unwrap();
     runs.conn
         .execute("UPDATE runs SET at = at + 1 WHERE lead = 'lead'", [])
@@ -4194,7 +4236,7 @@ fn a_waiver_an_older_build_leaves_behind_holds_no_later_run() {
         "the same gate in a later run is not the gate waived"
     );
     assert_eq!(gate.standing, Standing::Waiting);
-    assert!(command_held(home.path(), "lead", "git push").is_some());
+    assert!(test_command_held(home.path(), "lead", "git push").is_some());
 }
 
 #[test]
@@ -4246,6 +4288,6 @@ fn a_gate_at_its_limit_whose_waiver_is_for_an_earlier_change_waits_for_the_user(
         format!("{EARLIER}Reviewer asked for changes to the change 3 times; the gate waits for the user, who may waive it")
     );
     assert!(!gate.verdict.unwrap().approved);
-    let refused = keep(home.path(), "lead", 1, None, "x", "A rename.").unwrap_err();
+    let refused = test_keep(home.path(), "lead", 1, None, "x", "A rename.").unwrap_err();
     assert!(refused.contains("waits for the user"), "{refused}");
 }

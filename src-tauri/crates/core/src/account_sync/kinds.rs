@@ -211,8 +211,13 @@ pub fn removed_value(field: &str) -> Value {
 
 /// Whether `value` is one this build takes for `field` over `settings`,
 /// laid over them alone.
-pub fn accepts(settings: &Settings, field: &str, value: &Value) -> bool {
+pub fn accepts(
+    registry: &crate::adapter::Registry,
+    settings: &Settings,
+    field: &str,
+    value: &Value,
+) -> bool {
     let mut change = Map::new();
     change.insert(field.to_string(), value.clone());
-    settings::apply(settings, &Value::Object(change)).is_ok()
+    settings::apply(registry, settings, &Value::Object(change)).is_ok()
 }

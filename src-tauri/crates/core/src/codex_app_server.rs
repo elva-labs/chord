@@ -928,6 +928,7 @@ struct Call {
 
 /// One session's reading of the app-server's lines.
 struct AppServer {
+    registry: crate::adapter::Registry,
     project: PathBuf,
     /// The thread to resume, or None for a fresh one.
     resume: Option<String>,
@@ -1606,6 +1607,7 @@ pub(crate) fn finished(
 impl AppServer {
     fn new(launch: &Launch) -> Self {
         Self {
+            registry: launch.registry.clone(),
             project: launch.project.to_path_buf(),
             resume: launch
                 .resume
@@ -1892,7 +1894,7 @@ impl AppServer {
     fn in_run(&self) -> bool {
         self.run
             .as_ref()
-            .is_some_and(|(home, token)| crate::run::in_run(home, token))
+            .is_some_and(|(home, token)| crate::run::in_run(&self.registry, home, token))
     }
 
     /// Who answers what a mode's policy asks: the mode's reviewer, but the
@@ -2582,7 +2584,7 @@ impl AppServer {
         let held = self
             .run
             .as_ref()
-            .and_then(|(home, token)| crate::run::stop_held(home, token))?;
+            .and_then(|(home, token)| crate::run::stop_held(&self.registry, home, token))?;
         let input = user_input(&held, &[]).ok()?;
         let mut params = json!({ "threadId": thread, "input": input });
         self.review(&mut params);
@@ -2816,9 +2818,12 @@ impl AppServer {
             self.run
                 .as_ref()
                 .and_then(|(home, token)| match action["type"].as_str() {
-                    Some("networkAccess") => crate::run::hand_over_held(home, token),
-                    _ => reviewed_command(&params["review"], action)
-                        .and_then(|command| crate::run::command_held(home, token, &command)),
+                    Some("networkAccess") => {
+                        crate::run::hand_over_held(&self.registry, home, token)
+                    }
+                    _ => reviewed_command(&params["review"], action).and_then(|command| {
+                        crate::run::command_held(&self.registry, home, token, &command)
+                    }),
                 })
         };
         let Some(held) = held else {
@@ -3146,7 +3151,9 @@ impl AppServer {
             .map(|open| open.input.clone());
         if method == "item/commandExecution/requestApproval" {
             let held = text(&params["command"]).zip(self.run.as_ref()).and_then(
-                |(command, (home, token))| crate::run::command_held(home, token, &command),
+                |(command, (home, token))| {
+                    crate::run::command_held(&self.registry, home, token, &command)
+                },
             );
             if let Some(held) = held {
                 out.writes.push(turned_down(id, method));
@@ -3388,10 +3395,10 @@ impl AppServer {
             return false;
         }
         match tool {
-            "start" => crate::run::leads(home, token),
-            _ => input["session"]
-                .as_str()
-                .is_some_and(|session| crate::run::leads_member(home, token, session)),
+            "start" => crate::run::leads(&self.registry, home, token),
+            _ => input["session"].as_str().is_some_and(|session| {
+                crate::run::leads_member(&self.registry, home, token, session)
+            }),
         }
     }
 

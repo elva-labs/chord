@@ -19,17 +19,37 @@ use serde_json::Value;
 /// Refuses a model of `owner`'s that names a harness other than one of
 /// `harnesses`, saying which there are, or for a harness Chord drives whose
 /// turns it cannot hear, saying why that one is not among them.
-pub fn check_harness(harnesses: &[&str], owner: &str, harness: &str) -> Result<(), String> {
+#[cfg(test)]
+pub(crate) fn test_check_harness(
+    harnesses: &[&str],
+    owner: &str,
+    harness: &str,
+) -> Result<(), String> {
+    check_harness(
+        &crate::adapter::Registry::default(),
+        harnesses,
+        owner,
+        harness,
+    )
+}
+
+pub fn check_harness(
+    registry: &crate::adapter::Registry,
+    harnesses: &[&str],
+    owner: &str,
+    harness: &str,
+) -> Result<(), String> {
     if harnesses.contains(&harness) {
         return Ok(());
     }
-    if let Some(adapter) =
-        crate::adapter::adapter_for(harness).filter(|adapter| !adapter.caps().heard)
+    if let Some(adapter) = registry
+        .adapter_for(harness)
+        .filter(|adapter| !adapter.caps().heard)
     {
         return Err(format!(
             "{owner} names {}. {}",
             adapter.describe().product,
-            crate::adapter::unheard(adapter.describe())
+            registry.unheard(adapter.describe())
         ));
     }
     Err(format!(
@@ -237,8 +257,17 @@ fn check_name(what: &str, name: &str) -> Result<(), String> {
 
 /// A workflow's models name only harnesses whose turns Chord hears, since
 /// the orchestrator starts its steps' sessions and waits on them.
-fn check_model(owner: &str, model: &Model) -> Result<(), String> {
-    check_harness(&crate::adapter::heard_ids(), owner, &model.agent)?;
+#[cfg(test)]
+fn test_check_model(owner: &str, model: &Model) -> Result<(), String> {
+    check_model(&crate::adapter::Registry::default(), owner, model)
+}
+
+fn check_model(
+    registry: &crate::adapter::Registry,
+    owner: &str,
+    model: &Model,
+) -> Result<(), String> {
+    check_harness(registry, &registry.heard_ids(), owner, &model.agent)?;
     let name = model.model.trim();
     if name.is_empty()
         || name.chars().count() > LONGEST_NAME
@@ -252,10 +281,11 @@ fn check_model(owner: &str, model: &Model) -> Result<(), String> {
     Ok(())
 }
 
-fn check_workflow(workflow: &Workflow) -> Result<(), String> {
+fn check_workflow(registry: &crate::adapter::Registry, workflow: &Workflow) -> Result<(), String> {
     let name = &workflow.name;
     check_name("a workflow", name)?;
     check_model(
+        registry,
         &format!("the orchestrator of {name}"),
         &workflow.orchestrator,
     )?;
@@ -280,7 +310,7 @@ fn check_workflow(workflow: &Workflow) -> Result<(), String> {
             return Err(format!("{owner} lists {MOST_MODELS} models at most"));
         }
         for (at, model) in models.iter().enumerate() {
-            check_model(&owner, model)?;
+            check_model(registry, &owner, model)?;
             if models[..at].contains(model) {
                 return Err(format!("{owner} lists {} twice", model.model));
             }
@@ -325,14 +355,19 @@ fn check_workflow(workflow: &Workflow) -> Result<(), String> {
 
 /// Whether a set of workflows will do: every workflow, and every choice
 /// naming one that exists. The reason when not.
-pub fn check(workflows: &Workflows) -> Result<(), String> {
+#[cfg(test)]
+pub(crate) fn test_check(workflows: &Workflows) -> Result<(), String> {
+    check(&crate::adapter::Registry::default(), workflows)
+}
+
+pub fn check(registry: &crate::adapter::Registry, workflows: &Workflows) -> Result<(), String> {
     if workflows.list.len() > MOST_WORKFLOWS {
         return Err(format!(
             "the settings hold {MOST_WORKFLOWS} workflows at most"
         ));
     }
     for (index, workflow) in workflows.list.iter().enumerate() {
-        check_workflow(workflow)?;
+        check_workflow(registry, workflow)?;
         if workflows.list[..index]
             .iter()
             .any(|earlier| earlier.name.eq_ignore_ascii_case(&workflow.name))
@@ -408,7 +443,12 @@ fn shape_problem(error: &str) -> String {
 /// and so are the default and the project choices that name it. A choice
 /// naming a workflow that is not there at all is dropped. A value that is
 /// not an object leaves the default.
-pub fn read_lenient(value: &Value) -> Workflows {
+#[cfg(test)]
+pub(crate) fn test_read_lenient(value: &Value) -> Workflows {
+    read_lenient(&crate::adapter::Registry::default(), value)
+}
+
+pub fn read_lenient(registry: &crate::adapter::Registry, value: &Value) -> Workflows {
     let Some(fields) = value.as_object() else {
         return Workflows::default();
     };
@@ -419,7 +459,7 @@ pub fn read_lenient(value: &Value) -> Workflows {
         let reason = match serde_json::from_value::<Workflow>(item.clone()) {
             Err(error) => Some(shape_problem(&error.to_string())),
             Ok(workflow) => {
-                if let Err(error) = check_workflow(&workflow) {
+                if let Err(error) = check_workflow(registry, &workflow) {
                     Some(error)
                 } else if list
                     .iter()
@@ -537,7 +577,12 @@ pub fn for_file(workflows: &Workflows) -> Value {
 }
 
 /// The workflows a value holds, or the reason it will not do.
-pub fn read(value: &Value) -> Result<Workflows, String> {
+#[cfg(test)]
+pub(crate) fn test_read(value: &Value) -> Result<Workflows, String> {
+    read(&crate::adapter::Registry::default(), value)
+}
+
+pub fn read(registry: &crate::adapter::Registry, value: &Value) -> Result<Workflows, String> {
     if !value.is_object() {
         return Err(
             "workflows is a list of workflows, the default one's name and the projects that say otherwise".into(),
@@ -548,7 +593,7 @@ pub fn read(value: &Value) -> Result<Workflows, String> {
             "workflows is a list of workflows, the default one's name and the projects that say otherwise: {error}"
         )
     })?;
-    check(&workflows)?;
+    check(registry, &workflows)?;
     Ok(workflows)
 }
 
@@ -559,6 +604,7 @@ mod tests {
 
     #[test]
     fn a_model_names_one_of_the_harnesses_described() {
+        let registry = crate::adapter::Registry::default();
         let claude = Model {
             agent: "claude-code".into(),
             model: "sonnet".into(),
@@ -567,12 +613,12 @@ mod tests {
             agent: "gemini".into(),
             model: "flash".into(),
         };
-        assert!(check_model("a step", &claude).is_ok());
+        assert!(test_check_model("a step", &claude).is_ok());
         assert_eq!(
-            check_model("a step", &gemini),
+            test_check_model("a step", &gemini),
             Err(format!(
                 r#"a step names the harness "gemini", which is one of {}"#,
-                crate::adapter::heard_ids().join(", ")
+                registry.heard_ids().join(", ")
             ))
         );
         // Antigravity CLI's turns are heard, so a workflow names it, but not
@@ -582,13 +628,13 @@ mod tests {
             model: "gemini-4-neon".into(),
         };
         assert_eq!(
-            check_model("the orchestrator of Build", &antigravity).is_ok(),
+            test_check_model("the orchestrator of Build", &antigravity).is_ok(),
             !cfg!(windows)
         );
         let three = ["claude-code", "codex", "gemini"];
-        assert!(check_harness(&three, "a step", "gemini").is_ok());
+        assert!(test_check_harness(&three, "a step", "gemini").is_ok());
         assert_eq!(
-            check_harness(&three, "a step", "aider"),
+            test_check_harness(&three, "a step", "aider"),
             Err(
                 r#"a step names the harness "aider", which is one of claude-code, codex, gemini"#
                     .into()
@@ -599,7 +645,7 @@ mod tests {
     #[test]
     fn the_default_is_a_workflow_that_passes_its_own_rules() {
         let defaults = Workflows::default();
-        assert!(check(&defaults).is_ok());
+        assert!(test_check(&defaults).is_ok());
         assert_eq!(defaults.list[0].name, DEFAULT_NAME);
         assert_eq!(defaults.default, None, "new sessions follow none");
         let workflow = &defaults.list[0];
@@ -639,14 +685,14 @@ mod tests {
         assert_eq!(value["list"][0]["steps"][0]["kind"], "work");
         assert_eq!(value["list"][0]["steps"][0]["parallel"], 1);
         assert_eq!(value["list"][0]["orchestrator"]["agent"], "claude-code");
-        assert_eq!(read(&value).unwrap(), Workflows::default());
+        assert_eq!(test_read(&value).unwrap(), Workflows::default());
     }
 
     #[test]
     fn delegating_only_through_start_is_on_unless_a_workflow_says_otherwise() {
         let value = serde_json::to_value(Workflows::default()).unwrap();
         assert!(value["list"][0].get("startOnly").is_none());
-        assert!(read(&value).unwrap().list[0].start_only);
+        assert!(test_read(&value).unwrap().list[0].start_only);
         let off = with(|value| value["list"][0]["startOnly"] = json!(false)).unwrap();
         assert!(!off.list[0].start_only);
         assert_eq!(
@@ -659,7 +705,7 @@ mod tests {
     fn with(change: impl FnOnce(&mut serde_json::Value)) -> Result<Workflows, String> {
         let mut value = serde_json::to_value(Workflows::default()).unwrap();
         change(&mut value);
-        read(&value)
+        test_read(&value)
     }
 
     #[test]
@@ -750,7 +796,7 @@ mod tests {
         too_many_rounds["name"] = json!("Careful");
         too_many_rounds["steps"][1]["limit"] = json!(11);
         let half = json!({ "name": "half" });
-        let read = read_lenient(&json!({
+        let read = test_read_lenient(&json!({
             "list": [good, too_many_rounds, renamed, half, good],
             "default": "Careful",
             "overrides": { "/a": "Quick", "/b": "Careful", "/c": null, "/d": 3, "/e": "Gone" }
@@ -770,7 +816,7 @@ mod tests {
                 ("/c".to_owned(), None)
             ])
         );
-        assert!(check(&read).is_ok());
+        assert!(test_check(&read).is_ok());
         let unread: Vec<_> = read
             .unread
             .iter()
@@ -791,14 +837,14 @@ mod tests {
         assert_eq!(read.unread[1].reason, "it has no orchestrator");
         assert!(read.unread[2].reason.contains("already"));
         assert_eq!(read.unread[0].entry, too_many_rounds);
-        assert_eq!(read_lenient(&json!("none")), Workflows::default());
-        assert_eq!(read_lenient(&json!({})).list, []);
+        assert_eq!(test_read_lenient(&json!("none")), Workflows::default());
+        assert_eq!(test_read_lenient(&json!({})).list, []);
     }
 
     #[test]
     fn a_workflow_set_aside_for_its_shape_says_what_is_wrong_in_words() {
         let reason = |entry: Value| {
-            read_lenient(&json!({ "list": [entry] })).unread[0]
+            test_read_lenient(&json!({ "list": [entry] })).unread[0]
                 .reason
                 .clone()
         };
@@ -836,7 +882,7 @@ mod tests {
             "default": "Careful",
             "overrides": { "/b": "Careful", "/c": null }
         });
-        let read = read_lenient(&file);
+        let read = test_read_lenient(&file);
         assert_eq!(for_file(&read), file);
         // A choice the user makes since wins over the one set aside.
         let mut chosen = read.clone();
@@ -878,7 +924,7 @@ mod tests {
     fn the_rules_take_the_same_workflows_the_window_takes() {
         let rules: Value = serde_json::from_str(RULES).unwrap();
         for case in rules["cases"].as_array().unwrap() {
-            let read = read(&json!({ "list": [case["workflow"]] }));
+            let read = test_read(&json!({ "list": [case["workflow"]] }));
             assert_eq!(
                 read.is_ok(),
                 case["valid"].as_bool().unwrap(),
@@ -887,7 +933,7 @@ mod tests {
             );
         }
         for case in rules["sets"].as_array().unwrap() {
-            let read = read(&case["workflows"]);
+            let read = test_read(&case["workflows"]);
             assert_eq!(
                 read.is_ok(),
                 case["valid"].as_bool().unwrap(),
@@ -910,7 +956,7 @@ mod tests {
         assert!(error.contains("no workflow called Gone"), "{error}");
         assert!(with(|v| v["overrides"] = json!({ "/p": "Gone" })).is_err());
         assert!(with(|v| *v = json!([])).is_err());
-        assert!(read(&json!({ "list": [], "default": null })).is_ok());
+        assert!(test_read(&json!({ "list": [], "default": null })).is_ok());
     }
 
     #[test]

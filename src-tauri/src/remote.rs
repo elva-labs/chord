@@ -310,7 +310,11 @@ impl Remotes {
         // told this machine's. A daemon that does not know the call keeps
         // its own.
         if let Some(home) = chord_core::api::home_directory() {
-            let _ = connection.call_within("switches", switches(&home), HELLO);
+            let _ = connection.call_within(
+                "switches",
+                switches(self.app.state::<Arc<chord_core::Core>>().registry(), &home),
+                HELLO,
+            );
         }
         connections.insert(host.to_string(), Arc::clone(&connection));
         Ok(connection)
@@ -323,7 +327,10 @@ impl Remotes {
             return;
         };
         for connection in self.all() {
-            let _ = connection.call("switches", switches(&home));
+            let _ = connection.call(
+                "switches",
+                switches(self.app.state::<Arc<chord_core::Core>>().registry(), &home),
+            );
         }
     }
 
@@ -423,8 +430,8 @@ fn unreachable(error: &str) -> bool {
 
 /// The notes and agents switches stored on this machine, as a machine
 /// reached from it is told them.
-fn switches(home: &std::path::Path) -> Value {
-    let settings = chord_core::settings::read_from(home);
+fn switches(registry: &chord_core::adapter::Registry, home: &std::path::Path) -> Value {
+    let settings = chord_core::settings::read_from(registry, home);
     json!({ "notesOn": settings.notes_on, "agentsOn": settings.agents_on })
 }
 

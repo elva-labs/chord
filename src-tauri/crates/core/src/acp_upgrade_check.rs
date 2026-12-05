@@ -239,6 +239,7 @@ impl Conversation {
         let recorder = Arc::new(Recorder::default());
         let sessions = Arc::new(Sessions::default());
         let launch = Launch {
+            registry: crate::adapter::test_registry(),
             project: folder,
             env,
             session: None,

@@ -285,7 +285,26 @@ pub enum Login {
 /// started in `folder`, as the agent's adapter reads them. An error for an
 /// agent whose limits are not read, one that cannot be started, and one
 /// that answers with no limits or none in time.
+#[cfg(test)]
+pub(crate) fn test_read(
+    agent: &str,
+    env: &HashMap<String, String>,
+    config_dir: Option<&Path>,
+    folder: &Path,
+    wait: Duration,
+) -> Result<Event, Unread> {
+    read(
+        &crate::adapter::Registry::default(),
+        agent,
+        env,
+        config_dir,
+        folder,
+        wait,
+    )
+}
+
 pub fn read(
+    registry: &crate::adapter::Registry,
     agent: &str,
     env: &HashMap<String, String>,
     config_dir: Option<&Path>,
@@ -293,7 +312,8 @@ pub fn read(
     wait: Duration,
 ) -> Result<Event, Unread> {
     let deadline = Instant::now() + wait;
-    let reader = crate::adapter::adapter_for(agent)
+    let reader = registry
+        .adapter_for(agent)
         .and_then(|adapter| adapter.limits())
         .ok_or_else(|| Unread::failed(format!("no limits are read for {agent}")))?;
     reader.read(env, config_dir, folder, deadline)

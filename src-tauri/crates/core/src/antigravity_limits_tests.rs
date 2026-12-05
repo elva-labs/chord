@@ -258,8 +258,10 @@ fn a_stand_in_that_ends_without_answering_or_hangs_is_told_apart() {
 #[cfg(unix)]
 #[test]
 fn the_reader_answers_through_the_adapter_with_a_kind() {
+    let registry = crate::adapter::Registry::default();
     let (dir, vars) = stand_in("agy-limits-reader", "exit 0");
-    let reader = crate::adapter::adapter_for("antigravity")
+    let reader = registry
+        .adapter_for("antigravity")
         .and_then(|adapter| adapter.limits())
         .unwrap();
     let error = reader
@@ -276,13 +278,15 @@ fn the_reader_answers_through_the_adapter_with_a_kind() {
 #[cfg(unix)]
 #[test]
 fn the_reader_runs_agy_with_the_home_that_holds_the_account_s_directory() {
+    let registry = crate::adapter::Registry::default();
     let (dir, mut vars) = stand_in(
         "agy-limits-home",
         "echo \"$HOME\" > \"$(dirname \"$0\")/home\"\necho '{\"status\":\"ERROR\",\"error\":\"authentication failed\"}'",
     );
     vars.insert("HOME".into(), "/a/home/chord/captured".into());
     let account = dir.join("account-home");
-    let reader = crate::adapter::adapter_for("antigravity")
+    let reader = registry
+        .adapter_for("antigravity")
         .and_then(|adapter| adapter.limits())
         .unwrap();
     assert!(reader.signs_in());
@@ -303,7 +307,9 @@ fn the_reader_runs_agy_with_the_home_that_holds_the_account_s_directory() {
 
 #[test]
 fn the_reader_reads_nothing_without_an_account_s_directory() {
-    let reader = crate::adapter::adapter_for("antigravity")
+    let registry = crate::adapter::Registry::default();
+    let reader = registry
+        .adapter_for("antigravity")
         .and_then(|adapter| adapter.limits())
         .unwrap();
     let dir = Scratch::new("agy-limits-no-dir");
@@ -371,7 +377,9 @@ fn an_api_key_login_with_no_quota_reads_as_no_plan() {
         ask_within(&vars, &dir, Duration::from_secs(10)),
         Err(Failure::NoPlan)
     );
-    let reader = crate::adapter::adapter_for("antigravity")
+    let registry = crate::adapter::Registry::default();
+    let reader = registry
+        .adapter_for("antigravity")
         .and_then(|adapter| adapter.limits())
         .unwrap();
     let error = reader

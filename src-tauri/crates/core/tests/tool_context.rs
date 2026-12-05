@@ -81,7 +81,14 @@ fn begin_run(home: &Path, folder: &Path) {
         .into_iter()
         .find(|team| team.name == chord_core::team::SHIP_WITH_CHECKS)
         .unwrap();
-    chord_core::run::begin(home, "lead", &team, folder).unwrap();
+    chord_core::run::begin(
+        &chord_core::adapter::Registry::default(),
+        home,
+        "lead",
+        &team,
+        folder,
+    )
+    .unwrap();
     for (token, agent, reads_only) in [
         ("reviewer", "Security reviewer", true),
         ("member", "Developer", false),

@@ -586,7 +586,10 @@ fn a_subagent_s_hooks_produce_no_event_for_the_root_row() {
         ANTIGRAVITY_INSTALLER.log_kind("PreInvocation", &sub_prompt),
         None
     );
-    assert_eq!(crate::activity::classify(&sub_prompt.to_string()), None);
+    assert_eq!(
+        crate::activity::test_classify(&sub_prompt.to_string()),
+        None
+    );
     for reason in ["NO_TOOL_CALL", "ERROR"] {
         let sub_stop = json!({
             "conversationId": sub,
@@ -600,7 +603,7 @@ fn a_subagent_s_hooks_produce_no_event_for_the_root_row() {
             Some((sub, "Stop"))
         );
         assert_eq!(ANTIGRAVITY_INSTALLER.log_kind("Stop", &sub_stop), None);
-        assert_eq!(crate::activity::classify(&sub_stop.to_string()), None);
+        assert_eq!(crate::activity::test_classify(&sub_stop.to_string()), None);
     }
     // A root Stop (or a forked conversation, where rootConversationId == conversationId)
     // still ends the turn.
@@ -1080,15 +1083,21 @@ fn a_stop_the_hold_has_no_say_in_ends() {
         value["executionNum"] == 0 && value["terminationReason"] != "ERROR"
     });
     // No run is led by the session, so nothing holds it.
-    assert_eq!(stop_answer(&home, Some(TOKEN), &stop.to_string()), None);
-    assert_eq!(stop_answer(&home, None, &stop.to_string()), None);
+    assert_eq!(
+        test_stop_answer(&home, Some(TOKEN), &stop.to_string()),
+        None
+    );
+    assert_eq!(test_stop_answer(&home, None, &stop.to_string()), None);
     let held_round = payload("Stop", |value| value["executionNum"] == 1);
     assert_eq!(
-        stop_answer(&home, Some(TOKEN), &held_round.to_string()),
+        test_stop_answer(&home, Some(TOKEN), &held_round.to_string()),
         None
     );
     let failed = payload("Stop", |value| value["terminationReason"] == "ERROR");
-    assert_eq!(stop_answer(&home, Some(TOKEN), &failed.to_string()), None);
+    assert_eq!(
+        test_stop_answer(&home, Some(TOKEN), &failed.to_string()),
+        None
+    );
 
     // On an active held run, the root conversation's Stop is held, while a
     // subagent's Stop is never held.
@@ -1096,11 +1105,11 @@ fn a_stop_the_hold_has_no_say_in_ends() {
         crate::run::tests::started("agy-stop-subagent", crate::team::QUICK_FIX, &[]);
     let mut root_stop = stop.clone();
     root_stop["rootConversationId"] = root_stop["conversationId"].clone();
-    assert!(stop_answer(&held_home, Some("lead"), &root_stop.to_string()).is_some());
+    assert!(test_stop_answer(&held_home, Some("lead"), &root_stop.to_string()).is_some());
     let mut sub_stop = root_stop.clone();
     sub_stop["conversationId"] = json!("9f8e7d6c-5b4a-4081-9a2b-3c4d5e6f7a81");
     assert_eq!(
-        stop_answer(&held_home, Some("lead"), &sub_stop.to_string()),
+        test_stop_answer(&held_home, Some("lead"), &sub_stop.to_string()),
         None
     );
 }
@@ -1118,7 +1127,7 @@ fn a_held_push_asks_and_nothing_else_does() {
         call["toolCall"]["args"]["CommandLine"] = json!(line);
         call.to_string()
     };
-    let answer = hold_answer(&home, Some("lead"), &command("git push origin main")).unwrap();
+    let answer = test_hold_answer(&home, Some("lead"), &command("git push origin main")).unwrap();
     let answer: Value = serde_json::from_str(&answer).unwrap();
     assert_eq!(answer["decision"], "force_ask");
     assert!(answer["reason"]
@@ -1126,18 +1135,21 @@ fn a_held_push_asks_and_nothing_else_does() {
         .unwrap()
         .starts_with("Handing over is held: "));
     assert_eq!(
-        hold_answer(&home, Some("lead"), &command("git status")),
+        test_hold_answer(&home, Some("lead"), &command("git status")),
         None
     );
     assert_eq!(
-        hold_answer(&home, Some("other"), &command("git push")),
+        test_hold_answer(&home, Some("other"), &command("git push")),
         None
     );
-    assert_eq!(hold_answer(&home, None, &command("git push")), None);
+    assert_eq!(test_hold_answer(&home, None, &command("git push")), None);
     let tool = payload("PreToolUse", |value| {
         value["toolCall"]["name"] == "call_mcp_tool"
     });
-    assert_eq!(hold_answer(&home, Some("lead"), &tool.to_string()), None);
+    assert_eq!(
+        test_hold_answer(&home, Some("lead"), &tool.to_string()),
+        None
+    );
 }
 
 #[test]

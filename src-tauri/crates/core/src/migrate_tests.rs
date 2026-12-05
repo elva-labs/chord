@@ -178,7 +178,7 @@ fn the_old_daemon_stays_while_a_line_still_runs_it() {
         &home.join(".ssh/authorized_keys"),
         "command=\"agent-workbench-remote serve --weird\" ssh-ed25519 AAAA agent-workbench\n",
     );
-    let note = run(&home, Some(&home.join("daemon")), &HashMap::new())
+    let note = test_run(&home, Some(&home.join("daemon")), &HashMap::new())
         .unwrap()
         .unwrap();
     assert_eq!(
@@ -213,7 +213,7 @@ fn a_folder_that_is_a_link_moves_as_a_link() {
         .join(crate::transcripts::mangle(&target.join("orchestrator")));
     std::fs::create_dir_all(&transcripts).unwrap();
 
-    let note = run(&home, Some(&home.join("daemon")), &HashMap::new()).unwrap();
+    let note = test_run(&home, Some(&home.join("daemon")), &HashMap::new()).unwrap();
     assert!(note.is_some());
     assert_eq!(std::fs::read_link(home.join(".chord")).unwrap(), target);
     assert_eq!(
@@ -240,7 +240,7 @@ fn a_folder_that_is_a_link_takes_in_a_chord_folder_made_first() {
     write(&home.join(".chord/settings.json"), "stand-in");
     assert_eq!(crate::home::dir(&home), home.join(OLD_DIR));
 
-    run(&home, Some(&home.join("daemon")), &HashMap::new()).unwrap();
+    test_run(&home, Some(&home.join("daemon")), &HashMap::new()).unwrap();
     assert_eq!(std::fs::read_link(home.join(".chord")).unwrap(), target);
     assert_eq!(read(&target.join("settings.json")), "mine");
     assert_eq!(read(&target.join(KEPT).join("settings.json")), "stand-in");
@@ -267,7 +267,7 @@ fn a_move_that_fails_leaves_the_old_folder_in_use() {
     use std::os::unix::fs::PermissionsExt;
     let (_scratch, home) = old_home("migrate-in-use");
     std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o555)).unwrap();
-    let failed = run(&home, Some(&home.join("daemon")), &HashMap::new());
+    let failed = test_run(&home, Some(&home.join("daemon")), &HashMap::new());
     std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o755)).unwrap();
     assert!(failed.unwrap_err().contains("goes on using"));
     assert_eq!(crate::home::dir(&home), home.join(OLD_DIR));
@@ -277,7 +277,7 @@ fn a_move_that_fails_leaves_the_old_folder_in_use() {
     );
     assert!(!home.join(OLD_DIR).join(MOVING).exists());
 
-    run(&home, Some(&home.join("daemon")), &HashMap::new()).unwrap();
+    test_run(&home, Some(&home.join("daemon")), &HashMap::new()).unwrap();
     assert_eq!(crate::home::dir(&home), home.join(".chord"));
 }
 
@@ -287,7 +287,7 @@ fn a_move_that_fails_leaves_the_old_folder_in_use() {
 fn a_chord_that_is_not_a_folder_leaves_the_old_one_in_use() {
     let (_scratch, home) = old_home("migrate-not-a-folder");
     write(&home.join(".chord"), "a file");
-    let error = run(&home, Some(&home.join("daemon")), &HashMap::new()).unwrap_err();
+    let error = test_run(&home, Some(&home.join("daemon")), &HashMap::new()).unwrap_err();
     assert!(error.contains("not a folder"), "{error}");
     assert_eq!(crate::home::dir(&home), home.join(OLD_DIR));
     assert_eq!(
@@ -304,14 +304,14 @@ fn a_chord_that_is_not_a_folder_leaves_the_old_one_in_use() {
 fn an_old_folder_made_again_after_the_move_is_taken_in() {
     let (_scratch, home) = old_home("migrate-made-again");
     write(&home.join(OLD_DIR).join("sessions.jsonl"), "real\n");
-    run(&home, Some(&home.join("daemon")), &HashMap::new()).unwrap();
+    test_run(&home, Some(&home.join("daemon")), &HashMap::new()).unwrap();
     std::fs::remove_file(home.join(OLD_DIR)).unwrap();
     write(&home.join(OLD_DIR).join("sessions.jsonl"), "stray\n");
     write(&home.join(OLD_DIR).join("last-tool-use.json"), "{}");
     assert_eq!(crate::home::dir(&home), home.join(".chord"));
     assert!(needed(&home));
 
-    run(&home, Some(&home.join("daemon")), &HashMap::new()).unwrap();
+    test_run(&home, Some(&home.join("daemon")), &HashMap::new()).unwrap();
     assert_eq!(read(&home.join(".chord/sessions.jsonl")), "real\n");
     assert_eq!(
         read(&home.join(".chord").join(KEPT).join("sessions.jsonl")),
@@ -334,7 +334,7 @@ fn a_file_that_cannot_be_changed_is_tried_again() {
     let (_scratch, home) = old_home("migrate-retry");
     let state = home.join(".claude.json");
     write(&state, "[\"mcp__agent-workbench__start\"]");
-    let error = run(&home, Some(&home.join("daemon")), &HashMap::new()).unwrap_err();
+    let error = test_run(&home, Some(&home.join("daemon")), &HashMap::new()).unwrap_err();
     assert!(error.contains("migration.md"), "{error}");
     let note = read(&home.join(".chord").join(NOTE));
     assert!(note.contains("### Not changed"), "{note}");
@@ -346,7 +346,7 @@ fn a_file_that_cannot_be_changed_is_tried_again() {
         &state,
         "{\"allowedTools\":[\"mcp__agent-workbench__start\"]}",
     );
-    run(&home, Some(&home.join("daemon")), &HashMap::new()).unwrap();
+    test_run(&home, Some(&home.join("daemon")), &HashMap::new()).unwrap();
     assert!(read(&state).contains("mcp__chord__start"));
     assert!(!needed(&home));
     let note = read(&home.join(".chord").join(NOTE));
@@ -359,7 +359,7 @@ fn a_file_that_cannot_be_changed_is_tried_again() {
 #[test]
 fn a_project_keeps_the_files_git_tracks() {
     let (_scratch, home) = old_home("migrate-tracked");
-    run(&home, Some(&home.join("daemon")), &HashMap::new()).unwrap();
+    test_run(&home, Some(&home.join("daemon")), &HashMap::new()).unwrap();
     let project = Scratch::new("migrate-tracked-project");
     let project = dunce::canonicalize(&*project).unwrap();
     let repo = git2::Repository::init(&project).unwrap();
@@ -385,7 +385,12 @@ fn a_project_keeps_the_files_git_tracks() {
 /// has checked in this process.
 fn project_files_now(home: &Path, folder: &Path) {
     let mut changes = Changes::default();
-    project_files(home, folder, &mut changes);
+    project_files(
+        &crate::adapter::Registry::default(),
+        home,
+        folder,
+        &mut changes,
+    );
     write_note(&crate::home::dir(home).join(NOTE), home, &changes).unwrap();
 }
 
@@ -421,7 +426,7 @@ fn moved_name(folder: &Path) -> String {
 }
 
 impl crate::adapter::Harness for Moved {
-    fn describe(&self) -> &'static crate::adapter::Description {
+    fn describe(&self) -> &crate::adapter::Description {
         &MOVED_HARNESS
     }
     fn detect(&self, _vars: &HashMap<String, String>) -> Option<PathBuf> {
@@ -441,7 +446,7 @@ impl crate::adapter::Harness for Moved {
     ) -> Result<crate::adapter::Surface, String> {
         Err("not started here".into())
     }
-    fn installer(&self) -> Option<&'static dyn crate::installer::Installer> {
+    fn installer(&self) -> Option<&dyn crate::installer::Installer> {
         Some(&MOVED)
     }
 }
@@ -499,8 +504,9 @@ impl crate::installer::Installer for Moved {
 /// orchestrator folder.
 #[test]
 fn a_harness_s_files_move_to_chords_names_as_its_installer_says() {
+    let mut registry = crate::adapter::Registry::default();
     let (_scratch, home) = old_home("migrate-third-harness");
-    crate::adapter::added::add(&MOVED);
+    registry.register(std::sync::Arc::new(Moved)).unwrap();
     let project = home.join("dev").join("demo");
     let settings = project.join(MOVED_SETTINGS);
     write(
@@ -523,9 +529,14 @@ fn a_harness_s_files_move_to_chords_names_as_its_installer_says() {
     let kept = records.join(moved_name(&home.join(OLD_DIR).join("orchestrator")));
     write(&kept.join("a"), "kept");
 
-    let note = run(&home, Some(&home.join("daemon")), &HashMap::new())
-        .unwrap()
-        .unwrap();
+    let note = run(
+        &registry,
+        &home,
+        Some(&home.join("daemon")),
+        &HashMap::new(),
+    )
+    .unwrap()
+    .unwrap();
     assert!(read(&note).contains("Moved's transcripts, moved from"));
     assert!(!read(&note).contains("Claude Code's transcripts"));
     assert!(read(&state).contains("mcp__chord__start"));
@@ -563,7 +574,7 @@ const TWIN_HARNESS: crate::adapter::Description = crate::adapter::Description {
 static TWIN: Twin = Twin;
 
 impl crate::adapter::Harness for Twin {
-    fn describe(&self) -> &'static crate::adapter::Description {
+    fn describe(&self) -> &crate::adapter::Description {
         &TWIN_HARNESS
     }
     fn detect(&self, _vars: &HashMap<String, String>) -> Option<PathBuf> {
@@ -583,7 +594,7 @@ impl crate::adapter::Harness for Twin {
     ) -> Result<crate::adapter::Surface, String> {
         Err("not started here".into())
     }
-    fn installer(&self) -> Option<&'static dyn crate::installer::Installer> {
+    fn installer(&self) -> Option<&dyn crate::installer::Installer> {
         Some(&TWIN)
     }
 }
@@ -632,8 +643,9 @@ impl crate::installer::Installer for Twin {
 /// the order the harnesses are offered says, and noted once.
 #[test]
 fn a_file_two_installers_name_is_edited_and_noted_once() {
+    let mut registry = crate::adapter::Registry::default();
     let (_scratch, home) = old_home("migrate-twin-harness");
-    crate::adapter::added::add(&TWIN);
+    registry.register(std::sync::Arc::new(Twin)).unwrap();
     let project = home.join("dev").join("demo");
     let mcp = project.join(".mcp.json");
     write(
@@ -656,9 +668,14 @@ fn a_file_two_installers_name_is_edited_and_noted_once() {
         r#"{"permissions":{"deny":["mcp__agent-workbench__stop"]}}"#,
     );
 
-    let note = run(&home, Some(&home.join("daemon")), &HashMap::new())
-        .unwrap()
-        .unwrap();
+    let note = run(
+        &registry,
+        &home,
+        Some(&home.join("daemon")),
+        &HashMap::new(),
+    )
+    .unwrap()
+    .unwrap();
     assert!(read(&mcp).contains("\"chord\""));
     assert!(read(&state).contains("mcp__chord__start"));
     assert!(read(&settings).contains("mcp__chord__stop"));
@@ -680,6 +697,7 @@ fn given<'a>(dirs: &'a Dirs, harness: &str) -> Option<&'a str> {
 /// file's order.
 #[test]
 fn the_accounts_a_migration_reads_are_as_pinned() {
+    let registry = crate::adapter::Registry::default();
     let scratch = Scratch::new("migrate-accounts-pin");
     let file = crate::home::dir(&scratch).join("settings.json");
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
@@ -687,7 +705,8 @@ fn the_accounts_a_migration_reads_are_as_pinned() {
     let read: Vec<String> = accounts(&scratch)
         .iter()
         .map(|dirs| {
-            crate::adapter::harnesses()
+            registry
+                .harnesses()
                 .iter()
                 .filter(|harness| harness.takes_account_dir())
                 .map(|harness| format!("{}={:?}", harness.id, given(dirs, &harness.id)))

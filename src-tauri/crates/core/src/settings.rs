@@ -329,8 +329,16 @@ fn carried_over(harnesses: &[Description], agent: &str, mode: &str) -> bool {
 
 /// The choices a value holds, or why it will not do: a table by harness of
 /// a model, an effort and a mode, each a short line of text.
-fn last_chosen(value: &Value) -> Result<BTreeMap<String, Chosen>, String> {
-    last_chosen_among(&crate::adapter::harnesses(), value)
+#[cfg(test)]
+fn test_last_chosen(value: &Value) -> Result<BTreeMap<String, Chosen>, String> {
+    last_chosen(&crate::adapter::Registry::default(), value)
+}
+
+fn last_chosen(
+    registry: &crate::adapter::Registry,
+    value: &Value,
+) -> Result<BTreeMap<String, Chosen>, String> {
+    last_chosen_among(&registry.harnesses(), value)
 }
 
 /// The choices a value holds for the harnesses described.
@@ -468,8 +476,8 @@ pub(crate) fn account_dirs(value: &Value) -> Dirs {
 /// The words for what an account holds, from the harnesses described that
 /// an account names a directory for: a directory for the first, and one for
 /// each other.
-fn account_shape(name: &str) -> String {
-    let described = crate::adapter::harnesses();
+fn account_shape(registry: &crate::adapter::Registry, name: &str) -> String {
+    let described = registry.harnesses();
     let products: Vec<&str> = described
         .iter()
         .filter(|harness| harness.takes_account_dir())
@@ -744,17 +752,31 @@ impl Settings {
     /// asked for and never written: the file keeps no `teams` until the
     /// user changes them, and its `workflows` stay as written, so the
     /// version before reads it as it did.
-    pub fn teams_in_use(&self) -> Vec<crate::team::Team> {
+    #[cfg(test)]
+    pub(crate) fn test_teams_in_use(&self) -> Vec<crate::team::Team> {
+        self.teams_in_use(&crate::adapter::Registry::default())
+    }
+
+    pub fn teams_in_use(&self, registry: &crate::adapter::Registry) -> Vec<crate::team::Team> {
         match &self.teams {
             Some(teams) => teams.clone(),
-            None => crate::team::from_workflows(&self.workflows),
+            None => crate::team::from_workflows(registry, &self.workflows),
         }
     }
 
     /// The team in use with the name, in any case.
-    pub fn team_named(&self, name: &str) -> Option<crate::team::Team> {
+    #[cfg(test)]
+    pub(crate) fn test_team_named(&self, name: &str) -> Option<crate::team::Team> {
+        self.team_named(&crate::adapter::Registry::default(), name)
+    }
+
+    pub fn team_named(
+        &self,
+        registry: &crate::adapter::Registry,
+        name: &str,
+    ) -> Option<crate::team::Team> {
         let name = name.trim();
-        self.teams_in_use()
+        self.teams_in_use(registry)
             .into_iter()
             .find(|team| team.name.trim().eq_ignore_ascii_case(name))
     }
@@ -865,13 +887,17 @@ fn unused(
 }
 
 /// The user's agents that read, each on its own; the rest are unread.
-fn agents_lenient(value: &Value, unread: &mut Vec<UnreadEntry>) -> Vec<crate::agents::Agent> {
+fn agents_lenient(
+    registry: &crate::adapter::Registry,
+    value: &Value,
+    unread: &mut Vec<UnreadEntry>,
+) -> Vec<crate::agents::Agent> {
     let Some(list) = value.as_array() else {
         let reason = "agents is a list of agents".into();
         unused(unread, "agents", "", "", reason, value);
         return Vec::new();
     };
-    let (agents, aside) = crate::agents::read_lenient(list);
+    let (agents, aside) = crate::agents::read_lenient(registry, list);
     for entry in aside {
         unread.push(UnreadEntry {
             field: "agents".into(),
@@ -886,13 +912,17 @@ fn agents_lenient(value: &Value, unread: &mut Vec<UnreadEntry>) -> Vec<crate::ag
 }
 
 /// The teams that read, each on its own; the rest are unread.
-fn teams_lenient(value: &Value, unread: &mut Vec<UnreadEntry>) -> Vec<crate::team::Team> {
+fn teams_lenient(
+    registry: &crate::adapter::Registry,
+    value: &Value,
+    unread: &mut Vec<UnreadEntry>,
+) -> Vec<crate::team::Team> {
     let Some(list) = value.as_array() else {
         let reason = "teams is a list of teams".into();
         unused(unread, "teams", "", "", reason, value);
         return Vec::new();
     };
-    let (teams, aside) = crate::team::read_lenient(list);
+    let (teams, aside) = crate::team::read_lenient(registry, list);
     for entry in aside {
         unread.push(UnreadEntry {
             field: "teams".into(),
@@ -972,7 +1002,11 @@ fn hooks_lenient(value: &Value, unread: &mut Vec<UnreadEntry>) -> Hooks {
 
 /// The accounts that read, each entry on its own. A choice that names an
 /// account that is not used is unread with it.
-fn accounts_lenient(value: &Value, unread: &mut Vec<UnreadEntry>) -> Accounts {
+fn accounts_lenient(
+    registry: &crate::adapter::Registry,
+    value: &Value,
+    unread: &mut Vec<UnreadEntry>,
+) -> Accounts {
     let mut accounts = Accounts::default();
     let Some(table) = value.as_object() else {
         let reason = "accounts is a table of accounts by name, the one every project uses, and the projects that say otherwise".into();
@@ -988,7 +1022,7 @@ fn accounts_lenient(value: &Value, unread: &mut Vec<UnreadEntry>) -> Accounts {
                             "the settings hold {MOST_ACCOUNTS} accounts at most"
                         ))
                     } else {
-                        account(name, value)
+                        account(registry, name, value)
                     };
                     match read {
                         Ok(account) => {
@@ -1062,9 +1096,13 @@ fn account_name(name: &str) -> Result<(), String> {
 }
 
 /// One account of the file: a name that will do, and directories that will.
-fn account(name: &str, value: &Value) -> Result<Account, String> {
+fn account(
+    registry: &crate::adapter::Registry,
+    name: &str,
+    value: &Value,
+) -> Result<Account, String> {
     account_name(name)?;
-    let account = stored_account(value, true).map_err(|_| account_shape(name))?;
+    let account = stored_account(value, true).map_err(|_| account_shape(registry, name))?;
     for dir in account.directories.0.values() {
         if !is_directory(dir) {
             return Err(format!("a directory of {name} is a path, not {dir:?}"));
@@ -1560,11 +1598,11 @@ fn cards_lenient(value: &Value, unread: &mut Vec<UnreadEntry>) -> BTreeMap<Strin
 /// The harnesses a value names as running integrated, each once, in the
 /// order the adapters list them, or why it will not do. Which harnesses
 /// can is the adapters' to say.
-fn integrated(value: &Value) -> Result<Vec<String>, String> {
+fn integrated(registry: &crate::adapter::Registry, value: &Value) -> Result<Vec<String>, String> {
     let named = value
         .as_array()
         .ok_or("integrated is a list of the harnesses whose sessions run integrated")?;
-    let able = crate::adapter::integrated_agents();
+    let able = registry.integrated_agents();
     for agent in named {
         match agent.as_str() {
             Some(agent) if able.contains(&agent) => {}
@@ -1587,7 +1625,12 @@ fn integrated(value: &Value) -> Result<Vec<String>, String> {
 /// the settings do not have is refused too, so a misspelling is not lost.
 /// A palette is checked against the themes the settings hold, so it is set
 /// after them.
-fn set_field(settings: &mut Settings, field: &str, value: &Value) -> Result<(), String> {
+fn set_field(
+    registry: &crate::adapter::Registry,
+    settings: &mut Settings,
+    field: &str,
+    value: &Value,
+) -> Result<(), String> {
     if !TABLES.contains(&field) {
         // A value of this setting the file holds and the app does not use
         // stays until a change sets the setting.
@@ -1640,7 +1683,7 @@ fn set_field(settings: &mut Settings, field: &str, value: &Value) -> Result<(), 
         "wordWrap" => settings.word_wrap = value.as_bool().ok_or("wordWrap is true or false")?,
         "ownCompactAt" => settings.own_compact_at = compact_at(field, value)?,
         "startedCompactAt" => settings.started_compact_at = compact_at(field, value)?,
-        "lastChosen" => settings.last_chosen = last_chosen(value)?,
+        "lastChosen" => settings.last_chosen = last_chosen(registry, value)?,
         "terminalFont" => settings.terminal_font = one_of(field, value, TERMINAL_FONTS)?,
         "interfaceFont" => settings.interface_font = one_of(field, value, INTERFACE_FONTS)?,
         "keys" => {
@@ -1660,21 +1703,21 @@ fn set_field(settings: &mut Settings, field: &str, value: &Value) -> Result<(), 
         }
         "workflows" => {
             let before = settings.clone();
-            settings.workflows = workflow::read(value)?;
+            settings.workflows = workflow::read(registry, value)?;
             mend(&before, settings, "workflows");
         }
         "agents" => {
             let before = settings.clone();
-            settings.agents = crate::agents::read(value)?;
+            settings.agents = crate::agents::read(registry, value)?;
             mend(&before, settings, "agents");
         }
         "teams" => {
             let before = settings.clone();
-            settings.teams = Some(crate::team::read(value)?);
+            settings.teams = Some(crate::team::read(registry, value)?);
             mend(&before, settings, "teams");
         }
         "pastSessions" => settings.past_sessions = one_of(field, value, PAST_SESSIONS)?,
-        "integrated" => settings.integrated = integrated(value)?,
+        "integrated" => settings.integrated = integrated(registry, value)?,
         "inactiveAfter" => settings.inactive_after = one_of(field, value, INACTIVE_AFTER)?,
         other => return Err(format!("there is no setting called {other}")),
     }
@@ -1720,22 +1763,32 @@ fn settle_palette(settings: &mut Settings) {
 /// The settings as the file under `home` holds them, for a process that
 /// keeps no store: the defaults where there is no file or it does not
 /// read, so a switch that cannot be read is on.
-pub fn read_from(home: &Path) -> Settings {
+pub fn read_from(registry: &crate::adapter::Registry, home: &Path) -> Settings {
     std::fs::read_to_string(settings_path(home))
         .ok()
-        .and_then(|text| parse(&text))
+        .and_then(|text| parse(registry, &text))
         .unwrap_or_default()
 }
 
 /// Whether sessions keep notes and go on from them. See
 /// [`Settings::notes_on`].
-pub fn notes_on(home: &Path) -> bool {
-    read_from(home).notes_on
+#[cfg(test)]
+pub(crate) fn test_notes_on(home: &Path) -> bool {
+    notes_on(crate::adapter::test_registry(), home)
+}
+
+pub fn notes_on(registry: &crate::adapter::Registry, home: &Path) -> bool {
+    read_from(registry, home).notes_on
 }
 
 /// Whether agents, teams and gates are on. See [`Settings::agents_on`].
-pub fn agents_on(home: &Path) -> bool {
-    read_from(home).agents_on
+#[cfg(test)]
+pub(crate) fn test_agents_on(home: &Path) -> bool {
+    agents_on(crate::adapter::test_registry(), home)
+}
+
+pub fn agents_on(registry: &crate::adapter::Registry, home: &Path) -> bool {
+    read_from(registry, home).agents_on
 }
 
 /// The settings a file's text holds. Each value that does not read is left
@@ -1744,7 +1797,12 @@ pub fn agents_on(home: &Path) -> bool {
 /// choice of account that names one, and each field that is not a setting;
 /// each workflow that does not read is left out and kept by the workflows.
 /// None when the text is not a JSON object at all.
-pub fn parse(text: &str) -> Option<Settings> {
+#[cfg(test)]
+pub(crate) fn test_parse(text: &str) -> Option<Settings> {
+    parse(&crate::adapter::Registry::default(), text)
+}
+
+pub fn parse(registry: &crate::adapter::Registry, text: &str) -> Option<Settings> {
     let fields: Map<String, Value> = serde_json::from_str(text).ok()?;
     let mut settings = Settings::default();
     let mut unread = Vec::new();
@@ -1754,7 +1812,7 @@ pub fn parse(text: &str) -> Option<Settings> {
         } else if field == "hooks" {
             settings.hooks = hooks_lenient(value, &mut unread);
         } else if field == "accounts" {
-            settings.accounts = accounts_lenient(value, &mut unread);
+            settings.accounts = accounts_lenient(registry, value, &mut unread);
         } else if field == "themes" {
             settings.themes = themes_lenient(value, &mut unread);
         } else if field == "backgrounds" {
@@ -1762,19 +1820,19 @@ pub fn parse(text: &str) -> Option<Settings> {
         } else if field == "cards" {
             settings.cards = cards_lenient(value, &mut unread);
         } else if field == "agents" {
-            settings.agents = agents_lenient(value, &mut unread);
+            settings.agents = agents_lenient(registry, value, &mut unread);
         } else if field == "teams" {
-            settings.teams = Some(teams_lenient(value, &mut unread));
+            settings.teams = Some(teams_lenient(registry, value, &mut unread));
         } else if field == "workflows" {
             if value.is_object() && value.get("list").is_none_or(Value::is_array) {
-                settings.workflows = workflow::read_lenient(value);
+                settings.workflows = workflow::read_lenient(registry, value);
             } else {
                 let reason =
                     "workflows is a list of workflows, the default and the projects' choices"
                         .into();
                 unused(&mut unread, "workflows", "", "", reason, value);
             }
-        } else if let Err(reason) = set_field(&mut settings, field, value) {
+        } else if let Err(reason) = set_field(registry, &mut settings, field, value) {
             // A value the app does not use, or a setting it does not have,
             // is kept as written. A palette naming a theme that did not read
             // says so.
@@ -1798,13 +1856,22 @@ pub fn parse(text: &str) -> Option<Settings> {
 /// The settings with a change laid over them. The change names only the
 /// fields it changes; keys, hooks, accounts, workflows, themes,
 /// backgrounds and the cards' shares are replaced whole.
-pub fn apply(settings: &Settings, change: &Value) -> Result<Settings, String> {
+#[cfg(test)]
+pub(crate) fn test_apply(settings: &Settings, change: &Value) -> Result<Settings, String> {
+    apply(&crate::adapter::Registry::default(), settings, change)
+}
+
+pub fn apply(
+    registry: &crate::adapter::Registry,
+    settings: &Settings,
+    change: &Value,
+) -> Result<Settings, String> {
     let fields = change
         .as_object()
         .ok_or("a change is an object of settings by name")?;
     let mut next = settings.clone();
     for (field, value) in in_order(fields) {
-        set_field(&mut next, field, value)?;
+        set_field(registry, &mut next, field, value)?;
     }
     settle_palette(&mut next);
     Ok(next)
@@ -1847,13 +1914,13 @@ fn with_shipped(settings: &Settings, names: &[&str]) -> Settings {
 /// read, so a value the app does not accept is set aside and kept as written
 /// and the rest is handed over. The entries the window knows the file held
 /// and did not use come with them, less any it holds again.
-fn handed_over(held: &Value) -> Result<Settings, String> {
+fn handed_over(registry: &crate::adapter::Registry, held: &Value) -> Result<Settings, String> {
     let mut fields = held
         .as_object()
         .ok_or("the settings handed over are an object of settings by name")?
         .clone();
     let unread = fields.remove("unreadEntries");
-    let mut settings = parse(&Value::Object(fields).to_string())
+    let mut settings = parse(registry, &Value::Object(fields).to_string())
         .ok_or("the settings handed over are an object of settings by name")?;
     if let Some(Value::Array(entries)) = unread {
         let own = std::mem::take(&mut settings.unread_entries);
@@ -2010,6 +2077,7 @@ pub type Listener = Arc<dyn Fn() + Send + Sync>;
 /// The settings file of one machine, the stylesheet beside it, and the
 /// windows' news of both.
 pub struct Store {
+    registry: crate::adapter::Registry,
     home: PathBuf,
     path: PathBuf,
     sink: Arc<dyn Sink>,
@@ -2037,8 +2105,18 @@ pub struct Store {
 }
 
 impl Store {
+    #[cfg(test)]
     pub fn new(home: &Path, sink: Arc<dyn Sink>) -> Self {
+        Self::with_registry(home, sink, crate::adapter::Registry::default())
+    }
+
+    pub fn with_registry(
+        home: &Path,
+        sink: Arc<dyn Sink>,
+        registry: crate::adapter::Registry,
+    ) -> Self {
         Self {
+            registry,
             home: home.to_path_buf(),
             path: settings_path(home),
             sink,
@@ -2050,6 +2128,10 @@ impl Store {
             listeners: Mutex::new(Vec::new()),
             next_listener: AtomicU64::new(0),
         }
+    }
+
+    pub fn registry(&self) -> &crate::adapter::Registry {
+        &self.registry
     }
 
     /// Calls `listener` each time new settings or a new stylesheet are
@@ -2123,7 +2205,8 @@ impl Store {
         match std::fs::read_to_string(&self.path) {
             Ok(text) => {
                 self.found_there();
-                let found = parse(&text).map_or(Found::Unreadable, |s| Found::Whole(Box::new(s)));
+                let found = parse(&self.registry, &text)
+                    .map_or(Found::Unreadable, |s| Found::Whole(Box::new(s)));
                 (found, Some(text))
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Found::Missing, None),
@@ -2308,7 +2391,7 @@ impl Store {
                 }
             };
             let change = change(&current, stored)?;
-            let next = apply(&current, &change)?;
+            let next = apply(&self.registry, &current, &change)?;
             if unchanged_unwritten && seen.is_some() && next == current {
                 return Ok(next);
             }
@@ -2383,7 +2466,7 @@ impl Store {
         between: &mut dyn FnMut(),
         before_move: &mut dyn FnMut(),
     ) -> Result<Stored, String> {
-        let held = handed_over(held)?;
+        let held = handed_over(&self.registry, held)?;
         let _writing = self.writing.lock().map_err(|_| "the settings are stuck")?;
         for _ in 0..MOST_LOOKS {
             let (found, seen) = self.look_settled(between);
@@ -2673,14 +2756,14 @@ mod tests {
     #[test]
     fn chords_and_hooks_are_checked_for_shape() {
         let settings = Settings::default();
-        assert!(apply(
+        assert!(test_apply(
             &settings,
             &json!({ "keys": { "review": { "key": "", "shift": false, "alt": false } } })
         )
         .is_err());
-        assert!(apply(&settings, &json!({ "keys": { "review": { "key": "g" } } })).is_err());
-        assert!(apply(&settings, &json!({ "keys": [1, 2] })).is_err());
-        assert!(apply(&settings, &json!({ "hooks": { "everywhere": "yes" } })).is_err());
+        assert!(test_apply(&settings, &json!({ "keys": { "review": { "key": "g" } } })).is_err());
+        assert!(test_apply(&settings, &json!({ "keys": [1, 2] })).is_err());
+        assert!(test_apply(&settings, &json!({ "hooks": { "everywhere": "yes" } })).is_err());
         let many: Map<String, Value> = (0..=MOST_CHORDS)
             .map(|n| {
                 (
@@ -2689,7 +2772,7 @@ mod tests {
                 )
             })
             .collect();
-        assert!(apply(&settings, &json!({ "keys": many })).is_err());
+        assert!(test_apply(&settings, &json!({ "keys": many })).is_err());
     }
 
     #[test]
@@ -2777,7 +2860,7 @@ mod tests {
     #[test]
     fn a_sequence_is_checked_for_shape() {
         let settings = Settings::default();
-        let with = |chord: Value| apply(&settings, &json!({ "keys": { "send.now": chord } }));
+        let with = |chord: Value| test_apply(&settings, &json!({ "keys": { "send.now": chord } }));
         assert!(with(json!({
             "first": { "key": "k", "shift": false, "alt": false },
             "then": { "key": "s", "shift": false, "alt": false, "modifier": true }
@@ -2803,7 +2886,7 @@ mod tests {
     #[test]
     fn accounts_name_directories_and_every_choice_names_an_account() {
         let settings = Settings::default();
-        let next = apply(
+        let next = test_apply(
             &settings,
             &json!({ "accounts": {
                 "list": { "work": { "claude": "~/.claude-work", "codex": "~/.codex-work" }, "lab": { "claude": "/srv/claude" } },
@@ -2825,33 +2908,33 @@ mod tests {
         );
 
         // A choice has to name an account the list holds.
-        let error = apply(
+        let error = test_apply(
             &settings,
             &json!({ "accounts": { "list": {}, "everywhere": "work" } }),
         )
         .unwrap_err();
         assert!(error.contains("no account called work"), "{error}");
-        assert!(apply(
+        assert!(test_apply(
             &settings,
             &json!({ "accounts": { "list": { "work": {} }, "overrides": { "/p": "home" } } }),
         )
         .is_err());
         // A directory is a path, and a name is a few words.
-        assert!(apply(
+        assert!(test_apply(
             &settings,
             &json!({ "accounts": { "list": { "work": { "claude": "" } } } }),
         )
         .is_err());
-        assert!(apply(
+        assert!(test_apply(
             &settings,
             &json!({ "accounts": { "list": { "": { "claude": "~/.c" } } } }),
         )
         .is_err());
-        assert!(apply(&settings, &json!({ "accounts": [] })).is_err());
+        assert!(test_apply(&settings, &json!({ "accounts": [] })).is_err());
         // The name the agents' own login goes by is no account's, in any
         // case.
         for own in ["Default", "default", " DEFAULT "] {
-            let error = apply(
+            let error = test_apply(
                 &settings,
                 &json!({ "accounts": { "list": { own: { "claude": "~/.claude-x" } } } }),
             )
@@ -2864,11 +2947,11 @@ mod tests {
 
         // Read leniently, a bad value leaves the default, which is no
         // accounts at all.
-        let parsed = parse(r#"{ "accounts": { "list": {}, "everywhere": "gone" } }"#).unwrap();
+        let parsed = test_parse(r#"{ "accounts": { "list": {}, "everywhere": "gone" } }"#).unwrap();
         assert!(parsed.accounts.list.is_empty());
         assert_eq!(parsed.accounts.everywhere, None);
         let parsed =
-            parse(r#"{ "accounts": { "list": { "work": { "claude": "~/.claude-work" } } } }"#)
+            test_parse(r#"{ "accounts": { "list": { "work": { "claude": "~/.claude-work" } } } }"#)
                 .unwrap();
         assert_eq!(parsed.accounts.list.len(), 1);
     }
@@ -2877,12 +2960,14 @@ mod tests {
     fn how_long_a_project_stays_active_is_one_of_a_few_spans() {
         let settings = Settings::default();
         assert_eq!(settings.inactive_after, "week");
-        let next = apply(&settings, &json!({ "inactiveAfter": "never" })).unwrap();
+        let next = test_apply(&settings, &json!({ "inactiveAfter": "never" })).unwrap();
         assert_eq!(next.inactive_after, "never");
-        let error = apply(&settings, &json!({ "inactiveAfter": "fortnight" })).unwrap_err();
+        let error = test_apply(&settings, &json!({ "inactiveAfter": "fortnight" })).unwrap_err();
         assert!(error.contains("day, week, month, never"), "{error}");
         assert_eq!(
-            parse(r#"{ "inactiveAfter": 7 }"#).unwrap().inactive_after,
+            test_parse(r#"{ "inactiveAfter": 7 }"#)
+                .unwrap()
+                .inactive_after,
             "week"
         );
     }
@@ -3035,7 +3120,7 @@ mod tests {
 
     #[test]
     fn a_file_from_before_workflows_loads_and_gets_the_default() {
-        let parsed = parse(r#"{ "palette": "rose", "accounts": { "list": {} } }"#).unwrap();
+        let parsed = test_parse(r#"{ "palette": "rose", "accounts": { "list": {} } }"#).unwrap();
         assert_eq!(parsed.palette, "rose");
         assert_eq!(parsed.workflows, Workflows::default());
         let home = home("workflows-old");
@@ -3142,9 +3227,9 @@ mod tests {
         assert_eq!(value["workflows"]["default"], Value::Null);
         assert_eq!(value["workflows"]["overrides"], json!({ "/p": "Mine" }));
 
-        let parsed = parse(r#"{ "workflows": "none" }"#).unwrap();
+        let parsed = test_parse(r#"{ "workflows": "none" }"#).unwrap();
         assert_eq!(parsed.workflows, Workflows::default());
-        let parsed = parse(r#"{ "workflows": { "list": [], "default": null } }"#).unwrap();
+        let parsed = test_parse(r#"{ "workflows": { "list": [], "default": null } }"#).unwrap();
         assert!(parsed.workflows.list.is_empty());
         assert_eq!(parsed.workflows.default, None);
     }
@@ -3153,12 +3238,14 @@ mod tests {
     fn how_long_a_past_session_stays_listed_is_one_of_a_few_spans() {
         let settings = Settings::default();
         assert_eq!(settings.past_sessions, "forever");
-        let next = apply(&settings, &json!({ "pastSessions": "week" })).unwrap();
+        let next = test_apply(&settings, &json!({ "pastSessions": "week" })).unwrap();
         assert_eq!(next.past_sessions, "week");
-        let error = apply(&settings, &json!({ "pastSessions": "fortnight" })).unwrap_err();
+        let error = test_apply(&settings, &json!({ "pastSessions": "fortnight" })).unwrap_err();
         assert!(error.contains("forever, month, week, day"), "{error}");
         assert_eq!(
-            parse(r#"{ "pastSessions": 7 }"#).unwrap().past_sessions,
+            test_parse(r#"{ "pastSessions": 7 }"#)
+                .unwrap()
+                .past_sessions,
             "forever"
         );
     }
@@ -3167,17 +3254,17 @@ mod tests {
     fn only_an_agent_that_can_run_integrated_is_taken() {
         let settings = Settings::default();
         assert!(settings.integrated.is_empty());
-        let next = apply(
+        let next = test_apply(
             &settings,
             &json!({ "integrated": ["claude-code", "claude-code"] }),
         )
         .unwrap();
         assert_eq!(next.integrated, vec!["claude-code".to_string()]);
-        let back = apply(&next, &json!({ "integrated": [] })).unwrap();
+        let back = test_apply(&next, &json!({ "integrated": [] })).unwrap();
         assert!(back.integrated.is_empty());
         // Codex runs integrated as its adapter says, and the order is the
         // adapters'.
-        let both = apply(
+        let both = test_apply(
             &settings,
             &json!({ "integrated": ["codex", "claude-code"] }),
         )
@@ -3186,19 +3273,21 @@ mod tests {
             both.integrated,
             vec!["claude-code".to_string(), "codex".to_string()]
         );
-        let error = apply(&settings, &json!({ "integrated": ["gemini"] })).unwrap_err();
+        let error = test_apply(&settings, &json!({ "integrated": ["gemini"] })).unwrap_err();
         assert!(error.contains("only claude-code, codex"), "{error}");
-        assert!(apply(&settings, &json!({ "integrated": "claude-code" })).is_err());
+        assert!(test_apply(&settings, &json!({ "integrated": "claude-code" })).is_err());
         assert_eq!(
-            parse(r#"{ "integrated": ["codex"] }"#).unwrap().integrated,
+            test_parse(r#"{ "integrated": ["codex"] }"#)
+                .unwrap()
+                .integrated,
             vec!["codex".to_string()]
         );
-        assert!(parse(r#"{ "integrated": ["gemini"] }"#)
+        assert!(test_parse(r#"{ "integrated": ["gemini"] }"#)
             .unwrap()
             .integrated
             .is_empty());
         assert_eq!(
-            parse(r#"{ "integrated": ["claude-code"] }"#)
+            test_parse(r#"{ "integrated": ["claude-code"] }"#)
                 .unwrap()
                 .integrated,
             vec!["claude-code".to_string()]
@@ -3253,7 +3342,7 @@ mod tests {
 
     #[test]
     fn a_file_is_read_leniently_field_by_field() {
-        let settings = parse(
+        let settings = test_parse(
             r#"{ "palette": "rose", "look": "baroque", "appearance": 7, "keys": "none", "extra": true }"#,
         )
         .unwrap();
@@ -3261,8 +3350,8 @@ mod tests {
         assert_eq!(settings.look, "modern");
         assert_eq!(settings.appearance, "system");
         assert!(settings.keys.is_empty());
-        assert!(parse("not json").is_none());
-        assert!(parse("[1]").is_none());
+        assert!(test_parse("not json").is_none());
+        assert!(test_parse("[1]").is_none());
     }
 
     fn dusk() -> Value {
@@ -3276,7 +3365,7 @@ mod tests {
 
     #[test]
     fn a_theme_and_the_palette_naming_it_arrive_in_one_change() {
-        let next = apply(
+        let next = test_apply(
             &Settings::default(),
             &json!({ "palette": "dusk", "themes": { "dusk": dusk() } }),
         )
@@ -3294,26 +3383,26 @@ mod tests {
 
     #[test]
     fn a_palette_names_a_theme_the_settings_hold_or_one_the_app_has() {
-        let error = apply(&Settings::default(), &json!({ "palette": "dusk" })).unwrap_err();
+        let error = test_apply(&Settings::default(), &json!({ "palette": "dusk" })).unwrap_err();
         assert!(error.contains("palette is one of teal"), "{error}");
-        let with = apply(
+        let with = test_apply(
             &Settings::default(),
             &json!({ "themes": { "dusk": dusk() } }),
         )
         .unwrap();
-        assert!(apply(&with, &json!({ "palette": "dusk" })).is_ok());
-        let error = apply(&with, &json!({ "palette": "night" })).unwrap_err();
+        assert!(test_apply(&with, &json!({ "palette": "dusk" })).is_ok());
+        let error = test_apply(&with, &json!({ "palette": "night" })).unwrap_err();
         assert!(error.contains("dusk"), "names the themes too: {error}");
     }
 
     #[test]
     fn taking_away_the_theme_in_use_goes_back_to_the_default_palette() {
-        let with = apply(
+        let with = test_apply(
             &Settings::default(),
             &json!({ "palette": "dusk", "themes": { "dusk": dusk() } }),
         )
         .unwrap();
-        let without = apply(&with, &json!({ "themes": {} })).unwrap();
+        let without = test_apply(&with, &json!({ "themes": {} })).unwrap();
         assert!(without.themes.is_empty());
         assert_eq!(without.palette, "teal");
     }
@@ -3321,7 +3410,7 @@ mod tests {
     #[test]
     fn a_theme_sets_only_the_tokens_it_may_and_only_in_their_form() {
         let bad = |theme: Value| {
-            apply(
+            test_apply(
                 &Settings::default(),
                 &json!({ "themes": { "dusk": theme } }),
             )
@@ -3355,7 +3444,7 @@ mod tests {
         ] {
             assert!(!is_theme_name(name), "{name:?}");
         }
-        let error = apply(
+        let error = test_apply(
             &Settings::default(),
             &json!({ "themes": { "teal": dusk() } }),
         )
@@ -3374,7 +3463,7 @@ mod tests {
 
     #[test]
     fn a_palette_and_a_theme_each_keep_a_background_with_every_field_filled_in() {
-        let next = apply(
+        let next = test_apply(
             &Settings::default(),
             &json!({
                 "themes": { "dusk": dusk() },
@@ -3396,13 +3485,13 @@ mod tests {
             })
         );
         let text = serde_json::to_string(&next).unwrap();
-        assert_eq!(parse(&text).unwrap().backgrounds, next.backgrounds);
+        assert_eq!(test_parse(&text).unwrap().backgrounds, next.backgrounds);
     }
 
     #[test]
     fn a_background_takes_only_what_it_may_and_says_why() {
         let bad = |background: Value| {
-            apply(
+            test_apply(
                 &Settings::default(),
                 &json!({ "backgrounds": { "teal": background } }),
             )
@@ -3438,7 +3527,7 @@ mod tests {
             bad(json!({ "dots": [{ "hue": 1, "chroma": 1 }], "grain": -1 }))
                 .contains("grain is from 0 to 1")
         );
-        let error = apply(
+        let error = test_apply(
             &Settings::default(),
             &json!({ "backgrounds": { "Not A Name": lagoon() } }),
         )
@@ -3451,7 +3540,7 @@ mod tests {
 
     #[test]
     fn a_file_keeps_the_backgrounds_that_read_and_sets_the_rest_aside() {
-        let settings = parse(
+        let settings = test_parse(
             r#"{ "backgrounds": { "teal": { "dots": [{ "hue": 30, "chroma": 1 }] }, "rose": { "dots": "pink" } } }"#,
         )
         .unwrap();
@@ -3463,14 +3552,14 @@ mod tests {
         );
         assert_eq!(set_aside.entry, json!({ "dots": "pink" }));
         // Writing the backgrounds again mends the entry it names.
-        let next = apply(
+        let next = test_apply(
             &settings,
             &json!({ "backgrounds": { "teal": lagoon(), "rose": lagoon() } }),
         )
         .unwrap();
         assert!(next.unread_entries.is_empty());
         // A file from before backgrounds has none.
-        assert!(parse(r#"{ "palette": "rose" }"#)
+        assert!(test_parse(r#"{ "palette": "rose" }"#)
             .unwrap()
             .backgrounds
             .is_empty());
@@ -3478,7 +3567,7 @@ mod tests {
 
     #[test]
     fn the_cards_share_is_kept_beside_the_backgrounds_by_palette_or_theme() {
-        let next = apply(
+        let next = test_apply(
             &Settings::default(),
             &json!({
                 "themes": { "dusk": dusk() },
@@ -3492,15 +3581,19 @@ mod tests {
         // The background itself is untouched by it.
         assert_eq!(next.backgrounds["teal"], lagoon());
         let text = serde_json::to_string(&next).unwrap();
-        assert_eq!(parse(&text).unwrap().cards, next.cards);
+        assert_eq!(test_parse(&text).unwrap().cards, next.cards);
         // A file from before has none.
-        assert!(parse(r#"{ "palette": "rose" }"#).unwrap().cards.is_empty());
+        assert!(test_parse(r#"{ "palette": "rose" }"#)
+            .unwrap()
+            .cards
+            .is_empty());
     }
 
     #[test]
     fn a_cards_share_takes_only_what_it_may_and_says_why() {
-        let bad =
-            |cards: Value| apply(&Settings::default(), &json!({ "cards": cards })).unwrap_err();
+        let bad = |cards: Value| {
+            test_apply(&Settings::default(), &json!({ "cards": cards })).unwrap_err()
+        };
         assert!(bad(json!([0.1])).contains("table of shares"));
         assert!(bad(json!({ "teal": 0.3 })).contains("from 0 to 0.25"));
         assert!(bad(json!({ "teal": -0.1 })).contains("from 0 to 0.25"));
@@ -3510,7 +3603,7 @@ mod tests {
 
     #[test]
     fn a_file_keeps_the_cards_shares_that_read_and_sets_the_rest_aside() {
-        let settings = parse(r#"{ "cards": { "teal": 0.2, "rose": 0.9 } }"#).unwrap();
+        let settings = test_parse(r#"{ "cards": { "teal": 0.2, "rose": 0.9 } }"#).unwrap();
         assert_eq!(settings.cards.keys().collect::<Vec<_>>(), ["teal"]);
         let set_aside = &settings.unread_entries[0];
         assert_eq!(
@@ -3518,7 +3611,8 @@ mod tests {
             ("cards", "rose")
         );
         assert_eq!(set_aside.entry, json!(0.9));
-        let next = apply(&settings, &json!({ "cards": { "teal": 0.2, "rose": 0.1 } })).unwrap();
+        let next =
+            test_apply(&settings, &json!({ "cards": { "teal": 0.2, "rose": 0.1 } })).unwrap();
         assert!(next.unread_entries.is_empty());
     }
 
@@ -3533,7 +3627,7 @@ mod tests {
         .unwrap();
         let shares = fields.remove("cards").unwrap();
         fields.insert("cardsFromALaterVersion".into(), shares.clone());
-        let settings = parse(&Value::Object(fields).to_string()).unwrap();
+        let settings = test_parse(&Value::Object(fields).to_string()).unwrap();
         assert_eq!(settings.backgrounds["teal"], lagoon());
         let kept = settings
             .unread_entries
@@ -3545,7 +3639,7 @@ mod tests {
 
     #[test]
     fn a_theme_without_a_label_is_called_by_its_name() {
-        let next = apply(
+        let next = test_apply(
             &Settings::default(),
             &json!({ "themes": { "dusk": { "light": { "accent": "#123456" } } } }),
         )
@@ -3556,7 +3650,7 @@ mod tests {
 
     #[test]
     fn a_file_keeps_the_themes_that_read_and_leaves_out_the_rest() {
-        let settings = parse(
+        let settings = test_parse(
             r##"{
                 "palette": "dusk",
                 "themes": {
@@ -3572,7 +3666,7 @@ mod tests {
             settings.palette, "dusk",
             "the palette is read after the themes"
         );
-        let settings = parse(
+        let settings = test_parse(
             r#"{ "palette": "broken", "themes": { "broken": { "light": { "accent": "red" } } } }"#,
         )
         .unwrap();
@@ -3710,7 +3804,7 @@ mod tests {
                 while !done.load(std::sync::atomic::Ordering::SeqCst) {
                     let text = std::fs::read_to_string(&path).expect("the file is always there");
                     assert!(
-                        parse(&text).is_some(),
+                        test_parse(&text).is_some(),
                         "half a file of {} bytes",
                         text.len()
                     );
@@ -3748,9 +3842,9 @@ mod tests {
     #[test]
     fn the_user_s_styles_are_off_until_turned_on() {
         assert!(!Settings::default().user_styles);
-        let next = apply(&Settings::default(), &json!({ "userStyles": true })).unwrap();
+        let next = test_apply(&Settings::default(), &json!({ "userStyles": true })).unwrap();
         assert!(next.user_styles);
-        assert!(apply(&next, &json!({ "userStyles": "yes" })).is_err());
+        assert!(test_apply(&next, &json!({ "userStyles": "yes" })).is_err());
     }
 
     #[test]
@@ -3760,24 +3854,27 @@ mod tests {
         assert_eq!(defaults.started_compact_at, None);
         // A file from before has neither, and one written before with no
         // choice made holds null for each.
-        let before = parse(r#"{ "chime": true }"#).unwrap();
+        let before = test_parse(r#"{ "chime": true }"#).unwrap();
         assert_eq!(before.own_compact_at, None);
         assert_eq!(before.started_compact_at, None);
-        let nulls = parse(r#"{ "ownCompactAt": null, "startedCompactAt": null }"#).unwrap();
+        let nulls = test_parse(r#"{ "ownCompactAt": null, "startedCompactAt": null }"#).unwrap();
         assert_eq!(nulls.started_compact_at, None);
         assert!(nulls.unread_entries.is_empty());
         // No choice made is written as null, and stays one.
         assert!(render(&defaults).contains(r#""startedCompactAt": null"#));
-        assert_eq!(parse(&render(&defaults)).unwrap().started_compact_at, None);
-        // A figure the user sets is kept.
-        let set = apply(&defaults, &json!({ "startedCompactAt": 200_000 })).unwrap();
         assert_eq!(
-            parse(&render(&set)).unwrap().started_compact_at,
+            test_parse(&render(&defaults)).unwrap().started_compact_at,
+            None
+        );
+        // A figure the user sets is kept.
+        let set = test_apply(&defaults, &json!({ "startedCompactAt": 200_000 })).unwrap();
+        assert_eq!(
+            test_parse(&render(&set)).unwrap().started_compact_at,
             Some(CompactAt::Tokens(200_000))
         );
         // The harness's own limit is a choice of its own, written as "none"
         // and read back as one, never as no choice.
-        let none = apply(
+        let none = test_apply(
             &set,
             &json!({ "ownCompactAt": 400_000, "startedCompactAt": "none" }),
         )
@@ -3786,12 +3883,12 @@ mod tests {
         assert_eq!(none.started_compact_at, Some(CompactAt::Harness));
         let text = render(&none);
         assert!(text.contains(r#""startedCompactAt": "none""#), "{text}");
-        let read = parse(&text).unwrap();
+        let read = test_parse(&text).unwrap();
         assert_eq!(read.own_compact_at, Some(CompactAt::Tokens(400_000)));
         assert_eq!(read.started_compact_at, Some(CompactAt::Harness));
         assert!(read.unread_entries.is_empty());
         // Null takes the choice back.
-        let cleared = apply(&none, &json!({ "startedCompactAt": null })).unwrap();
+        let cleared = test_apply(&none, &json!({ "startedCompactAt": null })).unwrap();
         assert_eq!(cleared.started_compact_at, None);
         // The window is sent each as the file holds it.
         let sent = serde_json::to_value(&none).unwrap();
@@ -3800,7 +3897,7 @@ mod tests {
         // The ends of the range are taken; past them, a fraction, a string
         // other than "none" or another value is not.
         for tokens in [FEWEST_COMPACT_AT, MOST_COMPACT_AT] {
-            assert!(apply(&defaults, &json!({ "ownCompactAt": tokens })).is_ok());
+            assert!(test_apply(&defaults, &json!({ "ownCompactAt": tokens })).is_ok());
         }
         for odd in [
             json!(99_999),
@@ -3811,12 +3908,12 @@ mod tests {
             json!("None"),
             json!(false),
         ] {
-            let refused = apply(&defaults, &json!({ "startedCompactAt": odd })).unwrap_err();
+            let refused = test_apply(&defaults, &json!({ "startedCompactAt": odd })).unwrap_err();
             assert!(refused.contains("100000 to 1000000"), "{refused}");
         }
         // A figure in the file that does not fit is no choice, kept as
         // written.
-        let odd = parse(r#"{ "startedCompactAt": 50000 }"#).unwrap();
+        let odd = test_parse(r#"{ "startedCompactAt": 50000 }"#).unwrap();
         assert_eq!(odd.started_compact_at, None);
         assert_eq!(odd.unread_entries[0].field, "startedCompactAt");
         assert!(render(&odd).contains(r#""startedCompactAt": 50000"#));
@@ -3826,12 +3923,12 @@ mod tests {
     fn word_wrap_is_off_until_turned_on() {
         let defaults = Settings::default();
         assert!(!defaults.word_wrap);
-        let next = apply(&defaults, &json!({ "wordWrap": true })).unwrap();
+        let next = test_apply(&defaults, &json!({ "wordWrap": true })).unwrap();
         assert!(next.word_wrap);
-        assert!(apply(&next, &json!({ "wordWrap": "yes" })).is_err());
-        assert!(parse(r#"{ "wordWrap": true }"#).unwrap().word_wrap);
-        assert!(!parse(r#"{ "chime": true }"#).unwrap().word_wrap);
-        let odd = parse(r#"{ "wordWrap": 1 }"#).unwrap();
+        assert!(test_apply(&next, &json!({ "wordWrap": "yes" })).is_err());
+        assert!(test_parse(r#"{ "wordWrap": true }"#).unwrap().word_wrap);
+        assert!(!test_parse(r#"{ "chime": true }"#).unwrap().word_wrap);
+        let odd = test_parse(r#"{ "wordWrap": 1 }"#).unwrap();
         assert!(!odd.word_wrap);
         assert_eq!(odd.unread_entries[0].field, "wordWrap");
     }
@@ -3840,14 +3937,14 @@ mod tests {
     fn compact_mode_is_off_until_turned_on() {
         let defaults = Settings::default();
         assert!(!defaults.compact);
-        let next = apply(&defaults, &json!({ "compact": true })).unwrap();
+        let next = test_apply(&defaults, &json!({ "compact": true })).unwrap();
         assert!(next.compact);
-        assert!(apply(&next, &json!({ "compact": "yes" })).is_err());
-        assert!(parse(r#"{ "compact": true }"#).unwrap().compact);
+        assert!(test_apply(&next, &json!({ "compact": "yes" })).is_err());
+        assert!(test_parse(r#"{ "compact": true }"#).unwrap().compact);
         // A file from before the setting reads as off, and a value that is
         // not one is set aside and kept as written.
-        assert!(!parse(r#"{ "chime": true }"#).unwrap().compact);
-        let odd = parse(r#"{ "compact": "yes" }"#).unwrap();
+        assert!(!test_parse(r#"{ "chime": true }"#).unwrap().compact);
+        let odd = test_parse(r#"{ "compact": "yes" }"#).unwrap();
         assert!(!odd.compact);
         assert_eq!(odd.unread_entries[0].field, "compact");
     }
@@ -3856,12 +3953,12 @@ mod tests {
     fn going_on_after_a_usage_limit_is_off_until_chosen() {
         let defaults = Settings::default();
         assert!(!defaults.auto_resume);
-        let next = apply(&defaults, &json!({ "autoResume": true })).unwrap();
+        let next = test_apply(&defaults, &json!({ "autoResume": true })).unwrap();
         assert!(next.auto_resume);
-        assert!(apply(&next, &json!({ "autoResume": "yes" })).is_err());
-        assert!(parse(r#"{ "autoResume": true }"#).unwrap().auto_resume);
-        assert!(!parse(r#"{ "chime": true }"#).unwrap().auto_resume);
-        let odd = parse(r#"{ "autoResume": 1 }"#).unwrap();
+        assert!(test_apply(&next, &json!({ "autoResume": "yes" })).is_err());
+        assert!(test_parse(r#"{ "autoResume": true }"#).unwrap().auto_resume);
+        assert!(!test_parse(r#"{ "chime": true }"#).unwrap().auto_resume);
+        let odd = test_parse(r#"{ "autoResume": 1 }"#).unwrap();
         assert!(!odd.auto_resume);
         assert_eq!(odd.unread_entries[0].field, "autoResume");
     }
@@ -3870,7 +3967,7 @@ mod tests {
     fn the_last_choices_are_kept_by_agent_and_a_file_from_before_has_none() {
         let defaults = Settings::default();
         assert!(defaults.last_chosen.is_empty());
-        let next = apply(
+        let next = test_apply(
             &defaults,
             &json!({ "lastChosen": { "claude-code": { "model": "opus", "mode": "acceptEdits" } } }),
         )
@@ -3885,8 +3982,8 @@ mod tests {
             written["lastChosen"],
             json!({ "claude-code": { "model": "opus", "mode": "acceptEdits" } })
         );
-        assert!(apply(&next, &json!({ "lastChosen": { "codex": { "model": 5 } } })).is_err());
-        assert!(apply(&next, &json!({ "lastChosen": ["opus"] })).is_err());
+        assert!(test_apply(&next, &json!({ "lastChosen": { "codex": { "model": 5 } } })).is_err());
+        assert!(test_apply(&next, &json!({ "lastChosen": ["opus"] })).is_err());
         // A mode a new session is not begun in is refused, whoever wrote it.
         for (agent, mode) in [
             ("claude-code", "plan"),
@@ -3895,22 +3992,22 @@ mod tests {
             ("later", "auto"),
         ] {
             assert!(
-                apply(&next, &json!({ "lastChosen": { agent: { "mode": mode } } })).is_err(),
+                test_apply(&next, &json!({ "lastChosen": { agent: { "mode": mode } } })).is_err(),
                 "{agent} {mode}"
             );
         }
         let refused =
-            parse(r#"{ "lastChosen": { "claude-code": { "mode": "bypassPermissions" } } }"#)
+            test_parse(r#"{ "lastChosen": { "claude-code": { "mode": "bypassPermissions" } } }"#)
                 .unwrap();
         assert!(refused.last_chosen.is_empty());
-        assert!(apply(
+        assert!(test_apply(
             &next,
             &json!({ "lastChosen": { "codex": { "mode": "read-only" } } })
         )
         .is_ok());
         // Codex's Auto review is kept as Auto with its reviewer beside it,
         // and both shapes read.
-        let reviewed = apply(
+        let reviewed = test_apply(
             &next,
             &json!({ "lastChosen": { "codex": { "mode": "auto", "reviewer": "auto_review" } } }),
         )
@@ -3923,7 +4020,7 @@ mod tests {
             written["lastChosen"]["codex"],
             json!({ "mode": "auto", "reviewer": "auto_review" })
         );
-        let plain = apply(
+        let plain = test_apply(
             &next,
             &json!({ "lastChosen": { "codex": { "mode": "auto" } } }),
         )
@@ -3939,23 +4036,23 @@ mod tests {
         };
         let mode = written["lastChosen"]["codex"]["mode"].as_str().unwrap();
         assert!(before("codex", mode));
-        assert!(apply(
+        assert!(test_apply(
             &next,
             &json!({ "lastChosen": { "codex": { "mode": "auto-review" } } })
         )
         .is_err());
-        assert!(apply(
+        assert!(test_apply(
             &next,
             &json!({ "lastChosen": { "codex": { "mode": "a\nb" } } })
         )
         .is_err());
         // A file from before has none, and one that does not read is kept
         // as written.
-        assert!(parse(r#"{ "chime": true }"#)
+        assert!(test_parse(r#"{ "chime": true }"#)
             .unwrap()
             .last_chosen
             .is_empty());
-        let unread = parse(r#"{ "lastChosen": "opus" }"#).unwrap();
+        let unread = test_parse(r#"{ "lastChosen": "opus" }"#).unwrap();
         assert!(unread.last_chosen.is_empty());
         assert_eq!(unread.unread_entries[0].field, "lastChosen");
         let written: Value = serde_json::from_str(&render(&unread)).unwrap();
@@ -4013,13 +4110,13 @@ mod tests {
     #[test]
     fn a_file_with_no_teams_is_read_and_written_without_them() {
         let file = before_teams();
-        let read = parse(&file.to_string()).unwrap();
+        let read = test_parse(&file.to_string()).unwrap();
         assert_eq!(read.teams, None);
         let written: Value = serde_json::from_str(&render(&read)).unwrap();
         assert!(written.get("teams").is_none(), "{written}");
         assert_eq!(written["workflows"], file["workflows"]);
         assert_eq!(written["look"], json!("terminal"));
-        assert_eq!(parse(&render(&read)).unwrap(), read);
+        assert_eq!(test_parse(&render(&read)).unwrap(), read);
         assert_eq!(Settings::default().teams, None);
         let fresh: Value = serde_json::from_str(&render(&Settings::default())).unwrap();
         assert!(fresh.get("teams").is_none(), "{fresh}");
@@ -4029,7 +4126,7 @@ mod tests {
     fn a_file_with_teams_keeps_them_as_written() {
         let mut file = before_teams();
         file["teams"] = json!([]);
-        let read = parse(&file.to_string()).unwrap();
+        let read = test_parse(&file.to_string()).unwrap();
         assert_eq!(read.teams, Some(Vec::new()));
         let written: Value = serde_json::from_str(&render(&read)).unwrap();
         assert_eq!(written["teams"], json!([]));
@@ -4058,21 +4155,21 @@ mod tests {
             "members": [{ "agent": "Developer", "count": 2 }, { "agent": "Reviewer" }],
             "gates": [{ "who": "Reviewer", "when": "change", "touches": ["src/**"], "rounds": 4 }],
         });
-        let next = apply(&Settings::default(), &json!({ "teams": [quick.clone()] })).unwrap();
+        let next = test_apply(&Settings::default(), &json!({ "teams": [quick.clone()] })).unwrap();
         assert_eq!(team_names(&next), ["Quick fix"]);
         let written: Value = serde_json::from_str(&render(&next)).unwrap();
         assert_eq!(written["teams"], json!([quick]));
-        assert_eq!(parse(&render(&next)).unwrap(), next);
+        assert_eq!(test_parse(&render(&next)).unwrap(), next);
         // A change that will not do is refused whole.
         let mut wrong = quick.clone();
         wrong["gates"][0]["who"] = json!("Tester");
-        assert!(apply(&next, &json!({ "teams": [wrong] })).is_err());
-        assert!(apply(&next, &json!({ "teams": {} })).is_err());
+        assert!(test_apply(&next, &json!({ "teams": [wrong] })).is_err());
+        assert!(test_apply(&next, &json!({ "teams": {} })).is_err());
         // A field this version does not know survives a round trip.
         let mut later = quick.clone();
         later["goal"] = json!("small fixes");
         later["gates"][0]["letter"] = json!("A");
-        let read = parse(&json!({ "teams": [later.clone()] }).to_string()).unwrap();
+        let read = test_parse(&json!({ "teams": [later.clone()] }).to_string()).unwrap();
         assert!(read.unread_entries.is_empty());
         let written: Value = serde_json::from_str(&render(&read)).unwrap();
         assert_eq!(written["teams"], json!([later]));
@@ -4083,7 +4180,7 @@ mod tests {
         let good = serde_json::to_value(&crate::team::shipped()[1]).unwrap();
         let broken = json!({ "name": "Night", "members": [{ "agent": "Tester" }], "gates": [{ "who": "Nobody", "when": "change" }] });
         let file = json!({ "teams": [broken.clone(), good.clone()] });
-        let read = parse(&file.to_string()).unwrap();
+        let read = test_parse(&file.to_string()).unwrap();
         assert_eq!(team_names(&read), ["Quick fix"]);
         assert_eq!(read.unread_entries.len(), 1);
         assert_eq!(read.unread_entries[0].name, "Night");
@@ -4103,18 +4200,18 @@ mod tests {
         let written: Value = serde_json::from_str(&render(&read)).unwrap();
         assert_eq!(written["teams"], file["teams"]);
         // A save of the teams that read keeps the other where it stood.
-        let saved = apply(&read, &json!({ "teams": [good.clone()] })).unwrap();
+        let saved = test_apply(&read, &json!({ "teams": [good.clone()] })).unwrap();
         let written: Value = serde_json::from_str(&render(&saved)).unwrap();
         assert_eq!(written["teams"], file["teams"]);
         // A team of its name mends it.
         let mut mended = broken.clone();
         mended["gates"][0]["who"] = json!("Tester");
-        let next = apply(&saved, &json!({ "teams": [mended.clone(), good.clone()] })).unwrap();
+        let next = test_apply(&saved, &json!({ "teams": [mended.clone(), good.clone()] })).unwrap();
         assert!(next.unread_entries.is_empty());
         let written: Value = serde_json::from_str(&render(&next)).unwrap();
         assert_eq!(written["teams"], json!([mended, good]));
         // A whole field of another shape is kept as written.
-        let whole = parse(r#"{ "teams": { "Quick fix": {} } }"#).unwrap();
+        let whole = test_parse(r#"{ "teams": { "Quick fix": {} } }"#).unwrap();
         assert_eq!(whole.teams, Some(Vec::new()));
         let written: Value = serde_json::from_str(&render(&whole)).unwrap();
         assert_eq!(written["teams"], json!({ "Quick fix": {} }));
@@ -4130,7 +4227,7 @@ mod tests {
             teams.into_iter().map(|team| team.name).collect()
         };
         // No file, and an untouched install: the shipped teams.
-        assert_eq!(named(Settings::default().teams_in_use()), shipped);
+        assert_eq!(named(Settings::default().test_teams_in_use()), shipped);
         // A file from before teams: its own workflows first, then the
         // shipped teams, made on each read and written nowhere.
         let home = home("teams-in-use");
@@ -4139,24 +4236,27 @@ mod tests {
         std::fs::write(settings_path(&home), file.to_string()).unwrap();
         let store = Store::new(&home, Arc::new(Recorder::default()));
         let read = store.load().settings;
-        let in_use = named(read.teams_in_use());
+        let in_use = named(read.test_teams_in_use());
         assert_eq!(in_use[0], "Careful");
         assert!(
             shipped.iter().all(|name| in_use.contains(name)),
             "{in_use:?}"
         );
         assert_eq!(
-            read.team_named("  careful ").map(|team| team.name),
+            read.test_team_named("  careful ").map(|team| team.name),
             Some("Careful".to_string())
         );
-        assert_eq!(read.team_named("Odd"), None);
+        assert_eq!(read.test_team_named("Odd"), None);
         let after: Value =
             serde_json::from_str(&std::fs::read_to_string(settings_path(&home)).unwrap()).unwrap();
         assert_eq!(after, file);
         // A file with teams has those and no others, none at all included.
         let mut own = file.clone();
         own["teams"] = json!([]);
-        assert!(parse(&own.to_string()).unwrap().teams_in_use().is_empty());
+        assert!(test_parse(&own.to_string())
+            .unwrap()
+            .test_teams_in_use()
+            .is_empty());
     }
 
     #[test]
@@ -4169,24 +4269,27 @@ mod tests {
             "effort": "high",
             "readsOnly": true,
         });
-        let next = apply(&Settings::default(), &json!({ "agents": [agent.clone()] })).unwrap();
+        let next = test_apply(&Settings::default(), &json!({ "agents": [agent.clone()] })).unwrap();
         assert_eq!(next.agents.len(), 1);
         assert_eq!(next.agents[0].title, "Migrations");
         let written: Value = serde_json::from_str(&render(&next)).unwrap();
         assert_eq!(written["agents"], json!([agent]));
-        assert_eq!(parse(&render(&next)).unwrap(), next);
+        assert_eq!(test_parse(&render(&next)).unwrap(), next);
         // A change that will not do is refused whole.
-        assert!(apply(
+        assert!(test_apply(
             &next,
             &json!({ "agents": [{ "title": "Developer", "description": "x" }] })
         )
         .is_err());
-        assert!(apply(&next, &json!({ "agents": {} })).is_err());
-        assert!(parse(r#"{ "chime": true }"#).unwrap().agents.is_empty());
+        assert!(test_apply(&next, &json!({ "agents": {} })).is_err());
+        assert!(test_parse(r#"{ "chime": true }"#)
+            .unwrap()
+            .agents
+            .is_empty());
         // A field this version does not know survives a round trip.
         let mut later = agent.clone();
         later["colour"] = json!("red");
-        let read = parse(&json!({ "agents": [later.clone()] }).to_string()).unwrap();
+        let read = test_parse(&json!({ "agents": [later.clone()] }).to_string()).unwrap();
         assert!(read.unread_entries.is_empty());
         let written: Value = serde_json::from_str(&render(&read)).unwrap();
         assert_eq!(written["agents"], json!([later]));
@@ -4198,7 +4301,7 @@ mod tests {
         let shipped = json!({ "title": "Tester", "description": "Mine." });
         let broken = json!({ "title": "Broken", "description": "Mine.", "model": "opus" });
         let file = json!({ "agents": [shipped.clone(), good.clone(), broken.clone()] });
-        let read = parse(&file.to_string()).unwrap();
+        let read = test_parse(&file.to_string()).unwrap();
         assert_eq!(read.agents.len(), 1);
         assert_eq!(read.agents[0].title, "Migrations");
         let aside: Vec<(&str, Option<usize>)> = read
@@ -4210,7 +4313,7 @@ mod tests {
         assert!(read.unread_entries[0].reason.contains("Chord ships"));
         // A save of the agents that read keeps the others where they stood.
         let added = json!({ "title": "Docs", "description": "Writes docs." });
-        let saved = apply(&read, &json!({ "agents": [good.clone(), added.clone()] })).unwrap();
+        let saved = test_apply(&read, &json!({ "agents": [good.clone(), added.clone()] })).unwrap();
         assert_eq!(saved.unread_entries.len(), 2);
         let written: Value = serde_json::from_str(&render(&saved)).unwrap();
         let titles: Vec<&str> = written["agents"]
@@ -4224,14 +4327,14 @@ mod tests {
         // An agent the change names again takes the place of the one set
         // aside, and a list that is not a list is set aside whole.
         let mended = json!({ "title": "broken", "description": "Mended." });
-        let next = apply(&saved, &json!({ "agents": [good, mended] })).unwrap();
+        let next = test_apply(&saved, &json!({ "agents": [good, mended] })).unwrap();
         assert_eq!(next.unread_entries.len(), 1);
         assert_eq!(next.unread_entries[0].name, "Tester");
-        let whole = parse(r#"{ "agents": { "Tester": {} } }"#).unwrap();
+        let whole = test_parse(r#"{ "agents": { "Tester": {} } }"#).unwrap();
         assert_eq!(whole.unread_entries[0].at, None);
         let written: Value = serde_json::from_str(&render(&whole)).unwrap();
         assert_eq!(written["agents"], json!({ "Tester": {} }));
-        assert!(apply(&whole, &json!({ "agents": [] }))
+        assert!(test_apply(&whole, &json!({ "agents": [] }))
             .unwrap()
             .unread_entries
             .is_empty());
@@ -4241,55 +4344,55 @@ mod tests {
     fn notes_and_agents_are_on_until_switched_off() {
         let defaults = Settings::default();
         assert!(defaults.notes_on && defaults.agents_on);
-        let off = apply(&defaults, &json!({ "notesOn": false, "agentsOn": false })).unwrap();
+        let off = test_apply(&defaults, &json!({ "notesOn": false, "agentsOn": false })).unwrap();
         assert!(!off.notes_on && !off.agents_on);
-        assert!(apply(&off, &json!({ "notesOn": "no" })).is_err());
-        assert!(apply(&off, &json!({ "agentsOn": 0 })).is_err());
-        let read = parse(r#"{ "notesOn": false, "agentsOn": true }"#).unwrap();
+        assert!(test_apply(&off, &json!({ "notesOn": "no" })).is_err());
+        assert!(test_apply(&off, &json!({ "agentsOn": 0 })).is_err());
+        let read = test_parse(r#"{ "notesOn": false, "agentsOn": true }"#).unwrap();
         assert!(!read.notes_on && read.agents_on);
         // A file from before the switches reads as both on, and a value
         // that is not true or false is set aside, leaving the switch on.
-        let before = parse(r#"{ "chime": true }"#).unwrap();
+        let before = test_parse(r#"{ "chime": true }"#).unwrap();
         assert!(before.notes_on && before.agents_on);
-        let odd = parse(r#"{ "agentsOn": "off" }"#).unwrap();
+        let odd = test_parse(r#"{ "agentsOn": "off" }"#).unwrap();
         assert!(odd.agents_on);
         assert_eq!(odd.unread_entries.len(), 1);
         // Written and read back, they stay as they were.
         let text = serde_json::to_string(&off).unwrap();
         assert!(text.contains(r#""notesOn":false"#) && text.contains(r#""agentsOn":false"#));
-        let back = parse(&text).unwrap();
+        let back = test_parse(&text).unwrap();
         assert!(!back.notes_on && !back.agents_on);
     }
 
     #[test]
     fn the_switches_read_from_home_are_on_without_a_file_that_reads() {
         let home = crate::scratch::Scratch::new("switches");
-        assert!(notes_on(home.path()) && agents_on(home.path()));
+        assert!(test_notes_on(home.path()) && test_agents_on(home.path()));
         std::fs::create_dir_all(settings_path(home.path()).parent().unwrap()).unwrap();
         std::fs::write(settings_path(home.path()), "{ cut sh").unwrap();
-        assert!(notes_on(home.path()) && agents_on(home.path()));
+        assert!(test_notes_on(home.path()) && test_agents_on(home.path()));
         std::fs::write(
             settings_path(home.path()),
             r#"{ "notesOn": false, "agentsOn": false }"#,
         )
         .unwrap();
-        assert!(!notes_on(home.path()) && !agents_on(home.path()));
+        assert!(!test_notes_on(home.path()) && !test_agents_on(home.path()));
     }
 
     #[test]
     fn every_start_is_asked_only_once_turned_on() {
         let defaults = Settings::default();
         assert!(!defaults.ask_every_start);
-        let next = apply(&defaults, &json!({ "askEveryStart": true })).unwrap();
+        let next = test_apply(&defaults, &json!({ "askEveryStart": true })).unwrap();
         assert!(next.ask_every_start);
-        assert!(apply(&next, &json!({ "askEveryStart": "yes" })).is_err());
+        assert!(test_apply(&next, &json!({ "askEveryStart": "yes" })).is_err());
         assert!(
-            parse(r#"{ "askEveryStart": true }"#)
+            test_parse(r#"{ "askEveryStart": true }"#)
                 .unwrap()
                 .ask_every_start
         );
         // A file from before the setting reads as off.
-        assert!(!parse(r#"{ "chime": true }"#).unwrap().ask_every_start);
+        assert!(!test_parse(r#"{ "chime": true }"#).unwrap().ask_every_start);
     }
 
     #[test]
@@ -4297,12 +4400,13 @@ mod tests {
         let defaults = Settings::default();
         assert!(defaults.notifications);
         assert!(!defaults.chime);
-        let next = apply(&defaults, &json!({ "notifications": false, "chime": true })).unwrap();
+        let next =
+            test_apply(&defaults, &json!({ "notifications": false, "chime": true })).unwrap();
         assert!(!next.notifications);
         assert!(next.chime);
-        assert!(apply(&next, &json!({ "chime": "loud" })).is_err());
-        assert!(apply(&next, &json!({ "notifications": 1 })).is_err());
-        let read = parse(r#"{ "chime": true }"#).unwrap();
+        assert!(test_apply(&next, &json!({ "chime": "loud" })).is_err());
+        assert!(test_apply(&next, &json!({ "notifications": 1 })).is_err());
+        let read = test_parse(r#"{ "chime": true }"#).unwrap();
         assert!(read.notifications && read.chime);
     }
 
@@ -5022,8 +5126,8 @@ mod tests {
 
     #[test]
     fn a_harness_s_kept_modes_come_from_its_description() {
-        use crate::adapter::{harnesses, MADE_UP_HARNESS};
-        let mut described = harnesses();
+        use crate::adapter::MADE_UP_HARNESS;
+        let mut described = crate::adapter::Registry::default().harnesses();
         described.push(MADE_UP_HARNESS);
         let kept = |agent: &str, mode: &str| {
             last_chosen_among(&described, &json!({ agent: { "mode": mode } })).is_ok()
@@ -5059,7 +5163,7 @@ mod tests {
             assert!(!kept(agent, mode), "{agent} {mode}");
         }
         // A harness not described keeps nothing.
-        assert!(last_chosen(&json!({ "gemini": { "mode": "default" } })).is_err());
+        assert!(test_last_chosen(&json!({ "gemini": { "mode": "default" } })).is_err());
     }
 
     /// The directory an account names for a harness, as the core reads it.
@@ -5073,7 +5177,8 @@ mod tests {
         let mut out = String::new();
         for (name, account) in &settings.accounts.list {
             out.push_str(name);
-            for harness in crate::adapter::harnesses()
+            for harness in crate::adapter::Registry::default()
+                .harnesses()
                 .into_iter()
                 .filter(|harness| harness.takes_account_dir())
             {
@@ -5129,7 +5234,7 @@ mod tests {
             store.set(&json!({ "accounts": accounts })).unwrap();
             let text = std::fs::read_to_string(store.path()).unwrap();
             out.push_str(&format!("== {case}\n{text}-- read back\n"));
-            out.push_str(&accounts_read(&parse(&text).unwrap()));
+            out.push_str(&accounts_read(&test_parse(&text).unwrap()));
         }
         assert_eq!(out, include_str!("../fixtures/accounts/written.txt"));
     }
@@ -5138,7 +5243,7 @@ mod tests {
     /// it names, and nothing set aside.
     #[test]
     fn a_file_beta_14_wrote_reads_with_its_accounts_as_pinned() {
-        let read = parse(include_str!("../fixtures/accounts/beta-14.json")).unwrap();
+        let read = test_parse(include_str!("../fixtures/accounts/beta-14.json")).unwrap();
         assert!(read.unread_entries.is_empty(), "{:?}", read.unread_entries);
         assert_eq!(
             accounts_read(&read),
@@ -5167,7 +5272,7 @@ mod tests {
     /// left out, reads with the same accounts and directories.
     #[test]
     fn a_file_an_earlier_version_wrote_reads_with_its_directories() {
-        let read = parse(
+        let read = test_parse(
             r#"{ "accounts": { "list": {
                 "Claude": { "claude": "~/.claude-work" },
                 "Codex": { "codex": "~/.codex-work" },
@@ -5246,7 +5351,7 @@ mod tests {
                 ("gemini", "~/.gemini-work")
             ])
         );
-        assert_eq!(parse(&render(&read)).unwrap().accounts, read.accounts);
+        assert_eq!(test_parse(&render(&read)).unwrap().accounts, read.accounts);
         store.set(&json!({ "palette": "amber" })).unwrap();
         let file: Value =
             serde_json::from_str(&std::fs::read_to_string(store.path()).unwrap()).unwrap();
@@ -5430,7 +5535,7 @@ mod tests {
     /// core describes, and the account is set aside as it was written.
     #[test]
     fn an_account_that_does_not_read_says_what_it_holds() {
-        let read = parse(
+        let read = test_parse(
             r#"{ "accounts": { "list": {
                 "Work": { "claude": 3 },
                 "Lab": { "directories": { "gemini": "" } }

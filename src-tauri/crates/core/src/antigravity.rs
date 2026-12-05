@@ -545,19 +545,27 @@ impl Antigravity {
 }
 
 impl Harness for Antigravity {
-    fn describe(&self) -> &'static Description {
+    fn describe(&self) -> &Description {
         &ANTIGRAVITY_HARNESS
+    }
+
+    fn describe_at(&self, home: Option<&Path>) -> Description {
+        let mut description = self.describe().clone();
+        if let Some(home) = home {
+            description.modes = modes_for(user_tool_permission(home)).into();
+        }
+        description
     }
 
     fn detect(&self, vars: &HashMap<String, String>) -> Option<PathBuf> {
         find_on_path(vars, &self.describe().binary)
     }
 
-    fn installer(&self) -> Option<&'static dyn crate::installer::Installer> {
+    fn installer(&self) -> Option<&dyn crate::installer::Installer> {
         Some(&ANTIGRAVITY_INSTALLER)
     }
 
-    fn integrated(&self) -> Option<&'static dyn crate::integrated::Protocol> {
+    fn integrated(&self) -> Option<&dyn crate::integrated::Protocol> {
         Some(&crate::acp_profiles::ANTIGRAVITY_ACP)
     }
 
@@ -633,15 +641,15 @@ impl Harness for Antigravity {
         Some(crate::antigravity_pty::watch(ctx))
     }
 
-    fn records(&self) -> Option<&'static dyn crate::records::Records> {
+    fn records(&self) -> Option<&dyn crate::records::Records> {
         Some(&crate::records::ANTIGRAVITY_RECORDS)
     }
 
-    fn agents(&self) -> Option<&'static dyn crate::agents::Agents> {
+    fn agents(&self) -> Option<&dyn crate::agents::Agents> {
         Some(&crate::agents::ANTIGRAVITY_AGENTS)
     }
 
-    fn limits(&self) -> Option<&'static dyn crate::limits::Reader> {
+    fn limits(&self) -> Option<&dyn crate::limits::Reader> {
         Some(&crate::limits::ANTIGRAVITY_LIMITS)
     }
 }

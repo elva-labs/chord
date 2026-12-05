@@ -149,7 +149,7 @@ fn the_first_team_laid_keeps_the_teams_shown_before() {
     let world = World::new();
     let (a, b) = two(&world);
     let shown: Vec<String> = Settings::default()
-        .teams_in_use()
+        .teams_in_use(crate::adapter::test_registry())
         .into_iter()
         .map(|team| team.name)
         .collect();
