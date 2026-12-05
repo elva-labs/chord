@@ -3,10 +3,10 @@ use serde_json::{json, Value};
 use super::derive::{hkdf32, wrap_key_latest, wrap_key_older, WRAP_LATEST_INFO, WRAP_OLDER_INFO};
 use super::device::{self, certify, verify_certificate, DeviceKeys, DeviceSecrets};
 use super::envelope::{
-    self, content_key, epoch_of, open_asset, open_label, open_record, open_segment, pad_label,
-    pad_record, padme, seal_asset_with, seal_compressed_segment_with, seal_label_with,
-    seal_record_with, seal_segment_with, segment_sha256, transcript_head, unpad_label,
-    unpad_record, RecordPlace, SegmentPlace, MAX_ARCHIVE,
+    self, content_key, epoch_of, open_asset, open_label, open_record, open_segment, open_tombstone,
+    pad_label, pad_record, padme, seal_asset_with, seal_compressed_segment_with, seal_label_with,
+    seal_record_with, seal_segment_with, seal_tombstone_with, segment_sha256, transcript_head,
+    unpad_label, unpad_record, RecordPlace, SegmentPlace, MAX_ARCHIVE,
 };
 use super::hybrid::verify_hybrid;
 use super::key::{AccountKey, KeyTextError};
@@ -690,6 +690,77 @@ fn records_round_trip_and_refuse_tampering() {
     assert_eq!(
         open_record(&keys, &bad, &sealed).unwrap_err(),
         Error::Name("record id")
+    );
+}
+
+#[test]
+fn tombstones_round_trip_and_bind_their_place() {
+    let keys = test_keys();
+    let acct = account();
+    let place = record_place(&acct);
+    let json = br#"{"t":"0001764316800000-0003"}"#;
+    let sealed = envelope::seal_tombstone(&keys, &place, json).unwrap();
+    assert_eq!(epoch_of(&sealed).unwrap(), 2);
+    assert_eq!(sealed.len(), 29 + padme(json.len() + 1) + 16);
+    assert_eq!(open_tombstone(&keys, &place, &sealed).unwrap(), json);
+
+    flip_each_bit(&sealed, |changed| {
+        assert!(open_tombstone(&keys, &place, changed).is_err());
+    });
+    let other_acct = id(0xa1);
+    let places = [
+        RecordPlace {
+            account: &other_acct,
+            ..place
+        },
+        RecordPlace {
+            kind: "session",
+            ..place
+        },
+        RecordPlace {
+            id: "proj_2",
+            ..place
+        },
+        RecordPlace {
+            version: 5,
+            ..place
+        },
+        RecordPlace { schema: 2, ..place },
+    ];
+    for wrong in places {
+        assert_eq!(
+            open_tombstone(&keys, &wrong, &sealed).unwrap_err(),
+            Error::Open
+        );
+    }
+    let mut rewritten = sealed.clone();
+    rewritten[1..5].copy_from_slice(&9u32.to_be_bytes());
+    assert_eq!(
+        open_tombstone(&keys, &place, &rewritten).unwrap_err(),
+        Error::UnknownEpoch(9)
+    );
+    let bad = RecordPlace { id: "a/b", ..place };
+    assert_eq!(
+        envelope::seal_tombstone(&keys, &bad, json).unwrap_err(),
+        Error::Name("record id")
+    );
+}
+
+#[test]
+fn a_record_never_opens_as_a_tombstone_nor_a_tombstone_as_a_record() {
+    let keys = test_keys();
+    let acct = account();
+    let place = record_place(&acct);
+    let json = br#"{"t":"0001764316800000-0003"}"#;
+    let record = envelope::seal_record(&keys, &place, json).unwrap();
+    assert_eq!(
+        open_tombstone(&keys, &place, &record).unwrap_err(),
+        Error::Open
+    );
+    let tombstone = envelope::seal_tombstone(&keys, &place, json).unwrap();
+    assert_eq!(
+        open_record(&keys, &place, &tombstone).unwrap_err(),
+        Error::Open
     );
 }
 
@@ -1797,6 +1868,9 @@ fn computed_vectors() -> Value {
     let place = record_place(&acct);
     let json = br#"{"name":"chord"}"#;
     let record = seal_record_with(&mut Fixed::new(&nonce), &keys, &place, json).unwrap();
+    let tombstone_json = br#"{"t":"0001764316800000-0003"}"#;
+    let tombstone =
+        seal_tombstone_with(&mut Fixed::new(&nonce), &keys, &place, tombstone_json).unwrap();
     let label = seal_label_with(
         &mut Fixed::new(&nonce),
         &keys,
@@ -1992,6 +2066,14 @@ fn computed_vectors() -> Value {
                 "content_key": h(*content_key(keys.latest(), &acct, b"chord record v1 project")),
                 "envelope": h(&record),
             },
+            "tombstone": {
+                "kind": place.kind,
+                "id": place.id,
+                "version": place.version,
+                "schema": place.schema,
+                "json": h(tombstone_json),
+                "envelope": h(&tombstone),
+            },
             "label": {
                 "device": h(id(0xd1).as_bytes()),
                 "name": "Studio Mac",
@@ -2121,6 +2203,11 @@ fn pinned_vectors_open() {
     assert_eq!(
         open_record(&keys, &record_place(&acct), &record).unwrap(),
         get(&["envelope", "record", "json"])
+    );
+    let tombstone = get(&["envelope", "tombstone", "envelope"]);
+    assert_eq!(
+        open_tombstone(&keys, &record_place(&acct), &tombstone).unwrap(),
+        get(&["envelope", "tombstone", "json"])
     );
     let key = AccountKey::from_bytes(&mut arr(&hex::encode(get(&["account_key", "bytes"]))));
     let ring = super::wire::Keyring {

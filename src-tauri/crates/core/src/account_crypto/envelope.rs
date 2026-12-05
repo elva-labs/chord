@@ -103,6 +103,13 @@ enum Content<'a> {
         version: u64,
         schema: u32,
     },
+    /// A record's deletion, under the record's own content key.
+    Tombstone {
+        kind: &'a str,
+        id: &'a str,
+        version: u64,
+        schema: u32,
+    },
     Label {
         device: &'a Id,
     },
@@ -119,7 +126,7 @@ enum Content<'a> {
 impl Content<'_> {
     fn info(&self) -> Vec<u8> {
         match self {
-            Content::Record { kind, .. } => ByteString::default()
+            Content::Record { kind, .. } | Content::Tombstone { kind, .. } => ByteString::default()
                 .raw(b"chord record v1 ")
                 .raw(kind.as_bytes()),
             Content::Label { .. } => ByteString::default().raw(b"chord device label v1"),
@@ -140,6 +147,19 @@ impl Content<'_> {
                 schema,
             } => ByteString::default()
                 .lp(b"chord record v1")
+                .lp(account)
+                .lp(kind.as_bytes())
+                .lp(id.as_bytes())
+                .u64(*version)
+                .u32(epoch)
+                .u32(*schema),
+            Content::Tombstone {
+                kind,
+                id,
+                version,
+                schema,
+            } => ByteString::default()
+                .lp(b"chord tombstone v1")
                 .lp(account)
                 .lp(kind.as_bytes())
                 .lp(id.as_bytes())
@@ -168,7 +188,7 @@ impl Content<'_> {
     }
 
     fn check_names(&self) -> Result<(), Error> {
-        if let Content::Record { kind, id, .. } = self {
+        if let Content::Record { kind, id, .. } | Content::Tombstone { kind, id, .. } = self {
             if !is_valid_kind(kind) {
                 return Err(Error::Name("kind"));
             }
@@ -238,6 +258,15 @@ impl<'a> RecordPlace<'a> {
             schema: self.schema,
         }
     }
+
+    fn tombstone(&self) -> Content<'a> {
+        Content::Tombstone {
+            kind: self.kind,
+            id: self.id,
+            version: self.version,
+            schema: self.schema,
+        }
+    }
 }
 
 /// Seals a record's JSON under the newest epoch, padded to its Padmé length.
@@ -266,6 +295,38 @@ pub fn open_record(
     envelope: &[u8],
 ) -> Result<Vec<u8>, Error> {
     let padded = open_content(keys, place.account, &place.content(), envelope)?;
+    unpad_record(&padded).map(<[u8]>::to_vec)
+}
+
+/// Seals a record's tombstone JSON under the newest epoch, with the
+/// record's content key, bound to `place`: the deleted record's version
+/// and the tombstone's schema. Padded as a record is.
+pub fn seal_tombstone(
+    keys: &EpochKeys,
+    place: &RecordPlace<'_>,
+    json: &[u8],
+) -> Result<Vec<u8>, Error> {
+    seal_tombstone_with(&mut rng::os(), keys, place, json)
+}
+
+pub(crate) fn seal_tombstone_with(
+    rng: &mut impl CryptoRng,
+    keys: &EpochKeys,
+    place: &RecordPlace<'_>,
+    json: &[u8],
+) -> Result<Vec<u8>, Error> {
+    let padded = pad_record(json);
+    seal_content(rng, keys, place.account, &place.tombstone(), &padded)
+}
+
+/// Opens a record's tombstone and strips its padding. A record's body
+/// never opens as a tombstone, nor a tombstone as a body.
+pub fn open_tombstone(
+    keys: &EpochKeys,
+    place: &RecordPlace<'_>,
+    envelope: &[u8],
+) -> Result<Vec<u8>, Error> {
+    let padded = open_content(keys, place.account, &place.tombstone(), envelope)?;
     unpad_record(&padded).map(<[u8]>::to_vec)
 }
 
