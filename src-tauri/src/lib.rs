@@ -2559,6 +2559,33 @@ async fn account_sign_out(core: State<'_, Arc<Core>>) -> Result<Value, String> {
     blocking(move || value(core.account()?.sign_out()?)).await
 }
 
+/// Signs every machine on the account out, this one too.
+#[tauri::command]
+async fn account_sign_out_everywhere(core: State<'_, Arc<Core>>) -> Result<Value, String> {
+    let core = Arc::clone(&core);
+    blocking(move || value(core.account()?.sign_out_everywhere()?)).await
+}
+
+/// Deletes the account, after a sign-in through GitHub again, opened in
+/// the user's browser, shows the user is `login`.
+#[tauri::command]
+async fn account_delete(
+    app: AppHandle,
+    core: State<'_, Arc<Core>>,
+    login: String,
+) -> Result<Value, String> {
+    use tauri_plugin_opener::OpenerExt;
+    let core = Arc::clone(&core);
+    blocking(move || {
+        value(core.account()?.delete_account(&login, |link| {
+            if let Err(error) = app.opener().open_url(link, None::<&str>) {
+                eprintln!("account delete sign-in: {error}");
+            }
+        })?)
+    })
+    .await
+}
+
 #[tauri::command]
 async fn account_machines(core: State<'_, Arc<Core>>) -> Result<Value, String> {
     let core = Arc::clone(&core);
@@ -3326,6 +3353,8 @@ pub fn run() {
             account_sign_in,
             account_sign_in_cancel,
             account_sign_out,
+            account_sign_out_everywhere,
+            account_delete,
             account_machines,
             account_machine_remove,
             account_switch,
