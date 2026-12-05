@@ -43,10 +43,12 @@
 
   let rows = $derived(waitingRows(chordAccount.overview.waiting, chordAccount.answered));
   let open = $state<string | null>(null);
+  let removing = $state<string | null>(null);
   let kept = $derived(keptRows(chordAccount.overview.kept, chordAccount.keptAnswered));
   let left = $derived(
     rows.filter((row) => row.answered === null).length + kept.filter((row) => row.answered === null).length,
   );
+  let keptLeft = $derived(kept.some((row) => row.answered === null));
   let changesLeft = $derived(rows.some((row) => row.answered === null));
   let list = $state<HTMLElement | null>(null);
 
@@ -77,8 +79,9 @@
   async function answerKeptRow(key: string, item: AccountKeptCopy, remove: boolean) {
     const at = kept.findIndex((row) => row.key === key);
     if (!(await answerKept(item, remove))) return;
+    removing = null;
     const next = kept.slice(at + 1).find((row) => row.answered === null) ?? kept.find((row) => row.answered === null);
-    if (next !== undefined) void focusIn(next.key, "kept-remove");
+    if (next !== undefined) void focusIn(next.key, "kept-write-back");
   }
 
   async function undo(key: string, done: AnsweredChange) {
@@ -93,8 +96,8 @@
 {#if rows.length > 0 || kept.length > 0}
   <div class="s-grp" data-testid="account-waiting">
     <div class="s-head">
-      <h3 class="s-title">Waiting for your yes</h3>
-      <span class="s-hint">From your other machines</span>
+      <h3 class="s-title">{keptLeft ? "Waiting for your answer" : "Waiting for your yes"}</h3>
+      <span class="s-hint">{keptLeft ? "Changes and copies kept here" : "From your other machines"}</span>
     </div>
     <div class="s-card" bind:this={list}>
       {#each rows as row (row.key)}
@@ -242,12 +245,13 @@
                 <small data-testid="kept-line">{keptLine(item, now)}</small>
               </span>
               <div class="s-ctl">
-                <button
-                  class="s-btn"
-                  disabled={chordAccount.answering !== null}
-                  onclick={() => void answerKeptRow(row.key, item, true)}
-                  data-testid="kept-remove">Remove here too</button
-                >
+                {#if removing === row.key}
+                  <span class="note">Remove the only copy left?</span>
+                  <button class="s-btn" onclick={() => { removing = null; void focusIn(row.key, "kept-remove"); }} data-testid="kept-cancel">Cancel</button>
+                  <button class="s-btn" disabled={chordAccount.answering !== null} onclick={() => void answerKeptRow(row.key, item, true)} data-testid="kept-confirm">Remove here too</button>
+                {:else}
+                  <button class="s-btn" disabled={chordAccount.answering !== null} onclick={() => { removing = row.key; void focusIn(row.key, "kept-cancel"); }} data-testid="kept-remove">Remove here too</button>
+                {/if}
                 <button
                   class="s-btn"
                   disabled={chordAccount.answering !== null}
@@ -264,6 +268,9 @@
     <p class="s-after" data-testid="waiting-after">
       {#if left === 0}
         All answered. This list goes away when you close Settings.
+      {:else if changesLeft && keptLeft}
+        Changes wait for your yes. Copies gone from your account stay here until you choose.
+        Themes, key chords and preferences follow without asking.
       {:else if changesLeft}
         Until you say yes, this machine keeps what it had. Themes, key chords and preferences follow without asking.
       {:else}

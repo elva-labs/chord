@@ -224,7 +224,7 @@ describe("kept here, gone from the account", () => {
       row.getAttribute("data-testid"),
     );
     expect(order).toEqual(["waiting-row", "waiting-row", "kept-row", "kept-row"]);
-    expect(screen.getByTestId("waiting-after")).toHaveTextContent("Until you say yes");
+    expect(screen.getByTestId("waiting-after")).toHaveTextContent("Copies gone from your account stay here until you choose.");
   });
 
   it("removes one here, writes one back, and says what was done until the settings close", async () => {
@@ -233,9 +233,15 @@ describe("kept here, gone from the account", () => {
     const view = render(Settings);
     expect(screen.getByTestId("settings-tab-count")).toHaveTextContent("2");
     await fireEvent.click(within(screen.getAllByTestId("kept-row")[0]).getByTestId("kept-remove"));
+    expect(calls).toEqual([]);
+    expect(document.activeElement).toBe(screen.getByTestId("kept-cancel"));
+    await fireEvent.click(screen.getByTestId("kept-cancel"));
+    expect(calls).toEqual([]);
+    await fireEvent.click(within(screen.getAllByTestId("kept-row")[0]).getByTestId("kept-remove"));
+    await fireEvent.click(screen.getByTestId("kept-confirm"));
     const removed = await screen.findByTestId("kept-answered");
     expect(removed).toHaveTextContent("Dusk is removed here");
-    expect(document.activeElement).toBe(within(screen.getByTestId("kept-row")).getByTestId("kept-remove"));
+    expect(document.activeElement).toBe(within(screen.getByTestId("kept-row")).getByTestId("kept-write-back"));
     await fireEvent.click(screen.getByTestId("kept-write-back"));
     const answered = await screen.findAllByTestId("kept-answered");
     expect(answered.map((row) => row.textContent?.trim())).toEqual(["Dusk is removed here", "Scout is back in your account"]);
@@ -253,6 +259,7 @@ describe("kept here, gone from the account", () => {
     adoptOverview(signedIn({ kept: [{ kind: "theme", id: "fails", name: "Dusk", at: Date.now() }] }));
     render(ChordAccountTab);
     await fireEvent.click(screen.getByTestId("kept-remove"));
+    await fireEvent.click(screen.getByTestId("kept-confirm"));
     const error = await screen.findByTestId("kept-error");
     expect(error).toHaveTextContent("It could not be removed here.");
     expect(screen.getByTestId("kept-row")).toBeInTheDocument();

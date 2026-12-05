@@ -409,7 +409,9 @@ describe("what the mark and the pages say", () => {
       body: "Something you have here is gone from your account. Remove it here too, or write it back.",
     });
     const both = signedIn({ waiting: [waiting("a")], kept: [kept, { ...kept, id: "u" }] });
-    expect(said(both, NOW)).toMatchObject({ words: "3 to approve", line: "3 changes wait for your approval" });
+    expect(said(both, NOW)).toMatchObject({ words: "3 to answer", line: "3 things wait for your answer" });
+    expect(said(both, NOW).body).toContain("gone from your account");
+    expect(said(both, NOW).body).toContain("until you approve");
   });
 
   it("offers the update for a part a newer Chord saved", () => {

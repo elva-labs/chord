@@ -734,7 +734,7 @@ export function said(overview: AccountOverview, now: number): AccountSaid {
       tone: "accent",
       words: countLabel(overview, count),
       line:
-        overview.waiting.length === 0
+        overview.kept.length > 0
           ? count === 1
             ? "1 thing waits for your answer"
             : `${count} things wait for your answer`
@@ -742,7 +742,7 @@ export function said(overview: AccountOverview, now: number): AccountSaid {
             ? "1 change waits for your approval"
             : `${count} changes wait for your approval`,
       icon: "info",
-      body: overview.waiting.length === 0 ? keptWords(overview.kept) : waitingWords(overview.waiting),
+      body: [overview.waiting.length > 0 ? waitingWords(overview.waiting) : null, overview.kept.length > 0 ? keptWords(overview.kept) : null].filter(Boolean).join(" "),
       action: "review",
     };
   if (reason === "offline")
@@ -810,9 +810,9 @@ export function countWords(overview: AccountOverview, told: AccountSaid): string
 }
 
 /** The count of what waits, in a word or two: changes to approve, or
-    only kept things to answer. */
+    things to answer when copies are kept. */
 function countLabel(overview: AccountOverview, count: number): string {
-  return overview.waiting.length === 0 ? `${count} to answer` : `${count} to approve`;
+  return overview.kept.length > 0 ? `${count} to answer` : `${count} to approve`;
 }
 
 /** The key of a change in the list: its kind and its record. */
