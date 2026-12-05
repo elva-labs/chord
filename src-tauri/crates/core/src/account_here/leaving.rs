@@ -9,6 +9,12 @@
 //! outcome is not known, nothing is changed here, and the sync goes on;
 //! asking again is safe, as each request may be made twice.
 //!
+//! Only `signed_out` says every machine was signed out. `device_revoked`
+//! says this machine was removed by another, and a refused refresh is
+//! given for a removed machine as well, so neither says it went through.
+//! The access token is renewed before asking, so that the read after a
+//! lost answer reaches the account with a token it can judge.
+//!
 //! Signed out everywhere, this machine drops its tokens and device keys,
 //! as a machine told so by the account does, and keeps the account key,
 //! so signing in again needs no approval. Deleted, it is signed out as
@@ -23,7 +29,6 @@
 //! lost answer does not go through the browser again.
 
 use serde::Serialize;
-use zeroize::Zeroizing;
 
 use super::{stop_apart, AccountHere, Inner, Slot};
 use crate::account_api::{self, Api};
@@ -39,8 +44,13 @@ pub const FRESH_FOR_MS: u64 = 9 * 60 * 1_000;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(tag = "outcome", rename_all = "camelCase")]
 pub enum Everywhere {
-    /// Every machine is signed out, this one too.
-    SignedOut,
+    /// Every machine is signed out, this one too. `cleared` says this
+    /// machine's sign-in was removed from its keychain.
+    SignedOut { cleared: bool },
+    /// This machine was removed from the account by another, so it could
+    /// not sign the others out. It is signed out, and must sign in again
+    /// first.
+    Removed,
     /// No answer came, and the account could not be read to tell whether
     /// it went through. Nothing changed here.
     Unknown,
@@ -51,7 +61,9 @@ pub enum Everywhere {
 #[serde(tag = "outcome", rename_all = "camelCase")]
 pub enum Deleted {
     /// The account is deleted, and this machine is signed out of it.
-    Deleted,
+    /// `cleared` says the account's key and records were removed from
+    /// this machine's keychain.
+    Deleted { cleared: bool },
     /// The sign-in in the browser was cancelled. Nothing was deleted.
     Cancelled,
     /// The sign-in was by another GitHub account than the one typed, or
@@ -68,7 +80,7 @@ pub enum Deleted {
 pub(super) struct Fresh {
     account: Id,
     login: String,
-    /// When it was made, in milliseconds.
+    /// When the user signed in at the issuer, in milliseconds.
     at: u64,
 }
 
@@ -95,12 +107,14 @@ fn no_answer(error: &account_api::Error) -> bool {
 /// Whether the account refusing this machine with `error` means every
 /// machine was signed out.
 fn signed_out_everywhere(error: &account_api::Error) -> bool {
-    matches!(
-        error,
-        account_api::Error::SignedOutEverywhere
-            | account_api::Error::DeviceRemoved
-            | account_api::Error::SignedOut
-    )
+    *error == account_api::Error::SignedOutEverywhere
+}
+
+/// Whether `error` leaves a sign out everywhere unsettled: a refused
+/// refresh is given for a machine signed out everywhere and for a removed
+/// one alike.
+fn unsettled_everywhere(error: &account_api::Error) -> bool {
+    no_answer(error) || *error == account_api::Error::SignedOut
 }
 
 /// Whether the account refusing this machine with `error` means it no
@@ -113,11 +127,13 @@ fn account_gone(error: &account_api::Error) -> bool {
 }
 
 /// Settles what `asked` came to: done when it or the account read after
-/// it says `done`, not done on any other refusal or a read that works.
+/// it says `done`, not known when both leave it `unsettled`, and not done
+/// on any other refusal or a read that works.
 fn settle(
     api: &Api,
     asked: Result<(), account_api::Error>,
     done: fn(&account_api::Error) -> bool,
+    unsettled: fn(&account_api::Error) -> bool,
 ) -> Settled {
     let error = match asked {
         Ok(()) => return Settled::Done,
@@ -126,13 +142,13 @@ fn settle(
     if done(&error) {
         return Settled::Done;
     }
-    if !no_answer(&error) {
+    if !unsettled(&error) {
         return Settled::NotDone(error);
     }
     match api.account() {
         Ok(_) => Settled::NotDone(error),
         Err(read) if done(&read) => Settled::Done,
-        Err(read) if no_answer(&read) => Settled::Unknown,
+        Err(read) if unsettled(&read) => Settled::Unknown,
         Err(read) => Settled::NotDone(read),
     }
 }
@@ -170,7 +186,15 @@ impl Inner {
         let account = self.account()?;
         let api = wiring.api()?;
         self.stop_runner();
-        let settled = settle(&api, api.sign_out_everywhere(), signed_out_everywhere);
+        let settled = match wiring.client.access_token() {
+            Ok(_) => settle(
+                &api,
+                api.sign_out_everywhere(),
+                signed_out_everywhere,
+                unsettled_everywhere,
+            ),
+            Err(error) => Settled::NotDone(error.into()),
+        };
         let answer = match settled {
             Settled::Done => {
                 let dropped = wiring.store.update(&account, |record| {
@@ -183,10 +207,15 @@ impl Inner {
                     slot.everywhere_here = true;
                     slot.fresh = None;
                 }
-                let read = self.read();
-                dropped.map_err(|error| error.to_string())?;
-                read?;
-                Ok(Everywhere::SignedOut)
+                let _ = self.read();
+                Ok(Everywhere::SignedOut {
+                    cleared: dropped.is_ok(),
+                })
+            }
+            Settled::NotDone(account_api::Error::DeviceRemoved) => {
+                self.slot().ended = Some(sync::Error::Api(account_api::Error::DeviceRemoved));
+                let _ = self.read();
+                Ok(Everywhere::Removed)
             }
             Settled::NotDone(error) => {
                 let _ = self.resume_held();
@@ -241,13 +270,15 @@ impl Inner {
             slot.signing_in = Some(cancel.clone());
         }
         self.poke();
+        // The hint keeps the device id only while it has not expired, so
+        // the token is renewed first. Without one the issuer gives a new
+        // device id, which the machine registers again.
         let options = SignInOptions {
             max_age: Some(0),
-            device_token: held.as_ref().and_then(|record| {
-                record
-                    .tokens()
-                    .map(|tokens| Zeroizing::new(tokens.access().to_string()))
-            }),
+            device_token: held
+                .as_ref()
+                .and_then(|record| record.tokens())
+                .and_then(|_| wiring.client.access_token().ok()),
             only_account: Some(account),
         };
         let signed = wiring.client.sign_in(&options, &cancel, open);
@@ -264,6 +295,7 @@ impl Inner {
         // The sign-in is kept whoever made it, as any sign-in to this
         // account is: it replaced the tokens the machine held.
         let signed_login = signed.profile.login.clone();
+        let signed_at = signed.auth_time;
         if signed.device != device_before.unwrap_or(signed.device) {
             // The issuer did not keep the device id, so the machine
             // registers again under the new one before anything is asked.
@@ -279,10 +311,12 @@ impl Inner {
                 login: signed_login,
             }));
         }
+        // Timed from the issuer's own time of the sign-in, which is what
+        // the account's ten minutes are measured from.
         self.slot().fresh = Some(Fresh {
             account,
             login: login.to_string(),
-            at: self.time.now(),
+            at: signed_at.map_or_else(|| self.time.now(), |at| at.saturating_mul(1_000)),
         });
         Ok(None)
     }
@@ -294,7 +328,7 @@ impl Inner {
         let _life = self.life();
         let api = wiring.api()?;
         self.stop_runner();
-        let settled = settle(&api, api.delete_account(), account_gone);
+        let settled = settle(&api, api.delete_account(), account_gone, no_answer);
         let answer = match settled {
             Settled::Done => {
                 let signed_out = wiring.client.sign_out(UnkeptKey::Delete);
@@ -310,8 +344,9 @@ impl Inner {
                     ..Slot::default()
                 };
                 drop(slot);
-                signed_out.map_err(|error| error.to_string())?;
-                Ok(Deleted::Deleted)
+                Ok(Deleted::Deleted {
+                    cleared: signed_out.is_ok(),
+                })
             }
             Settled::NotDone(error) => {
                 if error == account_api::Error::SignInRequired {

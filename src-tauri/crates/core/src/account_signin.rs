@@ -225,6 +225,9 @@ pub struct SignedIn {
     /// under until the device is registered again.
     pub device: Id,
     pub profile: Profile,
+    /// When the user signed in at the issuer, the ID token's `auth_time`,
+    /// in seconds since the epoch, when it says.
+    pub auth_time: Option<u64>,
 }
 
 /// What a sign-out does when an account key may exist only on this
@@ -392,6 +395,7 @@ impl Client {
             account: claims.account,
             device,
             profile: claims.profile,
+            auth_time: claims.auth_time,
         })
     }
 

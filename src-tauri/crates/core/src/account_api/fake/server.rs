@@ -62,6 +62,10 @@ pub(crate) struct State {
     pub signed_out: bool,
     /// The account was deleted, so every token is refused.
     pub deleted: bool,
+    /// Who signs in at the issuer.
+    pub issuer: super::issuer::Issuer,
+    /// Deleting the account is refused as needing a recent sign-in.
+    pub sign_in_required: bool,
 }
 
 /// Rotations an account may ask for in an hour, as the API's default.
@@ -266,18 +270,8 @@ impl Server {
 
 impl State {
     fn route(&mut self, sent: &Sent, path: &str, query: &str) -> Scripted {
-        // A deleted account's issuer refuses every refresh.
-        if self.deleted {
-            match path {
-                "/.well-known/openid-configuration" => {
-                    return json(200, &super::machine::discovery())
-                }
-                "/connect/token" => {
-                    return json(400, &serde_json::json!({ "error": "invalid_grant" }))
-                }
-                "/connect/revoke" => return json(200, &serde_json::json!({})),
-                _ => {}
-            }
+        if let Some(answer) = self.issue(sent, path) {
+            return answer;
         }
         let Some(did) = did(sent) else {
             return refuse(ErrorCode::Unauthorized);
@@ -389,6 +383,9 @@ impl State {
             (Method::Delete, ["account"]) => {
                 if !self.devices.contains_key(&did) {
                     return refuse(ErrorCode::DeviceRequired);
+                }
+                if self.sign_in_required {
+                    return refuse(ErrorCode::SignInRequired);
                 }
                 self.deleted = true;
                 self.keys = None;

@@ -58,13 +58,12 @@ pub enum ExportStage {
     Writing,
 }
 
-/// How far the export is. `total` is known only once a listing is whole.
+/// How far the export is: the stage, and how many of its items are done.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExportProgress {
     pub stage: ExportStage,
     pub done: u64,
-    pub total: Option<u64>,
 }
 
 /// Where the export was written.
@@ -152,7 +151,6 @@ impl Inner {
         progress(ExportProgress {
             stage: ExportStage::Writing,
             done: 0,
-            total: None,
         });
         let stem = format!("chord-export-{day}");
         fs::create_dir_all(folder).map_err(|error| error.to_string())?;
@@ -189,7 +187,6 @@ impl Inner {
         progress(ExportProgress {
             stage: ExportStage::Account,
             done: 0,
-            total: None,
         });
         gathered.account = to_value(&api.account().map_err(failed)?);
         gathered.machines = to_value(&self.machines()?);
@@ -209,7 +206,6 @@ impl Inner {
             progress(ExportProgress {
                 stage: ExportStage::Settings,
                 done: gathered.records.len() as u64,
-                total: None,
             });
             match page.next {
                 Some(next) => after = Some(next),
@@ -233,7 +229,6 @@ impl Inner {
             progress(ExportProgress {
                 stage: ExportStage::History,
                 done: gathered.history.len() as u64,
-                total: None,
             });
             match page.next {
                 Some(next) => cursor = Some(next),
@@ -253,7 +248,6 @@ impl Inner {
             progress(ExportProgress {
                 stage: ExportStage::Transcripts,
                 done: gathered.transcripts.len() as u64,
-                total: None,
             });
             match page.next {
                 Some(next) => after = Some(next),
@@ -311,9 +305,22 @@ fn opened(
     open_record(keys, &place, envelope.as_slice()).map(Some)
 }
 
-/// The file `record` is written as, and where, none when it is deleted
-/// or does not open.
+/// Whether `name`, a record's kind or id as the account gives it, is
+/// safe as a name in the zip: letters, digits, `_` and `-`, 43 at most.
+fn plain_name(name: &str) -> bool {
+    (1..=43).contains(&name.len())
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+}
+
+/// The file `record` is written as, and where, none when it is deleted,
+/// does not open, or its kind or id is not a plain name; such a record is
+/// listed in `records.json` alone.
 fn record_file(record: &Record, keys: &EpochKeys, account: &Id) -> Option<(String, Value)> {
+    if !plain_name(&record.kind) || !plain_name(&record.id) {
+        return None;
+    }
     let json = opened(record, keys, account).ok()??;
     let Some(kind) = kinds::find(&record.kind) else {
         let value = serde_json::from_slice(&json)
@@ -336,7 +343,7 @@ fn record_file(record: &Record, keys: &EpochKeys, account: &Id) -> Option<(Strin
 
 const README: &str = "# Your Chord account
 
-Everything your Chord account holds, opened on your machine with your account key. Chord's server cannot read any of it.
+Everything your Chord account holds. The files under `settings/` and `other/` were opened on your machine with your account key; Chord's server cannot read them. The rest is what the server knows about your account in clear.
 
 - `account.json`: the account, what it uses of its limits, and its settings.
 - `machines.json`: the machines signed in to it.
@@ -393,5 +400,16 @@ mod tests {
         assert!(is_day("2026-12-05"));
         assert!(!is_day("2026-12-5"));
         assert!(!is_day("../../x-12"));
+    }
+
+    #[test]
+    fn only_plain_kinds_and_ids_name_a_file() {
+        assert!(plain_name("key-chords"));
+        assert!(plain_name("0123456789abcdef0123456789abcdef"));
+        assert!(!plain_name(""));
+        assert!(!plain_name("../look"));
+        assert!(!plain_name("a/b"));
+        assert!(!plain_name("main.json"));
+        assert!(!plain_name(&"a".repeat(44)));
     }
 }

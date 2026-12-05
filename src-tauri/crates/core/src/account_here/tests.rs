@@ -1306,7 +1306,7 @@ fn signing_out_everywhere_drops_the_sign_in_and_keeps_the_key() {
 
     assert_eq!(
         world.here.sign_out_everywhere().unwrap(),
-        Everywhere::SignedOut
+        Everywhere::SignedOut { cleared: true }
     );
 
     assert!(world.server.state().signed_out);
@@ -1335,7 +1335,7 @@ fn a_sign_out_everywhere_whose_answer_was_lost_is_settled_by_reading_the_account
 
     assert_eq!(
         world.here.sign_out_everywhere().unwrap(),
-        Everywhere::SignedOut
+        Everywhere::SignedOut { cleared: true }
     );
 
     let calls = world.server.state().calls.clone();
@@ -1392,7 +1392,10 @@ fn deleting_the_account_signs_this_machine_out_and_clears_the_keychain() {
     world.running();
     world.here.inner().fresh_for_test("ada");
 
-    assert_eq!(world.here.inner().delete_now().unwrap(), Deleted::Deleted);
+    assert_eq!(
+        world.here.inner().delete_now().unwrap(),
+        Deleted::Deleted { cleared: true }
+    );
 
     assert!(world.server.state().deleted);
     assert!(world.here.inner().runner().is_none());
@@ -1408,7 +1411,10 @@ fn a_deletion_whose_answer_was_lost_is_settled_by_reading_the_account() {
     world.here.inner().fresh_for_test("ada");
     world.server.state().lose.insert("account".into());
 
-    assert_eq!(world.here.inner().delete_now().unwrap(), Deleted::Deleted);
+    assert_eq!(
+        world.here.inner().delete_now().unwrap(),
+        Deleted::Deleted { cleared: true }
+    );
     assert!(world.store.load().unwrap().is_none());
 }
 
@@ -1437,6 +1443,324 @@ fn a_refused_deletion_goes_on_syncing() {
 
     assert!(!world.server.state().deleted);
     assert!(world.here.inner().runner().is_some());
+}
+
+/// Has the kept access token run out, so the next one is refreshed with
+/// a refresh token the fake issuer reads as device 2's.
+fn token_ran_out(world: &World) {
+    world
+        .store
+        .update(&id(1), |record| {
+            record.set_tokens(crate::account_store::Tokens::new(
+                crate::account_api::fake::machine::access(2),
+                crate::account_signin::now().saturating_sub(1),
+                zeroize::Zeroizing::new(format!("refresh-{}", id(2))),
+            ));
+            Ok::<_, crate::account_store::Error>(())
+        })
+        .unwrap();
+}
+
+/// The position of the first call to `path`.
+fn called_at(world: &World, path: &str) -> Option<usize> {
+    world
+        .server
+        .state()
+        .calls
+        .iter()
+        .position(|(_, called)| called == path)
+}
+
+#[test]
+fn a_machine_removed_by_another_does_not_sign_out_everywhere() {
+    let world = World::new(true);
+    world.register(2);
+    world.running();
+    world.server.state().removed.insert(id(2));
+
+    assert_eq!(
+        world.here.sign_out_everywhere().unwrap(),
+        Everywhere::Removed
+    );
+
+    assert!(
+        !world.server.state().signed_out,
+        "the others stay signed in"
+    );
+    let record = world.store.load().unwrap().unwrap();
+    assert!(record.tokens().is_none(), "this machine is signed out");
+    assert_eq!(world.here.overview().signed_out_everywhere, None);
+}
+
+#[test]
+fn the_access_token_is_renewed_before_signing_out_everywhere() {
+    let world = World::new(true);
+    world.register(2);
+    world.running();
+    token_ran_out(&world);
+
+    assert_eq!(
+        world.here.sign_out_everywhere().unwrap(),
+        Everywhere::SignedOut { cleared: true }
+    );
+
+    let renewed = called_at(&world, "/connect/token").expect("renewed");
+    let asked = called_at(&world, "account/sign-out-everywhere").expect("asked");
+    assert!(renewed < asked);
+}
+
+#[test]
+fn a_refresh_refused_before_asking_signs_nobody_out() {
+    let world = World::new(true);
+    world.register(2);
+    world.running();
+    token_ran_out(&world);
+    world.server.state().issuer.refuse_refresh = true;
+
+    assert!(world.here.sign_out_everywhere().is_err());
+
+    assert_eq!(called_at(&world, "account/sign-out-everywhere"), None);
+    assert!(!world.server.state().signed_out);
+    assert_eq!(world.here.overview().signed_out_everywhere, None);
+}
+
+#[test]
+fn a_lost_answer_whose_read_is_a_refused_refresh_is_not_known() {
+    let world = World::new(true);
+    world.register(2);
+    world.running();
+    world
+        .server
+        .state()
+        .lose
+        .insert("account/sign-out-everywhere".into());
+    // The token runs out while the request is on its way, so the read
+    // after it refreshes, and the issuer refuses the refresh.
+    let store = world.store.clone();
+    world.server.hook(move |sent| {
+        if sent.path().ends_with("account/sign-out-everywhere") {
+            store
+                .update(&id(1), |record| {
+                    record.set_tokens(crate::account_store::Tokens::new(
+                        crate::account_api::fake::machine::access(2),
+                        crate::account_signin::now().saturating_sub(1),
+                        zeroize::Zeroizing::new(format!("refresh-{}", id(2))),
+                    ));
+                    Ok::<_, crate::account_store::Error>(())
+                })
+                .unwrap();
+        }
+    });
+
+    assert_eq!(
+        world.here.sign_out_everywhere().unwrap(),
+        Everywhere::Unknown
+    );
+    assert_eq!(world.here.overview().signed_out_everywhere, None);
+}
+
+#[test]
+fn a_sign_out_everywhere_whose_keychain_cannot_be_cleared_says_so() {
+    let world = World::new(true);
+    world.register(2);
+    world.running();
+    world.keychain.stop_after(Some(0));
+
+    assert_eq!(
+        world.here.sign_out_everywhere().unwrap(),
+        Everywhere::SignedOut { cleared: false }
+    );
+    assert!(world.server.state().signed_out);
+}
+
+#[test]
+fn a_deletion_whose_keychain_cannot_be_cleared_still_says_deleted() {
+    let world = World::new(true);
+    world.register(2);
+    world.running();
+    world.here.inner().fresh_for_test("ada");
+    world.keychain.stop_after(Some(0));
+
+    assert_eq!(
+        world.here.inner().delete_now().unwrap(),
+        Deleted::Deleted { cleared: false }
+    );
+    assert!(world.server.state().deleted);
+}
+
+#[test]
+fn a_deletion_whose_read_finds_the_account_leaves_the_keychain_whole() {
+    let world = World::new(true);
+    world.register(2);
+    world.running();
+    world.here.inner().fresh_for_test("ada");
+    // The delete is never sent, and gets no answer.
+    *world.trap.lock().unwrap() = Some(MemoryKeychain::default());
+
+    assert!(world.here.inner().delete_now().is_err());
+
+    assert!(!world.server.state().deleted);
+    let record = world.store.load().unwrap().unwrap();
+    assert!(record.tokens().is_some() && record.key().is_some());
+    assert!(world.here.inner().runner().is_some(), "still syncing");
+}
+
+/// Deletes as `typed`, playing the browser at the sign-in, which is
+/// denied when `deny` says.
+fn delete_as(world: &World, typed: &str, deny: bool) -> Result<Deleted, String> {
+    let server = world.server.clone();
+    world.here.delete_account(typed, move |link| {
+        server.authorize(link, deny);
+    })
+}
+
+fn pushed(world: &World) -> usize {
+    world.server.state().issuer.pushed.len()
+}
+
+#[test]
+fn deleting_signs_in_again_with_the_device_hint_then_deletes() {
+    let world = World::new(true);
+    world.register(2);
+    world.running();
+    world.server.state().issuer.auth_time = Some(T0 / 1_000);
+
+    assert_eq!(
+        delete_as(&world, "Ada", false).unwrap(),
+        Deleted::Deleted { cleared: true }
+    );
+
+    let state = world.server.state();
+    assert!(state.deleted);
+    let form = &state.issuer.pushed[0];
+    assert_eq!(form["max_age"], "0");
+    assert!(form.contains_key("device_token"), "the device id is kept");
+    drop(state);
+    assert!(world.store.load().unwrap().is_none(), "nothing kept");
+}
+
+#[test]
+fn a_sign_in_by_another_login_deletes_nothing_and_keeps_the_sign_in() {
+    let world = World::new(true);
+    world.register(2);
+    world.running();
+    world.server.state().issuer.login = Some("grace".into());
+
+    assert_eq!(
+        delete_as(&world, "ada", false).unwrap(),
+        Deleted::OtherLogin {
+            login: Some("grace".into())
+        }
+    );
+
+    assert!(!world.server.state().deleted);
+    let record = world.store.load().unwrap().unwrap();
+    assert!(record.tokens().is_some() && record.key().is_some());
+    // Nothing was kept to delete with, so the next try signs in again.
+    world.server.state().issuer.login = None;
+    assert!(matches!(
+        delete_as(&world, "ada", false).unwrap(),
+        Deleted::Deleted { .. }
+    ));
+    assert_eq!(pushed(&world), 2);
+}
+
+#[test]
+fn a_sign_in_to_another_account_deletes_nothing() {
+    let world = World::new(true);
+    world.register(2);
+    world.running();
+    world.server.state().issuer.account = Some(id(3));
+
+    assert_eq!(
+        delete_as(&world, "ada", false).unwrap(),
+        Deleted::OtherLogin { login: None }
+    );
+
+    assert!(!world.server.state().deleted);
+    assert!(world.store.load().unwrap().unwrap().tokens().is_some());
+}
+
+#[test]
+fn a_cancelled_sign_in_deletes_nothing() {
+    let world = World::new(true);
+    world.register(2);
+    world.running();
+
+    assert_eq!(delete_as(&world, "ada", true).unwrap(), Deleted::Cancelled);
+
+    assert!(!world.server.state().deleted);
+    assert!(world.store.load().unwrap().unwrap().tokens().is_some());
+}
+
+#[test]
+fn a_sign_in_under_a_new_device_id_registers_again_then_deletes() {
+    let world = World::new(true);
+    world.register(2);
+    world.serve_keys();
+    world.running();
+    world.server.state().issuer.device = Some(id(5));
+
+    assert!(matches!(
+        delete_as(&world, "ada", false).unwrap(),
+        Deleted::Deleted { .. }
+    ));
+    assert!(world.server.state().deleted);
+}
+
+#[test]
+fn a_sign_in_to_delete_is_used_again_for_nine_minutes() {
+    let world = World::new(true);
+    world.register(2);
+    world.running();
+    world.server.state().issuer.auth_time = Some(T0 / 1_000);
+    *world.trap.lock().unwrap() = Some(MemoryKeychain::default());
+
+    assert!(delete_as(&world, "ada", false).is_err());
+    assert_eq!(pushed(&world), 1);
+
+    world.clock.advance(FRESH_FOR_MS - 1_000);
+    assert!(matches!(
+        delete_as(&world, "ada", false).unwrap(),
+        Deleted::Deleted { .. }
+    ));
+    assert_eq!(pushed(&world), 1, "no second sign-in");
+}
+
+#[test]
+fn a_sign_in_to_delete_older_than_nine_minutes_is_made_again() {
+    let world = World::new(true);
+    world.register(2);
+    world.running();
+    world.server.state().issuer.auth_time = Some(T0 / 1_000);
+    *world.trap.lock().unwrap() = Some(MemoryKeychain::default());
+
+    assert!(delete_as(&world, "ada", false).is_err());
+    world.clock.advance(FRESH_FOR_MS);
+    world.server.state().issuer.auth_time = Some((T0 + FRESH_FOR_MS) / 1_000);
+
+    assert!(matches!(
+        delete_as(&world, "ada", false).unwrap(),
+        Deleted::Deleted { .. }
+    ));
+    assert_eq!(pushed(&world), 2);
+}
+
+#[test]
+fn a_deletion_refused_for_its_sign_in_age_forgets_the_sign_in() {
+    let world = World::new(true);
+    world.register(2);
+    world.running();
+    world.server.state().sign_in_required = true;
+
+    assert!(delete_as(&world, "ada", false).is_err());
+    world.server.state().sign_in_required = false;
+
+    assert!(matches!(
+        delete_as(&world, "ada", false).unwrap(),
+        Deleted::Deleted { .. }
+    ));
+    assert_eq!(pushed(&world), 2, "signed in again");
 }
 
 #[test]
