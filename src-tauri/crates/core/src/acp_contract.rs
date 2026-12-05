@@ -758,6 +758,7 @@ impl Drive {
     fn new(acp: &'static Acp, adjust: impl FnOnce(&mut Launch)) -> Self {
         let env = HashMap::new();
         let mut launch = Launch {
+            registry: crate::adapter::test_registry(),
             project: Path::new("/w"),
             env: &env,
             session: None,

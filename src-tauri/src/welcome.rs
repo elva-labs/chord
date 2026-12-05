@@ -206,7 +206,7 @@ pub fn at_launch<R: Runtime>(app: &AppHandle<R>) {
     }
     let app = app.clone();
     std::thread::spawn(move || {
-        if !chord_core::setup::agent_on_path() {
+        if !app.state::<Arc<Core>>().agent_on_path() {
             open_welcome(&app, Opening::Again);
             return;
         }

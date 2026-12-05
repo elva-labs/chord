@@ -47,10 +47,10 @@ const ABOVE: [&str; 2] = ["CLAUDE.md", "CLAUDE.local.md"];
 /// or agents from, in the folder they run in, each once: Claude Code's,
 /// Codex's, Antigravity CLI's project folders, whose `.agents` Codex reads
 /// skills from too, and each folder an installer writes a file in.
-fn read_folders() -> Vec<&'static str> {
+fn read_folders(registry: &crate::adapter::Registry) -> Vec<&'static str> {
     let mut folders = vec![".claude", ".codex"];
     folders.extend(crate::antigravity_install::PROJECT_DIRS);
-    for file in installers().flat_map(|installer| installer.files().iter().copied()) {
+    for file in installers(registry).flat_map(|installer| installer.files().iter().copied()) {
         if let Some((folder, _)) = file.split_once('/') {
             if !folders.contains(&folder) {
                 folders.push(folder);
@@ -113,7 +113,21 @@ pub fn beneath(home: &Path, folder: &Path) -> bool {
 /// and where the workbench's own folder above it is a link, so a folder
 /// that resolves anywhere else is never taken for it. Nothing is made or
 /// changed.
-pub fn own(home: &Path, folder: &Path, env: &HashMap<String, String>) -> Option<Vec<String>> {
+#[cfg(test)]
+pub(crate) fn test_own(
+    home: &Path,
+    folder: &Path,
+    env: &HashMap<String, String>,
+) -> Option<Vec<String>> {
+    own(&crate::adapter::Registry::default(), home, folder, env)
+}
+
+pub fn own(
+    registry: &crate::adapter::Registry,
+    home: &Path,
+    folder: &Path,
+    env: &HashMap<String, String>,
+) -> Option<Vec<String>> {
     if !named(home, folder) {
         return None;
     }
@@ -124,7 +138,7 @@ pub fn own(home: &Path, folder: &Path, env: &HashMap<String, String>) -> Option<
     if !refuse(folder).ok()? {
         return None;
     }
-    Some(foreign(home, folder, env))
+    Some(foreign(registry, home, folder, env))
 }
 
 /// The files that can change what an agent does in the folder and that
@@ -136,14 +150,24 @@ pub fn own(home: &Path, folder: &Path, env: &HashMap<String, String>) -> Option<
 /// instructions Claude Code reads from every folder above, and a git
 /// checkout the folder is inside, since Codex and Antigravity CLI read a
 /// checkout's folders above the one they run in as they read that one.
-pub fn foreign(home: &Path, dir: &Path, env: &HashMap<String, String>) -> Vec<String> {
+#[cfg(test)]
+pub(crate) fn test_foreign(home: &Path, dir: &Path, env: &HashMap<String, String>) -> Vec<String> {
+    foreign(&crate::adapter::Registry::default(), home, dir, env)
+}
+
+pub fn foreign(
+    registry: &crate::adapter::Registry,
+    home: &Path,
+    dir: &Path,
+    env: &HashMap<String, String>,
+) -> Vec<String> {
     let mut found: Vec<String> = INSTRUCTIONS
         .iter()
         .filter(|name| present(&dir.join(name)))
         .map(|name| name.to_string())
         .collect();
-    let written = written(home, env);
-    for folder in read_folders() {
+    let written = written(registry, home, env);
+    for folder in read_folders(registry) {
         let at = dir.join(folder);
         let entries = match std::fs::symlink_metadata(&at) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
@@ -215,7 +239,11 @@ fn above(home: &Path, dir: &Path) -> Vec<String> {
 /// The files the hooks write in a folder, each with the text they write
 /// into it where it is not there: every harness's hooks and its server,
 /// written into a folder of their own that goes once read.
-fn written(home: &Path, env: &HashMap<String, String>) -> Vec<(&'static str, String)> {
+fn written(
+    registry: &crate::adapter::Registry,
+    home: &Path,
+    env: &HashMap<String, String>,
+) -> Vec<(&'static str, String)> {
     let scratch =
         std::env::temp_dir().join(format!("chord-chats-{}", uuid::Uuid::new_v4().simple()));
     let ctx = InstallCtx {
@@ -225,7 +253,7 @@ fn written(home: &Path, env: &HashMap<String, String>) -> Vec<(&'static str, Str
     };
     let mut files = Vec::new();
     if std::fs::create_dir_all(&scratch).is_ok() {
-        for installer in installers().filter(|installer| !installer.files().is_empty()) {
+        for installer in installers(registry).filter(|installer| !installer.files().is_empty()) {
             let _ = installer.add_hooks(&ctx, &scratch, &[]);
             let _ = installer.point_folder(&ctx, &scratch, &[]);
             for file in installer.files() {
@@ -413,7 +441,7 @@ mod tests {
         let daemon = crate::hook::daemon_path(&home);
         std::fs::create_dir_all(daemon.parent().unwrap()).unwrap();
         std::fs::write(&daemon, "").unwrap();
-        crate::hook::install(&home, &dir, &[], &none()).unwrap();
+        crate::hook::test_install(&home, &dir, &[], &none()).unwrap();
         (home, dir)
     }
 
@@ -478,12 +506,12 @@ mod tests {
         let daemon = crate::hook::daemon_path(&home);
         std::fs::create_dir_all(daemon.parent().unwrap()).unwrap();
         std::fs::write(&daemon, "").unwrap();
-        crate::hook::install(&home, &dir, &[], &Default::default()).unwrap();
+        crate::hook::test_install(&home, &dir, &[], &Default::default()).unwrap();
         for file in [CLAUDE_LOCAL, CODEX_HOOKS, CODEX_CONFIG] {
             assert!(dir.join(file).is_file(), "{file}");
         }
         std::fs::write(dir.join("notes.txt"), "what a chat wrote").unwrap();
-        assert_eq!(foreign(&home, &dir, &none()), Vec::<String>::new());
+        assert_eq!(test_foreign(&home, &dir, &none()), Vec::<String>::new());
     }
 
     /// The window's projects wait on the folder's check, which asks the
@@ -506,7 +534,7 @@ mod tests {
             format!("{}:/usr/bin:/bin", bin.display()),
         )]);
         let started = std::time::Instant::now();
-        assert_eq!(foreign(&home, &dir, &env), Vec::<String>::new());
+        assert_eq!(test_foreign(&home, &dir, &env), Vec::<String>::new());
         assert!(
             started.elapsed() < std::time::Duration::from_secs(15),
             "{:?}",
@@ -524,7 +552,7 @@ mod tests {
             r#"{"permissions":{"allow":["WebFetch(domain:example.com)"]}}"#,
         )
         .unwrap();
-        assert_eq!(foreign(&home, &dir, &none()), Vec::<String>::new());
+        assert_eq!(test_foreign(&home, &dir, &none()), Vec::<String>::new());
     }
 
     #[test]
@@ -532,7 +560,7 @@ mod tests {
         let home = Scratch::new("chats-foreign");
         let dir = path(&home);
         make(&dir).unwrap();
-        crate::hook::install(&home, &dir, &[], &Default::default()).unwrap();
+        crate::hook::test_install(&home, &dir, &[], &Default::default()).unwrap();
         std::fs::write(dir.join("CLAUDE.md"), "be terse").unwrap();
         std::fs::write(dir.join("AGENTS.md"), "be terse").unwrap();
         std::fs::create_dir_all(dir.join(".claude").join("commands")).unwrap();
@@ -551,7 +579,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            foreign(&home, &dir, &none()),
+            test_foreign(&home, &dir, &none()),
             vec![
                 ".claude/commands",
                 ".claude/settings.json",
@@ -568,15 +596,15 @@ mod tests {
         let home = Scratch::new("chats-own-folder");
         let dir = path(&home);
         make(&dir).unwrap();
-        crate::hook::install(&home, &dir, &[], &Default::default()).unwrap();
-        assert_eq!(own(&home, &dir, &none()), Some(Vec::new()));
+        crate::hook::test_install(&home, &dir, &[], &Default::default()).unwrap();
+        assert_eq!(test_own(&home, &dir, &none()), Some(Vec::new()));
     }
 
     #[test]
     fn the_chats_folder_is_not_made_when_it_is_asked_about() {
         let home = Scratch::new("chats-own-missing");
         let dir = path(&home);
-        assert_eq!(own(&home, &dir, &none()), None);
+        assert_eq!(test_own(&home, &dir, &none()), None);
         assert!(!dir.exists());
     }
 
@@ -588,7 +616,7 @@ mod tests {
         std::fs::write(dir.join("CLAUDE.md"), "be terse").unwrap();
         std::fs::write(dir.join(".mcp.json"), "{}").unwrap();
         assert_eq!(
-            own(&home, &dir, &none()),
+            test_own(&home, &dir, &none()),
             Some(vec![".mcp.json".to_string(), "CLAUDE.md".to_string()])
         );
     }
@@ -600,11 +628,14 @@ mod tests {
         make(&dir).unwrap();
         let other = home.join("project");
         std::fs::create_dir_all(&other).unwrap();
-        assert_eq!(own(&home, &other, &none()), None);
-        assert_eq!(own(&home, &crate::home::dir(&home), &none()), None);
-        assert_eq!(own(&home, &home, &none()), None);
-        assert_eq!(own(&home, &dir.join("inner"), &none()), None);
-        assert_eq!(own(&home, &dir.join("..").join("chats"), &none()), None);
+        assert_eq!(test_own(&home, &other, &none()), None);
+        assert_eq!(test_own(&home, &crate::home::dir(&home), &none()), None);
+        assert_eq!(test_own(&home, &home, &none()), None);
+        assert_eq!(test_own(&home, &dir.join("inner"), &none()), None);
+        assert_eq!(
+            test_own(&home, &dir.join("..").join("chats"), &none()),
+            None
+        );
     }
 
     #[cfg(unix)]
@@ -616,7 +647,7 @@ mod tests {
         std::fs::create_dir_all(&elsewhere).unwrap();
         std::fs::create_dir_all(dir.parent().unwrap()).unwrap();
         std::os::unix::fs::symlink(&elsewhere, &dir).unwrap();
-        assert_eq!(own(&home, &dir, &none()), None);
+        assert_eq!(test_own(&home, &dir, &none()), None);
     }
 
     #[cfg(unix)]
@@ -626,7 +657,7 @@ mod tests {
         let elsewhere = home.join("elsewhere");
         std::fs::create_dir_all(elsewhere.join("chats")).unwrap();
         std::os::unix::fs::symlink(&elsewhere, home.join(crate::home::DIR)).unwrap();
-        assert_eq!(own(&home, &path(&home), &none()), None);
+        assert_eq!(test_own(&home, &path(&home), &none()), None);
     }
 
     #[test]
@@ -635,7 +666,7 @@ mod tests {
         let dir = path(&home);
         std::fs::create_dir_all(dir.parent().unwrap()).unwrap();
         std::fs::write(&dir, "").unwrap();
-        assert_eq!(own(&home, &dir, &none()), None);
+        assert_eq!(test_own(&home, &dir, &none()), None);
     }
 
     #[test]
@@ -644,7 +675,7 @@ mod tests {
         let dir = path(&home);
         std::fs::create_dir_all(dir.join(".codex")).unwrap();
         std::fs::write(dir.join(CODEX_HOOKS), "not json").unwrap();
-        assert_eq!(foreign(&home, &dir, &none()), vec![CODEX_HOOKS]);
+        assert_eq!(test_foreign(&home, &dir, &none()), vec![CODEX_HOOKS]);
     }
 
     #[test]
@@ -662,7 +693,7 @@ mod tests {
                     .unwrap()
                     .push(theirs.clone());
             });
-            assert_eq!(foreign(&home, &dir, &none()), vec![file], "{file}");
+            assert_eq!(test_foreign(&home, &dir, &none()), vec![file], "{file}");
             std::fs::write(&path, before).unwrap();
         }
         let path = dir.join(CLAUDE_LOCAL);
@@ -671,7 +702,7 @@ mod tests {
             let entries = events.values_mut().next().unwrap();
             entries[0]["matcher"] = serde_json::json!(".*");
         });
-        assert_eq!(foreign(&home, &dir, &none()), vec![CLAUDE_LOCAL]);
+        assert_eq!(test_foreign(&home, &dir, &none()), vec![CLAUDE_LOCAL]);
     }
 
     #[test]
@@ -686,7 +717,11 @@ mod tests {
             "cwd = \"/tmp\"\n",
         ] {
             std::fs::write(&path, format!("{before}{more}")).unwrap();
-            assert_eq!(foreign(&home, &dir, &none()), vec![CODEX_CONFIG], "{more}");
+            assert_eq!(
+                test_foreign(&home, &dir, &none()),
+                vec![CODEX_CONFIG],
+                "{more}"
+            );
         }
     }
 
@@ -697,7 +732,7 @@ mod tests {
         edit_json(&path, |_| {});
         let text = std::fs::read_to_string(&path).unwrap();
         std::fs::write(&path, text.replace("\n", "\n\n")).unwrap();
-        assert_eq!(foreign(&home, &dir, &none()), Vec::<String>::new());
+        assert_eq!(test_foreign(&home, &dir, &none()), Vec::<String>::new());
     }
 
     #[test]
@@ -716,7 +751,7 @@ mod tests {
         }
         std::fs::write(dir.join("GEMINI.md"), "be terse").unwrap();
         assert_eq!(
-            foreign(&home, &dir, &none()),
+            test_foreign(&home, &dir, &none()),
             vec![
                 ".agent/rules",
                 ".agents/hooks.json",
@@ -741,7 +776,7 @@ mod tests {
             "WebSearch",
         ] });
         edit_json(&path, |settings| settings["permissions"] = allowed);
-        assert_eq!(foreign(&home, &dir, &none()), Vec::<String>::new());
+        assert_eq!(test_foreign(&home, &dir, &none()), Vec::<String>::new());
         for permissions in [
             serde_json::json!({ "defaultMode": "bypassPermissions" }),
             serde_json::json!({ "additionalDirectories": ["/"] }),
@@ -755,7 +790,7 @@ mod tests {
                 settings["permissions"] = permissions.clone()
             });
             assert_eq!(
-                foreign(&home, &dir, &none()),
+                test_foreign(&home, &dir, &none()),
                 vec![CLAUDE_LOCAL],
                 "{permissions}"
             );
@@ -771,7 +806,7 @@ mod tests {
         let folder = dir.join(".claude");
         std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o300)).unwrap();
         let shut = std::fs::read_dir(&folder).is_err();
-        let found = foreign(&home, &dir, &none());
+        let found = test_foreign(&home, &dir, &none());
         std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
         if shut {
             assert_eq!(found, vec![".claude"]);
@@ -786,7 +821,7 @@ mod tests {
         let elsewhere = home.join("hooks.json");
         std::fs::rename(&path, &elsewhere).unwrap();
         std::os::unix::fs::symlink(&elsewhere, &path).unwrap();
-        assert_eq!(foreign(&home, &dir, &none()), vec![CODEX_HOOKS]);
+        assert_eq!(test_foreign(&home, &dir, &none()), vec![CODEX_HOOKS]);
     }
 
     #[test]
@@ -799,7 +834,7 @@ mod tests {
         let chord = crate::home::dir(&home);
         let chord = chord.file_name().unwrap().to_string_lossy();
         assert_eq!(
-            foreign(&home, &dir, &none()),
+            test_foreign(&home, &dir, &none()),
             vec![
                 format!("~/{chord}/CLAUDE.md"),
                 "~/CLAUDE.local.md".to_string(),

@@ -151,6 +151,7 @@ fn start_with(name: &str, scenario: &str, adjust: impl FnOnce(&mut Launch)) -> H
     let recorder = Arc::new(Recorder::default());
     let sessions = Arc::new(Sessions::default());
     let mut launch = Launch {
+        registry: crate::adapter::test_registry(),
         project: &dir,
         env: &vars,
         session: None,
@@ -2526,6 +2527,7 @@ fn real_codex_holds_turns_approvals_an_interrupt_and_a_resume() {
     let begin = |session: Option<&str>| {
         let recorder = Arc::new(Recorder::default());
         let launch = Launch {
+            registry: crate::adapter::test_registry(),
             project: &work,
             env: &environment.vars,
             session,
@@ -2820,6 +2822,7 @@ fn real_codex_lead(
     let sessions = Arc::new(Sessions::default());
     let recorder = Arc::new(Recorder::default());
     let launch = Launch {
+        registry: crate::adapter::test_registry(),
         project: &work,
         env: &environment.vars,
         session: None,
@@ -2951,6 +2954,7 @@ fn real_codex_under_a_workflow_reads_its_instructions_and_has_no_subagent_tools(
     let given = |session: Option<&str>, workflow: bool, start_only: bool| -> (Value, String) {
         let recorder = Arc::new(Recorder::default());
         let launch = Launch {
+            registry: crate::adapter::test_registry(),
             project: &work,
             env: &environment.vars,
             session,
@@ -3382,6 +3386,7 @@ fn real_codex_reads_back_what_a_session_heard_under_the_same_ids() {
     let sessions = Arc::new(Sessions::default());
     let recorder = Arc::new(Recorder::default());
     let launch = Launch {
+        registry: crate::adapter::test_registry(),
         project: &work,
         env: &environment.vars,
         session: None,

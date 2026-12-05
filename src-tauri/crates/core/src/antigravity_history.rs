@@ -80,11 +80,15 @@ pub(crate) fn tool_kind(name: &str) -> ToolKind {
 /// `mcp_<server>_<tool>`; as a server's name may hold an underscore, that
 /// says where the server ends only for a tool of Chord's own server. None
 /// for any other call, which keeps the name `agy` gives it.
-pub(crate) fn mcp_call(name: &str, args: &Value) -> Option<(String, Value)> {
+pub(crate) fn mcp_call(
+    registry: &crate::adapter::Registry,
+    name: &str,
+    args: &Value,
+) -> Option<(String, Value)> {
     if name == crate::antigravity_install::CALL_TOOL {
         through_call(args)
     } else {
-        given_call(name, args)
+        given_call(registry, name, args)
     }
 }
 
@@ -207,17 +211,21 @@ fn through_call(args: &Value) -> Option<(String, Value)> {
 }
 
 /// A call of a tool of a server given to a conversation, by its own name.
-fn given_call(name: &str, args: &Value) -> Option<(String, Value)> {
+fn given_call(
+    registry: &crate::adapter::Registry,
+    name: &str,
+    args: &Value,
+) -> Option<(String, Value)> {
     let server = crate::adapter::SERVER_NAME;
     let tool = name
         .strip_prefix("mcp_")?
         .strip_prefix(server)?
         .strip_prefix('_')?;
-    own_tool(tool).then(|| (format!("mcp__{server}__{tool}"), args.clone()))
+    own_tool(registry, tool).then(|| (format!("mcp__{server}__{tool}"), args.clone()))
 }
 
 /// Whether Chord's own server has a tool of this name.
-fn own_tool(tool: &str) -> bool {
+fn own_tool(registry: &crate::adapter::Registry, tool: &str) -> bool {
     use crate::show::{BROWSER_TOOLS, CONDUCT_TOOLS, CONTAINED_TOOLS, LEAD_TOOLS, SETTINGS_TOOLS};
     [
         CONTAINED_TOOLS,
@@ -228,7 +236,7 @@ fn own_tool(tool: &str) -> bool {
     ]
     .iter()
     .any(|tools| tools.contains(&tool))
-        || crate::mcp::tools()
+        || crate::mcp::tools(registry)
             .iter()
             .any(|listed| listed["name"] == tool)
 }
@@ -275,6 +283,7 @@ struct Turn {
 }
 
 struct Reader {
+    registry: crate::adapter::Registry,
     items: Vec<Said>,
     /// When the step being read happened.
     at: u64,
@@ -292,8 +301,9 @@ struct Reader {
 }
 
 impl Reader {
-    fn new() -> Self {
+    fn new(registry: &crate::adapter::Registry) -> Self {
         Reader {
+            registry: registry.clone(),
             items: Vec::new(),
             at: 0,
             turn: None,
@@ -464,7 +474,7 @@ impl Reader {
             };
             let id = format!("step-{index}#{at}");
             let kind = tool_kind(name);
-            let (name, input) = mcp_call(name, &call["args"])
+            let (name, input) = mcp_call(&self.registry, name, &call["args"])
                 .unwrap_or_else(|| (name.to_string(), call["args"].clone()));
             self.push(Event::ToolStarted {
                 call: id.clone(),
@@ -618,9 +628,19 @@ fn ends_a_line(path: &Path, end: u64) -> bool {
         .is_ok_and(|()| byte[0] == b'\n')
 }
 
+#[cfg(test)]
+pub(crate) fn test_read(path: &Path) -> History {
+    read(crate::adapter::test_registry(), path)
+}
+
+#[cfg(test)]
+pub(crate) fn test_mcp_call(name: &str, args: &Value) -> Option<(String, Value)> {
+    mcp_call(crate::adapter::test_registry(), name, args)
+}
+
 /// What one record says was said and done. Empty where it cannot be read.
-pub fn read(path: &Path) -> History {
-    let mut reader = Reader::new();
+pub fn read(registry: &crate::adapter::Registry, path: &Path) -> History {
+    let mut reader = Reader::new(registry);
     let Some(span) = lines(path, None, |line| reader.line(line)) else {
         return History::default();
     };

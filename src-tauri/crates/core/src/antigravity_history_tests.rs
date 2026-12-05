@@ -123,7 +123,7 @@ fn a_conversation_reads_as_the_events_of_a_session() {
         ]),
         "",
     );
-    let history = read(&path);
+    let history = test_read(&path);
     assert!(!history.cut);
     assert_eq!(
         told(&history),
@@ -170,7 +170,7 @@ fn a_failed_step_ends_its_turn_as_failed() {
         ]),
         "",
     );
-    let told = told(&read(&path));
+    let told = told(&test_read(&path));
     assert_eq!(
         told,
         [
@@ -194,7 +194,7 @@ fn a_line_that_does_not_read_is_skipped_and_counted_but_not_one_still_being_writ
     steps.push(model(1, "2026-12-01T09:00:01Z", json!({"content": "Hello."})).to_string());
     steps.push("also broken".into());
     let (_dir, path) = record("agy-history-broken", &steps, r#"{"step_index": 2, "sou"#);
-    let told = told(&read(&path));
+    let told = told(&test_read(&path));
     assert_eq!(
         told,
         [
@@ -217,7 +217,7 @@ fn a_line_that_does_not_read_is_skipped_and_counted_but_not_one_still_being_writ
 }
 
 fn told_first(path: &Path) -> String {
-    told(&read(path)).remove(0)
+    told(&test_read(path)).remove(0)
 }
 
 #[test]
@@ -233,7 +233,7 @@ fn a_step_of_an_unknown_kind_or_shape_is_passed_over() {
         ]),
         "",
     );
-    let told = told(&read(&path));
+    let told = told(&test_read(&path));
     assert_eq!(
         told,
         [
@@ -262,7 +262,7 @@ fn of_a_long_record_only_the_end_is_read_and_the_history_says_it_is_cut() {
         ));
     }
     let (_dir, path) = record("agy-history-long", &lines(&steps), "");
-    let history = read(&path);
+    let history = test_read(&path);
     assert!(history.cut);
     assert!(!told(&history)[0].starts_with("notice"));
     assert!(told(&history).last().unwrap().starts_with("end Done"));
@@ -271,8 +271,8 @@ fn of_a_long_record_only_the_end_is_read_and_the_history_says_it_is_cut() {
 #[test]
 fn a_record_that_is_not_there_or_not_a_file_is_empty() {
     let dir = Scratch::new("agy-history-none");
-    assert!(read(&dir.join("transcript.jsonl")).items.is_empty());
-    assert!(read(&dir).items.is_empty());
+    assert!(test_read(&dir.join("transcript.jsonl")).items.is_empty());
+    assert!(test_read(&dir).items.is_empty());
 }
 
 #[test]
@@ -303,7 +303,7 @@ fn a_call_whose_result_is_still_running_stays_open() {
         ]),
         "",
     );
-    let told = told(&read(&path));
+    let told = told(&test_read(&path));
     assert_eq!(
         told,
         [
@@ -354,7 +354,7 @@ fn content_cut_short_is_read_whole_from_the_full_record() {
             .collect::<String>(),
     )
     .unwrap();
-    let history = read(&path);
+    let history = test_read(&path);
     let whole = told(&history);
     assert_eq!(whole[0], "message step-0 Ask whole");
     assert_eq!(whole[4], "result step-1#0 false Read whole");
@@ -369,7 +369,7 @@ fn content_cut_short_is_read_whole_from_the_full_record() {
 
     // Without the full record, the head stays and a result says it was cut.
     std::fs::remove_file(&full).unwrap();
-    let history = read(&path);
+    let history = test_read(&path);
     let head = told(&history);
     assert_eq!(head[0], "message step-0 Ask head");
     assert_eq!(head[4], "result step-1#0 false Read head");
@@ -394,7 +394,7 @@ fn a_record_that_grows_during_the_read_is_read_as_it_was_when_opened() {
         "",
     );
     let later = user(2, "2026-12-01T09:00:02Z", "Two.").to_string() + "\n";
-    let mut reader = Reader::new();
+    let mut reader = Reader::new(crate::adapter::test_registry());
     let mut grown = false;
     lines_of(&path, |line| {
         reader.line(line);
@@ -410,7 +410,7 @@ fn a_record_that_grows_during_the_read_is_read_as_it_was_when_opened() {
     let told_then = told(&reader.finish(0, false));
     assert_eq!(told_then.last().unwrap(), "end Done -");
     assert!(!told_then.iter().any(|line| line.contains("Two.")));
-    assert_eq!(told(&read(&path)).last().unwrap(), "turn step-2 -");
+    assert_eq!(told(&test_read(&path)).last().unwrap(), "turn step-2 -");
 }
 
 fn lines_of(path: &Path, each: impl FnMut(&[u8])) {
@@ -433,7 +433,7 @@ fn a_line_too_long_to_hold_is_passed_over() {
         ]),
         "",
     );
-    let told = told(&read(&path));
+    let told = told(&test_read(&path));
     assert_eq!(
         told,
         [
@@ -448,7 +448,7 @@ fn a_line_too_long_to_hold_is_passed_over() {
 #[test]
 fn a_call_of_chord_s_tool_reads_as_its_own_and_the_schema_read_does_not() {
     let (_dir, path) = record("agy-history-fixture", &[], RECORD);
-    let told = told(&read(&path));
+    let told = told(&test_read(&path));
     assert_eq!(
         told,
         [
@@ -477,15 +477,15 @@ fn a_call_of_chord_s_tool_reads_as_its_own_and_the_schema_read_does_not() {
 fn only_a_call_of_a_server_s_tool_is_named_as_one() {
     let call = |server: &str, tool: &str| json!({"ServerName": server, "ToolName": tool, "Arguments": {"path": "a.txt"}});
     assert_eq!(
-        mcp_call("call_mcp_tool", &call("chord", "diff")),
+        test_mcp_call("call_mcp_tool", &call("chord", "diff")),
         Some(("mcp__chord__diff".into(), json!({"path": "a.txt"})))
     );
     assert_eq!(
-        mcp_call("call_mcp_tool", &call("github", "create_issue")),
+        test_mcp_call("call_mcp_tool", &call("github", "create_issue")),
         Some(("mcp__github__create_issue".into(), json!({"path": "a.txt"})))
     );
     assert_eq!(
-        mcp_call(
+        test_mcp_call(
             "call_mcp_tool",
             &json!({"ServerName": "chord", "ToolName": "notes"})
         ),
@@ -494,7 +494,7 @@ fn only_a_call_of_a_server_s_tool_is_named_as_one() {
     // Arguments a model writes as text are read where they hold an object,
     // and any other value is the tool's input under `input`.
     let with = |arguments: Value| {
-        mcp_call(
+        test_mcp_call(
             "call_mcp_tool",
             &json!({"ServerName": "chord", "ToolName": "show", "Arguments": arguments}),
         )
@@ -508,27 +508,27 @@ fn only_a_call_of_a_server_s_tool_is_named_as_one() {
     assert_eq!(with(json!("[1]")), Some(json!({"input": "[1]"})));
     assert_eq!(with(json!([1])), Some(json!({"input": [1]})));
     // A call that names no server or no tool says nothing of whose it is.
-    assert_eq!(mcp_call("call_mcp_tool", &call("", "show")), None);
+    assert_eq!(test_mcp_call("call_mcp_tool", &call("", "show")), None);
     assert_eq!(
-        mcp_call("call_mcp_tool", &json!({"ToolName": "show"})),
+        test_mcp_call("call_mcp_tool", &json!({"ToolName": "show"})),
         None
     );
     // A server given to a conversation: its tool by its own name, read as
     // Chord's only where Chord's server has that tool.
     let given = json!({"path": "a.txt"});
     assert_eq!(
-        mcp_call("mcp_chord_present", &given),
+        test_mcp_call("mcp_chord_present", &given),
         Some(("mcp__chord__present".into(), given.clone()))
     );
     assert_eq!(
-        mcp_call("mcp_chord_browser_open", &given),
+        test_mcp_call("mcp_chord_browser_open", &given),
         Some(("mcp__chord__browser_open".into(), given.clone()))
     );
-    assert_eq!(mcp_call("mcp_chord_plugin_tool", &given), None);
-    assert_eq!(mcp_call("mcp_acpspike_spike_sleep", &given), None);
+    assert_eq!(test_mcp_call("mcp_chord_plugin_tool", &given), None);
+    assert_eq!(test_mcp_call("mcp_acpspike_spike_sleep", &given), None);
     // Reading a tool's schema, or any other built-in, is no call of it.
     for name in ["read_file", "run_command", "show"] {
-        assert_eq!(mcp_call(name, &call("chord", "show")), None, "{name}");
+        assert_eq!(test_mcp_call(name, &call("chord", "show")), None, "{name}");
     }
 }
 
@@ -746,7 +746,7 @@ fn a_rewritten_or_vanished_transcript_reads_fresh_and_never_splices_mismatched_s
     ]);
     std::fs::write(&path, rewritten.join("\n") + "\n").unwrap();
 
-    let history = read(&path);
+    let history = test_read(&path);
     let items = told(&history);
     assert!(
         items.iter().any(|item| item == "text Compacted summary."),
@@ -770,7 +770,7 @@ fn a_rewritten_or_vanished_transcript_reads_fresh_and_never_splices_mismatched_s
 
     // If the transcript then vanishes, reads return empty/None cleanly.
     std::fs::remove_file(&path).unwrap();
-    assert!(read(&path).items.is_empty());
+    assert!(test_read(&path).items.is_empty());
     assert_eq!(standing(&path), None);
     assert_eq!(first_said(&path), None);
     assert!(last_said(&path, 3).is_empty());

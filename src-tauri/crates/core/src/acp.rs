@@ -522,6 +522,7 @@ struct Call {
 
 /// One session's side of ACP.
 struct AcpDriver {
+    registry: crate::adapter::Registry,
     profile: &'static Profile,
     /// The folder the session runs in, by its resolved path, as the agent
     /// is given it: an agent that is given it through a link may take the
@@ -634,6 +635,7 @@ impl AcpDriver {
             .filter(startable)
             .map(str::to_string);
         Self {
+            registry: launch.registry.clone(),
             profile,
             project: dunce::canonicalize(launch.project)
                 .unwrap_or_else(|_| launch.project.to_path_buf()),
@@ -1183,7 +1185,7 @@ impl AcpDriver {
             return;
         };
         let asked = self.rpc.waiting_for(
-            |sent| matches!(sent, Sent::Set(Setting::Mode, Why::Asked, value) if value == mode.id),
+            |sent| matches!(sent, Sent::Set(Setting::Mode, Why::Asked, value) if value == mode.id.as_ref()),
         );
         let allowed = asked || self.turn.as_ref().is_some_and(|turn| turn.switch_allowed);
         let raised = self
@@ -1196,7 +1198,7 @@ impl AcpDriver {
             self.raised = None;
             return;
         };
-        if self.raised.as_deref() != Some(mode.id) {
+        if self.raised.as_deref() != Some(mode.id.as_ref()) {
             self.raised = Some(mode.id.to_string());
             out.events.push(Event::Notice {
                 level: NoticeLevel::Warning,
@@ -1486,7 +1488,7 @@ impl AcpDriver {
         let Some(held) = self
             .run
             .as_ref()
-            .and_then(|(home, token)| crate::run::stop_held(home, token))
+            .and_then(|(home, token)| crate::run::stop_held(&self.registry, home, token))
         else {
             return false;
         };
@@ -1518,7 +1520,7 @@ impl AcpDriver {
             && self
                 .run
                 .as_ref()
-                .and_then(|(home, token)| crate::run::hand_over_held(home, token))
+                .and_then(|(home, token)| crate::run::hand_over_held(&self.registry, home, token))
                 .is_some();
         if held && !self.unheld_told {
             out.events.push(Event::Notice {
@@ -1581,7 +1583,7 @@ impl AcpDriver {
         let names = self.profile.own_tools.and_then(|own| own.names_call);
         for (id, call) in &mut self.calls {
             if !call.started {
-                out.events.push(started(id, call, names));
+                out.events.push(started(&self.registry, id, call, names));
             }
         }
         self.calls.clear();
@@ -1931,7 +1933,7 @@ impl AcpDriver {
         let waits = names.is_some() && call.name.is_some() && call.raw_input.is_none();
         let starts = !call.started && (!waits || error.is_some());
         if starts {
-            out.events.push(started(&id, call, names));
+            out.events.push(started(&self.registry, &id, call, names));
         }
         let has_input = call.raw_input.is_some() || call.locations.is_some();
         if call.started && (input_changed || starts && has_input) {
@@ -1939,7 +1941,7 @@ impl AcpDriver {
                 call: id.clone(),
                 parent: None,
                 delta: None,
-                input: Some(tool_input(call, update, names)),
+                input: Some(tool_input(&self.registry, call, update, names)),
                 truncated: false,
             });
         }
@@ -2097,7 +2099,9 @@ impl AcpDriver {
         let held = command
             .as_ref()
             .zip(self.run.as_ref())
-            .and_then(|(command, (home, token))| crate::run::command_held(home, token, command));
+            .and_then(|(command, (home, token))| {
+                crate::run::command_held(&self.registry, home, token, command)
+            });
         if let Some(held) = held {
             self.turn_down(acp_rpc::answer(&id, options.refusal()), held, out);
             return;
@@ -2459,16 +2463,21 @@ fn tool_kind(kind: Option<&str>) -> ToolKind {
 
 /// How a profile renames a call of an MCP server's tool, as
 /// [`OwnTools::names_call`] holds it.
-pub type NamesCall = fn(&str, &Value) -> Option<(String, Value)>;
+pub type NamesCall = fn(&crate::adapter::Registry, &str, &Value) -> Option<(String, Value)>;
 
 /// How a profile renames a call of an MCP server's tool in a permission
 /// request, as [`OwnTools::names_asked`] holds it.
 pub type NamesAsked = fn(Option<&Path>, &str, &Value, &Path) -> Option<(String, Value)>;
 
 /// That a call started, by the name Chord gives it, which marks it told.
-fn started(id: &str, call: &mut Call, names: Option<NamesCall>) -> Event {
+fn started(
+    registry: &crate::adapter::Registry,
+    id: &str,
+    call: &mut Call,
+    names: Option<NamesCall>,
+) -> Event {
     call.started = true;
-    let own = renamed(names, call);
+    let own = renamed(registry, names, call);
     Event::ToolStarted {
         call: id.to_string(),
         parent: None,
@@ -2487,8 +2496,13 @@ fn started(id: &str, call: &mut Call, names: Option<NamesCall>) -> Event {
 
 /// The name and arguments Chord gives a call of an MCP server's tool, by
 /// the profile's rule, where it is one.
-fn renamed(names: Option<NamesCall>, call: &Call) -> Option<(String, Value)> {
+fn renamed(
+    registry: &crate::adapter::Registry,
+    names: Option<NamesCall>,
+    call: &Call,
+) -> Option<(String, Value)> {
     names?(
+        registry,
         call.name.as_deref()?,
         call.raw_input.as_ref().unwrap_or(&Value::Null),
     )
@@ -2516,8 +2530,13 @@ fn as_fields(input: Option<Value>) -> Map<String, Value> {
 /// the tool's own arguments of a call the profile renames, with the
 /// places the call touches under `locations` where the agent named them;
 /// the call's title stands in for an input the agent did not give.
-fn tool_input(call: &Call, update: &Value, names: Option<NamesCall>) -> Value {
-    let raw = renamed(names, call)
+fn tool_input(
+    registry: &crate::adapter::Registry,
+    call: &Call,
+    update: &Value,
+    names: Option<NamesCall>,
+) -> Value {
+    let raw = renamed(registry, names, call)
         .map(|(_, arguments)| arguments)
         .or_else(|| call.raw_input.clone());
     let mut input = as_fields(raw);
@@ -2536,7 +2555,7 @@ fn tool_input(call: &Call, update: &Value, names: Option<NamesCall>) -> Value {
     // the agent keeps it. A call the profile renames is a tool's, not a
     // command.
     if call.kind.as_deref() == Some("execute")
-        && renamed(names, call).is_none()
+        && renamed(registry, names, call).is_none()
         && !input.get("command").is_some_and(Value::is_string)
     {
         let fields = Value::Object(input.clone());

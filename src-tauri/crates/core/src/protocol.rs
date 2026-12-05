@@ -1642,11 +1642,9 @@ mod tests {
 
     #[test]
     fn describes_the_harnesses_it_drives() {
+        let registry = crate::adapter::Registry::default();
         let result = dispatch(&core(), "agent_harnesses", Value::Null, no_output).unwrap();
-        assert_eq!(
-            result,
-            serde_json::to_value(crate::adapter::harnesses()).unwrap()
-        );
+        assert_eq!(result, serde_json::to_value(registry.harnesses()).unwrap());
         assert_eq!(result[0]["id"], "claude-code");
         assert_eq!(result[1]["product"], "Codex");
     }

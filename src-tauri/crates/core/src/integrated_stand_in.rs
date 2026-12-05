@@ -176,6 +176,7 @@ fn start_in(
     let recorder = Arc::new(Recorder::default());
     let session = format!("session-{name}");
     let mut launch = Launch {
+        registry: crate::adapter::test_registry(),
         project: &dir,
         env: &vars,
         session: Some(&session),
@@ -292,6 +293,7 @@ impl Harness {
         let fresh = format!("{}-anew", self.session);
         let session = again.session.clone().unwrap_or(fresh);
         let launch = Launch {
+            registry: crate::adapter::test_registry(),
             project: &self.dir,
             env: &self.vars,
             session: Some(&session),
@@ -2124,6 +2126,7 @@ fn going_back_is_undone_until_the_conversation_goes_on() {
 fn a_missing_agent_explains_itself() {
     let vars = HashMap::from([("PATH".to_string(), "/nowhere".to_string())]);
     let launch = Launch {
+        registry: crate::adapter::test_registry(),
         project: std::path::Path::new("/tmp"),
         env: &vars,
         session: Some("s"),
@@ -2166,6 +2169,7 @@ fn real_claude_holds_a_short_turn() {
     let sessions = Arc::new(Sessions::default());
     let session = uuid::Uuid::new_v4().to_string();
     let launch = Launch {
+        registry: crate::adapter::test_registry(),
         project: &dir,
         env: &environment.vars,
         session: Some(&session),

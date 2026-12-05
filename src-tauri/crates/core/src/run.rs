@@ -1517,12 +1517,34 @@ fn plan_from(row: &rusqlite::Row<'_>) -> rusqlite::Result<Plan> {
 /// started with any other team, or the same team since changed, ends
 /// the run it had: its record is removed, its members are in no run, and a
 /// run begins with the team as it is now.
-pub fn begin(home: &Path, lead: &str, team: &Team, folder: &Path) -> Result<Run, String> {
+#[cfg(test)]
+pub(crate) fn test_begin(
+    home: &Path,
+    lead: &str,
+    team: &Team,
+    folder: &Path,
+) -> Result<Run, String> {
+    begin(
+        &crate::adapter::Registry::default(),
+        home,
+        lead,
+        team,
+        folder,
+    )
+}
+
+pub fn begin(
+    registry: &crate::adapter::Registry,
+    home: &Path,
+    lead: &str,
+    team: &Team,
+    folder: &Path,
+) -> Result<Run, String> {
     let lead = lead.trim();
     if lead.is_empty() {
         return Err("A run needs its lead's token.".into());
     }
-    team::check_team(team)?;
+    team::check_team(registry, team)?;
     let runs = Runs::open(home)?;
     runs.at_once(|runs| {
         runs.prune()?;
@@ -1767,7 +1789,24 @@ pub fn join_from(
 /// the run is. `agent` and `resumed` are what the start names. None for a
 /// caller in no run, for a start the run takes, and while agents are
 /// switched off.
+#[cfg(test)]
+pub(crate) fn test_start_outside(
+    home: &Path,
+    caller: &str,
+    agent: Option<&str>,
+    resumed: Option<&str>,
+) -> Result<Option<String>, String> {
+    start_outside(
+        crate::adapter::test_registry(),
+        home,
+        caller,
+        agent,
+        resumed,
+    )
+}
+
 pub fn start_outside(
+    registry: &crate::adapter::Registry,
     home: &Path,
     caller: &str,
     agent: Option<&str>,
@@ -1776,7 +1815,7 @@ pub fn start_outside(
     let Some(runs) = Runs::existing(home)? else {
         return Ok(None);
     };
-    if paused(home) {
+    if paused(registry, home) {
         return Ok(None);
     }
     let Some(lead) = runs.lead_of(caller)? else {
@@ -1893,7 +1932,26 @@ pub const ONLY_THE_LEAD: &str =
 /// Adds a gate to the lead's run: `who`, one of its team's agents,
 /// approves the plan or the change, when the work touches `touches` if
 /// given. A gate is never removed; one the run has already is refused.
+#[cfg(test)]
+pub(crate) fn test_gate_add(
+    home: &Path,
+    lead: &str,
+    who: &str,
+    when: When,
+    touches: Option<Vec<String>>,
+) -> Result<RunGate, String> {
+    gate_add(
+        &crate::adapter::Registry::default(),
+        home,
+        lead,
+        who,
+        when,
+        touches,
+    )
+}
+
 pub fn gate_add(
+    registry: &crate::adapter::Registry,
     home: &Path,
     lead: &str,
     who: &str,
@@ -1928,7 +1986,7 @@ pub fn gate_add(
             })
             .chain([gate.clone()])
             .collect();
-        team::check_team(&whole)?;
+        team::check_team(registry, &whole)?;
         let who = run
             .team
             .member(&gate.who)
@@ -2085,7 +2143,28 @@ fn covers(waiver: &Waiver, when: When, plan: Option<&Plan>, judged: &[&Place]) -
 /// gate on the plan, one the user waived, one that waits for the user, a
 /// place whose last verdict asked for changes or that was never approved,
 /// and while agents are switched off.
+#[cfg(test)]
+pub(crate) fn test_keep(
+    home: &Path,
+    lead: &str,
+    gate: i64,
+    folder: Option<&Path>,
+    read: &str,
+    reason: &str,
+) -> Result<Keep, String> {
+    keep(
+        crate::adapter::test_registry(),
+        home,
+        lead,
+        gate,
+        folder,
+        read,
+        reason,
+    )
+}
+
 pub fn keep(
+    registry: &crate::adapter::Registry,
     home: &Path,
     lead: &str,
     gate: i64,
@@ -2098,7 +2177,7 @@ pub fn keep(
         return Err("Keeping an approval says why the change since needs no second look.".into());
     }
     too_long("reason", reason, REASON_MOST)?;
-    if paused(home) {
+    if paused(registry, home) {
         return Err(
             "Agents and teams are switched off in the settings, so no gate holds and no approval is kept."
                 .into(),
@@ -2320,8 +2399,8 @@ pub fn lead_of(home: &Path, token: &str) -> Result<Option<String>, String> {
 /// Whether the session a token names is in a run that holds, as its lead
 /// or a member, while agents are switched on. A store that cannot be read
 /// says it is, so that nothing the run would hold is left unheld.
-pub fn in_run(home: &Path, token: &str) -> bool {
-    !paused(home) && lead_of(home, token).map_or(true, |lead| lead.is_some())
+pub fn in_run(registry: &crate::adapter::Registry, home: &Path, token: &str) -> bool {
+    !paused(registry, home) && lead_of(home, token).map_or(true, |lead| lead.is_some())
 }
 
 /// A run as the window reads it: how it stands, with the lines it shows
@@ -2977,19 +3056,33 @@ pub fn verdict(
 /// whether the session's agent only reads, or for a session resumed,
 /// whether the member it resumes did. None when nothing holds it, the
 /// caller leads no run and is in none, or agents are switched off.
-pub fn start_held(home: &Path, caller: &str, reads_only: bool) -> Result<Option<String>, String> {
+#[cfg(test)]
+pub(crate) fn test_start_held(
+    home: &Path,
+    caller: &str,
+    reads_only: bool,
+) -> Result<Option<String>, String> {
+    start_held(crate::adapter::test_registry(), home, caller, reads_only)
+}
+
+pub fn start_held(
+    registry: &crate::adapter::Registry,
+    home: &Path,
+    caller: &str,
+    reads_only: bool,
+) -> Result<Option<String>, String> {
     if reads_only {
         return Ok(None);
     }
     let held = state_of(home, caller)?.and_then(|state| state.building_held());
-    Ok(held.filter(|_| !paused(home)))
+    Ok(held.filter(|_| !paused(registry, home)))
 }
 
 /// Whether the session a token names leads a run that holds: one that has
 /// not ended, while agents are switched on. A store that cannot be read
 /// says it leads none.
-pub fn leads(home: &Path, token: &str) -> bool {
-    !paused(home)
+pub fn leads(registry: &crate::adapter::Registry, home: &Path, token: &str) -> bool {
+    !paused(registry, home)
         && Runs::existing(home)
             .ok()
             .flatten()
@@ -3002,8 +3095,18 @@ pub fn leads(home: &Path, token: &str) -> bool {
 /// that run, named by its id or a start of it as [`member_by_session`]
 /// takes it. A store that cannot be read, or a name that is too short or
 /// fits more than one member, says no.
-pub fn leads_member(home: &Path, token: &str, session: &str) -> bool {
-    leads(home, token)
+#[cfg(test)]
+pub(crate) fn test_leads_member(home: &Path, token: &str, session: &str) -> bool {
+    leads_member(crate::adapter::test_registry(), home, token, session)
+}
+
+pub fn leads_member(
+    registry: &crate::adapter::Registry,
+    home: &Path,
+    token: &str,
+    session: &str,
+) -> bool {
+    leads(registry, home, token)
         && member_by_session(home, token, session)
             .ok()
             .flatten()
@@ -3013,8 +3116,13 @@ pub fn leads_member(home: &Path, token: &str, session: &str) -> bool {
 /// Whether the session a token names is a member that reads only of a run
 /// that holds, as [`leads`] takes one to: as it joined the run. A store
 /// that cannot be read says it is not.
-pub fn member_reads_only(home: &Path, token: &str) -> bool {
-    if paused(home) {
+#[cfg(test)]
+pub(crate) fn test_member_reads_only(home: &Path, token: &str) -> bool {
+    member_reads_only(crate::adapter::test_registry(), home, token)
+}
+
+pub fn member_reads_only(registry: &crate::adapter::Registry, home: &Path, token: &str) -> bool {
+    if paused(registry, home) {
         return false;
     }
     let Some(runs) = Runs::existing(home).ok().flatten() else {
@@ -3030,8 +3138,8 @@ pub fn member_reads_only(home: &Path, token: &str) -> bool {
 /// Whether every run holds nothing: agents are switched off in the
 /// settings. The runs are kept as they are and hold again once agents are
 /// on.
-fn paused(home: &Path) -> bool {
-    !crate::settings::agents_on(home)
+fn paused(registry: &crate::adapter::Registry, home: &Path) -> bool {
+    !crate::settings::agents_on(registry, home)
 }
 
 /// Why the lead of a run goes on rather than ending its turn: a gate holds
@@ -3040,8 +3148,13 @@ fn paused(home: &Path) -> bool {
 /// no run, when nothing holds, when every open gate waits for the user,
 /// while agents are switched off, or when the run cannot be read, so a
 /// broken store never keeps a lead going.
-pub fn stop_held(home: &Path, token: &str) -> Option<String> {
-    stop_hold(home, token).map(|hold| hold.told)
+#[cfg(test)]
+pub(crate) fn test_stop_held(home: &Path, token: &str) -> Option<String> {
+    stop_held(crate::adapter::test_registry(), home, token)
+}
+
+pub fn stop_held(registry: &crate::adapter::Registry, home: &Path, token: &str) -> Option<String> {
+    stop_hold(registry, home, token).map(|hold| hold.told)
 }
 
 /// A lead's stop held, as said to the user and as told to the lead.
@@ -3056,9 +3169,18 @@ pub struct StopHold {
 }
 
 /// What holds a lead's stop, None where [`stop_held`] is None.
-pub fn stop_hold(home: &Path, token: &str) -> Option<StopHold> {
+#[cfg(test)]
+pub(crate) fn test_stop_hold(home: &Path, token: &str) -> Option<StopHold> {
+    stop_hold(crate::adapter::test_registry(), home, token)
+}
+
+pub fn stop_hold(
+    registry: &crate::adapter::Registry,
+    home: &Path,
+    token: &str,
+) -> Option<StopHold> {
     let state = state(home, token).ok().flatten()?;
-    if state.waits_for_the_user() || paused(home) {
+    if state.waits_for_the_user() || paused(registry, home) {
         return None;
     }
     let held = state.handing_over_held()?;
@@ -3078,11 +3200,21 @@ pub fn stop_hold(home: &Path, token: &str) -> Option<StopHold> {
 /// every place; see [`sent`]. A run that cannot be read holds it too.
 /// None for a command that hands nothing over, a session in no run, a run
 /// with no gate open, or while agents are switched off.
-pub fn command_held(home: &Path, token: &str, command: &str) -> Option<String> {
+#[cfg(test)]
+pub(crate) fn test_command_held(home: &Path, token: &str, command: &str) -> Option<String> {
+    command_held(crate::adapter::test_registry(), home, token, command)
+}
+
+pub fn command_held(
+    registry: &crate::adapter::Registry,
+    home: &Path,
+    token: &str,
+    command: &str,
+) -> Option<String> {
     if !hands_over(command) {
         return None;
     }
-    sending_held(home, token, sent(command).as_deref())
+    sending_held(registry, home, token, sent(command).as_deref())
 }
 
 /// Why handing over is held for a session in a run, judged in every place
@@ -3090,13 +3222,22 @@ pub fn command_held(home: &Path, token: &str, command: &str) -> Option<String> {
 /// work over though no command says what it sends, such as access to the
 /// network. A run that cannot be read holds it too. None for a session in
 /// no run, a run with nothing held, or while agents are switched off.
-pub fn hand_over_held(home: &Path, token: &str) -> Option<String> {
-    sending_held(home, token, None)
+pub fn hand_over_held(
+    registry: &crate::adapter::Registry,
+    home: &Path,
+    token: &str,
+) -> Option<String> {
+    sending_held(registry, home, token, None)
 }
 
 /// Why a push that sends `sent` is held for a session in a run.
-fn sending_held(home: &Path, token: &str, sent: Option<&[Sent]>) -> Option<String> {
-    if paused(home) {
+fn sending_held(
+    registry: &crate::adapter::Registry,
+    home: &Path,
+    token: &str,
+    sent: Option<&[Sent]>,
+) -> Option<String> {
+    if paused(registry, home) {
         return None;
     }
     match state_of(home, token) {

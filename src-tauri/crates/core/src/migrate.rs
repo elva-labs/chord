@@ -156,7 +156,17 @@ fn moved_into(new: &Path) -> bool {
 /// An error says the folder could not be moved, and the app goes on using
 /// the old one, or that files could not be changed, and the note lists
 /// them; either way the next start tries again.
+#[cfg(test)]
+pub(crate) fn test_run(
+    home: &Path,
+    daemon: Option<&Path>,
+    env: &HashMap<String, String>,
+) -> Result<Option<PathBuf>, String> {
+    run(&crate::adapter::Registry::default(), home, daemon, env)
+}
+
 pub fn run(
+    registry: &crate::adapter::Registry,
     home: &Path,
     daemon: Option<&Path>,
     env: &HashMap<String, String>,
@@ -184,12 +194,18 @@ pub fn run(
     };
     let new_orchestrator = canonical(&new).join("orchestrator");
     if old_orchestrator != new_orchestrator {
-        carry_orchestrator(&ctx, &old_orchestrator, &new_orchestrator, &mut changes);
+        carry_orchestrator(
+            registry,
+            &ctx,
+            &old_orchestrator,
+            &new_orchestrator,
+            &mut changes,
+        );
     }
     let renames = Renames::of(home);
     let mut projects = vec![new_orchestrator];
     let mut seen: Vec<PathBuf> = Vec::new();
-    for installer in installers() {
+    for installer in installers(registry) {
         for (state, edit) in installer.account_states(&ctx) {
             if seen.contains(&state) {
                 continue;
@@ -199,7 +215,7 @@ pub fn run(
             projects.extend(folders_in(&state, edit));
         }
     }
-    for installer in installers() {
+    for installer in installers(registry) {
         for (file, edit) in installer.account_settings(&ctx) {
             if seen.contains(&file) {
                 continue;
@@ -211,7 +227,7 @@ pub fn run(
     projects.sort();
     projects.dedup();
     for folder in projects.iter().filter(|folder| folder.is_dir()) {
-        project_files(home, folder, &mut changes);
+        project_files(registry, home, folder, &mut changes);
     }
     own_files(home, &new, &mut changes);
     let daemon = daemon
@@ -237,7 +253,7 @@ pub fn run(
 /// tool server's entries and the permission rules that still carry the
 /// earlier names. Each project once in a process, and only once an
 /// install has been moved here. Adds what it changed to the note.
-pub fn project(home: &Path, folder: &Path) {
+pub fn project(registry: &crate::adapter::Registry, home: &Path, folder: &Path) {
     let note = crate::home::dir(home).join(NOTE);
     if !note.exists() {
         return;
@@ -251,7 +267,7 @@ pub fn project(home: &Path, folder: &Path) {
         }
     }
     let mut changes = Changes::default();
-    project_files(home, folder, &mut changes);
+    project_files(registry, home, folder, &mut changes);
     let _ = write_note(&note, home, &changes);
 }
 
@@ -564,9 +580,16 @@ fn read_named(path: &Path, changes: &mut Changes) -> Option<String> {
 /// harness's records of it kept under a name made from its path, then its
 /// entry in each account's state, the trust it was given with it, each
 /// harness's as its installer names them.
-fn carry_orchestrator(ctx: &InstallCtx, from: &Path, to: &Path, changes: &mut Changes) {
-    let records: Vec<(&str, (PathBuf, String, String))> = crate::adapter::adapters()
-        .filter_map(|adapter| Some((adapter.harness().product, adapter.installer()?)))
+fn carry_orchestrator(
+    registry: &crate::adapter::Registry,
+    ctx: &InstallCtx,
+    from: &Path,
+    to: &Path,
+    changes: &mut Changes,
+) {
+    let records: Vec<(&str, (PathBuf, String, String))> = registry
+        .adapters()
+        .filter_map(|adapter| Some((adapter.describe().product.as_ref(), adapter.installer()?)))
         .flat_map(|(product, installer)| {
             installer
                 .records(ctx, from, to)
@@ -615,7 +638,7 @@ fn carry_orchestrator(ctx: &InstallCtx, from: &Path, to: &Path, changes: &mut Ch
     }
     let pairs: Vec<(String, String)> = keys(from).into_iter().zip(keys(to)).collect();
     let mut seen: Vec<PathBuf> = Vec::new();
-    for installer in installers() {
+    for installer in installers(registry) {
         for (state, edit) in installer.account_states(ctx) {
             if seen.contains(&state) {
                 continue;
@@ -1257,10 +1280,15 @@ fn take_approvals(from: &toml_edit::Item, into: &mut dyn toml_edit::TableLike) {
 /// installer names them, in the order the harnesses are offered. A file
 /// git tracks is named in the note and left as it is. What fails is noted
 /// and not tried again until the project is opened again.
-fn project_files(home: &Path, folder: &Path, changes: &mut Changes) {
+fn project_files(
+    registry: &crate::adapter::Registry,
+    home: &Path,
+    folder: &Path,
+    changes: &mut Changes,
+) {
     let mut here = Changes::default();
     let mut offered: Vec<&str> = Vec::new();
-    let named: Vec<(&str, Edit)> = installers()
+    let named: Vec<(&str, Edit)> = installers(registry)
         .flat_map(|installer| installer.renamed_in_project().iter().copied())
         .filter(|(file, _)| {
             if offered.contains(file) {

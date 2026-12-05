@@ -543,7 +543,13 @@ fn a_project_opened_later_is_brought_over_then() {
         &later.join(".claude/settings.local.json"),
         &serde_json::to_string_pretty(&json!({ "hooks": hooks(&commands, false) })).unwrap(),
     );
-    chord_core::hook::status(&fixture.home, &later, &[], &Default::default());
+    chord_core::hook::status(
+        &chord_core::adapter::Registry::default(),
+        &fixture.home,
+        &later,
+        &[],
+        &Default::default(),
+    );
     let local = json_at(&later.join(".claude/settings.local.json"));
     assert_eq!(
         local["hooks"],
@@ -705,7 +711,13 @@ fn the_files_of_a_project_opened_later_are_as_pinned() {
     assert!(run.status.success());
     let later = fixture.home.join("dev/later");
     old_project_files(&later, &fixture.old_dir());
-    chord_core::hook::status(&fixture.home, &later, &[], &Default::default());
+    chord_core::hook::status(
+        &chord_core::adapter::Registry::default(),
+        &fixture.home,
+        &later,
+        &[],
+        &Default::default(),
+    );
     assert_eq!(
         harness_files_and_note(&fixture.home),
         include_str!("../fixtures/migrate/opened-later.txt")

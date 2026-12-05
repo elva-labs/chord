@@ -241,6 +241,7 @@ fn start_on(
     // A session given Chord's tools, which tells nothing of them.
     let server = dir.join("chord-remote");
     let mut launch = Launch {
+        registry: crate::adapter::test_registry(),
         project: &dir,
         env: &vars,
         session: None,
@@ -2605,6 +2606,7 @@ fn real_agy_takes_a_turn_and_closes() {
     let recorder = Arc::new(Recorder::default());
     let sessions = Arc::new(Sessions::default());
     let launch = Launch {
+        registry: crate::adapter::test_registry(),
         project: &dir,
         env: &vars,
         session: None,

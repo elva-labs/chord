@@ -12,6 +12,7 @@ fn launch_with<'a>(
     adjust: impl FnOnce(&mut Launch<'a>),
 ) -> AppServer {
     let mut launch = Launch {
+        registry: crate::adapter::test_registry(),
         project: Path::new("/work/demo"),
         env: vars,
         session: None,
@@ -2166,6 +2167,7 @@ fn the_command_runs_the_app_server_under_the_account_s_home() {
         ..Default::default()
     });
     let launch = Launch {
+        registry: crate::adapter::test_registry(),
         project: &dir,
         env: &vars,
         session: Some("thread-old"),
@@ -2209,6 +2211,7 @@ fn the_command_runs_the_app_server_under_the_account_s_home() {
     );
 
     let bad = Launch {
+        registry: crate::adapter::test_registry(),
         mode: Some("default"),
         ..launch
     };
@@ -2216,6 +2219,7 @@ fn the_command_runs_the_app_server_under_the_account_s_home() {
     assert!(error.contains("not a mode"), "{error}");
     let missing = HashMap::from([("PATH".to_string(), "/nowhere".to_string())]);
     let gone = Launch {
+        registry: crate::adapter::test_registry(),
         env: &missing,
         ..launch
     };
@@ -5719,21 +5723,25 @@ fn a_thread_that_reports_its_own_reviewer_while_held_is_warned_of_once() {
 
 #[test]
 fn the_modes_made_of_codex_flags_are_its_descriptor_s_in_the_same_order() {
-    let described: Vec<&str> = CODEX_HARNESS.modes.iter().map(|mode| mode.id).collect();
+    let described: Vec<&str> = CODEX_HARNESS
+        .modes
+        .iter()
+        .map(|mode| mode.id.as_ref())
+        .collect();
     let made: Vec<&str> = MODES.iter().map(|mode| mode.value).collect();
     assert_eq!(made, described);
     assert!(CODEX_HARNESS.modes.iter().all(|mode| mode.startable));
     // A mode kept as another with its reviewer is made of that mode's
     // policy and sandbox, with that reviewer.
-    for described in CODEX_HARNESS.modes {
-        let Some(stored) = described.stored_as else {
+    for described in CODEX_HARNESS.modes.iter() {
+        let Some(stored) = &described.stored_as else {
             continue;
         };
-        let made = mode(described.id).unwrap();
-        let other = mode(stored.mode).unwrap();
+        let made = mode(&described.id).unwrap();
+        let other = mode(&stored.mode).unwrap();
         assert_eq!(
             (made.approval, made.sandbox, made.reviewer),
-            (other.approval, other.sandbox, stored.reviewer)
+            (other.approval, other.sandbox, stored.reviewer.as_ref())
         );
     }
 }

@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::adapter::{Harness, CLAUDE_CODE_HARNESS, CLAUDE_CONFIG_VAR};
+use crate::adapter::{Description, CLAUDE_CODE_HARNESS, CLAUDE_CONFIG_VAR};
 
 /// The directories of one account, by harness id, each as the window gives
 /// it. A harness with no entry runs on its own directory.
@@ -113,19 +113,18 @@ fn launch_dir(home: &Path, env: &HashMap<String, String>, var: &str) -> Option<P
 /// the home. A harness that no variable moves is always in its default
 /// directory, whatever an account names for it.
 pub fn harness_dir(
-    harness: &Harness,
+    harness: &Description,
     home: &Path,
     dir: Option<&str>,
     env: &HashMap<String, String>,
 ) -> PathBuf {
     if !harness.takes_account_dir() {
-        return home.join(harness.default_dir);
+        return home.join(harness.default_dir.as_ref());
     }
     match dir.filter(|dir| !dir.trim().is_empty()) {
         Some(dir) => expand(home, dir),
-        None => {
-            launch_dir(home, env, harness.dir_var).unwrap_or_else(|| home.join(harness.default_dir))
-        }
+        None => launch_dir(home, env, &harness.dir_var)
+            .unwrap_or_else(|| home.join(harness.default_dir.as_ref())),
     }
 }
 
@@ -151,7 +150,7 @@ const CLAUDE_STATE: &str = ".claude.json";
 pub fn claude_jsons(home: &Path, accounts: &[Dirs], env: &HashMap<String, String>) -> Vec<PathBuf> {
     let mut paths = vec![claude_json(home, None, env)];
     for account in accounts {
-        let path = claude_json(home, account.of(CLAUDE_CODE_HARNESS.id), env);
+        let path = claude_json(home, account.of(&CLAUDE_CODE_HARNESS.id), env);
         if !paths.contains(&path) {
             paths.push(path);
         }
@@ -162,14 +161,14 @@ pub fn claude_jsons(home: &Path, accounts: &[Dirs], env: &HashMap<String, String
 /// A harness's directory for its own account and for each account given,
 /// each once.
 pub fn harness_dirs(
-    harness: &Harness,
+    harness: &Description,
     home: &Path,
     accounts: &[Dirs],
     env: &HashMap<String, String>,
 ) -> Vec<PathBuf> {
     let mut dirs = vec![harness_dir(harness, home, None, env)];
     for account in accounts {
-        let dir = harness_dir(harness, home, account.of(harness.id), env);
+        let dir = harness_dir(harness, home, account.of(&harness.id), env);
         if !dirs.contains(&dir) {
             dirs.push(dir);
         }

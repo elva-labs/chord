@@ -140,6 +140,7 @@ const MISSING: &str = "the settings file is missing; synced settings are taken i
 
 /// This machine, as the engine reads and changes it.
 pub trait Local: Send + Sync {
+    fn registry(&self) -> &crate::adapter::Registry;
     /// The settings as they are: the defaults, not stored, when there is
     /// no file, and unreadable when the file cannot be read.
     fn read(&self) -> settings::Stored;
@@ -169,6 +170,9 @@ pub trait Local: Send + Sync {
 }
 
 impl Local for settings::Store {
+    fn registry(&self) -> &crate::adapter::Registry {
+        self.registry()
+    }
     fn read(&self) -> settings::Stored {
         self.load()
     }
@@ -795,7 +799,12 @@ fn merge_in(
         state.forget_copy(kind.kind, id);
     }
     if let Shape::Fields(fields) = kind.shape {
-        let (change, laid) = merge_fields(state.mirror_mut(kind.kind, id), fields, &here.settings);
+        let (change, laid) = merge_fields(
+            &here.registry,
+            state.mirror_mut(kind.kind, id),
+            fields,
+            &here.settings,
+        );
         return Decided {
             change,
             fields: laid,
@@ -939,6 +948,7 @@ fn met(state: &mut State, kind: &Kind, id: &str, body: &Body, here: &Here, ids: 
 /// `current` one by one, and answers with the change and the fields it
 /// sets.
 fn merge_fields(
+    registry: &crate::adapter::Registry,
     mirror: &mut Mirror,
     fields: &'static [&'static str],
     current: &Settings,
@@ -962,7 +972,7 @@ fn merge_fields(
             mirror.seen.insert(field.to_string(), wanted);
             continue;
         }
-        if kinds::accepts(current, field, &wanted) {
+        if kinds::accepts(registry, current, field, &wanted) {
             change.insert(field.to_string(), wanted);
             laid.push(*field);
         } else if let Some(value) = values.get(*field) {
@@ -1096,6 +1106,7 @@ impl Engine {
     /// `settings`.
     pub(super) fn here_with(&self, settings: Settings, stored: bool) -> Here {
         Here {
+            registry: self.local.registry().clone(),
             settings,
             stored,
             style: self.local.style().ok(),
@@ -1843,6 +1854,7 @@ impl Engine {
                     return Err(MISSING.into());
                 }
                 let here = Here {
+                    registry: self.local.registry().clone(),
                     settings: current.clone(),
                     stored,
                     style: style.clone(),
@@ -2403,6 +2415,7 @@ impl Engine {
         self.local
             .update(&mut |current, stored| {
                 let here = Here {
+                    registry: self.local.registry().clone(),
                     settings: current.clone(),
                     stored,
                     style: style.clone(),

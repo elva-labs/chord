@@ -13,7 +13,7 @@ use super::*;
 use crate::adapter::ExtrasCtx;
 #[cfg(unix)]
 use crate::adapter::Surface;
-use crate::adapter::{adapter_for, NO_EXTRAS};
+use crate::adapter::NO_EXTRAS;
 use crate::scratch::Scratch;
 
 #[test]
@@ -176,9 +176,10 @@ fn trust_given(dir: &Path, project: &Path, extras: &Extras) -> serde_json::Value
 
 #[test]
 fn it_is_described_and_found_by_its_id() {
-    let adapter = adapter_for("antigravity").unwrap();
-    assert_eq!(adapter.harness().product, "Antigravity CLI");
-    assert_eq!(adapter.harness().binary, "agy");
+    let registry = crate::adapter::Registry::default();
+    let adapter = registry.adapter_for("antigravity").unwrap();
+    assert_eq!(adapter.describe().product, "Antigravity CLI");
+    assert_eq!(adapter.describe().binary, "agy");
     assert!(!adapter.takes_id());
     assert_eq!(adapter.integrated().unwrap().name(), "antigravity");
     assert!(adapter.records().is_some());
@@ -197,7 +198,7 @@ fn it_is_described_and_found_by_its_id() {
     assert!(caps.turn_models);
     assert_eq!(caps.send_now, crate::adapter::SendNow::Steers);
     assert_eq!(caps.cold_after_minutes, None);
-    assert!(!adapter.harness().takes_account_dir());
+    assert!(!adapter.describe().takes_account_dir());
 }
 
 #[test]
@@ -328,18 +329,19 @@ fn an_effort_goes_as_its_flag_on_a_start_and_a_resume() {
             "{other:?}"
         );
     }
-    assert!(ANTIGRAVITY_HARNESS.caps.terminal_effort);
+    assert!(Antigravity.caps().terminal_effort);
 }
 
 #[test]
 fn the_modes_stand_where_the_users_tool_permission_puts_them() {
+    let registry = crate::adapter::Registry::default();
     let home = Scratch::new("antigravity-tool-permission");
     let path = home.join(".gemini/antigravity-cli/settings.json");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     let standings = |text: &str| {
         std::fs::write(&path, text).unwrap();
-        let described = crate::adapter::harnesses_at(Some(&home));
-        let modes = described
+        let described = registry.harnesses_at(Some(&home));
+        let modes = &described
             .iter()
             .find(|h| h.id == "antigravity")
             .unwrap()
@@ -378,10 +380,13 @@ fn the_modes_stand_where_the_users_tool_permission_puts_them() {
         }
         assert_eq!(modes.iter().filter(|mode| mode.asks_first).count(), 1);
         assert_eq!(
-            modes.iter().map(|mode| mode.id).collect::<Vec<_>>(),
+            modes
+                .iter()
+                .map(|mode| mode.id.as_ref())
+                .collect::<Vec<_>>(),
             ANTIGRAVITY_MODES
                 .iter()
-                .map(|mode| mode.id)
+                .map(|mode| mode.id.as_ref())
                 .collect::<Vec<_>>()
         );
     }

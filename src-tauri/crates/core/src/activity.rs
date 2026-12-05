@@ -81,13 +81,21 @@ const BACKGROUND_MOST: usize = 3;
 
 /// A line of the log as what it says: a session event for the rows, or a
 /// command a session ran for the plugins.
-fn read_line(line: &str) -> Option<(String, serde_json::Value)> {
+#[cfg(test)]
+fn test_read_line(line: &str) -> Option<(String, serde_json::Value)> {
+    read_line(&crate::adapter::Registry::default(), line)
+}
+
+fn read_line(
+    registry: &crate::adapter::Registry,
+    line: &str,
+) -> Option<(String, serde_json::Value)> {
     if let Some(ran) = command_of(line) {
         return serde_json::to_value(ran)
             .ok()
             .map(|value| (SESSION_COMMAND.to_string(), value));
     }
-    classify(line).and_then(|event| {
+    classify(registry, line).and_then(|event| {
         serde_json::to_value(event)
             .ok()
             .map(|value| (SESSION_EVENT.to_string(), value))
@@ -145,9 +153,14 @@ pub fn command_of(line: &str) -> Option<CommandRan> {
 /// session and the event its hooks would name in it, and the first that
 /// knows the event gives its kind. A stop with subagents still
 /// running is a delegation.
-pub fn classify(line: &str) -> Option<SessionEvent> {
+#[cfg(test)]
+pub(crate) fn test_classify(line: &str) -> Option<SessionEvent> {
+    classify(&crate::adapter::Registry::default(), line)
+}
+
+pub fn classify(registry: &crate::adapter::Registry, line: &str) -> Option<SessionEvent> {
     let value: serde_json::Value = serde_json::from_str(line).ok()?;
-    let (session_id, kind) = crate::hook::installers().find_map(|installer| {
+    let (session_id, kind) = crate::hook::installers(registry).find_map(|installer| {
         let (session, event) = installer.log_ids(&value)?;
         Some((session.to_string(), installer.log_kind(event, &value)?))
     })?;
@@ -376,10 +389,15 @@ pub struct Tail {
 impl Tail {
     /// Starts at the end: what happened before the window opened is not
     /// news, and the window has no rows for it.
+    #[cfg(test)]
     pub fn new(path: PathBuf) -> Self {
+        Self::with_registry(path, crate::adapter::Registry::default())
+    }
+
+    pub fn with_registry(path: PathBuf, registry: crate::adapter::Registry) -> Self {
         Self {
             line_most: LINE_MOST,
-            ..Self::reading(path, ROTATE_AT, read_line)
+            ..Self::reading(path, ROTATE_AT, move |line| read_line(&registry, line))
         }
     }
 
@@ -415,8 +433,12 @@ impl Tail {
 }
 
 /// Watches the session log for the life of the app.
-pub fn watch(sink: Arc<dyn Sink>, path: PathBuf) -> Result<(), String> {
-    watch_tail(sink, Tail::new(path))
+pub fn watch(
+    registry: &crate::adapter::Registry,
+    sink: Arc<dyn Sink>,
+    path: PathBuf,
+) -> Result<(), String> {
+    watch_tail(sink, Tail::with_registry(path, registry.clone()))
 }
 
 /// Watches a log for the life of the app, reading each new line with
@@ -504,7 +526,7 @@ mod tests {
             assert_eq!(command_of(line), None, "{line}");
         }
         // The line is read as a command, not as a row's event.
-        let (event, payload) = read_line(
+        let (event, payload) = test_read_line(
             r#"{"session_id":"s1","hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"command":"ls"},"tool_response":{"stdout":"a"}}"#,
         )
         .unwrap();
@@ -515,7 +537,7 @@ mod tests {
 
     #[test]
     fn classifies_what_the_rows_show_and_nothing_else() {
-        let event = |line: &str| classify(line).map(|e| (e.session_id, e.kind));
+        let event = |line: &str| test_classify(line).map(|e| (e.session_id, e.kind));
         assert_eq!(
             event(r#"{"session_id":"s1","hook_event_name":"UserPromptSubmit","prompt":"hi"}"#),
             Some(("s1".into(), "prompt".into()))
@@ -525,10 +547,10 @@ mod tests {
             Some(("s1".into(), "stop".into()))
         );
         assert_eq!(
-            classify(r#"{"session_id":"s1","hook_event_name":"Stop","last_assistant_message":"\n## Done\n\nAll **green**."}"#).unwrap().note.as_deref(),
+            test_classify(r#"{"session_id":"s1","hook_event_name":"Stop","last_assistant_message":"\n## Done\n\nAll **green**."}"#).unwrap().note.as_deref(),
             Some("Done")
         );
-        let delegated = classify(
+        let delegated = test_classify(
             r#"{"session_id":"s1","hook_event_name":"Stop","last_assistant_message":"Reviewing in the background.","background_tasks":[{"id":"a1","type":"subagent","status":"running","description":"Review","agent_type":"general-purpose"}]}"#,
         )
         .unwrap();
@@ -550,7 +572,7 @@ mod tests {
             Some(("s1".into(), "stop".into()))
         );
         assert_eq!(
-            classify(r#"{"session_id":"s1","hook_event_name":"UserPromptSubmit","last_assistant_message":"x"}"#).unwrap().note,
+            test_classify(r#"{"session_id":"s1","hook_event_name":"UserPromptSubmit","last_assistant_message":"x"}"#).unwrap().note,
             None
         );
         assert_eq!(
@@ -606,7 +628,7 @@ mod tests {
         ];
         let heard: Vec<String> = lines
             .iter()
-            .filter_map(|line| classify(line))
+            .filter_map(|line| test_classify(line))
             .map(|event| event.kind)
             .collect();
         assert_eq!(heard, ["prompt", "stop", "idle", "idle", "idle"]);
@@ -614,7 +636,7 @@ mod tests {
 
     #[test]
     fn carries_the_permission_mode_the_hooks_say() {
-        let mode = |line: &str| classify(line).and_then(|event| event.mode);
+        let mode = |line: &str| test_classify(line).and_then(|event| event.mode);
         assert_eq!(
             mode(
                 r#"{"session_id":"s1","hook_event_name":"UserPromptSubmit","permission_mode":"plan","prompt":"go"}"#
@@ -652,7 +674,7 @@ mod tests {
         ];
         let heard: Vec<(String, Option<String>)> = lines
             .iter()
-            .filter_map(|line| classify(line))
+            .filter_map(|line| test_classify(line))
             .map(|event| (event.kind, event.note))
             .collect();
         assert_eq!(
@@ -675,7 +697,7 @@ mod tests {
     /// and one a dropped connection ended, each in place of a stop.
     #[test]
     fn a_turn_an_error_ended_is_heard_as_failed_with_what_it_said() {
-        let limit = classify(
+        let limit = test_classify(
             r#"{"session_id":"s1","transcript_path":"/t/s1.jsonl","cwd":"/p","hook_event_name":"StopFailure","error":"rate_limit","error_details":"429","last_assistant_message":"You've hit your 5-hour limit · resets 4pm (Europe/Stockholm)"}"#,
         )
         .unwrap();
@@ -685,7 +707,7 @@ mod tests {
             limit.note.as_deref(),
             Some("You've hit your 5-hour limit · resets 4pm (Europe/Stockholm)")
         );
-        let lost = classify(
+        let lost = test_classify(
             r#"{"session_id":"s1","hook_event_name":"StopFailure","error":"server_error","last_assistant_message":"API Error: Connection lost mid-response. The response above may be incomplete."}"#,
         )
         .unwrap();
@@ -696,23 +718,23 @@ mod tests {
         );
         // An error word of another shape is kept to its letters, and one
         // missing is unknown.
-        let odd = classify(
+        let odd = test_classify(
             r#"{"session_id":"s1","hook_event_name":"StopFailure","error":"bad\nword <x>"}"#,
         )
         .unwrap();
         assert_eq!(odd.error.as_deref(), Some("badwordx"));
         assert_eq!(odd.note, None);
-        let bare = classify(r#"{"session_id":"s1","hook_event_name":"StopFailure"}"#).unwrap();
+        let bare = test_classify(r#"{"session_id":"s1","hook_event_name":"StopFailure"}"#).unwrap();
         assert_eq!(bare.error.as_deref(), Some("unknown"));
         // A stop names no error.
-        let stop = classify(r#"{"session_id":"s1","hook_event_name":"Stop"}"#).unwrap();
+        let stop = test_classify(r#"{"session_id":"s1","hook_event_name":"Stop"}"#).unwrap();
         assert_eq!(stop.error, None);
         assert!(serde_json::to_value(&stop).unwrap().get("error").is_none());
     }
 
     #[test]
     fn a_stop_names_the_work_it_left_running_and_no_subagent() {
-        let stop = classify(
+        let stop = test_classify(
             r#"{"session_id":"s1","hook_event_name":"Stop","last_assistant_message":"Waiting for the unit suite to finish.","background_tasks":[{"id":"b1","type":"shell","status":"running","description":"Run the  unit\nsuite","command":"npm run test:unit"},{"id":"b2","type":"shell","status":"completed","description":"Build"},{"id":"b3","type":"shell","status":"running","command":"npm run dev"},{"id":"a1","type":"subagent","status":"completed","description":"Review"}]}"#,
         )
         .unwrap();
@@ -722,13 +744,13 @@ mod tests {
         assert_eq!(sent["background"][1], "npm run dev");
         // A call of the agent's tools it put in the background is work of
         // its own as well, as a wait on the sessions it started is.
-        let waiting = classify(
+        let waiting = test_classify(
             r#"{"session_id":"s1","hook_event_name":"Stop","background_tasks":[{"id":"k1","type":"MCP task","status":"running","description":"chord/wait","server":"chord","tool":"wait"}]}"#,
         )
         .unwrap();
         assert_eq!(waiting.background, ["chord/wait"]);
         // Nothing left running says nothing.
-        let done = classify(
+        let done = test_classify(
             r#"{"session_id":"s1","hook_event_name":"Stop","background_tasks":[{"id":"b1","type":"shell","status":"completed","description":"Build"}]}"#,
         )
         .unwrap();
@@ -745,7 +767,7 @@ mod tests {
                 )
             })
             .collect();
-        let many = classify(&format!(
+        let many = test_classify(&format!(
             r#"{{"session_id":"s1","hook_event_name":"Stop","background_tasks":[{}]}}"#,
             tasks.join(",")
         ))
@@ -755,7 +777,7 @@ mod tests {
 
     #[test]
     fn a_stop_says_it_was_cut_short_only_when_it_was() {
-        let stop = classify(r#"{"session_id":"s1","hook_event_name":"Stop"}"#).unwrap();
+        let stop = test_classify(r#"{"session_id":"s1","hook_event_name":"Stop"}"#).unwrap();
         assert!(!stop.cut);
         let sent = serde_json::to_value(&stop).unwrap();
         assert!(sent.get("cut").is_none(), "{sent}");

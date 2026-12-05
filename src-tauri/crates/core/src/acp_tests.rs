@@ -7,6 +7,7 @@ use crate::adapter::NO_EXTRAS;
 
 fn launch(env: &HashMap<String, String>) -> Launch<'_> {
     Launch {
+        registry: crate::adapter::test_registry(),
         project: Path::new("/w"),
         env,
         session: None,
@@ -692,6 +693,7 @@ fn antigravity_s_caps_say_what_its_conversation_does() {
     let vars = HashMap::new();
     let held = crate::rewind::Held::new(Some(home.path()));
     let ctx = crate::records::RecordsCtx::new(
+        crate::adapter::test_registry(),
         &crate::antigravity::ANTIGRAVITY_HARNESS,
         home.path(),
         None,

@@ -17,7 +17,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use crate::adapter::Harness;
+use crate::adapter::Description;
 use crate::going_on::GoingOn;
 use crate::integrated::{Back, History, Point, Points};
 use crate::rewind::Held;
@@ -45,8 +45,10 @@ pub(crate) fn cannot_go_back(agent: &str) -> String {
 /// core from the account the call names, so the callers pass nothing that
 /// belongs to one harness.
 pub struct RecordsCtx<'a> {
+    /// The core's startup registry.
+    pub registry: &'a crate::adapter::Registry,
     /// The harness whose records they are.
-    pub harness: &'static Harness,
+    pub harness: &'a Description,
     /// The user's home.
     pub home: &'a Path,
     /// The harness's directory under the account the call names: the
@@ -67,13 +69,15 @@ impl<'a> RecordsCtx<'a> {
     /// The context for `harness` under the account whose directory for it
     /// is `config_dir`, or the harness's own.
     pub fn new(
-        harness: &'static Harness,
+        registry: &'a crate::adapter::Registry,
+        harness: &'a Description,
         home: &'a Path,
         config_dir: Option<&str>,
         vars: &'a HashMap<String, String>,
         held: &'a Held,
     ) -> Self {
         Self {
+            registry,
             harness,
             home,
             dir: crate::account::harness_dir(harness, home, config_dir, vars),
@@ -184,7 +188,7 @@ pub trait Records: Send + Sync {
         _conversation: bool,
         _files: bool,
     ) -> Result<GoingBack, String> {
-        Err(cannot_go_back(ctx.harness.id))
+        Err(cannot_go_back(&ctx.harness.id))
     }
 
     /// The tokens and context of a conversation's last turn, for the usage
@@ -567,7 +571,7 @@ impl Records for AntigravityRecords {
                     crate::account::shown(ctx.home, &ctx.dir)
                 )
             })?;
-        Ok(crate::antigravity_history::read(&path))
+        Ok(crate::antigravity_history::read(ctx.registry, &path))
     }
 
     /// Judged from the conversation's stored state and readable record.
@@ -619,7 +623,7 @@ mod tests {
         "/elsewhere/dir"
     };
 
-    fn vars(harness: &'static Harness, value: Option<&str>) -> HashMap<String, String> {
+    fn vars(harness: &Description, value: Option<&str>) -> HashMap<String, String> {
         value
             .map(|value| (harness.dir_var.to_string(), value.to_string()))
             .into_iter()
@@ -627,12 +631,19 @@ mod tests {
     }
 
     fn context<'a>(
-        harness: &'static Harness,
+        harness: &'a Description,
         config_dir: Option<&str>,
         vars: &'a HashMap<String, String>,
         held: &'a Held,
     ) -> RecordsCtx<'a> {
-        RecordsCtx::new(harness, Path::new(HOME), config_dir, vars, held)
+        RecordsCtx::new(
+            crate::adapter::test_registry(),
+            harness,
+            Path::new(HOME),
+            config_dir,
+            vars,
+            held,
+        )
     }
 
     #[test]
@@ -652,7 +663,7 @@ mod tests {
         for harness in [&CLAUDE_CODE_HARNESS, &CODEX_HARNESS] {
             let vars = vars(harness, Some("rel"));
             let ctx = context(harness, None, &vars, &held);
-            assert_eq!(ctx.dir, Path::new(HOME).join(harness.default_dir));
+            assert_eq!(ctx.dir, Path::new(HOME).join(harness.default_dir.as_ref()));
             assert_eq!(ctx.given, None);
         }
     }
@@ -676,7 +687,10 @@ mod tests {
             let blank = context(harness, Some("  "), &vars, &held);
             let none = context(harness, None, &vars, &held);
             assert_eq!(blank.dir, none.dir);
-            assert_eq!(blank.dir, Path::new(HOME).join(harness.default_dir));
+            assert_eq!(
+                blank.dir,
+                Path::new(HOME).join(harness.default_dir.as_ref())
+            );
             assert_eq!(blank.given, None);
         }
     }
@@ -784,6 +798,7 @@ mod tests {
         let held = Held::new(None);
         let vars = HashMap::new();
         let ctx = RecordsCtx::new(
+            crate::adapter::test_registry(),
             &ANTIGRAVITY_HARNESS,
             &home,
             Some("~/elsewhere"),

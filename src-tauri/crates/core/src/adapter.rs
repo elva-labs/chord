@@ -8,6 +8,7 @@
 //! Phase 1 has one implementation and that is fine. The point is that the panes
 //! talk to the trait rather than to the terminal.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -193,52 +194,52 @@ pub enum SendNow {
 /// runs it, where it keeps its configuration, and what it can do. The
 /// harness lists, enums and checks of the core, and the order and names the
 /// window offers harnesses by, are built from these.
-#[derive(Debug, Clone, Copy, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct Harness {
+pub struct Description {
     /// What settings, stored sessions and the tools name it by.
-    pub id: &'static str,
+    pub id: Cow<'static, str>,
     /// Its name as a product, such as Claude Code.
-    pub product: &'static str,
+    pub product: Cow<'static, str>,
     /// The short name it goes by beside a model or on a tag, such as Claude.
-    pub name: &'static str,
+    pub name: Cow<'static, str>,
     /// The program looked up on the PATH.
-    pub binary: &'static str,
+    pub binary: Cow<'static, str>,
     /// The variable it reads its configuration directory from. Empty for a
     /// harness that no variable moves, which an account names no directory
     /// for.
-    pub dir_var: &'static str,
+    pub dir_var: Cow<'static, str>,
     /// Its configuration directory when that variable is not set, under the
     /// home.
-    pub default_dir: &'static str,
+    pub default_dir: Cow<'static, str>,
     /// The command that signs in to it in a terminal.
-    pub sign_in: &'static str,
+    pub sign_in: Cow<'static, str>,
     /// The arguments to its binary that sign an account in with no
     /// terminal, through the browser. Empty for a harness that signs in
     /// only from its own prompt.
-    pub login: &'static [&'static str],
+    pub login: Cow<'static, [Cow<'static, str>]>,
     /// The arguments to its binary that end with success when the account
     /// is signed in, and fail when it is not.
-    pub login_status: &'static [&'static str],
+    pub login_status: Cow<'static, [Cow<'static, str>]>,
     pub caps: Caps,
     /// Its permission modes, in the order its menus offer them.
-    pub modes: &'static [PermissionMode],
+    pub modes: Cow<'static, [PermissionMode]>,
 }
 
-impl Harness {
+impl Description {
     /// Whether an account can name a directory of its own for it: whether a
     /// variable moves its directory.
     pub fn takes_account_dir(&self) -> bool {
         !self.dir_var.is_empty()
     }
 
-    pub fn mode(&self, id: &str) -> Option<&'static PermissionMode> {
+    pub fn mode(&self, id: &str) -> Option<&PermissionMode> {
         self.modes.iter().find(|mode| mode.id == id)
     }
 
     /// The modes a session starts in and switches to, in the order the
     /// menus offer them.
-    pub fn startable_modes(&self) -> impl Iterator<Item = &'static PermissionMode> {
+    pub fn startable_modes(&self) -> impl Iterator<Item = &PermissionMode> {
         self.modes.iter().filter(|mode| mode.startable)
     }
 
@@ -257,15 +258,15 @@ impl Harness {
 
 /// A permission mode of a harness: how far a session in it goes with no one
 /// asked, and what Chord does with it.
-#[derive(Debug, Clone, Copy, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PermissionMode {
     /// What the harness names it by.
-    pub id: &'static str,
+    pub id: Cow<'static, str>,
     /// What the menus call it.
-    pub label: &'static str,
+    pub label: Cow<'static, str>,
     /// What it lets a session do, where the harness's menu says.
-    pub description: Option<&'static str>,
+    pub description: Option<Cow<'static, str>>,
     /// Where it stands on the scale every harness shares, so that a mode of
     /// one can be held to a mode of another: 0 cannot edit, 1 asks before
     /// anything changes, 5 asks nothing.
@@ -286,10 +287,10 @@ pub struct PermissionMode {
 
 /// A kept mode as the settings file holds it: another mode, and who answers
 /// approvals in it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct StoredMode {
-    pub mode: &'static str,
-    pub reviewer: &'static str,
+    pub mode: Cow<'static, str>,
+    pub reviewer: Cow<'static, str>,
 }
 
 /// How the workbench talks to a running agent. `Acp` joins in phase 5; the
@@ -649,12 +650,17 @@ pub const WAKE_VAR: &str = "CHORD_WAKE";
 /// What [`WAKE_VAR`] holds where the workbench hears the turns end.
 pub const WAKES: &str = "1";
 
-pub trait AgentAdapter: Send + Sync {
+pub trait Harness: Send + Sync {
     /// What the harness is: its names, its program and its directory.
-    fn harness(&self) -> &'static Harness;
+    fn describe(&self) -> &Description;
 
-    fn id(&self) -> &'static str {
-        self.harness().id
+    /// The description under this home, including the user's settings.
+    fn describe_at(&self, _home: Option<&Path>) -> Description {
+        self.describe().clone()
+    }
+
+    fn id(&self) -> &str {
+        &self.describe().id
     }
 
     /// Where the agent's binary lives, looked up on the captured environment's
@@ -669,38 +675,38 @@ pub trait AgentAdapter: Send + Sync {
     fn resume(&self, ctx: &LaunchCtx, session: &str) -> Result<Surface, String>;
 
     fn caps(&self) -> Caps {
-        self.harness().caps
+        self.describe().caps
     }
 
     /// How the agent is driven as an integrated session, for an agent that
     /// has a structured protocol to drive it by.
-    fn integrated(&self) -> Option<&'static dyn crate::integrated::Protocol> {
+    fn integrated(&self) -> Option<&dyn crate::integrated::Protocol> {
         None
     }
 
     /// How the harness's own records of its sessions are read: its past
     /// sessions, their titles and what was said in them, for a harness
     /// whose records Chord reads.
-    fn records(&self) -> Option<&'static dyn crate::records::Records> {
+    fn records(&self) -> Option<&dyn crate::records::Records> {
         None
     }
 
     /// How the harness's own agents are read, for a harness that has
     /// agents of its own.
-    fn agents(&self) -> Option<&'static dyn crate::agents::Agents> {
+    fn agents(&self) -> Option<&dyn crate::agents::Agents> {
         None
     }
 
     /// How Chord's hooks and its tool server are installed in the
     /// harness's own configuration, for a harness Chord installs into.
-    fn installer(&self) -> Option<&'static dyn crate::installer::Installer> {
+    fn installer(&self) -> Option<&dyn crate::installer::Installer> {
         None
     }
 
     /// How the usage limits of the harness's accounts are read, for a
     /// harness whose limits Chord reads. They are held under the harness's
     /// directory for the account.
-    fn limits(&self) -> Option<&'static dyn crate::limits::Reader> {
+    fn limits(&self) -> Option<&dyn crate::limits::Reader> {
         None
     }
 
@@ -708,7 +714,7 @@ pub trait AgentAdapter: Send + Sync {
     /// which then chooses it. When it does not, the agent mints one and the
     /// workbench has to find it afterwards.
     fn takes_id(&self) -> bool {
-        !self.harness().caps.mints_own_id
+        !self.describe().caps.mints_own_id
     }
 
     /// What a start gives this harness alone, made from what the core knows
@@ -1394,8 +1400,8 @@ pub(crate) const fn plain_mode(
     kept: bool,
 ) -> PermissionMode {
     PermissionMode {
-        id,
-        label,
+        id: Cow::Borrowed(id),
+        label: Cow::Borrowed(label),
         description: None,
         standing,
         startable,
@@ -1413,7 +1419,13 @@ pub(crate) const fn plain_mode(
 const CLAUDE_CODE_MODES: &[PermissionMode] = &[
     PermissionMode {
         asks_first: true,
-        ..plain_mode("default", "Default", 1, true, true)
+        id: Cow::Borrowed("default"),
+        label: Cow::Borrowed("Default"),
+        standing: 1,
+        startable: true,
+        kept: true,
+        description: None,
+        stored_as: None,
     },
     plain_mode("acceptEdits", "Accept edits", 2, true, true),
     plain_mode("plan", "Plan", 0, true, false),
@@ -1422,16 +1434,16 @@ const CLAUDE_CODE_MODES: &[PermissionMode] = &[
     plain_mode("bypassPermissions", "Bypass permissions", 5, false, false),
 ];
 
-pub static CLAUDE_CODE_HARNESS: Harness = Harness {
-    id: "claude-code",
-    product: "Claude Code",
-    name: "Claude",
-    binary: "claude",
-    dir_var: CLAUDE_CONFIG_VAR,
-    default_dir: ".claude",
-    sign_in: "claude auth login",
-    login: &["auth", "login"],
-    login_status: &["auth", "status"],
+pub const CLAUDE_CODE_HARNESS: Description = Description {
+    id: Cow::Borrowed("claude-code"),
+    product: Cow::Borrowed("Claude Code"),
+    name: Cow::Borrowed("Claude"),
+    binary: Cow::Borrowed("claude"),
+    dir_var: Cow::Borrowed(CLAUDE_CONFIG_VAR),
+    default_dir: Cow::Borrowed(".claude"),
+    sign_in: Cow::Borrowed("claude auth login"),
+    login: Cow::Borrowed(&[Cow::Borrowed("auth"), Cow::Borrowed("login")]),
+    login_status: Cow::Borrowed(&[Cow::Borrowed("auth"), Cow::Borrowed("status")]),
     caps: Caps {
         resumable: true,
         titles: true,
@@ -1469,7 +1481,7 @@ pub static CLAUDE_CODE_HARNESS: Harness = Harness {
         cold_after_minutes: Some(58),
         started_cold_after_minutes: Some(4),
     },
-    modes: CLAUDE_CODE_MODES,
+    modes: Cow::Borrowed(CLAUDE_CODE_MODES),
 };
 
 impl ClaudeCode {
@@ -1515,13 +1527,13 @@ pub(crate) fn name_session(command: &mut CommandBuilder, ctx: &LaunchCtx) {
     }
 }
 
-impl AgentAdapter for ClaudeCode {
-    fn harness(&self) -> &'static Harness {
+impl Harness for ClaudeCode {
+    fn describe(&self) -> &Description {
         &CLAUDE_CODE_HARNESS
     }
 
     fn detect(&self, vars: &HashMap<String, String>) -> Option<PathBuf> {
-        find_on_path(vars, self.harness().binary)
+        find_on_path(vars, &self.describe().binary)
     }
 
     fn launch(&self, ctx: &LaunchCtx, session: &str) -> Result<Surface, String> {
@@ -1549,7 +1561,7 @@ impl AgentAdapter for ClaudeCode {
     fn extras(&self, ctx: &ExtrasCtx) -> Result<Extras, String> {
         let settings = match ctx.home {
             Some(home) => claude_settings(
-                &crate::account::harness_dir(self.harness(), home, ctx.config_dir, ctx.vars),
+                &crate::account::harness_dir(self.describe(), home, ctx.config_dir, ctx.vars),
                 ctx.project,
             ),
             None => Vec::new(),
@@ -1581,23 +1593,23 @@ impl AgentAdapter for ClaudeCode {
         Ok(())
     }
 
-    fn integrated(&self) -> Option<&'static dyn crate::integrated::Protocol> {
+    fn integrated(&self) -> Option<&dyn crate::integrated::Protocol> {
         Some(&crate::claude_stream::CLAUDE_STREAM)
     }
 
-    fn records(&self) -> Option<&'static dyn crate::records::Records> {
+    fn records(&self) -> Option<&dyn crate::records::Records> {
         Some(&crate::records::CLAUDE_CODE_RECORDS)
     }
 
-    fn agents(&self) -> Option<&'static dyn crate::agents::Agents> {
+    fn agents(&self) -> Option<&dyn crate::agents::Agents> {
         Some(&crate::agents::CLAUDE_CODE_AGENTS)
     }
 
-    fn installer(&self) -> Option<&'static dyn crate::installer::Installer> {
+    fn installer(&self) -> Option<&dyn crate::installer::Installer> {
         Some(&crate::installer::CLAUDE_CODE_INSTALLER)
     }
 
-    fn limits(&self) -> Option<&'static dyn crate::limits::Reader> {
+    fn limits(&self) -> Option<&dyn crate::limits::Reader> {
         Some(&crate::limits::CLAUDE_CODE_LIMITS)
     }
 }
@@ -1618,11 +1630,11 @@ pub struct Codex;
 /// which a version that does not know Auto review reads as Auto.
 const CODEX_MODES: &[PermissionMode] = &[
     PermissionMode {
-        id: "read-only",
-        label: "Read only",
-        description: Some(
+        id: Cow::Borrowed("read-only"),
+        label: Cow::Borrowed("Read only"),
+        description: Some(Cow::Borrowed(
             "Reads files, and asks before it changes anything or runs a command that would",
-        ),
+        )),
         standing: 1,
         startable: true,
         kept: true,
@@ -1630,11 +1642,11 @@ const CODEX_MODES: &[PermissionMode] = &[
         stored_as: None,
     },
     PermissionMode {
-        id: "auto",
-        label: "Auto",
-        description: Some(
+        id: Cow::Borrowed("auto"),
+        label: Cow::Borrowed("Auto"),
+        description: Some(Cow::Borrowed(
             "Changes files and runs commands in the project, and asks you before going beyond it",
-        ),
+        )),
         standing: 3,
         startable: true,
         kept: true,
@@ -1642,25 +1654,27 @@ const CODEX_MODES: &[PermissionMode] = &[
         stored_as: None,
     },
     PermissionMode {
-        id: "auto-review",
-        label: "Auto review",
-        description: Some(
+        id: Cow::Borrowed("auto-review"),
+        label: Cow::Borrowed("Auto review"),
+        description: Some(Cow::Borrowed(
             "Changes files and runs commands in the project, and Codex's reviewer decides what \
              goes beyond it",
-        ),
+        )),
         standing: 4,
         startable: true,
         kept: true,
         asks_first: false,
         stored_as: Some(StoredMode {
-            mode: "auto",
-            reviewer: "auto_review",
+            mode: Cow::Borrowed("auto"),
+            reviewer: Cow::Borrowed("auto_review"),
         }),
     },
     PermissionMode {
-        id: "full-access",
-        label: "Full access",
-        description: Some("Changes anything and runs anything without asking"),
+        id: Cow::Borrowed("full-access"),
+        label: Cow::Borrowed("Full access"),
+        description: Some(Cow::Borrowed(
+            "Changes anything and runs anything without asking",
+        )),
         standing: 5,
         startable: true,
         kept: false,
@@ -1669,16 +1683,16 @@ const CODEX_MODES: &[PermissionMode] = &[
     },
 ];
 
-pub static CODEX_HARNESS: Harness = Harness {
-    id: "codex",
-    product: "Codex",
-    name: "Codex",
-    binary: "codex",
-    dir_var: CODEX_HOME_VAR,
-    default_dir: ".codex",
-    sign_in: "codex login",
-    login: &["login"],
-    login_status: &["login", "status"],
+pub const CODEX_HARNESS: Description = Description {
+    id: Cow::Borrowed("codex"),
+    product: Cow::Borrowed("Codex"),
+    name: Cow::Borrowed("Codex"),
+    binary: Cow::Borrowed("codex"),
+    dir_var: Cow::Borrowed(CODEX_HOME_VAR),
+    default_dir: Cow::Borrowed(".codex"),
+    sign_in: Cow::Borrowed("codex login"),
+    login: Cow::Borrowed(&[Cow::Borrowed("login")]),
+    login_status: Cow::Borrowed(&[Cow::Borrowed("login"), Cow::Borrowed("status")]),
     caps: Caps {
         resumable: true,
         titles: true,
@@ -1715,7 +1729,7 @@ pub static CODEX_HARNESS: Harness = Harness {
         cold_after_minutes: Some(58),
         started_cold_after_minutes: None,
     },
-    modes: CODEX_MODES,
+    modes: Cow::Borrowed(CODEX_MODES),
 };
 
 impl Codex {
@@ -1776,13 +1790,13 @@ impl Codex {
     }
 }
 
-impl AgentAdapter for Codex {
-    fn harness(&self) -> &'static Harness {
+impl Harness for Codex {
+    fn describe(&self) -> &Description {
         &CODEX_HARNESS
     }
 
     fn detect(&self, vars: &HashMap<String, String>) -> Option<PathBuf> {
-        find_on_path(vars, self.harness().binary)
+        find_on_path(vars, &self.describe().binary)
     }
 
     fn launch(&self, ctx: &LaunchCtx, _session: &str) -> Result<Surface, String> {
@@ -1806,23 +1820,23 @@ impl AgentAdapter for Codex {
         self.command(ctx, &with_prompt(ctx, args))
     }
 
-    fn integrated(&self) -> Option<&'static dyn crate::integrated::Protocol> {
+    fn integrated(&self) -> Option<&dyn crate::integrated::Protocol> {
         Some(&crate::codex_app_server::CODEX_APP_SERVER)
     }
 
-    fn records(&self) -> Option<&'static dyn crate::records::Records> {
+    fn records(&self) -> Option<&dyn crate::records::Records> {
         Some(&crate::records::CODEX_RECORDS)
     }
 
-    fn agents(&self) -> Option<&'static dyn crate::agents::Agents> {
+    fn agents(&self) -> Option<&dyn crate::agents::Agents> {
         Some(&crate::agents::CODEX_AGENTS)
     }
 
-    fn installer(&self) -> Option<&'static dyn crate::installer::Installer> {
+    fn installer(&self) -> Option<&dyn crate::installer::Installer> {
         Some(&crate::installer::CODEX_INSTALLER)
     }
 
-    fn limits(&self) -> Option<&'static dyn crate::limits::Reader> {
+    fn limits(&self) -> Option<&dyn crate::limits::Reader> {
         Some(&crate::limits::CODEX_LIMITS)
     }
 
@@ -1836,7 +1850,7 @@ impl AgentAdapter for Codex {
             Some(name) => {
                 let home = ctx.home.ok_or("there is no home folder")?;
                 crate::codex_profiles::settings(
-                    &crate::account::harness_dir(self.harness(), home, ctx.config_dir, ctx.vars),
+                    &crate::account::harness_dir(self.describe(), home, ctx.config_dir, ctx.vars),
                     name,
                 )?
             }
@@ -1862,154 +1876,162 @@ impl AgentAdapter for Codex {
 /// tests that show its modes are offered, fitted and kept with no edit to
 /// the code that reads them.
 #[cfg(test)]
-pub(crate) static MADE_UP_HARNESS: Harness = Harness {
-    id: "gemini",
-    product: "Gemini CLI",
-    name: "Gemini",
-    binary: "gemini",
-    dir_var: "GEMINI_CLI_HOME",
-    default_dir: ".gemini",
-    sign_in: "gemini",
-    login: &[],
-    login_status: &[],
+pub(crate) const MADE_UP_HARNESS: Description = Description {
+    id: Cow::Borrowed("gemini"),
+    product: Cow::Borrowed("Gemini CLI"),
+    name: Cow::Borrowed("Gemini"),
+    binary: Cow::Borrowed("gemini"),
+    dir_var: Cow::Borrowed("GEMINI_CLI_HOME"),
+    default_dir: Cow::Borrowed(".gemini"),
+    sign_in: Cow::Borrowed("gemini"),
+    login: Cow::Borrowed(&[]),
+    login_status: Cow::Borrowed(&[]),
     caps: Caps {
         resumable: true,
         acp: true,
         ..Caps::NONE
     },
-    modes: &[
+    modes: Cow::Borrowed(&[
         PermissionMode {
             asks_first: true,
-            ..plain_mode("default", "Default", 1, true, true)
+            id: Cow::Borrowed("default"),
+            label: Cow::Borrowed("Default"),
+            standing: 1,
+            startable: true,
+            kept: true,
+            description: None,
+            stored_as: None,
         },
         plain_mode("auto_edit", "Auto edit", 2, true, true),
         plain_mode("plan", "Plan", 0, true, false),
         plain_mode("yolo", "YOLO", 5, false, false),
-    ],
+    ]),
 };
 
-static CLAUDE_CODE: ClaudeCode = ClaudeCode;
-static CODEX: Codex = Codex;
-static ANTIGRAVITY: crate::antigravity::Antigravity = crate::antigravity::Antigravity;
-
-/// Every harness the workbench drives, in the order they are offered.
-static ADAPTERS: [&dyn AgentAdapter; 3] = [&CLAUDE_CODE, &CODEX, &ANTIGRAVITY];
-
-/// Every harness's adapter, in the order they are offered.
-pub fn adapters() -> impl Iterator<Item = &'static dyn AgentAdapter> {
-    let found = ADAPTERS.iter().copied();
-    #[cfg(test)]
-    let found = found.chain(added::all());
-    found
+/// The harnesses available to one core, in the order they are offered.
+/// Built once at startup, before the core starts. Enabling or disabling a
+/// manifest takes effect on restart. Clones share harnesses and retain this
+/// startup list.
+#[derive(Clone)]
+pub struct Registry {
+    harnesses: Vec<std::sync::Arc<dyn Harness>>,
 }
 
-/// Every harness the workbench drives, described, in the order they are
-/// offered. What the window learns them from.
-pub fn harnesses() -> Vec<Harness> {
-    adapters().map(|adapter| *adapter.harness()).collect()
+impl std::fmt::Debug for Registry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Registry")
+            .field("harnesses", &self.agent_ids())
+            .finish()
+    }
 }
 
-/// The harnesses as they stand on the machine whose home is `home`: each
-/// mode's standing is what a session in it really does under the user's own
-/// settings, which only Antigravity CLI's permission setting moves.
-pub fn harnesses_at(home: Option<&Path>) -> Vec<Harness> {
-    let mut described = harnesses();
-    if let Some(home) = home {
-        for harness in &mut described {
-            if harness.id == crate::antigravity::ANTIGRAVITY_HARNESS.id {
-                harness.modes =
-                    crate::antigravity::modes_for(crate::antigravity::user_tool_permission(home));
-            }
+impl Default for Registry {
+    fn default() -> Self {
+        Self {
+            harnesses: vec![
+                std::sync::Arc::new(ClaudeCode),
+                std::sync::Arc::new(Codex),
+                std::sync::Arc::new(crate::antigravity::Antigravity),
+            ],
         }
     }
-    described
 }
 
-/// Every harness's id, in the order they are offered.
-pub fn agent_ids() -> Vec<&'static str> {
-    adapters().map(|adapter| adapter.id()).collect()
-}
+impl Registry {
+    /// Adds a harness after the others, or names its id when already registered.
+    pub fn register(&mut self, harness: std::sync::Arc<dyn Harness>) -> Result<(), String> {
+        if self.adapter_for(harness.id()).is_some() {
+            return Err(format!(
+                "harness id {:?} is already registered",
+                harness.id()
+            ));
+        }
+        self.harnesses.push(harness);
+        Ok(())
+    }
 
-/// The harnesses whose turns Chord can hear, described, in the order they
-/// are offered: the ones another session starts and a workflow names.
-pub fn heard_harnesses() -> Vec<Harness> {
-    harnesses()
-        .into_iter()
-        .filter(|harness| harness.caps.heard)
-        .collect()
-}
+    /// Every harness's adapter, in the order they are offered.
+    pub fn adapters(&self) -> impl Iterator<Item = &dyn Harness> {
+        self.harnesses.iter().map(|harness| harness.as_ref())
+    }
 
-/// The ids of [`heard_harnesses`].
-pub fn heard_ids() -> Vec<&'static str> {
-    heard_harnesses()
-        .into_iter()
-        .map(|harness| harness.id)
-        .collect()
-}
+    /// Every harness the workbench drives, described, in the order they are
+    /// offered. What the window learns them from.
+    pub fn harnesses(&self) -> Vec<Description> {
+        self.adapters()
+            .map(|adapter| adapter.describe().clone())
+            .collect()
+    }
 
-/// Why a session of `harness`, whose turns Chord cannot hear, is not
-/// started by another session nor named by a workflow.
-pub fn unheard(harness: &Harness) -> String {
-    let heard: Vec<&str> = heard_harnesses()
-        .iter()
-        .map(|harness| harness.product)
-        .collect();
-    let choose = match heard.split_last() {
-        None => String::new(),
-        Some((last, [])) => format!(" Choose {last}."),
-        Some((last, rest)) => format!(" Choose {} or {last}.", rest.join(", ")),
-    };
-    format!(
+    /// The harnesses as they stand on the machine whose home is `home`: each
+    /// mode's standing is what a session in it really does under the user's own
+    /// settings, as its harness describes it.
+    pub fn harnesses_at(&self, home: Option<&Path>) -> Vec<Description> {
+        self.adapters()
+            .map(|harness| harness.describe_at(home))
+            .collect()
+    }
+
+    /// Every harness's id, in the order they are offered.
+    pub fn agent_ids(&self) -> Vec<&str> {
+        self.adapters().map(|adapter| adapter.id()).collect()
+    }
+
+    /// The harnesses whose turns Chord can hear, described, in the order they
+    /// are offered: the ones another session starts and a workflow names.
+    pub fn heard_harnesses(&self) -> Vec<Description> {
+        self.harnesses()
+            .into_iter()
+            .filter(|harness| harness.caps.heard)
+            .collect()
+    }
+
+    /// The ids of [`Self::heard_harnesses`].
+    pub fn heard_ids(&self) -> Vec<&str> {
+        self.adapters()
+            .filter(|adapter| adapter.caps().heard)
+            .map(|adapter| adapter.id())
+            .collect()
+    }
+
+    /// Why a session of `harness`, whose turns Chord cannot hear, is not
+    /// started by another session nor named by a workflow.
+    pub fn unheard(&self, harness: &Description) -> String {
+        let described = self.heard_harnesses();
+        let heard: Vec<&str> = described
+            .iter()
+            .map(|harness| harness.product.as_ref())
+            .collect();
+        let choose = match heard.split_last() {
+            None => String::new(),
+            Some((last, [])) => format!(" Choose {last}."),
+            Some((last, rest)) => format!(" Choose {} or {last}.", rest.join(", ")),
+        };
+        format!(
         "Chord cannot hear when a turn of {} ends and gives it none of its tools, so no session can start it or wait on it, and a workflow cannot name it.{choose}",
         harness.product
     )
+    }
+
+    /// The agents whose sessions can run integrated: the ones whose adapter
+    /// drives them in messages. Asked here alone, so the settings, the window
+    /// and every start agree.
+    pub fn integrated_agents(&self) -> Vec<&str> {
+        self.adapters()
+            .filter(|adapter| adapter.caps().integrated)
+            .map(|adapter| adapter.id())
+            .collect()
+    }
+
+    pub fn adapter_for(&self, id: &str) -> Option<&dyn Harness> {
+        self.adapters().find(|adapter| adapter.id() == id)
+    }
 }
 
-/// The agents whose sessions can run integrated: the ones whose adapter
-/// drives them in messages. Asked here alone, so the settings, the window
-/// and every start agree.
-pub fn integrated_agents() -> Vec<&'static str> {
-    adapters()
-        .filter(|adapter| adapter.caps().integrated)
-        .map(|adapter| adapter.id())
-        .collect()
-}
-
-pub fn adapter_for(id: &str) -> Option<&'static dyn AgentAdapter> {
-    adapters().find(|adapter| adapter.id() == id)
-}
-
-/// Adapters a test adds for its own thread, so that a harness Chord does
-/// not drive is found by its id, and listed after the others, as one it
-/// drives would be. One with the id of a harness Chord drives is never
-/// seen.
 #[cfg(test)]
-pub(crate) mod added {
-    use super::AgentAdapter;
-    use std::cell::RefCell;
-
-    thread_local! {
-        static ADDED: RefCell<Vec<&'static dyn AgentAdapter>> = const { RefCell::new(Vec::new()) };
-    }
-
-    /// Lets [`super::adapters`] list `adapter` on this thread, and
-    /// [`super::adapter_for`] find it.
-    pub(crate) fn add(adapter: &'static dyn AgentAdapter) {
-        ADDED.with(|added| added.borrow_mut().push(adapter));
-    }
-
-    /// The adapters added on this thread, in the order added, but for one
-    /// whose id a harness Chord drives has.
-    pub(super) fn all() -> Vec<&'static dyn AgentAdapter> {
-        ADDED.with(|added| {
-            added
-                .borrow()
-                .iter()
-                .copied()
-                .filter(|adapter| !super::ADAPTERS.iter().any(|own| own.id() == adapter.id()))
-                .collect()
-        })
-    }
+pub(crate) fn test_registry() -> &'static Registry {
+    static REGISTRY: std::sync::LazyLock<Registry> = std::sync::LazyLock::new(Registry::default);
+    &REGISTRY
 }
 
 #[cfg(test)]
@@ -2019,13 +2041,87 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn a_registry_owns_runtime_data_and_borrows_a_part_without_leaking_it() {
+        struct Reader(String);
+        impl crate::limits::Reader for Reader {
+            fn read(
+                &self,
+                _env: &HashMap<String, String>,
+                _config_dir: Option<&Path>,
+                _folder: &Path,
+                _deadline: std::time::Instant,
+            ) -> Result<crate::integrated::Event, crate::limits::Unread> {
+                Err(crate::limits::Unread::failed(self.0.clone()))
+            }
+        }
+        struct Owned {
+            description: Description,
+            reader: Reader,
+        }
+        impl Harness for Owned {
+            fn describe(&self) -> &Description {
+                &self.description
+            }
+            fn detect(&self, _vars: &HashMap<String, String>) -> Option<PathBuf> {
+                None
+            }
+            fn launch(&self, _ctx: &LaunchCtx, _session: &str) -> Result<Surface, String> {
+                Err("no terminal".into())
+            }
+            fn resume(&self, ctx: &LaunchCtx, session: &str) -> Result<Surface, String> {
+                self.launch(ctx, session)
+            }
+            fn limits(&self) -> Option<&dyn crate::limits::Reader> {
+                Some(&self.reader)
+            }
+        }
+        let owned = |product: &str| {
+            let mut description = CODEX_HARNESS.clone();
+            description.id = Cow::Owned(String::from("owned"));
+            description.product = Cow::Owned(product.to_string());
+            description.modes = Cow::Owned(description.modes.to_vec());
+            description.modes.to_mut()[0].label = Cow::Owned(String::from("Owned mode"));
+            Owned {
+                description,
+                reader: Reader(String::from("owned limits")),
+            }
+        };
+        let mut registry = Registry::default();
+        registry
+            .register(std::sync::Arc::new(owned("Owned CLI")))
+            .unwrap();
+        let error = registry
+            .register(std::sync::Arc::new(owned("Duplicate")))
+            .unwrap_err();
+        assert!(error.contains("owned"), "{error}");
+        let harness = registry.adapter_for("owned").unwrap();
+        assert_eq!(harness.describe().product, "Owned CLI");
+        assert_eq!(harness.describe().modes[0].label, "Owned mode");
+        let error = harness
+            .limits()
+            .unwrap()
+            .read(
+                &HashMap::new(),
+                None,
+                Path::new("."),
+                std::time::Instant::now(),
+            )
+            .unwrap_err();
+        assert_eq!(error, crate::limits::Unread::failed("owned limits"));
+    }
+
+    #[test]
     fn the_agents_that_run_integrated_are_the_ones_whose_adapter_drives_them() {
+        let registry = crate::adapter::Registry::default();
         assert_eq!(
-            integrated_agents(),
+            registry.integrated_agents(),
             vec!["claude-code", "codex", "antigravity"]
         );
-        for id in integrated_agents() {
-            assert!(adapter_for(id).unwrap().integrated().is_some(), "{id}");
+        for id in registry.integrated_agents() {
+            assert!(
+                registry.adapter_for(id).unwrap().integrated().is_some(),
+                "{id}"
+            );
         }
     }
 
@@ -2060,8 +2156,12 @@ mod tests {
 
     #[test]
     fn each_harness_is_described_by_its_adapter() {
-        assert_eq!(agent_ids(), vec!["claude-code", "codex", "antigravity"]);
-        let described = serde_json::to_value(harnesses()).unwrap();
+        let registry = crate::adapter::Registry::default();
+        assert_eq!(
+            registry.agent_ids(),
+            vec!["claude-code", "codex", "antigravity"]
+        );
+        let described = serde_json::to_value(registry.harnesses()).unwrap();
         let mut fixed: Value = serde_json::from_str(DESCRIBED).unwrap();
         // Antigravity CLI's hooks are not installed on Windows, so its
         // turns are not heard there.
@@ -2069,9 +2169,12 @@ mod tests {
             fixed[2]["caps"]["heard"] = Value::Bool(false);
         }
         assert_eq!(described, fixed);
-        for adapter in adapters() {
-            assert_eq!(adapter.id(), adapter.harness().id);
-            assert_eq!(adapter_for(adapter.id()).unwrap().id(), adapter.id());
+        for adapter in registry.adapters() {
+            assert_eq!(adapter.id(), adapter.describe().id);
+            assert_eq!(
+                registry.adapter_for(adapter.id()).unwrap().id(),
+                adapter.id()
+            );
             let unheard_here = cfg!(windows) && adapter.id() == "antigravity";
             assert_eq!(
                 adapter.caps().heard,
@@ -2084,15 +2187,20 @@ mod tests {
 
     #[test]
     fn only_a_harness_whose_turns_are_heard_is_offered_to_another_session() {
+        let registry = crate::adapter::Registry::default();
         if cfg!(windows) {
-            assert_eq!(heard_ids(), vec!["claude-code", "codex"]);
-            assert!(unheard(&crate::antigravity::ANTIGRAVITY_HARNESS)
+            assert_eq!(registry.heard_ids(), vec!["claude-code", "codex"]);
+            assert!(registry
+                .unheard(&crate::antigravity::ANTIGRAVITY_HARNESS)
                 .ends_with("Choose Claude Code or Codex."));
             return;
         }
-        assert_eq!(heard_ids(), vec!["claude-code", "codex", "antigravity"]);
         assert_eq!(
-            unheard(&MADE_UP_HARNESS),
+            registry.heard_ids(),
+            vec!["claude-code", "codex", "antigravity"]
+        );
+        assert_eq!(
+            registry.unheard(&MADE_UP_HARNESS),
             "Chord cannot hear when a turn of Gemini CLI ends and gives it none of its tools, so no session can start it or wait on it, and a workflow cannot name it. Choose Claude Code, Codex or Antigravity CLI."
         );
     }
@@ -2108,10 +2216,11 @@ mod tests {
 
     #[test]
     fn each_harness_s_modes_hold_together() {
-        let mut described = harnesses();
+        let registry = crate::adapter::Registry::default();
+        let mut described = registry.harnesses();
         described.push(MADE_UP_HARNESS);
         for harness in &described {
-            let ids: Vec<&str> = harness.modes.iter().map(|mode| mode.id).collect();
+            let ids: Vec<&str> = harness.modes.iter().map(|mode| mode.id.as_ref()).collect();
             let mut unique = ids.clone();
             unique.sort_unstable();
             unique.dedup();
@@ -2120,20 +2229,20 @@ mod tests {
                 .modes
                 .iter()
                 .filter(|mode| mode.asks_first)
-                .map(|mode| mode.id)
+                .map(|mode| mode.id.as_ref())
                 .collect();
             assert_eq!(first.len(), 1, "{}: {first:?}", harness.id);
             assert!(harness.starts_in(first[0]) && harness.keeps(first[0]));
-            for mode in harness.modes {
+            for mode in harness.modes.iter() {
                 assert!(mode.standing <= 5, "{}", mode.id);
                 // A kept mode can edit and still asks somewhere.
                 if mode.kept {
                     assert!(mode.standing > 0 && mode.standing < 5, "{}", mode.id);
                 }
                 // A mode kept as another is kept as one that is kept.
-                if let Some(stored) = mode.stored_as {
-                    assert!(mode.kept && harness.keeps(stored.mode), "{}", mode.id);
-                    assert!(!harness.keeps(mode.id), "{}", mode.id);
+                if let Some(stored) = &mode.stored_as {
+                    assert!(mode.kept && harness.keeps(&stored.mode), "{}", mode.id);
+                    assert!(!harness.keeps(&mode.id), "{}", mode.id);
                 }
             }
         }
@@ -2141,12 +2250,13 @@ mod tests {
 
     #[test]
     fn resolves_by_id() {
-        assert!(adapter_for("claude-code").is_some());
-        assert!(adapter_for("codex").is_some());
-        assert!(adapter_for("antigravity").is_some());
-        assert!(adapter_for("some-other-agent").is_none());
+        let registry = crate::adapter::Registry::default();
+        assert!(registry.adapter_for("claude-code").is_some());
+        assert!(registry.adapter_for("codex").is_some());
+        assert!(registry.adapter_for("antigravity").is_some());
+        assert!(registry.adapter_for("some-other-agent").is_none());
         for id in ["claude-code", "codex", "antigravity"] {
-            assert_eq!(adapter_for(id).unwrap().id(), id);
+            assert_eq!(registry.adapter_for(id).unwrap().id(), id);
         }
     }
 
@@ -2975,7 +3085,7 @@ mod tests {
 
         std::fs::create_dir_all(daemon.parent().unwrap()).unwrap();
         std::fs::write(&daemon, "").unwrap();
-        crate::hook::install(&workbench, &project, &[], &HashMap::new()).unwrap();
+        crate::hook::test_install(&workbench, &project, &[], &HashMap::new()).unwrap();
         crate::hook::codex_trust(&codex_home.join("config.toml"), &project).unwrap();
         let said = starts(&[]);
         assert!(said.contains(&*daemon.to_string_lossy()), "{said}");
@@ -3450,7 +3560,7 @@ mod tests {
             crate::executable::write(&bin, b"#!/bin/sh\n").unwrap();
         }
         let vars = vars_with_path(&dir);
-        let role = |orchestrator: bool, adapter: &dyn AgentAdapter| {
+        let role = |orchestrator: bool, adapter: &dyn Harness| {
             let ctx = LaunchCtx {
                 project: Path::new("/tmp"),
                 env: &vars,
@@ -3473,7 +3583,7 @@ mod tests {
                 .get_env(ROLE_VAR)
                 .map(|value| value.to_string_lossy().to_string())
         };
-        for adapter in [&ClaudeCode as &dyn AgentAdapter, &Codex] {
+        for adapter in [&ClaudeCode as &dyn Harness, &Codex] {
             assert_eq!(
                 role(true, adapter),
                 Some(ORCHESTRATOR_ROLE.to_string()),
@@ -3492,7 +3602,7 @@ mod tests {
             crate::executable::write(&bin, b"#!/bin/sh\n").unwrap();
         }
         let vars = vars_with_path(&dir);
-        let wake = |wakes: bool, adapter: &dyn AgentAdapter| {
+        let wake = |wakes: bool, adapter: &dyn Harness| {
             let ctx = LaunchCtx {
                 project: Path::new("/tmp"),
                 env: &vars,
@@ -3515,7 +3625,7 @@ mod tests {
                 .get_env(WAKE_VAR)
                 .map(|value| value.to_string_lossy().to_string())
         };
-        for adapter in [&ClaudeCode as &dyn AgentAdapter, &Codex] {
+        for adapter in [&ClaudeCode as &dyn Harness, &Codex] {
             assert_eq!(
                 wake(true, adapter),
                 Some(WAKES.to_string()),
