@@ -665,12 +665,12 @@ function stopHistoryClock() {
 }
 
 /** The agent a new session in the project starts with: the one last started
-    there, else the first one installed. */
+    there, else the first one installed, else the first described. */
 export function defaultAgent(project: string): HarnessId {
   const preferred = sessions.preferred[project];
   if (preferred !== undefined && installed().includes(preferred))
     return preferred;
-  return installed()[0] ?? "claude-code";
+  return installed()[0] ?? HARNESSES[0] ?? "";
 }
 
 /** How New session in the project runs: the way the setting of the agent
@@ -2134,12 +2134,13 @@ export function compactsAt(session: Session): number | null {
 }
 
 /** The context at which a session's conversation goes on from its notes
-    rather than compacting: the started sessions' figure, for a Claude
-    Code conversation in Chord that another session started, while notes
-    are on. Null for every other session, which compacts where
-    `compactsAt` says. */
+    rather than compacting: the started sessions' figure, for a conversation
+    in Chord of a harness that compacts at a figure and goes on from its
+    notes, started by another session, while notes are on. Null for every
+    other session, which compacts where `compactsAt` says. */
 export function goesOnAt(session: Session): number | null {
-  if (session.agent !== "claude-code" || session.kind !== "integrated" || !switches.notes) return null;
+  const caps = capsOf(session.agent);
+  if (!caps.compactsAtFigure || !caps.goesOnFromNotes || session.kind !== "integrated" || !switches.notes) return null;
   if (starterOf(session.key) === null) return null;
   return compactFigure("started");
 }

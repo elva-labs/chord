@@ -5,7 +5,9 @@ import { describeMadeUp } from "../madeUpHarness";
 import { startAtEffort, startAtOwnEffort } from "$lib/sessionAgents.svelte";
 import { adoptLastChosen, resetLastChosen } from "$lib/lastChosen.svelte";
 import { hook } from "$lib/hook.svelte";
-import { applyDetect, resetHarnesses } from "$lib/harness.svelte";
+import { applyDetect, describeHarnesses, forgetHarnesses, resetHarnesses } from "$lib/harness.svelte";
+import { fakeIntegrated } from "../fakeIntegrated";
+import { madeUp } from "../madeUpHarness";
 import { stash } from "$lib/exits";
 import { GOING_ON_WAIT, OUTCOME_ASK, OUTCOME_ASK_TERMINAL } from "$lib/instructions";
 import { resetZoom, zoom, zoomed } from "$lib/zoom.svelte";
@@ -1134,6 +1136,19 @@ describe("an agent that mints its own id", () => {
   it("falls back to an installed agent when the preferred one is gone", () => {
     create(A, null, "codex");
     expect(defaultAgent(A)).toBe("claude-code");
+  });
+
+  it("falls back to the first described harness when none is installed", () => {
+    resetHarnesses();
+    expect(defaultAgent(A)).toBe("claude-code");
+    try {
+      forgetHarnesses();
+      describeHarnesses([madeUp("grok")]);
+      expect(defaultAgent(A)).toBe("grok");
+    } finally {
+      forgetHarnesses();
+      describeHarnesses(fakeIntegrated().harnesses());
+    }
   });
 });
 

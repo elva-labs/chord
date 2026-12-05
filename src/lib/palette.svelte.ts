@@ -25,7 +25,7 @@ import {
   lastPicked,
   pickAccount,
 } from "$lib/accounts.svelte";
-import { capsOf, harnessLabel, installed, isReady } from "$lib/harness.svelte";
+import { HARNESSES, capsOf, harnessLabel, installed, isReady } from "$lib/harness.svelte";
 import {
   pickedBefore,
   pickProfile,
@@ -757,7 +757,7 @@ export function stepsLeft(steps: Step[]): StepKind[] {
             ? { kind, profile: null }
             : kind === "as"
               ? { kind, agent: null, team: null }
-              : { kind: "agent", agent: "claude-code" },
+              : { kind: "agent", agent: HARNESSES[0] ?? "" },
     );
   }
   return left;
@@ -905,14 +905,14 @@ function leftOutCount(count: number): string | null {
     No profile says what the session starts on without one, as far as that
     is known. The one it starts under unless another is picked says so
     where it was picked before. */
-function profileChoices(project: string, account: string | null): PaletteItem[] {
+function profileChoices(project: string, agent: HarnessId, account: string | null): PaletteItem[] {
   const host = hostOf(project);
   const named = (model: string | null) =>
-    model === null ? null : (catalogName("codex", model, account, host) ?? model);
+    model === null ? null : (catalogName(agent, model, account, host) ?? model);
   const start = profileToStart(project, account);
   const last = (name: string | null) => (pickedBefore(project) && name === start ? "last used here" : null);
   const end = (parts: (string | null)[]) => parts.filter((part) => part !== null && part !== "").join(" · ");
-  const none = modelToStart("codex", account) ?? defaultModelOf("codex", account);
+  const none = modelToStart(agent, account) ?? defaultModelOf(agent, account);
   return [
     {
       kind: "choice",
@@ -921,7 +921,7 @@ function profileChoices(project: string, account: string | null): PaletteItem[] 
       group: PROFILES,
       step: { kind: "profile", profile: null },
       detail: "config.toml",
-      end: end([named(none), chosenFor("codex").effort ?? null, last(null)]),
+      end: end([named(none), chosenFor(agent).effort ?? null, last(null)]),
     },
     ...profilesOf(project, account).map(
       (profile): PaletteItem => ({
@@ -1097,7 +1097,7 @@ function readySearch(project: string, query: string): PaletteItem[] {
     ),
     left.includes("account") ? accountChoices(project) : [],
     defaults.some((step) => step.kind === "profile")
-      ? profileChoices(project, accountOfSteps(defaults, project))
+      ? profileChoices(project, harnessOfSteps(defaults, project), accountOfSteps(defaults, project))
       : [],
     ...(defaults.some((step) => step.kind === "as")
       ? (() => {
@@ -1136,7 +1136,7 @@ export function stepItems(
         : asking === "agent" && project !== null
           ? runSections(project).flatMap((section) => section.items)
           : asking === "profile" && project !== null
-            ? profileChoices(project, accountOfSteps(steps, project))
+            ? profileChoices(project, harnessOfSteps(steps, project), accountOfSteps(steps, project))
             : asking === "as" && project !== null
               ? asChoices(project, AGENTS, TEAMS)
               : [];

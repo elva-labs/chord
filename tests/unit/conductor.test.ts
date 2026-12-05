@@ -870,7 +870,7 @@ describe("starting a session", () => {
         { session: "caller-1" },
       ),
     );
-    expect(last().error).toContain("names the harness too");
+    expect(last().error).toContain("names the harness too, claude-code, codex or antigravity:");
     // agent names the harness only by one of the harnesses' names.
     await handle(
       call(
@@ -7887,6 +7887,61 @@ describe("a start that names an agent to work as", () => {
     expect(agentOfRow(row.key, null)).toEqual({ key: "chord:Reviewer", title: "Reviewer", readsOnly: true });
     expect(agentStartsAt(row.key)).toBe("high");
     expect(last().content).toContain('It works as the agent "Reviewer", reading only.');
+  });
+
+  it("treats agent: antigravity as a role title, not a legacy harness alias", async () => {
+    const beforeInstalled = harnesses.installed;
+    const beforeOwn = agents.own;
+    harnesses.installed = ["claude-code", "codex", "antigravity"];
+    try {
+      // With no role titled antigravity, it is refused rather than starting Antigravity CLI.
+      await handle(call("start", { project: A, prompt: "Check it", agent: "antigravity" }, { session: "caller-1" }));
+      expect(last().error).toContain('There is no agent called "antigravity"');
+
+      // With a role titled antigravity, its instructions, model, effort and readsOnly apply,
+      // both on its own and alongside an explicit harness argument.
+      agents.own = [
+        {
+          title: "antigravity",
+          description: "Inspect orbital geometry carefully.",
+          model: { harness: "claude-code", model: "sonnet" },
+          effort: "low",
+          readsOnly: true,
+        },
+      ];
+      const byRole = await startAllowed(
+        call("start", { project: A, prompt: "Inspect it", agent: "antigravity" }, { session: "caller-1" }),
+        "pty-1",
+        "sid-role",
+      );
+      expect(byRole.agent).toBe("claude-code");
+      expect(byRole.model).toBe("sonnet");
+      expect(byRole.prompt).toContain("Inspect orbital geometry carefully.");
+      expect(byRole.prompt).toContain(AGENT_READS_ONLY);
+      expect(agentOfRow(byRole.key, null)).toEqual({ key: "own:antigravity", title: "antigravity", readsOnly: true });
+      expect(agentStartsAt(byRole.key)).toBe("low");
+
+      const withHarness = await startAllowed(
+        call(
+          "start",
+          { project: A, prompt: "Inspect again", agent: "antigravity", harness: "claude-code" },
+          { session: "caller-1" },
+        ),
+        "pty-2",
+        "sid-explicit",
+      );
+      expect(withHarness.agent).toBe("claude-code");
+      expect(withHarness.prompt).toContain("Inspect orbital geometry carefully.");
+      expect(withHarness.prompt).toContain(AGENT_READS_ONLY);
+      expect(agentOfRow(withHarness.key, null)).toEqual({
+        key: "own:antigravity",
+        title: "antigravity",
+        readsOnly: true,
+      });
+    } finally {
+      harnesses.installed = beforeInstalled;
+      agents.own = beforeOwn;
+    }
   });
 
   it("tells a session started as an agent that reads only to change no files, and no other", async () => {

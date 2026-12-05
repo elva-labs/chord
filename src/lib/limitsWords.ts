@@ -51,7 +51,7 @@ export function failureWords(agent: HarnessId, names: Names, failure: LimitsFail
       if (agent === "claude-code")
         return `Not signed in to ${product} on this account. Sign in with /login in a session of it.`;
       if (agent === "codex") return `This account is not signed in to ${product}. Run ${binary} login in a terminal and sign in.`;
-      if ((agent as string) === "antigravity") return `${product} is not signed in. Run ${binary} in a terminal to sign in.`;
+      if (agent === "antigravity") return `${product} is not signed in. Run ${binary} in a terminal to sign in.`;
       return `${product} is not signed in on this account.`;
     case "noPlan":
       return noPlanWords(names, agent);
@@ -108,7 +108,7 @@ export function noPlanWords(names: Names, agent?: HarnessId): string {
 /** Why a read waits on a turn where none has failed: none has been made
     in this run. */
 export function waitWords(agent: HarnessId): string {
-  const page = (agent as string) === "antigravity" ? "a Google sign-in page" : "a sign-in page";
+  const page = agent === "antigravity" ? "a Google sign-in page" : "a sign-in page";
   return `Not read yet. Chord reads it once a session of this account finishes a turn, since reading it without a sign-in opens ${page}.`;
 }
 

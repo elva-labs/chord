@@ -39,11 +39,10 @@ export const NO_CAPS: HarnessCaps = {
 };
 
 /** A harness the window has never heard of, as a core might describe it:
-    no modes, and the capabilities given over none. The window's own type
-    knows two harnesses; the id is cast as a third would be. */
+    no modes, and the capabilities given over none. */
 export function madeUp(id: string, caps: Partial<HarnessCaps> = {}): HarnessDescriptor {
   return {
-    id: id as HarnessId,
+    id,
     product: `${id} CLI`,
     name: id,
     binary: id,
@@ -61,5 +60,5 @@ export function madeUp(id: string, caps: Partial<HarnessCaps> = {}): HarnessDesc
     once described stays so for the rest of the file's tests. */
 export function describeMadeUp(id: string, caps: Partial<HarnessCaps> = {}): HarnessId {
   describeHarnesses([madeUp(id, caps)]);
-  return id as HarnessId;
+  return id;
 }
