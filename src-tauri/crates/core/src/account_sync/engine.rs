@@ -1144,6 +1144,7 @@ impl Engine {
             if_version: record.version,
             schema: record.schema,
             body: sealed.into(),
+            deleted: false,
         };
         self.go_on()?;
         match self.api.put_record(&record.kind, &record.id, &put) {
@@ -1291,6 +1292,7 @@ impl Engine {
                 if_version: version,
                 schema: SCHEMA,
                 body: sealed.into(),
+                deleted: false,
             };
             match self.api.put_record(kind.kind, id, &put) {
                 Ok(_) => {

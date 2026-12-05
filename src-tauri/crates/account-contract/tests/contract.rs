@@ -379,6 +379,7 @@ fn record(body: &[u8], if_version: u64) -> PutRecord {
         if_version,
         schema: 1,
         body: Bytes(body.to_vec()),
+        deleted: false,
     }
 }
 
