@@ -37,12 +37,18 @@ use chord_account_api::{handle, App, Clock, Config, Storage};
 use chord_core::account_api::{Api, Error, HistoryQuery, TokenSource};
 use chord_core::account_crypto::wire::{
     AccountSettings, AnswerPairing, BeginAsset, BeginSegment, Bytes, Change, CreateKeys,
-    DeviceCertificate, FinishPairing, Id, Key, Keyring, PairingOutcome, PairingState, Platform,
-    PutRecord, RegisterDevice, Signature, StartPairing, Upload,
+    DeviceCertificate, FinishPairing, Fixed, Id, Keyring, PairingOutcome, PairingState, Platform,
+    PutRecord, RegisterDevice, StartPairing, Upload,
+};
+use chord_core::account_crypto::{
+    device::{certify, DeviceKeys},
+    envelope::{open_tombstone, seal_tombstone, RecordPlace},
+    key::AccountKey,
+    keyring::{EpochKey, EpochKeys},
+    AccountSecrets,
 };
 use chord_core::account_signin::http::{Failure, Http, Request, Response};
 use chord_core::account_signin::Error as SignInError;
-use ed25519_dalek::{Signer, SigningKey};
 use serde_json::{json, Value};
 use zeroize::Zeroizing;
 
@@ -60,20 +66,16 @@ struct Server {
     runtime: tokio::runtime::Runtime,
     table: String,
     account: Id,
-    signer: SigningKey,
+    secrets: AccountSecrets,
 }
 
 impl Drop for Server {
     /// Deletes the table this server made. A table that cannot be deleted
     /// is left, since nothing waits on it.
     fn drop(&mut self) {
-        let _ = self.runtime.block_on(
-            self.app
-                .db
-                .delete_table()
-                .table_name(&self.table)
-                .send(),
-        );
+        let _ = self
+            .runtime
+            .block_on(self.app.db.delete_table().table_name(&self.table).send());
     }
 }
 
@@ -121,7 +123,7 @@ impl Server {
             runtime,
             table,
             account,
-            signer: SigningKey::from_bytes(&[7; 32]),
+            secrets: AccountKey::from_bytes(&mut [7; 16]).derive(&account),
         })
     }
 
@@ -142,7 +144,7 @@ impl Server {
 
     fn create_keys(&self, device: Id) -> CreateKeys {
         CreateKeys {
-            aspk: Key::from(self.signer.verifying_key().to_bytes()),
+            aspk: self.secrets.aspk(),
             keyring: Keyring {
                 latest: 1,
                 wrapped: Bytes(vec![1; 48]),
@@ -153,22 +155,15 @@ impl Server {
     }
 
     fn certificate(&self, device: Id) -> DeviceCertificate {
-        let key = |salt: u8| {
-            let mut key = [salt; 32];
-            key[..16].copy_from_slice(device.as_bytes());
-            Key::from(key)
-        };
-        let mut certificate = DeviceCertificate {
-            account_id: self.account,
-            device_id: device,
-            dsk: key(1),
-            dxk: key(2),
-            created: NOW,
-            signature: Signature::from([0; 64]),
-        };
-        certificate.signature =
-            Signature::from(self.signer.sign(&certificate.signing_bytes()).to_bytes());
-        certificate
+        let keys = DeviceKeys::generate();
+        certify(
+            &self.secrets.ask,
+            &self.account,
+            &device,
+            &keys.dsk_public(),
+            &keys.dxk_public(),
+            NOW,
+        )
     }
 
     fn registration(&self, device: Id) -> RegisterDevice {
@@ -462,11 +457,33 @@ fn keys_devices_records_and_the_feed() {
         .iter()
         .any(|change| matches!(change, Change::Device { .. })));
 
+    let keys = EpochKeys::first();
+    let place = RecordPlace {
+        account: &server.account,
+        kind: "note",
+        id: "s1",
+        version: 3,
+        schema: 1,
+    };
+    let json = br#"{"t":"0001800000000000-0001"}"#;
+    let tombstone = seal_tombstone(&keys, &place, json).unwrap();
     let deletion = PutRecord {
         deleted: true,
-        ..record(b"tombstone", 2)
+        ..record(&tombstone, 2)
     };
-    assert_eq!(first.put_record("note", "s1", &deletion).unwrap().version, 3);
+    assert_eq!(
+        first.put_record("note", "s1", &deletion).unwrap().version,
+        3
+    );
+    let stored = first.record("note", "s1").unwrap();
+    assert!(stored.deleted);
+    assert_eq!(stored.body.as_ref().unwrap().as_slice(), tombstone);
+    assert_eq!(
+        open_tombstone(&keys, &place, stored.body.as_ref().unwrap().as_slice()).unwrap(),
+        json
+    );
+    let listed = first.records(Some("note"), None).unwrap();
+    assert_eq!(listed.records, vec![stored]);
     let history = first
         .history(&HistoryQuery {
             kind: Some("note"),
@@ -513,6 +530,7 @@ fn a_pairing_from_start_to_mismatch() {
     let start = StartPairing {
         pairing_id: id,
         msg_a: Bytes(vec![4; 33]),
+        xwing: DeviceKeys::generate().dxk_public(),
         platform: Platform::Linux,
         chord_version: "1.4.0".into(),
     };
@@ -524,14 +542,15 @@ fn a_pairing_from_start_to_mismatch() {
 
     let answer = AnswerPairing {
         msg_b: Bytes(vec![5; 33]),
-        sealed: Bytes(vec![6; 72]),
+        enc: Fixed::from([6; 1120]),
+        sealed: Fixed::from([7; 56]),
     };
     let answered = approver.answer_pairing(&id, &answer).unwrap();
     assert_eq!(answered.state, PairingState::Answered);
     let read = joining.pairing(&id).unwrap();
     assert_eq!(
-        (read.msg_b, read.sealed),
-        (Some(answer.msg_b), Some(answer.sealed))
+        (read.msg_b, read.enc, read.sealed),
+        (Some(answer.msg_b), Some(answer.enc), Some(answer.sealed))
     );
 
     let mismatch = FinishPairing {
@@ -635,6 +654,7 @@ fn limits_and_versions_are_refused_as_variants() {
     let start = |byte: u8| StartPairing {
         pairing_id: Id::from([byte; 16]),
         msg_a: Bytes(vec![4; 33]),
+        xwing: DeviceKeys::generate().dxk_public(),
         platform: Platform::Linux,
         chord_version: "1.4.0".into(),
     };
@@ -660,4 +680,53 @@ fn limits_and_versions_are_refused_as_variants() {
         .unwrap_err()
         .to_string()
         .contains("99.0.0"));
+}
+
+#[test]
+#[ignore = "needs DynamoDB Local and the account's repository"]
+fn the_design_tombstone_vector_round_trips_through_storage_and_listing() {
+    let server = Server::start(&[]);
+    let api = server.first_machine(Id::from([1; 16]));
+    let vectors: Value =
+        serde_json::from_str(include_str!("../../core/src/account_crypto/vectors.json")).unwrap();
+    let vector = &vectors["envelope"]["tombstone"];
+    let envelope = vector["envelope"].as_str().unwrap();
+    assert!(include_str!("../../../../docs/design/tombstones.md").contains(envelope));
+    let tombstone = hex::decode(envelope).unwrap();
+    let json = hex::decode(vector["json"].as_str().unwrap()).unwrap();
+    let kind = vector["kind"].as_str().unwrap();
+    let id = vector["id"].as_str().unwrap();
+    let version = vector["version"].as_u64().unwrap();
+    let schema = vector["schema"].as_u64().unwrap() as u32;
+    let keys = EpochKeys::from_keys(vec![
+        EpochKey::from_bytes(1, &mut [0x11; 32]),
+        EpochKey::from_bytes(2, &mut [0x22; 32]),
+    ])
+    .unwrap();
+    let place = RecordPlace {
+        account: &server.account,
+        kind,
+        id,
+        version,
+        schema,
+    };
+    for previous in 0..version - 1 {
+        api.put_record(kind, id, &record(b"content", previous))
+            .unwrap();
+    }
+    let put = PutRecord {
+        if_version: version - 1,
+        schema,
+        body: Bytes(tombstone.clone()),
+        deleted: true,
+    };
+    assert_eq!(api.put_record(kind, id, &put).unwrap().version, version);
+    let read = api.record(kind, id).unwrap();
+    assert!(read.deleted);
+    assert_eq!(read.body.as_ref().unwrap().as_slice(), tombstone);
+    assert_eq!(
+        open_tombstone(&keys, &place, read.body.as_ref().unwrap().as_slice()).unwrap(),
+        json
+    );
+    assert_eq!(api.records(Some(kind), None).unwrap().records, vec![read]);
 }
