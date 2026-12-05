@@ -672,3 +672,106 @@ fn a_briefing_names_the_whole_record_where_it_is_there() {
     std::fs::write(&full, "").unwrap();
     assert_eq!(searched(&path), full);
 }
+
+#[test]
+fn a_rewritten_or_vanished_transcript_reads_fresh_and_never_splices_mismatched_steps() {
+    let (dir, path) = record(
+        "agy-history-rewritten",
+        &lines(&[
+            user(0, "2026-12-01T09:00:00Z", "Original question."),
+            model(
+                1,
+                "2026-12-01T09:00:01Z",
+                json!({"content": "Original answer.", "input_tokens": 150_000, "cache_read_tokens": 0, "output_tokens": 50}),
+            ),
+        ]),
+        "",
+    );
+    let full = dir.join(FULL);
+    // Write a full record whose step 0 is a USER_INPUT and step 1 is a
+    // PLANNER_RESPONSE with old text and timestamps.
+    std::fs::write(
+        &full,
+        lines(&[
+            user(0, "2026-12-01T09:00:00Z", "Stale full text"),
+            model(
+                1,
+                "2026-12-01T09:00:01Z",
+                json!({"content": "Stale full answer"}),
+            ),
+        ])
+        .join("\n")
+            + "\n",
+    )
+    .unwrap();
+    assert_eq!(standing(&path).unwrap().context, 150_050);
+
+    // Compact/rewrite transcript.jsonl in place with fewer/different steps and
+    // a lower token count: step 0 changed type, and step 1 kept the same index
+    // and type (PLANNER_RESPONSE) with a newer timestamp. Neither may pull
+    // stale content from the older full record.
+    let rewritten = lines(&[
+        json!({
+            "step_index": 0,
+            "source": "MODEL",
+            "type": "PLANNER_RESPONSE",
+            "status": "DONE",
+            "created_at": "2026-12-01T09:05:00Z",
+            "model": "gemini-4-neon-high",
+            "content": "Compacted summary.",
+            "truncated_fields": ["content"],
+            "input_tokens": 12_000,
+            "cache_read_tokens": 0,
+            "output_tokens": 100,
+        }),
+        json!({
+            "step_index": 1,
+            "source": "MODEL",
+            "type": "PLANNER_RESPONSE",
+            "status": "DONE",
+            "created_at": "2026-12-01T09:05:01Z",
+            "model": "gemini-4-neon-high",
+            "content": "Compacted answer.",
+            "truncated_fields": ["content"],
+            "input_tokens": 12_500,
+            "cache_read_tokens": 0,
+            "output_tokens": 50,
+        }),
+        user(2, "2026-12-01T09:06:00Z", "Follow-up after compact."),
+        model(
+            3,
+            "2026-12-01T09:06:01Z",
+            json!({"content": "Handled.", "input_tokens": 14_000, "cache_read_tokens": 0, "output_tokens": 20}),
+        ),
+    ]);
+    std::fs::write(&path, rewritten.join("\n") + "\n").unwrap();
+
+    let history = read(&path);
+    let items = told(&history);
+    assert!(
+        items.iter().any(|item| item == "text Compacted summary."),
+        "{items:?}"
+    );
+    assert!(
+        items.iter().any(|item| item == "text Compacted answer."),
+        "{items:?}"
+    );
+    assert!(
+        !items
+            .iter()
+            .any(|item| item.contains("Stale full") || item.contains("Original")),
+        "{items:?}"
+    );
+    assert_eq!(standing(&path).unwrap().context, 14_020);
+    assert_eq!(
+        first_said(&path).as_deref(),
+        Some("Follow-up after compact.")
+    );
+
+    // If the transcript then vanishes, reads return empty/None cleanly.
+    std::fs::remove_file(&path).unwrap();
+    assert!(read(&path).items.is_empty());
+    assert_eq!(standing(&path), None);
+    assert_eq!(first_said(&path), None);
+    assert!(last_said(&path, 3).is_empty());
+}

@@ -283,10 +283,12 @@ struct Reader {
     broken: u64,
     /// Whether the last line read did not.
     last_broken: bool,
-    /// The index of the step being read where its content was cut short.
-    cut_step: Option<u64>,
-    /// Each item made from content cut short, by its step's index.
-    cut: Vec<(u64, usize)>,
+    /// The index, step type, and timestamp of the step being read where its
+    /// content was cut short.
+    cut_step: Option<(u64, String, String)>,
+    /// Each item made from content cut short, by its step's index, type,
+    /// and timestamp.
+    cut: Vec<(u64, String, String, usize)>,
 }
 
 impl Reader {
@@ -305,8 +307,9 @@ impl Reader {
     /// Pushes the item the step's content became, marked where the content
     /// was cut short.
     fn push_content(&mut self, event: Event) {
-        if let Some(step) = self.cut_step {
-            self.cut.push((step, self.items.len()));
+        if let Some((step, kind, created_at)) = &self.cut_step {
+            self.cut
+                .push((*step, kind.clone(), created_at.clone(), self.items.len()));
         }
         self.push(event);
     }
@@ -377,7 +380,13 @@ impl Reader {
         self.cut_step = step["truncated_fields"]
             .as_array()
             .is_some_and(|fields| fields.iter().any(|field| field == "content"))
-            .then(|| step["step_index"].as_u64())
+            .then(|| {
+                Some((
+                    step["step_index"].as_u64()?,
+                    step["type"].as_str()?.to_string(),
+                    step["created_at"].as_str().unwrap_or_default().to_string(),
+                ))
+            })
             .flatten();
         let error = failed(&step);
         match step["type"].as_str() {
@@ -499,28 +508,37 @@ impl Reader {
     }
 
     /// Puts the whole content of each step that was cut short, from the
-    /// record at `full`, in the item it became. One not found there stays
-    /// as it was.
+    /// record at `full`, in the item it became when step index, step type,
+    /// and timestamp all agree. One not found or mismatched there stays as
+    /// it was, so a rewritten transcript never splices stale content from an
+    /// older full record.
     fn fill(&mut self, full: &Path) {
         if self.cut.is_empty() {
             return;
         }
-        let mut whole: HashMap<u64, String> = HashMap::new();
+        let mut whole: HashMap<(u64, String, String), String> = HashMap::new();
         lines(full, None, |line| {
             let Ok(step) = serde_json::from_slice::<Value>(line) else {
                 return;
             };
-            let Some(index) = step["step_index"].as_u64() else {
+            let (Some(index), Some(kind)) = (step["step_index"].as_u64(), step["type"].as_str())
+            else {
                 return;
             };
-            if self.cut.iter().any(|(cut, _)| *cut == index) {
+            let created_at = step["created_at"].as_str().unwrap_or_default();
+            if self.cut.iter().any(|(cut, cut_kind, cut_at, _)| {
+                *cut == index && cut_kind == kind && cut_at == created_at
+            }) {
                 if let Some(content) = step["content"].as_str() {
-                    whole.insert(index, content.to_string());
+                    whole.insert(
+                        (index, kind.to_string(), created_at.to_string()),
+                        content.to_string(),
+                    );
                 }
             }
         });
-        for (index, at) in std::mem::take(&mut self.cut) {
-            let Some(content) = whole.get(&index) else {
+        for (index, kind, created_at, at) in std::mem::take(&mut self.cut) {
+            let Some(content) = whole.get(&(index, kind, created_at)) else {
                 continue;
             };
             let said = &mut self.items[at];

@@ -3645,6 +3645,38 @@ mod tests {
         let whole = take("thread", true);
         assert!(!whole.goes_on, "notes switched off resume it whole");
         assert_eq!(whole.briefing, None);
+
+        // After `agy conversations clean`, both the stored database in
+        // conversations/ and the row in conversation_summaries.db are deleted
+        // while brain/<id>/.../transcript.jsonl remains on disk. While the
+        // index row is still there (for instance, before a lazy .db write),
+        // the conversation is not marked missing; once both are gone, it is.
+        let cli = home.path().join(".gemini/antigravity-cli");
+        let convs = cli.join("conversations");
+        std::fs::create_dir_all(&convs).unwrap();
+        let db = rusqlite::Connection::open(cli.join("conversation_summaries.db")).unwrap();
+        db.execute_batch(
+            "CREATE TABLE conversation_summaries (conversation_id text primary key);
+             INSERT INTO conversation_summaries VALUES ('thread');",
+        )
+        .unwrap();
+        let indexed_only = take("thread", false);
+        assert!(
+            !indexed_only.missing,
+            "an indexed conversation without a .db yet is not marked missing"
+        );
+        db.execute(
+            "DELETE FROM conversation_summaries WHERE conversation_id = 'thread'",
+            [],
+        )
+        .unwrap();
+        drop(db);
+        let cleaned = take("thread", false);
+        assert!(cleaned.missing);
+        assert!(!cleaned.goes_on);
+        std::fs::write(convs.join("thread.db"), b"").unwrap();
+        let stored = take("thread", false);
+        assert!(!stored.missing);
     }
 
     fn judged_missing(core: &Core, session: &str, dir: Option<&str>) -> bool {
