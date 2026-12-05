@@ -872,6 +872,7 @@ export async function installFakeCore(
         answers: [],
         waiting: [],
         met: [],
+        kept: [],
         offeredPlugins: [],
         switches: { look: true, agentsAndPreferences: true },
         signedOutEverywhere: null,
@@ -2807,6 +2808,25 @@ export async function installFakeCore(
           heldAccount.set({
             ...heldAccount.overview,
             waiting: [...(heldAccount.overview.waiting as unknown[]), found],
+          });
+          return heldAccount.overview;
+        },
+        // A kept thing answered leaves the list.
+        accountKeptRemove: async (kind: string, id: string) => {
+          accountCalls.push(["keptRemove", kind, id]);
+          const kept = heldAccount.overview.kept as { kind: string; id: string }[];
+          heldAccount.set({
+            ...heldAccount.overview,
+            kept: kept.filter((item) => item.kind !== kind || item.id !== id),
+          });
+          return heldAccount.overview;
+        },
+        accountKeptWriteBack: async (kind: string, id: string) => {
+          accountCalls.push(["keptWriteBack", kind, id]);
+          const kept = heldAccount.overview.kept as { kind: string; id: string }[];
+          heldAccount.set({
+            ...heldAccount.overview,
+            kept: kept.filter((item) => item.kind !== kind || item.id !== id),
           });
           return heldAccount.overview;
         },

@@ -216,3 +216,98 @@ test.describe("changes waiting for a yes", () => {
     await expect(page.getByTestId("account-mark-words")).toHaveText("3 to approve");
   });
 });
+
+test.describe("things kept here, gone from the account", () => {
+  test.beforeEach(async ({ page }) => {
+    await installFakeCore(page, { open: [PROJECT] });
+    await page.goto("/");
+    await expect(page.locator(AGENT)).toBeVisible();
+    await page.evaluate(
+      (now) =>
+        (window as unknown as { __setAccountOverview: (o: unknown) => void }).__setAccountOverview({
+          signedIn: true,
+          login: "sample-user",
+          keys: "held",
+          sync: { state: "running" },
+          lastSynced: now - 2 * 60_000,
+          kept: [
+            { kind: "theme", id: "dusk", name: "Dusk", at: now - 3 * 60 * 60_000 },
+            { kind: "agent", id: "scout", name: "Scout", at: now - 5 * 60_000 },
+          ],
+        }),
+      Date.now(),
+    );
+  });
+
+  for (const look of ["modern", "terminal"] as const) {
+    for (const appearance of ["light", "dark"] as const) {
+      test(`kept copies in ${look} ${appearance}`, async ({ page }) => {
+        await page.evaluate(({ look, appearance }) => {
+          (window as unknown as { __settingsChanged: (settings: unknown) => void }).__settingsChanged({ look, appearance });
+        }, { look, appearance });
+        await page.keyboard.press("ControlOrMeta+,");
+        await page.getByTestId("settings-tab-chordAccount").click();
+        await expect(page.getByTestId("kept-row")).toHaveCount(2);
+        await expect(page.locator("html")).toHaveAttribute("data-theme", appearance);
+        if (look === "modern") await expect(page.locator("html")).toHaveAttribute("data-look", "modern");
+        else await expect(page.locator("html")).not.toHaveAttribute("data-look");
+        if (process.env.CHORD_KEPT_SHOTS) {
+          await page.getByTestId("settings").screenshot({ path: `.claude/mockups/v2/account/shots/kept/${look}-${appearance}.png` });
+        }
+        await page.evaluate((list) => {
+          (window as unknown as { __setAccountOverview: (overview: unknown) => void }).__setAccountOverview({
+            signedIn: true, login: "sample-user", keys: "held", sync: { state: "running" },
+            waiting: list,
+            kept: [
+              { kind: "theme", id: "dusk", name: "Dusk", at: Date.now() - 3 * 60 * 60_000 },
+              { kind: "agent", id: "scout", name: "Scout", at: Date.now() - 5 * 60_000 },
+            ],
+          });
+        }, waiting(Date.now()).slice(0, 1));
+        await expect(page.getByTestId("account-mark-words")).toHaveText("3 to answer");
+        await expect(page.getByTestId("account-waiting")).toContainText("Waiting for your answer");
+        await expect(page.getByTestId("waiting-after")).toContainText("Copies gone from your account stay here until you choose.");
+        await page.setViewportSize({ width: 900, height: 780 });
+        await expect(page.getByTestId("kept-write-back").first()).toBeVisible();
+      });
+    }
+  }
+
+  test("show in the list with their two answers, and say what was done", async ({ page }) => {
+    await expect(page.getByTestId("account-mark-words")).toHaveText("2 to answer");
+    await page.keyboard.press("ControlOrMeta+,");
+    await page.getByTestId("settings-tab-chordAccount").click();
+    await expect(page.getByTestId("settings-tab-count")).toHaveText("2");
+    const rows = page.getByTestId("kept-row");
+    await expect(rows).toHaveCount(2);
+    await expect(rows.nth(0).getByTestId("kept-line")).toHaveText("Gone from your account 3 hours ago, kept here");
+    for (const id of ["kept-remove", "kept-write-back"]) {
+      const button = rows.nth(0).getByTestId(id);
+      await expect(button).toBeVisible();
+      const row = await box(rows.nth(0));
+      const control = await box(button);
+      expect(control.x).toBeGreaterThanOrEqual(row.x);
+      expect(control.x + control.width).toBeLessThanOrEqual(row.x + row.width);
+      expect(control.y).toBeGreaterThanOrEqual(row.y);
+      expect(control.y + control.height).toBeLessThanOrEqual(row.y + row.height);
+    }
+
+    await rows.nth(0).getByTestId("kept-remove").click();
+    await expect(rows.nth(0).getByTestId("kept-cancel")).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(rows).toHaveCount(2);
+    await expect.poll(() => accountCalls(page)).toEqual([]);
+    await rows.nth(0).getByTestId("kept-remove").click();
+    await rows.nth(0).getByTestId("kept-confirm").click();
+    await expect(page.getByTestId("kept-answered")).toHaveText("Dusk is removed here");
+    await expect(page.getByTestId("kept-row").getByTestId("kept-write-back")).toBeFocused();
+    await page.getByTestId("kept-write-back").click();
+    await expect(page.getByTestId("kept-answered").nth(1)).toHaveText("Scout is back in your account");
+    await expect.poll(() => accountCalls(page)).toEqual([
+      ["keptRemove", "theme", "dusk"],
+      ["keptWriteBack", "agent", "scout"],
+    ]);
+    await expect(page.getByTestId("waiting-after")).toHaveText("All answered. This list goes away when you close Settings.");
+    await expect(page.getByTestId("settings-tab-count")).toHaveCount(0);
+  });
+});

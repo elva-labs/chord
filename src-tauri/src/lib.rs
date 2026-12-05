@@ -2727,6 +2727,30 @@ async fn account_reopen(
     blocking(move || value(core.account()?.reopen(&kind, &id, &digest)?)).await
 }
 
+/// Removes a thing kept here, whose record is gone from the account, from
+/// this machine too.
+#[tauri::command]
+async fn account_kept_remove(
+    core: State<'_, Arc<Core>>,
+    kind: String,
+    id: String,
+) -> Result<Value, String> {
+    let core = Arc::clone(&core);
+    blocking(move || value(core.account()?.remove_kept(&kind, &id)?)).await
+}
+
+/// Writes a thing kept here, whose record is gone from the account, back
+/// to the account.
+#[tauri::command]
+async fn account_kept_write_back(
+    core: State<'_, Arc<Core>>,
+    kind: String,
+    id: String,
+) -> Result<Value, String> {
+    let core = Arc::clone(&core);
+    blocking(move || value(core.account()?.write_back(&kind, &id)?)).await
+}
+
 #[tauri::command]
 async fn account_met_dismiss(
     core: State<'_, Arc<Core>>,
@@ -3447,6 +3471,8 @@ pub fn run() {
             account_approve,
             account_decline,
             account_reopen,
+            account_kept_remove,
+            account_kept_write_back,
             account_met_dismiss,
             account_key_show,
             account_key_first_show,

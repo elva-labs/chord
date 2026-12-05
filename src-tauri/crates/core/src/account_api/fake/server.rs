@@ -17,7 +17,7 @@ use crate::account_crypto::wire::{
     AccountKeys, AnswerPairing, CreateKeys, Device, DeviceList, ErrorBody, ErrorCode,
     FinishPairing, Id, Pairing, PairingList, PairingOutcome, PairingState, PutRecord, Record,
     RecordPage, RegisterDevice, RotateKeys, SealedAccountKey, StartPairing, UpdateDevice,
-    WriteResult,
+    WriteResult, TOMBSTONE_BYTES,
 };
 use crate::account_signin::http::Method;
 
@@ -98,6 +98,9 @@ impl State {
     }
 
     fn write_record(&mut self, did: Id, kind: &str, id: &str, put: PutRecord) -> Scripted {
+        if put.deleted {
+            return self.seal_deletion(did, kind, id, put);
+        }
         if put.body.as_slice().len() > MOST_BODY {
             return refuse(ErrorCode::TooLarge);
         }
@@ -135,6 +138,59 @@ impl State {
         )
     }
 
+    /// A deletion written as its tombstone, as the API takes it: refused
+    /// empty or over [`TOMBSTONE_BYTES`], not found when there is no
+    /// record, a conflict at another version, and answered with the
+    /// version as it is when the record is deleted already at that one.
+    fn seal_deletion(&mut self, did: Id, kind: &str, id: &str, put: PutRecord) -> Scripted {
+        if put.body.as_slice().is_empty() {
+            return refuse(ErrorCode::BadRequest);
+        }
+        if put.body.as_slice().len() > TOMBSTONE_BYTES {
+            return refuse(ErrorCode::TooLarge);
+        }
+        let key = (kind.to_string(), id.to_string());
+        let Some(current) = self.records.get(&key) else {
+            return refuse(ErrorCode::NotFound);
+        };
+        if put.if_version != current.version {
+            let mut body = ErrorBody::new(ErrorCode::VersionConflict, "");
+            body.current = Some(current.clone());
+            return json(409, &body);
+        }
+        if current.deleted {
+            return json(
+                200,
+                &WriteResult {
+                    version: current.version,
+                    feed: self.feed.len() as u64,
+                },
+            );
+        }
+        let record = Record {
+            version: current.version + 1,
+            schema: put.schema,
+            updated: self.now,
+            updated_by: did,
+            size: 0,
+            deleted: true,
+            body: Some(put.body),
+            ..current.clone()
+        };
+        let version = record.version;
+        self.records.insert(key.clone(), record);
+        self.feed.push(FeedItem::Record(key.0, key.1));
+        json(
+            200,
+            &WriteResult {
+                version,
+                feed: self.feed.len() as u64,
+            },
+        )
+    }
+
+    /// A deletion without a tombstone, as a Chord built with wire 0.2.0
+    /// makes one.
     fn delete_record(&mut self, did: Id, kind: &str, id: &str, if_version: u64) -> Scripted {
         let key = (kind.to_string(), id.to_string());
         let Some(current) = self.records.get(&key) else {

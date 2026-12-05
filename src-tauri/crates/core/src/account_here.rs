@@ -309,6 +309,19 @@ pub struct MetView {
     pub name: String,
 }
 
+/// A thing kept on this machine whose record is gone from the account
+/// without a deletion this machine acts on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeptView {
+    pub kind: String,
+    pub id: String,
+    pub name: String,
+    /// When the record was found gone, in milliseconds since the Unix
+    /// epoch.
+    pub at: u64,
+}
+
 /// A plugin on elsewhere and not installed here, offered to install by
 /// hand: from `location` at `reference` when the account names a place
 /// this machine trusts, otherwise by id alone.
@@ -395,6 +408,8 @@ pub struct Overview {
     pub answers: Vec<AnswerView>,
     pub waiting: Vec<WaitingView>,
     pub met: Vec<MetView>,
+    /// Things kept here whose records are gone from the account.
+    pub kept: Vec<KeptView>,
     pub offered_plugins: Vec<OfferedPlugin>,
     pub switches: Switches,
     /// The account was signed out everywhere, and who did it, while the
@@ -441,6 +456,7 @@ impl Overview {
             answers: Vec::new(),
             waiting: Vec::new(),
             met: Vec::new(),
+            kept: Vec::new(),
             offered_plugins: Vec::new(),
             switches: Switches::default(),
             signed_out_everywhere: None,
@@ -914,6 +930,20 @@ impl AccountHere {
     pub fn dismiss_met(&self, kind: &str, id: &str) -> Result<Overview, String> {
         self.inner
             .with_engine(|engine, _| engine.dismiss_met(kind, id))
+    }
+
+    /// Removes a thing kept here over a record gone from the account from
+    /// this machine too.
+    pub fn remove_kept(&self, kind: &str, id: &str) -> Result<Overview, String> {
+        self.inner
+            .with_engine(|engine, now| engine.remove_kept(kind, id, now))
+    }
+
+    /// Writes a thing kept here over a record gone from the account back
+    /// to the account.
+    pub fn write_back(&self, kind: &str, id: &str) -> Result<Overview, String> {
+        self.inner
+            .with_engine(|engine, now| engine.write_back(kind, id, now))
     }
 
     /// The plugins changed on this machine.
@@ -1687,6 +1717,7 @@ impl Inner {
             answers,
             waiting: Vec::new(),
             met: Vec::new(),
+            kept: Vec::new(),
             offered_plugins: Vec::new(),
             switches,
             signed_out_everywhere,
@@ -1724,6 +1755,17 @@ impl Inner {
                     kind: met.kind,
                     id: met.id,
                     name: met.name,
+                })
+                .collect();
+            overview.kept = engine
+                .kept()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|kept| KeptView {
+                    kind: kept.kind,
+                    id: kept.id,
+                    name: kept.name,
+                    at: kept.at,
                 })
                 .collect();
             overview.offered_plugins = engine

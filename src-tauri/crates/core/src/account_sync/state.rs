@@ -162,6 +162,15 @@ pub struct Mirror {
     /// Whether the account's record is deleted.
     #[serde(default, skip_serializing_if = "is_false")]
     pub gone: bool,
+    /// The latest opened deletion time, retained for re-creation even
+    /// when it is outside the clock's margin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deleted_at: Option<super::body::Stamp>,
+    /// Whether the account's record is gone without a deletion this
+    /// machine acts on, and this machine keeps its copy. Only set with
+    /// `gone`; the body is kept, so the copy can be written back whole.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub kept: bool,
     /// Whether the record as it waits to be written is over the size limit.
     /// It is not tried again until it changes on this machine.
     #[serde(default, skip_serializing_if = "is_false")]
@@ -226,8 +235,28 @@ pub struct State {
     /// and were merged, until the user is told.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub met: Vec<Met>,
+    /// Things whose records are gone from the account without a deletion
+    /// this machine acts on, kept here, until the user removes them here
+    /// or writes them back.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kept: Vec<KeptCopy>,
+    /// Whether the records gone before this machine checked deletions
+    /// were looked at once: those whose things are still here are kept.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub deletions_checked: bool,
     #[serde(flatten)]
     pub rest: Map<String, Value>,
+}
+
+/// A thing kept on this machine whose record is gone from the account
+/// without a deletion this machine acts on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeptCopy {
+    pub kind: String,
+    pub id: String,
+    pub name: String,
+    /// When the record was found gone, in milliseconds.
+    pub at: u64,
 }
 
 /// A name made on this machine and on another apart, whose two things
@@ -252,6 +281,8 @@ impl Default for State {
             records: BTreeMap::new(),
             default_gone: None,
             met: Vec::new(),
+            kept: Vec::new(),
+            deletions_checked: false,
             rest: Map::new(),
         }
     }
@@ -260,6 +291,30 @@ impl Default for State {
 impl State {
     pub fn mirror(&self, kind: &str, id: &str) -> Option<&Mirror> {
         self.records.get(kind)?.get(id)
+    }
+
+    /// Notes that the thing of `kind` and `id` is kept here while its
+    /// record is gone from the account.
+    pub fn keep_copy(&mut self, kind: &str, id: &str, name: String, at: u64) {
+        if self
+            .kept
+            .iter()
+            .any(|kept| kept.kind == kind && kept.id == id)
+        {
+            return;
+        }
+        self.kept.push(KeptCopy {
+            kind: kind.to_string(),
+            id: id.to_string(),
+            name,
+            at,
+        });
+    }
+
+    /// Forgets that the thing of `kind` and `id` is kept here.
+    pub fn forget_copy(&mut self, kind: &str, id: &str) {
+        self.kept
+            .retain(|kept| !(kept.kind == kind && kept.id == id));
     }
 
     pub fn mirror_mut(&mut self, kind: &str, id: &str) -> &mut Mirror {

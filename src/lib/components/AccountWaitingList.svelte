@@ -3,13 +3,24 @@
     KIND_NAMES,
     answerWords,
     answeredWords,
+    keptAnsweredWords,
+    keptLine,
+    keptName,
     rowLine,
     rowName,
     shown,
   } from "$lib/accountChanges";
   import { tick } from "svelte";
-  import { answerChange, chordAccount, reopenChange, waitingRows, type AnsweredChange } from "$lib/chordAccount.svelte";
-  import type { AccountWaiting } from "$lib/core";
+  import {
+    answerChange,
+    answerKept,
+    chordAccount,
+    keptRows,
+    reopenChange,
+    waitingRows,
+    type AnsweredChange,
+  } from "$lib/chordAccount.svelte";
+  import type { AccountKeptCopy, AccountWaiting } from "$lib/core";
   import AccountGlyph from "./AccountGlyph.svelte";
 
   /**
@@ -21,13 +32,24 @@
    * for all of them at once. The keyboard follows: Look hands it to Close
    * and Close back to Look, and an answer hands it to the next row that
    * waits. A failed answer is said on its row.
+   *
+   * Under them come the things this machine keeps whose records are gone
+   * from the account without a removal it trusts, each with Remove here
+   * too and Write it back. An answered one stays, saying what was done,
+   * until the settings close.
    */
 
   let { now }: { now: number } = $props();
 
   let rows = $derived(waitingRows(chordAccount.overview.waiting, chordAccount.answered));
   let open = $state<string | null>(null);
-  let left = $derived(rows.filter((row) => row.answered === null).length);
+  let removing = $state<string | null>(null);
+  let kept = $derived(keptRows(chordAccount.overview.kept, chordAccount.keptAnswered));
+  let left = $derived(
+    rows.filter((row) => row.answered === null).length + kept.filter((row) => row.answered === null).length,
+  );
+  let keptLeft = $derived(kept.some((row) => row.answered === null));
+  let changesLeft = $derived(rows.some((row) => row.answered === null));
   let list = $state<HTMLElement | null>(null);
 
   async function focusIn(key: string, testid: string) {
@@ -54,6 +76,14 @@
     else void focusIn(key, "waiting-undo");
   }
 
+  async function answerKeptRow(key: string, item: AccountKeptCopy, remove: boolean) {
+    const at = kept.findIndex((row) => row.key === key);
+    if (!(await answerKept(item, remove))) return;
+    removing = null;
+    const next = kept.slice(at + 1).find((row) => row.answered === null) ?? kept.find((row) => row.answered === null);
+    if (next !== undefined) void focusIn(next.key, "kept-write-back");
+  }
+
   async function undo(key: string, done: AnsweredChange) {
     if (await reopenChange(done)) void focusIn(key, "waiting-look");
   }
@@ -63,11 +93,11 @@
   }
 </script>
 
-{#if rows.length > 0}
+{#if rows.length > 0 || kept.length > 0}
   <div class="s-grp" data-testid="account-waiting">
     <div class="s-head">
-      <h3 class="s-title">Waiting for your yes</h3>
-      <span class="s-hint">From your other machines</span>
+      <h3 class="s-title">{keptLeft ? "Waiting for your answer" : "Waiting for your yes"}</h3>
+      <span class="s-hint">{keptLeft ? "Changes and copies kept here" : "From your other machines"}</span>
     </div>
     <div class="s-card" bind:this={list}>
       {#each rows as row (row.key)}
@@ -186,12 +216,65 @@
           </div>
         {/if}
       {/each}
+      {#each kept as row (row.key)}
+        {@const item = row.item}
+        {@const error = errorOn(row.key)}
+        {#if row.answered !== null}
+          {@const removed = row.answered.removed}
+          <div class="wrap" data-key={row.key}>
+            <div class="s-row done" data-testid="kept-answered" data-removed={removed}>
+              <span class="s-name">
+                <span class="line"
+                  ><span class="mk" class:used={!removed}
+                    >{#if removed}<span class="dash"></span>{:else}<AccountGlyph name="check" size={13} />{/if}</span
+                  >{keptAnsweredWords(item, removed)}</span
+                >
+              </span>
+            </div>
+            {#if error !== null}<p class="bad" role="alert" data-testid="kept-error">{error}</p>{/if}
+          </div>
+        {:else}
+          <div class="wrap" data-testid="kept-row" data-key={row.key} data-kind={item.kind}>
+            <div class="s-row">
+              <span class="s-name">
+                <span class="line"
+                  ><span class="nm" data-testid="kept-name">{keptName(item)}</span><span class="kind"
+                    >{KIND_NAMES[item.kind] ?? item.kind}</span
+                  ></span
+                >
+                <small data-testid="kept-line">{keptLine(item, now)}</small>
+              </span>
+              <div class="s-ctl">
+                {#if removing === row.key}
+                  <span class="note">Remove the only copy left?</span>
+                  <button class="s-btn" onclick={() => { removing = null; void focusIn(row.key, "kept-remove"); }} data-testid="kept-cancel">Cancel</button>
+                  <button class="s-btn" disabled={chordAccount.answering !== null} onclick={() => void answerKeptRow(row.key, item, true)} data-testid="kept-confirm">Remove here too</button>
+                {:else}
+                  <button class="s-btn" disabled={chordAccount.answering !== null} onclick={() => { removing = row.key; void focusIn(row.key, "kept-cancel"); }} data-testid="kept-remove">Remove here too</button>
+                {/if}
+                <button
+                  class="s-btn"
+                  disabled={chordAccount.answering !== null}
+                  onclick={() => void answerKeptRow(row.key, item, false)}
+                  data-testid="kept-write-back">Write it back</button
+                >
+              </div>
+            </div>
+            {#if error !== null}<p class="bad" role="alert" data-testid="kept-error">{error}</p>{/if}
+          </div>
+        {/if}
+      {/each}
     </div>
     <p class="s-after" data-testid="waiting-after">
       {#if left === 0}
         All answered. This list goes away when you close Settings.
-      {:else}
+      {:else if changesLeft && keptLeft}
+        Changes wait for your yes. Copies gone from your account stay here until you choose.
+        Themes, key chords and preferences follow without asking.
+      {:else if changesLeft}
         Until you say yes, this machine keeps what it had. Themes, key chords and preferences follow without asking.
+      {:else}
+        Until you choose, this machine keeps its copy.
       {/if}
     </p>
   </div>

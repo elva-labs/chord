@@ -1,4 +1,4 @@
-import type { AccountClash, AccountWaiting, HarnessId } from "$lib/core";
+import type { AccountClash, AccountKeptCopy, AccountWaiting, HarnessId } from "$lib/core";
 import { lineDiff } from "$lib/lineDiff";
 import { modelLabel } from "$lib/models";
 
@@ -155,6 +155,30 @@ export function rowLine(item: AccountWaiting, now: number): string {
   };
   const line = what[happened(item)];
   return item.at === null ? line : `${line}, ${whenWords(item.at, now)}`;
+}
+
+/** The name of a thing kept here whose record is gone from the account. */
+export function keptName(item: AccountKeptCopy): string {
+  if (item.kind === "style") return "Your style sheet";
+  if (item.name !== "") return item.name;
+  return `An unnamed ${KIND_NAMES[item.kind] ?? item.kind}`;
+}
+
+/** What happened to a kept thing, and when: its row's second line. */
+export function keptLine(item: AccountKeptCopy, now: number): string {
+  return `Gone from your account ${whenWords(item.at, now)}, kept here`;
+}
+
+/** A kept thing once answered: removed here, or written back. */
+export function keptAnsweredWords(item: AccountKeptCopy, removed: boolean): string {
+  const name = keptName(item);
+  return removed ? `${name} is removed here` : `${name} is back in your account`;
+}
+
+/** What the mark says of the things kept here and nothing else waiting. */
+export function keptWords(kept: AccountKeptCopy[]): string {
+  const one = kept.length === 1;
+  return `${one ? "Something" : `${kept.length} things`} you have here ${one ? "is" : "are"} gone from your account. Remove ${one ? "it" : "them"} here too, or write ${one ? "it" : "them"} back.`;
 }
 
 /** One change in a few words, for the offer's line. */

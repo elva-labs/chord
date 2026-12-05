@@ -390,6 +390,7 @@ fn the_record_calls_send_their_requests() {
         if_version: 3,
         schema: 1,
         body: Bytes(b"seal".to_vec()),
+        deleted: false,
     };
     let written = WriteResult {
         version: 4,
@@ -404,13 +405,21 @@ fn the_record_calls_send_their_requests() {
     );
     assert_eq!(sent.json(), json_of(&put));
 
+    let deletion = PutRecord {
+        deleted: true,
+        ..put.clone()
+    };
     s.fake.answer(200, &written);
-    assert_eq!(s.api.delete_record("note", "s3ssion", 3).unwrap(), written);
+    assert_eq!(
+        s.api.put_record("note", "s3ssion", &deletion).unwrap(),
+        written
+    );
     let sent = s.fake.last();
     assert_eq!(
         (sent.method, sent.path()),
-        (Method::Delete, "/v1/records/note/s3ssion?if_version=3")
+        (Method::Put, "/v1/records/note/s3ssion")
     );
+    assert_eq!(sent.json()["deleted"], json!(true));
 
     let history = HistoryList {
         entries: vec![HistoryEntry {
@@ -664,6 +673,7 @@ fn every_call_carries_the_token_the_version_and_json_headers() {
         if_version: 0,
         schema: 1,
         body: Bytes(b"seal".to_vec()),
+        deleted: false,
     };
     s.fake.answer(
         200,
@@ -759,6 +769,7 @@ fn a_version_conflict_carries_the_record_as_it_is_now() {
         if_version: 2,
         schema: 1,
         body: Bytes(b"mine".to_vec()),
+        deleted: false,
     };
     let error = s.api.put_record("note", "s3ssion", &put).unwrap_err();
     let Error::Conflict {
@@ -809,6 +820,7 @@ fn a_write_refused_for_its_token_is_made_again_once_renewed() {
         if_version: 0,
         schema: 1,
         body: Bytes(b"seal".to_vec()),
+        deleted: false,
     };
     s.api.put_record("note", "s3ssion", &put).unwrap();
     let sent = s.fake.sent();
@@ -913,6 +925,7 @@ fn a_change_is_made_once() {
         if_version: 0,
         schema: 1,
         body: Bytes(b"seal".to_vec()),
+        deleted: false,
     };
     let s = setup();
     s.fake.fail();
@@ -980,6 +993,7 @@ fn a_body_over_the_api_s_limit_is_not_sent() {
         if_version: 0,
         schema: 1,
         body: Bytes(vec![0; REQUEST_LIMIT]),
+        deleted: false,
     };
     assert_eq!(
         s.api.put_record("note", "s3ssion", &put).unwrap_err(),

@@ -10,13 +10,14 @@ import {
   type AccountOverview,
   type AccountSignOut,
   type AccountKept,
+  type AccountKeptCopy,
   type AccountOfferedPlugin,
   type AccountSyncPart,
   type AccountWaiting,
 } from "$lib/core";
 import { openChordAccount } from "$lib/settings.svelte";
 import { addSource, plugins } from "$lib/plugins.svelte";
-import { waitingWords } from "$lib/accountChanges";
+import { keptWords, waitingWords } from "$lib/accountChanges";
 
 /**
  * The Chord account on this machine, as the core tells it.
@@ -67,6 +68,7 @@ function signedOut(): AccountOverview {
     answers: [],
     waiting: [],
     met: [],
+    kept: [],
     offeredPlugins: [],
     switches: { look: true, agentsAndPreferences: true },
     signedOutEverywhere: null,
@@ -98,6 +100,9 @@ export const chordAccount = $state({
   /** The changes answered since the settings opened, which stay in the
       list until they close. */
   answered: [] as AnsweredChange[],
+  /** The kept things answered since the settings opened, which stay in
+      the list until they close. */
+  keptAnswered: [] as AnsweredKept[],
   /** The digests of the changes the offer over the session has told of,
       so it tells of each once. */
   offered: [] as string[],
@@ -181,6 +186,22 @@ export interface AnsweredChange {
   at: number;
 }
 
+/** A thing kept here, gone from the account, that the user answered:
+    removed here or written back, and where it stood among the kept. */
+export interface AnsweredKept {
+  item: AccountKeptCopy;
+  removed: boolean;
+  at: number;
+}
+
+/** One row of the kept things: one that waits, or one answered since the
+    settings opened. */
+export interface KeptRow {
+  key: string;
+  item: AccountKeptCopy;
+  answered: AnsweredKept | null;
+}
+
 /** What a call to the account was for, which says where its failure is
     shown and how it is worded. */
 export type AccountErrorAt =
@@ -191,6 +212,8 @@ export type AccountErrorAt =
   | "approve"
   | "decline"
   | "reopen"
+  | "keptRemove"
+  | "keptWriteBack"
   | "setUp"
   | "showKey"
   | "copyKey"
@@ -241,6 +264,8 @@ const FAILED: Record<AccountErrorAt, string> = {
   approve: "The change could not be used here.",
   decline: "The change could not be answered.",
   reopen: "The answer could not be taken back.",
+  keptRemove: "It could not be removed here.",
+  keptWriteBack: "It could not be written back.",
   setUp: "It did not go through.",
   showKey: "The key could not be shown.",
   copyKey: "The key could not be copied.",
@@ -417,9 +442,10 @@ export function updateChord() {
     .catch(() => {});
 }
 
-/** How many changes from other machines wait for the user's yes. */
+/** How many changes from other machines wait for the user's yes, with
+    the things kept here that are gone from the account. */
 export function waitingCount(overview: AccountOverview): number {
-  return overview.waiting.length;
+  return overview.waiting.length + overview.kept.length;
 }
 
 /** The parts of what syncs whose records a newer Chord saved, which this
@@ -728,10 +754,17 @@ export function said(overview: AccountOverview, now: number): AccountSaid {
       ...base,
       state: "approve",
       tone: "accent",
-      words: `${count} to approve`,
-      line: count === 1 ? "1 change waits for your approval" : `${count} changes wait for your approval`,
+      words: countLabel(overview, count),
+      line:
+        overview.kept.length > 0
+          ? count === 1
+            ? "1 thing waits for your answer"
+            : `${count} things wait for your answer`
+          : count === 1
+            ? "1 change waits for your approval"
+            : `${count} changes wait for your approval`,
       icon: "info",
-      body: waitingWords(overview.waiting),
+      body: [overview.waiting.length > 0 ? waitingWords(overview.waiting) : null, overview.kept.length > 0 ? keptWords(overview.kept) : null].filter(Boolean).join(" "),
       action: "review",
     };
   if (reason === "offline")
@@ -795,7 +828,13 @@ export function cardLine(told: AccountSaid): string {
     state outranks it; none while the state is the count itself. */
 export function countWords(overview: AccountOverview, told: AccountSaid): string | null {
   const count = overview.signedIn ? waitingCount(overview) : 0;
-  return count === 0 || told.state === "approve" ? null : `${count} to approve`;
+  return count === 0 || told.state === "approve" ? null : countLabel(overview, count);
+}
+
+/** The count of what waits, in a word or two: changes to approve, or
+    things to answer when copies are kept. */
+function countLabel(overview: AccountOverview, count: number): string {
+  return overview.kept.length > 0 ? `${count} to answer` : `${count} to approve`;
 }
 
 /** The key of a change in the list: its kind and its record. */
@@ -867,9 +906,47 @@ export async function reopenChange(done: AnsweredChange): Promise<boolean> {
   }
 }
 
+/** The things kept here, in the core's order, with those answered since
+    the settings opened back where they stood. */
+export function keptRows(kept: AccountKeptCopy[], answered: AnsweredKept[]): KeptRow[] {
+  const keys = new Set(kept.map(changeKey));
+  const rows: KeptRow[] = kept.map((item) => ({ key: `kept:${changeKey(item)}`, item, answered: null }));
+  for (const done of [...answered].sort((a, b) => a.at - b.at)) {
+    if (keys.has(changeKey(done.item))) continue;
+    const row = { key: `kept:${changeKey(done.item)}`, item: done.item, answered: done };
+    rows.splice(Math.min(done.at, rows.length), 0, row);
+  }
+  return rows;
+}
+
+/** Removes a thing kept here from this machine too, or writes it back to
+    the account. Answers whether it went through. */
+export async function answerKept(item: AccountKeptCopy, remove: boolean): Promise<boolean> {
+  const key = `kept:${changeKey(item)}`;
+  const at = keptRows(chordAccount.overview.kept, chordAccount.keptAnswered).findIndex((row) => row.key === key);
+  chordAccount.rowError = null;
+  chordAccount.answering = key;
+  try {
+    adoptOverview(
+      await (remove ? core().accountKeptRemove(item.kind, item.id) : core().accountKeptWriteBack(item.kind, item.id)),
+    );
+    chordAccount.keptAnswered = [
+      ...chordAccount.keptAnswered.filter((done) => changeKey(done.item) !== changeKey(item)),
+      { item, removed: remove, at: Math.max(0, at) },
+    ];
+    return true;
+  } catch (error) {
+    chordAccount.rowError = { key, text: failedWords(remove ? "keptRemove" : "keptWriteBack", error) };
+    return false;
+  } finally {
+    chordAccount.answering = null;
+  }
+}
+
 /** The settings closed: the answered changes leave the list. */
 export function forgetAnswered() {
   chordAccount.answered = [];
+  chordAccount.keptAnswered = [];
 }
 
 const OFFERED_KEY = "chord.account.offered";
@@ -1665,6 +1742,7 @@ export function reset() {
   chordAccount.signOutAsked = false;
   chordAccount.signingOut = false;
   chordAccount.answered = [];
+  chordAccount.keptAnswered = [];
   chordAccount.offered = [];
   chordAccount.answering = null;
   chordAccount.joining = false;

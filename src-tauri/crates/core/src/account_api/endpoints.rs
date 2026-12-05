@@ -144,17 +144,6 @@ impl ApiClient<'_> {
         self.call(Call::change(Method::Put, path).json(record)?)
     }
 
-    /// `DELETE /v1/records/<kind>/<id>?if_version=<n>`.
-    pub fn delete_record(
-        &self,
-        kind: &str,
-        id: &str,
-        if_version: u64,
-    ) -> Result<WriteResult, Error> {
-        let path = record_path("records", kind, id)?;
-        self.call(Call::change(Method::Delete, path).query("if_version", Some(if_version)))
-    }
-
     /// `GET /v1/history`: one page of the versions kept. A page can hold no
     /// entries and still carry a cursor.
     pub fn history(&self, query: &HistoryQuery<'_>) -> Result<HistoryList, Error> {

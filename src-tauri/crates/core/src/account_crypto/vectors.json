@@ -90,6 +90,14 @@
       "session": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
       "sha256": "a2c8b97dc0fa913eb4c6aa31baff57e46d5aec34337924f17be4734e1d6b9607"
     },
+    "tombstone": {
+      "envelope": "01000000024e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e88c14bbad42e1ea4819cc6e756d4da7392e81ba51fe28432b8c09e76325bdba02f327912e22e9d9760903718537a",
+      "id": "proj_1",
+      "json": "7b2274223a22303030313736343331363830303030302d30303033227d",
+      "kind": "project",
+      "schema": 1,
+      "version": 4
+    },
     "transcript_head": {
       "head": "6c2addbe79992439ebf7167fa660ead056c0b23b4552a95c74832819b63eff11",
       "segments": [

@@ -18,5 +18,7 @@ mod rewrite;
 mod run;
 #[path = "tests/state.rs"]
 mod state;
+#[path = "tests/tombstones.rs"]
+mod tombstones;
 #[path = "tests/world.rs"]
 mod world;
