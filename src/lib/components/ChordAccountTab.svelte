@@ -109,11 +109,16 @@
     return "Each stops syncing until you sign in on it again with GitHub. Nothing is removed from any of them, and each keeps your account key, so signing in again needs no approval.";
   }
 
+  /** Where one of the account's own pages is, under the issuer. */
+  function pageUrl(page: "terms" | "privacy"): string {
+    return `${overview.pages.replace(/\/*$/, "/")}${page}`;
+  }
+
   /** Opens one of the account's own pages in the system's browser. */
   function openPage(event: MouseEvent, page: "terms" | "privacy") {
     event.preventDefault();
     void core()
-      .openUrl(`${overview.pages}${page}`)
+      .openUrl(pageUrl(page))
       .catch(() => {});
   }
 
@@ -293,7 +298,8 @@
             <span class="s-name"
               ><span>Your Chord account is deleted</span><small
                 >Everything stored on it is removed. This machine is signed out, and its settings and sessions stay as
-                they are.</small
+                they are.{#if leaving.deletedUncleared}
+                  Its key and sign-in could not be removed from this machine's keychain; they open nothing now.{/if}</small
               ></span
             >
           </span>
@@ -544,6 +550,10 @@
       </div>
       {#if leaving.everywhereError !== null}
         <p class="s-after bad" role="alert" data-testid="account-everywhere-error">{leaving.everywhereError}</p>
+      {:else if leaving.everywhereUncleared && overview.signedOutEverywhere !== null}
+        <p class="s-after" data-testid="account-everywhere-uncleared">
+          This machine's sign-in could not be removed from its keychain. The account refuses it now.
+        </p>
       {:else if chordAccount.machinesError !== null}
         <p class="s-after bad" data-testid="machines-error">{chordAccount.machinesError}</p>
       {/if}
@@ -559,10 +569,10 @@
   {/if}
 
   <p class="s-after pages" data-testid="chord-account-pages">
-    <a href="{overview.pages}terms" onclick={(event) => openPage(event, "terms")} data-testid="chord-account-terms"
+    <a href={pageUrl("terms")} onclick={(event) => openPage(event, "terms")} data-testid="chord-account-terms"
       >Terms</a
     >
-    <a href="{overview.pages}privacy" onclick={(event) => openPage(event, "privacy")} data-testid="chord-account-privacy"
+    <a href={pageUrl("privacy")} onclick={(event) => openPage(event, "privacy")} data-testid="chord-account-privacy"
       >Privacy</a
     >
   </p>
@@ -720,6 +730,6 @@
   .s-btn.danger:hover:not(:disabled) {
     border-color: transparent;
     background: var(--del);
-    color: var(--on-accent, var(--surface));
+    color: var(--surface);
   }
 </style>

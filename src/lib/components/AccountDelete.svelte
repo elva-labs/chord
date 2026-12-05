@@ -2,6 +2,7 @@
   import { onDestroy, onMount, tick } from "svelte";
   import { chordAccount } from "$lib/chordAccount.svelte";
   import {
+    canCloseDelete,
     closeDelete,
     deleteAccount,
     deleteLogin,
@@ -17,16 +18,19 @@
    * settings among it: what goes and what stays, the export offered
    * first, and the GitHub login to type before Delete account answers.
    * Deleting signs in through GitHub again in the browser; while that
-   * waits the dialog says so, and Cancel or Escape ends the sign-in. A
-   * deletion that got no answer says that nothing changed here and offers
-   * to try again. The keyboard goes back where it was once the dialog is
-   * gone.
+   * waits the dialog says so, and Cancel or Escape ends the sign-in. Past
+   * the sign-in it says it is deleting and cannot be closed until the
+   * answer comes, so a deletion that got no answer says so here, that
+   * nothing changed on this machine, and offers to try again. The
+   * keyboard goes back where it was once the dialog is gone.
    */
 
   let login = $derived(deleteLogin(chordAccount.overview));
   let machines = $derived(chordAccount.machines);
   let matches = $derived(typedMatches(leaving.typed, login));
-  let waiting = $derived(leaving.deleteStage === "signIn");
+  let busy = $derived(leaving.deleteStage === "busy");
+  let signingIn = $derived(busy && chordAccount.overview.signingIn);
+  let closable = $derived(canCloseDelete(chordAccount.overview));
 
   let dialog = $state<HTMLElement | null>(null);
   let field = $state<HTMLInputElement | null>(null);
@@ -44,9 +48,10 @@
   /** What happens to the machines, by how many the account has. */
   function machinesWords(): string {
     if (machines === null || machines.length === 0)
-      return "Every machine is signed out. What is on each of them stays as it is.";
-    if (machines.length === 1) return "This machine is signed out. What is on it stays as it is.";
-    return `All ${machines.length} machines are signed out. What is on each of them stays as it is.`;
+      return "Every machine is signed out, and this one forgets the account key. Settings and sessions on them stay as they are.";
+    if (machines.length === 1)
+      return "This machine is signed out and forgets the account key. Its settings and sessions stay as they are.";
+    return `All ${machines.length} machines are signed out, and this one forgets the account key. Settings and sessions on them stay as they are.`;
   }
 
   function exportFirst() {
@@ -56,7 +61,7 @@
 
   function submit(event: SubmitEvent) {
     event.preventDefault();
-    if (matches && !waiting) void deleteAccount();
+    if (matches && !busy) void deleteAccount();
   }
 
   function onkeydown(event: KeyboardEvent) {
@@ -90,7 +95,9 @@
   <h2 id="account-delete-title">Delete your Chord account?</h2>
   <p id="account-delete-lede" class="lede">This cannot be undone.</p>
   <ul>
-    <li>Everything stored on the account is removed now: settings, the session list, notes and transcripts.</li>
+    <li>
+      Everything stored on the account is removed now: your look, preferences, agents, teams, workflows and themes.
+    </li>
     <li data-testid="account-delete-machines">{machinesWords()}</li>
     <li>Your GitHub account is not touched. You can make a new Chord account later, and it starts empty.</li>
   </ul>
@@ -105,13 +112,15 @@
       autocomplete="off"
       autocapitalize="off"
       spellcheck="false"
-      disabled={waiting}
+      disabled={busy}
       data-testid="account-delete-typed"
     />
-    {#if waiting}
+    {#if signingIn}
       <p class="said" role="status" data-testid="account-delete-waiting">
         Finish signing in with GitHub in your browser. The account is deleted once you have.
       </p>
+    {:else if busy}
+      <p class="said" role="status" data-testid="account-delete-deleting">Deleting the account.</p>
     {:else if leaving.deleteUnknown}
       <p class="said bad" role="alert" data-testid="account-delete-unknown">
         No answer came, so it is not known whether the account was deleted. Nothing changed on this machine. Try
@@ -121,12 +130,14 @@
       <p class="said bad" role="alert" data-testid="account-delete-error">{leaving.deleteError}</p>
     {/if}
     <div class="acts">
-      <button type="button" class="link" onclick={exportFirst} disabled={waiting} data-testid="account-delete-export"
+      <button type="button" class="link" onclick={exportFirst} disabled={busy} data-testid="account-delete-export"
         >Export my data first</button
       >
-      <button type="button" class="s-btn" onclick={closeDelete} data-testid="account-delete-cancel">Cancel</button>
-      <button type="submit" class="s-btn danger" disabled={!matches || waiting} data-testid="account-delete-confirm"
-        >{leaving.deleteUnknown ? "Try again" : "Delete account"}</button
+      <button type="button" class="s-btn" onclick={closeDelete} disabled={!closable} data-testid="account-delete-cancel"
+        >Cancel</button
+      >
+      <button type="submit" class="s-btn danger" disabled={!matches || busy} data-testid="account-delete-confirm"
+        >{busy && !signingIn ? "Deleting…" : leaving.deleteUnknown ? "Try again" : "Delete account"}</button
       >
     </div>
   </form>
@@ -254,6 +265,6 @@
   .s-btn.danger:hover:not(:disabled) {
     border-color: transparent;
     background: var(--del);
-    color: var(--on-accent, var(--surface));
+    color: var(--surface);
   }
 </style>

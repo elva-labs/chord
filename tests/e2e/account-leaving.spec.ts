@@ -78,9 +78,29 @@ test.describe("sign out everywhere", () => {
     await expect(ask.getByTestId("account-everywhere-confirm")).toHaveText("Try again");
     await expect(page.getByTestId("chord-account-card")).toHaveAttribute("data-state", "upToDate");
 
-    await call(page, "__setAccountLeaving", { everywhere: { outcome: "signedOut" } });
+    await call(page, "__setAccountLeaving", { everywhere: { outcome: "signedOut", cleared: true } });
     await ask.getByTestId("account-everywhere-confirm").click();
     await expect(page.getByTestId("chord-account-card")).toHaveAttribute("data-state", "signedOutEverywhere");
+    await expect(page.getByTestId("account-everywhere-uncleared")).toHaveCount(0);
+  });
+
+  test("says when this machine's keychain kept its sign-in", async ({ page }) => {
+    await call(page, "__setAccountLeaving", { everywhere: { outcome: "signedOut", cleared: false } });
+    await page.getByTestId("account-everywhere-open").click();
+    await page.getByTestId("account-everywhere-confirm").click();
+    await expect(page.getByTestId("chord-account-card")).toHaveAttribute("data-state", "signedOutEverywhere");
+    await expect(page.getByTestId("account-everywhere-uncleared")).toContainText(
+      "This machine's sign-in could not be removed from its keychain.",
+    );
+  });
+
+  test("says nobody was signed out when another machine had removed this one", async ({ page }) => {
+    await call(page, "__setAccountLeaving", { everywhere: { outcome: "removed" } });
+    await page.getByTestId("account-everywhere-open").click();
+    await page.getByTestId("account-everywhere-confirm").click();
+    await expect(page.getByTestId("account-everywhere-error")).toContainText("Nobody was signed out.");
+    await expect(page.getByTestId("account-everywhere-ask")).toHaveCount(0);
+    await expect(page.getByTestId("chord-account-card")).not.toHaveAttribute("data-state", "signedOutEverywhere");
   });
 
   test("says a failure under the machines, the question still open", async ({ page }) => {
@@ -101,8 +121,8 @@ test.describe("export my data", () => {
     const row = page.getByTestId("account-export");
     await row.getByTestId("account-export-start").click();
     await expect(row).toHaveAttribute("data-state", "running");
-    await call(page, "__exportProgress", { stage: "transcripts", done: 212, total: 640 });
-    await expect(row.getByTestId("account-export-line")).toHaveText("Fetching transcripts, 212 of 640 sessions");
+    await call(page, "__exportProgress", { stage: "transcripts", done: 212 });
+    await expect(row.getByTestId("account-export-line")).toHaveText("Listing transcripts, 212 sessions");
     await expect(page.getByTestId("account-delete-open")).toBeDisabled();
     await row.getByTestId("account-export-cancel").click();
     await expect(row).toHaveAttribute("data-state", "idle");
@@ -114,7 +134,7 @@ test.describe("export my data", () => {
     await call(page, "__finishExport");
     await expect(row).toHaveAttribute("data-state", "done");
     await expect(row.getByTestId("account-export-line")).toHaveText(
-      /^Saved to Downloads as chord-export-\d{4}-\d{2}-\d{2}\.zip, 950\.0 MB$/,
+      /^Saved to Downloads as chord-export-\d{4}-\d{2}-\d{2}\.zip, 950 MB$/,
     );
     await row.getByTestId("account-export-show").click();
     const revealed = await page.evaluate(() => (window as unknown as { __revealed?: string[] }).__revealed);
@@ -129,7 +149,7 @@ test.describe("delete account", () => {
     const dialog = page.getByTestId("account-delete-dialog");
     await expect(dialog).toBeVisible();
     await expect(dialog.getByTestId("account-delete-machines")).toHaveText(
-      "All 3 machines are signed out. What is on each of them stays as it is.",
+      "All 3 machines are signed out, and this one forgets the account key. Settings and sessions on them stay as they are.",
     );
     // Centred in the window, over the settings, with the field taking the keyboard.
     const shown = await box(dialog);
@@ -145,7 +165,7 @@ test.describe("delete account", () => {
     await expect(confirm).toBeEnabled();
 
     await page.keyboard.press("Enter");
-    await expect(dialog).toHaveAttribute("data-stage", "signIn");
+    await expect(dialog).toHaveAttribute("data-stage", "busy");
     await expect(dialog.getByTestId("account-delete-waiting")).toContainText("Finish signing in with GitHub");
     await expect(confirm).toBeDisabled();
     await call(page, "__finishDelete");
@@ -167,14 +187,54 @@ test.describe("delete account", () => {
     await expect(dialog.getByTestId("account-delete-confirm")).toHaveText("Try again");
     await expect(page.getByTestId("chord-account-card")).toHaveAttribute("data-state", "upToDate");
 
-    await call(page, "__setAccountLeaving", { delete: { outcome: "deleted" }, deleteWaits: true });
+    await call(page, "__setAccountLeaving", { delete: { outcome: "deleted", cleared: true }, deleteWaits: true });
     await dialog.getByTestId("account-delete-confirm").click();
-    await expect(dialog).toHaveAttribute("data-stage", "signIn");
+    await expect(dialog.getByTestId("account-delete-waiting")).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(dialog).toHaveCount(0);
     // The settings stay open under it.
     await expect(page.getByTestId("settings-chord-account")).toBeVisible();
     await expect.poll(async () => (await accountCalls(page)).some((made) => made[0] === "signInCancel")).toBe(true);
+  });
+
+  test("past the sign-in it says it is deleting and cannot be closed until the answer", async ({ page }) => {
+    await call(page, "__setAccountLeaving", { delete: { outcome: "unknown" }, deleteWaits: "deleting" });
+    await page.getByTestId("account-delete-open").click();
+    const dialog = page.getByTestId("account-delete-dialog");
+    await dialog.getByTestId("account-delete-typed").fill("maja-lind");
+    await dialog.getByTestId("account-delete-confirm").click();
+    await expect(dialog.getByTestId("account-delete-deleting")).toHaveText("Deleting the account.");
+    await expect(dialog.getByTestId("account-delete-waiting")).toHaveCount(0);
+    await expect(dialog.getByTestId("account-delete-confirm")).toHaveText("Deleting…");
+    await expect(dialog.getByTestId("account-delete-cancel")).toBeDisabled();
+    await page.keyboard.press("Escape");
+    await expect(dialog).toBeVisible();
+    await call(page, "__finishDelete");
+    await expect(dialog.getByTestId("account-delete-unknown")).toContainText("Nothing changed on this machine");
+    await expect(dialog.getByTestId("account-delete-cancel")).toBeEnabled();
+    expect((await accountCalls(page)).some((made) => made[0] === "signInCancel")).toBe(false);
+  });
+
+  test("says a sign-in with a different GitHub account when the login is not known", async ({ page }) => {
+    await call(page, "__setAccountLeaving", { delete: { outcome: "otherLogin", login: null } });
+    await page.getByTestId("account-delete-open").click();
+    const dialog = page.getByTestId("account-delete-dialog");
+    await dialog.getByTestId("account-delete-typed").fill("maja-lind");
+    await dialog.getByTestId("account-delete-confirm").click();
+    await expect(dialog.getByTestId("account-delete-error")).toHaveText(
+      "Not deleted. You signed in with a different GitHub account in the browser.",
+    );
+  });
+
+  test("says when the deleted account's keychain records stayed", async ({ page }) => {
+    await call(page, "__setAccountLeaving", { delete: { outcome: "deleted", cleared: false } });
+    await page.getByTestId("account-delete-open").click();
+    const dialog = page.getByTestId("account-delete-dialog");
+    await dialog.getByTestId("account-delete-typed").fill("maja-lind");
+    await dialog.getByTestId("account-delete-confirm").click();
+    await expect(page.getByTestId("chord-account-deleted")).toContainText(
+      "could not be removed from this machine's keychain",
+    );
   });
 
   test("says who signed in when it was someone else, and offers the export first", async ({ page }) => {

@@ -3,9 +3,11 @@ import { SIGNED_OUT, type AccountOverview } from "$lib/core";
 import { adoptOverview, chordAccount, reset } from "$lib/chordAccount.svelte";
 import {
   askEverywhere,
+  canCloseDelete,
   cancelEverywhere,
   closeDelete,
   deleteAccount,
+  deletedRead,
   exportData,
   fileManager,
   leaving,
@@ -36,8 +38,8 @@ const SIGNED_IN: AccountOverview = {
 const fake = {
   calls: [] as unknown[][],
   overview: SIGNED_IN,
-  everywhere: { outcome: "signedOut" } as unknown,
-  deleted: { outcome: "deleted" } as unknown,
+  everywhere: { outcome: "signedOut", cleared: true } as unknown,
+  deleted: { outcome: "deleted", cleared: true } as unknown,
   exported: null as unknown,
   fails: null as string | null,
   progress: null as ((progress: unknown) => void) | null,
@@ -62,7 +64,7 @@ vi.mock("$lib/core", async (original) => ({
     },
     accountExport: async (day: string) => {
       fake.calls.push(["export", day]);
-      fake.progress?.({ stage: "settings", done: 1, total: 4 });
+      fake.progress?.({ stage: "settings", done: 1 });
       if (fake.fails !== null) throw new Error(fake.fails);
       return fake.exported;
     },
@@ -84,8 +86,8 @@ beforeEach(() => {
   resetLeaving();
   fake.calls = [];
   fake.overview = SIGNED_IN;
-  fake.everywhere = { outcome: "signedOut" };
-  fake.deleted = { outcome: "deleted" };
+  fake.everywhere = { outcome: "signedOut", cleared: true };
+  fake.deleted = { outcome: "deleted", cleared: true };
   fake.fails = null;
   fake.exported = { path: "/home/me/Downloads/chord-export-2026-12-05.zip", name: "chord-export-2026-12-05.zip", bytes: 2048 };
   adoptOverview(told(SIGNED_IN));
@@ -99,6 +101,25 @@ describe("signing out everywhere", () => {
     expect(leaving.everywhereAsked).toBe(false);
     expect(leaving.everywhereUnknown).toBe(false);
     expect(chordAccount.overview.signedOutEverywhere).toBe("thisMachine");
+    expect(leaving.everywhereUncleared).toBe(false);
+  });
+
+  it("says when this machine's keychain kept its sign-in", async () => {
+    fake.everywhere = { outcome: "signedOut", cleared: false };
+    askEverywhere();
+    await signOutEverywhere();
+    expect(leaving.everywhereUncleared).toBe(true);
+    askEverywhere();
+    expect(leaving.everywhereUncleared).toBe(false);
+  });
+
+  it("says nobody was signed out when this machine had been removed", async () => {
+    fake.everywhere = { outcome: "removed" };
+    askEverywhere();
+    await signOutEverywhere();
+    expect(leaving.everywhereAsked).toBe(false);
+    expect(leaving.everywhereUnknown).toBe(false);
+    expect(leaving.everywhereError).toMatch(/^Nobody was signed out\. Another machine had removed this one/);
   });
 
   it("keeps the question open saying no answer came", async () => {
@@ -142,13 +163,26 @@ describe("deleting the account", () => {
     expect(fake.calls).toEqual([["delete", "octo"]]);
     expect(leaving.deleteOpen).toBe(false);
     expect(leaving.deleted).toBe(true);
+    expect(leaving.deletedUncleared).toBe(false);
     expect(chordAccount.overview.signedIn).toBe(false);
+  });
+
+  it("says deleted when the keychain could not be cleared", async () => {
+    fake.overview = SIGNED_OUT;
+    fake.deleted = { outcome: "deleted", cleared: false };
+    openDelete();
+    leaving.typed = "octo";
+    await deleteAccount();
+    expect(leaving.deleted).toBe(true);
+    expect(leaving.deletedUncleared).toBe(true);
+    deletedRead();
+    expect(leaving.deletedUncleared).toBe(false);
   });
 
   it.each([
     [{ outcome: "cancelled" }, "Not deleted. The sign-in with GitHub was cancelled."],
     [{ outcome: "otherLogin", login: "other" }, "Not deleted. You signed in as other, not octo."],
-    [{ outcome: "otherLogin", login: null }, "Not deleted. You signed in to another Chord account in the browser."],
+    [{ outcome: "otherLogin", login: null }, "Not deleted. You signed in with a different GitHub account in the browser."],
   ])("keeps the dialog open saying why nothing was deleted: %o", async (answer, words) => {
     fake.deleted = answer;
     openDelete();
@@ -165,18 +199,29 @@ describe("deleting the account", () => {
     leaving.typed = "octo";
     await deleteAccount();
     expect(leaving.deleteUnknown).toBe(true);
-    fake.deleted = { outcome: "deleted" };
+    fake.deleted = { outcome: "deleted", cleared: true };
     await deleteAccount();
     expect(leaving.deleteOpen).toBe(false);
   });
 
   it("ends the sign-in it waits on when closed", async () => {
+    adoptOverview(told({ ...SIGNED_IN, signingIn: true }));
     openDelete();
-    leaving.deleteStage = "signIn";
+    leaving.deleteStage = "busy";
     closeDelete();
     await Promise.resolve();
     expect(fake.calls).toEqual([["signInCancel"]]);
     expect(leaving.deleteOpen).toBe(false);
+  });
+
+  it("stays open past the sign-in, until the deletion answers", async () => {
+    openDelete();
+    leaving.deleteStage = "busy";
+    expect(canCloseDelete()).toBe(false);
+    closeDelete();
+    await Promise.resolve();
+    expect(fake.calls).toEqual([]);
+    expect(leaving.deleteOpen).toBe(true);
   });
 });
 
@@ -209,14 +254,14 @@ describe("the words", () => {
     expect(today(new Date(2026, 0, 3))).toBe("2026-01-03");
     expect(sizeWords(900)).toBe("900 bytes");
     expect(sizeWords(12_400)).toBe("12 KB");
-    expect(sizeWords(950_000_000)).toBe("950.0 MB");
+    expect(sizeWords(950_000_000)).toBe("950 MB");
+    expect(sizeWords(9_500_000)).toBe("9.5 MB");
+    expect(sizeWords(2_000_000)).toBe("2 MB");
     expect(sizeWords(1_200_000_000)).toBe("1.2 GB");
     expect(progressWords(null)).toBe("Reading your account");
-    expect(progressWords({ stage: "transcripts", done: 212, total: 640 })).toBe(
-      "Fetching transcripts, 212 of 640 sessions",
-    );
-    expect(progressWords({ stage: "history", done: 1, total: null })).toBe("Fetching earlier versions, 1 version");
-    expect(progressWords({ stage: "writing", done: 0, total: null })).toBe("Writing the file");
+    expect(progressWords({ stage: "transcripts", done: 212 })).toBe("Listing transcripts, 212 sessions");
+    expect(progressWords({ stage: "history", done: 1 })).toBe("Fetching earlier versions, 1 version");
+    expect(progressWords({ stage: "writing", done: 0 })).toBe("Writing the file");
   });
 
   it("names the file manager by the system", () => {

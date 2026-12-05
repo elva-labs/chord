@@ -786,7 +786,8 @@ export async function installFakeCore(
       // system cannot ask, as on Linux without polkit. The key copied stands in `__clipboard`
       // until the copy ends. What signing out everywhere, deleting and
       // exporting answer is set with `__setAccountLeaving`; a deletion
-      // with `waits` set waits on its sign-in until `__finishDelete`, and
+      // with `deleteWaits` true waits on its sign-in, signing in the while,
+      // and with `"deleting"` waits past it, until `__finishDelete`, and
       // an export with `waits` set tells its progress with
       // `__exportProgress` and waits until `__finishExport` or a cancel.
       // The calls made are kept in `__accountCalls`.
@@ -930,13 +931,13 @@ export async function installFakeCore(
       type AccountLeaving = {
         everywhere: Record<string, unknown> | { fails: string };
         delete: Record<string, unknown> | { fails: string };
-        deleteWaits: boolean;
+        deleteWaits: boolean | "deleting";
         exportWaits: boolean;
         exportBytes: number;
       };
       let accountLeaving: AccountLeaving = {
-        everywhere: { outcome: "signedOut" },
-        delete: { outcome: "deleted" },
+        everywhere: { outcome: "signedOut", cleared: true },
+        delete: { outcome: "deleted", cleared: true },
         deleteWaits: false,
         exportWaits: false,
         exportBytes: 950_000_000,
@@ -2624,17 +2625,23 @@ export async function installFakeCore(
           if ("fails" in answer) throw answer.fails;
           if (answer.outcome === "signedOut")
             heldAccount.set({ ...heldAccount.overview, signedOutEverywhere: "thisMachine", sync: { state: "off" } });
+          if (answer.outcome === "removed")
+            heldAccount.set({ ...heldAccount.overview, signInRanOut: true, sync: { state: "off" } });
           return answer;
         },
         accountDelete: async (login: string) => {
           accountCalls.push(["delete", login]);
           if (accountLeaving.deleteWaits) {
+            const signingIn = accountLeaving.deleteWaits === true;
+            if (signingIn) heldAccount.set({ ...heldAccount.overview, signingIn: true });
             const cancelled = await new Promise<boolean>((resolve) => {
               finishDelete = (cancelled = false) => {
+                if (!signingIn && cancelled) return;
                 finishDelete = null;
                 resolve(cancelled);
               };
             });
+            if (signingIn) heldAccount.set({ ...heldAccount.overview, signingIn: false });
             if (cancelled) return { outcome: "cancelled" };
           }
           const answer = accountLeaving.delete;

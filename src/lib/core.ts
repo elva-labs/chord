@@ -2547,17 +2547,24 @@ export type AccountSignOut =
   | { outcome: "signedOut"; removed: boolean; revoked: boolean }
   | { outcome: "keyNotKept" };
 
-/** How signing every machine out went. `unknown`: no answer came and the
-    account could not be read to tell, so nothing changed here. */
-export type AccountEverywhere = { outcome: "signedOut" } | { outcome: "unknown" };
+/** How signing every machine out went. `signedOut`: every machine is,
+    with `cleared` saying this machine's sign-in left its keychain.
+    `removed`: another machine had removed this one, so nobody else was
+    signed out and this machine must sign in again first. `unknown`: no
+    answer came and the account could not be read to tell. */
+export type AccountEverywhere =
+  | { outcome: "signedOut"; cleared: boolean }
+  | { outcome: "removed" }
+  | { outcome: "unknown" };
 
 /** How deleting the account went. `otherLogin`: the sign-in was by
     another GitHub account than the one typed, or for another Chord
     account, with the login that signed in when known. `unknown`: no
     answer came and the account could not be read to tell. Only `deleted`
-    deleted anything. */
+    deleted anything, with `cleared` saying the account's key and records
+    left this machine's keychain. */
 export type AccountDeleted =
-  | { outcome: "deleted" }
+  | { outcome: "deleted"; cleared: boolean }
   | { outcome: "cancelled" }
   | { outcome: "otherLogin"; login: string | null }
   | { outcome: "unknown" };
@@ -2565,11 +2572,10 @@ export type AccountDeleted =
 /** What an export of the account is doing. */
 export type AccountExportStage = "account" | "settings" | "history" | "transcripts" | "writing";
 
-/** How far an export is; `total` is known once a listing is whole. */
+/** How far an export is: its stage, and how many of its items are done. */
 export interface AccountExportProgress {
   stage: AccountExportStage;
   done: number;
-  total: number | null;
 }
 
 /** Where an export was written. */

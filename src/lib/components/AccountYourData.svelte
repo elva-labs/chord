@@ -69,7 +69,8 @@
     <div class="s-row" data-testid="account-delete">
       <span class="s-name"
         ><span>Delete account</span><small
-          >Removes the account and everything stored on it. Nothing on your machines is touched.</small
+          >Removes the account and everything stored on it, and signs every machine out. Settings and sessions on your
+          machines stay.</small
         ></span
       >
       <div class="s-ctl">
@@ -106,10 +107,7 @@
     color: var(--accent);
   }
 
-  .s-btn.danger,
-  .s-btn.danger:hover:not(:disabled) {
-    border-color: transparent;
-    background: var(--del);
-    color: var(--on-accent, var(--surface));
+  .s-btn.danger {
+    color: var(--del);
   }
 </style>

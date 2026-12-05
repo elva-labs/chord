@@ -20,9 +20,10 @@ import { adoptOverview, chordAccount, failedWords } from "$lib/chordAccount.svel
  */
 
 /** Where deleting the account stands in its dialog: the login being
-    typed, or the sign-in through GitHub again and the deletion after
-    it. */
-export type DeleteStage = "type" | "signIn";
+    typed, or under way. Under way, the overview's `signingIn` says
+    whether it waits on the sign-in through GitHub again, which can be
+    ended, or is deleting, which cannot. */
+export type DeleteStage = "type" | "busy";
 
 /** Where the export stands in its row. */
 export type ExportState =
@@ -40,6 +41,9 @@ export const leaving = $state({
       through is not known. */
   everywhereUnknown: false,
   everywhereError: null as string | null,
+  /** Every machine was signed out, but this machine's sign-in could not
+      be removed from its keychain. */
+  everywhereUncleared: false,
   /** The dialog to delete the account is open. */
   deleteOpen: false,
   deleteStage: "type" as DeleteStage,
@@ -52,12 +56,16 @@ export const leaving = $state({
   /** The account was deleted from this machine, said on the signed-out
       page until it is read. */
   deleted: false,
+  /** The account was deleted, but its key and records could not be
+      removed from this machine's keychain. */
+  deletedUncleared: false,
   export: { state: "idle" } as ExportState,
 });
 
 /** Opens the question before signing every machine out. */
 export function askEverywhere() {
   leaving.everywhereError = null;
+  leaving.everywhereUncleared = false;
   leaving.everywhereUnknown = false;
   leaving.everywhereAsked = true;
 }
@@ -76,11 +84,21 @@ export async function signOutEverywhere() {
   leaving.everywhereError = null;
   try {
     const answer = await core().accountSignOutEverywhere();
-    if (answer.outcome === "signedOut") {
-      leaving.everywhereAsked = false;
-      leaving.everywhereUnknown = false;
-    } else {
-      leaving.everywhereUnknown = true;
+    switch (answer.outcome) {
+      case "signedOut":
+        leaving.everywhereAsked = false;
+        leaving.everywhereUnknown = false;
+        leaving.everywhereUncleared = !answer.cleared;
+        break;
+      case "removed":
+        leaving.everywhereAsked = false;
+        leaving.everywhereUnknown = false;
+        leaving.everywhereError =
+          "Nobody was signed out. Another machine had removed this one from your account, so it could not sign the others out. Sign in again here, then try again.";
+        break;
+      case "unknown":
+        leaving.everywhereUnknown = true;
+        break;
     }
     adoptOverview(await core().accountOverview());
   } catch (error) {
@@ -108,10 +126,17 @@ export function openDelete() {
   leaving.deleteError = null;
 }
 
-/** Closes the dialog, ending a sign-in it waits on. A deletion past its
-    sign-in goes on, and says so on the page once done. */
+/** Whether the dialog can close: not while the deletion is past its
+    sign-in, so that how it ended is said in the dialog. */
+export function canCloseDelete(overview: AccountOverview = chordAccount.overview): boolean {
+  return leaving.deleteStage === "type" || overview.signingIn;
+}
+
+/** Closes the dialog, ending a sign-in it waits on. Past the sign-in it
+    stays open until the deletion answers. */
 export function closeDelete() {
-  if (leaving.deleteStage === "signIn") void core().accountSignInCancel().catch(() => {});
+  if (!canCloseDelete()) return;
+  if (leaving.deleteStage === "busy") void core().accountSignInCancel().catch(() => {});
   leaving.deleteOpen = false;
   leaving.deleteStage = "type";
   leaving.typed = "";
@@ -127,7 +152,7 @@ export async function deleteAccount() {
   if (leaving.deleteStage !== "type" || !typedMatches(leaving.typed, login)) return;
   leaving.deleteError = null;
   leaving.deleteUnknown = false;
-  leaving.deleteStage = "signIn";
+  leaving.deleteStage = "busy";
   try {
     const answer = await core().accountDelete(leaving.typed.trim());
     switch (answer.outcome) {
@@ -135,6 +160,7 @@ export async function deleteAccount() {
         leaving.deleteOpen = false;
         leaving.typed = "";
         leaving.deleted = true;
+        leaving.deletedUncleared = !answer.cleared;
         break;
       case "cancelled":
         leaving.deleteError = "Not deleted. The sign-in with GitHub was cancelled.";
@@ -142,7 +168,7 @@ export async function deleteAccount() {
       case "otherLogin":
         leaving.deleteError =
           answer.login === null
-            ? "Not deleted. You signed in to another Chord account in the browser."
+            ? "Not deleted. You signed in with a different GitHub account in the browser."
             : `Not deleted. You signed in as ${answer.login}, not ${login}.`;
         break;
       case "unknown":
@@ -159,6 +185,7 @@ export async function deleteAccount() {
 
 export function deletedRead() {
   leaving.deleted = false;
+  leaving.deletedUncleared = false;
 }
 
 /** The window's date, as the export's name says it. */
@@ -201,8 +228,10 @@ export function showExport() {
 
 /** A size in the words the export's row uses. */
 export function sizeWords(bytes: number): string {
-  if (bytes >= 1e9) return `${(bytes / 1e9).toFixed(1)} GB`;
-  if (bytes >= 1e6) return `${(bytes / 1e6).toFixed(1)} MB`;
+  const one = (value: number, unit: string) =>
+    `${value < 10 ? value.toFixed(1).replace(/\.0$/, "") : Math.round(value)} ${unit}`;
+  if (bytes >= 1e9) return one(bytes / 1e9, "GB");
+  if (bytes >= 1e6) return one(bytes / 1e6, "MB");
   if (bytes >= 1e3) return `${Math.round(bytes / 1e3)} KB`;
   return `${bytes} bytes`;
 }
@@ -210,10 +239,7 @@ export function sizeWords(bytes: number): string {
 /** What the export is doing, in a line. */
 export function progressWords(progress: AccountExportProgress | null): string {
   if (progress === null) return "Reading your account";
-  const of = (noun: string, one: string) =>
-    progress.total === null
-      ? `${progress.done} ${progress.done === 1 ? one : noun}`
-      : `${progress.done} of ${progress.total} ${noun}`;
+  const of = (noun: string, one: string) => `${progress.done} ${progress.done === 1 ? one : noun}`;
   switch (progress.stage) {
     case "account":
       return "Reading your account";
@@ -222,7 +248,7 @@ export function progressWords(progress: AccountExportProgress | null): string {
     case "history":
       return `Fetching earlier versions, ${of("versions", "version")}`;
     case "transcripts":
-      return `Fetching transcripts, ${of("sessions", "session")}`;
+      return `Listing transcripts, ${of("sessions", "session")}`;
     case "writing":
       return "Writing the file";
   }
@@ -241,11 +267,13 @@ export function resetLeaving() {
   leaving.everywhereBusy = false;
   leaving.everywhereUnknown = false;
   leaving.everywhereError = null;
+  leaving.everywhereUncleared = false;
   leaving.deleteOpen = false;
   leaving.deleteStage = "type";
   leaving.typed = "";
   leaving.deleteUnknown = false;
   leaving.deleteError = null;
   leaving.deleted = false;
+  leaving.deletedUncleared = false;
   leaving.export = { state: "idle" };
 }
