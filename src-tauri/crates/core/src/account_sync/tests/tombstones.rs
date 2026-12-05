@@ -111,6 +111,14 @@ fn a_deletion_is_written_as_a_tombstone_later_than_every_time_of_the_copy() {
         "removed for a sealed deletion"
     );
     assert!(b.engine.kept().unwrap().is_empty());
+    let a = a.restarted(&world);
+    a.send(json!({ "themes": { "dusk": theme("Again") } }), T0 + 14_000);
+    assert!(world
+        .held_named("theme", &dusk)
+        .unwrap()
+        .fields
+        .values()
+        .all(|entry| entry.stamp > t));
 }
 
 #[test]
@@ -520,12 +528,122 @@ fn records_found_gone_before_deletions_were_checked_keep_what_is_still_here() {
     b.engine.catch_up(T0 + 9_000).unwrap();
     assert!(b.settings().themes.contains_key("dusk"), "not removed");
     assert_eq!(kept_ids(&b), std::slice::from_ref(&dusk));
-    assert!(
-        !b.state().mirror("theme", &dawn).unwrap().kept,
-        "gone here too"
-    );
+    assert!(b.state().mirror("theme", &dawn).unwrap().kept);
     assert!(b.state().deletions_checked);
 
     b.engine.catch_up(T0 + 10_000).unwrap();
     assert!(b.settings().themes.contains_key("dusk"));
+}
+
+#[test]
+fn an_unavailable_style_is_kept_after_an_unsealed_delete_or_migration() {
+    for migrate in [false, true] {
+        let world = World::new();
+        let (a, b) = two(&world);
+        let css = ".a { color: red; }";
+        a.settings.set_styles(css).unwrap();
+        a.engine.note_local(T0 + 100).unwrap();
+        a.engine.flush(T0 + 100, true).unwrap();
+        b.engine.pull(T0 + 6_000).unwrap();
+        let style = a.id_of("style", "user");
+        std::fs::write(
+            crate::styles::styles_path(&b.home),
+            ".a { background: url(https://example.test/a); }",
+        )
+        .unwrap();
+        assert!(b.settings.styles().problem.is_some());
+        if migrate {
+            let mut locked = b.engine.folder().lock().unwrap();
+            locked.state.mirror_mut("style", &style).gone = true;
+            locked.state.deletions_checked = false;
+            locked.save().unwrap();
+            drop(locked);
+            b.engine.catch_up(T0 + 7_000).unwrap();
+        } else {
+            let record = world.named("style", &style).unwrap();
+            world
+                .server
+                .state()
+                .put_raw(deleted(&record, record.version + 1, 1, None));
+            b.engine.pull(T0 + 7_000).unwrap();
+        }
+        assert!(b.state().mirror("style", &style).unwrap().kept);
+        b.settings.set_styles(css).unwrap();
+        let b = b.restarted(&world);
+        b.engine.catch_up(T0 + 8_000).unwrap();
+        assert_eq!(b.settings.styles().css, css);
+        assert_eq!(kept_ids(&b), [style]);
+    }
+}
+
+#[test]
+fn writing_back_uses_the_local_agent_even_when_the_mirror_is_empty_or_unapproved() {
+    for empty in [true, false] {
+        let world = World::new();
+        let (a, b) = two(&world);
+        a.send(
+            json!({ "agents": [agent("Scout", "Approved here.")] }),
+            T0 + 100,
+        );
+        b.engine.pull(T0 + 6_000).unwrap();
+        approve_all(&b, T0 + 6_100);
+        let scout = a.id_of("agent", "Scout");
+        if !empty {
+            a.send(
+                json!({ "agents": [agent("Scout", "Unapproved elsewhere.")] }),
+                T0 + 7_000,
+            );
+            b.engine.pull(T0 + 13_000).unwrap();
+            assert_eq!(b.engine.waiting().unwrap().len(), 1);
+        }
+        let record = world.named("agent", &scout).unwrap();
+        world
+            .server
+            .state()
+            .put_raw(deleted(&record, record.version + 1, 1, None));
+        b.engine.pull(T0 + 20_000).unwrap();
+        if empty {
+            let mut locked = b.engine.folder().lock().unwrap();
+            let mirror = locked.state.mirror_mut("agent", &scout);
+            mirror.body = Default::default();
+            mirror.kept = false;
+            locked.state.deletions_checked = false;
+            locked.save().unwrap();
+            drop(locked);
+            b.engine.catch_up(T0 + 21_000).unwrap();
+        }
+        b.engine.write_back("agent", &scout, T0 + 22_000).unwrap();
+        b.engine.flush(T0 + 22_000, true).unwrap();
+        assert!(!world.named("agent", &scout).unwrap().deleted);
+        let body = world.held_named("agent", &scout).unwrap();
+        assert_eq!(body.fields["description"].value, json!("Approved here."));
+        b.engine.catch_up(T0 + 23_000).unwrap();
+        assert!(kept_ids(&b).is_empty());
+    }
+}
+
+#[test]
+fn recreation_is_stamped_past_a_tombstone_outside_the_clock_margin() {
+    let world = World::new();
+    let (a, b) = two(&world);
+    let dusk = dusk_on_both(&a, &b);
+    let record = world.named("theme", &dusk).unwrap();
+    let t = Stamp::new(T0 + 3_600_000, 7);
+    let sealed = tombstone(&world, "theme", &dusk, record.version + 1, t);
+    let gone = deleted(&record, record.version + 1, 1, Some(sealed));
+    world.server.state().put_raw(gone.clone());
+    b.engine.pull(T0 + 7_000).unwrap();
+    assert!(b.settings().themes.is_empty());
+    let b = b.restarted(&world);
+    b.send(json!({ "themes": { "dusk": theme("Again") } }), T0 + 8_000);
+    let body = world.held_named("theme", &dusk).unwrap();
+    assert!(body.fields.values().all(|entry| entry.stamp > t));
+    {
+        let mut locked = b.engine.folder().lock().unwrap();
+        locked.state.mirror_mut("theme", &dusk).version = record.version;
+        locked.save().unwrap();
+    }
+    world.server.state().put_raw(gone);
+    b.engine.pull(T0 + 14_000).unwrap();
+    assert_eq!(b.settings().themes["dusk"].label, "Again");
 }

@@ -203,6 +203,8 @@ pub enum Error {
     /// The machine holds no account key, epoch keys or device id for the
     /// account.
     KeysNotHeld,
+    /// A record could not be sealed for its place.
+    Seal(String),
     /// A record of this kind sealed is over [`MOST_BODY`].
     TooLarge(&'static str),
     /// The account holds a newer schema of this kind than this build
@@ -245,6 +247,7 @@ impl fmt::Display for Error {
             Error::Store(error) => error.fmt(f),
             Error::Settings(why) => write!(f, "the settings could not be synced: {why}"),
             Error::KeysNotHeld => f.write_str("this machine does not hold the account's keys"),
+            Error::Seal(why) => write!(f, "the record could not be sealed: {why}"),
             Error::TooLarge(kind) => {
                 write!(f, "the {kind} record is over the account's size limit")
             }
@@ -656,7 +659,10 @@ fn stamp_record(
                 continue;
             }
         }
-        let stamp = clock.stamp_over(mirror.body.fields.get(field.as_str()), now);
+        let mut stamp = clock.stamp_over(mirror.body.fields.get(field.as_str()), now);
+        if let Some(after) = mirror.deleted_at.filter(|after| every && stamp <= *after) {
+            stamp = after.next();
+        }
         mirror
             .body
             .set(field, Entry::new(value.clone(), stamp, device));
@@ -740,6 +746,7 @@ fn merge_in(
             });
         }
         Incoming::Deleted(t) => {
+            mirror.deleted_at = Some(mirror.deleted_at.map_or(t, |held| held.max(t)));
             mirror.version = version;
             mirror.gone = true;
             mirror.kept = false;
@@ -777,12 +784,9 @@ fn merge_in(
                     items::winning(kind, id, &body, ids)
                         .and_then(|item| items::name_of(kind, &item))
                 });
-            match (item, removed_here) {
-                (Some(_), false) => {
-                    state.mirror_mut(kind.kind, id).kept = true;
-                    state.keep_copy(kind.kind, id, name.unwrap_or_default(), now);
-                }
-                _ => state.mirror_mut(kind.kind, id).kept = false,
+            state.mirror_mut(kind.kind, id).kept = !removed_here;
+            if item.is_some() && !removed_here {
+                state.keep_copy(kind.kind, id, name.unwrap_or_default(), now);
             }
             return nothing;
         }
@@ -1366,12 +1370,24 @@ impl Engine {
         for _ in 0..ATTEMPTS {
             self.go_on()?;
             let (version, body, deleting, gone) = {
-                let state = self.folder.peek()?;
+                let mut locked = self.folder.lock()?;
+                let state = &mut locked.state;
+                let blocked = held_newer(state, kind.kind);
+                let State { clock, records, .. } = state;
+                if let Some(mirror) = records
+                    .get_mut(kind.kind)
+                    .and_then(|records| records.get_mut(id))
+                {
+                    if mirror.gone && !mirror.deleting && !mirror.pending.is_empty() && !blocked {
+                        stamp_whole(mirror, clock, self.this_device()?, now, mirror.deleted_at);
+                        locked.save()?;
+                    }
+                }
+                let state = &locked.state;
                 let Some(mirror) = state.mirror(kind.kind, id) else {
                     return Ok(false);
                 };
-                if (mirror.pending.is_empty() && !mirror.deleting) || held_newer(&state, kind.kind)
-                {
+                if (mirror.pending.is_empty() && !mirror.deleting) || held_newer(state, kind.kind) {
                     return Ok(false);
                 }
                 (
@@ -1417,7 +1433,7 @@ impl Engine {
                     schema: TOMBSTONE_SCHEMA,
                 };
                 let sealed = seal_tombstone(&keys, &place, &tombstone_json(t))
-                    .map_err(|_| Error::TooLarge(kind.kind))?;
+                    .map_err(|error| Error::Seal(error.to_string()))?;
                 let put = PutRecord {
                     if_version: version,
                     schema: TOMBSTONE_SCHEMA,
@@ -1438,6 +1454,8 @@ impl Engine {
                         // machine sealed.
                         let laid = written.version == next;
                         if laid {
+                            mirror.deleted_at =
+                                Some(mirror.deleted_at.map_or(t, |held| held.max(t)));
                             mirror.body = Body::default();
                         }
                         locked.state.forget_copy(kind.kind, id);
@@ -1485,7 +1503,7 @@ impl Engine {
                 schema: SCHEMA,
             };
             let sealed = seal_record(&keys, &place, &body.to_json())
-                .map_err(|_| Error::TooLarge(kind.kind))?;
+                .map_err(|error| Error::Seal(error.to_string()))?;
             if sealed.len() > MOST_BODY {
                 return Err(Error::TooLarge(kind.kind));
             }
@@ -1598,7 +1616,7 @@ impl Engine {
                 mirror.gone = false;
                 mirror.kept = false;
                 if kind.named() && !mirror.deleting {
-                    stamp_whole(mirror, clock, device, now, None);
+                    stamp_whole(mirror, clock, device, now, mirror.deleted_at);
                 }
                 locked.state.forget_copy(kind.kind, id);
                 locked.save()?;
@@ -1732,10 +1750,20 @@ impl Engine {
     ) -> Result<(Incoming<'static>, Option<Why>), Error> {
         Ok(match deletion {
             Deletion::Sealed(t) => {
-                let state = self.folder.peek()?;
-                let held = state
+                let mut locked = self.folder.lock()?;
+                let held = locked
+                    .state
                     .mirror(kind.kind, id)
                     .is_none_or(|mirror| later_than_held(mirror, t));
+                if let Some(mirror) = locked
+                    .state
+                    .records
+                    .get_mut(kind.kind)
+                    .and_then(|records| records.get_mut(id))
+                {
+                    mirror.deleted_at = Some(mirror.deleted_at.map_or(t, |held| held.max(t)));
+                    locked.save()?;
+                }
                 if held {
                     (Incoming::Deleted(t), None)
                 } else {
@@ -2277,30 +2305,33 @@ impl Engine {
     /// Once, for records found gone before this machine checked the
     /// deletions it acts on: a thing still here whose record is gone is
     /// kept, as for a deletion without a tombstone, and nothing waits for
-    /// approval to remove it. A record gone whose thing is gone here too
-    /// stays as it is.
+    /// approval to remove it. A copy unavailable here is listed when it
+    /// becomes available again.
     fn keep_gone_copies(&self, locked: &mut state::Locked, now: u64) -> Result<(), Error> {
         let here = self.here()?;
         let ids = self.ids()?;
         let mut found = Vec::new();
         for kind in KINDS.iter().filter(|kind| kind.named()) {
-            let Some(items) = items::items(kind, &here, &ids) else {
-                continue;
-            };
+            let items = items::items(kind, &here, &ids);
             for (id, mirror) in locked.state.records.get(kind.kind).into_iter().flatten() {
                 if !mirror.gone || mirror.kept || mirror.deleting {
                     continue;
                 }
-                if let Some(item) = items.get(id) {
-                    found.push((kind, id.clone(), items::name_of(kind, item)));
-                }
+                let item = items.as_ref().and_then(|items| items.get(id));
+                found.push((
+                    kind,
+                    id.clone(),
+                    item.map(|item| items::name_of(kind, item)),
+                ));
             }
         }
         for (kind, id, name) in found {
             locked.state.mirror_mut(kind.kind, &id).kept = true;
-            locked
-                .state
-                .keep_copy(kind.kind, &id, name.unwrap_or_default(), now);
+            if let Some(name) = name {
+                locked
+                    .state
+                    .keep_copy(kind.kind, &id, name.unwrap_or_default(), now);
+            }
             locked.drop_pending(kind.kind, &id)?;
         }
         locked.state.deletions_checked = true;
@@ -2345,10 +2376,17 @@ impl Engine {
         let device = self.this_device()?;
         let mut locked = self.folder.lock()?;
         let kind = Self::kept_one(&locked.state, kind, id)?;
+        let here = self.here()?;
+        let ids = self.ids()?;
+        let item = items::items(kind, &here, &ids)
+            .and_then(|items| items.get(id).cloned())
+            .ok_or(Error::NotKept)?;
         let State { clock, records, .. } = &mut locked.state;
-        if let Some(mirror) = records.get_mut(kind.kind).and_then(|m| m.get_mut(id)) {
-            stamp_whole(mirror, clock, device, now, None);
-        }
+        let mirror = records
+            .get_mut(kind.kind)
+            .and_then(|m| m.get_mut(id))
+            .ok_or(Error::NotKept)?;
+        stamp_record(kind, id, mirror, clock, Some(&item), device, now, true);
         locked.state.forget_copy(kind.kind, id);
         locked.save()?;
         Ok(())

@@ -162,6 +162,10 @@ pub struct Mirror {
     /// Whether the account's record is deleted.
     #[serde(default, skip_serializing_if = "is_false")]
     pub gone: bool,
+    /// The latest opened deletion time, retained for re-creation even
+    /// when it is outside the clock's margin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deleted_at: Option<super::body::Stamp>,
     /// Whether the account's record is gone without a deletion this
     /// machine acts on, and this machine keeps its copy. Only set with
     /// `gone`; the body is kept, so the copy can be written back whole.
