@@ -131,7 +131,7 @@ pub fn agent_on_path(registry: &crate::adapter::Registry) -> bool {
     agent_on_path_in(registry, &env::environment().vars)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 fn test_agent_on_path_in(vars: &HashMap<String, String>) -> bool {
     agent_on_path_in(&crate::adapter::Registry::default(), vars)
 }
@@ -146,7 +146,7 @@ fn agent_on_path_in(registry: &crate::adapter::Registry, vars: &HashMap<String, 
 /// Runs every check against `vars`. `keychain` says whether the system's
 /// keychain holds an item of the service it is given. The checks run side
 /// by side, since each waits on a program of its own.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 fn test_check_with(
     home: &Path,
     vars: &HashMap<String, String>,
