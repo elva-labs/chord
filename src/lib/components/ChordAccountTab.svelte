@@ -610,7 +610,7 @@
   .pages {
     display: flex;
     gap: 14px;
-    margin-top: -6px;
+    margin-top: 10px;
   }
 
   .pages a {
