@@ -51,6 +51,8 @@ import { resetChats } from "$lib/chats.svelte";
 import { resetSessionKinds, sessionKinds } from "$lib/sessionKind.svelte";
 import { agents } from "$lib/agents.svelte";
 import { reset as resetTeams, teams } from "$lib/teams.svelte";
+import { choose as chooseLast, heardOffers, resetLastChosen } from "$lib/lastChosen.svelte";
+import { heardCatalog, resetCatalogs } from "$lib/modelCatalog.svelte";
 import {
   agentOfRow,
   agentPickedIn,
@@ -1457,6 +1459,31 @@ describe("a Codex session's profile", () => {
     expect(nextStep([project, personal, { kind: "agent", agent: "claude-code" }])).toBeNull();
     expect(nextStep([project, personal, { kind: "workflow", workflow: "Build and review" }])).toBeNull();
     expect(nextStep([project, { kind: "account", account: "Work" }, { kind: "agent", agent: "codex" }])).toBeNull();
+  });
+
+  it("names a profile's models and defaults from the harness that has profiles, not codex alone", async () => {
+    const custom = describeMadeUp("profiled", { hasProfiles: true, listsModels: true });
+    harnesses.installed = [custom];
+    listed.profiles = [fast];
+    heardCatalog(custom, null, null, [
+      { value: "gpt-6.1-terra", name: "Terra" },
+      { value: "custom-big", name: "Custom Big" },
+    ]);
+    heardOffers(custom, null, ["custom-big"], "custom-big");
+    chooseLast(custom, "effort", "high");
+    try {
+      await readProfiles(A, null);
+      beginNew(A);
+      choose("Change");
+      expect(nextStep(palette.steps)).toBe("profile");
+      expect(ends()).toEqual([
+        ["No profile", "config.toml", "Custom Big · high"],
+        ["fast", "fast.config.toml", "Terra · low"],
+      ]);
+    } finally {
+      resetCatalogs();
+      resetLastChosen();
+    }
   });
 
   it("starts from the defaults' line under the one picked last, while the account still has it", async () => {

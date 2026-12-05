@@ -4782,6 +4782,20 @@ describe("a started Claude Code conversation whose context reached its figure", 
     conductor.startedBy[terminal.key] = conductor.startedBy[key];
     expect(goesOnAt(terminal)).toBeNull();
     expect(compactsAt(terminal)).toBe(200_000);
+    // Decided by capabilities: any harness with compactsAtFigure and
+    // goesOnFromNotes gets the figure, and one lacking either does not.
+    const both = describeMadeUp("notes-both", { integrated: true, compactsAtFigure: true, goesOnFromNotes: true });
+    const onlyFigure = describeMadeUp("notes-figure", { integrated: true, compactsAtFigure: true, goesOnFromNotes: false });
+    const onlyNotes = describeMadeUp("notes-only", { integrated: true, compactsAtFigure: false, goesOnFromNotes: true });
+    for (const [id, expected] of [
+      [both, 200_000],
+      [onlyFigure, null],
+      [onlyNotes, null],
+    ] as const) {
+      const row = create(PROJECT, null, id, null, null, null, null, undefined, "integrated");
+      conductor.startedBy[row.key] = conductor.startedBy[key];
+      expect(goesOnAt(row)).toBe(expected);
+    }
   });
 
   it("tells a started conversation the figure to wrap up at, and no other session", async () => {

@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type { Setup, SetupCheck } from "$lib/core";
-import { BLOCKED, agentFound, blocked, groups, needsALook, readyWords, unsure } from "$lib/setupRows";
+import { describeHarnesses, forgetHarnesses } from "$lib/harness.svelte";
+import { agentFound, blocked, groups, needsALook, readyWords, unsure } from "$lib/setupRows";
+import { fakeIntegrated } from "../fakeIntegrated";
+import { madeUp } from "../madeUpHarness";
 
 const check = (id: string, binary: string, agent: boolean, over: Partial<SetupCheck> = {}): SetupCheck => ({
   id,
@@ -30,7 +33,20 @@ describe("setup rows", () => {
       check("git", "git", false),
     );
     expect(agentFound(none)).toBe(false);
-    expect(blocked(none)).toBe(BLOCKED);
+    expect(blocked(none)).toBe("Install Claude Code, Codex or Antigravity CLI, then check again.");
+
+    // Names come from the described harnesses, in their order.
+    try {
+      forgetHarnesses();
+      expect(blocked(none)).toBe("Install an agent, then check again.");
+      describeHarnesses([madeUp("grok")]);
+      expect(blocked(none)).toBe("Install grok CLI, then check again.");
+      describeHarnesses([madeUp("pi")]);
+      expect(blocked(none)).toBe("Install grok CLI or pi CLI, then check again.");
+    } finally {
+      forgetHarnesses();
+      describeHarnesses(fakeIntegrated().harnesses());
+    }
   });
 
   it("keeps a missing agent quiet beside a found one, and loud when none is found", () => {

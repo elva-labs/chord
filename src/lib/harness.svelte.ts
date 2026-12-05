@@ -1,3 +1,4 @@
+import { SvelteMap } from "svelte/reactivity";
 import { core, type HarnessId, type DetectReport, type HarnessCaps, type HarnessDescriptor } from "$lib/core";
 
 /**
@@ -12,7 +13,7 @@ import { core, type HarnessId, type DetectReport, type HarnessCaps, type Harness
     version, so this list is the remote core's too. */
 export const HARNESSES: HarnessId[] = $state([]);
 
-const described = $state<Record<string, HarnessDescriptor>>({});
+const described = new SvelteMap<string, HarnessDescriptor>();
 
 /** Why the core could not describe its harnesses, or null. */
 export const harnessLoad = $state({ error: null as string | null });
@@ -21,8 +22,8 @@ export const harnessLoad = $state({ error: null as string | null });
     place and their description, new ones join at the end. */
 export function describeHarnesses(list: HarnessDescriptor[]) {
   for (const harness of list) {
-    if (described[harness.id] !== undefined) continue;
-    described[harness.id] = harness;
+    if (described.has(harness.id)) continue;
+    described.set(harness.id, harness);
     HARNESSES.push(harness.id);
   }
 }
@@ -47,18 +48,18 @@ export async function loadHarnesses(): Promise<void> {
 
 /** Whether `id` names a harness a core described. */
 export function isHarness(id: unknown): id is HarnessId {
-  return typeof id === "string" && Object.hasOwn(described, id);
+  return typeof id === "string" && described.has(id);
 }
 
 /** Whether a harness id read from stored state may be kept: it names a
     harness the core described, or no harness is known at all, when every
     record is kept as it is rather than judged against an empty list. */
 export function isStoredHarness(id: unknown): id is HarnessId {
-  return typeof id === "string" && (HARNESSES.length === 0 || Object.hasOwn(described, id));
+  return typeof id === "string" && (HARNESSES.length === 0 || described.has(id));
 }
 
 export function harnessDescriptor(id: HarnessId): HarnessDescriptor | undefined {
-  return Object.hasOwn(described, id) ? described[id] : undefined;
+  return described.get(id);
 }
 
 /** What the window says of a harness, in one place: what it is called as a
@@ -130,7 +131,7 @@ const UNDESCRIBED: HarnessCaps = {
 /** What a harness can do, as the core describes it, which is what the
     window decides a session's behaviour by. */
 export function capsOf(id: string): HarnessCaps {
-  return Object.hasOwn(described, id) ? described[id].caps : UNDESCRIBED;
+  return described.get(id)?.caps ?? UNDESCRIBED;
 }
 
 /** Whether a terminal session of `id` has no id until its first prompt:
@@ -160,12 +161,12 @@ export function unheardReason(id: HarnessId): string {
 
 /** A harness's name as a product, such as Claude Code. */
 export function harnessLabel(id: HarnessId): string {
-  return described[id]?.product ?? id;
+  return described.get(id)?.product ?? id;
 }
 
 /** A harness's short name, such as Claude, beside a model. */
 export function harnessName(id: HarnessId): string {
-  return described[id]?.name ?? id;
+  return described.get(id)?.name ?? id;
 }
 
 /** The short form for a tag beside a row. */
@@ -285,7 +286,7 @@ export function unavailableReason(): string | null {
 /** Test seam: no harness is described, as before the core answers. */
 export function forgetHarnesses() {
   HARNESSES.splice(0);
-  for (const id of Object.keys(described)) delete described[id];
+  described.clear();
   harnessLoad.error = null;
 }
 

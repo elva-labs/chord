@@ -38,7 +38,7 @@ const MODELS: Record<HarnessId, ModelOption[]> = {
 /** The names an agent always takes, most capable first: none for a
     harness the window lists no models of. */
 export function modelsOf(agent: HarnessId): ModelOption[] {
-  return MODELS[agent] ?? [];
+  return Object.hasOwn(MODELS, agent) ? MODELS[agent] : [];
 }
 
 /** What a picker offers for an agent: the names it always takes, then the
@@ -80,7 +80,9 @@ export function modelLabel(
   host: string | null = null,
 ): string {
   return (
-    MODELS[agent]?.find((option) => option.model === model)?.label ?? catalogName(agent, model, account, host) ?? model
+    (Object.hasOwn(MODELS, agent) ? MODELS[agent] : undefined)?.find((option) => option.model === model)?.label ??
+    catalogName(agent, model, account, host) ??
+    model
   );
 }
 

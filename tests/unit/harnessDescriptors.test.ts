@@ -3,7 +3,10 @@ import type { HarnessDescriptor, HarnessId, HarnessMode } from "$lib/core";
 import {
   HARNESSES,
   applyDetect,
+  capsOf,
   describeHarnesses,
+  forgetHarnesses,
+  harnessDescriptor,
   harnessLabel,
   harnessName,
   harnessProfile,
@@ -19,12 +22,11 @@ import { carriedOver, fitMode, modeName, narrowerOf, nextNarrower } from "$lib/m
 import { adoptLastChosen, asksFirst, chosenFor, lastChosenSettings, resetLastChosen } from "$lib/lastChosen.svelte";
 import { fakeIntegrated } from "../fakeIntegrated";
 import described from "../fixtures/harnesses.json";
-import { NO_CAPS } from "../madeUpHarness";
+import { NO_CAPS, madeUp } from "../madeUpHarness";
 
-// A harness the window has never heard of, as the core might describe it. The
-// window's own type knows two harnesses; the id is cast as a third would be.
+// A harness the window has never heard of, as the core might describe it.
 const gemini = {
-  id: "gemini" as HarnessId,
+  id: "gemini",
   product: "Gemini CLI",
   name: "Gemini",
   binary: "gemini",
@@ -68,10 +70,10 @@ describe("the harnesses the core describes", () => {
     expect(harnessTag("codex")).toBe("codex");
     expect(harnessProfile("claude-code").configVar).toBe("CLAUDE_CONFIG_DIR");
     expect(harnessProfile("codex").configVar).toBe("CODEX_HOME");
-    expect(harnessLabel("antigravity" as HarnessId)).toBe("Antigravity CLI");
-    expect(harnessTag("antigravity" as HarnessId)).toBe("antigravity");
+    expect(harnessLabel("antigravity")).toBe("Antigravity CLI");
+    expect(harnessTag("antigravity")).toBe("antigravity");
     // Nothing but the home moves its folder.
-    expect(harnessProfile("antigravity" as HarnessId).configVar).toBe("");
+    expect(harnessProfile("antigravity").configVar).toBe("");
     expect(isHarness("claude-code")).toBe(true);
     expect(isHarness("gemini")).toBe(false);
     expect(isHarness(7)).toBe(false);
@@ -161,5 +163,30 @@ describe("the harnesses the core describes", () => {
     adoptLastChosen({ [gemini.id]: { mode: "yolo", model: "flash" } });
     expect(chosenFor(gemini.id)).toEqual({ model: "flash" });
     resetLastChosen();
+  });
+
+  it("registers and reads prototype-named harness ids without hitting Object.prototype", () => {
+    const ids = ["constructor", "toString", "__proto__"];
+    try {
+      for (const id of ids) {
+        expect(isHarness(id)).toBe(false);
+        expect(harnessDescriptor(id)).toBeUndefined();
+        expect(harnessLabel(id)).toBe(id);
+        expect(harnessName(id)).toBe(id);
+      }
+      describeHarnesses(ids.map((id) => madeUp(id, { resumable: true })));
+      // Describing them again does not duplicate entries.
+      describeHarnesses(ids.map((id) => madeUp(id, { resumable: false })));
+      for (const id of ids) {
+        expect(isHarness(id)).toBe(true);
+        expect(harnessDescriptor(id)?.id).toBe(id);
+        expect(harnessLabel(id)).toBe(`${id} CLI`);
+        expect(harnessName(id)).toBe(id);
+        expect(capsOf(id).resumable).toBe(true);
+      }
+    } finally {
+      forgetHarnesses();
+      describeHarnesses(fakeIntegrated().harnesses());
+    }
   });
 });

@@ -14,6 +14,7 @@
  * user go on.
  */
 import type { Setup, SetupCheck } from "$lib/core";
+import { HARNESSES, harnessLabel } from "$lib/harness.svelte";
 
 export type Icon = "ok" | "need" | "none" | "busy";
 
@@ -37,7 +38,10 @@ export interface SetupRow {
   open: boolean;
 }
 
-export const BLOCKED = "Install Claude Code, Codex or Antigravity CLI, then check again.";
+/** Names in a sentence: "a", "a or b", "a, b or c". */
+function either(names: string[]): string {
+  return names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} or ${names[names.length - 1]}`;
+}
 
 /** Whether an agent was found, which is what Continue waits on. */
 export function agentFound(setup: Setup): boolean {
@@ -46,7 +50,9 @@ export function agentFound(setup: Setup): boolean {
 
 /** The footer's demand when no agent is found after a good read. */
 export function blocked(setup: Setup): string | null {
-  return agentFound(setup) || !setup.fromLoginShell ? null : BLOCKED;
+  if (agentFound(setup) || !setup.fromLoginShell) return null;
+  const names = HARNESSES.map(harnessLabel);
+  return `Install ${names.length === 0 ? "an agent" : either(names)}, then check again.`;
 }
 
 /** The line said when no agent was found but the read could not be trusted

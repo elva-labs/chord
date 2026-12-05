@@ -177,7 +177,7 @@ const harnessOf: Record<InstalledAgent["source"], HarnessId> = {
   claude: "claude-code",
   project: "claude-code",
   codex: "codex",
-  antigravity: "antigravity" as HarnessId,
+  antigravity: "antigravity",
 };
 
 function fromInstalled(agent: InstalledAgent): Agent {
@@ -367,8 +367,8 @@ const EFFORTS_ON: Record<HarnessId, string[]> = {
     when it names no model. On another harness, the efforts its list of
     models says `model` takes: none before a list has said. */
 export function agentEfforts(harness: HarnessId | null, model: string | null = null): string[] {
-  const fixed = EFFORTS_ON[harness ?? "claude-code"];
-  if (fixed !== undefined) return fixed;
+  const key = harness ?? "claude-code";
+  if (Object.hasOwn(EFFORTS_ON, key)) return EFFORTS_ON[key];
   if (harness === null || model === null) return [];
   return catalogEfforts(harness, model) ?? [];
 }

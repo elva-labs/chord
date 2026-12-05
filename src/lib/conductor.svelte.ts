@@ -50,7 +50,16 @@ import {
   namesOwn,
   OWN_LABEL,
 } from "$lib/accounts.svelte";
-import { capsOf, harnessLabel, installed, isHarness, isStoredHarness, unheardReason } from "$lib/harness.svelte";
+import {
+  HARNESSES,
+  capsOf,
+  harnessLabel,
+  heardHarnesses,
+  installed,
+  isHarness,
+  isStoredHarness,
+  unheardReason,
+} from "$lib/harness.svelte";
 import { offeredHarnesses } from "$lib/models";
 import { untrack } from "svelte";
 import { SvelteMap, SvelteSet } from "svelte/reactivity";
@@ -2825,11 +2834,11 @@ async function startSession(request: Placed): Promise<Answered> {
   // named with it rather than taken from the project's last one.
   if (text(request, "model") !== null && harnessText(request) === null)
     return refused(
-      "A start that names a model names the harness too, claude-code or codex: the model's name is the harness's to read.",
+      `A start that names a model names the harness too${namedHarnesses()}: the model's name is the harness's to read.`,
     );
   if (text(request, "effort") !== null && harnessText(request) === null)
     return refused(
-      "A start that names an effort names the harness too, claude-code or codex: the effort's name is the harness's to read.",
+      `A start that names an effort names the harness too${namedHarnesses()}: the effort's name is the harness's to read.`,
     );
   if (!isStartable(project))
     return refused(`No project at ${project} is open in Chord.`);
@@ -4810,13 +4819,23 @@ function byId(sessionId: string): Session | null {
   return sessions.all.find((session) => session.id === sessionId) ?? null;
 }
 
+/** The heard harnesses as a clause in a refusal, or empty when none is. */
+function namedHarnesses(): string {
+  const heard = heardHarnesses();
+  return heard.length === 0 ? "" : `, ${either(heard)}`;
+}
+
+/** The two harness ids the `agent` argument accepted before `harness`
+    existed, kept for one release. Any other value names a role. */
+const LEGACY_AGENT_HARNESSES = new Set<string>(["claude-code", "codex"]);
+
 /** The harness a start names, with harness, or with agent by one of the
-    harnesses' names, which starts still use for one release. */
+    two legacy harness names kept for one release. */
 function harnessText(request: ConductRequest): string | null {
   const named = text(request, "harness");
   if (named !== null) return named;
   const old = text(request, "agent");
-  return old === "claude-code" || old === "codex" ? old : null;
+  return old !== null && LEGACY_AGENT_HARNESSES.has(old) ? old : null;
 }
 
 /** The harness to run: the one the call named when it is one the workbench
@@ -4830,20 +4849,21 @@ function agentOf(request: ConductRequest, project: string): HarnessId {
 
 /** The harness a start that names none runs on: the one last started in
     the project where its turns are heard, else the first installed one
-    that is heard, else Claude Code. The caller waits on the session, so a
-    harness it could not wait on is never picked for it. */
+    that is heard, else the first described one that is heard. The caller
+    waits on the session, so a harness it could not wait on is never picked
+    for it. */
 function heardDefault(project: string): HarnessId {
   const heard = installed().filter((id) => capsOf(id).heard);
   const preferred = sessions.preferred[project];
   if (preferred !== undefined && heard.includes(preferred)) return preferred;
-  return heard[0] ?? "claude-code";
+  return heard[0] ?? heardHarnesses()[0] ?? HARNESSES[0] ?? "";
 }
 
 /** The title a start names with agent, the agent to work as; null where
-    it names none, or a harness by the argument's earlier use. */
+    it names none, or one of the two legacy harness aliases. */
 function roleTitle(request: ConductRequest): string | null {
   const title = text(request, "agent");
-  return title === null || title === "claude-code" || title === "codex" ? null : title;
+  return title === null || LEGACY_AGENT_HARNESSES.has(title) ? null : title;
 }
 
 /** The agent a start names, among those the window has read; none while

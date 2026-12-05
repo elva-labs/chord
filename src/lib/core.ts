@@ -23,8 +23,8 @@ import { ACCOUNT_PAGES } from "$lib/accountPages";
  * without emulating Tauri's internals.
  */
 
-/** The agents the core knows how to drive. */
-export type HarnessId = "claude-code" | "codex";
+/** A harness id as the core describes it, checked by `isHarness`. */
+export type HarnessId = string;
 
 /** What a harness can do, as the core says. */
 /** What a harness can do, as its own code in the core knows it. The window
