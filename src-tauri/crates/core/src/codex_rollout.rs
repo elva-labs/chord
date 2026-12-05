@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use crate::claude_history::{
     last_exchanges, lines, millis, Quoted, Span, Standing, HEAD_KEEP, TAIL_KEEP,
@@ -85,6 +85,83 @@ pub fn standing(rollout: &Path) -> Option<Standing> {
         context: context?,
         at: at?,
         hour: true,
+    })
+}
+
+/// The tokens of a Codex conversation's last turn, from its rollout: summed
+/// over the requests counted since the turn started, with the context as
+/// the last request left it and how many requests the turn made. Codex's
+/// input count includes what it read from the cache, so the cache reads
+/// are taken out of it, and what it wrote to the cache is split out the
+/// same way. Codex says nothing of how long a cache write lasts, so they
+/// are counted as short ones. None when the end of the rollout holds no
+/// request of a turn.
+pub fn last_turn(rollout: &Path) -> Option<Value> {
+    let length = std::fs::metadata(rollout).ok()?.len();
+    let span = Span {
+        start: length.saturating_sub(TAIL_KEEP),
+        end: length,
+    };
+    let mut sums = [0u64; 5];
+    let mut requests = 0u64;
+    let mut context = 0;
+    let mut running_total = None;
+    lines(rollout, Some(span), |bytes| {
+        let head = &bytes[..bytes.len().min(LINE_HEAD)];
+        if !found(head, b"\"type\":\"token_count\"") && !found(head, b"\"type\":\"task_started\"") {
+            return;
+        }
+        let Ok(entry) = serde_json::from_slice::<Value>(bytes) else {
+            return;
+        };
+        let payload = &entry["payload"];
+        if payload["type"] == "task_started" {
+            sums = [0; 5];
+            requests = 0;
+            return;
+        }
+        let usage = &payload["info"]["last_token_usage"];
+        let Some(whole) = tokens(usage) else {
+            return;
+        };
+        // A count written twice for one request carries the same running
+        // total, and is counted once.
+        let total = payload["info"]["total_token_usage"]["total_tokens"].as_u64();
+        if total.is_some() && total == running_total {
+            return;
+        }
+        running_total = total;
+        let read = |key: &str| usage[key].as_u64().unwrap_or(0);
+        let cached = read("cached_input_tokens");
+        let written = read("cache_write_input_tokens");
+        for (at, value) in [
+            read("input_tokens").saturating_sub(cached + written),
+            cached,
+            0,
+            written,
+            read("output_tokens"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            sums[at] += value;
+        }
+        requests += 1;
+        context = whole;
+    });
+    let [input, cache_read, written_hour, written_short, output] = sums;
+    (requests > 0).then(|| {
+        json!({
+            "tokens": {
+                "input": input,
+                "cacheRead": cache_read,
+                "cacheWrite1h": written_hour,
+                "cacheWrite5m": written_short,
+                "output": output,
+            },
+            "requests": requests,
+            "context": context,
+        })
     })
 }
 

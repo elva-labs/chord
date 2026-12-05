@@ -515,6 +515,18 @@ impl Records for CodexRecords {
             held: None,
         })
     }
+
+    /// Read from the thread's rollout.
+    fn last_turn(
+        &self,
+        ctx: &RecordsCtx,
+        _project: &Path,
+        _cwd: Option<&Path>,
+        session: &str,
+    ) -> Option<serde_json::Value> {
+        crate::codex::rollout_path(&ctx.dir, session)
+            .and_then(|path| crate::codex_rollout::last_turn(&path))
+    }
 }
 
 /// Antigravity CLI's records: its index of conversations, and the

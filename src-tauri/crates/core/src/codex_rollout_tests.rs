@@ -432,3 +432,52 @@ fn a_thread_begun_with_events_and_resumed_with_items_is_read_from_both() {
     );
     assert_eq!(first_said(&path).as_deref(), Some("old ask"));
 }
+
+fn request(seconds: u64, running: u64, input: u64, cached: u64, output: u64) -> String {
+    line(
+        seconds,
+        "event_msg",
+        json!({ "type": "token_count", "info": {
+            "total_token_usage": { "total_tokens": running },
+            "last_token_usage": { "input_tokens": input, "cached_input_tokens": cached, "cache_write_input_tokens": 0, "output_tokens": output, "total_tokens": input + output },
+        } }),
+    )
+}
+
+#[test]
+fn the_last_turn_sums_its_requests_with_the_cache_reads_taken_out_of_the_input() {
+    let home = Scratch::new("rollout-last-turn");
+    let path = rollout(
+        &home,
+        &[
+            turn(0, "task_started"),
+            request(1, 1_100, 1_000, 800, 100),
+            turn(5, "task_complete"),
+            turn(10, "task_started"),
+            line(
+                11,
+                "event_msg",
+                json!({ "type": "token_count", "info": null }),
+            ),
+            request(12, 3_000, 1_500, 1_000, 200),
+            request(12, 3_000, 1_500, 1_000, 200),
+            request(14, 5_000, 2_000, 1_500, 300),
+            turn(20, "task_complete"),
+        ],
+    );
+    assert_eq!(
+        last_turn(&path),
+        Some(json!({
+            "tokens": { "input": 1_000, "cacheRead": 2_500, "cacheWrite1h": 0, "cacheWrite5m": 0, "output": 500 },
+            "requests": 2,
+            "context": 2_300,
+        }))
+    );
+}
+
+#[test]
+fn a_rollout_with_no_request_in_its_last_turn_gives_no_usage() {
+    let home = Scratch::new("rollout-last-turn-none");
+    let path = rollout(&home, &[turn(0, "task_started")]);
+    assert_eq!(last_turn(&path), None);
+}

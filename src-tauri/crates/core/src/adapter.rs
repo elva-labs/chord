@@ -1704,7 +1704,7 @@ pub static CODEX_HARNESS: Harness = Harness {
         message_closes_questions: true,
         turn_models: false,
         send_now: SendNow::Steers,
-        turn_usage: false,
+        turn_usage: true,
         forgets_instructions: false,
         draws_turn_bullets: false,
         terminal_effort: false,

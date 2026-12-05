@@ -556,7 +556,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
     messageClosesQuestions: true,
     turnModels: false,
     sendNow: "steers",
-    turnUsage: false,
+    turnUsage: true,
     forgetsInstructions: false,
     drawsTurnBullets: false,
     terminalEffort: false,
