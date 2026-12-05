@@ -1,6 +1,17 @@
 <script lang="ts">
   import Pane from "$lib/components/Pane.svelte";
   import ConfirmStrip from "$lib/components/ConfirmStrip.svelte";
+  import Switch from "$lib/components/Switch.svelte";
+  import InfoTip from "$lib/components/InfoTip.svelte";
+  import {
+    ACCOUNT_SHOWN,
+    PROJECT_SYNC_TIP,
+    chordAccount,
+    isProjectSynced,
+    newerParts,
+    projectIdentityWhyCopy,
+    setProjectSync,
+  } from "$lib/chordAccount.svelte";
   import { putAway } from "$lib/popover";
   import { hangMenu } from "$lib/hangMenu";
   import { coversBrowser } from "$lib/browser.svelte";
@@ -67,6 +78,7 @@
     makeInactive,
     pick,
     projectLabel,
+    refreshProject,
     resumeChat,
     startSession,
     workspace,
@@ -344,6 +356,8 @@
     /** It stops or removes something: set apart below a separator, and in
         the colour that says so. */
     destructive?: boolean;
+    /** The project sync switch row, rendered with an inline toggle and tip. */
+    syncRow?: boolean;
     disabled: boolean;
     run: () => void;
   }
@@ -375,10 +389,69 @@
   let projectMenu = $state<{ path: string; up: boolean; other: SessionKind | null; fileable: boolean } | null>(null);
   let projectMenuAt = $state(0);
 
+  /** Whether the account sync controls are shown for open projects. */
+  function accountSyncAvailable(): boolean {
+    return ACCOUNT_SHOWN && chordAccount.overview.signedIn && chordAccount.overview.keys === "held";
+  }
+
+  function projectInfoOf(path: string): ProjectInfo | null {
+    return workspace.open.find((project) => project.path === path) ?? null;
+  }
+
+  /** Whether the project at `path` is switched on for sync on this account. */
+  function projectSynced(path: string): boolean {
+    if (!accountSyncAvailable() || !chordAccount.overview.switches.sessions) return false;
+    return isProjectSynced(chordAccount.overview, projectInfoOf(path)?.identity);
+  }
+
+  /** State for the "Sync to my other machines" row in a project's menu. */
+  function projectSyncMenuState(path: string) {
+    const info = projectInfoOf(path);
+    const identity = info?.identity ?? null;
+    const overview = chordAccount.overview;
+    const on = isProjectSynced(overview, identity);
+    const sessionsReadOnly = newerParts(overview).includes("sessions");
+    if (identity === null) {
+      return {
+        info,
+        identity: null,
+        on: false,
+        disabled: true,
+        why: projectIdentityWhyCopy(info?.identityWhy),
+      };
+    }
+    if (sessionsReadOnly) {
+      return {
+        info,
+        identity,
+        on,
+        disabled: true,
+        why: {
+          line: "Update Chord to change sync settings.",
+          tip: "Project sync settings were saved by a newer version of Chord on another machine.",
+        },
+      };
+    }
+    if (!overview.switches.sessions) {
+      return {
+        info,
+        identity,
+        on,
+        disabled: true,
+        why: {
+          line: "Sessions sync is off on this machine.",
+          tip: "Turn Sessions on in Settings to sync projects on this machine.",
+        },
+      };
+    }
+    return { info, identity, on, disabled: false, why: null };
+  }
+
   let projectItems = $derived.by((): MenuItem[] => {
     if (projectMenu === null) return [];
     const { path, other, fileable } = projectMenu;
     const agent = defaultAgent(path);
+    const syncState = accountSyncAvailable() && startsIn(path) ? projectSyncMenuState(path) : null;
     return [
       ...(startsIn(path)
         ? [{ id: "project-menu-new", label: "New session", disabled: !isReady(), run: () => startIn(path) }]
@@ -408,6 +481,21 @@
               run: () => {
                 makeInactive(path);
                 nav?.focus();
+              },
+            },
+          ]
+        : []),
+      ...(syncState !== null
+        ? [
+            {
+              id: "project-menu-sync",
+              label: "Sync to my other machines",
+              syncRow: true,
+              disabled: syncState.disabled,
+              run: () => {
+                if (syncState.identity !== null && syncState.info !== null) {
+                  void setProjectSync(syncState.identity, syncState.info.name, !syncState.on);
+                }
               },
             },
           ]
@@ -457,14 +545,16 @@
     sessionMenu = null;
     projectMenu = { path, up, other: startsIn(path) ? otherWay(path) : null, fileable: canFile(path) };
     projectMenuAt = 0;
+    if (accountSyncAvailable() && startsIn(path)) void refreshProject(path);
     if (row?.dataset.row !== undefined) cursor = row.dataset.row;
     nav?.focus();
   }
 
-  /** An item of the project's menu runs and the menu closes behind it. */
+  /** An item of the project's menu runs and the menu closes behind it, except
+      the inline sync switch, which flips in place. */
   function fromProjectMenu(item: MenuItem) {
     if (item.disabled) return;
-    projectMenu = null;
+    if (!item.syncRow) projectMenu = null;
     item.run();
   }
 
@@ -2297,18 +2387,68 @@
       data-testid="project-menu"
     >
       {#each projectItems as item, index (item.id)}
-        {#if item.destructive && index > 0}<div class="separator" role="separator"></div>{/if}
-        <button
-          role="menuitem"
-          tabindex="-1"
-          class:at={projectMenuAt === index}
-          class:destructive={item.destructive}
-          onclick={() => fromProjectMenu(item)}
-          disabled={item.disabled}
-          data-testid={item.id}
-        >
-          <span>{item.label}</span>
-        </button>
+        {#if item.syncRow}
+          {@const syncState = projectSyncMenuState(path)}
+          {#if index > 0}<div class="separator" role="separator"></div>{/if}
+          <!-- svelte-ignore a11y_click_events_have_key_events -->
+          <!-- svelte-ignore a11y_no_static_element_interactions -->
+          <div
+            class="project-sync-row"
+            class:at={projectMenuAt === index}
+            class:off={syncState.disabled}
+            onclick={(e) => {
+              if ((e.target as HTMLElement).closest("button") !== null) return;
+              if (!syncState.disabled) fromProjectMenu(item);
+            }}
+            data-testid="project-menu-sync"
+          >
+            <span class="project-sync-left">
+              <span id="project-menu-sync-label">{item.label}</span>
+              <InfoTip
+                text={PROJECT_SYNC_TIP}
+                label="About syncing this project"
+                size={13}
+                testid="project-menu-sync-info"
+              />
+            </span>
+            <Switch
+              on={syncState.on}
+              onchange={(next) => {
+                if (!syncState.disabled && syncState.identity !== null && syncState.info !== null) {
+                  void setProjectSync(syncState.identity, syncState.info.name, next);
+                }
+              }}
+              disabled={syncState.disabled}
+              compact
+              labelledby="project-menu-sync-label"
+              testid="project-menu-sync-switch"
+            />
+          </div>
+          {#if syncState.why !== null}
+            <div class="project-sync-why" data-testid="project-menu-sync-why">
+              <span>{syncState.why.line}</span>
+              <InfoTip
+                text={syncState.why.tip}
+                label="Why this project cannot sync"
+                size={13}
+                testid="project-menu-sync-why-info"
+              />
+            </div>
+          {/if}
+        {:else}
+          {#if item.destructive && index > 0}<div class="separator" role="separator"></div>{/if}
+          <button
+            role="menuitem"
+            tabindex="-1"
+            class:at={projectMenuAt === index}
+            class:destructive={item.destructive}
+            onclick={() => fromProjectMenu(item)}
+            disabled={item.disabled}
+            data-testid={item.id}
+          >
+            <span>{item.label}</span>
+          </button>
+        {/if}
       {/each}
     </div>
   {/if}
@@ -2354,6 +2494,23 @@
       title={project.path}
     >
       <span class="name">{@render projectName(project.path)}</span>
+      {#if projectSynced(project.path)}
+        <svg
+          class="synced-mark"
+          width="11"
+          height="11"
+          viewBox="0 0 16 16"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.5"
+          stroke-linecap="round"
+          aria-label="Syncs to your other machines"
+          data-testid="project-synced"
+          ><path d="M13 6.5A5 5 0 0 0 3.6 5M3 9.5A5 5 0 0 0 12.4 11" /><path
+            d="M3.4 2.6v2.6H6M12.6 13.4v-2.6H10"
+          /></svg
+        >
+      {/if}
       {#if accountOf(project.path) !== null}<span class="tag account" data-testid="project-account"
           >{accountOf(project.path)}</span
         >{/if}
@@ -2697,6 +2854,23 @@
                   data-testid="inactive-project"
                 >
                   <span class="name">{@render projectName(project.path)}</span>
+      {#if projectSynced(project.path)}
+        <svg
+          class="synced-mark"
+          width="11"
+          height="11"
+          viewBox="0 0 16 16"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.5"
+          stroke-linecap="round"
+          aria-label="Syncs to your other machines"
+          data-testid="project-synced"
+          ><path d="M13 6.5A5 5 0 0 0 3.6 5M3 9.5A5 5 0 0 0 12.4 11" /><path
+            d="M3.4 2.6v2.6H6M12.6 13.4v-2.6H10"
+          /></svg
+        >
+      {/if}
                   {#if accountOf(project.path) !== null}<span class="tag account">{accountOf(project.path)}</span>{/if}
                   {#if hostOf(project.path) !== null}<span class="host">{hostOf(project.path)}</span>{/if}
                   <span class="when" data-testid="inactive-when">{used === null ? "" : since(used, now)}</span>
@@ -3027,7 +3201,7 @@
     box-shadow: 0 8px 24px color-mix(in srgb, black 25%, transparent);
   }
 
-  .menu button {
+  .menu > button {
     display: flex;
     width: 100%;
     align-items: baseline;
@@ -3043,12 +3217,12 @@
     cursor: pointer;
   }
 
-  .menu button:hover:not(:disabled) {
+  .menu > button:hover:not(:disabled) {
     background: var(--surface-2);
     color: var(--ink);
   }
 
-  .menu button.at:not(:disabled) {
+  .menu > button.at:not(:disabled) {
     background: var(--surface-2);
     color: var(--ink);
   }
@@ -3059,15 +3233,60 @@
     background: var(--rule);
   }
 
-  .menu button.destructive,
-  .menu button.destructive:hover:not(:disabled),
-  .menu button.destructive.at:not(:disabled) {
+  .menu > button.destructive,
+  .menu > button.destructive:hover:not(:disabled),
+  .menu > button.destructive.at:not(:disabled) {
     color: var(--del);
   }
 
-  .menu button:disabled {
+  .menu > button:disabled {
     opacity: 0.45;
     cursor: default;
+  }
+
+  .project-sync-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    padding: 5px var(--pane-pad);
+    font-size: 12.5px;
+    color: var(--ink-2);
+    white-space: nowrap;
+    cursor: pointer;
+  }
+
+  .project-sync-row:hover:not(.off),
+  .project-sync-row.at:not(.off) {
+    background: var(--surface-2);
+    color: var(--ink);
+  }
+
+  .project-sync-row.off {
+    color: var(--ink-3);
+    cursor: default;
+  }
+
+  .project-sync-left {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .project-sync-why {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 0 var(--pane-pad) 5px;
+    font-size: 11.5px;
+    line-height: 1.4;
+    color: var(--ink-3);
+    white-space: nowrap;
+  }
+
+  .synced-mark {
+    flex: none;
+    color: var(--ink-3);
   }
 
   /* Where a project is, when it is not here. */

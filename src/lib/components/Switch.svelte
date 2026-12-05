@@ -11,6 +11,7 @@
     labelledby,
     describedby,
     disabled = false,
+    compact = false,
     testid,
   }: {
     on: boolean;
@@ -19,6 +20,7 @@
     labelledby?: string;
     describedby?: string;
     disabled?: boolean;
+    compact?: boolean;
     testid?: string;
   } = $props();
 </script>
@@ -28,6 +30,7 @@
   role="switch"
   class="switch"
   class:on
+  class:compact
   aria-checked={on}
   aria-label={label}
   aria-labelledby={labelledby}
@@ -77,5 +80,24 @@
 
   .switch.on .knob {
     transform: translateX(12px);
+  }
+
+  .switch.compact {
+    width: 26px;
+    height: 15px;
+  }
+
+  .switch.compact .knob {
+    width: 11px;
+    height: 11px;
+  }
+
+  .switch.compact.on .knob {
+    transform: translateX(11px);
+  }
+
+  :global(:root:not([data-look="modern"])) .switch,
+  :global(:root:not([data-look="modern"])) .knob {
+    border-radius: 1px;
   }
 </style>

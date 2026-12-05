@@ -14,6 +14,8 @@ import {
   type AccountOfferedPlugin,
   type AccountSyncPart,
   type AccountWaiting,
+  type ProjectIdentityWhy,
+  type ProjectInfo,
 } from "$lib/core";
 import { openChordAccount } from "$lib/settings.svelte";
 import { addSource, plugins } from "$lib/plugins.svelte";
@@ -70,7 +72,8 @@ function signedOut(): AccountOverview {
     met: [],
     kept: [],
     offeredPlugins: [],
-    switches: { look: true, agentsAndPreferences: true },
+    projects: [],
+    switches: { look: true, agentsAndPreferences: true, sessions: true },
     signedOutEverywhere: null,
     pages: ACCOUNT_PAGES,
   };
@@ -240,9 +243,10 @@ export interface WaitingRow {
 /** Where a newer Chord is fetched from. */
 export const UPDATE_URL = "https://github.com/elva-labs/chord/releases/latest";
 
-/** The kinds of record the Look switch carries; every other kind is the
-    Agents and preferences switch's. */
+/** The kinds of record the Look switch carries. */
 const LOOK_KINDS = new Set(["look", "theme", "style"]);
+/** The kinds of record the Sessions switch carries. */
+const SESSIONS_KINDS = new Set(["project", "session", "work", "note"]);
 
 /** The largest style sheet that syncs, in KiB. */
 export const MOST_STYLE_KIB = 96;
@@ -250,7 +254,102 @@ export const MOST_STYLE_KIB = 96;
 export const PART_NAMES: Record<AccountSyncPart, string> = {
   look: "Look",
   agentsAndPreferences: "Agents and preferences",
+  sessions: "Sessions",
 };
+
+export const PROJECT_SYNC_TIP =
+  "Sessions, notes, conversations and work in progress, encrypted. On for this project on every machine.";
+
+export interface ProjectSyncWhyCopy {
+  line: string;
+  tip: string;
+}
+
+/** Why a project without a usable git remote cannot be switched on for sync. */
+export function projectIdentityWhyCopy(why: ProjectIdentityWhy | null | undefined): ProjectSyncWhyCopy {
+  switch (why) {
+    case "multipleRemotes":
+      return {
+        line: "Name one remote origin to sync.",
+        tip: "This project has several git remotes and none named origin, so your machines cannot tell which one to match.",
+      };
+    case "localRemote":
+      return {
+        line: "Point origin at a remote host to sync.",
+        tip: "A remote on a folder of this machine cannot be matched on another machine.",
+      };
+    default:
+      return {
+        line: "Add a git remote to sync.",
+        tip: "A remote lets your machines match this project.",
+      };
+  }
+}
+
+/** Whether the project with `identity` is switched on for sync. */
+export function isProjectSynced(overview: AccountOverview, identity: string | null | undefined): boolean {
+  if (identity === null || identity === undefined || identity === "") return false;
+  return overview.projects.some((project) => project.identity === identity && project.sync);
+}
+
+/** One row in Settings -> "Projects that sync". */
+export interface AccountProjectRow {
+  key: string;
+  name: string;
+  identity: string | null;
+  identityWhy: ProjectIdentityWhy | null;
+  sync: boolean;
+  openHere: boolean;
+}
+
+/** Combines open projects on this machine with projects known to the account.
+    Open projects stay in their order (deduplicated by identity), followed by
+    account-only projects from other machines. */
+export function accountProjectRows(
+  open: ProjectInfo[],
+  overview: AccountOverview,
+): AccountProjectRow[] {
+  const byIdentity = new Map(overview.projects.map((project) => [project.identity, project]));
+  const seen = new Set<string>();
+  const rows: AccountProjectRow[] = [];
+  for (const project of open) {
+    const identity = project.identity ?? null;
+    if (identity !== null) {
+      if (seen.has(identity)) continue;
+      seen.add(identity);
+      const synced = byIdentity.get(identity);
+      rows.push({
+        key: `id:${identity}`,
+        name: project.name,
+        identity,
+        identityWhy: null,
+        sync: synced?.sync ?? false,
+        openHere: true,
+      });
+    } else {
+      rows.push({
+        key: `path:${project.path}`,
+        name: project.name,
+        identity: null,
+        identityWhy: project.identityWhy ?? "noRemote",
+        sync: false,
+        openHere: true,
+      });
+    }
+  }
+  for (const project of overview.projects) {
+    if (seen.has(project.identity)) continue;
+    rows.push({
+      key: `id:${project.identity}`,
+      name: project.name,
+      identity: project.identity,
+      identityWhy: null,
+      sync: project.sync,
+      openHere: false,
+    });
+  }
+  return rows;
+}
 
 function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -435,6 +534,15 @@ export async function setPart(part: AccountSyncPart, on: boolean) {
   }
 }
 
+export async function setProjectSync(identity: string, name: string, on: boolean) {
+  chordAccount.error = null;
+  try {
+    adoptOverview(await core().accountProjectSync(identity, name, on));
+  } catch (error) {
+    failed("switch", error);
+  }
+}
+
 /** Opens where a newer Chord is fetched. */
 export function updateChord() {
   void core()
@@ -454,7 +562,8 @@ export function newerParts(overview: AccountOverview): AccountSyncPart[] {
   const parts: AccountSyncPart[] = [];
   const kinds = overview.newerKinds;
   if (kinds.some((kind) => LOOK_KINDS.has(kind))) parts.push("look");
-  if (kinds.some((kind) => !LOOK_KINDS.has(kind))) parts.push("agentsAndPreferences");
+  if (kinds.some((kind) => !LOOK_KINDS.has(kind) && !SESSIONS_KINDS.has(kind))) parts.push("agentsAndPreferences");
+  if (kinds.some((kind) => SESSIONS_KINDS.has(kind))) parts.push("sessions");
   return parts;
 }
 

@@ -10,11 +10,15 @@ import {
   initials,
   loadMachines,
   machineLine,
+  accountProjectRows,
+  isProjectSynced,
   newerParts,
+  projectIdentityWhyCopy,
   removeMachine,
   reset,
   said,
   setPart,
+  setProjectSync,
   signIn,
   signOut,
   waitingCount,
@@ -139,6 +143,19 @@ vi.mock("$lib/core", async (original) => ({
     accountSwitch: async (part: string, on: boolean) => {
       fake.calls.push(["switch", part, on]);
       return told({ ...fake.overview, switches: { ...fake.overview.switches, [part]: on } });
+    },
+    accountProjectSync: async (identity: string, name: string, on: boolean) => {
+      fake.calls.push(["projectSync", identity, name, on]);
+      if (fake.failing) throw new Error("offline");
+      const existing = fake.overview.projects;
+      const has = existing.some((project) => project.identity === identity);
+      const next = has
+        ? existing.map((project) => (project.identity === identity ? { ...project, sync: on } : project))
+        : on
+          ? [...existing, { id: `proj-${identity}`, identity, name, sync: true, never: [] }]
+          : existing;
+      fake.overview = { ...fake.overview, projects: next };
+      return told(fake.overview);
     },
     accountChoose: async (side: string, kept: unknown[]) => {
       fake.calls.push(["choose", side, kept]);
@@ -425,6 +442,7 @@ describe("what the mark and the pages say", () => {
       action: "update",
     });
     expect(newerParts(signedIn({ newerKinds: ["style"] }))).toEqual(["look"]);
+    expect(newerParts(signedIn({ newerKinds: ["project"] }))).toEqual(["sessions"]);
     expect(said(signedIn({ newerKinds: ["theme"] }), NOW).line).toBe("Look is paused");
   });
 
@@ -1191,5 +1209,45 @@ describe("the words of setting up", () => {
     expect(leftOutWords("removed")).toBe('Removed with "Remove"');
     expect(addedWords(new Date(2026, 2, 2).getTime() / 1000, NOW)).toMatch(/^Added /);
     expect(addedWords(new Date(2024, 2, 2).getTime() / 1000, NOW)).toContain("2024");
+  });
+});
+
+describe("project sync", () => {
+  it("switches a project on and off and reflects it in overview", async () => {
+    fake.overview = signedIn();
+    adoptOverview(told(fake.overview));
+    expect(isProjectSynced(chordAccount.overview, "github.com/elva-labs/chord")).toBe(false);
+
+    await setProjectSync("github.com/elva-labs/chord", "chord", true);
+    expect(fake.calls).toEqual([["projectSync", "github.com/elva-labs/chord", "chord", true]]);
+    expect(isProjectSynced(chordAccount.overview, "github.com/elva-labs/chord")).toBe(true);
+
+    await setProjectSync("github.com/elva-labs/chord", "chord", false);
+    expect(isProjectSynced(chordAccount.overview, "github.com/elva-labs/chord")).toBe(false);
+  });
+
+  it("merges open projects with account projects without duplicating shared identities", () => {
+    const overview = signedIn({
+      projects: [
+        { id: "1", identity: "github.com/elva-labs/chord", name: "chord", sync: true, never: [] },
+        { id: "2", identity: "github.com/acme/away", name: "away", sync: true, never: [] },
+      ],
+    });
+    const rows = accountProjectRows(
+      [
+        { path: "/a/chord", name: "chord", repository: "/a/chord", isGit: true, identity: "github.com/elva-labs/chord", identityWhy: null },
+        { path: "/b/chord-wt", name: "chord-wt", repository: "/b/chord-wt", isGit: true, identity: "github.com/elva-labs/chord", identityWhy: null },
+        { path: "/a/scratch", name: "scratch", repository: null, isGit: false, identity: null, identityWhy: "noRemote" },
+      ],
+      overview,
+    );
+    expect(rows.map((row) => [row.name, row.identity, row.sync, row.openHere])).toEqual([
+      ["chord", "github.com/elva-labs/chord", true, true],
+      ["scratch", null, false, true],
+      ["away", "github.com/acme/away", true, false],
+    ]);
+    expect(projectIdentityWhyCopy("noRemote").line).toBe("Add a git remote to sync.");
+    expect(projectIdentityWhyCopy("multipleRemotes").line).toBe("Name one remote origin to sync.");
+    expect(projectIdentityWhyCopy("localRemote").line).toBe("Point origin at a remote host to sync.");
   });
 });

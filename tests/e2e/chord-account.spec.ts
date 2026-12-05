@@ -191,7 +191,8 @@ test.describe("the Chord account page", () => {
     const machines = await box(page.getByTestId("chord-account-machines"));
     expect(card.y + card.height).toBeLessThan(syncs.y);
     expect(syncs.y + syncs.height).toBeLessThan(machines.y);
-    await expect(page.getByTestId("sync-part")).toHaveCount(2);
+    await expect(page.getByTestId("sync-part")).toHaveCount(3);
+    await expect(page.getByTestId("sync-projects-fold")).toBeVisible();
     await expect(page.getByTestId("machine-row")).toHaveCount(3);
     await expect(page.getByTestId("machines-count")).toHaveText("3 on this account");
     await expect(page.getByTestId("machine-this")).toBeVisible();
@@ -261,5 +262,121 @@ test.describe("the Chord account page", () => {
     await expect(page.getByTestId("chord-account-state")).toHaveText("Not set up on this machine");
     await expect(page.getByTestId("chord-account-more")).toBeVisible();
     await expect(page.getByTestId("chord-account-syncs")).toHaveCount(0);
+  });
+
+  test("lists projects that sync, toggles them, and shows why a project with no remote cannot sync", async ({ page }) => {
+    const chord = "/home/ada/chord";
+    const portal = "/home/ada/client-portal";
+    const taxes = "/home/ada/tax-returns";
+    const scratch = "/home/ada/scratch";
+    await installFakeCore(page, {
+      open: [chord, portal, taxes, scratch],
+      projectIdentities: {
+        [chord]: { identity: "github.com/elva-labs/chord" },
+        [portal]: { identity: "github.com/acme/client-portal" },
+        [taxes]: { identity: "github.com/acme/tax-returns" },
+        [scratch]: { identity: null, identityWhy: "noRemote", isGit: false },
+      },
+    });
+    await page.goto("/");
+    await expect(page.getByTestId("status-bar")).toBeVisible();
+    await setMachines(page);
+    await setOverview(
+      page,
+      signedIn({
+        projects: [
+          { id: "p-chord", identity: "github.com/elva-labs/chord", name: "chord", sync: true, never: [] },
+          { id: "p-portal", identity: "github.com/acme/client-portal", name: "client-portal", sync: true, never: [] },
+        ],
+      }),
+    );
+
+    await openPage(page);
+    await expect(page.getByTestId("sync-projects-count")).toHaveText("2 of 4");
+    await page.getByTestId("sync-projects-fold").click();
+    const list = page.getByTestId("sync-projects-list");
+    await expect(list).toBeVisible();
+    const rows = list.getByTestId("sync-project-row");
+    await expect(rows).toHaveCount(4);
+
+    // Turning tax-returns on updates the count and calls accountProjectSync.
+    const taxRow = rows.nth(2);
+    await expect(taxRow).toContainText("tax-returns");
+    await expect(taxRow.getByTestId("sync-project-sub")).toHaveText("Off");
+    await taxRow.getByTestId("sync-project-switch").click();
+    await expect(page.getByTestId("sync-projects-count")).toHaveText("3 of 4");
+    await expect(taxRow.getByTestId("sync-project-sub")).toHaveText("github.com/acme/tax-returns");
+    await expect.poll(() => accountCalls(page)).toEqual([
+      ["projectSync", "github.com/acme/tax-returns", "tax-returns", true],
+    ]);
+
+    // A project with no remote has a disabled switch and an info tip explaining why.
+    const scratchRow = rows.nth(3);
+    await expect(scratchRow.getByTestId("sync-project-switch")).toBeDisabled();
+    await expect(scratchRow.getByTestId("sync-project-sub")).toContainText("Add a git remote to sync");
+    const infoBtn = scratchRow.getByTestId("sync-project-why-info");
+    await infoBtn.focus();
+    const tip = page.getByRole("tooltip");
+    await expect(tip).toBeVisible();
+    await expect(tip).toContainText("A remote lets your machines match this project.");
+    const tipBox = await box(tip);
+    expect(tipBox.x).toBeGreaterThanOrEqual(0);
+    expect(tipBox.x + tipBox.width).toBeLessThanOrEqual(page.viewportSize()!.width);
+  });
+});
+
+test.describe("the project menu sync switch", () => {
+  test("toggles project sync in place, marks synced projects, and disables projects with no remote", async ({ page }) => {
+    const chord = "/home/ada/chord";
+    const scratch = "/home/ada/scratch";
+    await installFakeCore(page, {
+      open: [chord, scratch],
+      projectIdentities: {
+        [chord]: { identity: "github.com/elva-labs/chord" },
+        [scratch]: { identity: null, identityWhy: "noRemote", isGit: false },
+      },
+    });
+    await page.goto("/");
+    await expect(page.getByTestId("status-bar")).toBeVisible();
+    await setOverview(page, signedIn({ projects: [] }));
+
+    // Open chord's project menu and switch sync on.
+    const chordHead = page.locator(`[data-row='project:${chord}']`);
+    await expect(chordHead.getByTestId("project-synced")).toHaveCount(0);
+    await chordHead.hover();
+    await chordHead.getByTestId("project-more").click();
+    const menu = page.getByTestId("project-menu");
+    await expect(menu).toBeVisible();
+    const toggle = menu.getByTestId("project-menu-sync-switch");
+    await expect(toggle).toBeEnabled();
+    await expect(toggle).toHaveAttribute("aria-checked", "false");
+
+    // Hovering the info icon reveals the tooltip inside the viewport.
+    await menu.getByTestId("project-menu-sync-info").hover();
+    const syncTip = page.getByRole("tooltip");
+    await expect(syncTip).toBeVisible();
+    await expect(syncTip).toContainText("Sessions, notes, conversations and work in progress, encrypted.");
+
+    // Toggling switches it on and adds the synced mark beside the project name.
+    await toggle.click();
+    await expect(toggle).toHaveAttribute("aria-checked", "true");
+    await expect(chordHead.getByTestId("project-synced")).toBeVisible();
+    await expect.poll(() => accountCalls(page)).toEqual([
+      ["projectSync", "github.com/elva-labs/chord", "chord", true],
+    ]);
+
+    // Close menu and open scratch's project menu (no remote).
+    await page.keyboard.press("Escape");
+    await expect(menu).toHaveCount(0);
+
+    const scratchHead = page.locator(`[data-row='project:${scratch}']`);
+    await scratchHead.hover();
+    await scratchHead.getByTestId("project-more").click();
+    await expect(menu).toBeVisible();
+    await expect(menu.getByTestId("project-menu-sync-switch")).toBeDisabled();
+    await expect(menu.getByTestId("project-menu-sync-switch")).toHaveAttribute("aria-checked", "false");
+    await expect(menu.getByTestId("project-menu-sync-why")).toContainText("Add a git remote to sync.");
+    await menu.getByTestId("project-menu-sync-why-info").focus();
+    await expect(page.getByRole("tooltip")).toContainText("A remote lets your machines match this project.");
   });
 });
