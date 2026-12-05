@@ -1859,11 +1859,14 @@ fn read_host_name() -> String {
         .unwrap_or_else(|| "This machine".into())
 }
 
+#[path = "account_here/export.rs"]
+mod export;
 #[path = "account_here/leaving.rs"]
 mod leaving;
 #[path = "account_here/setup.rs"]
 mod setup;
 
+pub use export::{ExportProgress, ExportStage, Exported};
 pub use leaving::{Deleted, Everywhere, FRESH_FOR_MS};
 pub use setup::{
     AnswerState, AnswerView, Code, JoiningStatus, JoiningView, KeyJoin, KeyRefused, LeftOutWhy,

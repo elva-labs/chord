@@ -516,6 +516,9 @@ impl State {
                 )
             }
             (Method::Get, ["changes"]) => self.changes(query),
+            (Method::Get, ["history"]) => json(200, &serde_json::json!({ "entries": [] })),
+            (Method::Get, ["transcripts"]) => json(200, &serde_json::json!({ "transcripts": [] })),
+            (Method::Get, ["assets"]) => json(200, &serde_json::json!({ "assets": [] })),
             _ => refuse(ErrorCode::NotFound),
         }
     }

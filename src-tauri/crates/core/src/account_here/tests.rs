@@ -1437,3 +1437,85 @@ fn a_refused_deletion_goes_on_syncing() {
     assert!(!world.server.state().deleted);
     assert!(world.here.inner().runner().is_some());
 }
+
+#[test]
+fn the_export_opens_every_record_into_one_zip() {
+    let world = World::new(true);
+    world.register(2);
+    world.serve_keys();
+    world.look_elsewhere("dusk");
+    world.agent_elsewhere("Reviewer", "Reads the diff");
+    world.here.inner().read().unwrap();
+    let out = Scratch::new("account-export");
+    let seen = Mutex::new(Vec::new());
+
+    let exported = world
+        .here
+        .export(
+            out.path(),
+            "2026-12-05",
+            |progress| seen.lock().unwrap().push(progress.stage),
+            &Cancel::new(),
+        )
+        .unwrap()
+        .expect("not cancelled");
+
+    assert_eq!(exported.name, "chord-export-2026-12-05.zip");
+    let file = std::fs::File::open(&exported.path).unwrap();
+    let mut zip = zip::ZipArchive::new(file).unwrap();
+    let mut read = |name: &str| -> Value {
+        let mut entry = zip
+            .by_name(&format!("chord-export-2026-12-05/{name}"))
+            .unwrap();
+        let mut text = String::new();
+        std::io::Read::read_to_string(&mut entry, &mut text).unwrap();
+        serde_json::from_str(&text).unwrap_or(Value::String(text))
+    };
+    assert_eq!(read("settings/look.json"), json!({ "palette": "dusk" }));
+    let records = read("records.json");
+    assert_eq!(records.as_array().unwrap().len(), 2);
+    assert!(records
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|record| record["contents"] == "opened"));
+    assert_eq!(read("machines.json")[0]["label"], "Studio");
+    assert!(read("README.md")
+        .as_str()
+        .unwrap()
+        .starts_with("# Your Chord account"));
+    let names: Vec<String> = zip
+        .file_names()
+        .map(|name| name.unwrap().into_owned())
+        .collect();
+    assert!(
+        names.iter().any(|name| name.contains("settings/agent/")),
+        "{names:?}"
+    );
+    assert!(seen.lock().unwrap().contains(&ExportStage::Writing));
+
+    let again = world
+        .here
+        .export(out.path(), "2026-12-05", |_| {}, &Cancel::new())
+        .unwrap()
+        .unwrap();
+    assert_eq!(again.name, "chord-export-2026-12-05-2.zip");
+}
+
+#[test]
+fn a_cancelled_export_leaves_no_file() {
+    let world = World::new(true);
+    world.register(2);
+    world.running();
+    let out = Scratch::new("account-export");
+    let cancel = Cancel::new();
+    cancel.cancel();
+
+    let exported = world
+        .here
+        .export(out.path(), "2026-12-05", |_| {}, &cancel)
+        .unwrap();
+
+    assert_eq!(exported, None);
+    assert_eq!(std::fs::read_dir(out.path()).unwrap().count(), 0);
+}
