@@ -797,7 +797,7 @@ describe("the scripted integrated session", () => {
     fake.older.add(thread);
     expect(fake.rewindPoints(id)).toEqual({
       points: [],
-      why: "This conversation was kept by an older Codex and cannot go back.",
+      why: "This conversation was kept by an older Codex and cannot go back. Run `codex migrate-rollouts --apply` in a terminal, then try again.",
     });
   });
 
