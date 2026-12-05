@@ -784,7 +784,13 @@ export async function installFakeCore(
       // goes to, whether making it finds them changed, whether a copy
       // waits for `__finishCopy`, and the computer's password where the
       // system cannot ask, as on Linux without polkit. The key copied stands in `__clipboard`
-      // until the copy ends. The calls made are kept in `__accountCalls`.
+      // until the copy ends. What signing out everywhere, deleting and
+      // exporting answer is set with `__setAccountLeaving`; a deletion
+      // with `deleteWaits` true waits on its sign-in, signing in the while,
+      // and with `"deleting"` waits past it, until `__finishDelete`, and
+      // an export with `waits` set tells its progress with
+      // `__exportProgress` and waits until `__finishExport` or a cancel.
+      // The calls made are kept in `__accountCalls`.
       // Every overview told is stamped with the next sequence number, as the
       // core's are.
       const signedOut = (): Record<string, unknown> => ({
@@ -814,6 +820,8 @@ export async function installFakeCore(
         met: [],
         offeredPlugins: [],
         switches: { look: true, agentsAndPreferences: true },
+        signedOutEverywhere: null,
+        pages: "https://chord.elva.land/",
       });
       type AccountKey = {
         key: string;
@@ -920,6 +928,29 @@ export async function installFakeCore(
       ) => (heldAccount.signOut = answer);
       const accountCalls: unknown[][] = [];
       (window as unknown as Record<string, unknown>).__accountCalls = accountCalls;
+      type AccountLeaving = {
+        everywhere: Record<string, unknown> | { fails: string };
+        delete: Record<string, unknown> | { fails: string };
+        deleteWaits: boolean | "deleting";
+        exportWaits: boolean;
+        exportBytes: number;
+      };
+      let accountLeaving: AccountLeaving = {
+        everywhere: { outcome: "signedOut", cleared: true },
+        delete: { outcome: "deleted", cleared: true },
+        deleteWaits: false,
+        exportWaits: false,
+        exportBytes: 950_000_000,
+      };
+      (window as unknown as Record<string, unknown>).__setAccountLeaving = (fields: Partial<AccountLeaving>) =>
+        (accountLeaving = { ...accountLeaving, ...fields });
+      let finishDelete: ((cancelled?: boolean) => void) | null = null;
+      (window as unknown as Record<string, unknown>).__finishDelete = () => finishDelete?.();
+      let exportProgress: ((progress: unknown) => void) | null = null;
+      (window as unknown as Record<string, unknown>).__exportProgress = (progress: unknown) =>
+        exportProgress?.(progress);
+      let finishExport: ((cancelled: boolean) => void) | null = null;
+      (window as unknown as Record<string, unknown>).__finishExport = () => finishExport?.(false);
 
       (
         window as unknown as { __CHORD_CORE__: unknown }
@@ -2580,12 +2611,66 @@ export async function installFakeCore(
         },
         accountSignInCancel: async () => {
           accountCalls.push(["signInCancel"]);
+          finishDelete?.(true);
           (window as unknown as { __finishSignIn?: (end: "cancelled") => void }).__finishSignIn?.("cancelled");
         },
         accountSignOut: async () => {
           accountCalls.push(["signOut"]);
           if (heldAccount.signOut.outcome === "signedOut") heldAccount.set(signedOut());
           return heldAccount.signOut;
+        },
+        accountSignOutEverywhere: async () => {
+          accountCalls.push(["signOutEverywhere"]);
+          const answer = accountLeaving.everywhere;
+          if ("fails" in answer) throw answer.fails;
+          if (answer.outcome === "signedOut")
+            heldAccount.set({ ...heldAccount.overview, signedOutEverywhere: "thisMachine", sync: { state: "off" } });
+          if (answer.outcome === "removed")
+            heldAccount.set({ ...heldAccount.overview, signInRanOut: true, sync: { state: "off" } });
+          return answer;
+        },
+        accountDelete: async (login: string) => {
+          accountCalls.push(["delete", login]);
+          if (accountLeaving.deleteWaits) {
+            const signingIn = accountLeaving.deleteWaits === true;
+            if (signingIn) heldAccount.set({ ...heldAccount.overview, signingIn: true });
+            const cancelled = await new Promise<boolean>((resolve) => {
+              finishDelete = (cancelled = false) => {
+                if (!signingIn && cancelled) return;
+                finishDelete = null;
+                resolve(cancelled);
+              };
+            });
+            if (signingIn) heldAccount.set({ ...heldAccount.overview, signingIn: false });
+            if (cancelled) return { outcome: "cancelled" };
+          }
+          const answer = accountLeaving.delete;
+          if ("fails" in answer) throw answer.fails;
+          if (answer.outcome === "deleted") heldAccount.set(signedOut());
+          return answer;
+        },
+        accountExport: async (day: string) => {
+          accountCalls.push(["export", day]);
+          const name = `chord-export-${day}.zip`;
+          const written = { path: `/Users/me/Downloads/${name}`, name, bytes: accountLeaving.exportBytes };
+          if (!accountLeaving.exportWaits) return written;
+          const cancelled = await new Promise<boolean>((resolve) => {
+            finishExport = (cancelled) => {
+              finishExport = null;
+              resolve(cancelled);
+            };
+          });
+          return cancelled ? null : written;
+        },
+        accountExportCancel: async () => {
+          accountCalls.push(["exportCancel"]);
+          finishExport?.(true);
+        },
+        onAccountExportProgress: async (handler: (progress: unknown) => void) => {
+          exportProgress = handler;
+          return () => {
+            if (exportProgress === handler) exportProgress = null;
+          };
         },
         accountMachines: async () => heldAccount.machines,
         accountMachineRemove: async (id: string) => {

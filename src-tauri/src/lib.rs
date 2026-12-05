@@ -2559,6 +2559,97 @@ async fn account_sign_out(core: State<'_, Arc<Core>>) -> Result<Value, String> {
     blocking(move || value(core.account()?.sign_out()?)).await
 }
 
+/// Signs every machine on the account out, this one too.
+#[tauri::command]
+async fn account_sign_out_everywhere(core: State<'_, Arc<Core>>) -> Result<Value, String> {
+    let core = Arc::clone(&core);
+    blocking(move || value(core.account()?.sign_out_everywhere()?)).await
+}
+
+/// Deletes the account, after a sign-in through GitHub again, opened in
+/// the user's browser, shows the user is `login`.
+#[tauri::command]
+async fn account_delete(
+    app: AppHandle,
+    core: State<'_, Arc<Core>>,
+    login: String,
+) -> Result<Value, String> {
+    use tauri_plugin_opener::OpenerExt;
+    let core = Arc::clone(&core);
+    blocking(move || {
+        value(core.account()?.delete_account(&login, |link| {
+            if let Err(error) = app.opener().open_url(link, None::<&str>) {
+                eprintln!("account delete sign-in: {error}");
+            }
+        })?)
+    })
+    .await
+}
+
+/// The event an export under way tells its progress by.
+const ACCOUNT_EXPORT_PROGRESS: &str = "account_export_progress";
+
+/// The cancel of the export under way, one at a time.
+#[derive(Default)]
+struct Exporting(std::sync::Mutex<Option<chord_core::account_signin::Cancel>>);
+
+/// Writes everything the account holds into a zip in the Downloads
+/// folder, named for `day`, the window's date. Answers where it went, or
+/// null when it was cancelled.
+#[tauri::command]
+async fn account_export(
+    app: AppHandle,
+    core: State<'_, Arc<Core>>,
+    exporting: State<'_, Arc<Exporting>>,
+    day: String,
+) -> Result<Value, String> {
+    let folder = app
+        .path()
+        .download_dir()
+        .map_err(|error| error.to_string())?;
+    let cancel = chord_core::account_signin::Cancel::new();
+    {
+        let mut held = exporting.0.lock().map_err(|error| error.to_string())?;
+        if held.is_some() {
+            return Err("an export is under way".into());
+        }
+        *held = Some(cancel.clone());
+    }
+    let exporting = Arc::clone(&exporting);
+    let core = Arc::clone(&core);
+    blocking(move || {
+        let exported = core.account().and_then(|account| {
+            account.export(
+                &folder,
+                &day,
+                |progress| {
+                    let _ = app.emit(ACCOUNT_EXPORT_PROGRESS, progress);
+                },
+                &cancel,
+            )
+        });
+        if let Ok(mut held) = exporting.0.lock() {
+            *held = None;
+        }
+        value(exported?)
+    })
+    .await
+}
+
+/// Ends the export under way, which then answers null and leaves no file.
+#[tauri::command]
+async fn account_export_cancel(exporting: State<'_, Arc<Exporting>>) -> Result<(), String> {
+    if let Some(cancel) = exporting
+        .0
+        .lock()
+        .map_err(|error| error.to_string())?
+        .as_ref()
+    {
+        cancel.cancel();
+    }
+    Ok(())
+}
+
 #[tauri::command]
 async fn account_machines(core: State<'_, Arc<Core>>) -> Result<Value, String> {
     let core = Arc::clone(&core);
@@ -3203,6 +3294,7 @@ pub fn run() {
             app.manage(Arc::new(browser::Browser::default()));
             app.manage(Arc::new(browser_keys::Keys::default()));
             app.manage(Arc::new(leaving::Leaving::default()));
+            app.manage(Arc::new(Exporting::default()));
             menu::install(app)?;
             if let Some(webview_window) = app.get_webview_window("main") {
                 chrome::inset_window_controls(&webview_window.as_ref().window());
@@ -3326,6 +3418,10 @@ pub fn run() {
             account_sign_in,
             account_sign_in_cancel,
             account_sign_out,
+            account_sign_out_everywhere,
+            account_delete,
+            account_export,
+            account_export_cancel,
             account_machines,
             account_machine_remove,
             account_switch,

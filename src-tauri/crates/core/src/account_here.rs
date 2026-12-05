@@ -397,6 +397,20 @@ pub struct Overview {
     pub met: Vec<MetView>,
     pub offered_plugins: Vec<OfferedPlugin>,
     pub switches: Switches,
+    /// The account was signed out everywhere, and who did it, while the
+    /// machine has not signed in since.
+    pub signed_out_everywhere: Option<EverywhereBy>,
+    /// The address the account's own pages are at, its terms and privacy
+    /// page among them.
+    pub pages: String,
+}
+
+/// Where the account was signed out everywhere from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum EverywhereBy {
+    ThisMachine,
+    AnotherMachine,
 }
 
 impl Overview {
@@ -429,6 +443,8 @@ impl Overview {
             met: Vec::new(),
             offered_plugins: Vec::new(),
             switches: Switches::default(),
+            signed_out_everywhere: None,
+            pages: signin::configured_issuer(),
         }
     }
 }
@@ -645,6 +661,10 @@ struct Slot {
     /// The account's keys, when it has keys this machine does not hold.
     not_held: Option<Box<AccountKeys>>,
     pairs: setup::Pairs,
+    /// This machine signed every machine out in this run.
+    everywhere_here: bool,
+    /// A sign-in made to delete the account.
+    fresh: Option<leaving::Fresh>,
 }
 
 /// Where the machine stands with the account, as the keychain says.
@@ -1250,6 +1270,7 @@ impl Inner {
                     .tokens()
                     .map(|tokens| Zeroizing::new(tokens.access().to_string()))
             }),
+            only_account: None,
         };
         let signed = wiring.client.sign_in(&options, &cancel, open);
         self.slot().signing_in = None;
@@ -1283,6 +1304,7 @@ impl Inner {
             slot.answered.clear();
             slot.not_held = None;
             slot.pairs = setup::Pairs::default();
+            slot.everywhere_here = false;
             slot.runner.take()
         };
         if let Some(before) = before {
@@ -1608,6 +1630,23 @@ impl Inner {
             || ended
                 .as_ref()
                 .is_some_and(|error| Reason::of(error) == Reason::SignInRanOut);
+        let everywhere_here = self.slot().everywhere_here;
+        let stopped_by = ended.clone().or_else(|| {
+            runner.as_ref().and_then(|runner| match runner.status() {
+                Status::Stopped(error) => error,
+                _ => None,
+            })
+        });
+        let signed_out_everywhere = if everywhere_here {
+            Some(EverywhereBy::ThisMachine)
+        } else if matches!(
+            stopped_by,
+            Some(sync::Error::Api(account_api::Error::SignedOutEverywhere))
+        ) {
+            Some(EverywhereBy::AnotherMachine)
+        } else {
+            None
+        };
         let state = Folder::new(&self.home, &seen.account).peek().ok();
         let switches = state
             .as_ref()
@@ -1650,6 +1689,8 @@ impl Inner {
             met: Vec::new(),
             offered_plugins: Vec::new(),
             switches,
+            signed_out_everywhere,
+            pages: signin::configured_issuer(),
         };
         if let Some(engine) = engine {
             overview.newer_kinds = engine
@@ -1818,9 +1859,15 @@ fn read_host_name() -> String {
         .unwrap_or_else(|| "This machine".into())
 }
 
+#[path = "account_here/export.rs"]
+mod export;
+#[path = "account_here/leaving.rs"]
+mod leaving;
 #[path = "account_here/setup.rs"]
 mod setup;
 
+pub use export::{ExportProgress, ExportStage, Exported};
+pub use leaving::{Deleted, Everywhere, FRESH_FOR_MS};
 pub use setup::{
     AnswerState, AnswerView, Code, JoiningStatus, JoiningView, KeyJoin, KeyRefused, LeftOutWhy,
     NewKeyMade, PlanMachineView, RequestView, JOINING_TRIES, PAIRS_EVERY_MS,

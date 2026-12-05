@@ -21,6 +21,8 @@
   import LeaveAsk from "$lib/components/LeaveAsk.svelte";
   import JoinAccount from "$lib/components/JoinAccount.svelte";
   import AccountSetUp from "$lib/components/AccountSetUp.svelte";
+  import AccountDelete from "$lib/components/AccountDelete.svelte";
+  import { leaving } from "$lib/accountLeaving.svelte";
   import { chordAccount, joiningShown, setUpShown } from "$lib/chordAccount.svelte";
   import RefusalBanner from "$lib/components/RefusalBanner.svelte";
   import ChatsNotice from "$lib/components/ChatsNotice.svelte";
@@ -1359,6 +1361,9 @@
 {/if}
 {#if setUpShown(chordAccount.overview, Date.now())}
   <AccountSetUp />
+{/if}
+{#if leaving.deleteOpen && chordAccount.overview.signedIn}
+  <AccountDelete />
 {/if}
 <SettingsAsk />
 <AsksSaid />
