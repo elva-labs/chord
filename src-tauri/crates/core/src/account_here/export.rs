@@ -229,9 +229,7 @@ impl Inner {
                     ..HistoryQuery::default()
                 })
                 .map_err(failed)?;
-            gathered
-                .history
-                .extend(page.entries.iter().map(|entry| to_value(entry)));
+            gathered.history.extend(page.entries.iter().map(to_value));
             progress(ExportProgress {
                 stage: ExportStage::History,
                 done: gathered.history.len() as u64,
@@ -249,11 +247,9 @@ impl Inner {
                 return Ok(None);
             }
             let page = api.transcripts(after.as_deref()).map_err(failed)?;
-            gathered.transcripts.extend(
-                page.transcripts
-                    .iter()
-                    .map(|transcript| to_value(transcript)),
-            );
+            gathered
+                .transcripts
+                .extend(page.transcripts.iter().map(to_value));
             progress(ExportProgress {
                 stage: ExportStage::Transcripts,
                 done: gathered.transcripts.len() as u64,
