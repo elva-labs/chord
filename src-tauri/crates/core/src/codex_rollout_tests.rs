@@ -481,3 +481,30 @@ fn a_rollout_with_no_request_in_its_last_turn_gives_no_usage() {
     let path = rollout(&home, &[turn(0, "task_started")]);
     assert_eq!(last_turn(&path), None);
 }
+
+#[test]
+fn cache_writes_are_counted_on_top_of_the_input() {
+    let home = Scratch::new("rollout-last-turn-writes");
+    let path = rollout(
+        &home,
+        &[
+            turn(0, "task_started"),
+            line(
+                1,
+                "event_msg",
+                json!({ "type": "token_count", "info": {
+                    "total_token_usage": { "total_tokens": 1_150 },
+                    "last_token_usage": { "input_tokens": 1_000, "cached_input_tokens": 600, "cache_write_input_tokens": 50, "output_tokens": 100, "total_tokens": 1_100 },
+                } }),
+            ),
+        ],
+    );
+    assert_eq!(
+        last_turn(&path),
+        Some(json!({
+            "tokens": { "input": 400, "cacheRead": 600, "cacheWrite1h": 0, "cacheWrite5m": 50, "output": 100 },
+            "requests": 1,
+            "context": 1_100,
+        }))
+    );
+}

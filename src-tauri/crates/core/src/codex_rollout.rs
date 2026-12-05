@@ -90,12 +90,14 @@ pub fn standing(rollout: &Path) -> Option<Standing> {
 
 /// The tokens of a Codex conversation's last turn, from its rollout: summed
 /// over the requests counted since the turn started, with the context as
-/// the last request left it and how many requests the turn made. Codex's
-/// input count includes what it read from the cache, so the cache reads
-/// are taken out of it, and what it wrote to the cache is split out the
-/// same way. Codex says nothing of how long a cache write lasts, so they
-/// are counted as short ones. None when the end of the rollout holds no
-/// request of a turn.
+/// the last request left it and how many requests the turn made. Codex
+/// follows OpenAI's usage shape, where the input count includes what was
+/// read from the cache, so the cache reads are taken out of it. Nothing
+/// shows that the input count includes cache writes, so they are assumed
+/// not to be: they are counted on top, as short ones, since Codex says
+/// nothing of how long a write lasts. Only the end of the rollout is read,
+/// so a turn longer than that sums the requests inside it. None when the
+/// end of the rollout holds no request of a turn.
 pub fn last_turn(rollout: &Path) -> Option<Value> {
     let length = std::fs::metadata(rollout).ok()?.len();
     let span = Span {
@@ -135,7 +137,7 @@ pub fn last_turn(rollout: &Path) -> Option<Value> {
         let cached = read("cached_input_tokens");
         let written = read("cache_write_input_tokens");
         for (at, value) in [
-            read("input_tokens").saturating_sub(cached + written),
+            read("input_tokens").saturating_sub(cached),
             cached,
             0,
             written,

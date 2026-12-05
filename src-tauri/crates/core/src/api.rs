@@ -3533,6 +3533,45 @@ mod tests {
         );
     }
 
+    /// A turn of a Codex session in a terminal is logged with the tokens
+    /// read from its thread's rollout; a thread the index does not hold
+    /// is logged without them.
+    #[test]
+    fn a_codex_terminal_turn_is_logged_with_its_rollout_s_tokens() {
+        let home = Scratch::new("api-codex-usage-log");
+        let (codex, _) = codex_account(&home, Some(CODEX_INDEX));
+        let core = core_at(&home);
+        let logged = |session: &str, token: &str| {
+            let mut entry = serde_json::Map::new();
+            entry.insert("kind".into(), serde_json::json!("turn"));
+            core.usage_log(
+                token,
+                entry,
+                Some(UsageTranscript {
+                    agent: "codex",
+                    project: home.path(),
+                    cwd: None,
+                    session,
+                    config_dir: codex.to_str(),
+                }),
+            )
+            .unwrap();
+            let text = std::fs::read_to_string(
+                crate::usage::folder(home.path()).join(format!("{token}.jsonl")),
+            )
+            .unwrap();
+            serde_json::from_str::<serde_json::Value>(text.lines().next().unwrap()).unwrap()
+        };
+        let known = logged("thread", "known");
+        assert_eq!(known["requests"], 1);
+        assert_eq!(known["context"], 240_000);
+        assert_eq!(known["tokens"]["input"], 239_600);
+        assert_eq!(known["tokens"]["output"], 400);
+        let unknown = logged("other", "unknown");
+        assert_eq!(unknown["kind"], "turn");
+        assert!(unknown.get("tokens").is_none());
+    }
+
     /// An Antigravity CLI conversation of 240,000 tokens under the user's
     /// own home that last changed on 2026-01-02, with the record that holds
     /// its steps whole beside it. Answers the readable record.

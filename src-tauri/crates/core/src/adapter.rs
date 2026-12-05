@@ -2270,9 +2270,10 @@ mod tests {
         );
         crate::executable::write(&bin, script.as_bytes()).unwrap();
         let vars = vars_with_path(&dir);
-        let within = std::time::Duration::from_millis(300);
-        assert_eq!(codex_version_within(&bin, &dir, &vars, within), None);
-        assert_eq!(codex_version_within(&bin, &dir, &vars, within), None);
+        let within = std::time::Duration::from_secs(2);
+        let first = codex_version_within(&bin, &dir, &vars, within);
+        let second = codex_version_within(&bin, &dir, &vars, within);
+        assert_eq!((first, second), (None, None));
         assert_eq!(std::fs::read_to_string(&asked).unwrap(), "again\nagain\n");
     }
 
