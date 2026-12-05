@@ -78,3 +78,25 @@ pub fn install() {
     let ours = unsafe { std::mem::transmute::<Receive, Imp>(receive) };
     unsafe { method.set_implementation(ours) };
 }
+
+#[cfg(test)]
+mod tests {
+    /// The wrap reaches into wry's own class, so it is checked against one
+    /// wry release. A release build where the class is gone runs with frames
+    /// not held back, so moving wry fails here until the wrap is checked
+    /// again against the new release and this version is moved with it.
+    #[test]
+    fn wry_is_the_release_the_wrap_was_checked_against() {
+        let lock = include_str!("../Cargo.lock");
+        let wry = lock
+            .split("[[package]]")
+            .find(|package| package.contains("\nname = \"wry\"\n"))
+            .and_then(|package| {
+                package
+                    .lines()
+                    .find_map(|line| line.strip_prefix("version = \""))
+                    .map(|version| version.trim_end_matches('"'))
+            });
+        assert_eq!(wry, Some("0.57.3"));
+    }
+}
