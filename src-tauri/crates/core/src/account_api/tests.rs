@@ -405,13 +405,21 @@ fn the_record_calls_send_their_requests() {
     );
     assert_eq!(sent.json(), json_of(&put));
 
+    let deletion = PutRecord {
+        deleted: true,
+        ..put.clone()
+    };
     s.fake.answer(200, &written);
-    assert_eq!(s.api.delete_record("note", "s3ssion", 3).unwrap(), written);
+    assert_eq!(
+        s.api.put_record("note", "s3ssion", &deletion).unwrap(),
+        written
+    );
     let sent = s.fake.last();
     assert_eq!(
         (sent.method, sent.path()),
-        (Method::Delete, "/v1/records/note/s3ssion?if_version=3")
+        (Method::Put, "/v1/records/note/s3ssion")
     );
+    assert_eq!(sent.json()["deleted"], json!(true));
 
     let history = HistoryList {
         entries: vec![HistoryEntry {

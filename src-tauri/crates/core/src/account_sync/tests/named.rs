@@ -257,6 +257,27 @@ fn a_listing_after_the_feed_expired_finds_what_was_deleted_elsewhere() {
     b.engine.pull(T0 + 6_000).unwrap();
     a.send(json!({ "themes": {} }), T0 + 7_000);
     let dusk = a.id_of("theme", "dusk");
+    {
+        let mut locked = b.engine.folder().lock().unwrap();
+        locked.state.feed = world.server.state().feed.len() as u64 + 100;
+        locked.save().unwrap();
+    }
+    b.engine.pull(T0 + 13_000).unwrap();
+    assert!(
+        b.settings().themes.is_empty(),
+        "its sealed deletion is listed"
+    );
+    assert!(b.state().mirror("theme", &dusk).unwrap().gone);
+    assert!(b.engine.kept().unwrap().is_empty());
+}
+
+#[test]
+fn a_record_a_whole_listing_leaves_out_is_kept_here() {
+    let world = World::new();
+    let (a, b) = two(&world);
+    a.send(json!({ "themes": { "dusk": theme("Dusk") } }), T0 + 100);
+    b.engine.pull(T0 + 6_000).unwrap();
+    let dusk = a.id_of("theme", "dusk");
     world
         .server
         .state()
@@ -268,8 +289,15 @@ fn a_listing_after_the_feed_expired_finds_what_was_deleted_elsewhere() {
         locked.save().unwrap();
     }
     b.engine.pull(T0 + 13_000).unwrap();
-    assert!(b.settings().themes.is_empty(), "swept from the account");
-    assert!(b.state().mirror("theme", &dusk).unwrap().gone);
+    assert!(b.settings().themes.contains_key("dusk"), "kept here");
+    let mirror = b.state().mirror("theme", &dusk).cloned().unwrap();
+    assert!(mirror.gone && mirror.kept);
+    let kept = b.engine.kept().unwrap();
+    assert_eq!(kept.len(), 1);
+    assert_eq!(
+        (kept[0].id.as_str(), kept[0].name.as_str()),
+        (dusk.as_str(), "dusk")
+    );
 }
 
 #[test]

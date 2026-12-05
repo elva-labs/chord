@@ -462,7 +462,11 @@ fn keys_devices_records_and_the_feed() {
         .iter()
         .any(|change| matches!(change, Change::Device { .. })));
 
-    assert_eq!(first.delete_record("note", "s1", 2).unwrap().version, 3);
+    let deletion = PutRecord {
+        deleted: true,
+        ..record(b"tombstone", 2)
+    };
+    assert_eq!(first.put_record("note", "s1", &deletion).unwrap().version, 3);
     let history = first
         .history(&HistoryQuery {
             kind: Some("note"),

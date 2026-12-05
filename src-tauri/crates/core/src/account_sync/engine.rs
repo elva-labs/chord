@@ -13,7 +13,9 @@
 //! a plugin removed here is written as removed. [`Engine::flush`] writes
 //! each record whose last change is at least [`DEBOUNCE_MS`] old: the body
 //! as merged, sealed for the version the write will give it, naming the
-//! version it replaces, or a delete naming that version. A `409` is merged
+//! version it replaces, or a deletion naming that version, written as a
+//! sealed tombstone whose time is later than every time of the copy it
+//! deletes. A `409` is merged
 //! into the mirror and applied, the account's current version is taken
 //! whatever its order, and the write is made again, at most [`ATTEMPTS`]
 //! times. A record that fails to write does not hold up the others; one
@@ -39,8 +41,14 @@
 //! with this machine's own changes stamped first, so a change made on this
 //! machine is never overwritten unstamped. What this build does not take
 //! is kept in the mirror and not applied. A named record deleted on the
-//! account removes its thing here, unless this machine changed it and has
-//! not yet written the change, which then writes the record again. A thing
+//! account removes its thing here only when its tombstone opens and is
+//! later than every time this machine holds for the record, unless this
+//! machine changed it and has not yet written the change, which then
+//! writes the record again whole at new times. Any other deletion, and a
+//! record a whole listing leaves out, marks the record gone and keeps the
+//! thing here, listed by [`Engine::kept`] until the user removes it here
+//! too or writes it back. A thing made again, or changed, here while its
+//! record is gone is written whole at new times. A thing
 //! made here, not yet written, whose name meets a record made elsewhere is
 //! merged by field and listed by [`Engine::met`] for the user to be told.
 //! The style sheet and plugins are laid only while they are still what
@@ -55,15 +63,17 @@
 //! Nothing is taken in for a part whose switch is off, from the feed, a
 //! listing or a conflict.
 //!
-//! Everything read from the account is untrusted. A record that does not
-//! open, does not read as a body, is over [`MOST_BODY`], has an id that is
-//! not well formed or another than a single record's, a newer schema or an older version than the one
-//! kept is skipped and reported in a [`Skipped`], and never applied. A
-//! named record whose name does not draw its id is kept and never applied.
-//! A record of a newer schema is noted, and listed again once the build
-//! reads it; see [`Engine::catch_up`]. A deleted single record read from
-//! the feed changes nothing: its version is taken only from a conflict. A
-//! deleted named record this machine never held changes nothing either.
+//! Everything read from the account is untrusted. A record that does
+//! not open, does not read as a body, is over [`MOST_BODY`], has an id
+//! that is not well formed or another than a single record's, a newer
+//! schema or an older version than the one kept is skipped and reported
+//! in a [`Skipped`], and never applied. A named record whose name does
+//! not draw its id is kept and never applied. A record of a newer
+//! schema is noted, and listed again once the build reads it; see
+//! [`Engine::catch_up`]. A deletion is decided before the schema. A
+//! deleted single record read from the feed changes nothing: its
+//! version is taken only from a conflict. A deleted named record this
+//! machine never held changes nothing either.
 //!
 //! A record sealed under a key epoch this machine does not hold, or a
 //! feed change saying the account has new keys, stops the reading before
@@ -93,7 +103,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use serde_json::{Map, Value};
 
 use super::approval::{self, Gate};
-use super::body::{Body, Entry};
+use super::body::{Body, Entry, Stamp};
 use super::clock::Clock;
 use super::items::{self, Fields, Here, Ids, Lay, Plugin};
 use super::kinds::{self, Kind, Part, Shape, KINDS, MAIN, SCHEMA};
@@ -101,9 +111,13 @@ use super::run::stops;
 use super::state::{self, Folder, Mirror, Setup, State};
 use crate::account_api::{self, Api};
 use crate::account_crypto;
-use crate::account_crypto::envelope::{open_record, seal_record, RecordPlace};
+use crate::account_crypto::envelope::{
+    open_record, open_tombstone, seal_record, seal_tombstone, RecordPlace,
+};
 use crate::account_crypto::keyring::EpochKeys;
-use crate::account_crypto::wire::{is_valid_record_id, Change, Id, PutRecord, Record};
+use crate::account_crypto::wire::{
+    is_valid_record_id, Change, Id, PutRecord, Record, TOMBSTONE_BYTES,
+};
 use crate::account_store::{self, AccountStore};
 use crate::settings::{self, Settings};
 
@@ -111,6 +125,8 @@ use crate::settings::{self, Settings};
 pub const DEBOUNCE_MS: u64 = 2_000;
 /// The largest record body, as an envelope, written or taken in.
 pub const MOST_BODY: usize = 256 * 1024;
+/// The schema a tombstone is sealed and sent with, whatever the record's.
+pub const TOMBSTONE_SCHEMA: u32 = 1;
 /// The longest style sheet that syncs, in bytes. Its record holds it as
 /// JSON, where a quote, a backslash or a line break takes two bytes, with
 /// padding and the envelope around it, all under [`MOST_BODY`].
@@ -210,6 +226,9 @@ pub enum Error {
     NotAnswered,
     /// [`Engine::halt`] was called.
     Halted,
+    /// Nothing of that kind and id is kept here over a record gone from
+    /// the account.
+    NotKept,
     /// The machine does not hold the account's epoch 1 key, which named
     /// records' ids are drawn from.
     NoFirstKey,
@@ -245,6 +264,7 @@ impl fmt::Display for Error {
             Error::NotWaiting => f.write_str("that change no longer waits for approval"),
             Error::NotAnswered => f.write_str("that answer can no longer be taken back"),
             Error::Halted => f.write_str("syncing was stopped"),
+            Error::NotKept => f.write_str("that copy is no longer kept apart from the account"),
             Error::NoFirstKey => f.write_str("this machine does not hold the account's first key"),
             Error::StyleTooLarge => write!(
                 f,
@@ -290,6 +310,12 @@ pub enum Why {
     NewerSchema,
     /// A version below the one this machine already has.
     Older,
+    /// A deleted record whose tombstone opened to something that is not
+    /// one.
+    NotATombstone,
+    /// A deleted record whose tombstone is not later than every time this
+    /// machine holds for the record.
+    OlderTombstone,
 }
 
 /// A record read from the account and not applied.
@@ -332,8 +358,83 @@ pub(super) enum At {
 #[derive(Debug, Clone, Copy)]
 pub(super) enum Incoming<'a> {
     Body(&'a Body),
-    /// The account's record is deleted.
+    /// The account's record is deleted by a tombstone that opened, made at
+    /// this time.
+    Deleted(Stamp),
+    /// A deletion this machine acted on before, laid again.
     Gone,
+    /// The account's record is gone without a deletion this machine acts
+    /// on: one with no tombstone or one that did not open, or a record a
+    /// whole listing leaves out. The copy here is kept.
+    Unsealed,
+}
+
+impl Incoming<'_> {
+    fn is_deletion(&self) -> bool {
+        !matches!(self, Incoming::Body(_))
+    }
+}
+
+/// What a deleted record's tombstone came to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Deletion {
+    /// It opened, holding the time of the deletion.
+    Sealed(Stamp),
+    /// There was none, or it did not open: why, when it was there.
+    Unsealed(Option<Why>),
+}
+
+/// Whether a tombstone made at `t` is later than every time `mirror`
+/// holds: the copy last read and the changes not yet written alike.
+pub(super) fn later_than_held(mirror: &Mirror, t: Stamp) -> bool {
+    mirror.body.fields.values().all(|entry| t > entry.stamp)
+}
+
+/// Gives every field of `mirror`'s body a new time from `clock`, later
+/// than `after` when given, and marks each to send, so the copy is
+/// written whole and wins over any deletion it overrides.
+pub(super) fn stamp_whole(
+    mirror: &mut Mirror,
+    clock: &mut Clock,
+    device: Id,
+    now: u64,
+    after: Option<Stamp>,
+) {
+    let fields: Vec<String> = mirror.body.fields.keys().cloned().collect();
+    for field in fields {
+        let entry = mirror.body.fields[&field].clone();
+        let mut stamp = clock.stamp_over(Some(&entry), now);
+        if let Some(after) = after.filter(|after| stamp <= *after) {
+            stamp = after.next();
+        }
+        mirror
+            .body
+            .set(&field, Entry::new(entry.value.clone(), stamp, device));
+        mirror.pending.insert(field);
+    }
+    mirror.changed_at = now;
+    mirror.too_large = false;
+}
+
+/// The time to seal a deletion of `body` at: later than every entry it
+/// holds, one past an entry outside the margin.
+fn deletion_time(clock: &mut Clock, body: &Body, now: u64) -> Stamp {
+    body.fields
+        .values()
+        .map(|entry| clock.stamp_over(Some(entry), now))
+        .max()
+        .unwrap_or_else(|| clock.tick(now))
+}
+
+/// A tombstone's plaintext.
+fn tombstone_json(t: Stamp) -> Vec<u8> {
+    serde_json::to_vec(&serde_json::json!({ "t": t.to_string() })).unwrap_or_default()
+}
+
+/// The time a tombstone's plaintext holds, none when it is not one.
+fn read_tombstone(json: &[u8]) -> Option<Stamp> {
+    let value: Value = serde_json::from_slice(json).ok()?;
+    Stamp::parse(value.as_object()?.get("t")?.as_str()?)
 }
 
 /// The record sync of one account on this machine.
@@ -505,6 +606,19 @@ fn stamp_record(
     if !every && !changed_here && !mirror.deleting {
         return false;
     }
+    // A thing changed or made again here while its record is gone from
+    // the account is written whole at new times, later than any deletion.
+    let every = every || (mirror.gone && changed_here);
+    if every {
+        fields.extend(
+            mirror
+                .body
+                .fields
+                .keys()
+                .filter(|field| items::owns(kind, field) && kind.shape != Shape::Plugins)
+                .cloned(),
+        );
+    }
     if kind.approval {
         // A plugin approval is pinned to what is turned on, never to the
         // whole list, so a change here leaves none standing.
@@ -585,11 +699,23 @@ fn merge_in(
     incoming: Incoming<'_>,
     here: &Here,
     ids: &Ids,
+    device: Id,
     now: u64,
 ) -> Decided {
+    let nothing = Decided {
+        change: Value::Object(Map::new()),
+        other: None,
+        fields: Vec::new(),
+        whole: false,
+        gate: None,
+    };
     let mirror = state.mirror_mut(kind.kind, id);
     let local_wins = !mirror.pending.is_empty() || mirror.deleting;
     let made_here = kind.named() && mirror.version == 0 && !mirror.pending.is_empty();
+    let incoming = match incoming {
+        Incoming::Deleted(t) if !later_than_held(mirror, t) => Incoming::Unsealed,
+        incoming => incoming,
+    };
     match incoming {
         Incoming::Body(body) => {
             if made_here {
@@ -602,6 +728,7 @@ fn merge_in(
             mirror.body.merge(body);
             mirror.version = version;
             mirror.gone = false;
+            mirror.kept = false;
             let kept = &mirror.body;
             mirror.pending.retain(|field| {
                 let sent = body.fields.get(field);
@@ -612,6 +739,24 @@ fn merge_in(
                 })
             });
         }
+        Incoming::Deleted(t) => {
+            mirror.version = version;
+            mirror.gone = true;
+            mirror.kept = false;
+            let again = local_wins && !mirror.deleting;
+            if !local_wins {
+                mirror.body = Body::default();
+            }
+            state.clock.observe(t, now);
+            if again {
+                // Written again whole, later than the deletion it
+                // overrides.
+                let State { clock, records, .. } = state;
+                if let Some(mirror) = records.get_mut(kind.kind).and_then(|m| m.get_mut(id)) {
+                    stamp_whole(mirror, clock, device, now, Some(t));
+                }
+            }
+        }
         Incoming::Gone => {
             mirror.version = version;
             mirror.gone = true;
@@ -619,14 +764,32 @@ fn merge_in(
                 mirror.body = Body::default();
             }
         }
+        Incoming::Unsealed => {
+            mirror.version = version;
+            mirror.gone = true;
+            let removed_here = mirror.deleting;
+            let body = mirror.body.clone();
+            let item = items::items(kind, here, ids).and_then(|items| items.get(id).cloned());
+            let name = item
+                .as_ref()
+                .and_then(|item| items::name_of(kind, item))
+                .or_else(|| {
+                    items::winning(kind, id, &body, ids)
+                        .and_then(|item| items::name_of(kind, &item))
+                });
+            match (item, removed_here) {
+                (Some(_), false) => {
+                    state.mirror_mut(kind.kind, id).kept = true;
+                    state.keep_copy(kind.kind, id, name.unwrap_or_default(), now);
+                }
+                _ => state.mirror_mut(kind.kind, id).kept = false,
+            }
+            return nothing;
+        }
     }
-    let nothing = Decided {
-        change: Value::Object(Map::new()),
-        other: None,
-        fields: Vec::new(),
-        whole: false,
-        gate: None,
-    };
+    if matches!(incoming, Incoming::Body(_) | Incoming::Deleted(_)) {
+        state.forget_copy(kind.kind, id);
+    }
     if let Shape::Fields(fields) = kind.shape {
         let (change, laid) = merge_fields(state.mirror_mut(kind.kind, id), fields, &here.settings);
         return Decided {
@@ -1221,29 +1384,65 @@ impl Engine {
             let keys = self.keys_for_writing()?;
             if deleting {
                 if version == 0 || gone {
-                    // Never written, or deleted already.
+                    // Never written, or gone from the account already.
                     let mut locked = self.folder.lock()?;
                     let mirror = locked.state.mirror_mut(kind.kind, id);
                     mirror.deleting = false;
+                    mirror.kept = false;
                     mirror.body = Body::default();
                     if mirror.version == 0 {
                         if let Some(mirrors) = locked.state.records.get_mut(kind.kind) {
                             mirrors.remove(id);
                         }
                     }
+                    locked.state.forget_copy(kind.kind, id);
                     locked.save()?;
                     return Ok(false);
                 }
-                match self.api.delete_record(kind.kind, id, version) {
-                    Ok(_) => {
+                let Some(next) = version.checked_add(1) else {
+                    self.take_current(kind, id, None, now)?;
+                    continue;
+                };
+                let t = {
+                    let mut locked = self.folder.lock()?;
+                    let t = deletion_time(&mut locked.state.clock, &body, now);
+                    locked.save()?;
+                    t
+                };
+                let place = RecordPlace {
+                    account: &self.account,
+                    kind: kind.kind,
+                    id,
+                    version: next,
+                    schema: TOMBSTONE_SCHEMA,
+                };
+                let sealed = seal_tombstone(&keys, &place, &tombstone_json(t))
+                    .map_err(|_| Error::TooLarge(kind.kind))?;
+                let put = PutRecord {
+                    if_version: version,
+                    schema: TOMBSTONE_SCHEMA,
+                    body: sealed.into(),
+                    deleted: true,
+                };
+                match self.api.put_record(kind.kind, id, &put) {
+                    Ok(written) => {
                         let mut locked = self.folder.lock()?;
                         let mirror = locked.state.mirror_mut(kind.kind, id);
-                        mirror.version = version.saturating_add(1);
                         mirror.deleting = false;
                         mirror.gone = true;
-                        mirror.body = Body::default();
+                        mirror.kept = false;
+                        mirror.version = written.version;
+                        // An answer other than the version after the one
+                        // named says this write laid no deletion: the
+                        // record was gone already, without one this
+                        // machine sealed.
+                        let laid = written.version == next;
+                        if laid {
+                            mirror.body = Body::default();
+                        }
+                        locked.state.forget_copy(kind.kind, id);
                         locked.save()?;
-                        return Ok(true);
+                        return Ok(laid);
                     }
                     Err(account_api::Error::Conflict { current }) => {
                         let current = current.map(|current| current.into_record());
@@ -1256,6 +1455,8 @@ impl Engine {
                         let mirror = locked.state.mirror_mut(kind.kind, id);
                         mirror.deleting = false;
                         mirror.gone = true;
+                        mirror.kept = false;
+                        locked.state.forget_copy(kind.kind, id);
                         locked.save()?;
                         return Ok(false);
                     }
@@ -1302,6 +1503,7 @@ impl Engine {
                     let mirror = locked.state.mirror_mut(kind.kind, id);
                     mirror.version = next;
                     mirror.gone = false;
+                    mirror.kept = false;
                     let kept = &mirror.body;
                     mirror.pending.retain(|field| {
                         let sent = body.fields.get(field);
@@ -1311,6 +1513,7 @@ impl Engine {
                                 .is_some_and(|kept| kept.same_write(sent))
                         })
                     });
+                    locked.state.forget_copy(kind.kind, id);
                     locked.save()?;
                     return Ok(true);
                 }
@@ -1381,10 +1584,23 @@ impl Engine {
                 }
             }
             None => {
+                // The record is made again: its copy is written whole at
+                // new times, so no earlier deletion is later than it.
+                let device = self.this_device()?;
                 let mut locked = self.folder.lock()?;
-                let mirror = locked.state.mirror_mut(kind.kind, id);
+                let State { clock, records, .. } = &mut locked.state;
+                let mirror = records
+                    .entry(kind.kind.to_string())
+                    .or_default()
+                    .entry(id.to_string())
+                    .or_default();
                 mirror.version = 0;
                 mirror.gone = false;
+                mirror.kept = false;
+                if kind.named() && !mirror.deleting {
+                    stamp_whole(mirror, clock, device, now, None);
+                }
+                locked.state.forget_copy(kind.kind, id);
                 locked.save()?;
             }
         }
@@ -1413,20 +1629,23 @@ impl Engine {
         if (!kind.named() && record.id != MAIN) || !is_valid_record_id(&record.id) {
             return skipped(Why::WrongId);
         }
-        if record.schema > SCHEMA {
-            self.passed_over(kind.kind, &record.id, record.schema)?;
-            return skipped(Why::NewerSchema);
-        }
         let at = if current {
             At::Current(record.version)
         } else {
             At::Read(record.version)
         };
+        // A deletion is decided before the schema: its tombstone's form
+        // goes by its label, never by the record's schema.
         let envelope = match &record.body {
             Some(body) if !record.deleted => body,
             _ if kind.named() => {
-                return match self.apply(kind, &record.id, at, Incoming::Gone, true, now)? {
-                    Some(applied) => Ok(Taken::Applied(applied)),
+                let deletion = self.deletion(kind, &record)?;
+                let (incoming, why) = self.weigh(kind, &record.id, deletion)?;
+                return match self.apply(kind, &record.id, at, incoming, true, now)? {
+                    Some(applied) => match why {
+                        Some(why) => skipped(why),
+                        None => Ok(Taken::Applied(applied)),
+                    },
                     None => skipped(Why::Older),
                 };
             }
@@ -1441,6 +1660,10 @@ impl Engine {
                 return Ok(Taken::Applied(false));
             }
         };
+        if record.schema > SCHEMA {
+            self.passed_over(kind.kind, &record.id, record.schema)?;
+            return skipped(Why::NewerSchema);
+        }
         if envelope.as_slice().len() > MOST_BODY {
             return skipped(Why::TooLarge);
         }
@@ -1466,6 +1689,61 @@ impl Engine {
             Some(applied) => Ok(Taken::Applied(applied)),
             None => skipped(Why::Older),
         }
+    }
+
+    /// What a deleted record's tombstone comes to: the time it holds when
+    /// it opens for the record's place as stored and reads as one. One
+    /// sealed under an epoch this machine does not hold is
+    /// [`Error::NewKeys`].
+    fn deletion(&self, kind: &Kind, record: &Record) -> Result<Deletion, Error> {
+        let Some(envelope) = record.body.as_ref().filter(|_| record.deleted) else {
+            return Ok(Deletion::Unsealed(None));
+        };
+        if envelope.as_slice().len() > TOMBSTONE_BYTES {
+            return Ok(Deletion::Unsealed(Some(Why::TooLarge)));
+        }
+        let (_, keys) = self.keys()?;
+        let place = RecordPlace {
+            account: &self.account,
+            kind: kind.kind,
+            id: &record.id,
+            version: record.version,
+            schema: record.schema,
+        };
+        match open_tombstone(&keys, &place, envelope.as_slice()) {
+            Ok(json) => Ok(match read_tombstone(&json) {
+                Some(t) => Deletion::Sealed(t),
+                None => Deletion::Unsealed(Some(Why::NotATombstone)),
+            }),
+            Err(account_crypto::Error::UnknownEpoch(epoch)) => Err(self.wants_keys(epoch)?),
+            Err(_) => Ok(Deletion::Unsealed(Some(Why::DoesNotOpen))),
+        }
+    }
+
+    /// What a deletion of `kind`'s record `id` is taken in as, with why it
+    /// is not acted on when it is not: a tombstone that opened is acted
+    /// on only when it is later than every time this machine holds for
+    /// the record.
+    fn weigh(
+        &self,
+        kind: &Kind,
+        id: &str,
+        deletion: Deletion,
+    ) -> Result<(Incoming<'static>, Option<Why>), Error> {
+        Ok(match deletion {
+            Deletion::Sealed(t) => {
+                let state = self.folder.peek()?;
+                let held = state
+                    .mirror(kind.kind, id)
+                    .is_none_or(|mirror| later_than_held(mirror, t));
+                if held {
+                    (Incoming::Deleted(t), None)
+                } else {
+                    (Incoming::Unsealed, Some(Why::OlderTombstone))
+                }
+            }
+            Deletion::Unsealed(why) => (Incoming::Unsealed, why),
+        })
     }
 
     /// Notes that the account has keys of `epoch`, and answers the error
@@ -1500,18 +1778,24 @@ impl Engine {
         let mirror = locked.state.mirror(kind.kind, id);
         let kept = mirror.map_or(0, |mirror| mirror.version);
         let gone_kept = mirror.is_some_and(|mirror| mirror.gone);
-        let is_gone = matches!(incoming, Incoming::Gone);
+        let copy_kept = mirror.is_some_and(|mirror| mirror.gone && mirror.kept);
+        let is_gone = incoming.is_deletion();
         if is_gone && mirror.is_none() {
             // A deleted record this machine never held changes nothing.
             return Ok(Some(false));
         }
+        // A body at the version kept is nothing new, unless the copy here
+        // is kept over a record found gone: a body that opens says the
+        // record is live.
+        let same = if is_gone { gone_kept } else { !copy_kept };
         let (version, incoming) = match at {
             At::Read(version) if version < kept => return Ok(None),
-            At::Read(version) if version == kept && kept != 0 && (!is_gone || gone_kept) => {
+            At::Read(version) if version == kept && kept != 0 && same => {
                 return Ok(Some(false));
             }
             At::Read(version) | At::Current(version) => (version, incoming),
             At::Kept if mirror.is_none() => return Ok(Some(false)),
+            At::Kept if copy_kept => (kept, Incoming::Unsealed),
             At::Kept if gone_kept => (kept, Incoming::Gone),
             At::Kept => (kept, incoming),
         };
@@ -1541,7 +1825,9 @@ impl Engine {
                 if stamp_first {
                     self::stamp(&mut state, &here, &ids, device, now, &|_, _| false);
                 }
-                let decided = merge_in(&mut state, kind, id, version, incoming, &here, &ids, now);
+                let decided = merge_in(
+                    &mut state, kind, id, version, incoming, &here, &ids, device, now,
+                );
                 let change = decided.change.clone();
                 merged = Some((state, decided));
                 Ok(change)
@@ -1573,6 +1859,8 @@ impl Engine {
         // a change made here meanwhile is stamped as one.
         if let Some(gate) = &decided.gate {
             approval::settle(&locked, kind, id, mirror, gate, laid)?;
+        } else if mirror.gone && mirror.kept {
+            locked.drop_pending(kind.kind, id)?;
         }
         locked.state = state;
         approval::prune(&locked, &ids, &after)?;
@@ -1720,19 +2008,30 @@ impl Engine {
                         continue;
                     }
                     match self.open(kind, &record)? {
-                        Ok(Some(body)) => {
+                        Opened::Live(body) => {
                             listing.order.push((kind, record.id.clone()));
                             listing
                                 .records
                                 .insert((kind.kind, record.id.clone()), (record, body));
                         }
-                        Ok(None) => {
+                        Opened::Deleted(deletion) => {
                             listing.seen.insert((kind.kind, record.id.clone()));
-                            if kind.named() {
-                                listing.gone.push((kind, record.id.clone(), record.version));
+                            if !kind.named() {
+                                continue;
                             }
+                            if let Deletion::Unsealed(Some(why)) = deletion {
+                                skipped.push(Skipped {
+                                    kind: record.kind.clone(),
+                                    id: record.id.clone(),
+                                    version: record.version,
+                                    why,
+                                });
+                            }
+                            listing
+                                .gone
+                                .push((kind, record.id.clone(), record.version, deletion));
                         }
-                        Err(why) => {
+                        Opened::Skip(why) => {
                             listing.seen.insert((kind.kind, record.id.clone()));
                             skipped.push(Skipped {
                                 kind: record.kind.clone(),
@@ -1764,22 +2063,23 @@ impl Engine {
         Ok(listing)
     }
 
-    /// The body of a live record, none for a deleted one, or why it is
-    /// skipped. A record of a newer schema is noted; one sealed under an
-    /// epoch the machine does not hold is [`Error::NewKeys`].
+    /// The body of a live record, what a deleted one's tombstone comes to,
+    /// or why it is skipped. A deletion is decided before the schema. A
+    /// record of a newer schema is noted; one sealed under an epoch the
+    /// machine does not hold is [`Error::NewKeys`].
     fn open(&self, kind: &Kind, record: &Record) -> Result<Opened, Error> {
         if (!kind.named() && record.id != MAIN) || !is_valid_record_id(&record.id) {
-            return Ok(Err(Why::WrongId));
-        }
-        if record.schema > SCHEMA {
-            self.passed_over(kind.kind, &record.id, record.schema)?;
-            return Ok(Err(Why::NewerSchema));
+            return Ok(Opened::Skip(Why::WrongId));
         }
         let Some(envelope) = record.body.as_ref().filter(|_| !record.deleted) else {
-            return Ok(Ok(None));
+            return Ok(Opened::Deleted(self.deletion(kind, record)?));
         };
+        if record.schema > SCHEMA {
+            self.passed_over(kind.kind, &record.id, record.schema)?;
+            return Ok(Opened::Skip(Why::NewerSchema));
+        }
         if envelope.as_slice().len() > MOST_BODY {
-            return Ok(Err(Why::TooLarge));
+            return Ok(Opened::Skip(Why::TooLarge));
         }
         let (_, keys) = self.keys()?;
         let place = RecordPlace {
@@ -1794,9 +2094,12 @@ impl Engine {
             Err(account_crypto::Error::UnknownEpoch(epoch)) => {
                 return Err(self.wants_keys(epoch)?);
             }
-            Err(_) => return Ok(Err(Why::DoesNotOpen)),
+            Err(_) => return Ok(Opened::Skip(Why::DoesNotOpen)),
         };
-        Ok(Body::read(&json).map(Some).map_err(|_| Why::NotABody))
+        Ok(match Body::read(&json) {
+            Ok(body) => Opened::Live(body),
+            Err(_) => Opened::Skip(Why::NotABody),
+        })
     }
 
     /// Lists the records of `parts` again and merges each in by time.
@@ -1820,8 +2123,8 @@ impl Engine {
     }
 
     /// Merges a listing in by time. A named record this machine had from
-    /// the account that a whole listing of its kind leaves out was deleted
-    /// there.
+    /// the account that a whole listing of its kind leaves out is gone
+    /// from the account, and its copy here is kept.
     pub(super) fn merge_listing(
         &self,
         listing: &Listing,
@@ -1845,14 +2148,23 @@ impl Engine {
                 let listed = listing.records.contains_key(&(kind.kind, id.clone()))
                     || listing.seen.contains(&(kind.kind, id.clone()));
                 if !listed && mirror.version > 0 && !mirror.gone {
-                    gone.push((kind, id.clone(), mirror.version));
+                    gone.push((kind, id.clone(), mirror.version, Deletion::Unsealed(None)));
                 }
             }
         }
-        for (kind, id, version) in gone {
+        for (kind, id, version, deletion) in gone {
             let at = At::Read(version);
-            if let Some(applied) = self.apply(kind, &id, at, Incoming::Gone, true, now)? {
+            let (incoming, why) = self.weigh(kind, &id, deletion)?;
+            if let Some(applied) = self.apply(kind, &id, at, incoming, true, now)? {
                 self.note(Taken::Applied(applied), kind, pulled);
+                if why == Some(Why::OlderTombstone) {
+                    pulled.skipped.push(Skipped {
+                        kind: kind.kind.to_string(),
+                        id: id.clone(),
+                        version,
+                        why: Why::OlderTombstone,
+                    });
+                }
             }
         }
         Ok(())
@@ -1869,6 +2181,9 @@ impl Engine {
             let mut locked = self.folder.lock()?;
             if locked.state.setup != Setup::Done {
                 return Ok(pulled);
+            }
+            if !locked.state.deletions_checked {
+                self.keep_gone_copies(&mut locked, now)?;
             }
             let readable: Vec<&'static Kind> =
                 KINDS
@@ -1959,6 +2274,123 @@ impl Engine {
             .collect())
     }
 
+    /// Once, for records found gone before this machine checked the
+    /// deletions it acts on: a thing still here whose record is gone is
+    /// kept, as for a deletion without a tombstone, and nothing waits for
+    /// approval to remove it. A record gone whose thing is gone here too
+    /// stays as it is.
+    fn keep_gone_copies(&self, locked: &mut state::Locked, now: u64) -> Result<(), Error> {
+        let here = self.here()?;
+        let ids = self.ids()?;
+        let mut found = Vec::new();
+        for kind in KINDS.iter().filter(|kind| kind.named()) {
+            let Some(items) = items::items(kind, &here, &ids) else {
+                continue;
+            };
+            for (id, mirror) in locked.state.records.get(kind.kind).into_iter().flatten() {
+                if !mirror.gone || mirror.kept || mirror.deleting {
+                    continue;
+                }
+                if let Some(item) = items.get(id) {
+                    found.push((kind, id.clone(), items::name_of(kind, item)));
+                }
+            }
+        }
+        for (kind, id, name) in found {
+            locked.state.mirror_mut(kind.kind, &id).kept = true;
+            locked
+                .state
+                .keep_copy(kind.kind, &id, name.unwrap_or_default(), now);
+            locked.drop_pending(kind.kind, &id)?;
+        }
+        locked.state.deletions_checked = true;
+        locked.save()?;
+        Ok(())
+    }
+
+    /// The things kept here whose records are gone from the account
+    /// without a deletion this machine acts on, in the parts whose switch
+    /// is on, until the user removes them here or writes them back.
+    pub fn kept(&self) -> Result<Vec<state::KeptCopy>, Error> {
+        let state = self.folder.peek()?;
+        Ok(state
+            .kept
+            .iter()
+            .filter(|kept| {
+                kinds::find(&kept.kind).is_some_and(|kind| switched_on(&state, kind.part))
+                    && state
+                        .mirror(&kept.kind, &kept.id)
+                        .is_some_and(|mirror| mirror.gone && mirror.kept)
+            })
+            .cloned()
+            .collect())
+    }
+
+    /// The kind and mirror of a thing kept here, for an answer to it.
+    fn kept_one(state: &State, kind: &str, id: &str) -> Result<&'static Kind, Error> {
+        let kind = kinds::find(kind).ok_or(Error::NotKept)?;
+        let kept = state
+            .mirror(kind.kind, id)
+            .is_some_and(|mirror| mirror.gone && mirror.kept);
+        if !kept || state.setup != Setup::Done || !switched_on(state, kind.part) {
+            return Err(Error::NotKept);
+        }
+        Ok(kind)
+    }
+
+    /// Writes a thing kept here back to the account: every field at a new
+    /// time, so the record is live again at the next write, also over
+    /// a deletion it overrides.
+    pub fn write_back(&self, kind: &str, id: &str, now: u64) -> Result<(), Error> {
+        let device = self.this_device()?;
+        let mut locked = self.folder.lock()?;
+        let kind = Self::kept_one(&locked.state, kind, id)?;
+        let State { clock, records, .. } = &mut locked.state;
+        if let Some(mirror) = records.get_mut(kind.kind).and_then(|m| m.get_mut(id)) {
+            stamp_whole(mirror, clock, device, now, None);
+        }
+        locked.state.forget_copy(kind.kind, id);
+        locked.save()?;
+        Ok(())
+    }
+
+    /// Removes a thing kept here from this machine too, as a removal made
+    /// here. Nothing is sent, since the account's record is gone already.
+    pub fn remove_kept(&self, kind: &str, id: &str, now: u64) -> Result<(), Error> {
+        let kind = Self::kept_one(&self.folder.peek()?, kind, id)?;
+        let ids = self.ids()?;
+        let style = self.local.style().ok();
+        let plugins = self.local.plugins();
+        let mut other = None;
+        self.local
+            .update(&mut |current, stored| {
+                let here = Here {
+                    settings: current.clone(),
+                    stored,
+                    style: style.clone(),
+                    plugins: plugins.clone(),
+                };
+                match items::lay(kind, &here, &ids, id, None)? {
+                    Some(Lay::Settings(change)) => Ok(change),
+                    laid => {
+                        other = laid;
+                        Ok(Value::Object(Map::new()))
+                    }
+                }
+            })
+            .map_err(Error::Settings)?;
+        if let Some(other) = &other {
+            if !self.lay_other(other, style.as_deref(), plugins.as_deref()) {
+                return Err(Error::Settings("the thing changed here meanwhile".into()));
+            }
+        }
+        self.note_local(now)?;
+        let mut locked = self.folder.lock()?;
+        locked.state.forget_copy(kind.kind, id);
+        locked.save()?;
+        Ok(())
+    }
+
     /// The names made on this machine and on another apart whose records
     /// met and were merged by field, until [`dismiss_met`](Self::dismiss_met).
     pub fn met(&self) -> Result<Vec<state::Met>, Error> {
@@ -2024,8 +2456,12 @@ pub(super) fn parts_on(state: &State) -> Vec<Part> {
         .collect()
 }
 
-/// A live record's body, none for a deleted one, or why it is skipped.
-type Opened = Result<Option<Body>, Why>;
+/// What a record listed comes to.
+enum Opened {
+    Live(Body),
+    Deleted(Deletion),
+    Skip(Why),
+}
 
 /// The account's records of some kinds, with their bodies.
 #[derive(Default)]
@@ -2035,8 +2471,9 @@ pub(super) struct Listing {
     /// The live records in the order listed: kind by kind as [`KINDS`]
     /// has them.
     pub(super) order: Vec<(&'static Kind, String)>,
-    /// Deleted named records, with their versions.
-    pub(super) gone: Vec<(&'static Kind, String, u64)>,
+    /// Deleted named records, with their versions and what their
+    /// tombstones came to.
+    pub(super) gone: Vec<(&'static Kind, String, u64, Deletion)>,
     /// Records listed that are not live or did not open.
     pub(super) seen: BTreeSet<(&'static str, String)>,
     /// The kinds listed to the end.
