@@ -17,7 +17,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use crate::adapter::Harness;
+use crate::adapter::Description;
 use crate::going_on::GoingOn;
 use crate::integrated::{Back, History, Point, Points};
 use crate::rewind::Held;
@@ -46,7 +46,7 @@ pub(crate) fn cannot_go_back(agent: &str) -> String {
 /// belongs to one harness.
 pub struct RecordsCtx<'a> {
     /// The harness whose records they are.
-    pub harness: &'static Harness,
+    pub harness: &'static Description,
     /// The user's home.
     pub home: &'a Path,
     /// The harness's directory under the account the call names: the
@@ -67,7 +67,7 @@ impl<'a> RecordsCtx<'a> {
     /// The context for `harness` under the account whose directory for it
     /// is `config_dir`, or the harness's own.
     pub fn new(
-        harness: &'static Harness,
+        harness: &'static Description,
         home: &'a Path,
         config_dir: Option<&str>,
         vars: &'a HashMap<String, String>,
@@ -619,7 +619,7 @@ mod tests {
         "/elsewhere/dir"
     };
 
-    fn vars(harness: &'static Harness, value: Option<&str>) -> HashMap<String, String> {
+    fn vars(harness: &'static Description, value: Option<&str>) -> HashMap<String, String> {
         value
             .map(|value| (harness.dir_var.to_string(), value.to_string()))
             .into_iter()
@@ -627,7 +627,7 @@ mod tests {
     }
 
     fn context<'a>(
-        harness: &'static Harness,
+        harness: &'static Description,
         config_dir: Option<&str>,
         vars: &'a HashMap<String, String>,
         held: &'a Held,

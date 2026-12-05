@@ -40,7 +40,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::account::Dirs;
-use crate::adapter::Harness;
+use crate::adapter::Description;
 use crate::events::{self, Sink};
 use crate::styles::{self, Styles, USER_STYLES_CHANGED};
 use crate::workflow::{self, Workflows};
@@ -320,7 +320,7 @@ const LONGEST_CHOSEN: usize = 100;
 /// chose, as the file holds it: a mode its harness keeps, under its own
 /// id. A mode or an agent not described is not known well enough to begin
 /// in.
-fn carried_over(harnesses: &[Harness], agent: &str, mode: &str) -> bool {
+fn carried_over(harnesses: &[Description], agent: &str, mode: &str) -> bool {
     harnesses
         .iter()
         .find(|harness| harness.id == agent)
@@ -335,7 +335,7 @@ fn last_chosen(value: &Value) -> Result<BTreeMap<String, Chosen>, String> {
 
 /// The choices a value holds for the harnesses described.
 fn last_chosen_among(
-    harnesses: &[Harness],
+    harnesses: &[Description],
     value: &Value,
 ) -> Result<BTreeMap<String, Chosen>, String> {
     const SHAPE: &str =

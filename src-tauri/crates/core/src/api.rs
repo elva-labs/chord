@@ -592,7 +592,7 @@ impl Core {
 
     /// The harnesses this machine drives, described as its own settings
     /// have them stand: the list a window, local or remote, is given.
-    pub fn harnesses(&self) -> Vec<adapter::Harness> {
+    pub fn harnesses(&self) -> Vec<adapter::Description> {
         adapter::harnesses_at(self.home())
     }
 
@@ -1007,7 +1007,7 @@ impl Core {
         // moves, so none is made or given for it.
         let config_dir = config_dir
             .filter(|dir| !dir.trim().is_empty())
-            .filter(|_| adapter.harness().takes_account_dir());
+            .filter(|_| adapter.describe().takes_account_dir());
         let model = model.filter(|model| !model.trim().is_empty());
         let mut extras = adapter.extras(&adapter::ExtrasCtx {
             home: self.home.as_deref(),
@@ -1039,7 +1039,7 @@ impl Core {
                 && protocol.trusted(home, expanded.as_deref(), vars, project)
                 && !self.trusted_beneath_chats(protocol, expanded.as_deref(), vars, project)
             {
-                return Err(beneath_chats(project, adapter.harness().product));
+                return Err(beneath_chats(project, adapter.describe().product));
             }
         }
         // A session that follows a workflow hands its work out with the
@@ -1400,7 +1400,7 @@ impl Core {
                     "{}: {} has not been trusted in {} yet",
                     crate::integrated::UNTRUSTED,
                     project.display(),
-                    adapter.harness().product
+                    adapter.describe().product
                 ));
             }
         }
@@ -1826,7 +1826,7 @@ impl Core {
             .map(|dir| account::expand(home, dir));
         self.sign_ins.run(
             id,
-            adapter.harness(),
+            adapter.describe(),
             dir.as_deref(),
             home,
             &env::environment().vars,
@@ -2031,7 +2031,7 @@ impl Core {
             .filter_map(|adapter| {
                 let agents = adapter.agents()?;
                 let given = account.of(adapter.id());
-                let dir = account::harness_dir(adapter.harness(), home, given, vars);
+                let dir = account::harness_dir(adapter.describe(), home, given, vars);
                 Some(agents.installed(home, project, &dir))
             })
             .flatten()
@@ -2088,7 +2088,7 @@ impl Core {
         let records = adapter.records()?;
         let vars = vars();
         let ctx =
-            crate::records::RecordsCtx::new(adapter.harness(), home, config_dir, vars, &self.held);
+            crate::records::RecordsCtx::new(adapter.describe(), home, config_dir, vars, &self.held);
         Some((records, ctx))
     }
 
@@ -2505,7 +2505,7 @@ impl Core {
         let home = self.home.as_deref()?;
         let adapter = adapter_for(agent).filter(|adapter| adapter.limits().is_some())?;
         Some(account::harness_dir(
-            adapter.harness(),
+            adapter.describe(),
             home,
             config_dir,
             vars,
@@ -5795,7 +5795,7 @@ mod tests {
     /// fixed title and a fixed history, and which sees the directory of the
     /// account the call names.
     struct Fixed;
-    static FIXED_HARNESS: adapter::Harness = adapter::Harness {
+    static FIXED_HARNESS: adapter::Description = adapter::Description {
         id: "fixed",
         product: "Fixed",
         name: "Fixed",
@@ -5816,8 +5816,8 @@ mod tests {
     };
     static FIXED: Fixed = Fixed;
 
-    impl adapter::AgentAdapter for Fixed {
-        fn harness(&self) -> &'static adapter::Harness {
+    impl adapter::Harness for Fixed {
+        fn describe(&self) -> &'static adapter::Description {
             &FIXED_HARNESS
         }
         fn detect(&self, _vars: &HashMap<String, String>) -> Option<PathBuf> {
@@ -5963,14 +5963,14 @@ mod tests {
 
     /// The same harness with no records of its own.
     struct Unrecorded;
-    static UNRECORDED_HARNESS: adapter::Harness = adapter::Harness {
+    static UNRECORDED_HARNESS: adapter::Description = adapter::Description {
         id: "unrecorded",
         ..FIXED_HARNESS
     };
     static UNRECORDED: Unrecorded = Unrecorded;
 
-    impl adapter::AgentAdapter for Unrecorded {
-        fn harness(&self) -> &'static adapter::Harness {
+    impl adapter::Harness for Unrecorded {
+        fn describe(&self) -> &'static adapter::Description {
             &UNRECORDED_HARNESS
         }
         fn detect(&self, _vars: &HashMap<String, String>) -> Option<PathBuf> {
@@ -6208,13 +6208,13 @@ mod tests {
     #[test]
     fn an_added_adapter_is_listed_after_the_others_and_never_in_place_of_one() {
         struct Shadow;
-        static SHADOW_HARNESS: adapter::Harness = adapter::Harness {
+        static SHADOW_HARNESS: adapter::Description = adapter::Description {
             id: "claude-code",
             ..FIXED_HARNESS
         };
         static SHADOW: Shadow = Shadow;
-        impl adapter::AgentAdapter for Shadow {
-            fn harness(&self) -> &'static adapter::Harness {
+        impl adapter::Harness for Shadow {
+            fn describe(&self) -> &'static adapter::Description {
                 &SHADOW_HARNESS
             }
             fn detect(&self, _vars: &HashMap<String, String>) -> Option<PathBuf> {
@@ -6236,7 +6236,7 @@ mod tests {
         assert_eq!(
             adapter::adapter_for("claude-code")
                 .unwrap()
-                .harness()
+                .describe()
                 .product,
             "Claude Code"
         );
@@ -6487,7 +6487,7 @@ mod tests {
     /// A harness Chord does not drive whose adapter reads its limits, each
     /// read answering with the account's directory as its plan.
     struct Metered;
-    static METERED_HARNESS: adapter::Harness = adapter::Harness {
+    static METERED_HARNESS: adapter::Description = adapter::Description {
         id: "metered",
         product: "Metered",
         name: "Metered",
@@ -6498,8 +6498,8 @@ mod tests {
     };
     static METERED: Metered = Metered;
 
-    impl adapter::AgentAdapter for Metered {
-        fn harness(&self) -> &'static adapter::Harness {
+    impl adapter::Harness for Metered {
+        fn describe(&self) -> &'static adapter::Description {
             &METERED_HARNESS
         }
         fn detect(&self, _vars: &HashMap<String, String>) -> Option<PathBuf> {
@@ -6539,7 +6539,7 @@ mod tests {
     /// A harness whose limits read would start a sign-in, as Antigravity
     /// CLI's does, counting each read.
     struct Signing;
-    static SIGNING_HARNESS: adapter::Harness = adapter::Harness {
+    static SIGNING_HARNESS: adapter::Description = adapter::Description {
         id: "signing",
         product: "Signing",
         name: "Signing",
@@ -6551,8 +6551,8 @@ mod tests {
     static SIGNING: Signing = Signing;
     static SIGNING_READS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-    impl adapter::AgentAdapter for Signing {
-        fn harness(&self) -> &'static adapter::Harness {
+    impl adapter::Harness for Signing {
+        fn describe(&self) -> &'static adapter::Description {
             &SIGNING_HARNESS
         }
         fn detect(&self, _vars: &HashMap<String, String>) -> Option<PathBuf> {
@@ -6720,7 +6720,7 @@ mod tests {
     /// no extras of its own, telling its command line what its launch was
     /// given.
     struct Launched;
-    static LAUNCHED_HARNESS: adapter::Harness = adapter::Harness {
+    static LAUNCHED_HARNESS: adapter::Description = adapter::Description {
         id: "launched",
         product: "Launched",
         name: "Launched",
@@ -6747,8 +6747,8 @@ mod tests {
         }
     }
 
-    impl adapter::AgentAdapter for Launched {
-        fn harness(&self) -> &'static adapter::Harness {
+    impl adapter::Harness for Launched {
+        fn describe(&self) -> &'static adapter::Description {
             &LAUNCHED_HARNESS
         }
         fn detect(&self, _vars: &HashMap<String, String>) -> Option<PathBuf> {
@@ -7003,7 +7003,7 @@ mod tests {
     /// limits and starts in a terminal, each under the directory it is
     /// given for the account, and which no code that reads accounts names.
     struct Third;
-    static THIRD_HARNESS: adapter::Harness = adapter::Harness {
+    static THIRD_HARNESS: adapter::Description = adapter::Description {
         id: "third",
         product: "Third",
         name: "Third",
@@ -7014,8 +7014,8 @@ mod tests {
     };
     static THIRD: Third = Third;
 
-    impl adapter::AgentAdapter for Third {
-        fn harness(&self) -> &'static adapter::Harness {
+    impl adapter::Harness for Third {
+        fn describe(&self) -> &'static adapter::Description {
             &THIRD_HARNESS
         }
         fn detect(&self, _vars: &HashMap<String, String>) -> Option<PathBuf> {

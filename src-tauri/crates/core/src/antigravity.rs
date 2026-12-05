@@ -24,8 +24,8 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use crate::adapter::{
-    name_session, plain_mode, prepare, program, AgentAdapter, AntigravityExtras, Caps, Extras,
-    ExtrasCtx, Harness, LaunchCtx, PermissionMode, SendNow, Surface, TerminalCtx, Watch, WatchCtx,
+    name_session, plain_mode, prepare, program, Harness, AntigravityExtras, Caps, Extras,
+    ExtrasCtx, Description, LaunchCtx, PermissionMode, SendNow, Surface, TerminalCtx, Watch, WatchCtx,
 };
 use crate::antigravity_install::{ANTIGRAVITY_INSTALLER, START_VAR};
 use crate::env::find_on_path;
@@ -266,7 +266,7 @@ pub fn modes_for(permission: ToolPermission) -> &'static [PermissionMode] {
 /// - Its terminal draws no bullet Chord knows, is hung up on rather than
 ///   pressed to quit, and no lifetime of its prompt cache is known, so it
 ///   is never taken for cold.
-pub static ANTIGRAVITY_HARNESS: Harness = Harness {
+pub static ANTIGRAVITY_HARNESS: Description = Description {
     id: "antigravity",
     product: "Antigravity CLI",
     name: "Antigravity",
@@ -520,13 +520,13 @@ impl Antigravity {
     }
 }
 
-impl AgentAdapter for Antigravity {
-    fn harness(&self) -> &'static Harness {
+impl Harness for Antigravity {
+    fn describe(&self) -> &'static Description {
         &ANTIGRAVITY_HARNESS
     }
 
     fn detect(&self, vars: &HashMap<String, String>) -> Option<PathBuf> {
-        find_on_path(vars, self.harness().binary)
+        find_on_path(vars, self.describe().binary)
     }
 
     fn installer(&self) -> Option<&'static dyn crate::installer::Installer> {

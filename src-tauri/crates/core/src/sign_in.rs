@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
-use crate::adapter::{prepare_process, process, Harness, CODEX_HARNESS};
+use crate::adapter::{prepare_process, process, Description, CODEX_HARNESS};
 use crate::env::find_on_path;
 
 /// How long the user has to finish signing in in the browser.
@@ -111,7 +111,7 @@ impl SignIns {
     pub fn run(
         &self,
         id: &str,
-        harness: &'static Harness,
+        harness: &'static Description,
         dir: Option<&Path>,
         home: &Path,
         env: &HashMap<String, String>,
@@ -179,7 +179,7 @@ impl SignIns {
         &self,
         slot: String,
         run: Arc<Run>,
-        harness: &'static Harness,
+        harness: &'static Description,
         binary: PathBuf,
         home: &Path,
         env: &HashMap<String, String>,
@@ -252,7 +252,7 @@ impl Run {
 
 /// Which sign-in a request is for: the harness and account, or Codex
 /// alone, whose sign-in listens on one fixed port.
-fn slot(harness: &Harness, dir: &Path) -> String {
+fn slot(harness: &Description, dir: &Path) -> String {
     if harness.id == CODEX_HARNESS.id {
         return harness.id.to_string();
     }
@@ -260,7 +260,7 @@ fn slot(harness: &Harness, dir: &Path) -> String {
 }
 
 fn sign_in(
-    harness: &Harness,
+    harness: &Description,
     binary: &Path,
     dir: Option<&Path>,
     home: &Path,
@@ -317,7 +317,7 @@ fn sign_in(
 /// Whether the harness says the account is signed in: whether its status
 /// command ends with success in time.
 fn signed_in(
-    harness: &Harness,
+    harness: &Description,
     binary: &Path,
     dir: Option<&Path>,
     home: &Path,
@@ -344,7 +344,7 @@ fn signed_in(
 /// The harness's binary with `args`, run from the home with the captured
 /// environment and the account's directory, its input closed.
 fn command(
-    harness: &Harness,
+    harness: &Description,
     binary: &Path,
     dir: Option<&Path>,
     home: &Path,
@@ -470,7 +470,7 @@ mod tests {
 
     /// A harness whose binary is a script the test writes, signing in by
     /// leaving a file in the account's directory.
-    static FAKE: Harness = Harness {
+    static FAKE: Description = Description {
         id: "fake",
         product: "Fake CLI",
         name: "Fake",
@@ -485,10 +485,10 @@ mod tests {
     };
 
     /// The same, with no sign-in command.
-    static NO_LOGIN: Harness = Harness { login: &[], ..FAKE };
+    static NO_LOGIN: Description = Description { login: &[], ..FAKE };
 
     /// The same, under Codex's id, whose sign-ins run one at a time.
-    static ONE_AT_A_TIME: Harness = Harness {
+    static ONE_AT_A_TIME: Description = Description {
         id: "codex",
         ..FAKE
     };
@@ -565,7 +565,7 @@ mod tests {
     fn request(
         sign_ins: &Arc<SignIns>,
         id: &str,
-        harness: &'static Harness,
+        harness: &'static Description,
         dir: &Path,
         home: &Path,
         env: &HashMap<String, String>,
@@ -842,7 +842,7 @@ mod windows_tests {
     use super::*;
     use crate::scratch::Scratch;
 
-    static FAKE: Harness = Harness {
+    static FAKE: Description = Description {
         id: "fake",
         product: "Fake CLI",
         name: "Fake",

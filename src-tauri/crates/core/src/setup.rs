@@ -90,7 +90,7 @@ struct Wanted {
 }
 
 /// Each harness described, in the order they are offered, then git.
-fn wanted(harnesses: &[adapter::Harness]) -> Vec<Wanted> {
+fn wanted(harnesses: &[adapter::Description]) -> Vec<Wanted> {
     harnesses
         .iter()
         .map(|harness| Wanted {
@@ -758,7 +758,7 @@ mod tests {
 
     #[test]
     fn a_row_is_wanted_for_each_harness_described_then_git() {
-        let rows = |harnesses: &[adapter::Harness]| {
+        let rows = |harnesses: &[adapter::Description]| {
             wanted(harnesses)
                 .iter()
                 .map(|wanted| (wanted.id, wanted.name, wanted.binary, wanted.agent))
@@ -774,7 +774,7 @@ mod tests {
             ]
         );
         let mut four = adapter::harnesses();
-        four.push(adapter::Harness {
+        four.push(adapter::Description {
             caps: adapter::CODEX_HARNESS.caps,
             ..adapter::MADE_UP_HARNESS
         });

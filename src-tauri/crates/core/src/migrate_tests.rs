@@ -392,7 +392,7 @@ fn project_files_now(home: &Path, folder: &Path) {
 /// in a project, a state file under the home and a folder of records named
 /// after each folder it ran in.
 struct Moved;
-static MOVED_HARNESS: crate::adapter::Harness = crate::adapter::Harness {
+static MOVED_HARNESS: crate::adapter::Description = crate::adapter::Description {
     id: "moved",
     product: "Moved",
     name: "Moved",
@@ -419,8 +419,8 @@ fn moved_name(folder: &Path) -> String {
     folder.to_string_lossy().replace(['/', '\\', ':'], "_")
 }
 
-impl crate::adapter::AgentAdapter for Moved {
-    fn harness(&self) -> &'static crate::adapter::Harness {
+impl crate::adapter::Harness for Moved {
+    fn describe(&self) -> &'static crate::adapter::Description {
         &MOVED_HARNESS
     }
     fn detect(&self, _vars: &HashMap<String, String>) -> Option<PathBuf> {
@@ -540,7 +540,7 @@ fn a_harness_s_files_move_to_chords_names_as_its_installer_says() {
 /// It edits them as TOML, which a JSON file cannot be, so a second edit
 /// of a file that its first installer already edited shows as a failure.
 struct Twin;
-static TWIN_HARNESS: crate::adapter::Harness = crate::adapter::Harness {
+static TWIN_HARNESS: crate::adapter::Description = crate::adapter::Description {
     id: "twin",
     product: "Twin",
     name: "Twin",
@@ -561,8 +561,8 @@ static TWIN_HARNESS: crate::adapter::Harness = crate::adapter::Harness {
 };
 static TWIN: Twin = Twin;
 
-impl crate::adapter::AgentAdapter for Twin {
-    fn harness(&self) -> &'static crate::adapter::Harness {
+impl crate::adapter::Harness for Twin {
+    fn describe(&self) -> &'static crate::adapter::Description {
         &TWIN_HARNESS
     }
     fn detect(&self, _vars: &HashMap<String, String>) -> Option<PathBuf> {

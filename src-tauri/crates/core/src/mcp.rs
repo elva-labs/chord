@@ -1051,7 +1051,7 @@ fn either<'a>(names: impl IntoIterator<Item = &'a str>) -> String {
 
 /// The start tool's `harness`: one of the harnesses described, named in
 /// its text by product.
-fn harness_schema(harnesses: &[crate::adapter::Harness]) -> Value {
+fn harness_schema(harnesses: &[crate::adapter::Description]) -> Value {
     let products = either(harnesses.iter().map(|harness| harness.product));
     json!({
         "type": "string",
@@ -5500,7 +5500,7 @@ mod tests {
     #[test]
     fn the_harnesses_a_start_and_a_workflow_name_are_the_ones_heard() {
         let mut harnesses = crate::adapter::harnesses();
-        harnesses.push(crate::adapter::Harness {
+        harnesses.push(crate::adapter::Description {
             caps: crate::adapter::CODEX_HARNESS.caps,
             ..crate::adapter::MADE_UP_HARNESS
         });

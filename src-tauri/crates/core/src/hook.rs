@@ -5150,7 +5150,7 @@ mod tests {
     /// its server in files of its own in the folder, and notes in a file
     /// under the home each call to point it at the daemon per account.
     struct Staged;
-    static STAGED_HARNESS: crate::adapter::Harness = crate::adapter::Harness {
+    static STAGED_HARNESS: crate::adapter::Description = crate::adapter::Description {
         id: "staged",
         product: "Staged",
         name: "Staged",
@@ -5173,8 +5173,8 @@ mod tests {
     const STAGED_HOOKS: &str = ".staged/hooks";
     const STAGED_SERVER: &str = ".staged/server";
 
-    impl crate::adapter::AgentAdapter for Staged {
-        fn harness(&self) -> &'static crate::adapter::Harness {
+    impl crate::adapter::Harness for Staged {
+        fn describe(&self) -> &'static crate::adapter::Description {
             &STAGED_HARNESS
         }
         fn detect(&self, _vars: &HashMap<String, String>) -> Option<PathBuf> {
@@ -5338,7 +5338,7 @@ mod tests {
 
     /// A harness Chord does not drive, with no installer.
     struct Bare;
-    static BARE_HARNESS: crate::adapter::Harness = crate::adapter::Harness {
+    static BARE_HARNESS: crate::adapter::Description = crate::adapter::Description {
         id: "bare",
         product: "Bare",
         name: "Bare",
@@ -5359,8 +5359,8 @@ mod tests {
     };
     static BARE: Bare = Bare;
 
-    impl crate::adapter::AgentAdapter for Bare {
-        fn harness(&self) -> &'static crate::adapter::Harness {
+    impl crate::adapter::Harness for Bare {
+        fn describe(&self) -> &'static crate::adapter::Description {
             &BARE_HARNESS
         }
         fn detect(&self, _vars: &HashMap<String, String>) -> Option<PathBuf> {
@@ -5384,7 +5384,7 @@ mod tests {
 
     /// A harness whose installer answers a status for no project at all.
     struct Short;
-    static SHORT_HARNESS: crate::adapter::Harness = crate::adapter::Harness {
+    static SHORT_HARNESS: crate::adapter::Description = crate::adapter::Description {
         id: "short",
         product: "Short",
         name: "Short",
@@ -5405,8 +5405,8 @@ mod tests {
     };
     static SHORT: Short = Short;
 
-    impl crate::adapter::AgentAdapter for Short {
-        fn harness(&self) -> &'static crate::adapter::Harness {
+    impl crate::adapter::Harness for Short {
+        fn describe(&self) -> &'static crate::adapter::Description {
             &SHORT_HARNESS
         }
         fn detect(&self, _vars: &HashMap<String, String>) -> Option<PathBuf> {

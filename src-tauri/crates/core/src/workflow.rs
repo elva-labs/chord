@@ -28,8 +28,8 @@ pub fn check_harness(harnesses: &[&str], owner: &str, harness: &str) -> Result<(
     {
         return Err(format!(
             "{owner} names {}. {}",
-            adapter.harness().product,
-            crate::adapter::unheard(adapter.harness())
+            adapter.describe().product,
+            crate::adapter::unheard(adapter.describe())
         ));
     }
     Err(format!(

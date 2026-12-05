@@ -177,8 +177,8 @@ fn trust_given(dir: &Path, project: &Path, extras: &Extras) -> serde_json::Value
 #[test]
 fn it_is_described_and_found_by_its_id() {
     let adapter = adapter_for("antigravity").unwrap();
-    assert_eq!(adapter.harness().product, "Antigravity CLI");
-    assert_eq!(adapter.harness().binary, "agy");
+    assert_eq!(adapter.describe().product, "Antigravity CLI");
+    assert_eq!(adapter.describe().binary, "agy");
     assert!(!adapter.takes_id());
     assert_eq!(adapter.integrated().unwrap().name(), "antigravity");
     assert!(adapter.records().is_some());
@@ -197,7 +197,7 @@ fn it_is_described_and_found_by_its_id() {
     assert!(caps.turn_models);
     assert_eq!(caps.send_now, crate::adapter::SendNow::Steers);
     assert_eq!(caps.cold_after_minutes, None);
-    assert!(!adapter.harness().takes_account_dir());
+    assert!(!adapter.describe().takes_account_dir());
 }
 
 #[test]

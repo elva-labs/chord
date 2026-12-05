@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::adapter::{Harness, CLAUDE_CODE_HARNESS, CLAUDE_CONFIG_VAR};
+use crate::adapter::{Description, CLAUDE_CODE_HARNESS, CLAUDE_CONFIG_VAR};
 
 /// The directories of one account, by harness id, each as the window gives
 /// it. A harness with no entry runs on its own directory.
@@ -113,7 +113,7 @@ fn launch_dir(home: &Path, env: &HashMap<String, String>, var: &str) -> Option<P
 /// the home. A harness that no variable moves is always in its default
 /// directory, whatever an account names for it.
 pub fn harness_dir(
-    harness: &Harness,
+    harness: &Description,
     home: &Path,
     dir: Option<&str>,
     env: &HashMap<String, String>,
@@ -162,7 +162,7 @@ pub fn claude_jsons(home: &Path, accounts: &[Dirs], env: &HashMap<String, String
 /// A harness's directory for its own account and for each account given,
 /// each once.
 pub fn harness_dirs(
-    harness: &Harness,
+    harness: &Description,
     home: &Path,
     accounts: &[Dirs],
     env: &HashMap<String, String>,
