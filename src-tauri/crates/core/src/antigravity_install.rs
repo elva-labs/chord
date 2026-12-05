@@ -35,14 +35,21 @@
 //! fails there would fail for every `agy` session on the machine, since
 //! the files are global.
 //!
-//! What its hooks give, as `agy` 1.5.20 runs them:
+//! What its hooks give, as `agy` 1.5.24 runs them:
 //!
 //! - Every payload's keys are camelCase: `conversationId` is the
-//!   conversation's id and `hookEventName` the event.
+//!   conversation's id, `rootConversationId` (since 1.5.22) is the root
+//!   conversation's id, which differs from `conversationId` on a subagent's
+//!   hook, and `hookEventName` is the event. A forked top-level
+//!   conversation, and a `--conversation` resume of one, each report
+//!   `rootConversationId` equal to `conversationId`, so only subagents
+//!   differ.
 //! - `SessionStart` fires with the first prompt of a new conversation and
-//!   never on a resume, which is how Chord learns the id `agy` minted.
-//!   What its command prints as `injectSteps` reaches the model with that
-//!   prompt.
+//!   never on a resume, which is how Chord learns the id `agy` minted. It
+//!   also fires for each subagent, with `$ANTIGRAVITY_CONVERSATION_ID` set
+//!   to the subagent's id, so Chord records the id and prints `injectSteps`
+//!   only for a root conversation. What its command prints as `injectSteps`
+//!   reaches the model with that prompt.
 //! - `PreInvocation` fires before each call of the model; `invocationNum`
 //!   is 0 for the first of a user's turn alone, which is the prompt.
 //! - `Stop` fires as a turn ends, with `terminationReason` `ERROR` for one
@@ -85,6 +92,7 @@ pub const START_VAR: &str = "CHORD_SESSION_START";
 pub(crate) const CALL_TOOL: &str = "call_mcp_tool";
 
 /// The daemon's commands the hooks run.
+pub const START_COMMAND: &str = "antigravity-start";
 pub const APPROVE_COMMAND: &str = "antigravity-approve";
 pub const STOP_COMMAND: &str = "antigravity-stop";
 pub const HOLD_COMMAND: &str = "antigravity-hold";
@@ -196,6 +204,20 @@ fn start_command(home: &Path) -> String {
     )
 }
 
+/// The `SessionStart` command with a daemon: logs the payload, and for a
+/// root conversation (never a subagent) writes the conversation's id under
+/// the session's token and prints the session's start file where it has
+/// one.
+fn daemon_start_command(home: &Path, daemon: &Path) -> String {
+    let log = activity_path(home);
+    format!(
+        "{GATE}mkdir -p {dir} && {{ {daemon} {START_COMMAND} {log} 2>/dev/null || awk 1 >> {log}; }}",
+        dir = quoted(log.parent().unwrap_or(&log)),
+        daemon = quoted(daemon),
+        log = quoted(&log),
+    )
+}
+
 /// The `Stop` command: the daemon answers the team hold, or adds the
 /// payload to the log where it does not hold, and the log takes it where
 /// there is no daemon that does either.
@@ -240,7 +262,7 @@ pub fn hook_set(home: &Path) -> Value {
     let daemon = daemon_path(home);
     let here = daemon.is_file();
     let mut set = json!({
-        "SessionStart": [entry(start_command(home))],
+        "SessionStart": [entry(if here { daemon_start_command(home, &daemon) } else { start_command(home) })],
         "PreInvocation": [entry(log_command(home))],
         "Stop": [entry(if here { stop_command(home, &daemon) } else { log_command(home) })],
     });
@@ -527,8 +549,12 @@ impl Installer for AntigravityInstaller {
 
     /// A prompt is the first call of the model in a user's turn, and a
     /// stop is a failed turn where an error ended it. A prompt the service
-    /// refused before the model ran ends as a stop with no error.
+    /// refused before the model ran ends as a stop with no error. A
+    /// subagent's hooks never start or end the root conversation's turn.
     fn log_kind(&self, event: &str, line: &Value) -> Option<LogKind> {
+        if is_subagent(line) {
+            return None;
+        }
         match event {
             "PreInvocation" if line.get("invocationNum").and_then(Value::as_u64) == Some(0) => {
                 Some(LogKind::Prompt)
@@ -891,16 +917,35 @@ fn server_names(file: &Path) -> Option<Vec<String>> {
     }
 }
 
+/// Whether a hook payload came from a subagent conversation rather than the
+/// root conversation: `rootConversationId` is present and differs from
+/// `conversationId`.
+fn is_subagent(line: &Value) -> bool {
+    match (
+        line.get("rootConversationId")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty()),
+        line.get("conversationId")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty()),
+    ) {
+        (Some(root), Some(own)) => root != own,
+        _ => false,
+    }
+}
+
 /// What the `Stop` hook answers for the `Stop` payload `input`: sending
 /// the lead of a team's run back to work with why, where its gates hold
 /// the hand-over, as [`crate::run::stop_held`] says. A turn the hold
-/// already sent back, whose `executionNum` is above 0, and a turn an error
-/// ended are let end, so a lead that stops twice in a row is not kept
-/// going. None where it ends.
+/// already sent back, whose `executionNum` is above 0, a subagent's stop,
+/// and a turn an error ended are let end, so a lead that stops twice in a
+/// row or a subagent finishing its task is not kept going. None where it
+/// ends.
 pub fn stop_answer(home: &Path, session: Option<&str>, input: &str) -> Option<String> {
     let token = session.filter(|token| !token.trim().is_empty())?;
     let payload: Value = serde_json::from_str(input).ok()?;
     if payload["hookEventName"] != "Stop"
+        || is_subagent(&payload)
         || payload["executionNum"].as_u64() != Some(0)
         || payload["terminationReason"] == "ERROR"
     {
@@ -962,6 +1007,69 @@ pub fn hold_hook(home: &Path) {
     if let Some(answer) = hold_answer(home, var(crate::adapter::SESSION_VAR).as_deref(), &input) {
         println!("{answer}");
     }
+}
+
+/// What the `SessionStart` hook does for a terminal session: logs the
+/// payload, and for a root conversation (never a subagent) writes the
+/// conversation's id to the session's file under its token and returns the
+/// session's start file where it has one.
+pub fn start_action(
+    home: &Path,
+    log: &Path,
+    session: Option<&str>,
+    conversation: Option<&str>,
+    start_file: Option<&Path>,
+    input: &str,
+) -> Result<Option<String>, String> {
+    append_line(log, input)?;
+    let payload: Value = serde_json::from_str(input).unwrap_or(Value::Null);
+    if is_subagent(&payload) {
+        return Ok(None);
+    }
+    if let Some(token) = session.filter(|token| {
+        !token.is_empty()
+            && token
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+    }) {
+        let id = conversation.filter(|id| !id.trim().is_empty()).or_else(|| {
+            payload["conversationId"]
+                .as_str()
+                .filter(|id| !id.trim().is_empty())
+        });
+        if let Some(id) = id {
+            let dir = ids_dir(home);
+            std::fs::create_dir_all(&dir)
+                .map_err(|e| format!("could not create {}: {e}", dir.display()))?;
+            std::fs::write(id_path(home, token), format!("{id}\n"))
+                .map_err(|e| format!("could not write {}: {e}", id_path(home, token).display()))?;
+        }
+    }
+    if let Some(path) = start_file.filter(|path| path.is_file()) {
+        let text = std::fs::read_to_string(path)
+            .map_err(|e| format!("could not read {}: {e}", path.display()))?;
+        return Ok(Some(text));
+    }
+    Ok(None)
+}
+
+/// `chord-remote antigravity-start <log>`, run by the `SessionStart` hook.
+pub fn start_hook(home: &Path, log: &Path) -> Result<(), String> {
+    let input = stdin_text();
+    let session = var(crate::adapter::SESSION_VAR);
+    let conversation = var("ANTIGRAVITY_CONVERSATION_ID");
+    let start_file = var(START_VAR).map(PathBuf::from);
+    if let Some(text) = start_action(
+        home,
+        log,
+        session.as_deref(),
+        conversation.as_deref(),
+        start_file.as_deref(),
+        &input,
+    )? {
+        print!("{text}");
+    }
+    Ok(())
 }
 
 /// `chord-remote antigravity-stop <log>`, run by the `Stop` hook: prints

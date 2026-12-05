@@ -215,3 +215,33 @@ fn a_watch_clears_the_ids_left_longer_than_a_day() {
     assert!(!old.exists());
     assert!(fresh.exists());
 }
+
+#[test]
+fn a_subagent_s_stop_leaves_the_root_turn_open_until_the_root_ends() {
+    let home = Scratch::new("agy-pty-subagent");
+    let told = Arc::new(Told::default());
+    let mut output = watching(&home, &told, Some(ID), Arc::new(AtomicBool::new(false)));
+    let sub = "9f8e7d6c-5b4a-4081-9a2b-3c4d5e6f7a81";
+
+    // Main starts, subagent starts and stops, then the user cancels the main turn.
+    append(
+        &home,
+        &[
+            format!(
+                r#"{{"conversationId":"{ID}","rootConversationId":"{ID}","hookEventName":"PreInvocation","invocationNum":0}}"#
+            ),
+            format!(
+                r#"{{"conversationId":"{sub}","rootConversationId":"{ID}","hookEventName":"PreInvocation","invocationNum":0}}"#
+            ),
+            format!(
+                r#"{{"conversationId":"{sub}","rootConversationId":"{ID}","hookEventName":"Stop","terminationReason":"NO_TOOL_CALL"}}"#
+            ),
+            format!(
+                r#"{{"conversationId":"{ID}","rootConversationId":"{ID}","hookEventName":"PreInvocation","invocationNum":2}}"#
+            ),
+        ],
+    );
+    output(&osc(READY));
+    assert_eq!(kinds(&told), [("stop".to_string(), true)]);
+    assert_eq!(told.all()[0].1["sessionId"], ID);
+}
