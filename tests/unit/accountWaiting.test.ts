@@ -3,7 +3,7 @@ import { fireEvent, render, screen, within } from "@testing-library/svelte";
 import ChordAccountTab from "$lib/components/ChordAccountTab.svelte";
 import AccountOffer from "$lib/components/AccountOffer.svelte";
 import Settings from "$lib/components/Settings.svelte";
-import { SIGNED_OUT, type AccountOverview, type AccountWaiting } from "$lib/core";
+import { SIGNED_OUT, type AccountKeptCopy, type AccountOverview, type AccountWaiting } from "$lib/core";
 import { adoptOverview, chordAccount, reset } from "$lib/chordAccount.svelte";
 import { closeSettings, settings } from "$lib/settings.svelte";
 import { reset as resetHook, hook } from "$lib/hook.svelte";
@@ -40,6 +40,15 @@ vi.mock("$lib/core", async (original) => ({
       const item = WAITING.find((change) => change.kind === kind && change.id === id)!;
       return told({ ...chordAccount.overview, waiting: [...chordAccount.overview.waiting, item] });
     },
+    accountKeptRemove: async (kind: string, id: string) => {
+      calls.push(["keptRemove", kind, id]);
+      if (id === "fails") throw new Error("the settings file cannot be written");
+      return withoutKept(kind, id);
+    },
+    accountKeptWriteBack: async (kind: string, id: string) => {
+      calls.push(["keptWriteBack", kind, id]);
+      return withoutKept(kind, id);
+    },
     accountMetDismiss: async (kind: string, id: string) => {
       calls.push(["metDismiss", kind, id]);
       return told({ ...chordAccount.overview, met: chordAccount.overview.met.filter((met) => met.id !== id) });
@@ -56,6 +65,16 @@ function without(kind: string, id: string): AccountOverview {
   const overview = chordAccount.overview;
   return told({ ...overview, waiting: overview.waiting.filter((item) => item.kind !== kind || item.id !== id) });
 }
+
+function withoutKept(kind: string, id: string): AccountOverview {
+  const overview = chordAccount.overview;
+  return told({ ...overview, kept: overview.kept.filter((item) => item.kind !== kind || item.id !== id) });
+}
+
+const KEPT: AccountKeptCopy[] = [
+  { kind: "theme", id: "t", name: "Dusk", at: Date.now() - 3 * 3_600_000 },
+  { kind: "agent", id: "a", name: "Scout", at: Date.now() - 30_000 },
+];
 
 const AGENT = { title: "Reviewer", model: null, effort: null, readsOnly: true };
 
@@ -173,6 +192,70 @@ describe("waiting for your yes", () => {
     expect(screen.getByTestId("settings-tab-count")).toHaveTextContent("1");
     view.unmount();
     expect(chordAccount.answered).toEqual([]);
+  });
+});
+
+describe("kept here, gone from the account", () => {
+  it("lists each in the same list, with its kind, when, and the two answers", () => {
+    adoptOverview(signedIn({ kept: KEPT }));
+    render(ChordAccountTab);
+    const rows = screen.getAllByTestId("kept-row");
+    expect(rows).toHaveLength(2);
+    expect(within(rows[0]).getByTestId("kept-name")).toHaveTextContent("Dusk");
+    expect(rows[0]).toHaveTextContent("theme");
+    expect(within(rows[0]).getByTestId("kept-line")).toHaveTextContent("Gone from your account 3 hours ago, kept here");
+    expect(within(rows[1]).getByTestId("kept-line")).toHaveTextContent("Gone from your account just now, kept here");
+    expect(within(rows[0]).getByTestId("kept-remove")).toHaveTextContent("Remove here too");
+    expect(within(rows[0]).getByTestId("kept-write-back")).toHaveTextContent("Write it back");
+    expect(screen.getByTestId("waiting-after")).toHaveTextContent("Until you choose, this machine keeps its copy.");
+  });
+
+  it("names the style sheet as yours", () => {
+    adoptOverview(signedIn({ kept: [{ kind: "style", id: "s", name: "user", at: Date.now() }] }));
+    render(ChordAccountTab);
+    expect(screen.getByTestId("kept-name")).toHaveTextContent("Your style sheet");
+  });
+
+  it("shows them under the changes that wait", () => {
+    adoptOverview(signedIn({ waiting: WAITING, kept: KEPT }));
+    render(ChordAccountTab);
+    const list = screen.getByTestId("account-waiting");
+    const order = [...list.querySelectorAll("[data-testid=waiting-row], [data-testid=kept-row]")].map((row) =>
+      row.getAttribute("data-testid"),
+    );
+    expect(order).toEqual(["waiting-row", "waiting-row", "kept-row", "kept-row"]);
+    expect(screen.getByTestId("waiting-after")).toHaveTextContent("Until you say yes");
+  });
+
+  it("removes one here, writes one back, and says what was done until the settings close", async () => {
+    adoptOverview(signedIn({ kept: KEPT }));
+    settings.chordAccount = true;
+    const view = render(Settings);
+    expect(screen.getByTestId("settings-tab-count")).toHaveTextContent("2");
+    await fireEvent.click(within(screen.getAllByTestId("kept-row")[0]).getByTestId("kept-remove"));
+    const removed = await screen.findByTestId("kept-answered");
+    expect(removed).toHaveTextContent("Dusk is removed here");
+    expect(document.activeElement).toBe(within(screen.getByTestId("kept-row")).getByTestId("kept-remove"));
+    await fireEvent.click(screen.getByTestId("kept-write-back"));
+    const answered = await screen.findAllByTestId("kept-answered");
+    expect(answered.map((row) => row.textContent?.trim())).toEqual(["Dusk is removed here", "Scout is back in your account"]);
+    expect(calls).toEqual([
+      ["keptRemove", "theme", "t"],
+      ["keptWriteBack", "agent", "a"],
+    ]);
+    expect(screen.getByTestId("waiting-after")).toHaveTextContent("All answered.");
+    expect(screen.queryByTestId("settings-tab-count")).toBeNull();
+    view.unmount();
+    expect(chordAccount.keptAnswered).toEqual([]);
+  });
+
+  it("says on its row when an answer did not go through", async () => {
+    adoptOverview(signedIn({ kept: [{ kind: "theme", id: "fails", name: "Dusk", at: Date.now() }] }));
+    render(ChordAccountTab);
+    await fireEvent.click(screen.getByTestId("kept-remove"));
+    const error = await screen.findByTestId("kept-error");
+    expect(error).toHaveTextContent("It could not be removed here.");
+    expect(screen.getByTestId("kept-row")).toBeInTheDocument();
   });
 });
 

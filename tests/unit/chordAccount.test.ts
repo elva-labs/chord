@@ -398,6 +398,20 @@ describe("what the mark and the pages say", () => {
     expect(said(signedIn({ waiting: [waiting("a")] }), NOW).line).toBe("1 change waits for your approval");
   });
 
+  it("counts the things kept here that are gone from the account", () => {
+    const kept = { kind: "theme", id: "t", name: "Dusk", at: NOW };
+    const overview = signedIn({ kept: [kept] });
+    expect(waitingCount(overview)).toBe(1);
+    expect(said(overview, NOW)).toMatchObject({
+      state: "approve",
+      words: "1 to answer",
+      line: "1 thing waits for your answer",
+      body: "Something you have here is gone from your account. Remove it here too, or write it back.",
+    });
+    const both = signedIn({ waiting: [waiting("a")], kept: [kept, { ...kept, id: "u" }] });
+    expect(said(both, NOW)).toMatchObject({ words: "3 to approve", line: "3 changes wait for your approval" });
+  });
+
   it("offers the update for a part a newer Chord saved", () => {
     const overview = signedIn({ newerKinds: ["agent", "workflow"] });
     expect(newerParts(overview)).toEqual(["agentsAndPreferences"]);

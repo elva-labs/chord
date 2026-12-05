@@ -216,3 +216,57 @@ test.describe("changes waiting for a yes", () => {
     await expect(page.getByTestId("account-mark-words")).toHaveText("3 to approve");
   });
 });
+
+test.describe("things kept here, gone from the account", () => {
+  test.beforeEach(async ({ page }) => {
+    await installFakeCore(page, { open: [PROJECT] });
+    await page.goto("/");
+    await expect(page.locator(AGENT)).toBeVisible();
+    await page.evaluate(
+      (now) =>
+        (window as unknown as { __setAccountOverview: (o: unknown) => void }).__setAccountOverview({
+          signedIn: true,
+          login: "maja-lind",
+          keys: "held",
+          sync: { state: "running" },
+          lastSynced: now - 2 * 60_000,
+          kept: [
+            { kind: "theme", id: "dusk", name: "Dusk", at: now - 3 * 60 * 60_000 },
+            { kind: "agent", id: "scout", name: "Scout", at: now - 5 * 60_000 },
+          ],
+        }),
+      Date.now(),
+    );
+  });
+
+  test("show in the list with their two answers, and say what was done", async ({ page }) => {
+    await expect(page.getByTestId("account-mark-words")).toHaveText("2 to answer");
+    await page.keyboard.press("ControlOrMeta+,");
+    await page.getByTestId("settings-tab-chordAccount").click();
+    await expect(page.getByTestId("settings-tab-count")).toHaveText("2");
+    const rows = page.getByTestId("kept-row");
+    await expect(rows).toHaveCount(2);
+    await expect(rows.nth(0).getByTestId("kept-line")).toHaveText("Gone from your account 3 hours ago, kept here");
+    // The two answers sit on the row's line, at its end.
+    const row = await box(rows.nth(0));
+    const remove = await box(rows.nth(0).getByTestId("kept-remove"));
+    const back = await box(rows.nth(0).getByTestId("kept-write-back"));
+    expect(Math.abs(remove.y - back.y)).toBeLessThanOrEqual(1);
+    expect(remove.x).toBeLessThan(back.x);
+    expect(row.x + row.width - (back.x + back.width)).toBeLessThanOrEqual(20);
+    expect(remove.y).toBeGreaterThanOrEqual(row.y);
+    expect(back.y + back.height).toBeLessThanOrEqual(row.y + row.height);
+
+    await rows.nth(0).getByTestId("kept-remove").click();
+    await expect(page.getByTestId("kept-answered")).toHaveText("Dusk is removed here");
+    await expect(page.getByTestId("kept-row").getByTestId("kept-remove")).toBeFocused();
+    await page.getByTestId("kept-write-back").click();
+    await expect(page.getByTestId("kept-answered").nth(1)).toHaveText("Scout is back in your account");
+    await expect.poll(() => accountCalls(page)).toEqual([
+      ["keptRemove", "theme", "dusk"],
+      ["keptWriteBack", "agent", "scout"],
+    ]);
+    await expect(page.getByTestId("waiting-after")).toHaveText("All answered. This list goes away when you close Settings.");
+    await expect(page.getByTestId("settings-tab-count")).toHaveCount(0);
+  });
+});

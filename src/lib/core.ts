@@ -2355,6 +2355,16 @@ export interface AccountMet {
   name: string;
 }
 
+/** A thing kept on this machine whose record was removed from the
+    account without a removal this machine trusts. `at` is when it was
+    found, in milliseconds. */
+export interface AccountKeptCopy {
+  kind: string;
+  id: string;
+  name: string;
+  at: number;
+}
+
 /** A plugin on elsewhere and not installed here, offered to install by
     hand: from `location` when the account names a place this machine
     trusts, otherwise by id alone. */
@@ -2483,6 +2493,7 @@ export interface AccountOverview {
   answers: AccountAnswer[];
   waiting: AccountWaiting[];
   met: AccountMet[];
+  kept: AccountKeptCopy[];
   offeredPlugins: AccountOfferedPlugin[];
   switches: { look: boolean; agentsAndPreferences: boolean };
 }
@@ -2514,6 +2525,7 @@ export const SIGNED_OUT: AccountOverview = {
   answers: [],
   waiting: [],
   met: [],
+  kept: [],
   offeredPlugins: [],
   switches: { look: true, agentsAndPreferences: true },
 };
@@ -3104,6 +3116,10 @@ export interface Core {
   /** Takes back the answer to the change of `digest`, which waits again. */
   accountReopen(kind: string, id: string, digest: string): Promise<AccountOverview>;
   accountMetDismiss(kind: string, id: string): Promise<AccountOverview>;
+  /** Removes a kept thing from this machine too. */
+  accountKeptRemove(kind: string, id: string): Promise<AccountOverview>;
+  /** Writes a kept thing back to the account. */
+  accountKeptWriteBack(kind: string, id: string): Promise<AccountOverview>;
   /** The account key, once the operating system's check of who is at the
       machine passed; null when the user cancelled it. Where the system
       cannot ask, as on Linux without polkit, the call fails with
@@ -3763,6 +3779,8 @@ const tauriCore: Core = {
   accountReopen: (kind, id, digest) =>
     invoke<AccountOverview>("account_reopen", { kind, id, digest }),
   accountMetDismiss: (kind, id) => invoke<AccountOverview>("account_met_dismiss", { kind, id }),
+  accountKeptRemove: (kind, id) => invoke<AccountOverview>("account_kept_remove", { kind, id }),
+  accountKeptWriteBack: (kind, id) => invoke<AccountOverview>("account_kept_write_back", { kind, id }),
   accountKeyShow: (password) => invoke<string | null>("account_key_show", { password }),
   accountKeyFirstShow: (password) => invoke<string | null>("account_key_first_show", { password }),
   accountKeySave: (first, password) => invoke<boolean>("account_key_save", { first, password }),
@@ -4302,6 +4320,12 @@ const detachedCore: Core = {
     throw new Error("no core");
   },
   async accountMetDismiss() {
+    throw new Error("no core");
+  },
+  async accountKeptRemove() {
+    throw new Error("no core");
+  },
+  async accountKeptWriteBack() {
     throw new Error("no core");
   },
   async accountKeyShow() {
