@@ -26,7 +26,7 @@ type State = {
 
 /** What a machine answers for an account, with times in seconds from now:
     figures read `age` ago, or none, and where its reads stand. */
-function told(agent: string, figures: { age: number } | null, state: State) {
+function told(agent: string, figures: { age: number; plan?: string | null } | null, state: State) {
   return { agent, figures, state };
 }
 
@@ -43,7 +43,7 @@ async function hold(page: Page, key: string, answer: ReturnType<typeof told>, re
           : {
               type: "limits",
               agent,
-              plan: "max_20x",
+              plan: figures.plan === undefined ? "max_20x" : figures.plan,
               windows: [
                 { kind: "session", model: null, percent: 34, resetsAt: now + 2 * 3600, severity: null },
                 { kind: "weekly", model: null, percent: 61, resetsAt: now + 3 * 86_400, severity: null },
@@ -296,4 +296,12 @@ test("Antigravity CLI before its first turn and after a sign-out answer is a qui
   await expect(refresh(page)).toHaveCount(0);
   const asked = await page.evaluate(() => (window as unknown as { __refreshAsked?: unknown[] }).__refreshAsked ?? []);
   expect(asked).toEqual([]);
+});
+
+test("Antigravity CLI shows its plan tier in the allowance popover", async ({ page }) => {
+  await open(page, AGY, told("antigravity", { age: 60, plan: "Google AI Pro" }, {}), "Work", "Antigravity CLI");
+  await expect(page.getByTestId("limit-figure")).toHaveCount(2);
+  await group(page).click();
+  await expect(page.getByTestId("allowance-popover")).toBeVisible();
+  await expect(page.getByTestId("allowance-plan")).toHaveText("Antigravity CLI · Google AI Pro");
 });

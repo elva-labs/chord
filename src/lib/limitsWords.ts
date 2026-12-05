@@ -54,7 +54,7 @@ export function failureWords(agent: HarnessId, names: Names, failure: LimitsFail
       if ((agent as string) === "antigravity") return `${product} is not signed in. Run ${binary} in a terminal to sign in.`;
       return `${product} is not signed in on this account.`;
     case "noPlan":
-      return noPlanWords(names);
+      return noPlanWords(names, agent);
     case "noFolder":
       return dir === null
         ? `Nobody has signed in to ${product} with this account yet: its folder is not there.`
@@ -99,7 +99,9 @@ export function failureShort(names: Names, failure: LimitsFailure): string {
 
 /** What an account with no plan limits says: not a failure, but a login
     with none to show, which may be one with no login at all. */
-export function noPlanWords(names: Names): string {
+export function noPlanWords(names: Names, agent?: HarnessId): string {
+  if ((agent as string) === "antigravity")
+    return `This account has no plan limits to show. A login with an API key or a cloud provider has none. Run ${names.binary} in a terminal to sign in.`;
   return `This account has no plan limits to show. A login with an API key or a cloud provider has none, nor has ${names.product} with no login; sign in with /login to see a plan's.`;
 }
 
@@ -148,7 +150,7 @@ export function said(
   const refresh = state.waits === null;
   // No plan limits is a state of the login, said without a retry to wait for.
   if (failure?.kind === "noPlan")
-    return { mark: figures ? null : "No plan limits to show", why: noPlanWords(names), next: "", failed: false, refresh };
+    return { mark: figures ? null : "No plan limits to show", why: noPlanWords(names, agent), next: "", failed: false, refresh };
   const next = nextWords(state, now, figures);
   if (figures) {
     const why = failure === null ? null : `The newer read failed: ${following(failureWords(agent, names, failure, dir), names)}`;

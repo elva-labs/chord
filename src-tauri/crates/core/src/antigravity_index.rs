@@ -310,13 +310,67 @@ pub fn list_many(dir: &Path, projects: &[PathBuf]) -> Vec<Vec<Transcript>> {
 }
 
 /// What a conversation is called now: its title, else its first prompt.
-/// None for a conversation the index does not hold.
+/// None for a conversation the index does not hold or that has neither.
 pub fn title_of(dir: &Path, id: &str) -> Option<String> {
     rows(dir, Some(id)).first().and_then(Row::name)
 }
 
-/// Whether the folder Antigravity CLI keeps each conversation's records
-/// in is there under `dir` and can be read.
+/// Whether `id` is a single safe path component for a conversation folder
+/// or file.
+fn plain_id(id: &str) -> bool {
+    !id.is_empty()
+        && id != "."
+        && id != ".."
+        && !id.contains(['/', '\\', '\0'])
+        && !id.contains("..")
+}
+
+/// Whether `id` has a stored conversation database (`.db` or legacy `.pb`)
+/// inside `convs`.
+fn stored_in(convs: &Path, id: &str) -> bool {
+    plain_id(id)
+        && (convs.join(format!("{id}.db")).is_file() || convs.join(format!("{id}.pb")).is_file())
+}
+
+/// Whether the CLI's own `conversations/` folder holds a stored
+/// conversation for `id`: `Some(true)` if its `.db` or `.pb` is there,
+/// `Some(false)` if the folder is readable and holds neither, and `None`
+/// where `conversations/` is absent or unreadable.
+fn conversation_stored(dir: &Path, id: &str) -> Option<bool> {
+    let convs = dir.join(CLI_DIR).join("conversations");
+    std::fs::read_dir(&convs).ok()?;
+    Some(stored_in(&convs, id))
+}
+
+/// Whether `conversation_summaries.db` holds a row for `id`: `Some(true)`
+/// if it does, `Some(false)` if the index is readable and holds none, and
+/// `None` where the index is absent, unreadable, or lacks its table.
+fn indexed(dir: &Path, id: &str) -> Option<bool> {
+    let connection = open(dir)?;
+    if !columns(&connection).contains(&ID) {
+        return None;
+    }
+    let query = format!("SELECT 1 FROM {TABLE} WHERE {ID} = ?1 LIMIT 1");
+    let mut statement = connection.prepare(&query).ok()?;
+    match statement.query_row([id], |_| Ok(())) {
+        Ok(()) => Some(true),
+        Err(rusqlite::Error::QueryReturnedNoRows) => Some(false),
+        Err(_) => None,
+    }
+}
+
+/// Whether a conversation was removed by `agy conversations clean`:
+/// `conversations/` is readable and holds no `.db` or `.pb` for `id`, AND
+/// `conversation_summaries.db` is readable and holds no row for `id`. Both
+/// are required so a fresh conversation whose `.db` has not been written
+/// yet while its index row is present is not taken for cleaned, even when
+/// `brain/<id>/.system_generated/logs/transcript.jsonl` remains on disk.
+pub fn cleaned(dir: &Path, id: &str) -> bool {
+    conversation_stored(dir, id) == Some(false) && indexed(dir, id) == Some(false)
+}
+
+/// Whether the folder Antigravity CLI keeps conversations in is there under
+/// `dir` and can be read.
 pub fn conversations_kept(dir: &Path) -> bool {
     std::fs::read_dir(dir.join(CLI_DIR).join("brain")).is_ok()
 }
@@ -325,12 +379,7 @@ pub fn conversations_kept(dir: &Path) -> bool {
 /// under `dir`, its folder in the home. None for an id that is not one
 /// name of a folder, which could reach outside its folder.
 pub fn transcript_path(dir: &Path, id: &str) -> Option<PathBuf> {
-    let plain = !id.is_empty()
-        && id != "."
-        && id != ".."
-        && !id.contains(['/', '\\', '\0'])
-        && !id.contains("..");
-    plain.then(|| {
+    plain_id(id).then(|| {
         dir.join(CLI_DIR)
             .join("brain")
             .join(id)

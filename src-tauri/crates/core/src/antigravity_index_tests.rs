@@ -413,3 +413,53 @@ fn a_transcript_path_is_given_only_for_a_plain_id() {
         assert_eq!(transcript_path(dir, id), None, "{id:?}");
     }
 }
+
+#[test]
+fn a_conversation_is_cleaned_only_when_both_its_stored_file_and_index_row_are_gone() {
+    let home = Scratch::new("agy-index-cleaned");
+    let project = home.join("p");
+    let dir = index(
+        &home,
+        &[
+            Conversation {
+                title: "Kept db",
+                ..conversation("kept-db", "2026-12-01 10:00:00+00:00", vec![uri(&project)])
+            },
+            Conversation {
+                title: "Kept pb",
+                ..conversation("kept-pb", "2026-12-01 09:00:00+00:00", vec![uri(&project)])
+            },
+            Conversation {
+                title: "Lazy",
+                ..conversation("lazy", "2026-12-01 11:00:00+00:00", vec![uri(&project)])
+            },
+        ],
+    );
+    // Without conversations/, cleaned is false even for an unindexed id.
+    assert!(!cleaned(&dir, "gone"));
+    assert_eq!(ids(&list(&dir, &project)), ["lazy", "kept-db", "kept-pb"]);
+
+    // With conversations/ readable, a row still in conversation_summaries.db
+    // stays listed and is not cleaned even if its .db has not been written yet.
+    let convs = dir.join(CLI_DIR).join("conversations");
+    std::fs::create_dir_all(&convs).unwrap();
+    std::fs::write(convs.join("kept-db.db"), b"").unwrap();
+    std::fs::write(convs.join("kept-pb.pb"), b"").unwrap();
+    let orphan_log = transcript_path(&dir, "gone").unwrap();
+    std::fs::create_dir_all(orphan_log.parent().unwrap()).unwrap();
+    std::fs::write(&orphan_log, "{}\n").unwrap();
+
+    assert!(!cleaned(&dir, "kept-db"));
+    assert!(!cleaned(&dir, "kept-pb"));
+    assert!(
+        !cleaned(&dir, "lazy"),
+        "indexed row without .db yet is not treated as cleaned"
+    );
+    assert!(
+        cleaned(&dir, "gone"),
+        "absent from both conversations/ and conversation_summaries.db is cleaned even when brain/ log remains"
+    );
+    assert!(cleaned(&dir, "../kept-db"));
+    assert_eq!(ids(&list(&dir, &project)), ["lazy", "kept-db", "kept-pb"]);
+    assert_eq!(title_of(&dir, "lazy").as_deref(), Some("Lazy"));
+}

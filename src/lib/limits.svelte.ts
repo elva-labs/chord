@@ -57,12 +57,18 @@ function filled(report: LimitsReport, other: LimitsReport): LimitsReport {
 /** Takes a report of the limits of an account on a machine. Where its
     figures last moved before the held report's did, the held ones stand;
     of two that moved at the same second, the one with the later read
-    stands. Either way a window only the other has is kept. */
+    stands. Either way a window only the other has is kept. A plan-only
+    report (with no windows) updates the plan on held figures without
+    moving their timestamps or dropping their windows. */
 export function heardLimits(host: string | null, account: string | null, report: LimitsReport) {
   const key = keyOf(host, report.agent, account);
   const held = known[key];
   if (held === undefined) {
     known[key] = filled(report, { ...report, windows: [] });
+    return;
+  }
+  if (report.windows.length === 0 && held.windows.length > 0) {
+    if (report.plan !== null && report.plan !== held.plan) known[key] = { ...held, plan: report.plan };
     return;
   }
   const older =
@@ -305,11 +311,12 @@ const PLANS: Record<string, string> = {
 
 /** A plan as a person reads it: the agents' own ids, `team` and `max`, as
     Team and Max, with a tier after the plan as it is written, `max_20x` as
-    Max 20x, and any other as the agent wrote it. */
+    Max 20x, and a display name or any other value as the agent wrote it. */
 export function planName(plan: string | null): string | null {
   const id = plan?.trim() ?? "";
   if (id === "") return null;
-  const words = id.split(/[\s_-]+/);
+  if (/\s/.test(id)) return id;
+  const words = id.split(/[_-]+/);
   const known = words.findIndex((word) => PLANS[word.toLowerCase()] !== undefined);
   if (known === -1) return id;
   return [PLANS[words[known].toLowerCase()], ...words.slice(known + 1)].join(" ");

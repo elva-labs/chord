@@ -625,12 +625,23 @@ impl AgentAdapter for Antigravity {
 /// The version `agy --version` prints for the binary, None where it cannot
 /// be run in time or prints none.
 fn agy_version(binary: &Path, project: &Path, vars: &HashMap<String, String>) -> Option<String> {
+    agy_version_within(binary, project, vars, std::time::Duration::from_secs(5))
+}
+
+/// The version `agy --version` prints within `limit`, None where it cannot
+/// be run in time or prints none.
+pub(crate) fn agy_version_within(
+    binary: &Path,
+    project: &Path,
+    vars: &HashMap<String, String>,
+    limit: std::time::Duration,
+) -> Option<String> {
     let mut command = crate::adapter::process(binary, vars);
     crate::adapter::prepare_process(&mut command, project, vars);
     command
         .arg("--version")
         .stdout(std::process::Stdio::piped());
-    let (_, text) = crate::setup::run_until(&mut command, std::time::Duration::from_secs(5))?;
+    let (_, text) = crate::setup::run_until(&mut command, limit)?;
     text.split_whitespace()
         .find(|word| crate::version::numbers(word).is_some())
         .map(str::to_string)

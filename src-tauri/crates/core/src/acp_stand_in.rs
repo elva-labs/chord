@@ -89,6 +89,7 @@ static ABORTING: Profile = Profile {
     },
     meta: Meta {
         system_prompt_append: None,
+        tier: None,
     },
     ..crate::acp_profiles::ANTIGRAVITY
 };

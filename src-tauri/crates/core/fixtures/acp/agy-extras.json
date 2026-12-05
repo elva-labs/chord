@@ -1,5 +1,5 @@
 {
-  "agent": "agy acp 1.5.20, captured 2026-11 by the Antigravity spike",
+  "agent": "agy acp 1.5.24, captured 2026-12",
   "sent": {
     "systemPrompt.append": {
       "path": ["antigravity", "systemPrompt", "append"],

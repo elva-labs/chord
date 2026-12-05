@@ -431,19 +431,10 @@ fn each_command_in_a_terminal_session_logs_finds_the_id_and_asks_the_daemon() {
     let session = [("CHORD_SESSION", TOKEN), ("CHORD_VIEW", "terminal")];
     let start = payload("SessionStart", |_| true);
 
-    // Without a daemon the stop goes to the log, and nothing asks it.
+    // Without a daemon, SessionStart logs, writes the id and prints the
+    // start file in the shell; Stop goes to the log and nothing asks the
+    // daemon.
     assert!(hook_set(&home).get("PreToolUse").is_none());
-    assert_eq!(
-        run(
-            &commands(&home, "Stop")[0],
-            &payload("Stop", |_| true).to_string(),
-            &session
-        ),
-        ""
-    );
-
-    with_daemon(&home);
-    std::fs::remove_file(&log).unwrap();
     let id = start["conversationId"].as_str().unwrap();
     let out = run(
         &commands(&home, "SessionStart")[0],
@@ -455,8 +446,6 @@ fn each_command_in_a_terminal_session_logs_finds_the_id_and_asks_the_daemon() {
         std::fs::read_to_string(id_path(&home, TOKEN)).unwrap(),
         format!("{id}\n")
     );
-
-    // The session's start file is printed, and only that.
     let file = home.join("start.json");
     std::fs::write(&file, r#"{"injectSteps":[]}"#).unwrap();
     let out = run(
@@ -465,7 +454,6 @@ fn each_command_in_a_terminal_session_logs_finds_the_id_and_asks_the_daemon() {
         &[session[0], session[1], (START_VAR, &file.to_string_lossy())],
     );
     assert_eq!(out, r#"{"injectSteps":[]}"#);
-
     // A token that is not one is not made a path of.
     run(
         &commands(&home, "SessionStart")[0],
@@ -476,6 +464,25 @@ fn each_command_in_a_terminal_session_logs_finds_the_id_and_asks_the_daemon() {
         ],
     );
     assert!(!ids_dir(&home).join("../x").exists());
+    assert_eq!(
+        run(
+            &commands(&home, "Stop")[0],
+            &payload("Stop", |_| true).to_string(),
+            &session
+        ),
+        ""
+    );
+
+    with_daemon(&home);
+    std::fs::remove_file(&log).unwrap();
+    assert_eq!(
+        run(
+            &commands(&home, "SessionStart")[0],
+            &format!("{start}\n"),
+            &[session[0], session[1], ("ANTIGRAVITY_CONVERSATION_ID", id)],
+        ),
+        format!("daemon {START_COMMAND} {start}\n")
+    );
 
     let invocation = payload("PreInvocation", |value| value["invocationNum"] == 0);
     assert_eq!(
@@ -523,7 +530,7 @@ fn each_command_in_a_terminal_session_logs_finds_the_id_and_asks_the_daemon() {
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
-    assert_eq!(lines, [start.clone(), start.clone(), start, invocation]);
+    assert_eq!(lines, [invocation]);
 }
 
 #[test]
@@ -559,6 +566,129 @@ fn each_real_payload_is_read_as_its_log_kind() {
         ANTIGRAVITY_INSTALLER.log_ids(&json!({"session_id": "s", "hook_event_name": "Stop"})),
         None
     );
+}
+
+#[test]
+fn a_subagent_s_hooks_produce_no_event_for_the_root_row() {
+    let root = "1a2b3c4d-5e6f-4081-9a2b-3c4d5e6f7a81";
+    let sub = "9f8e7d6c-5b4a-4081-9a2b-3c4d5e6f7a81";
+    let sub_prompt = json!({
+        "conversationId": sub,
+        "rootConversationId": root,
+        "hookEventName": "PreInvocation",
+        "invocationNum": 0,
+    });
+    assert_eq!(
+        ANTIGRAVITY_INSTALLER.log_ids(&sub_prompt),
+        Some((sub, "PreInvocation"))
+    );
+    assert_eq!(
+        ANTIGRAVITY_INSTALLER.log_kind("PreInvocation", &sub_prompt),
+        None
+    );
+    assert_eq!(crate::activity::classify(&sub_prompt.to_string()), None);
+    for reason in ["NO_TOOL_CALL", "ERROR"] {
+        let sub_stop = json!({
+            "conversationId": sub,
+            "rootConversationId": root,
+            "hookEventName": "Stop",
+            "executionNum": 0,
+            "terminationReason": reason,
+        });
+        assert_eq!(
+            ANTIGRAVITY_INSTALLER.log_ids(&sub_stop),
+            Some((sub, "Stop"))
+        );
+        assert_eq!(ANTIGRAVITY_INSTALLER.log_kind("Stop", &sub_stop), None);
+        assert_eq!(crate::activity::classify(&sub_stop.to_string()), None);
+    }
+    // A root Stop (or a forked conversation, where rootConversationId == conversationId)
+    // still ends the turn.
+    let root_stop = json!({
+        "conversationId": root,
+        "rootConversationId": root,
+        "hookEventName": "Stop",
+        "executionNum": 0,
+        "terminationReason": "NO_TOOL_CALL",
+    });
+    assert_eq!(
+        ANTIGRAVITY_INSTALLER.log_ids(&root_stop),
+        Some((root, "Stop"))
+    );
+    assert_eq!(
+        ANTIGRAVITY_INSTALLER.log_kind("Stop", &root_stop),
+        Some(LogKind::Stop)
+    );
+    let empty_root = json!({
+        "conversationId": root,
+        "rootConversationId": "",
+        "hookEventName": "Stop",
+        "terminationReason": "NO_TOOL_CALL",
+    });
+    assert_eq!(
+        ANTIGRAVITY_INSTALLER.log_ids(&empty_root),
+        Some((root, "Stop"))
+    );
+    assert_eq!(
+        ANTIGRAVITY_INSTALLER.log_kind("Stop", &empty_root),
+        Some(LogKind::Stop)
+    );
+}
+
+#[test]
+fn start_action_writes_the_id_and_prints_instructions_only_for_a_root_conversation() {
+    let home = Scratch::new("agy-start-action");
+    let log = activity_path(&home);
+    std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+    let start_file = home.join("start.json");
+    std::fs::write(&start_file, r#"{"injectSteps":[]}"#).unwrap();
+    let root = "1a2b3c4d-5e6f-4081-9a2b-3c4d5e6f7a81";
+    let sub = "9f8e7d6c-5b4a-4081-9a2b-3c4d5e6f7a81";
+
+    let root_payload = json!({
+        "conversationId": root,
+        "rootConversationId": root,
+        "hookEventName": "SessionStart",
+    })
+    .to_string();
+    let out = start_action(
+        &home,
+        &log,
+        Some(TOKEN),
+        Some(root),
+        Some(&start_file),
+        &root_payload,
+    )
+    .unwrap();
+    assert_eq!(out.as_deref(), Some(r#"{"injectSteps":[]}"#));
+    assert_eq!(
+        std::fs::read_to_string(id_path(&home, TOKEN)).unwrap(),
+        format!("{root}\n")
+    );
+
+    // A subagent's SessionStart writes no id file and prints no start file.
+    std::fs::remove_file(id_path(&home, TOKEN)).unwrap();
+    let sub_payload = json!({
+        "conversationId": sub,
+        "rootConversationId": root,
+        "hookEventName": "SessionStart",
+    })
+    .to_string();
+    let out = start_action(
+        &home,
+        &log,
+        Some(TOKEN),
+        Some(sub),
+        Some(&start_file),
+        &sub_payload,
+    )
+    .unwrap();
+    assert_eq!(out, None);
+    assert!(!id_path(&home, TOKEN).exists());
+
+    // A bad token is never made a path of.
+    let _ = start_action(&home, &log, Some("../x"), Some(root), None, &root_payload).unwrap();
+    assert!(!ids_dir(&home).join("../x").exists());
 }
 
 #[cfg(unix)]
@@ -959,6 +1089,20 @@ fn a_stop_the_hold_has_no_say_in_ends() {
     );
     let failed = payload("Stop", |value| value["terminationReason"] == "ERROR");
     assert_eq!(stop_answer(&home, Some(TOKEN), &failed.to_string()), None);
+
+    // On an active held run, the root conversation's Stop is held, while a
+    // subagent's Stop is never held.
+    let (held_home, _dir) =
+        crate::run::tests::started("agy-stop-subagent", crate::team::QUICK_FIX, &[]);
+    let mut root_stop = stop.clone();
+    root_stop["rootConversationId"] = root_stop["conversationId"].clone();
+    assert!(stop_answer(&held_home, Some("lead"), &root_stop.to_string()).is_some());
+    let mut sub_stop = root_stop.clone();
+    sub_stop["conversationId"] = json!("9f8e7d6c-5b4a-4081-9a2b-3c4d5e6f7a81");
+    assert_eq!(
+        stop_answer(&held_home, Some("lead"), &sub_stop.to_string()),
+        None
+    );
 }
 
 /// A shell command that would push while a gate of the session's team
