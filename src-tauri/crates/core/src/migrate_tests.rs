@@ -1,5 +1,6 @@
 use super::*;
 use crate::scratch::Scratch;
+use std::borrow::Cow;
 
 fn write(path: &Path, text: &str) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -392,17 +393,17 @@ fn project_files_now(home: &Path, folder: &Path) {
 /// in a project, a state file under the home and a folder of records named
 /// after each folder it ran in.
 struct Moved;
-static MOVED_HARNESS: crate::adapter::Description = crate::adapter::Description {
-    id: "moved",
-    product: "Moved",
-    name: "Moved",
-    binary: "moved",
-    dir_var: "MOVED_HOME",
-    default_dir: ".moved",
-    sign_in: "moved",
-    login: &[],
-    login_status: &[],
-    modes: &[],
+const MOVED_HARNESS: crate::adapter::Description = crate::adapter::Description {
+    id: Cow::Borrowed("moved"),
+    product: Cow::Borrowed("Moved"),
+    name: Cow::Borrowed("Moved"),
+    binary: Cow::Borrowed("moved"),
+    dir_var: Cow::Borrowed("MOVED_HOME"),
+    default_dir: Cow::Borrowed(".moved"),
+    sign_in: Cow::Borrowed("moved"),
+    login: Cow::Borrowed(&[]),
+    login_status: Cow::Borrowed(&[]),
+    modes: Cow::Borrowed(&[]),
     caps: crate::adapter::Caps {
         resumable: false,
         titles: false,
@@ -540,17 +541,17 @@ fn a_harness_s_files_move_to_chords_names_as_its_installer_says() {
 /// It edits them as TOML, which a JSON file cannot be, so a second edit
 /// of a file that its first installer already edited shows as a failure.
 struct Twin;
-static TWIN_HARNESS: crate::adapter::Description = crate::adapter::Description {
-    id: "twin",
-    product: "Twin",
-    name: "Twin",
-    binary: "twin",
-    dir_var: "TWIN_HOME",
-    default_dir: ".twin",
-    sign_in: "twin",
-    login: &[],
-    login_status: &[],
-    modes: &[],
+const TWIN_HARNESS: crate::adapter::Description = crate::adapter::Description {
+    id: Cow::Borrowed("twin"),
+    product: Cow::Borrowed("Twin"),
+    name: Cow::Borrowed("Twin"),
+    binary: Cow::Borrowed("twin"),
+    dir_var: Cow::Borrowed("TWIN_HOME"),
+    default_dir: Cow::Borrowed(".twin"),
+    sign_in: Cow::Borrowed("twin"),
+    login: Cow::Borrowed(&[]),
+    login_status: Cow::Borrowed(&[]),
+    modes: Cow::Borrowed(&[]),
     caps: crate::adapter::Caps {
         resumable: false,
         titles: false,
@@ -689,7 +690,7 @@ fn the_accounts_a_migration_reads_are_as_pinned() {
             crate::adapter::harnesses()
                 .iter()
                 .filter(|harness| harness.takes_account_dir())
-                .map(|harness| format!("{}={:?}", harness.id, given(dirs, harness.id)))
+                .map(|harness| format!("{}={:?}", harness.id, given(dirs, &harness.id)))
                 .collect::<Vec<_>>()
                 .join(" ")
         })

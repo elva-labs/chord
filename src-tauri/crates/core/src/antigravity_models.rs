@@ -118,7 +118,7 @@ pub fn read(
     deadline: Instant,
 ) -> Result<ModelCatalog, String> {
     let product = ANTIGRAVITY_HARNESS.product;
-    let binary = find_on_path(env, ANTIGRAVITY_HARNESS.binary)
+    let binary = find_on_path(env, &ANTIGRAVITY_HARNESS.binary)
         .ok_or_else(|| format!("{product} is not on the PATH"))?;
     let mut command = process(&binary, env);
     command.args(ARGS);

@@ -82,21 +82,21 @@ impl Setup {
     }
 }
 
-struct Wanted {
-    id: &'static str,
-    name: &'static str,
-    binary: &'static str,
+struct Wanted<'a> {
+    id: &'a str,
+    name: &'a str,
+    binary: &'a str,
     agent: bool,
 }
 
 /// Each harness described, in the order they are offered, then git.
-fn wanted(harnesses: &[adapter::Description]) -> Vec<Wanted> {
+fn wanted(harnesses: &[adapter::Description]) -> Vec<Wanted<'_>> {
     harnesses
         .iter()
         .map(|harness| Wanted {
-            id: harness.id,
-            name: harness.product,
-            binary: harness.binary,
+            id: &harness.id,
+            name: &harness.product,
+            binary: &harness.binary,
             agent: true,
         })
         .chain([Wanted {
@@ -146,7 +146,8 @@ fn check_with(
     from_login_shell: bool,
     keychain: &(dyn Fn(&str) -> bool + Sync),
 ) -> Setup {
-    let wanted = wanted(&adapter::harnesses());
+    let described = adapter::harnesses();
+    let wanted = wanted(&described);
     let checks = std::thread::scope(|scope| {
         let running: Vec<_> = wanted
             .iter()
@@ -758,12 +759,12 @@ mod tests {
 
     #[test]
     fn a_row_is_wanted_for_each_harness_described_then_git() {
-        let rows = |harnesses: &[adapter::Description]| {
+        fn rows(harnesses: &[adapter::Description]) -> Vec<(&str, &str, &str, bool)> {
             wanted(harnesses)
                 .iter()
                 .map(|wanted| (wanted.id, wanted.name, wanted.binary, wanted.agent))
                 .collect::<Vec<_>>()
-        };
+        }
         assert_eq!(
             rows(&adapter::harnesses()),
             [

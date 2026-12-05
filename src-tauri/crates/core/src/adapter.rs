@@ -8,6 +8,7 @@
 //! Phase 1 has one implementation and that is fine. The point is that the panes
 //! talk to the trait rather than to the terminal.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -193,36 +194,36 @@ pub enum SendNow {
 /// runs it, where it keeps its configuration, and what it can do. The
 /// harness lists, enums and checks of the core, and the order and names the
 /// window offers harnesses by, are built from these.
-#[derive(Debug, Clone, Copy, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Description {
     /// What settings, stored sessions and the tools name it by.
-    pub id: &'static str,
+    pub id: Cow<'static, str>,
     /// Its name as a product, such as Claude Code.
-    pub product: &'static str,
+    pub product: Cow<'static, str>,
     /// The short name it goes by beside a model or on a tag, such as Claude.
-    pub name: &'static str,
+    pub name: Cow<'static, str>,
     /// The program looked up on the PATH.
-    pub binary: &'static str,
+    pub binary: Cow<'static, str>,
     /// The variable it reads its configuration directory from. Empty for a
     /// harness that no variable moves, which an account names no directory
     /// for.
-    pub dir_var: &'static str,
+    pub dir_var: Cow<'static, str>,
     /// Its configuration directory when that variable is not set, under the
     /// home.
-    pub default_dir: &'static str,
+    pub default_dir: Cow<'static, str>,
     /// The command that signs in to it in a terminal.
-    pub sign_in: &'static str,
+    pub sign_in: Cow<'static, str>,
     /// The arguments to its binary that sign an account in with no
     /// terminal, through the browser. Empty for a harness that signs in
     /// only from its own prompt.
-    pub login: &'static [&'static str],
+    pub login: Cow<'static, [Cow<'static, str>]>,
     /// The arguments to its binary that end with success when the account
     /// is signed in, and fail when it is not.
-    pub login_status: &'static [&'static str],
+    pub login_status: Cow<'static, [Cow<'static, str>]>,
     pub caps: Caps,
     /// Its permission modes, in the order its menus offer them.
-    pub modes: &'static [PermissionMode],
+    pub modes: Cow<'static, [PermissionMode]>,
 }
 
 impl Description {
@@ -232,13 +233,13 @@ impl Description {
         !self.dir_var.is_empty()
     }
 
-    pub fn mode(&self, id: &str) -> Option<&'static PermissionMode> {
+    pub fn mode(&self, id: &str) -> Option<&PermissionMode> {
         self.modes.iter().find(|mode| mode.id == id)
     }
 
     /// The modes a session starts in and switches to, in the order the
     /// menus offer them.
-    pub fn startable_modes(&self) -> impl Iterator<Item = &'static PermissionMode> {
+    pub fn startable_modes(&self) -> impl Iterator<Item = &PermissionMode> {
         self.modes.iter().filter(|mode| mode.startable)
     }
 
@@ -257,15 +258,15 @@ impl Description {
 
 /// A permission mode of a harness: how far a session in it goes with no one
 /// asked, and what Chord does with it.
-#[derive(Debug, Clone, Copy, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PermissionMode {
     /// What the harness names it by.
-    pub id: &'static str,
+    pub id: Cow<'static, str>,
     /// What the menus call it.
-    pub label: &'static str,
+    pub label: Cow<'static, str>,
     /// What it lets a session do, where the harness's menu says.
-    pub description: Option<&'static str>,
+    pub description: Option<Cow<'static, str>>,
     /// Where it stands on the scale every harness shares, so that a mode of
     /// one can be held to a mode of another: 0 cannot edit, 1 asks before
     /// anything changes, 5 asks nothing.
@@ -286,10 +287,10 @@ pub struct PermissionMode {
 
 /// A kept mode as the settings file holds it: another mode, and who answers
 /// approvals in it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct StoredMode {
-    pub mode: &'static str,
-    pub reviewer: &'static str,
+    pub mode: Cow<'static, str>,
+    pub reviewer: Cow<'static, str>,
 }
 
 /// How the workbench talks to a running agent. `Acp` joins in phase 5; the
@@ -651,10 +652,10 @@ pub const WAKES: &str = "1";
 
 pub trait Harness: Send + Sync {
     /// What the harness is: its names, its program and its directory.
-    fn describe(&self) -> &'static Description;
+    fn describe(&self) -> &Description;
 
-    fn id(&self) -> &'static str {
-        self.describe().id
+    fn id(&self) -> &str {
+        &self.describe().id
     }
 
     /// Where the agent's binary lives, looked up on the captured environment's
@@ -1394,8 +1395,8 @@ pub(crate) const fn plain_mode(
     kept: bool,
 ) -> PermissionMode {
     PermissionMode {
-        id,
-        label,
+        id: Cow::Borrowed(id),
+        label: Cow::Borrowed(label),
         description: None,
         standing,
         startable,
@@ -1413,7 +1414,13 @@ pub(crate) const fn plain_mode(
 const CLAUDE_CODE_MODES: &[PermissionMode] = &[
     PermissionMode {
         asks_first: true,
-        ..plain_mode("default", "Default", 1, true, true)
+        id: Cow::Borrowed("default"),
+        label: Cow::Borrowed("Default"),
+        standing: 1,
+        startable: true,
+        kept: true,
+        description: None,
+        stored_as: None,
     },
     plain_mode("acceptEdits", "Accept edits", 2, true, true),
     plain_mode("plan", "Plan", 0, true, false),
@@ -1422,16 +1429,16 @@ const CLAUDE_CODE_MODES: &[PermissionMode] = &[
     plain_mode("bypassPermissions", "Bypass permissions", 5, false, false),
 ];
 
-pub static CLAUDE_CODE_HARNESS: Description = Description {
-    id: "claude-code",
-    product: "Claude Code",
-    name: "Claude",
-    binary: "claude",
-    dir_var: CLAUDE_CONFIG_VAR,
-    default_dir: ".claude",
-    sign_in: "claude auth login",
-    login: &["auth", "login"],
-    login_status: &["auth", "status"],
+pub const CLAUDE_CODE_HARNESS: Description = Description {
+    id: Cow::Borrowed("claude-code"),
+    product: Cow::Borrowed("Claude Code"),
+    name: Cow::Borrowed("Claude"),
+    binary: Cow::Borrowed("claude"),
+    dir_var: Cow::Borrowed(CLAUDE_CONFIG_VAR),
+    default_dir: Cow::Borrowed(".claude"),
+    sign_in: Cow::Borrowed("claude auth login"),
+    login: Cow::Borrowed(&[Cow::Borrowed("auth"), Cow::Borrowed("login")]),
+    login_status: Cow::Borrowed(&[Cow::Borrowed("auth"), Cow::Borrowed("status")]),
     caps: Caps {
         resumable: true,
         titles: true,
@@ -1469,7 +1476,7 @@ pub static CLAUDE_CODE_HARNESS: Description = Description {
         cold_after_minutes: Some(58),
         started_cold_after_minutes: Some(4),
     },
-    modes: CLAUDE_CODE_MODES,
+    modes: Cow::Borrowed(CLAUDE_CODE_MODES),
 };
 
 impl ClaudeCode {
@@ -1521,7 +1528,7 @@ impl Harness for ClaudeCode {
     }
 
     fn detect(&self, vars: &HashMap<String, String>) -> Option<PathBuf> {
-        find_on_path(vars, self.describe().binary)
+        find_on_path(vars, &self.describe().binary)
     }
 
     fn launch(&self, ctx: &LaunchCtx, session: &str) -> Result<Surface, String> {
@@ -1618,11 +1625,11 @@ pub struct Codex;
 /// which a version that does not know Auto review reads as Auto.
 const CODEX_MODES: &[PermissionMode] = &[
     PermissionMode {
-        id: "read-only",
-        label: "Read only",
-        description: Some(
+        id: Cow::Borrowed("read-only"),
+        label: Cow::Borrowed("Read only"),
+        description: Some(Cow::Borrowed(
             "Reads files, and asks before it changes anything or runs a command that would",
-        ),
+        )),
         standing: 1,
         startable: true,
         kept: true,
@@ -1630,11 +1637,11 @@ const CODEX_MODES: &[PermissionMode] = &[
         stored_as: None,
     },
     PermissionMode {
-        id: "auto",
-        label: "Auto",
-        description: Some(
+        id: Cow::Borrowed("auto"),
+        label: Cow::Borrowed("Auto"),
+        description: Some(Cow::Borrowed(
             "Changes files and runs commands in the project, and asks you before going beyond it",
-        ),
+        )),
         standing: 3,
         startable: true,
         kept: true,
@@ -1642,25 +1649,27 @@ const CODEX_MODES: &[PermissionMode] = &[
         stored_as: None,
     },
     PermissionMode {
-        id: "auto-review",
-        label: "Auto review",
-        description: Some(
+        id: Cow::Borrowed("auto-review"),
+        label: Cow::Borrowed("Auto review"),
+        description: Some(Cow::Borrowed(
             "Changes files and runs commands in the project, and Codex's reviewer decides what \
              goes beyond it",
-        ),
+        )),
         standing: 4,
         startable: true,
         kept: true,
         asks_first: false,
         stored_as: Some(StoredMode {
-            mode: "auto",
-            reviewer: "auto_review",
+            mode: Cow::Borrowed("auto"),
+            reviewer: Cow::Borrowed("auto_review"),
         }),
     },
     PermissionMode {
-        id: "full-access",
-        label: "Full access",
-        description: Some("Changes anything and runs anything without asking"),
+        id: Cow::Borrowed("full-access"),
+        label: Cow::Borrowed("Full access"),
+        description: Some(Cow::Borrowed(
+            "Changes anything and runs anything without asking",
+        )),
         standing: 5,
         startable: true,
         kept: false,
@@ -1669,16 +1678,16 @@ const CODEX_MODES: &[PermissionMode] = &[
     },
 ];
 
-pub static CODEX_HARNESS: Description = Description {
-    id: "codex",
-    product: "Codex",
-    name: "Codex",
-    binary: "codex",
-    dir_var: CODEX_HOME_VAR,
-    default_dir: ".codex",
-    sign_in: "codex login",
-    login: &["login"],
-    login_status: &["login", "status"],
+pub const CODEX_HARNESS: Description = Description {
+    id: Cow::Borrowed("codex"),
+    product: Cow::Borrowed("Codex"),
+    name: Cow::Borrowed("Codex"),
+    binary: Cow::Borrowed("codex"),
+    dir_var: Cow::Borrowed(CODEX_HOME_VAR),
+    default_dir: Cow::Borrowed(".codex"),
+    sign_in: Cow::Borrowed("codex login"),
+    login: Cow::Borrowed(&[Cow::Borrowed("login")]),
+    login_status: Cow::Borrowed(&[Cow::Borrowed("login"), Cow::Borrowed("status")]),
     caps: Caps {
         resumable: true,
         titles: true,
@@ -1715,7 +1724,7 @@ pub static CODEX_HARNESS: Description = Description {
         cold_after_minutes: Some(58),
         started_cold_after_minutes: None,
     },
-    modes: CODEX_MODES,
+    modes: Cow::Borrowed(CODEX_MODES),
 };
 
 impl Codex {
@@ -1782,7 +1791,7 @@ impl Harness for Codex {
     }
 
     fn detect(&self, vars: &HashMap<String, String>) -> Option<PathBuf> {
-        find_on_path(vars, self.describe().binary)
+        find_on_path(vars, &self.describe().binary)
     }
 
     fn launch(&self, ctx: &LaunchCtx, _session: &str) -> Result<Surface, String> {
@@ -1862,30 +1871,36 @@ impl Harness for Codex {
 /// tests that show its modes are offered, fitted and kept with no edit to
 /// the code that reads them.
 #[cfg(test)]
-pub(crate) static MADE_UP_HARNESS: Description = Description {
-    id: "gemini",
-    product: "Gemini CLI",
-    name: "Gemini",
-    binary: "gemini",
-    dir_var: "GEMINI_CLI_HOME",
-    default_dir: ".gemini",
-    sign_in: "gemini",
-    login: &[],
-    login_status: &[],
+pub(crate) const MADE_UP_HARNESS: Description = Description {
+    id: Cow::Borrowed("gemini"),
+    product: Cow::Borrowed("Gemini CLI"),
+    name: Cow::Borrowed("Gemini"),
+    binary: Cow::Borrowed("gemini"),
+    dir_var: Cow::Borrowed("GEMINI_CLI_HOME"),
+    default_dir: Cow::Borrowed(".gemini"),
+    sign_in: Cow::Borrowed("gemini"),
+    login: Cow::Borrowed(&[]),
+    login_status: Cow::Borrowed(&[]),
     caps: Caps {
         resumable: true,
         acp: true,
         ..Caps::NONE
     },
-    modes: &[
+    modes: Cow::Borrowed(&[
         PermissionMode {
             asks_first: true,
-            ..plain_mode("default", "Default", 1, true, true)
+            id: Cow::Borrowed("default"),
+            label: Cow::Borrowed("Default"),
+            standing: 1,
+            startable: true,
+            kept: true,
+            description: None,
+            stored_as: None,
         },
         plain_mode("auto_edit", "Auto edit", 2, true, true),
         plain_mode("plan", "Plan", 0, true, false),
         plain_mode("yolo", "YOLO", 5, false, false),
-    ],
+    ]),
 };
 
 static CLAUDE_CODE: ClaudeCode = ClaudeCode;
@@ -1906,7 +1921,9 @@ pub fn adapters() -> impl Iterator<Item = &'static dyn Harness> {
 /// Every harness the workbench drives, described, in the order they are
 /// offered. What the window learns them from.
 pub fn harnesses() -> Vec<Description> {
-    adapters().map(|adapter| *adapter.describe()).collect()
+    adapters()
+        .map(|adapter| adapter.describe().clone())
+        .collect()
 }
 
 /// The harnesses as they stand on the machine whose home is `home`: each
@@ -1918,7 +1935,8 @@ pub fn harnesses_at(home: Option<&Path>) -> Vec<Description> {
         for harness in &mut described {
             if harness.id == crate::antigravity::ANTIGRAVITY_HARNESS.id {
                 harness.modes =
-                    crate::antigravity::modes_for(crate::antigravity::user_tool_permission(home));
+                    crate::antigravity::modes_for(crate::antigravity::user_tool_permission(home))
+                        .into();
             }
         }
     }
@@ -1941,18 +1959,19 @@ pub fn heard_harnesses() -> Vec<Description> {
 
 /// The ids of [`heard_harnesses`].
 pub fn heard_ids() -> Vec<&'static str> {
-    heard_harnesses()
-        .into_iter()
-        .map(|harness| harness.id)
+    adapters()
+        .filter(|adapter| adapter.caps().heard)
+        .map(|adapter| adapter.id())
         .collect()
 }
 
 /// Why a session of `harness`, whose turns Chord cannot hear, is not
 /// started by another session nor named by a workflow.
 pub fn unheard(harness: &Description) -> String {
-    let heard: Vec<&str> = heard_harnesses()
+    let described = heard_harnesses();
+    let heard: Vec<&str> = described
         .iter()
-        .map(|harness| harness.product)
+        .map(|harness| harness.product.as_ref())
         .collect();
     let choose = match heard.split_last() {
         None => String::new(),
@@ -2111,7 +2130,7 @@ mod tests {
         let mut described = harnesses();
         described.push(MADE_UP_HARNESS);
         for harness in &described {
-            let ids: Vec<&str> = harness.modes.iter().map(|mode| mode.id).collect();
+            let ids: Vec<&str> = harness.modes.iter().map(|mode| mode.id.as_ref()).collect();
             let mut unique = ids.clone();
             unique.sort_unstable();
             unique.dedup();
@@ -2120,20 +2139,20 @@ mod tests {
                 .modes
                 .iter()
                 .filter(|mode| mode.asks_first)
-                .map(|mode| mode.id)
+                .map(|mode| mode.id.as_ref())
                 .collect();
             assert_eq!(first.len(), 1, "{}: {first:?}", harness.id);
             assert!(harness.starts_in(first[0]) && harness.keeps(first[0]));
-            for mode in harness.modes {
+            for mode in harness.modes.iter() {
                 assert!(mode.standing <= 5, "{}", mode.id);
                 // A kept mode can edit and still asks somewhere.
                 if mode.kept {
                     assert!(mode.standing > 0 && mode.standing < 5, "{}", mode.id);
                 }
                 // A mode kept as another is kept as one that is kept.
-                if let Some(stored) = mode.stored_as {
-                    assert!(mode.kept && harness.keeps(stored.mode), "{}", mode.id);
-                    assert!(!harness.keeps(mode.id), "{}", mode.id);
+                if let Some(stored) = &mode.stored_as {
+                    assert!(mode.kept && harness.keeps(&stored.mode), "{}", mode.id);
+                    assert!(!harness.keeps(&mode.id), "{}", mode.id);
                 }
             }
         }

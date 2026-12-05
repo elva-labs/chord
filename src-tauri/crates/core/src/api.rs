@@ -5,6 +5,8 @@
 //! The desktop app runs them on its blocking pool so the window keeps
 //! painting; the daemon gives each request a thread of its own.
 
+#[cfg(test)]
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -1039,7 +1041,7 @@ impl Core {
                 && protocol.trusted(home, expanded.as_deref(), vars, project)
                 && !self.trusted_beneath_chats(protocol, expanded.as_deref(), vars, project)
             {
-                return Err(beneath_chats(project, adapter.describe().product));
+                return Err(beneath_chats(project, &adapter.describe().product));
             }
         }
         // A session that follows a workflow hands its work out with the
@@ -3900,7 +3902,7 @@ mod tests {
         for harness in adapter::harnesses() {
             let dir = (harness.id == "codex").then(|| codex.to_str().unwrap());
             let taken = core
-                .taken_up(harness.id, project, None, "thread", dir, "token", true)
+                .taken_up(&harness.id, project, None, "thread", dir, "token", true)
                 .unwrap();
             assert_eq!(
                 taken.goes_on, harness.caps.goes_on_from_notes,
@@ -5795,17 +5797,17 @@ mod tests {
     /// fixed title and a fixed history, and which sees the directory of the
     /// account the call names.
     struct Fixed;
-    static FIXED_HARNESS: adapter::Description = adapter::Description {
-        id: "fixed",
-        product: "Fixed",
-        name: "Fixed",
-        binary: "fixed",
-        dir_var: "FIXED_HOME",
-        default_dir: ".fixed",
-        sign_in: "fixed",
-        login: &[],
-        login_status: &[],
-        modes: &[],
+    const FIXED_HARNESS: adapter::Description = adapter::Description {
+        id: Cow::Borrowed("fixed"),
+        product: Cow::Borrowed("Fixed"),
+        name: Cow::Borrowed("Fixed"),
+        binary: Cow::Borrowed("fixed"),
+        dir_var: Cow::Borrowed("FIXED_HOME"),
+        default_dir: Cow::Borrowed(".fixed"),
+        sign_in: Cow::Borrowed("fixed"),
+        login: Cow::Borrowed(&[]),
+        login_status: Cow::Borrowed(&[]),
+        modes: Cow::Borrowed(&[]),
         caps: adapter::Caps {
             resumable: true,
             titles: true,
@@ -5963,8 +5965,8 @@ mod tests {
 
     /// The same harness with no records of its own.
     struct Unrecorded;
-    static UNRECORDED_HARNESS: adapter::Description = adapter::Description {
-        id: "unrecorded",
+    const UNRECORDED_HARNESS: adapter::Description = adapter::Description {
+        id: Cow::Borrowed("unrecorded"),
         ..FIXED_HARNESS
     };
     static UNRECORDED: Unrecorded = Unrecorded;
@@ -6208,8 +6210,8 @@ mod tests {
     #[test]
     fn an_added_adapter_is_listed_after_the_others_and_never_in_place_of_one() {
         struct Shadow;
-        static SHADOW_HARNESS: adapter::Description = adapter::Description {
-            id: "claude-code",
+        const SHADOW_HARNESS: adapter::Description = adapter::Description {
+            id: Cow::Borrowed("claude-code"),
             ..FIXED_HARNESS
         };
         static SHADOW: Shadow = Shadow;
@@ -6487,13 +6489,13 @@ mod tests {
     /// A harness Chord does not drive whose adapter reads its limits, each
     /// read answering with the account's directory as its plan.
     struct Metered;
-    static METERED_HARNESS: adapter::Description = adapter::Description {
-        id: "metered",
-        product: "Metered",
-        name: "Metered",
-        binary: "metered",
-        dir_var: "METERED_HOME",
-        default_dir: ".metered",
+    const METERED_HARNESS: adapter::Description = adapter::Description {
+        id: Cow::Borrowed("metered"),
+        product: Cow::Borrowed("Metered"),
+        name: Cow::Borrowed("Metered"),
+        binary: Cow::Borrowed("metered"),
+        dir_var: Cow::Borrowed("METERED_HOME"),
+        default_dir: Cow::Borrowed(".metered"),
         ..FIXED_HARNESS
     };
     static METERED: Metered = Metered;
@@ -6539,13 +6541,13 @@ mod tests {
     /// A harness whose limits read would start a sign-in, as Antigravity
     /// CLI's does, counting each read.
     struct Signing;
-    static SIGNING_HARNESS: adapter::Description = adapter::Description {
-        id: "signing",
-        product: "Signing",
-        name: "Signing",
-        binary: "signing",
-        dir_var: "",
-        default_dir: ".signing",
+    const SIGNING_HARNESS: adapter::Description = adapter::Description {
+        id: Cow::Borrowed("signing"),
+        product: Cow::Borrowed("Signing"),
+        name: Cow::Borrowed("Signing"),
+        binary: Cow::Borrowed("signing"),
+        dir_var: Cow::Borrowed(""),
+        default_dir: Cow::Borrowed(".signing"),
         ..FIXED_HARNESS
     };
     static SIGNING: Signing = Signing;
@@ -6720,13 +6722,13 @@ mod tests {
     /// no extras of its own, telling its command line what its launch was
     /// given.
     struct Launched;
-    static LAUNCHED_HARNESS: adapter::Description = adapter::Description {
-        id: "launched",
-        product: "Launched",
-        name: "Launched",
-        binary: "launched",
-        dir_var: "LAUNCHED_HOME",
-        default_dir: ".launched",
+    const LAUNCHED_HARNESS: adapter::Description = adapter::Description {
+        id: Cow::Borrowed("launched"),
+        product: Cow::Borrowed("Launched"),
+        name: Cow::Borrowed("Launched"),
+        binary: Cow::Borrowed("launched"),
+        dir_var: Cow::Borrowed("LAUNCHED_HOME"),
+        default_dir: Cow::Borrowed(".launched"),
         ..FIXED_HARNESS
     };
     static LAUNCHED: Launched = Launched;
@@ -6907,8 +6909,8 @@ mod tests {
             for harness in adapter::harnesses() {
                 let given = account
                     .as_ref()
-                    .and_then(|account| given(account, harness.id));
-                let id = harness.id;
+                    .and_then(|account| given(account, &harness.id));
+                let id = harness.id.as_ref();
                 if let Some((_, ctx)) = core.records(id, given) {
                     out.push_str(&format!(
                         "{id} records {} given {}\n",
@@ -6976,11 +6978,27 @@ mod tests {
             for harness in adapter::harnesses() {
                 let given = account
                     .as_ref()
-                    .and_then(|account| given(account, harness.id));
+                    .and_then(|account| given(account, &harness.id));
                 let prepared = core
                     .prepare(
-                        harness.id, &project, None, None, None, None, None, None, None, given,
-                        None, None, false, false, None, None, false, &vars,
+                        &harness.id,
+                        &project,
+                        None,
+                        None,
+                        None,
+                        None,
+                        None,
+                        None,
+                        None,
+                        given,
+                        None,
+                        None,
+                        false,
+                        false,
+                        None,
+                        None,
+                        false,
+                        &vars,
                     )
                     .unwrap();
                 let mut env: Vec<String> = prepared
@@ -7003,13 +7021,13 @@ mod tests {
     /// limits and starts in a terminal, each under the directory it is
     /// given for the account, and which no code that reads accounts names.
     struct Third;
-    static THIRD_HARNESS: adapter::Description = adapter::Description {
-        id: "third",
-        product: "Third",
-        name: "Third",
-        binary: "third",
-        dir_var: "THIRD_HOME",
-        default_dir: ".third",
+    const THIRD_HARNESS: adapter::Description = adapter::Description {
+        id: Cow::Borrowed("third"),
+        product: Cow::Borrowed("Third"),
+        name: Cow::Borrowed("Third"),
+        binary: Cow::Borrowed("third"),
+        dir_var: Cow::Borrowed("THIRD_HOME"),
+        default_dir: Cow::Borrowed(".third"),
         ..FIXED_HARNESS
     };
     static THIRD: Third = Third;
@@ -7024,7 +7042,7 @@ mod tests {
         fn launch(&self, ctx: &LaunchCtx, _session: &str) -> Result<Surface, String> {
             let mut command = portable_pty::CommandBuilder::new("third");
             if let Some(dir) = ctx.config_dir {
-                command.env(THIRD_HARNESS.dir_var, dir);
+                command.env(THIRD_HARNESS.dir_var.as_ref(), dir);
             }
             Ok(Surface::Pty(command))
         }

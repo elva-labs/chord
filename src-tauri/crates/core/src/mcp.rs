@@ -1052,10 +1052,10 @@ fn either<'a>(names: impl IntoIterator<Item = &'a str>) -> String {
 /// The start tool's `harness`: one of the harnesses described, named in
 /// its text by product.
 fn harness_schema(harnesses: &[crate::adapter::Description]) -> Value {
-    let products = either(harnesses.iter().map(|harness| harness.product));
+    let products = either(harnesses.iter().map(|harness| harness.product.as_ref()));
     json!({
         "type": "string",
-        "enum": harnesses.iter().map(|harness| harness.id).collect::<Vec<_>>(),
+        "enum": harnesses.iter().map(|harness| harness.id.as_ref()).collect::<Vec<_>>(),
         "description": format!("Which harness to run the session in, {products}. Required with a model, since a model's name belongs to one harness. The one this project last used when left out otherwise."),
     })
 }

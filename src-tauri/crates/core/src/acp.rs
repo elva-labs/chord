@@ -1183,7 +1183,7 @@ impl AcpDriver {
             return;
         };
         let asked = self.rpc.waiting_for(
-            |sent| matches!(sent, Sent::Set(Setting::Mode, Why::Asked, value) if value == mode.id),
+            |sent| matches!(sent, Sent::Set(Setting::Mode, Why::Asked, value) if value == mode.id.as_ref()),
         );
         let allowed = asked || self.turn.as_ref().is_some_and(|turn| turn.switch_allowed);
         let raised = self
@@ -1196,7 +1196,7 @@ impl AcpDriver {
             self.raised = None;
             return;
         };
-        if self.raised.as_deref() != Some(mode.id) {
+        if self.raised.as_deref() != Some(mode.id.as_ref()) {
             self.raised = Some(mode.id.to_string());
             out.events.push(Event::Notice {
                 level: NoticeLevel::Warning,

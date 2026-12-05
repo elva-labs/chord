@@ -367,7 +367,7 @@ fn server_in_place(home: &Path) -> bool {
 }
 
 fn agy_found(env: &HashMap<String, String>) -> bool {
-    crate::env::find_on_path(env, ANTIGRAVITY_HARNESS.binary).is_some()
+    crate::env::find_on_path(env, &ANTIGRAVITY_HARNESS.binary).is_some()
 }
 
 /// Whether anything is written for Antigravity CLI: where `agy` is found,

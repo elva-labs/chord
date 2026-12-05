@@ -525,7 +525,7 @@ impl From<&crate::adapter::PermissionMode> for ModeInfo {
         ModeInfo {
             value: mode.id.to_string(),
             name: mode.label.to_string(),
-            description: mode.description.map(str::to_string),
+            description: mode.description.as_deref().map(str::to_string),
         }
     }
 }

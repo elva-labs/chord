@@ -59,7 +59,7 @@ fn mode_name(mode: &str) -> &str {
     CLAUDE_CODE_HARNESS
         .mode(mode)
         .filter(|mode| mode.startable)
-        .map_or(mode, |mode| mode.label)
+        .map_or(mode, |mode| mode.label.as_ref())
 }
 
 /// The tool that asks the user questions, answered with a reply rather

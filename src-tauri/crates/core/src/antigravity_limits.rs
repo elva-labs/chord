@@ -260,7 +260,7 @@ pub fn ask(
     folder: &Path,
     deadline: Instant,
 ) -> Result<Event, Failure> {
-    let binary = find_on_path(env, ANTIGRAVITY_HARNESS.binary).ok_or(Failure::Missing)?;
+    let binary = find_on_path(env, &ANTIGRAVITY_HARNESS.binary).ok_or(Failure::Missing)?;
     let remaining = deadline.saturating_duration_since(Instant::now());
     if remaining.is_zero() {
         return Err(Failure::Late);

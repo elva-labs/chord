@@ -46,7 +46,7 @@ pub(crate) fn cannot_go_back(agent: &str) -> String {
 /// belongs to one harness.
 pub struct RecordsCtx<'a> {
     /// The harness whose records they are.
-    pub harness: &'static Description,
+    pub harness: &'a Description,
     /// The user's home.
     pub home: &'a Path,
     /// The harness's directory under the account the call names: the
@@ -67,7 +67,7 @@ impl<'a> RecordsCtx<'a> {
     /// The context for `harness` under the account whose directory for it
     /// is `config_dir`, or the harness's own.
     pub fn new(
-        harness: &'static Description,
+        harness: &'a Description,
         home: &'a Path,
         config_dir: Option<&str>,
         vars: &'a HashMap<String, String>,
@@ -184,7 +184,7 @@ pub trait Records: Send + Sync {
         _conversation: bool,
         _files: bool,
     ) -> Result<GoingBack, String> {
-        Err(cannot_go_back(ctx.harness.id))
+        Err(cannot_go_back(&ctx.harness.id))
     }
 
     /// The tokens and context of a conversation's last turn, for the usage
@@ -619,7 +619,7 @@ mod tests {
         "/elsewhere/dir"
     };
 
-    fn vars(harness: &'static Description, value: Option<&str>) -> HashMap<String, String> {
+    fn vars(harness: &Description, value: Option<&str>) -> HashMap<String, String> {
         value
             .map(|value| (harness.dir_var.to_string(), value.to_string()))
             .into_iter()
@@ -627,7 +627,7 @@ mod tests {
     }
 
     fn context<'a>(
-        harness: &'static Description,
+        harness: &'a Description,
         config_dir: Option<&str>,
         vars: &'a HashMap<String, String>,
         held: &'a Held,
@@ -652,7 +652,7 @@ mod tests {
         for harness in [&CLAUDE_CODE_HARNESS, &CODEX_HARNESS] {
             let vars = vars(harness, Some("rel"));
             let ctx = context(harness, None, &vars, &held);
-            assert_eq!(ctx.dir, Path::new(HOME).join(harness.default_dir));
+            assert_eq!(ctx.dir, Path::new(HOME).join(harness.default_dir.as_ref()));
             assert_eq!(ctx.given, None);
         }
     }
@@ -676,7 +676,10 @@ mod tests {
             let blank = context(harness, Some("  "), &vars, &held);
             let none = context(harness, None, &vars, &held);
             assert_eq!(blank.dir, none.dir);
-            assert_eq!(blank.dir, Path::new(HOME).join(harness.default_dir));
+            assert_eq!(
+                blank.dir,
+                Path::new(HOME).join(harness.default_dir.as_ref())
+            );
             assert_eq!(blank.given, None);
         }
     }

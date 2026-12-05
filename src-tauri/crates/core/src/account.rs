@@ -119,13 +119,12 @@ pub fn harness_dir(
     env: &HashMap<String, String>,
 ) -> PathBuf {
     if !harness.takes_account_dir() {
-        return home.join(harness.default_dir);
+        return home.join(harness.default_dir.as_ref());
     }
     match dir.filter(|dir| !dir.trim().is_empty()) {
         Some(dir) => expand(home, dir),
-        None => {
-            launch_dir(home, env, harness.dir_var).unwrap_or_else(|| home.join(harness.default_dir))
-        }
+        None => launch_dir(home, env, &harness.dir_var)
+            .unwrap_or_else(|| home.join(harness.default_dir.as_ref())),
     }
 }
 
@@ -151,7 +150,7 @@ const CLAUDE_STATE: &str = ".claude.json";
 pub fn claude_jsons(home: &Path, accounts: &[Dirs], env: &HashMap<String, String>) -> Vec<PathBuf> {
     let mut paths = vec![claude_json(home, None, env)];
     for account in accounts {
-        let path = claude_json(home, account.of(CLAUDE_CODE_HARNESS.id), env);
+        let path = claude_json(home, account.of(&CLAUDE_CODE_HARNESS.id), env);
         if !paths.contains(&path) {
             paths.push(path);
         }
@@ -169,7 +168,7 @@ pub fn harness_dirs(
 ) -> Vec<PathBuf> {
     let mut dirs = vec![harness_dir(harness, home, None, env)];
     for account in accounts {
-        let dir = harness_dir(harness, home, account.of(harness.id), env);
+        let dir = harness_dir(harness, home, account.of(&harness.id), env);
         if !dirs.contains(&dir) {
             dirs.push(dir);
         }

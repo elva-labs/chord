@@ -20,12 +20,13 @@
 //! configuration and reads the records it keeps, so its capabilities are
 //! those [`ANTIGRAVITY_HARNESS`] says.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use crate::adapter::{
-    name_session, plain_mode, prepare, program, Harness, AntigravityExtras, Caps, Extras,
-    ExtrasCtx, Description, LaunchCtx, PermissionMode, SendNow, Surface, TerminalCtx, Watch, WatchCtx,
+    name_session, plain_mode, prepare, program, AntigravityExtras, Caps, Description, Extras,
+    ExtrasCtx, Harness, LaunchCtx, PermissionMode, SendNow, Surface, TerminalCtx, Watch, WatchCtx,
 };
 use crate::antigravity_install::{ANTIGRAVITY_INSTALLER, START_VAR};
 use crate::env::find_on_path;
@@ -118,7 +119,13 @@ pub const ANTIGRAVITY_HOLDS_FROM: (u64, u64, u64) = (1, 5, 24);
 pub(crate) const ANTIGRAVITY_MODES: &[PermissionMode] = &[
     PermissionMode {
         asks_first: true,
-        ..plain_mode("default", "Default", 1, true, true)
+        id: Cow::Borrowed("default"),
+        label: Cow::Borrowed("Default"),
+        standing: 1,
+        startable: true,
+        kept: true,
+        description: None,
+        stored_as: None,
     },
     plain_mode("accept-edits", "Accept edits", 2, true, true),
     plain_mode("auto", "Auto", 4, true, true),
@@ -155,16 +162,33 @@ const fn flat_modes(
     [
         PermissionMode {
             asks_first: true,
-            description: Some(description),
-            ..plain_mode("default", "Default", default, true, true)
+            description: Some(Cow::Borrowed(description)),
+            id: Cow::Borrowed("default"),
+            label: Cow::Borrowed("Default"),
+            standing: default,
+            startable: true,
+            kept: true,
+            stored_as: None,
         },
         PermissionMode {
-            description: Some(description),
-            ..plain_mode("accept-edits", "Accept edits", accept_edits, true, true)
+            description: Some(Cow::Borrowed(description)),
+            id: Cow::Borrowed("accept-edits"),
+            label: Cow::Borrowed("Accept edits"),
+            standing: accept_edits,
+            startable: true,
+            kept: true,
+            asks_first: false,
+            stored_as: None,
         },
         PermissionMode {
-            description: Some(description),
-            ..plain_mode("auto", "Auto", auto, true, true)
+            description: Some(Cow::Borrowed(description)),
+            id: Cow::Borrowed("auto"),
+            label: Cow::Borrowed("Auto"),
+            standing: auto,
+            startable: true,
+            kept: true,
+            asks_first: false,
+            stored_as: None,
         },
         plain_mode("plan", "Plan", 0, true, false),
     ]
@@ -266,16 +290,16 @@ pub fn modes_for(permission: ToolPermission) -> &'static [PermissionMode] {
 /// - Its terminal draws no bullet Chord knows, is hung up on rather than
 ///   pressed to quit, and no lifetime of its prompt cache is known, so it
 ///   is never taken for cold.
-pub static ANTIGRAVITY_HARNESS: Description = Description {
-    id: "antigravity",
-    product: "Antigravity CLI",
-    name: "Antigravity",
-    binary: "agy",
-    dir_var: "",
-    default_dir: ANTIGRAVITY_DIR,
-    sign_in: "agy",
-    login: &[],
-    login_status: &[],
+pub const ANTIGRAVITY_HARNESS: Description = Description {
+    id: Cow::Borrowed("antigravity"),
+    product: Cow::Borrowed("Antigravity CLI"),
+    name: Cow::Borrowed("Antigravity"),
+    binary: Cow::Borrowed("agy"),
+    dir_var: Cow::Borrowed(""),
+    default_dir: Cow::Borrowed(ANTIGRAVITY_DIR),
+    sign_in: Cow::Borrowed("agy"),
+    login: Cow::Borrowed(&[]),
+    login_status: Cow::Borrowed(&[]),
     caps: Caps {
         mints_own_id: true,
         resumable: true,
@@ -292,7 +316,7 @@ pub static ANTIGRAVITY_HARNESS: Description = Description {
         terminal_effort: true,
         ..Caps::NONE
     },
-    modes: ANTIGRAVITY_MODES,
+    modes: Cow::Borrowed(ANTIGRAVITY_MODES),
 };
 
 pub struct Antigravity;
@@ -465,7 +489,7 @@ pub fn user_mode(home: &Path) -> Option<&'static str> {
     ANTIGRAVITY_MODES
         .iter()
         .find(|known| known.id == mode && known.startable)
-        .map(|known| known.id)
+        .map(|known| known.id.as_ref())
 }
 
 /// The flags for the mode a session starts in: the session's own settings,
@@ -526,7 +550,7 @@ impl Harness for Antigravity {
     }
 
     fn detect(&self, vars: &HashMap<String, String>) -> Option<PathBuf> {
-        find_on_path(vars, self.describe().binary)
+        find_on_path(vars, &self.describe().binary)
     }
 
     fn installer(&self) -> Option<&'static dyn crate::installer::Installer> {

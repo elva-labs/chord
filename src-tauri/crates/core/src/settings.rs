@@ -469,10 +469,11 @@ pub(crate) fn account_dirs(value: &Value) -> Dirs {
 /// an account names a directory for: a directory for the first, and one for
 /// each other.
 fn account_shape(name: &str) -> String {
-    let products: Vec<&str> = crate::adapter::harnesses()
+    let described = crate::adapter::harnesses();
+    let products: Vec<&str> = described
         .iter()
         .filter(|harness| harness.takes_account_dir())
-        .map(|harness| harness.product)
+        .map(|harness| harness.product.as_ref())
         .collect();
     let mut words = String::new();
     for (n, product) in products.iter().enumerate() {
@@ -5076,7 +5077,11 @@ mod tests {
                 .into_iter()
                 .filter(|harness| harness.takes_account_dir())
             {
-                out.push_str(&format!(" {}={:?}", harness.id, given(account, harness.id)));
+                out.push_str(&format!(
+                    " {}={:?}",
+                    harness.id,
+                    given(account, &harness.id)
+                ));
             }
             out.push('\n');
         }

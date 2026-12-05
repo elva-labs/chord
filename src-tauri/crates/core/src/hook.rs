@@ -26,6 +26,8 @@
 //! it back yet beyond the watcher noticing it moved, so a growing log would be
 //! a growing log of nothing.
 
+#[cfg(test)]
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
@@ -5150,17 +5152,17 @@ mod tests {
     /// its server in files of its own in the folder, and notes in a file
     /// under the home each call to point it at the daemon per account.
     struct Staged;
-    static STAGED_HARNESS: crate::adapter::Description = crate::adapter::Description {
-        id: "staged",
-        product: "Staged",
-        name: "Staged",
-        binary: "staged",
-        dir_var: "STAGED_HOME",
-        default_dir: ".staged",
-        sign_in: "staged",
-        login: &[],
-        login_status: &[],
-        modes: &[],
+    const STAGED_HARNESS: crate::adapter::Description = crate::adapter::Description {
+        id: Cow::Borrowed("staged"),
+        product: Cow::Borrowed("Staged"),
+        name: Cow::Borrowed("Staged"),
+        binary: Cow::Borrowed("staged"),
+        dir_var: Cow::Borrowed("STAGED_HOME"),
+        default_dir: Cow::Borrowed(".staged"),
+        sign_in: Cow::Borrowed("staged"),
+        login: Cow::Borrowed(&[]),
+        login_status: Cow::Borrowed(&[]),
+        modes: Cow::Borrowed(&[]),
         caps: crate::adapter::Caps {
             resumable: false,
             titles: false,
@@ -5338,17 +5340,17 @@ mod tests {
 
     /// A harness Chord does not drive, with no installer.
     struct Bare;
-    static BARE_HARNESS: crate::adapter::Description = crate::adapter::Description {
-        id: "bare",
-        product: "Bare",
-        name: "Bare",
-        binary: "bare",
-        dir_var: "BARE_HOME",
-        default_dir: ".bare",
-        sign_in: "bare",
-        login: &[],
-        login_status: &[],
-        modes: &[],
+    const BARE_HARNESS: crate::adapter::Description = crate::adapter::Description {
+        id: Cow::Borrowed("bare"),
+        product: Cow::Borrowed("Bare"),
+        name: Cow::Borrowed("Bare"),
+        binary: Cow::Borrowed("bare"),
+        dir_var: Cow::Borrowed("BARE_HOME"),
+        default_dir: Cow::Borrowed(".bare"),
+        sign_in: Cow::Borrowed("bare"),
+        login: Cow::Borrowed(&[]),
+        login_status: Cow::Borrowed(&[]),
+        modes: Cow::Borrowed(&[]),
         caps: crate::adapter::Caps {
             resumable: false,
             titles: false,
@@ -5384,17 +5386,17 @@ mod tests {
 
     /// A harness whose installer answers a status for no project at all.
     struct Short;
-    static SHORT_HARNESS: crate::adapter::Description = crate::adapter::Description {
-        id: "short",
-        product: "Short",
-        name: "Short",
-        binary: "short",
-        dir_var: "SHORT_HOME",
-        default_dir: ".short",
-        sign_in: "short",
-        login: &[],
-        login_status: &[],
-        modes: &[],
+    const SHORT_HARNESS: crate::adapter::Description = crate::adapter::Description {
+        id: Cow::Borrowed("short"),
+        product: Cow::Borrowed("Short"),
+        name: Cow::Borrowed("Short"),
+        binary: Cow::Borrowed("short"),
+        dir_var: Cow::Borrowed("SHORT_HOME"),
+        default_dir: Cow::Borrowed(".short"),
+        sign_in: Cow::Borrowed("short"),
+        login: Cow::Borrowed(&[]),
+        login_status: Cow::Borrowed(&[]),
+        modes: Cow::Borrowed(&[]),
         caps: crate::adapter::Caps {
             resumable: false,
             titles: false,

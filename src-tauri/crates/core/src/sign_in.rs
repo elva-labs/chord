@@ -16,6 +16,7 @@
 //! at the limit, which fails it. Once the command ends, the harness's
 //! status command says whether the account is signed in now.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
@@ -111,16 +112,16 @@ impl SignIns {
     pub fn run(
         &self,
         id: &str,
-        harness: &'static Description,
+        harness: &Description,
         dir: Option<&Path>,
         home: &Path,
         env: &HashMap<String, String>,
     ) -> Result<Outcome, String> {
-        let product = harness.product;
+        let product = harness.product.as_ref();
         if harness.login.is_empty() {
             return Err(format!("{product} has no sign-in command"));
         }
-        let name = harness.binary;
+        let name = harness.binary.as_ref();
         let binary =
             find_on_path(env, name).ok_or_else(|| format!("{name} is not on your PATH"))?;
         let account = dir.map(Path::to_path_buf).unwrap_or_default();
@@ -179,16 +180,17 @@ impl SignIns {
         &self,
         slot: String,
         run: Arc<Run>,
-        harness: &'static Description,
+        harness: &Description,
         binary: PathBuf,
         home: &Path,
         env: &HashMap<String, String>,
     ) {
+        let harness = harness.clone();
         let runs = Arc::clone(&self.runs);
         let (home, env, limit) = (home.to_path_buf(), env.clone(), self.limit);
         std::thread::spawn(move || {
             let dir = (!run.dir.as_os_str().is_empty()).then_some(run.dir.as_path());
-            let outcome = sign_in(harness, &binary, dir, &home, &env, limit, &run)
+            let outcome = sign_in(&harness, &binary, dir, &home, &env, limit, &run)
                 .unwrap_or_else(|reason| Outcome::Failed { reason });
             runs.lock().unwrap_or_else(|e| e.into_inner()).remove(&slot);
             run.lock().outcome = Some(outcome);
@@ -269,8 +271,8 @@ fn sign_in(
     run: &Run,
 ) -> Result<Outcome, String> {
     let cancelled = &run.cancelled;
-    let name = harness.binary;
-    let mut command = command(harness, binary, dir, home, env, harness.login);
+    let name = harness.binary.as_ref();
+    let mut command = command(harness, binary, dir, home, env, &harness.login);
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = command
         .spawn()
@@ -323,7 +325,7 @@ fn signed_in(
     home: &Path,
     env: &HashMap<String, String>,
 ) -> bool {
-    let mut command = command(harness, binary, dir, home, env, harness.login_status);
+    let mut command = command(harness, binary, dir, home, env, &harness.login_status);
     command.stdout(Stdio::null()).stderr(Stdio::null());
     let Ok(mut child) = command.spawn() else {
         return false;
@@ -349,13 +351,13 @@ fn command(
     dir: Option<&Path>,
     home: &Path,
     env: &HashMap<String, String>,
-    args: &[&str],
+    args: &[Cow<'_, str>],
 ) -> Command {
     let mut command = process(binary, env);
-    command.args(args);
+    command.args(args.iter().map(|arg| arg.as_ref()));
     prepare_process(&mut command, home, env);
     if let Some(dir) = dir.filter(|_| harness.takes_account_dir()) {
-        command.env(harness.dir_var, dir);
+        command.env(harness.dir_var.as_ref(), dir);
     }
     command.stdin(Stdio::null());
     command
@@ -470,26 +472,29 @@ mod tests {
 
     /// A harness whose binary is a script the test writes, signing in by
     /// leaving a file in the account's directory.
-    static FAKE: Description = Description {
-        id: "fake",
-        product: "Fake CLI",
-        name: "Fake",
-        binary: "fake-cli",
-        dir_var: "FAKE_CONFIG_DIR",
-        default_dir: ".fake",
-        sign_in: "fake-cli auth login",
-        login: &["auth", "login"],
-        login_status: &["auth", "status"],
+    const FAKE: Description = Description {
+        id: Cow::Borrowed("fake"),
+        product: Cow::Borrowed("Fake CLI"),
+        name: Cow::Borrowed("Fake"),
+        binary: Cow::Borrowed("fake-cli"),
+        dir_var: Cow::Borrowed("FAKE_CONFIG_DIR"),
+        default_dir: Cow::Borrowed(".fake"),
+        sign_in: Cow::Borrowed("fake-cli auth login"),
+        login: Cow::Borrowed(&[Cow::Borrowed("auth"), Cow::Borrowed("login")]),
+        login_status: Cow::Borrowed(&[Cow::Borrowed("auth"), Cow::Borrowed("status")]),
         caps: crate::adapter::Caps::NONE,
-        modes: &[],
+        modes: Cow::Borrowed(&[]),
     };
 
     /// The same, with no sign-in command.
-    static NO_LOGIN: Description = Description { login: &[], ..FAKE };
+    const NO_LOGIN: Description = Description {
+        login: Cow::Borrowed(&[]),
+        ..FAKE
+    };
 
     /// The same, under Codex's id, whose sign-ins run one at a time.
-    static ONE_AT_A_TIME: Description = Description {
-        id: "codex",
+    const ONE_AT_A_TIME: Description = Description {
+        id: Cow::Borrowed("codex"),
         ..FAKE
     };
 
@@ -565,7 +570,7 @@ mod tests {
     fn request(
         sign_ins: &Arc<SignIns>,
         id: &str,
-        harness: &'static Description,
+        harness: &Description,
         dir: &Path,
         home: &Path,
         env: &HashMap<String, String>,
@@ -577,7 +582,8 @@ mod tests {
             home.to_path_buf(),
             env.clone(),
         );
-        std::thread::spawn(move || sign_ins.run(&id, harness, Some(&dir), &home, &env))
+        let harness = harness.clone();
+        std::thread::spawn(move || sign_ins.run(&id, &harness, Some(&dir), &home, &env))
     }
 
     #[test]
@@ -808,11 +814,14 @@ mod tests {
     fn the_harnesses_sign_in_with_their_own_commands() {
         use crate::adapter::CLAUDE_CODE_HARNESS;
         use crate::antigravity::ANTIGRAVITY_HARNESS;
-        assert_eq!(CLAUDE_CODE_HARNESS.login, ["auth", "login"]);
-        assert_eq!(CLAUDE_CODE_HARNESS.login_status, ["auth", "status"]);
+        assert_eq!(CLAUDE_CODE_HARNESS.login.as_ref(), ["auth", "login"]);
+        assert_eq!(
+            CLAUDE_CODE_HARNESS.login_status.as_ref(),
+            ["auth", "status"]
+        );
         assert_eq!(CLAUDE_CODE_HARNESS.sign_in, "claude auth login");
-        assert_eq!(CODEX_HARNESS.login, ["login"]);
-        assert_eq!(CODEX_HARNESS.login_status, ["login", "status"]);
+        assert_eq!(CODEX_HARNESS.login.as_ref(), ["login"]);
+        assert_eq!(CODEX_HARNESS.login_status.as_ref(), ["login", "status"]);
         assert!(
             ANTIGRAVITY_HARNESS.login.is_empty(),
             "agy signs in only from its own prompt"
@@ -842,18 +851,18 @@ mod windows_tests {
     use super::*;
     use crate::scratch::Scratch;
 
-    static FAKE: Description = Description {
-        id: "fake",
-        product: "Fake CLI",
-        name: "Fake",
-        binary: "fake-cli",
-        dir_var: "FAKE_CONFIG_DIR",
-        default_dir: ".fake",
-        sign_in: "fake-cli auth login",
-        login: &["auth", "login"],
-        login_status: &["auth", "status"],
+    const FAKE: Description = Description {
+        id: Cow::Borrowed("fake"),
+        product: Cow::Borrowed("Fake CLI"),
+        name: Cow::Borrowed("Fake"),
+        binary: Cow::Borrowed("fake-cli"),
+        dir_var: Cow::Borrowed("FAKE_CONFIG_DIR"),
+        default_dir: Cow::Borrowed(".fake"),
+        sign_in: Cow::Borrowed("fake-cli auth login"),
+        login: Cow::Borrowed(&[Cow::Borrowed("auth"), Cow::Borrowed("login")]),
+        login_status: Cow::Borrowed(&[Cow::Borrowed("auth"), Cow::Borrowed("status")]),
         caps: crate::adapter::Caps::NONE,
-        modes: &[],
+        modes: Cow::Borrowed(&[]),
     };
 
     /// `fake-cli.cmd`, whose sign-in waits half a minute and whose status

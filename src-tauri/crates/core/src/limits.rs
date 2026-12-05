@@ -506,7 +506,7 @@ impl ClaudeControl {
         deadline: Instant,
     ) -> Result<Self, Unread> {
         let name = CLAUDE_CODE_HARNESS.binary;
-        let binary = find_on_path(env, name).ok_or(Unread::Missing)?;
+        let binary = find_on_path(env, &name).ok_or(Unread::Missing)?;
         let mut command = process(&binary, env);
         command.args(CLAUDE_ARGS);
         prepare_process(&mut command, folder, env);

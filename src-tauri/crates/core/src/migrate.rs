@@ -566,7 +566,7 @@ fn read_named(path: &Path, changes: &mut Changes) -> Option<String> {
 /// harness's as its installer names them.
 fn carry_orchestrator(ctx: &InstallCtx, from: &Path, to: &Path, changes: &mut Changes) {
     let records: Vec<(&str, (PathBuf, String, String))> = crate::adapter::adapters()
-        .filter_map(|adapter| Some((adapter.describe().product, adapter.installer()?)))
+        .filter_map(|adapter| Some((adapter.describe().product.as_ref(), adapter.installer()?)))
         .flat_map(|(product, installer)| {
             installer
                 .records(ctx, from, to)

@@ -339,7 +339,7 @@ fn the_modes_stand_where_the_users_tool_permission_puts_them() {
     let standings = |text: &str| {
         std::fs::write(&path, text).unwrap();
         let described = crate::adapter::harnesses_at(Some(&home));
-        let modes = described
+        let modes = &described
             .iter()
             .find(|h| h.id == "antigravity")
             .unwrap()
@@ -378,10 +378,13 @@ fn the_modes_stand_where_the_users_tool_permission_puts_them() {
         }
         assert_eq!(modes.iter().filter(|mode| mode.asks_first).count(), 1);
         assert_eq!(
-            modes.iter().map(|mode| mode.id).collect::<Vec<_>>(),
+            modes
+                .iter()
+                .map(|mode| mode.id.as_ref())
+                .collect::<Vec<_>>(),
             ANTIGRAVITY_MODES
                 .iter()
-                .map(|mode| mode.id)
+                .map(|mode| mode.id.as_ref())
                 .collect::<Vec<_>>()
         );
     }
