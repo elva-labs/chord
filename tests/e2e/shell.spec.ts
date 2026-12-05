@@ -1713,6 +1713,10 @@ test.describe("the file viewer", () => {
       PROJECT,
     );
     await page.getByTestId("media-fold").click();
+    // Presenting turns the shell to reviewing, and the columns slide to
+    // their new widths. The divider is found and dragged once they are
+    // still: a press read from where it was mid-slide misses it.
+    await columnsAtRest(page);
     const section = page.getByTestId("media-section");
     const before = (await section.boundingBox())!.height;
     const handle = page.getByRole("separator", {
