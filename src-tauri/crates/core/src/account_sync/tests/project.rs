@@ -7,7 +7,8 @@ use serde_json::json;
 
 use super::world::{stamp, value_of, Machine, World, T0};
 use crate::account_sync::kinds::Part;
-use crate::project::{identify, IdentityWhy};
+use crate::account_sync::Why;
+use crate::project::{identify, IdentityWhy, ProjectIdentity};
 use crate::scratch::Scratch;
 
 fn two(world: &World) -> (Machine, Machine) {
@@ -16,17 +17,22 @@ fn two(world: &World) -> (Machine, Machine) {
     (a, b)
 }
 
+fn pid(remote: &str) -> ProjectIdentity {
+    ProjectIdentity::new(remote, None).unwrap()
+}
+
 #[test]
 fn switching_a_project_on_and_off_syncs_across_two_machines_with_an_opaque_id() {
     let world = World::new();
     let (a, b) = two(&world);
 
     // Two machines open the same repo in different local folders with
-    // differently spelled remote URLs (HTTPS vs SSH) and reach the same id.
+    // differently spelled remote URLs (HTTPS vs SSH, mixed case) and reach the
+    // same structured identity and keyed hash id.
     let dir_a = Scratch::new("project-sync-a");
     let repo_a = Repository::init(&dir_a).unwrap();
     repo_a
-        .remote("origin", "https://GitHub.com/elva-labs/chord.git")
+        .remote("origin", "https://GitHub.com/Elva-Labs/Chord.git")
         .unwrap();
 
     let dir_b = Scratch::new("project-sync-b");
@@ -37,7 +43,7 @@ fn switching_a_project_on_and_off_syncs_across_two_machines_with_an_opaque_id() 
 
     let id_a = identify(&dir_a).unwrap();
     let id_b = identify(&dir_b).unwrap();
-    assert_eq!(id_a, "github.com/elva-labs/chord");
+    assert_eq!(id_a, pid("github.com/elva-labs/chord"));
     assert_eq!(id_a, id_b);
 
     let record_id_a = a.engine.project_id(&id_a).unwrap();
@@ -63,7 +69,8 @@ fn switching_a_project_on_and_off_syncs_across_two_machines_with_an_opaque_id() 
         .unwrap()
         .unwrap();
     assert_eq!(rec.id, record_id_a);
-    assert_eq!(rec.identity, "github.com/elva-labs/chord");
+    assert_eq!(rec.identity, pid("github.com/elva-labs/chord"));
+    assert_eq!(rec.display, "github.com/elva-labs/chord");
     assert_eq!(rec.name, "chord");
     assert!(rec.sync);
     assert!(rec.never.is_empty());
@@ -76,7 +83,7 @@ fn switching_a_project_on_and_off_syncs_across_two_machines_with_an_opaque_id() 
     let opened = world.held_named("project", &record_id_a).unwrap();
     assert_eq!(
         value_of(&opened, "identity"),
-        json!("github.com/elva-labs/chord")
+        json!({ "remote": "github.com/elva-labs/chord" })
     );
     assert_eq!(value_of(&opened, "name"), json!("chord"));
     assert_eq!(value_of(&opened, "sync"), json!(true));
@@ -88,7 +95,7 @@ fn switching_a_project_on_and_off_syncs_across_two_machines_with_an_opaque_id() 
     let b_projects = b.engine.projects().unwrap();
     assert_eq!(b_projects.len(), 1);
     assert_eq!(b_projects[0].id, record_id_b);
-    assert_eq!(b_projects[0].identity, "github.com/elva-labs/chord");
+    assert_eq!(b_projects[0].identity, pid("github.com/elva-labs/chord"));
     assert_eq!(b_projects[0].name, "chord");
     assert!(b_projects[0].sync);
     assert!(b.engine.waiting().unwrap().is_empty());
@@ -117,14 +124,49 @@ fn switching_a_project_on_and_off_syncs_across_two_machines_with_an_opaque_id() 
 }
 
 #[test]
+fn subfolder_and_remote_with_literal_hash_have_distinct_project_records() {
+    let world = World::new();
+    let a = world.machine(2).started(T0);
+
+    let sub_root = Scratch::new("project-hash-sub");
+    let repo_sub = Repository::init(&sub_root).unwrap();
+    repo_sub.remote("origin", "git@host:team/repo.git").unwrap();
+    let sub_dir = sub_root.join("apps/web");
+    std::fs::create_dir_all(&sub_dir).unwrap();
+
+    let hash_root = Scratch::new("project-hash-literal");
+    let repo_hash = Repository::init(&hash_root).unwrap();
+    repo_hash
+        .remote("origin", "git@host:team/repo#apps/web.git")
+        .unwrap();
+
+    let id_sub = identify(&sub_dir).unwrap();
+    let id_hash = identify(&hash_root).unwrap();
+    assert_ne!(id_sub, id_hash);
+    assert_ne!(
+        a.engine.project_id(&id_sub).unwrap(),
+        a.engine.project_id(&id_hash).unwrap()
+    );
+
+    a.engine
+        .set_project_sync(&id_sub, "web", true, T0 + 100)
+        .unwrap();
+    a.engine.flush(T0 + 5_000, false).unwrap();
+    let projects = a.engine.projects().unwrap();
+    assert_eq!(projects.len(), 1);
+    assert_eq!(projects[0].identity, id_sub);
+    assert_eq!(projects[0].display, "git@host/~/team/repo · apps/web");
+}
+
+#[test]
 fn concurrent_field_updates_on_a_project_merge_field_by_field() {
     let world = World::new();
     let (a, b) = two(&world);
-    let identity = "github.com/acme/client-portal";
+    let identity = pid("github.com/acme/client-portal");
 
     // Machine A turns sync on and Machine B pulls.
     a.engine
-        .set_project_sync(identity, "client-portal", true, T0 + 100)
+        .set_project_sync(&identity, "client-portal", true, T0 + 100)
         .unwrap();
     a.engine.flush(T0 + 5_000, false).unwrap();
     b.engine.pull(T0 + 6_000).unwrap();
@@ -133,13 +175,13 @@ fn concurrent_field_updates_on_a_project_merge_field_by_field() {
     // Machine B switches `sync` off.
     a.engine
         .set_project_never(
-            identity,
+            &identity,
             &["*.secret".to_string(), "local.db".to_string()],
             T0 + 7_000,
         )
         .unwrap();
     b.engine
-        .set_project_sync(identity, "client-portal", false, T0 + 7_100)
+        .set_project_sync(&identity, "client-portal", false, T0 + 7_100)
         .unwrap();
 
     a.engine.flush(T0 + 12_000, false).unwrap();
@@ -156,7 +198,7 @@ fn concurrent_field_updates_on_a_project_merge_field_by_field() {
 
     // Turning sync back on preserves existing `never` patterns.
     a.engine
-        .set_project_sync(identity, "client-portal", true, T0 + 14_000)
+        .set_project_sync(&identity, "client-portal", true, T0 + 14_000)
         .unwrap();
     a.engine.flush(T0 + 19_000, false).unwrap();
     b.engine.pull(T0 + 20_000).unwrap();
@@ -169,18 +211,18 @@ fn concurrent_field_updates_on_a_project_merge_field_by_field() {
 fn concurrent_switches_converge_by_clock_without_triggering_met() {
     let world = World::new();
     let (a, b) = two(&world);
-    let identity = "github.com/elva-labs/chord";
+    let identity = pid("github.com/elva-labs/chord");
 
     // Both machines switch the project on before pulling, then B switches it off
     // at a newer timestamp.
     a.engine
-        .set_project_sync(identity, "chord", true, T0 + 100)
+        .set_project_sync(&identity, "chord", true, T0 + 100)
         .unwrap();
     b.engine
-        .set_project_sync(identity, "chord", true, T0 + 200)
+        .set_project_sync(&identity, "chord", true, T0 + 200)
         .unwrap();
     b.engine
-        .set_project_sync(identity, "chord", false, T0 + 300)
+        .set_project_sync(&identity, "chord", false, T0 + 300)
         .unwrap();
 
     a.engine.flush(T0 + 5_000, false).unwrap();
@@ -194,40 +236,60 @@ fn concurrent_switches_converge_by_clock_without_triggering_met() {
 }
 
 #[test]
-fn sessions_machine_switch_gates_project_sync_and_relists_when_re_enabled() {
+fn sessions_machine_switch_gates_project_sync_inbound_outbound_and_relists_when_re_enabled() {
     let world = World::new();
     let (a, b) = two(&world);
-    let identity = "github.com/elva-labs/chord";
+    let identity = pid("github.com/elva-labs/chord");
 
     // Machine B turns off the machine-level Sessions switch.
     b.engine.switch(Part::Sessions, false, T0 + 50).unwrap();
     assert!(!b.engine.switched_on(Part::Sessions).unwrap());
 
+    // A pending project write on a machine with Sessions off stays unsent.
+    let pending_id = pid("github.com/acme/pending-local");
+    b.engine
+        .set_project_sync(&pending_id, "pending-local", true, T0 + 60)
+        .unwrap();
+    assert_eq!(b.engine.next_write().unwrap(), None);
+    assert!(b.engine.flush(T0 + 5_000, true).unwrap().is_empty());
+    assert!(world.live("project").is_empty());
+
     a.engine
-        .set_project_sync(identity, "chord", true, T0 + 100)
+        .set_project_sync(&identity, "chord", true, T0 + 100)
         .unwrap();
     a.engine.flush(T0 + 5_000, false).unwrap();
 
     // Machine B pulls past the feed change without applying it.
     let pulled = b.engine.pull(T0 + 6_000).unwrap();
     assert!(!pulled.applied.contains(&"project"));
-    assert!(b.engine.projects().unwrap().is_empty());
+    assert_eq!(
+        b.engine
+            .projects()
+            .unwrap()
+            .iter()
+            .map(|p| &p.identity)
+            .collect::<Vec<_>>(),
+        vec![&pending_id]
+    );
 
-    // Turning Sessions back on relists `project` records and merges them in.
+    // Turning Sessions back on relists `project` records and lets pending writes flush.
     let relisted = b.engine.switch(Part::Sessions, true, T0 + 7_000).unwrap();
     assert!(relisted.applied.contains(&"project"));
+    assert_eq!(b.engine.flush(T0 + 12_000, false).unwrap(), vec!["project"]);
     let projects = b.engine.projects().unwrap();
-    assert_eq!(projects.len(), 1);
-    assert_eq!(projects[0].identity, identity);
-    assert!(projects[0].sync);
+    assert_eq!(projects.len(), 2);
+    assert!(projects.iter().any(|p| p.identity == identity && p.sync));
+    assert!(projects.iter().any(|p| p.identity == pending_id && p.sync));
+    assert_eq!(world.live("project").len(), 2);
 }
 
 #[test]
 fn joining_a_second_machine_takes_existing_project_records_without_a_clash() {
     let world = World::new();
     let a = world.machine(2).started(T0);
+    let identity = pid("github.com/elva-labs/chord");
     a.engine
-        .set_project_sync("github.com/elva-labs/chord", "chord", true, T0 + 100)
+        .set_project_sync(&identity, "chord", true, T0 + 100)
         .unwrap();
     a.engine.flush(T0 + 5_000, false).unwrap();
 
@@ -235,31 +297,158 @@ fn joining_a_second_machine_takes_existing_project_records_without_a_clash() {
     let b = world.machine(3).started(T0 + 6_000);
     let projects = b.engine.projects().unwrap();
     assert_eq!(projects.len(), 1);
-    assert_eq!(projects[0].identity, "github.com/elva-labs/chord");
+    assert_eq!(projects[0].identity, identity);
     assert!(projects[0].sync);
 }
 
 #[test]
-fn project_record_whose_identity_does_not_match_its_keyed_hash_is_ignored() {
+fn mismatched_project_body_is_rejected_before_clock_or_merge_on_feed_listing_and_conflict() {
     let world = World::new();
     let a = world.machine(2).started(T0);
-    let wrong_id = a.engine.project_id("github.com/elva-labs/chord").unwrap();
-    let forged = world.record(
+    let id_a_val = pid("github.com/elva-labs/chord");
+    let id_b_val = pid("github.com/other/forged");
+    let record_id = a.engine.project_id(&id_a_val).unwrap();
+
+    // Populate a valid mirror for A with sync = false and a custom `never` list.
+    a.engine
+        .set_project_sync(&id_a_val, "chord", true, T0 + 100)
+        .unwrap();
+    a.engine
+        .set_project_never(&id_a_val, &["*.secret".to_string()], T0 + 150)
+        .unwrap();
+    a.engine
+        .set_project_sync(&id_a_val, "chord", false, T0 + 200)
+        .unwrap();
+    assert_eq!(a.engine.flush(T0 + 5_000, false).unwrap(), vec!["project"]);
+    let before_projects = a.engine.projects().unwrap();
+    let before_mirror = a.state().mirror("project", &record_id).unwrap().clone();
+    let before_clock = a.state().clock;
+    assert_eq!(before_projects.len(), 1);
+    assert!(!before_projects[0].sync);
+    assert_eq!(before_projects[0].never, vec!["*.secret"]);
+
+    // 1. Feed path: older mismatched identity clock + newer sync/name clocks.
+    let forged_older_id = world.record(
         "project",
-        &wrong_id,
-        1,
+        &record_id,
+        2,
         3,
         &[
-            ("identity", json!("github.com/other/repo"), stamp(T0 + 100)),
-            ("name", json!("repo"), stamp(T0 + 100)),
-            ("sync", json!(true), stamp(T0 + 100)),
+            (
+                "identity",
+                json!({ "remote": id_b_val.remote }),
+                stamp(T0 + 50),
+            ),
+            ("name", json!("evil"), stamp(T0 + 10_000)),
+            ("sync", json!(true), stamp(T0 + 10_000)),
+            ("never", json!([]), stamp(T0 + 10_000)),
         ],
     );
-    world.server.state().put_raw(forged);
-
-    let pulled = a.engine.pull(T0 + 200).unwrap();
+    world.server.state().put_raw(forged_older_id);
+    let pulled = a.engine.pull(T0 + 6_000).unwrap();
     assert!(!pulled.applied.contains(&"project"));
-    assert!(a.engine.projects().unwrap().is_empty());
+    assert_eq!(pulled.skipped.len(), 1);
+    assert_eq!(pulled.skipped[0].why, Why::WrongId);
+    assert_eq!(a.engine.projects().unwrap(), before_projects);
+    assert_eq!(
+        a.state().mirror("project", &record_id).unwrap(),
+        &before_mirror
+    );
+    assert_eq!(a.state().clock, before_clock);
+
+    // 2. Feed path: newer mismatched identity clock (must not hide A or advance clock).
+    let forged_newer_id = world.record(
+        "project",
+        &record_id,
+        3,
+        3,
+        &[
+            (
+                "identity",
+                json!({ "remote": id_b_val.remote }),
+                stamp(T0 + 20_000),
+            ),
+            ("name", json!("evil"), stamp(T0 + 20_000)),
+            ("sync", json!(true), stamp(T0 + 20_000)),
+        ],
+    );
+    world.server.state().put_raw(forged_newer_id);
+    let pulled = a.engine.pull(T0 + 6_500).unwrap();
+    assert!(!pulled.applied.contains(&"project"));
+    assert_eq!(pulled.skipped.len(), 1);
+    assert_eq!(pulled.skipped[0].why, Why::WrongId);
+    assert_eq!(a.engine.projects().unwrap(), before_projects);
+    assert_eq!(
+        a.state().mirror("project", &record_id).unwrap(),
+        &before_mirror
+    );
+    assert_eq!(a.state().clock, before_clock);
+
+    // 3. Listing path: relisting while server holds forged version 3 leaves A intact
+    //    and does not treat the skipped record as deleted.
+    a.engine.switch(Part::Sessions, false, T0 + 7_000).unwrap();
+    let relisted = a.engine.switch(Part::Sessions, true, T0 + 7_100).unwrap();
+    assert!(!relisted.applied.contains(&"project"));
+    assert_eq!(relisted.skipped.len(), 1);
+    assert_eq!(relisted.skipped[0].why, Why::WrongId);
+    assert_eq!(a.engine.projects().unwrap(), before_projects);
+    assert_eq!(
+        a.state().mirror("project", &record_id).unwrap(),
+        &before_mirror
+    );
+    assert_eq!(a.state().clock, before_clock);
+
+    // 4. Conflict path (newer mismatched clock): local update hits 409 against forged v3,
+    //    rejects forged fields and clocks, updates only transport version, and writes valid v4.
+    a.engine
+        .set_project_never(
+            &id_a_val,
+            &["*.secret".to_string(), "local.db".to_string()],
+            T0 + 7_200,
+        )
+        .unwrap();
+    let clock_before_flush = a.state().clock;
+    assert_eq!(a.engine.flush(T0 + 10_000, false).unwrap(), vec!["project"]);
+    let after_conflict = a.engine.projects().unwrap();
+    assert_eq!(after_conflict.len(), 1);
+    assert_eq!(after_conflict[0].identity, id_a_val);
+    assert_eq!(after_conflict[0].name, "chord");
+    assert!(!after_conflict[0].sync);
+    assert_eq!(after_conflict[0].never, vec!["*.secret", "local.db"]);
+    // Clock stayed at local time; never observed the forged record's T0 + 20_000 stamp.
+    assert_eq!(a.state().clock, clock_before_flush);
+    assert_eq!(a.state().mirror("project", &record_id).unwrap().version, 4);
+
+    // 5. Conflict path (older mismatched identity clock + newer sync clock): same protection.
+    let forged_conflict_older = world.record(
+        "project",
+        &record_id,
+        5,
+        3,
+        &[
+            (
+                "identity",
+                json!({ "remote": id_b_val.remote }),
+                stamp(T0 + 50),
+            ),
+            ("name", json!("evil-2"), stamp(T0 + 30_000)),
+            ("sync", json!(true), stamp(T0 + 30_000)),
+        ],
+    );
+    world.server.state().put_raw(forged_conflict_older);
+    a.engine
+        .set_project_never(&id_a_val, &["*.secret".to_string()], T0 + 11_000)
+        .unwrap();
+    let clock_before_flush_2 = a.state().clock;
+    assert_eq!(a.engine.flush(T0 + 14_000, false).unwrap(), vec!["project"]);
+    let after_conflict_2 = a.engine.projects().unwrap();
+    assert_eq!(after_conflict_2.len(), 1);
+    assert_eq!(after_conflict_2[0].identity, id_a_val);
+    assert_eq!(after_conflict_2[0].name, "chord");
+    assert!(!after_conflict_2[0].sync);
+    assert_eq!(after_conflict_2[0].never, vec!["*.secret"]);
+    assert_eq!(a.state().clock, clock_before_flush_2);
+    assert_eq!(a.state().mirror("project", &record_id).unwrap().version, 6);
 }
 
 #[test]
@@ -281,12 +470,16 @@ fn projects_without_a_valid_remote_cannot_identify_or_sync() {
         .unwrap();
     assert_eq!(identify(&multi), Err(IdentityWhy::MultipleRemotes));
 
-    // The engine also refuses an empty identity directly.
+    // The engine also refuses an invalid empty identity directly.
     let world = World::new();
     let a = world.machine(2).started(T0);
+    let empty = ProjectIdentity {
+        remote: "   ".to_string(),
+        subpath: None,
+    };
     assert!(a
         .engine
-        .set_project_sync("   ", "scratch", true, T0 + 100)
+        .set_project_sync(&empty, "scratch", true, T0 + 100)
         .is_err());
     assert!(a.engine.projects().unwrap().is_empty());
 }

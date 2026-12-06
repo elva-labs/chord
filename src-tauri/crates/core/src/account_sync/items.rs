@@ -44,6 +44,7 @@ use crate::account_crypto::key::AccountKey;
 use crate::account_crypto::keyring::EpochKeys;
 use crate::account_crypto::wire::Id;
 use crate::account_crypto::ProjectIdKey;
+use crate::project::ProjectIdentity;
 use crate::settings::{self, Settings};
 
 /// A record's fields as this machine holds them.
@@ -88,9 +89,10 @@ pub struct Here {
 pub struct ProjectRecord {
     /// The record id, a keyed hash of `identity`.
     pub id: String,
-    /// The normalised remote and, for a subfolder of a repository, its path
-    /// from the repository root.
-    pub identity: String,
+    /// The structured normalised remote and optional subfolder path.
+    pub identity: ProjectIdentity,
+    /// The human-readable display form shown in Settings.
+    pub display: String,
     /// The project name shown when the project was switched on.
     pub name: String,
     /// Whether the project syncs across machines.
@@ -128,15 +130,18 @@ impl Ids {
         Some(ids)
     }
 
+    /// The `project` record id for a structured project identity, derived from
+    /// the account key over a length-delimited encoding of its parts.
+    pub fn project_id(&self, identity: &ProjectIdentity) -> String {
+        self.project
+            .as_ref()
+            .expect("project ids require the account key")
+            .id(identity)
+    }
+
     /// The record id of the thing of `kind` called `name`.
     pub fn id(&self, kind: &Kind, name: &str) -> String {
-        if kind.shape == Shape::Project {
-            return self
-                .project
-                .as_ref()
-                .expect("project ids require the account key")
-                .id(name);
-        }
+        debug_assert_ne!(kind.shape, Shape::Project);
         let name = same_name(kind, name);
         let mut info = Vec::with_capacity(ID_INFO.len() + kind.kind.len() + name.len() + 8);
         info.extend_from_slice(ID_INFO);
@@ -278,29 +283,29 @@ pub fn items(kind: &Kind, here: &Here, ids: &Ids) -> Option<BTreeMap<String, Fie
     Some(items)
 }
 
+/// Whether a `project` record body carries a valid structured identity whose
+/// keyed hash matches `id`.
+pub fn valid_project_body(id: &str, body: &Body, ids: &Ids) -> bool {
+    let Some(entry) = body.fields.get("identity") else {
+        return false;
+    };
+    let Some(identity) = ProjectIdentity::from_value(&entry.value) else {
+        return false;
+    };
+    ids.project_id(&identity) == id
+}
+
 /// Reads a [`ProjectRecord`] from the winning fields of a `project` record.
 pub fn project_record(id: &str, item: &Fields) -> Option<ProjectRecord> {
-    let identity = item
-        .get("identity")
-        .and_then(Value::as_str)?
-        .trim()
-        .to_string();
-    if identity.is_empty() {
-        return None;
-    }
+    let identity = ProjectIdentity::from_value(item.get("identity")?)?;
+    let display = identity.display();
     let name = item
         .get("name")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|name| !name.is_empty())
         .map(str::to_string)
-        .unwrap_or_else(|| {
-            identity
-                .rsplit(['/', '#'])
-                .next()
-                .unwrap_or(&identity)
-                .to_string()
-        });
+        .unwrap_or_else(|| identity.default_name());
     let sync = item.get("sync").and_then(Value::as_bool).unwrap_or(false);
     let never = item
         .get("never")
@@ -315,6 +320,7 @@ pub fn project_record(id: &str, item: &Fields) -> Option<ProjectRecord> {
     Some(ProjectRecord {
         id: id.to_string(),
         identity,
+        display,
         name,
         sync,
         never,
@@ -344,6 +350,12 @@ pub fn winning(kind: &Kind, id: &str, body: &Body, ids: &Ids) -> Option<Fields> 
         .filter(|(field, entry)| owns(kind, field) && !entry.value.is_null())
         .map(|(field, entry)| (field.clone(), entry.value.clone()))
         .collect();
+    if kind.shape == Shape::Project {
+        if !valid_project_body(id, body, ids) {
+            return None;
+        }
+        return Some(item);
+    }
     if kind.named() {
         let name = name_of(kind, &item)?;
         if ids.id(kind, &name) != id {

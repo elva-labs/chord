@@ -5,7 +5,8 @@
 use std::fmt;
 
 use hkdf::Hkdf;
-use sha2::{Digest, Sha256};
+use hmac::{Hmac, KeyInit, Mac};
+use sha2::Sha256;
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use rand_core::CryptoRng;
@@ -137,10 +138,17 @@ impl ProjectIdKey {
         ))
     }
 
-    /// The 16-byte keyed hash of `identity`, as 32 lowercase hex digits:
-    /// the first 16 bytes of HMAC-SHA256 under this key.
-    pub fn id(&self, identity: &str) -> String {
-        let mac = hmac_sha256(&self.0, identity.as_bytes());
+    /// The 16-byte keyed hash of a length-delimited project identity encoding,
+    /// as 32 lowercase hex digits: the first 16 bytes of HMAC-SHA256 under this
+    /// key.
+    pub fn id(&self, identity: &crate::project::ProjectIdentity) -> String {
+        self.id_bytes(&identity.hash_input())
+    }
+
+    /// The 16-byte keyed hash of raw encoded identity bytes, as 32 lowercase
+    /// hex digits: the first 16 bytes of HMAC-SHA256 under this key.
+    pub fn id_bytes(&self, bytes: &[u8]) -> String {
+        let mac = hmac_sha256(&self.0, bytes);
         mac[..16].iter().map(|byte| format!("{byte:02x}")).collect()
     }
 }
@@ -158,34 +166,14 @@ impl AccountKey {
     }
 
     /// The `project` record id for `identity` under `account`.
-    pub fn project_id(&self, account: &Id, identity: &str) -> String {
+    pub fn project_id(&self, account: &Id, identity: &crate::project::ProjectIdentity) -> String {
         self.project_id_key(account).id(identity)
     }
 }
 
-/// HMAC-SHA256 per RFC 2104 over a key of at most one SHA-256 block (64
-/// bytes); keys longer than a block are hashed first.
+/// HMAC-SHA256 per RFC 2104 using the `hmac` crate.
 pub(crate) fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
-    let mut block = Zeroizing::new([0u8; 64]);
-    if key.len() > 64 {
-        let digest = Sha256::digest(key);
-        block[..32].copy_from_slice(&digest);
-    } else {
-        block[..key.len()].copy_from_slice(key);
-    }
-    let mut ipad = Zeroizing::new([0x36u8; 64]);
-    let mut opad = Zeroizing::new([0x5cu8; 64]);
-    for i in 0..64 {
-        ipad[i] ^= block[i];
-        opad[i] ^= block[i];
-    }
-    let inner = Sha256::new()
-        .chain_update(&ipad[..])
-        .chain_update(message)
-        .finalize();
-    Sha256::new()
-        .chain_update(&opad[..])
-        .chain_update(inner)
-        .finalize()
-        .into()
+    let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("HMAC takes keys of any length");
+    mac.update(message);
+    mac.finalize().into_bytes().into()
 }

@@ -341,7 +341,8 @@ pub struct OfferedPlugin {
 #[serde(rename_all = "camelCase")]
 pub struct SyncedProjectView {
     pub id: String,
-    pub identity: String,
+    pub identity: crate::project::ProjectIdentity,
+    pub display: String,
     pub name: String,
     pub sync: bool,
     pub never: Vec<String>,
@@ -871,7 +872,7 @@ impl AccountHere {
     /// Turns syncing on or off for the project identified by `identity`.
     pub fn set_project_sync(
         &self,
-        identity: &str,
+        identity: &crate::project::ProjectIdentity,
         name: &str,
         on: bool,
     ) -> Result<Overview, String> {
@@ -1818,6 +1819,7 @@ impl Inner {
                 .map(|project| SyncedProjectView {
                     id: project.id,
                     identity: project.identity,
+                    display: project.display,
                     name: project.name,
                     sync: project.sync,
                     never: project.never,

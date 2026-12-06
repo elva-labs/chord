@@ -2685,7 +2685,7 @@ async fn account_switch(
 #[tauri::command]
 async fn account_project_sync(
     core: State<'_, Arc<Core>>,
-    identity: String,
+    identity: chord_core::project::ProjectIdentity,
     name: String,
     on: bool,
 ) -> Result<Value, String> {

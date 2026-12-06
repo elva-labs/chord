@@ -120,6 +120,7 @@ use crate::account_crypto::wire::{
     is_valid_record_id, Change, Id, PutRecord, Record, TOMBSTONE_BYTES,
 };
 use crate::account_store::{self, AccountStore};
+use crate::project::ProjectIdentity;
 use crate::settings::{self, Settings};
 
 /// How long after the last change to a record it is written.
@@ -1102,8 +1103,8 @@ impl Engine {
     }
 
     /// The `project` record id for `identity`, derived from the account key.
-    pub fn project_id(&self, identity: &str) -> Result<String, Error> {
-        Ok(self.ids()?.id(&kinds::PROJECT, identity))
+    pub fn project_id(&self, identity: &ProjectIdentity) -> Result<String, Error> {
+        Ok(self.ids()?.project_id(identity))
     }
 
     /// The live `project` records mirrored on this machine, sorted by name
@@ -1137,18 +1138,17 @@ impl Engine {
     /// project that has no record does nothing and returns `Ok(None)`.
     pub fn set_project_sync(
         &self,
-        identity: &str,
+        identity: &ProjectIdentity,
         name: &str,
         sync: bool,
         now: u64,
     ) -> Result<Option<ProjectRecord>, Error> {
-        let identity = identity.trim();
-        if identity.is_empty() {
+        if !identity.is_valid() {
             return Err(Error::Settings("the project has no remote identity".into()));
         }
         let device = self.this_device()?;
         let ids = self.ids()?;
-        let id = ids.id(&kinds::PROJECT, identity);
+        let id = ids.project_id(identity);
         let mut locked = self.folder.lock()?;
         if held_newer(&locked.state, kinds::PROJECT.kind) {
             return Err(Error::SchemaNewer(kinds::PROJECT.kind));
@@ -1163,27 +1163,20 @@ impl Engine {
         let display_name = {
             let trimmed = name.trim();
             if trimmed.is_empty() {
-                identity
-                    .rsplit(['/', '#'])
-                    .next()
-                    .unwrap_or(identity)
-                    .to_string()
+                identity.default_name()
             } else {
                 trimmed.to_string()
             }
         };
+        let identity_value = serde_json::to_value(identity).expect("ProjectIdentity serializes");
         let State { clock, records, .. } = &mut locked.state;
         let mirror = records
             .entry(kinds::PROJECT.kind.to_string())
             .or_default()
             .entry(id.clone())
             .or_default();
-        let need_identity = mirror
-            .body
-            .fields
-            .get("identity")
-            .and_then(|e| e.value.as_str())
-            != Some(identity);
+        let need_identity =
+            mirror.body.fields.get("identity").map(|e| &e.value) != Some(&identity_value);
         let need_name = !mirror.body.fields.contains_key("name");
         let need_never = !mirror.body.fields.contains_key("never");
         let need_sync = mirror.gone
@@ -1201,7 +1194,7 @@ impl Engine {
             stamped = true;
         };
         if need_identity {
-            stamp_field("identity", Value::String(identity.to_string()));
+            stamp_field("identity", identity_value);
         }
         if need_name {
             stamp_field("name", Value::String(display_name));
@@ -1231,17 +1224,16 @@ impl Engine {
     /// Returns `Ok(None)` when the project has no record yet.
     pub fn set_project_never(
         &self,
-        identity: &str,
+        identity: &ProjectIdentity,
         never: &[String],
         now: u64,
     ) -> Result<Option<ProjectRecord>, Error> {
-        let identity = identity.trim();
-        if identity.is_empty() {
+        if !identity.is_valid() {
             return Ok(None);
         }
         let device = self.this_device()?;
         let ids = self.ids()?;
-        let id = ids.id(&kinds::PROJECT, identity);
+        let id = ids.project_id(identity);
         let mut locked = self.folder.lock()?;
         if held_newer(&locked.state, kinds::PROJECT.kind) {
             return Err(Error::SchemaNewer(kinds::PROJECT.kind));
@@ -1896,6 +1888,28 @@ impl Engine {
         let Ok(body) = Body::read(&json) else {
             return skipped(Why::NotABody);
         };
+        if kind.shape == Shape::Project {
+            let ids = self.ids()?;
+            if !items::valid_project_body(&record.id, &body, &ids) {
+                if current {
+                    // Keep transport-version bookkeeping separate from
+                    // accepted content so a valid local write can advance past
+                    // a rejected server version without observing clocks or
+                    // merging any field.
+                    let mut locked = self.folder.lock()?;
+                    if let Some(mirror) = locked
+                        .state
+                        .records
+                        .get_mut(kind.kind)
+                        .and_then(|mirrors| mirrors.get_mut(&record.id))
+                    {
+                        mirror.version = record.version;
+                        locked.save()?;
+                    }
+                }
+                return skipped(Why::WrongId);
+            }
+        }
         match self.apply(kind, &record.id, at, Incoming::Body(&body), true, now)? {
             Some(applied) => Ok(Taken::Applied(applied)),
             None => skipped(Why::Older),
@@ -2023,8 +2037,22 @@ impl Engine {
         let device = self.this_device()?;
         let ids = self.ids()?;
         if kind.shape == Shape::Project {
-            let laid = merge_project(&mut locked.state, kind, id, version, incoming, &ids, now);
-            locked.save()?;
+            if matches!(at, At::Kept) {
+                return Ok(Some(false));
+            }
+            let (saved, laid) = merge_project(
+                &mut locked.state,
+                kind,
+                id,
+                at,
+                version,
+                incoming,
+                &ids,
+                now,
+            );
+            if saved {
+                locked.save()?;
+            }
             return Ok(Some(laid));
         }
         let base = locked.state.clone();
@@ -2323,10 +2351,16 @@ impl Engine {
             }
             Err(_) => return Ok(Opened::Skip(Why::DoesNotOpen)),
         };
-        Ok(match Body::read(&json) {
-            Ok(body) => Opened::Live(body),
-            Err(_) => Opened::Skip(Why::NotABody),
-        })
+        let Ok(body) = Body::read(&json) else {
+            return Ok(Opened::Skip(Why::NotABody));
+        };
+        if kind.shape == Shape::Project {
+            let ids = self.ids()?;
+            if !items::valid_project_body(&record.id, &body, &ids) {
+                return Ok(Opened::Skip(Why::WrongId));
+            }
+        }
+        Ok(Opened::Live(body))
     }
 
     /// Lists the records of `parts` again and merges each in by time.
@@ -2702,19 +2736,35 @@ enum Opened {
 }
 
 /// Merges an incoming `project` record into the mirror in `state`, without
-/// touching `settings.json`. Answers whether the project's effective state
-/// changed.
+/// touching `settings.json`. Validates the incoming body's identity against
+/// `id` before observing any clocks or merging any fields. Answers
+/// `(state_changed, effective_project_changed)`.
+#[allow(clippy::too_many_arguments)]
 fn merge_project(
     state: &mut State,
     kind: &'static Kind,
     id: &str,
+    at: At,
     version: u64,
     incoming: Incoming<'_>,
     ids: &Ids,
     now: u64,
-) -> bool {
+) -> (bool, bool) {
     match incoming {
         Incoming::Body(body) => {
+            if !items::valid_project_body(id, body, ids) {
+                if matches!(at, At::Current(_)) {
+                    if let Some(mirror) = state
+                        .records
+                        .get_mut(kind.kind)
+                        .and_then(|mirrors| mirrors.get_mut(id))
+                    {
+                        mirror.version = version;
+                        return (true, false);
+                    }
+                }
+                return (false, false);
+            }
             for entry in body.fields.values() {
                 state.clock.observe(entry.stamp, now);
             }
@@ -2735,7 +2785,7 @@ fn merge_project(
                 })
             });
             let after = items::winning(kind, id, &mirror.body, ids);
-            after.is_some() && (before != after || was_gone)
+            (true, after.is_some() && (before != after || was_gone))
         }
         Incoming::Deleted(t) => {
             let mirror = state.mirror_mut(kind.kind, id);
@@ -2763,7 +2813,7 @@ fn merge_project(
             if !local_wins {
                 mirror.body = Body::default();
             }
-            !local_wins && had
+            (true, !local_wins && had)
         }
         Incoming::Unsealed => {
             let mirror = state.mirror_mut(kind.kind, id);
