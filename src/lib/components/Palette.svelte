@@ -16,6 +16,7 @@
     pickable,
     pickItem,
     PROFILES,
+    projectOfSteps,
     setQuery,
     startingId,
     stepBack,
@@ -24,13 +25,17 @@
     type PaletteItem,
   } from "$lib/palette.svelte";
   import { dotAge, isLive } from "$lib/sessions.svelte";
+  import { teamByName, teamsFor } from "$lib/teams.svelte";
+  import TeamFlow from "$lib/components/TeamFlow.svelte";
   import { conducting } from "$lib/orchestrator.svelte";
   import { switches } from "$lib/switches.svelte";
 
   /**
    * The palette, over the workbench like the sessions to resume: a field
    * with the keyboard in it and a list under it. Enter or a click on an
-   * entry does it, Escape puts the palette away.
+   * entry does it, Escape puts the palette away. Asked who a new session
+   * works as, with teams among the answers, it shows the entry under the
+   * cursor beside the list: a team as its flow, an agent by its line.
    */
 
   interface Props {
@@ -241,6 +246,22 @@
           ? "New chat"
           : "New session",
   );
+  /** Who a new session works as, offered with a team among them: the
+      list then has the one under the cursor beside it, a team as its
+      flow. */
+  const isAs = (item: PaletteItem) => item.kind === "choice" && item.step.kind === "as";
+  const split = $derived(
+    palette.mode === "new" &&
+      items.length > 0 &&
+      items.every(isAs) &&
+      items.some((item) => item.kind === "choice" && item.step.kind === "as" && item.step.team !== null),
+  );
+  const under = $derived(split ? (items[cursor] ?? null) : null);
+  const underTeam = $derived.by(() => {
+    if (under === null || under.kind !== "choice" || under.step.kind !== "as" || under.step.team === null) return null;
+    const project = projectOfSteps(palette.steps);
+    return project === null ? null : (teamByName(under.step.team, teamsFor(project)) ?? null);
+  });
   const nothingOpen = $derived(palette.mode === "goto" && palette.query.trim() === "");
   // What go to can do is what its list holds: sessions and projects to go to
   // and start in, the one row that opens a project when nothing is open, or
@@ -309,6 +330,7 @@
         data-testid="palette-field"
       />
     </div>
+    <div class="body" class:split>
     <div class="list" id="palette-list" role="listbox" aria-label={heading} bind:this={list}>
       {#each sections as section (section.group ?? "")}
         <div
@@ -403,6 +425,18 @@
           {/each}
         </div>
       {/each}
+    </div>
+    {#if split && under !== null && under.kind === "choice"}
+      <div class="side" aria-hidden="true" data-testid="palette-side">
+        {#if underTeam !== null}
+          <TeamFlow team={underTeam} testid="palette-team" />
+        {:else}
+          <p class="side-name">{under.label}</p>
+          <p class="side-about">{under.detail !== "" ? under.detail : "The session works as no agent."}</p>
+          {#if under.lock}<p class="side-lock"><Icon name="lock" size={11} />Reads only</p>{/if}
+        {/if}
+      </div>
+    {/if}
     </div>
     {#if items.length === 0}
       <p class="note">{nothingOpen ? "Nothing is open." : "Nothing matches."}</p>
@@ -535,7 +569,64 @@
     color: var(--ink-3);
   }
 
+  .body {
+    flex: 1 1 auto;
+    display: flex;
+    min-height: 0;
+  }
+
+  /* Beside the list, what the entry under the cursor is: a team's flow. */
+  .side {
+    flex: none;
+    width: 236px;
+    box-sizing: border-box;
+    padding: 10px 12px;
+    border-left: 1px solid var(--divider, var(--rule));
+    overflow-y: auto;
+    font-family: var(--chrome);
+    font-size: 12px;
+    color: var(--ink-2);
+  }
+
+  .side-name {
+    margin: 0 0 6px;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--ink);
+  }
+
+  .side-about {
+    margin: 0;
+    line-height: 1.45;
+  }
+
+  .side-lock {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    margin: 8px 0 0;
+    color: var(--ink-3);
+  }
+
+  /* The flow takes the place of the line beside each entry. */
+  .split .row .detail {
+    visibility: hidden;
+  }
+
+  /* Where there is no room beside the list, each entry keeps its line,
+     a team's the one that sums up its flow. */
+  @media (max-width: 591px) {
+    .side {
+      display: none;
+    }
+
+    .split .row .detail {
+      visibility: visible;
+    }
+  }
+
   .list {
+    flex: 1;
     display: flex;
     flex-direction: column;
     min-height: 0;
