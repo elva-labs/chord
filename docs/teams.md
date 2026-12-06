@@ -2,8 +2,10 @@
 
 A team names who leads, who plans, who builds, the other agents the lead
 may call and the gates their work passes. The lead is the session the user
-starts with the team. A team may name an agent and models for the lead;
-otherwise the lead starts as a plain session on the model chosen at start.
+starts with the team. A team may name an agent and starting models for the
+lead; otherwise the lead starts as a plain session on the model chosen at
+start, and the user may still change the lead's model at any point during
+the run.
 When a team names a builder, the lead only reads and gives the change to
 the builder through a session of its own, as an orchestrator under a
 workflow does (see [orchestrator](orchestrator.md)). When no builder is

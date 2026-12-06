@@ -1654,18 +1654,22 @@ impl Core {
     }
 
     /// Tells a lead given no instructions the members and gates of its
-    /// team, applies `lead.agent` (its description, reading-only rule and
-    /// effort) and the first usable model for its harness from
-    /// `lead.models` (or the lead agent's own model when `lead.models` is
-    /// empty) unless the start already names a model, and has it read and
-    /// delegate only when the team names a builder. A lead started with a
-    /// team is told the team as it is in use; one started again with none,
-    /// while its run goes on, is told the team its run began with, on every
-    /// start, a resume or a fresh conversation alike.
+    /// team, applies `lead.agent` (its description and reading-only rule),
+    /// and on a fresh start with a team applies the first usable model for
+    /// its harness from `lead.models` (or the lead agent's own model when
+    /// `lead.models` is empty) unless the start already names a model, and
+    /// the lead agent's effort unless the start names one. The team's lead
+    /// model is only the starting model and is never pinned on a resume or
+    /// later start. Has the lead read and delegate only when the team names
+    /// a builder. A lead started with a team is told the team as it is in
+    /// use; one started again with none, while its run goes on, is told the
+    /// team its run began with, on every start, a resume or a fresh
+    /// conversation alike.
     fn tell_lead(&self, run: &mut Run) -> Result<(), String> {
         if run.instructions.is_some() || run.joining.is_some() {
             return Ok(());
         }
+        let fresh = run.team.is_some() && run.session.is_none();
         let (team, own_agents) = match &run.team {
             Some(name) => self.team_and_agents(name)?,
             None => match self.led_team(run) {
@@ -1700,37 +1704,40 @@ impl Core {
         run.start_only = delegates;
         run.reads_only =
             run.reads_only || delegates || lead_agent.as_ref().is_some_and(|a| a.reads_only);
-        let has_model = run.model.as_deref().is_some_and(|m| !m.trim().is_empty());
-        if !has_model {
-            let lead_models = team
-                .lead
-                .as_ref()
-                .map(|lead| lead.models.as_slice())
-                .unwrap_or(&[]);
-            if !lead_models.is_empty() {
-                if let Some(model) = lead_models.iter().find(|m| m.harness == run.agent) {
-                    run.model = (run.agent != "codex"
-                        || model.model != crate::workflow::CODEX_DEFAULT)
-                        .then(|| model.model.clone());
-                }
-            } else if let Some(agent_model) = lead_agent.as_ref().and_then(|a| a.model.as_ref()) {
-                if agent_model.harness == run.agent {
-                    run.model = (run.agent != "codex"
-                        || agent_model.model != crate::workflow::CODEX_DEFAULT)
-                        .then(|| agent_model.model.clone());
+        if fresh {
+            let has_model = run.model.as_deref().is_some_and(|m| !m.trim().is_empty());
+            if !has_model {
+                let lead_models = team
+                    .lead
+                    .as_ref()
+                    .map(|lead| lead.models.as_slice())
+                    .unwrap_or(&[]);
+                if !lead_models.is_empty() {
+                    if let Some(model) = lead_models.iter().find(|m| m.harness == run.agent) {
+                        run.model = (run.agent != "codex"
+                            || model.model != crate::workflow::CODEX_DEFAULT)
+                            .then(|| model.model.clone());
+                    }
+                } else if let Some(agent_model) = lead_agent.as_ref().and_then(|a| a.model.as_ref())
+                {
+                    if agent_model.harness == run.agent {
+                        run.model = (run.agent != "codex"
+                            || agent_model.model != crate::workflow::CODEX_DEFAULT)
+                            .then(|| agent_model.model.clone());
+                    }
                 }
             }
-        }
-        let has_effort = run.effort.as_deref().is_some_and(|e| !e.trim().is_empty());
-        if !has_effort {
-            if let Some(agent) = &lead_agent {
-                let fits = agent
-                    .model
-                    .as_ref()
-                    .is_none_or(|model| model.harness == run.agent);
-                if fits {
-                    if let Some(effort) = &agent.effort {
-                        run.effort = Some(effort.clone());
+            let has_effort = run.effort.as_deref().is_some_and(|e| !e.trim().is_empty());
+            if !has_effort {
+                if let Some(agent) = &lead_agent {
+                    let fits = agent
+                        .model
+                        .as_ref()
+                        .is_none_or(|model| model.harness == run.agent);
+                    if fits {
+                        if let Some(effort) = &agent.effort {
+                            run.effort = Some(effort.clone());
+                        }
                     }
                 }
             }
@@ -5648,6 +5655,27 @@ mod tests {
             .as_deref()
             .unwrap()
             .contains("You work as the agent"));
+
+        // The team's lead model is only the starting model: resuming a
+        // lead later keeps its instructions without pinning the model or
+        // effort back to the team's starting choice.
+        core.engage(&make("claude-code", "Solo with lead", None), &folder, None)
+            .unwrap();
+        let mut resumed = make("claude-code", "Solo with lead", None);
+        resumed.team = None;
+        resumed.session = Some("conv-1".into());
+        core.tell_lead(&mut resumed).unwrap();
+        assert_eq!(resumed.model, None);
+        assert_eq!(resumed.effort, None);
+        assert!(resumed
+            .instructions
+            .as_deref()
+            .is_some_and(|text| text.contains("You work as the agent \"Architect\"")));
+        let mut resumed_other = make("claude-code", "Solo with lead", Some("haiku"));
+        resumed_other.team = None;
+        resumed_other.session = Some("conv-1".into());
+        core.tell_lead(&mut resumed_other).unwrap();
+        assert_eq!(resumed_other.model.as_deref(), Some("haiku"));
     }
 
     #[test]

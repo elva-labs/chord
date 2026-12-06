@@ -697,10 +697,12 @@ optionally `touches`, from 1 to 16 globs relative to the project of 200
 characters at most, with no part that is empty, `.` or `..`, and no
 backtick or unprintable character. One member approves the plan or the
 change once at most. Neither `build` nor a lead with no `build` may name
-an agent that only reads. Starting a lead with the team applies
-`lead.agent` (its description, effort and reading-only rule) and the first
-model in `lead.models` for the session's harness (or the lead agent's model
-when `lead.models` is empty), unless the start names a model. A team sets
+an agent that only reads. Starting a fresh lead with the team applies `lead.agent` (its description,
+effort and reading-only rule) and the first model in `lead.models` for the
+session's harness (or the lead agent's model when `lead.models` is empty)
+as the starting model, unless the start names a model. The lead's model is
+only a starting choice: the user may change it afterwards, and resuming the
+lead does not reset it. A team sets
 neither how many sessions of a member run at once nor how many times a gate
 asks for changes: Chord runs three at once and lets a gate ask three times.
 A `count` or `rounds` in the file, and any unknown field inside `lead` such
