@@ -171,6 +171,20 @@ pub fn for_file(team: &Team) -> Value {
     value
 }
 
+/// A team's value as this version writes it, from one an earlier version
+/// or this one wrote: an earlier team's `startOnly` carried over into
+/// `build`, a missing one among them, asking `own_agents` which member may
+/// change files, then as [`for_file`]. Two machines that hold the same
+/// team so give the same value whichever version wrote it. A value that
+/// is not a team is given back as it is.
+pub fn as_written(value: &Value, own_agents: &[Agent]) -> Value {
+    let Ok(mut team) = serde_json::from_value::<Team>(value.clone()) else {
+        return value.clone();
+    };
+    carry_over(&mut team, own_agents, true);
+    for_file(&team)
+}
+
 fn member(agent: &str) -> Member {
     Member {
         agent: agent.into(),
@@ -1954,6 +1968,28 @@ mod tests {
         ]))
         .unwrap();
         assert!(texts(readers, &own).is_empty());
+    }
+
+    #[test]
+    fn a_team_is_written_the_same_whichever_version_wrote_it() {
+        let delegating = json!({
+            "name": "Quick fix",
+            "members": [{ "agent": "Developer" }, { "agent": "Reviewer" }],
+            "gates": [{ "who": "Reviewer", "when": "change" }]
+        });
+        let mut quick = serde_json::to_value(&shipped()[2]).unwrap();
+        assert_eq!(as_written(&delegating, &[]), quick);
+        assert_eq!(as_written(&quick, &[]), quick);
+        quick["startOnly"] = json!(true);
+        assert_eq!(as_written(&quick, &[]), as_written(&delegating, &[]));
+        let lead_builds = json!({
+            "name": "Solo",
+            "members": [{ "agent": "Tester" }],
+            "gates": [],
+            "startOnly": false
+        });
+        assert_eq!(as_written(&lead_builds, &[]), lead_builds);
+        assert_eq!(as_written(&json!("not a team"), &[]), json!("not a team"));
     }
 
     #[test]

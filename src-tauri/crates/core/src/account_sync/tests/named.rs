@@ -1031,3 +1031,153 @@ fn a_choice_that_failed_after_approving_can_keep_this_machines_instead() {
         "B's Scout waits on A"
     );
 }
+
+/// A team as a version before builders wrote it: delegating, so no
+/// `startOnly`, or with the lead building, `startOnly: false`.
+fn earlier_team(name: &str, lead_builds: bool) -> Value {
+    let mut team = json!({
+        "name": name,
+        "members": [{ "agent": "Developer" }, { "agent": "Reviewer" }],
+        "gates": [{ "who": "Reviewer", "when": "change" }]
+    });
+    if lead_builds {
+        team["startOnly"] = json!(false);
+    }
+    team
+}
+
+/// Puts the team record `team` on the server as device `device` wrote it.
+fn put_team(world: &World, machine: &Machine, team: &Value, device: u8) -> String {
+    let name = team["name"].as_str().unwrap();
+    let record_id = machine.id_of("team", name);
+    let fields: Vec<(&str, Value, super::super::body::Stamp)> = team
+        .as_object()
+        .unwrap()
+        .iter()
+        .map(|(field, value)| (field.as_str(), value.clone(), super::world::stamp(T0 + 50)))
+        .collect();
+    let version = world.named("team", &record_id).map_or(1, |r| r.version + 1);
+    world
+        .server
+        .state()
+        .put_raw(world.record("team", &record_id, version, device, &fields));
+    record_id
+}
+
+fn team_named(machine: &Machine, name: &str) -> crate::team::Team {
+    machine
+        .settings()
+        .teams
+        .unwrap_or_default()
+        .into_iter()
+        .find(|team| team.name == name)
+        .unwrap()
+}
+
+#[test]
+fn a_team_an_earlier_version_wrote_is_laid_as_it_worked_there() {
+    let world = World::new();
+    let (_a, b) = two(&world);
+    put_team(&world, &b, &earlier_team("Crew", false), 4);
+    put_team(&world, &b, &earlier_team("Solo", true), 4);
+    b.engine.pull(T0 + 6_000).unwrap();
+    approve_all(&b, T0 + 6_100);
+    // A delegating team gives the change to its first member that may
+    // change files; one where the lead built still has the lead build.
+    assert_eq!(team_named(&b, "Crew").build.as_deref(), Some("Developer"));
+    assert_eq!(team_named(&b, "Solo").build, None);
+    assert!(
+        !b.engine.note_local(T0 + 7_000).unwrap(),
+        "nothing to write back"
+    );
+}
+
+#[test]
+fn a_team_whose_lead_builds_is_written_so_an_earlier_version_lets_it() {
+    let world = World::new();
+    let (a, _b) = two(&world);
+    a.send(
+        json!({ "teams": [
+            { "name": "Solo", "members": [{ "agent": "Tester" }], "gates": [] },
+            { "name": "Pair", "build": "Tester", "members": [{ "agent": "Tester" }], "gates": [] }
+        ] }),
+        T0 + 100,
+    );
+    let solo = world.held_named("team", &a.id_of("team", "Solo")).unwrap();
+    assert_eq!(value_of(&solo, "startOnly"), json!(false));
+    assert!(!solo.fields.contains_key("build"));
+    let pair = world.held_named("team", &a.id_of("team", "Pair")).unwrap();
+    assert_eq!(value_of(&pair, "build"), json!("Tester"));
+    assert!(!pair.fields.contains_key("startOnly"));
+}
+
+#[test]
+fn an_upgrade_alone_writes_no_team() {
+    let world = World::new();
+    let b = world.machine(3).started(T0);
+    let old = earlier_team("Crew", false);
+    // The account and this machine's file hold the team as the version
+    // before wrote it, and the mirror has it as last seen then.
+    let record_id = put_team(&world, &b, &old, 3);
+    std::fs::write(
+        crate::settings::settings_path(&b.home),
+        json!({ "teams": [old.clone()] }).to_string(),
+    )
+    .unwrap();
+    let puts = world.puts();
+    {
+        let mut locked = b.engine.folder().lock().unwrap();
+        locked.state.feed = world.server.state().feed.len() as u64;
+        let mirror = locked.state.mirror_mut("team", &record_id);
+        mirror.version = world.named("team", &record_id).unwrap().version;
+        mirror.body = world.held_named("team", &record_id).unwrap();
+        mirror.seen = old
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(field, value)| (field.clone(), value.clone()))
+            .collect();
+        locked.save().unwrap();
+    }
+    assert_eq!(team_named(&b, "Crew").build.as_deref(), Some("Developer"));
+    assert!(
+        !b.engine.note_local(T0 + 1_000).unwrap(),
+        "nothing is stamped"
+    );
+    b.engine.flush(T0 + 6_000, false).unwrap();
+    assert_eq!(world.puts(), puts, "nothing is written");
+    assert!(b.engine.waiting().unwrap().is_empty());
+}
+
+#[test]
+fn a_team_unchanged_since_an_earlier_version_meets_no_clash_on_joining() {
+    let world = World::new();
+    let a = world.machine(2).started(T0);
+    put_team(&world, &a, &earlier_team("Crew", false), 4);
+    let b = world.machine(3);
+    b.set(json!({ "teams": [{
+        "name": "Crew",
+        "build": "Developer",
+        "members": [{ "agent": "Developer" }, { "agent": "Reviewer" }],
+        "gates": [{ "who": "Reviewer", "when": "change" }]
+    }] }));
+    if let crate::account_sync::Started::Choose(differences) = b.engine.start(T0 + 6_000).unwrap() {
+        assert!(differences.names.is_empty(), "{differences:?}");
+    }
+}
+
+#[test]
+fn a_team_whose_builder_alone_differs_is_shown_whole_on_joining() {
+    let crew = |build: &str| {
+        json!({ "teams": [{
+            "name": "Crew",
+            "build": build,
+            "members": [{ "agent": "Developer" }, { "agent": "Tester" }]
+        }] })
+    };
+    let world = World::new();
+    let (_a, b) = joining_with(&world, crew("Developer"), crew("Tester"));
+    join_keeping(&b, "team", Keep::Account);
+    assert!(b.engine.waiting().unwrap().is_empty());
+    assert_eq!(team_named(&b, "Crew").build.as_deref(), Some("Developer"));
+}

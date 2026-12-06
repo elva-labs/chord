@@ -554,7 +554,7 @@ impl Engine {
             let Some(ours) = items.get(id) else {
                 continue;
             };
-            let Some(theirs) = items::winning(kind, id, body, &ids) else {
+            let Some(theirs) = items::winning_here(kind, id, body, &ids, &here) else {
                 continue;
             };
             if !items::same(kind, Some(&theirs), Some(ours)) {

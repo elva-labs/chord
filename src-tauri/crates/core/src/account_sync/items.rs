@@ -275,7 +275,7 @@ pub fn items(kind: &Kind, here: &Here, ids: &Ids) -> Option<BTreeMap<String, Fie
         }
         Shape::Team => {
             for team in settings.teams.iter().flatten() {
-                named(keys_of(serde_json::to_value(team).unwrap_or_default()));
+                named(keys_of(crate::team::for_file(team)));
             }
         }
         Shape::Workflow => {
@@ -429,6 +429,26 @@ pub fn winning(kind: &Kind, id: &str, body: &Body, ids: &Ids) -> Option<Fields> 
         }
     }
     Some(item)
+}
+
+/// An item as this build compares and lays it. A team an earlier version
+/// wrote has its `startOnly` carried over into `build`, asking this
+/// machine's agents which member may change files, and is then as this
+/// version writes it, so a team no one changed reads the same whichever
+/// version wrote it. Any other item is as it is.
+pub fn normal(kind: &Kind, here: &Here, item: Fields) -> Fields {
+    match kind.shape {
+        Shape::Team => keys_of(crate::team::as_written(
+            &Value::Object(item),
+            &here.settings.agents,
+        )),
+        _ => item,
+    }
+}
+
+/// [`winning`], as [`normal`] makes it for this machine.
+pub fn winning_here(kind: &Kind, id: &str, body: &Body, ids: &Ids, here: &Here) -> Option<Fields> {
+    winning(kind, id, body, ids).map(|item| normal(kind, here, item))
 }
 
 /// Whether two items are the same as this build lays them.
@@ -592,7 +612,8 @@ pub fn lay_checked(
                 .iter()
                 .map(|team| serde_json::to_value(team).unwrap_or_default())
                 .collect();
-            let list = replaced(kind, ids, id, list, item, |_| true)?;
+            let item = item.map(|item| normal(kind, here, item.clone()));
+            let list = replaced(kind, ids, id, list, item.as_ref(), |_| true)?;
             change("teams", Value::Array(list))
         }
         Shape::Workflow => {

@@ -561,6 +561,13 @@ pub(super) fn stamp(
                 .or_default()
                 .entry(id.clone())
                 .or_default();
+            if kind.shape == Shape::Team && !mirror.seen.is_empty() {
+                // A team seen as an earlier version wrote it is compared
+                // as this version writes it, so an upgrade alone writes
+                // nothing.
+                let seen: Fields = std::mem::take(&mut mirror.seen).into_iter().collect();
+                mirror.seen = items::normal(kind, here, seen).into_iter().collect();
+            }
             let every = fresh(kind, &id);
             stamped |= stamp_record(kind, &id, mirror, clock, items.get(&id), device, now, every);
         }
@@ -846,7 +853,7 @@ fn merge_in(
     let winning = if mirror.gone {
         None
     } else {
-        match items::winning(kind, id, &mirror.body, ids) {
+        match items::winning_here(kind, id, &mirror.body, ids, here) {
             Some(item) => Some(item),
             None => {
                 // A record whose name does not draw its id is kept and
@@ -938,7 +945,7 @@ fn merge_in(
 /// elsewhere holding something else: the two are merged by field, and the
 /// user is to be told.
 fn met(state: &mut State, kind: &Kind, id: &str, body: &Body, here: &Here, ids: &Ids) {
-    let Some(theirs) = items::winning(kind, id, body, ids) else {
+    let Some(theirs) = items::winning_here(kind, id, body, ids, here) else {
         return;
     };
     let ours = items::items(kind, here, ids).and_then(|items| items.get(id).cloned());
