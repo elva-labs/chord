@@ -235,7 +235,10 @@ test("Enter in the name saves, and the core's problems show together, the weight
   await page.getByTestId("team-gate-more").click();
   await page.getByTestId("team-gate-touches").fill("nowhere/**");
   await page.getByTestId("team-gate-touches").press("Enter");
-  await expect(page.getByTestId("team-hint")).toHaveText("No file in the open projects matches nowhere/** yet.");
+  await expect(page.getByTestId("team-hint")).toHaveText([
+    "The lead builds: no other agent of the team can change files.",
+    "No file in the open projects matches nowhere/** yet.",
+  ]);
   await expect(problems).toHaveCount(0);
   await page.getByTestId("team-name").press("Enter");
   await expect(page.getByTestId("team-editor")).toHaveCount(0);

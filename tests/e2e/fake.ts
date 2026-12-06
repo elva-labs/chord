@@ -1985,6 +1985,12 @@ export async function installFakeCore(
             if (gate.when === "change" && builder !== undefined && builder.toLowerCase() === gate.who.trim().toLowerCase())
               problems.push({ text: `${gate.who.trim()} both builds and approves the change.`, quiet: true });
           }
+          if (
+            draft.build === undefined &&
+            draft.members.length > 0 &&
+            draft.members.every((member) => member.agent.trim() === "" || isReadOnly(member.agent))
+          )
+            problems.push({ text: "The lead builds: no other agent of the team can change files.", quiet: true });
           if (folders.length > 0) {
             const files = (window as unknown as { __projectFiles?: string[] }).__projectFiles ?? [
               "src/main.ts",

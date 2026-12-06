@@ -539,10 +539,26 @@ fn self_approval_hints(team: &Team) -> Vec<Problem> {
     hints
 }
 
+/// A quiet hint for a team that names no builder and has no agent that may
+/// change files: the lead builds, whatever it did in an earlier version.
+fn lead_builds_hint(team: &Team, own_agents: &[Agent]) -> Option<Problem> {
+    let writes = |agent: &str| crate::agents::reads_only(own_agents, agent) != Some(true);
+    let none_writes = !team.members.is_empty()
+        && team
+            .members
+            .iter()
+            .all(|member| member.agent.trim().is_empty() || !writes(member.agent.trim()));
+    (team.build.is_none() && none_writes).then(|| Problem {
+        text: "The lead builds: no other agent of the team can change files.".into(),
+        quiet: true,
+    })
+}
+
 /// Every problem with a team being edited, beside the other teams in use,
 /// the one that matters most first: its name, its name taken by another
 /// team, no room for one more team, the rest of the rules it breaks, a
-/// quiet hint for an approver who also plans or builds, and last a quiet
+/// quiet hint for an approver who also plans or builds, a quiet hint when
+/// no agent but the lead can build, and last a quiet
 /// hint for each path a gate holds for that matches no file in `files`,
 /// the files of each project it is checked against, which are listed only
 /// when a gate has a path that will do. A draft that is not a team at all
@@ -582,6 +598,7 @@ pub fn check_draft(
             .map(refused),
     );
     problems.extend(self_approval_hints(&team));
+    problems.extend(lead_builds_hint(&team, own_agents));
     let globs: Vec<&String> = team
         .gates
         .iter()
@@ -1904,6 +1921,39 @@ mod tests {
         let mut writable_reviewer = shipped().remove(2);
         writable_reviewer.build = Some(REVIEWER.into());
         check_team(&registry, &writable_reviewer).unwrap();
+    }
+
+    #[test]
+    fn a_team_where_only_the_lead_can_build_gets_a_quiet_hint() {
+        let hint = "The lead builds: no other agent of the team can change files.";
+        let texts = |draft: Value, own: &[Agent]| -> Vec<Problem> {
+            test_check_draft(&draft, &[], own, Vec::new)
+        };
+        let readers = json!({ "name": "Readers", "members": [{ "agent": "Researcher" }, { "agent": "Reviewer" }] });
+        assert_eq!(
+            texts(readers.clone(), &[]),
+            vec![Problem {
+                text: hint.into(),
+                quiet: true
+            }]
+        );
+        // A member that may change files, or a builder, leaves no hint.
+        assert!(texts(
+            json!({ "name": "Mixed", "members": [{ "agent": "Reviewer" }, { "agent": "Tester" }] }),
+            &[]
+        )
+        .is_empty());
+        assert!(texts(
+            json!({ "name": "Built", "build": "Tester", "members": [{ "agent": "Tester" }] }),
+            &[]
+        )
+        .is_empty());
+        // The user's agents are asked: a Reviewer made writable can build.
+        let own = crate::agents::test_read(&json!([
+            { "shipped": "Reviewer", "title": "Reviewer", "description": "Writes.", "readsOnly": false }
+        ]))
+        .unwrap();
+        assert!(texts(readers, &own).is_empty());
     }
 
     #[test]
