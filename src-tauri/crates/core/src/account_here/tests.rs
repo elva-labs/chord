@@ -572,8 +572,12 @@ fn a_machine_joins_through_a_pairing_another_approves() {
     let code = serde_json::to_value(&code).unwrap();
     let code = code.as_str().unwrap().to_string();
     assert_eq!(code.len(), 7, "two groups of three");
+    // The code's own Debug leaves it out; the rest of the overview's Debug
+    // holds ids and times that may share a few characters with it by chance,
+    // so only the whole code is looked for there.
+    assert_eq!(format!("{:?}", joining.code), "Some(Code(..))");
     assert!(
-        !format!("{joining:?}").contains(&code[..3]),
+        !format!("{joining:?}").contains(&code),
         "the code is not logged"
     );
 

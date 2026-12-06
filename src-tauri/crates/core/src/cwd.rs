@@ -58,18 +58,16 @@ mod tests {
         let dir = std::env::temp_dir().canonicalize().unwrap();
         let mut child = Command::new("sh")
             .arg("-c")
-            .arg(format!("cd '{}' && sleep 5", dir.display()))
+            .arg(format!("cd '{}' && sleep 30", dir.display()))
             .stdout(Stdio::null())
             .spawn()
             .unwrap();
-        // The shell needs a moment to run the cd.
-        let mut seen = None;
-        for _ in 0..50 {
-            seen = of_process(child.id());
-            if seen.as_deref() == Some(dir.as_path()) {
-                break;
-            }
+        // The shell needs a moment to run the cd, longer on a loaded machine.
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let mut seen = of_process(child.id());
+        while seen.as_deref() != Some(dir.as_path()) && std::time::Instant::now() < until {
             std::thread::sleep(std::time::Duration::from_millis(20));
+            seen = of_process(child.id());
         }
         child.kill().ok();
         child.wait().ok();
