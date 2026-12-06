@@ -354,8 +354,10 @@
       ? (teamByName(session.team, teamsFor(session.project)) ?? null)
       : null,
   );
+  /* Read again whenever the project's teams are let go, as a settings
+     change does. */
   $effect(() => {
-    if (switches.agents && session.team !== null && untrack(() => teams.byProject[session.project]) === undefined)
+    if (switches.agents && session.team !== null && teams.byProject[session.project] === undefined)
       void loadProjectTeams(session.project);
   });
 

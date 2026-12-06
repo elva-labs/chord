@@ -171,8 +171,12 @@
     shift = left - holder.left;
   }
 
-  /** The width of what shows beside the menu. */
+  /** The width of what shows beside the menu, and the least height it is
+      shown in; less than that and the choice's line says it instead. */
   const ASIDE_WIDTH = 292;
+  const ASIDE_LEAST = 160;
+  /** How tall what shows beside the menu may be, once measured. */
+  let besideRoom = $state<number | null>(null);
 
   /** How tall it may be, once measured. */
   let room = $state<number | null>(null);
@@ -185,7 +189,11 @@
     if (aside !== undefined && at === null && !end && !below) {
       const holder = menu.parentElement?.getBoundingClientRect();
       const bound = (within ?? document.documentElement).getBoundingClientRect();
-      roomBeside = holder !== undefined && holder.left + menu.offsetWidth + 6 + ASIDE_WIDTH <= bound.right;
+      besideRoom = holder === undefined ? null : holder.top - 6 - spare;
+      roomBeside =
+        holder !== undefined &&
+        holder.left + menu.offsetWidth + 6 + ASIDE_WIDTH <= bound.right &&
+        (besideRoom ?? 0) >= ASIDE_LEAST;
     }
     if (at !== null) {
       room = window.innerHeight - at.bottom - spare;
@@ -254,7 +262,9 @@
   function onpointermove(e: PointerEvent) {
     pointing = true;
     const choice = (e.target as Element | null)?.closest<HTMLButtonElement>("[role^='menuitem']");
-    hovering = choice != null;
+    // The menu's own padding keeps the mark, so the pointer can cross it on
+    // its way to what shows beside the menu.
+    if (choice != null) hovering = true;
     if (choice != null && choice !== document.activeElement) choice.focus({ preventScroll: true });
   }
 
@@ -354,17 +364,18 @@
   <div
     bind:this={besideBox}
     class="beside"
-    data-card
     hidden={beside === null}
-    style:left="{menuWidth + 6}px"
-    style:width="{ASIDE_WIDTH}px"
+    style:left="{menuWidth}px"
+    style:width="{ASIDE_WIDTH + 6}px"
     onpointerleave={(e) => {
       if (!(menu?.contains(e.relatedTarget as Node | null) ?? false)) hovering = false;
     }}
     aria-hidden="true"
     data-testid="{testid}-beside"
   >
-    {#if beside !== null}{@render aside(beside)}{/if}
+    <div class="card" data-card style:max-height={besideRoom === null ? undefined : `${besideRoom}px`}>
+      {#if beside !== null}{@render aside(beside)}{/if}
+    </div>
   </div>
 {/if}
 
@@ -547,11 +558,18 @@
     color: var(--ink-3);
   }
 
-  /* Beside the menu, its foot level with the menu's. */
+  /* Beside the menu, its foot level with the menu's. Its left padding
+     bridges the gap to the menu, so the pointer crossing it stays on one
+     or the other. */
   .beside {
     position: absolute;
     bottom: calc(100% + 6px);
     z-index: 5;
+    box-sizing: border-box;
+    padding-left: 6px;
+  }
+
+  .card {
     box-sizing: border-box;
     padding: 10px 12px;
     border-radius: calc(var(--radius) + 2px);
@@ -559,6 +577,7 @@
     box-shadow:
       0 0 0 1px var(--divider, var(--rule)),
       0 12px 32px color-mix(in srgb, black 24%, transparent);
+    overflow-y: auto;
     white-space: normal;
     text-transform: none;
     letter-spacing: normal;

@@ -45,7 +45,6 @@
 
 <style>
   .flow {
-    --ring: var(--flow-bg, var(--paint-surface));
     font-family: var(--chrome);
     font-size: 12px;
     color: var(--ink-2);
@@ -64,6 +63,7 @@
   }
 
   .row {
+    --clear: 7px;
     position: relative;
     display: grid;
     grid-template-columns: 18px 62px minmax(0, 1fr);
@@ -74,10 +74,13 @@
   }
 
   .row.gate {
+    --clear: 8px;
     min-height: 22px;
   }
 
-  /* The line the steps hang on, from the first row's middle to the last's. */
+  /* The line the steps hang on, from the first row's middle to the last's.
+     It stops short of each node rather than passing under it, so a node
+     needs no fill to hide it and reads on any ground. */
   .node {
     align-self: stretch;
     display: grid;
@@ -85,47 +88,41 @@
     color: var(--ink-3);
   }
 
-  .node::before {
+  .node::before,
+  .node::after {
     content: "";
     position: absolute;
     left: 8.5px;
-    top: 0;
-    bottom: 0;
     width: 1px;
     background: var(--rule-strong);
   }
 
-  .row:first-child .node::before {
-    top: 50%;
+  .node::before {
+    top: 0;
+    bottom: calc(50% + var(--clear));
   }
 
-  .row:last-child .node::before {
-    bottom: 50%;
+  .node::after {
+    top: calc(50% + var(--clear));
+    bottom: 0;
   }
 
-  .node > :global(*) {
-    position: relative;
-    z-index: 1;
-  }
-
-  .node :global(svg) {
-    background: var(--ring);
-    box-shadow: 0 0 0 2px var(--ring);
+  .row:first-child .node::before,
+  .row:last-child .node::after {
+    display: none;
   }
 
   .dot {
+    box-sizing: border-box;
     width: 9px;
     height: 9px;
     border-radius: 50%;
     background: var(--ink-2);
-    box-shadow: 0 0 0 3px var(--ring);
   }
 
   .dot.open {
-    background: var(--ring);
-    box-shadow:
-      inset 0 0 0 1.5px var(--ink-3),
-      0 0 0 3px var(--ring);
+    border: 1.5px solid var(--ink-3);
+    background: none;
   }
 
   .step {
@@ -147,14 +144,19 @@
     color: var(--ink-3);
   }
 
+  /* Who, the model and the paths wrap rather than cut, so each can be
+     read however narrow the flow stands. */
   .who {
     min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    padding: 3px 0;
+    line-height: 1.35;
+    overflow-wrap: anywhere;
   }
 
   code {
+    display: inline-block;
+    max-width: 100%;
+    box-sizing: border-box;
     margin-left: 6px;
     padding: 1px 4px;
     border-radius: var(--radius-sm);

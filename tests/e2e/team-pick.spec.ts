@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { PROJECT, installFakeCore, startNew } from "./fake";
+import { PROJECT, SETTINGS_FILE, installFakeCore, startNew } from "./fake";
 
 // Picking a team shows what it does: beside the composer's list and the
 // palette's, the team under the cursor reads as its flow, and once picked
@@ -21,6 +21,40 @@ const SHIP = {
   ],
 };
 
+/** A team whose flow runs long: four approvals, each limited to paths. */
+const GATED = {
+  name: "Gated release with a long name",
+  plan: "Software architect",
+  build: "Developer",
+  members: [
+    { agent: "Software architect", models: [{ harness: "claude-code", model: "opus" }] },
+    { agent: "Developer", models: [{ harness: "claude-code", model: "sonnet" }] },
+    { agent: "Security reviewer" },
+    { agent: "Cloud architect" },
+    { agent: "Reviewer" },
+    { agent: "Tester" },
+  ],
+  gates: [
+    { who: "Security reviewer", when: "plan", touches: ["src/auth/**", "src/session/**"] },
+    { who: "Cloud architect", when: "plan", touches: ["infra/**"] },
+    { who: "Reviewer", when: "change" },
+    { who: "Tester", when: "change", touches: ["tests/**"] },
+  ],
+};
+
+/** Longer again: eight approvals, taller than a short window has room for. */
+const LONG = {
+  ...GATED,
+  name: "Long release",
+  gates: [
+    ...GATED.gates,
+    { who: "Reviewer", when: "plan" },
+    { who: "Tester", when: "plan" },
+    { who: "Security reviewer", when: "change", touches: ["src/auth/**"] },
+    { who: "Cloud architect", when: "change", touches: ["infra/**"] },
+  ],
+};
+
 const QUICK = {
   name: "Quick fix",
   build: "Developer",
@@ -35,8 +69,8 @@ const rows = (...said: [string, string][]) =>
 const chip = (page: Page, which: string) => page.locator(`[data-testid='${which}-chip']:visible`);
 const option = (page: Page, name: string) => page.getByTestId("agent-option").filter({ hasText: name });
 
-async function open(page: Page) {
-  await installFakeCore(page, { open: [PROJECT], settings: { integrated: ["claude-code"], teams: [SHIP, QUICK] } });
+async function open(page: Page, teams: object[] = [SHIP, QUICK]) {
+  await installFakeCore(page, { open: [PROJECT], settings: { integrated: ["claude-code"], teams } });
   await page.goto("/");
   await page.getByTestId("start-agent").click();
   await startNew(page);
@@ -169,4 +203,78 @@ test("a narrow palette keeps each team's line in place of its flow", async ({ pa
   const ship = page.getByTestId("palette-row").filter({ hasText: "Ship with checks" });
   await expect(ship.getByTestId("palette-detail")).toBeVisible();
   await expect(ship.getByTestId("palette-detail")).toHaveText("Lead plans · Developer builds · 2 gates");
+});
+
+test("the team picked stays over the composer when a setting changes", async ({ page }) => {
+  await open(page);
+  await openMenu(page);
+  await option(page, "Ship with checks").click();
+  await expect(page.getByTestId("team-track")).toBeVisible();
+
+  await page.evaluate((key) => {
+    const next = { ...JSON.parse(localStorage.getItem(key) ?? "{}"), look: "terminal" };
+    localStorage.setItem(key, JSON.stringify(next));
+    (window as unknown as { __settingsChanged: (settings: unknown) => void }).__settingsChanged(next);
+  }, SETTINGS_FILE);
+  await expect(page.locator("html")).not.toHaveAttribute("data-look", "modern");
+  await expect(page.getByTestId("team-track")).toBeVisible();
+});
+
+test("where the stops do not fit, the line over the composer sums the team up", async ({ page }) => {
+  await open(page, [GATED]);
+  await openMenu(page);
+  await option(page, "Gated release").click();
+  await expect(page.getByTestId("team-track-stop").first()).toBeVisible();
+  await expect(page.getByTestId("team-track-summary")).toHaveCount(0);
+
+  await page.setViewportSize({ width: 460, height: 800 });
+  const summary = page.getByTestId("team-track-summary");
+  await expect(summary).toHaveText("Software architect plans · Developer builds · 4 gates");
+  await expect(page.getByTestId("team-track-stop").first()).toBeHidden();
+  await expect(page.getByTestId("team-track-toggle")).toHaveAccessibleName(
+    "Gated release with a long name's flow: Software architect plans · Developer builds · 4 gates",
+  );
+});
+
+test("a long flow keeps inside a short window and leaves the composer in reach", async ({ page }) => {
+  await page.setViewportSize({ width: 1400, height: 400 });
+  await open(page, [LONG]);
+  await openMenu(page);
+  await option(page, "Long release").hover();
+  await expect(page.getByTestId("team-preview")).toBeVisible();
+  expect((await page.getByTestId("agent-menu-beside").boundingBox())!.y).toBeGreaterThanOrEqual(0);
+
+  await option(page, "Long release").click();
+  await page.getByTestId("team-track-toggle").click();
+  await expect(page.getByTestId("team-track-flow")).toBeVisible();
+  expect((await page.getByTestId("team-track").boundingBox())!.height).toBeLessThanOrEqual(400 / 2);
+  const input = (await page.getByTestId("composer-input").boundingBox())!;
+  expect(input.y + input.height).toBeLessThanOrEqual(400);
+  await page.getByTestId("composer-input").click();
+  await expect(page.getByTestId("composer-input")).toBeFocused();
+});
+
+test("a long flow's who, models and paths are read whole, not cut", async ({ page }) => {
+  await installFakeCore(page, { open: [PROJECT], settings: { integrated: ["claude-code"], teams: [GATED], look: "terminal" } });
+  await page.goto("/");
+  await page.getByTestId("start-agent").click();
+  await page.locator("[data-testid='palette-row'][data-kind='as']").click();
+  await page.keyboard.press("End");
+  await expect(page.getByTestId("palette-team-name")).toHaveText("Gated release with a long name");
+  const cut = await page.getByTestId("palette-team-row").evaluateAll((rows) =>
+    rows.flatMap((row) => [...row.querySelectorAll("span, code")]).filter((el) => el.scrollWidth > el.clientWidth + 1).length,
+  );
+  expect(cut).toBe(0);
+  await expect(page.getByTestId("palette-team-row").nth(2)).toContainText("src/session/**");
+});
+
+test("the palette's As entries keep their lines for a screen reader beside the flow", async ({ page }) => {
+  await installFakeCore(page, { open: [PROJECT], settings: { integrated: ["claude-code"], teams: [SHIP, QUICK] } });
+  await page.goto("/");
+  await page.getByTestId("start-agent").click();
+  await page.locator("[data-testid='palette-row'][data-kind='as']").click();
+  await expect(page.getByTestId("palette-side")).toBeVisible();
+  const ship = page.getByTestId("palette-row").filter({ hasText: "Ship with checks" });
+  await expect(ship).toHaveAccessibleName(/Lead plans · Developer builds · 2 gates/);
+  await expect(ship.getByTestId("palette-detail")).not.toBeInViewport();
 });

@@ -334,7 +334,8 @@ is no room beside the list, each team says it in one line, such as `Lead
 plans · Developer builds · 4 gates`. Its chip
 names the team, and the session keeps it for the run once something is
 said, after the window opens again too. Until then the flow stands above
-the composer as one line, which opens to the whole flow, and the model
+the composer as one line, or as the team's summary where the line has
+no room for its steps, which opens to the whole flow, and the model
 chip shows the model the team starts its lead on, which can be changed
 before the first message and after it. A session picked that way leads
 the team's run and never joins another as a member. On the Agents tab a

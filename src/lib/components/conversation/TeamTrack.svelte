@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { Team } from "$lib/core";
   import { trackOf } from "$lib/teamFlow";
+  import { teamSummary } from "$lib/teams.svelte";
   import TeamFlow from "../TeamFlow.svelte";
   import Icon from "./Icon.svelte";
 
@@ -8,7 +9,9 @@
    * The team a new session will lead, over the composer before the first
    * message: its flow as one line, Plan and who plans, the approvals of the
    * plan, Build and who builds, the approvals of the change, Hand over.
-   * Opened, it is the team's flow row by row.
+   * Where the stops do not fit on the line, it says the team's summary
+   * instead. Opened, it is the team's flow row by row, scrolling past a
+   * share of the window so the composer stays in reach.
    */
   interface Props {
     team: Team;
@@ -18,6 +21,24 @@
 
   let open = $state(false);
   let stops = $derived(trackOf(team));
+  let summary = $derived(teamSummary(team));
+
+  let room = $state<HTMLSpanElement | null>(null);
+  let track = $state<HTMLSpanElement | null>(null);
+  /** The stops are wider than the line has room for. */
+  let cramped = $state(false);
+
+  $effect(() => {
+    if (room === null || track === null) return;
+    const roomEl = room;
+    const trackEl = track;
+    const measure = () => (cramped = trackEl.offsetWidth > roomEl.clientWidth);
+    const watch = new ResizeObserver(measure);
+    watch.observe(roomEl);
+    watch.observe(trackEl);
+    measure();
+    return () => watch.disconnect();
+  });
 </script>
 
 <div class="tbox" class:open data-testid="team-track">
@@ -25,12 +46,13 @@
     type="button"
     class="toggle"
     aria-expanded={open}
-    aria-label="{team.name}: {open ? 'hide' : 'show'} its flow"
+    aria-label="{team.name}'s flow: {summary}"
     onclick={() => (open = !open)}
     title={open ? "Hide the team's flow" : "Show the team's flow"}
     data-testid="team-track-toggle"
   >
-    <span class="track">
+    <span class="room" bind:this={room}>
+    <span class="track" class:cramped bind:this={track}>
       {#each stops as stop, at (at)}
         {#if at > 0}<i class="ln" aria-hidden="true"></i>{/if}
         {#if stop.kind === "step"}
@@ -41,6 +63,8 @@
           >
         {/if}
       {/each}
+    </span>
+    {#if cramped}<span class="sum" data-testid="team-track-summary">{summary}</span>{/if}
     </span>
     <span class="tg"><Icon name={open ? "down" : "upc"} size={12} /></span>
   </button>
@@ -85,12 +109,31 @@
     cursor: pointer;
   }
 
-  .track {
+  .room {
+    position: relative;
     flex: 1;
     min-width: 0;
     display: flex;
     align-items: center;
     overflow: hidden;
+  }
+
+  /* At its own width always, so it can be measured against the room. */
+  .track {
+    display: inline-flex;
+    align-items: center;
+    width: max-content;
+  }
+
+  .track.cramped {
+    position: absolute;
+    visibility: hidden;
+  }
+
+  .sum {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .s {
@@ -133,7 +176,8 @@
   }
 
   .flow {
-    --flow-bg: var(--clear-surface);
+    max-height: 40vh;
+    overflow-y: auto;
     padding: 6px 12px 8px;
   }
 </style>

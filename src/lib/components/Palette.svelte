@@ -608,9 +608,21 @@
     color: var(--ink-3);
   }
 
-  /* The flow takes the place of the line beside each entry. */
-  .split .row .detail {
-    visibility: hidden;
+  /* The flow takes the place of the line beside each entry, which is
+     still read aloud. */
+  @media (min-width: 592px) {
+    .split .row {
+      position: relative;
+    }
+
+    .split .row .detail {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+    }
   }
 
   /* Where there is no room beside the list, each entry keeps its line,
@@ -618,10 +630,6 @@
   @media (max-width: 591px) {
     .side {
       display: none;
-    }
-
-    .split .row .detail {
-      visibility: visible;
     }
   }
 

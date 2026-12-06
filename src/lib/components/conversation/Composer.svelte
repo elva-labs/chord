@@ -1755,7 +1755,6 @@
             most={fresh ? 9 : 8}
             testid="agent-menu"
             optionTestid="agent-option"
-            within={box}
             asides={(value) => value.startsWith(TEAM)}
           >
             {#snippet aside(value)}
