@@ -4,22 +4,28 @@
   import type { Conversation } from "$lib/conversation.svelte";
   import { core, type GateStanding, type RunGateState, type RunSeen } from "$lib/core";
   import { clock } from "$lib/limits.svelte";
-  import { endRun, followRun, hadRun, leadGone, readRun, runs, seenOf, waive } from "$lib/runs.svelte";
-  import { byKey, byToken, select } from "$lib/sessions.svelte";
+  import { endRun, hadRun, leadGone, readRun, runs, seenOf, waive, workingOf } from "$lib/runs.svelte";
+  import { approvals, builder, holds, past, planner, saying, stepOf, waitingOnYou, type Step } from "$lib/runSteps";
+  import { byKey, byToken, modelLabel, select, sessionModelName } from "$lib/sessions.svelte";
+  import RunFollow from "../RunFollow.svelte";
   import Icon from "./Icon.svelte";
+  import Markdown from "./Markdown.svelte";
 
   /**
-   * The gates of the run a session is in, as one line over the composer:
-   * how many have passed and, while one holds, why, in the core's words.
-   * Opened, it lists each gate as it stands, and a gate opens to the
-   * record behind it. An approval the lead kept for a later change stands
-   * apart from one given on the change, with the lead's reason on its row,
-   * naming the folder where the gate is judged in several, and in its
-   * record. A gate that holds is waived from its row, saying why
-   * in no more than the core takes. Where the run's lead has no row, the
-   * run is ended from here once the user says so, and a refusal of either
-   * is said where it was asked. A running lead that has been spoken to,
-   * whose row says it leads a team and which is read to be in no run, says
+   * The run a session is in, above the composer. Closed, one line: the
+   * team's steps in order with the approvals between them, the one the run
+   * is on marked, and who does what there. Opened, the team's flow top to
+   * bottom with who stands on each step: the plan, which opens to its
+   * text, each approval as it stands, which opens to the record behind it,
+   * the builder and the hand over. An approval the lead kept for a later
+   * change stands apart from one given on the change, with the lead's
+   * reason on its row, naming the folder where it is judged in several, and
+   * in its record. An approval that holds is waived from its row, saying
+   * why in no more than the core takes, and one that waits for the user
+   * from the closed line as well. Where the run's lead has no row, the run
+   * is ended from here once the user says so, and a refusal of either is
+   * said where it was asked. A running lead that has been spoken to, whose
+   * row says it leads a team and which is read to be in no run, says
    * nothing is held: that its run has ended and holds again from its next
    * start where this window read it in that run, and only that its run is
    * not running otherwise.
@@ -31,8 +37,6 @@
   }
 
   let { sessionKey, conversation, active }: Props = $props();
-
-  $effect(() => followRun(sessionKey));
 
   // Read again when the view comes into sight and when a turn ends: a
   // change to the files is not told.
@@ -58,12 +62,14 @@
   let copied = $state(false);
   let copiedTimer: ReturnType<typeof setTimeout> | undefined;
 
-  /** The line split where the core puts its reason. */
-  let line = $derived.by(() => {
-    if (run === null) return null;
-    const [count, ...why] = run.line.split(" · ");
-    return { count: count.replace(/^Gates\s*/, ""), why: why.join(" · ") };
-  });
+  let working = $derived(run === null ? null : workingOf(run));
+  let step = $derived<Step | null>(run === null || working === null ? null : stepOf(run, working));
+  let said = $derived(run === null || step === null || working === null ? null : saying(run, step, working));
+  let limit = $derived(run === null ? null : waitingOnYou(run));
+  /** Whether the waiver being asked for was asked from the closed line. */
+  let fromLine = $state(false);
+  /** The plan's text is open. */
+  let planOpen = $state(false);
   let gone = $derived(run !== null && leadGone(run));
   /** The team a running lead spoken to says it leads while it is read to
       be in no run. */
@@ -101,7 +107,6 @@
   };
 
   const when = (gate: RunGateState) => (gate.gate.when === "plan" ? "before building" : "before handing over");
-  const holds = (gate: RunGateState) => gate.standing === "waiting" || gate.standing === "outOfDate";
   const at = (seconds: number) => clock(seconds * 1000);
   const times = (count: number) => (count === 1 ? "once" : count === 2 ? "twice" : `${count} times`);
   const base = (folder: string) => folder.split("/").at(-1);
@@ -116,7 +121,86 @@
   /** Where the keyboard goes back to when a popover or the record closes. */
   let from: HTMLElement | null = null;
 
-  async function askWhy(gate: number, event: MouseEvent) {
+  /** How a stretch of the flow stands against the step the run is on. */
+  function mark(of: Step): "done" | "live" | "todo" {
+    if (step === of) return "live";
+    return step !== null && past(step, of) ? "done" : "todo";
+  }
+
+  function track(when: "plan" | "change") {
+    const at = run === null ? null : approvals(run, when);
+    if (at === null) return null;
+    const state = mark(when === "plan" ? "planGates" : "changeGates");
+    const all = at.passed === at.of;
+    const live = state === "live" || (limit !== null && limit.gate.when === when);
+    const shown = live ? ("live" as const) : all && state === "done" ? ("done" as const) : ("todo" as const);
+    return { state: shown, text: live ? `${at.passed} of ${at.of}` : `${at.of}` };
+  }
+
+  /** The gate the run is on now: the one being read, else the first that holds. */
+  let current = $derived.by(() => {
+    if (run === null || working === null || (step !== "planGates" && step !== "changeGates")) return null;
+    const when = step === "planGates" ? "plan" : "change";
+    const held = run.gates.filter((gate) => gate.gate.when === when && holds(gate));
+    return (held.find((gate) => working.member(gate.gate.who)) ?? held[0])?.gate.id ?? null;
+  });
+
+  /** Whether the run has not come to a gate that was given nothing yet. */
+  const later = (gate: RunGateState) =>
+    step !== null &&
+    gate.verdict === null &&
+    gate.waiver === null &&
+    gate.standing === "waiting" &&
+    !past(step, gate.gate.when === "plan" ? "plan" : "build");
+
+  const reading = (gate: RunGateState) => holds(gate) && !gate.atLimit && working !== null && working.member(gate.gate.who);
+
+  function standing(gate: RunGateState): string {
+    if (reading(gate)) return "Reading";
+    if (later(gate)) return "";
+    return WORDS[gate.standing];
+  }
+
+  function nodeIcon(gate: RunGateState): string {
+    if (gate.standing === "waiting" || gate.standing === "outOfDate") return "shield";
+    return ICONS[gate.standing];
+  }
+
+  /** What the builder runs on: what its session does, else the team's
+      first choice for it. */
+  let buildModel = $derived.by(() => {
+    const title = run === null ? null : builder(run);
+    if (run === null || title === null) return null;
+    const started = (run.members ?? []).findLast((member) => member.agent === title);
+    const session = started === undefined ? null : byToken(started.token);
+    const running = session === null ? null : sessionModelName(session);
+    if (running !== null) return running;
+    const choice = run.run.team.members.find((member) => member.agent === title)?.models?.[0]?.model;
+    return choice === undefined ? null : modelLabel(choice);
+  });
+
+  async function openPlan(event: MouseEvent) {
+    from = event.currentTarget as HTMLElement;
+    planOpen = true;
+    await tick();
+    sheet?.focus();
+  }
+
+  function closePlan() {
+    planOpen = false;
+    back();
+  }
+
+  function planKeys(event: KeyboardEvent) {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      closePlan();
+    }
+  }
+
+  async function askWhy(gate: number, event: MouseEvent, line = false) {
+    fromLine = line;
     from = event.currentTarget as HTMLElement;
     waiving = gate;
     reason = "";
@@ -287,23 +371,101 @@
   }
 </script>
 
-{#if run !== null && line !== null}
-  <div class="gbox" class:open class:quiet={!open && line.why === ""} data-testid="gate-line">
+<RunFollow {sessionKey} />
+
+{#snippet waiveForm()}
+  <form class="wpop" onsubmit={submitWaive} data-testid="gate-waive-ask">
+    <label for="gate-why-{sessionKey}"><b>Why?</b></label>
+    <textarea
+      id="gate-why-{sessionKey}"
+      bind:this={field}
+      bind:value={reason}
+      rows="2"
+      maxlength={run?.reasonMost}
+      onkeydown={waiveKeys}
+      data-testid="gate-waive-why"></textarea>
+    {#if refused !== null}<p class="refused" role="alert" data-testid="gate-waive-problem">{refused}</p>{/if}
+    <div class="acts">
+      <button type="button" class="quiet" onclick={cancelWaive}>Cancel</button>
+      <button type="submit" class="primary" disabled={reason.trim() === ""} data-testid="gate-waive-confirm">Waive</button>
+    </div>
+  </form>
+{/snippet}
+
+{#snippet pill(state: "done" | "live" | "todo", name: string)}
+  <span class="s {state}" data-state={state}>{#if state === "done"}<Icon name="check" size={11} />{/if}{name}</span>
+{/snippet}
+
+{#snippet gatePill(when: "plan" | "change")}
+  {@const at = track(when)}
+  {#if at !== null}
+    <span class="s g {at.state}" data-state={at.state} data-testid="run-approvals-{when}"
+      ><Icon name={at.state === "done" ? "check" : "shield"} size={at.state === "done" ? 11 : 12} />{at.text}</span
+    ><i class="ln"></i>
+  {/if}
+{/snippet}
+
+{#snippet gateRow(gate: RunGateState)}
+  <li class="fr gt {gate.standing}" class:todo={later(gate)} class:current={current === gate.gate.id} data-testid="gate-row" data-standing={gate.standing}>
+    <span class="nd">
+      {#if current === gate.gate.id}<i class="dot"></i>{:else}<Icon name={nodeIcon(gate)} size={13} />{/if}
+    </span>
+    <span class="k">Approves</span>
+    <span class="w"><b>{gate.gate.who}</b>{#if gate.gate.touches?.length}<code title={gate.gate.touches.join(", ")}>{gate.gate.touches.join(", ")}</code>{/if}</span>
+    <span class="e">
+      {#if holds(gate)}
+        <button type="button" class="wv" onclick={(event) => void askWhy(gate.gate.id, event)} data-testid="gate-waive">Waive</button>
+      {/if}
+      <span class="gv" class:due={reading(gate)} data-testid="gate-standing">{standing(gate)}</span>
+      <button
+        type="button"
+        class="op"
+        aria-label="The record of {gate.gate.who} {when(gate)}"
+        onclick={(event) => void openRecord(gate.gate.id, event)}
+        data-testid="gate-open"><Icon name="chev" size={12} /></button
+      >
+    </span>
+    {#if gate.gate.added}<span class="gsub">Added by the lead</span>{/if}
+    {#if gate.kept !== null}<span class="gsub" title={gate.kept.reason} data-testid="gate-kept">{keptBy(gate)}: {gate.kept.reason}</span>{/if}
+    {#if holds(gate) && gate.atLimit}<span class="gsub">{gate.reason}</span>
+    {:else if earlier(gate)}<span class="gsub" data-testid="gate-earlier">Waived by you for an earlier {gate.gate.when === "plan" ? "plan" : "change"}</span>{/if}
+    {#if gate.folders.length > 1}
+      {#each gate.folders as place (place.folder)}
+        <span class="gsub" title={place.folder}><span class="place">{base(place.folder)}</span>: {place.atLimit ? "waits for you" : WORDS[place.standing].toLowerCase()}</span>
+      {/each}
+    {/if}
+    {#if waiving === gate.gate.id && !fromLine}{@render waiveForm()}{/if}
+  </li>
+{/snippet}
+
+{#snippet node(state: "done" | "live" | "todo")}
+  <span class="nd">{#if state === "done"}<Icon name="check" size={13} />{:else}<i class="dot" class:open={state === "todo"}></i>{/if}</span>
+{/snippet}
+
+{#if run !== null && step !== null && said !== null}
+  {@const quiet = !open && step === "done" && said.what === ""}
+  <div class="gbox" class:open class:quiet class:ask={limit !== null} data-testid="gate-line" data-step={step}>
     <div class="gbar">
       <button
         type="button"
         class="toggle"
         aria-expanded={open}
         onclick={() => (open = !open)}
-        title={open ? "Hide the gates" : "Show the gates"}
+        title={open ? "Hide the steps" : "Show the steps"}
         data-testid="gate-line-toggle"
       >
-        <span class="shield"><Icon name="shield" size={13} /></span>
-        <b>Gates</b>
-        <span data-testid="gate-line-count">{line.count}</span>
-        {#if line.why !== ""}<span class="why" data-testid="gate-line-why">{line.why}</span>{/if}
-        <span class="tg"><Icon name={open ? "down" : "upc"} size={12} /></span>
+        <span class="trk" data-testid="run-track">
+          {@render pill(mark("plan"), "Plan")}<i class="ln"></i>
+          {@render gatePill("plan")}
+          {@render pill(mark("build"), "Build")}<i class="ln"></i>
+          {@render gatePill("change")}
+          {@render pill(step === "done" ? "done" : mark("handOver"), "Hand over")}
+        </span>
+        <span class="now" title={`${said.who} ${said.what}`.trim()} data-testid="gate-line-why">{#if said.who !== ""}<b>{said.who}</b>{" "}{/if}{said.what}</span>
       </button>
+      {#if limit !== null && !open}
+        <button type="button" class="wv shown" onclick={(event) => void askWhy(limit!.gate.id, event, true)} data-testid="run-waive">Waive</button>
+      {/if}
       {#if gone}
         <button
           type="button"
@@ -314,7 +476,11 @@
           data-testid="gate-line-end">End run</button
         >
       {/if}
+      <button type="button" class="tg" tabindex="-1" aria-hidden="true" onclick={() => (open = !open)}>
+        <Icon name={open ? "down" : "upc"} size={12} />
+      </button>
     </div>
+    {#if waiving !== null && fromLine}{@render waiveForm()}{/if}
     {#if ending}
       <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
       <div class="wpop" role="group" aria-labelledby="gate-end-{sessionKey}" bind:this={endSheet} onkeydown={endKeys} data-testid="gate-end-ask">
@@ -327,52 +493,30 @@
       </div>
     {/if}
     {#if open}
-      <ul class="rows" aria-label="Gates" data-testid="gate-rows">
-        {#each run.gates as gate (gate.gate.id)}
-          <li class="row {gate.standing}" data-testid="gate-row" data-standing={gate.standing}>
-            <span class="gs"><Icon name={ICONS[gate.standing]} size={13} /></span>
-            <span class="gn"><b>{gate.gate.who}</b><span class="on">{when(gate)}</span></span>
-            {#if holds(gate)}
-              <button type="button" class="wv" onclick={(event) => void askWhy(gate.gate.id, event)} data-testid="gate-waive">Waive</button>
-            {/if}
-            <span class="gv" data-testid="gate-standing">{WORDS[gate.standing]}</span>
-            <button
-              type="button"
-              class="op"
-              aria-label="The record of {gate.gate.who} {when(gate)}"
-              onclick={(event) => void openRecord(gate.gate.id, event)}
-              data-testid="gate-open"><Icon name="chev" size={12} /></button
-            >
-            {#if gate.gate.added}<span class="gsub">Added by the lead</span>{/if}
-            {#if gate.kept !== null}<span class="gsub" title={gate.kept.reason} data-testid="gate-kept">{keptBy(gate)}: {gate.kept.reason}</span>{/if}
-            {#if holds(gate) && gate.atLimit}<span class="gsub">{gate.reason}</span>
-            {:else if earlier(gate)}<span class="gsub" data-testid="gate-earlier">Waived by you for an earlier {gate.gate.when === "plan" ? "plan" : "change"}</span>{/if}
-            {#if gate.folders.length > 1}
-              {#each gate.folders as place (place.folder)}
-                <span class="gsub" title={place.folder}><span class="place">{base(place.folder)}</span>: {place.atLimit ? "waits for you" : WORDS[place.standing].toLowerCase()}</span>
-              {/each}
-            {/if}
-            {#if waiving === gate.gate.id}
-              <form class="wpop" onsubmit={submitWaive} data-testid="gate-waive-ask">
-                <label for="gate-why-{sessionKey}"><b>Why?</b></label>
-                <textarea
-                  id="gate-why-{sessionKey}"
-                  bind:this={field}
-                  bind:value={reason}
-                  rows="2"
-                  maxlength={run.reasonMost}
-                  onkeydown={waiveKeys}
-                  data-testid="gate-waive-why"></textarea>
-                {#if refused !== null}<p class="refused" role="alert" data-testid="gate-waive-problem">{refused}</p>{/if}
-                <div class="acts">
-                  <button type="button" class="quiet" onclick={cancelWaive}>Cancel</button>
-                  <button type="submit" class="primary" disabled={reason.trim() === ""} data-testid="gate-waive-confirm">Waive</button>
-                </div>
-              </form>
-            {/if}
-          </li>
-        {/each}
-      </ul>
+      <ol class="flow" aria-label="The run's steps" data-testid="gate-rows">
+        <li class="fr" class:todo={mark("plan") === "todo"} data-testid="run-step-plan">
+          {@render node(mark("plan"))}
+          <span class="k">Plan</span>
+          <span class="w"><b>{planner(run) ?? "Lead"}</b>{#if run.plan?.version}<span>v{run.plan.version}</span>{/if}</span>
+          <span class="e">
+            {#if run.plan?.text}<button type="button" class="link" onclick={(event) => void openPlan(event)} data-testid="run-plan-open">Open</button>{/if}
+          </span>
+        </li>
+        {#each run.gates.filter((gate) => gate.gate.when === "plan") as gate (gate.gate.id)}{@render gateRow(gate)}{/each}
+        <li class="fr" class:todo={mark("build") === "todo"} data-testid="run-step-build">
+          {@render node(mark("build"))}
+          <span class="k">Build</span>
+          <span class="w"><b>{builder(run) ?? "Lead"}</b>{#if buildModel !== null}<span>{buildModel}</span>{/if}</span>
+          <span class="e">{mark("build") === "todo" ? "after the plan" : ""}</span>
+        </li>
+        {#each run.gates.filter((gate) => gate.gate.when === "change") as gate (gate.gate.id)}{@render gateRow(gate)}{/each}
+        <li class="fr" class:todo={step !== "done" && mark("handOver") === "todo"} data-testid="run-step-hand-over">
+          {@render node(step === "done" ? "done" : mark("handOver"))}
+          <span class="k">Hand over</span>
+          <span class="w"></span>
+          <span class="e"></span>
+        </li>
+      </ol>
     {/if}
   </div>
 {:else if endedTeam !== null}
@@ -383,6 +527,31 @@
         <b>Gates</b>
         <span class="why" title={endedWords} data-testid="gate-line-ended-why">{endedWords}</span>
       </span>
+    </div>
+  </div>
+{/if}
+
+{#if planOpen && run?.plan}
+  <!-- svelte-ignore a11y_click_events_have_key_events -->
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div class="scrim" onclick={closePlan} use:coversBrowser>
+    <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+    <div
+      class="sheet"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="run-plan-{sessionKey}"
+      tabindex="-1"
+      bind:this={sheet}
+      onclick={(event) => event.stopPropagation()}
+      onkeydown={planKeys}
+      data-testid="run-plan"
+    >
+      <div class="head">
+        <h2 id="run-plan-{sessionKey}">Plan v{run.plan.version}</h2>
+        <button type="button" class="quiet copy" onclick={closePlan}>Close</button>
+      </div>
+      <Markdown text={run.plan.text} flat />
     </div>
   </div>
 {/if}
@@ -495,6 +664,14 @@
     font-family: var(--chrome);
   }
 
+  .gbox {
+    container-type: inline-size;
+  }
+
+  .gbox.ask {
+    box-shadow: inset 0 0 0 1px var(--accent);
+  }
+
   .gbox.quiet {
     background: none;
     box-shadow: none;
@@ -516,8 +693,8 @@
     min-width: 0;
     display: flex;
     align-items: center;
-    gap: 8px;
-    padding: 6px 4px 6px 12px;
+    gap: 10px;
+    padding: 6px 4px 6px 8px;
     border: 0;
     border-radius: calc(var(--radius) + 5px);
     background: none;
@@ -533,25 +710,18 @@
 
   .toggle.still {
     cursor: default;
+    gap: 8px;
+    padding-left: 12px;
   }
 
-  .quiet .toggle {
+  .quiet .toggle.still {
     padding-block: 2px;
     color: var(--ink-3);
   }
 
   .shield {
     flex: none;
-    color: var(--accent);
-  }
-
-  .quiet .shield {
     color: var(--ink-3);
-  }
-
-  .toggle b {
-    color: var(--ink);
-    font-weight: 600;
   }
 
   .quiet .toggle b {
@@ -572,9 +742,77 @@
     color: var(--ink-3);
   }
 
-  .tg {
-    margin-left: auto;
+  .trk {
     flex: none;
+    display: flex;
+    align-items: center;
+  }
+
+  .s {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 20px;
+    padding: 0 8px;
+    border-radius: calc(var(--radius) * 4);
+    box-shadow: inset 0 0 0 1px var(--rule);
+    font-size: var(--label-size);
+    letter-spacing: var(--label-track-fine);
+    text-transform: var(--label-case);
+    color: var(--ink-3);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .s.g {
+    padding: 0 7px 0 5px;
+  }
+
+  .s.done {
+    color: var(--ink-2);
+  }
+
+  .s.done :global(svg) {
+    color: var(--add);
+  }
+
+  .s.live {
+    color: var(--accent);
+    background: var(--accent-soft);
+    box-shadow: inset 0 0 0 1px var(--accent);
+  }
+
+  .ln {
+    width: 8px;
+    height: 1px;
+    background: var(--rule-strong);
+  }
+
+  .now {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    color: var(--ink);
+  }
+
+  .now b {
+    font-weight: 600;
+  }
+
+  /* A narrow column keeps the step the run is on and drops the rest of
+     the track. */
+  @container (max-width: 520px) {
+    .trk .s:not(.live),
+    .trk .ln {
+      display: none;
+    }
+  }
+
+  .gbar .tg {
+    flex: none;
+    display: grid;
+    place-items: center;
+    padding: 4px;
     color: var(--ink-3);
   }
 
@@ -583,52 +821,114 @@
     font-size: var(--conv-meta);
   }
 
-  .rows {
+  .flow {
+    --bgc: var(--paint-surface, var(--surface));
     margin: 0;
-    padding: 0;
+    padding: 4px 8px 6px;
     list-style: none;
   }
 
-  .row {
+  .fr {
     position: relative;
     display: grid;
-    grid-template-columns: 16px minmax(0, 1fr) auto auto auto;
-    column-gap: 9px;
+    grid-template-columns: 18px 76px minmax(0, 1fr) auto;
+    column-gap: 10px;
     align-items: center;
-    padding: 5px 8px 5px 12px;
+    min-height: 28px;
     font-size: var(--conv-small);
+    color: var(--ink-2);
   }
 
-  .row + .row {
-    border-top: 1px solid var(--divider, var(--rule));
+  .fr.gt {
+    min-height: 26px;
   }
 
-  .row:hover {
-    background: var(--surface-2);
-  }
-
-  .gs {
+  .nd {
+    grid-column: 1;
+    grid-row: 1;
+    align-self: stretch;
     display: grid;
     place-items: center;
-    width: 16px;
     color: var(--ink-3);
   }
 
-  .gs.approved {
+  /* The rail that joins the steps, from the middle of the first node to
+     the middle of the last. */
+  .fr::before {
+    content: "";
+    position: absolute;
+    left: 8.5px;
+    top: 0;
+    bottom: 0;
+    width: 1px;
+    background: var(--rule-strong);
+  }
+
+  .fr:first-child::before {
+    top: 14px;
+  }
+
+  .fr:last-child::before {
+    bottom: calc(100% - 14px);
+  }
+
+  .nd > :global(*) {
+    position: relative;
+    background: var(--bgc);
+    box-shadow: 0 0 0 2px var(--bgc);
+  }
+
+  .dot {
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+  }
+
+  .nd > .dot {
+    background: var(--accent);
+  }
+
+  .nd > .dot.open {
+    background: var(--bgc);
+    box-shadow:
+      inset 0 0 0 1.5px var(--ink-3),
+      0 0 0 3px var(--bgc);
+  }
+
+  li:not(.gt) .nd > :global(svg),
+  .approved .nd {
     color: var(--add);
   }
 
-  .gn {
-    grid-column: 2;
-    min-width: 0;
+  .k {
+    font-weight: 600;
+    color: var(--ink);
+    white-space: nowrap;
+    letter-spacing: var(--label-track-fine);
+    text-transform: var(--label-case);
+  }
+
+  :global(:root:not([data-look="modern"])) .k {
+    font-size: var(--label-size);
+    font-weight: normal;
+  }
+
+  .gt .k {
+    font-weight: 400;
+    color: var(--ink-3);
+  }
+
+  .w {
     display: flex;
     align-items: baseline;
     gap: 7px;
+    min-width: 0;
     white-space: nowrap;
     overflow: hidden;
+    color: var(--ink-3);
   }
 
-  .gn b {
+  .w b {
     min-width: 0;
     flex: 0 1 auto;
     overflow: hidden;
@@ -637,46 +937,65 @@
     color: var(--ink);
   }
 
-  .on {
+  .w code {
     flex: 0 1000 auto;
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
-    font-size: var(--conv-meta);
+  }
+
+  .todo .k,
+  .todo .w b,
+  .notNeeded .w b {
     color: var(--ink-3);
   }
 
+  .e {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: var(--conv-meta);
+    color: var(--ink-3);
+    white-space: nowrap;
+  }
+
+  .e .link {
+    padding: 1px 6px;
+  }
+
   .wv {
-    grid-column: 3;
-    opacity: 0;
+    flex: none;
     font-size: var(--conv-meta);
   }
 
-  .row:hover .wv,
-  .wv:focus-visible,
-  .row:has(.wpop) .wv {
+  .e .wv {
+    opacity: 0;
+  }
+
+  .fr:hover .wv,
+  .current .wv,
+  .e .wv:focus-visible,
+  .fr:has(.wpop) .wv {
     opacity: 1;
   }
 
   .gv {
-    grid-column: 4;
-    font-size: var(--conv-meta);
     color: var(--ink-2);
-    white-space: nowrap;
+  }
+
+  .gv.due {
+    color: var(--accent);
   }
 
   .approved .gv {
     color: var(--add);
   }
 
-  .notNeeded .gn b,
   .notNeeded .gv {
     color: var(--ink-3);
-    font-weight: 400;
   }
 
   .op {
-    grid-column: 5;
     display: grid;
     place-items: center;
     padding: 2px 4px;
@@ -684,7 +1003,7 @@
   }
 
   .gsub {
-    grid-column: 2 / -1;
+    grid-column: 3 / -1;
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;

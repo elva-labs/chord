@@ -1,6 +1,7 @@
 import { SvelteSet } from "svelte/reactivity";
 import { core, type RunSeen, type RunState } from "$lib/core";
-import { byKey, byToken } from "$lib/sessions.svelte";
+import type { Working } from "$lib/runSteps";
+import { byKey, byToken, isLive } from "$lib/sessions.svelte";
 
 /**
  * The team runs of the sessions on screen, as the core reads them. A view
@@ -139,4 +140,23 @@ export async function endRun(key: string): Promise<string | null> {
   }
   await readRun(key);
   return null;
+}
+
+const busy = (token: string) => {
+  const session = byToken(token);
+  return session !== null && isLive(session) && (session.working || session.needs === "permission");
+};
+
+/** Who of a run is at work now, by the rows the window has. */
+export function workingOf(state: RunState): Working {
+  return {
+    lead: busy(state.run.lead),
+    member: (agent) => (state.members ?? []).some((member) => member.agent === agent && busy(member.token)),
+  };
+}
+
+/** Which of a run's sessions are at work, as one string: it changes when
+    a turn of one of them begins or ends. */
+export function atWork(state: RunState): string {
+  return [state.run.lead, ...(state.members ?? []).map((member) => member.token)].filter(busy).join(" ");
 }

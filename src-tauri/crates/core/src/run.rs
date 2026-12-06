@@ -636,6 +636,9 @@ pub struct State {
     /// The paths the plan names and those changed in every place.
     pub paths: Vec<String>,
     pub gates: Vec<GateState>,
+    /// The sessions the lead started in the run, which tell the window
+    /// which of its rows is which of the team's agents.
+    pub members: Vec<Member>,
 }
 
 impl State {
@@ -2508,6 +2511,7 @@ pub fn state(home: &Path, lead: &str) -> Result<Option<State>, String> {
         gone,
         paths,
         gates,
+        members,
     }))
 }
 

@@ -1,8 +1,8 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { PROJECT, installFakeCore, startNew } from "./fake";
 
-// A session in a team run shows the run's gates on one line above the
-// composer: how many stand, why the next holds, each gate behind it with
+// A session in a team run shows the run's steps on one line above the
+// composer: the step it is on, why a gate holds, each gate behind it with
 // its record, a waiver that says why, and an end where the lead is gone.
 
 type Call = { method: string; options?: Record<string, unknown> };
@@ -34,9 +34,20 @@ const VERDICT = {
 
 function run(lead: string, line: string) {
   return {
-    run: { lead, team: "Ship with checks", folder: "/projects/demo", base: "abc", at: 1_790_000_000 },
-    plan: 2,
-    places: [],
+    run: { lead, team: { name: "Ship with checks", members: [], gates: [] }, folder: "/projects/demo", base: "abc", at: 1_790_000_000 },
+    plan: { version: 2, text: "Rotate the refresh tokens.", paths: [], hash: "plan2", at: 1_790_000_000 },
+    places: [
+      {
+        folder: "/projects/demo",
+        base: "abc",
+        start: "abc",
+        head: "def",
+        tree: { ok: "tree" },
+        change: { ok: "change" },
+        changed: { ok: ["src/tokens.ts"] },
+        merged: false,
+      },
+    ],
     gone: [],
     paths: [],
     gates: [
@@ -157,7 +168,7 @@ test("a lead read to be in no run says nothing is held, and that its run ended o
 
 test("shows the run's gates in one line, and each gate's standing behind it", async ({ page }) => {
   await open(page);
-  await expect(page.getByTestId("gate-line-count")).toHaveText("1 of 2");
+  await expect(page.getByTestId("run-approvals-change")).toHaveText("0 of 1");
   await expect(page.getByTestId("gate-line-why")).toHaveText("Reviewer has not reviewed the change");
   await expect(page.getByTestId("gate-line-end")).toHaveCount(0);
 
@@ -219,8 +230,8 @@ test("waives a gate, asking only why", async ({ page }) => {
 
   // The run is read again: the gate stands waived, the line counts it,
   // and its record says why.
-  await expect(page.getByTestId("gate-line-count")).toHaveText("2 of 2");
-  await expect(page.getByTestId("gate-line-why")).toHaveCount(0);
+  await expect(page.getByTestId("run-approvals-change")).toHaveAttribute("data-state", "done");
+  await expect(page.getByTestId("gate-line-why")).toHaveText("");
   await expect(waiting.getByTestId("gate-standing")).toHaveText("Waived");
   await expect(waiting.getByTestId("gate-waive")).toHaveCount(0);
   await waiting.getByTestId("gate-open").click();
@@ -481,7 +492,7 @@ test("shows an approval the lead kept apart from one given on the change, with w
     state.line = "Gates 2 of 2 · The lead kept Reviewer's approval of the change: renamed a local, as the review asked";
     w.__runChanged({ lead: own });
   }, own);
-  await expect(page.getByTestId("gate-line-count")).toHaveText("2 of 2");
+  await expect(page.getByTestId("run-approvals-change")).toHaveAttribute("data-state", "done");
   await expect(page.getByTestId("gate-line-why")).toContainText("The lead kept Reviewer's approval");
 
   await page.getByTestId("gate-line-toggle").click();
@@ -496,7 +507,7 @@ test("shows an approval the lead kept apart from one given on the change, with w
   const colour = (locator: Locator) => locator.evaluate((node) => getComputedStyle(node).color);
   expect(await colour(row.getByTestId("gate-standing"))).not.toBe(await colour(approved));
   // Its icon differs in shape, not in colour alone.
-  const icon = (at: Locator) => at.locator(".gs path").getAttribute("d");
+  const icon = (at: Locator) => at.locator(".nd path").getAttribute("d");
   expect(await icon(row)).not.toBe(await icon(page.getByTestId("gate-row").nth(0)));
 
   await row.getByTestId("gate-open").click();

@@ -344,9 +344,19 @@ approval under the step whose result it approves; with no teams in use,
 the tab offers the shipped teams to add, then a blank one.
 
 A session in a run, its lead or a member, shows one line above the
-composer: how many of the gates needed stand, and why the next one holds,
-or, when none holds and the lead kept an approval, that it did and why.
-The line opens to each gate with its standing. A gate that holds offers
+composer: the run's steps in order, Plan, Build and Hand over, with the
+approvals of the plan and of the change between them, the step the run is
+on marked, and who does what there. Where nobody is at work on an
+approval that holds, the line gives why it holds, and when none holds and
+the lead kept an approval, that it did and why. A gate that waits for the
+user is named on the line, with Waive beside it. The step is read from the
+plan, the gates, what changed in the run's folders and which of its
+sessions are at work, so it goes back to Build while the builder fixes
+what a review found.
+
+The line opens to the team's flow, top to bottom: who plans, with the plan
+to open, each approval with how it stands, who builds and on which model,
+and the hand over. A gate that holds offers
 Waive, which asks only why, in 500 characters at most. A gate whose
 waiver was for an earlier plan or change reads as its verdicts have it,
 Waiting or Out of date, says under it that it was waived for an earlier
@@ -370,8 +380,14 @@ run, the line says the run has ended and holds again from the session's
 next start. End run says, when it asks, that the run holds again if its
 lead is started again.
 
-The line gives the same reason a lead's stop is held for, so a Codex lead
-sent back to work is going on for the reason the line shows.
+While a lead waits on approvals the line gives the reason its stop is held
+for, so a Codex lead sent back to work is going on for the reason the line
+shows.
+
+In the sessions pane, the lead's row names the step the run is on, with how
+many of that step's approvals stand, and the team. The row of a member says
+what it is doing in the run, such as reading the plan, builds next or
+approved the change.
 
 ## Switched off
 

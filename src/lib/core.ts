@@ -1993,6 +1993,12 @@ export interface Run {
   at: number;
 }
 
+/** A session the lead started in a run, as one of the team's agents. */
+export interface RunMember {
+  token: string;
+  agent: string;
+}
+
 /** A gate of a run: one of the team's, or one the lead added. */
 export interface RunGate {
   /** Its place in the run, from 1: what a waiver names it by. */
@@ -2140,6 +2146,8 @@ export interface RunState {
   /** The paths the plan names and those changed in every place. */
   paths: string[];
   gates: RunGateState[];
+  /** Missing from a machine whose Chord does not say. */
+  members?: RunMember[];
   /** The line above the composer: gates passed of how many, and while one
       holds, why. */
   line: string;

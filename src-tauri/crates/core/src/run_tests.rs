@@ -219,6 +219,8 @@ fn only_a_teams_agents_join_its_run_and_a_member_takes_its_id_later() {
     .unwrap();
     assert_eq!(again.session.as_deref(), Some("abc-12345678"));
     assert_eq!(again.brief, "Review it");
+    let members = super::state(home.path(), "lead").unwrap().unwrap().members;
+    assert_eq!(members, vec![again.clone()], "the state names its members");
     assert_eq!(
         member_by_session(home.path(), "lead", "abc-1234")
             .unwrap()

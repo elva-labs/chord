@@ -1,0 +1,185 @@
+import { expect, test, type Page } from "@playwright/test";
+import { PROJECT, installFakeCore, startNew } from "./fake";
+
+// A team's run, as it moves: the steps above the composer, the step on the
+// lead's row in the sessions pane, and what each member's row says it does.
+
+const team = {
+  name: "Ship with checks",
+  build: "Developer",
+  members: [{ agent: "Developer", models: [{ harness: "claude-code", model: "sonnet-5-5" }] }, { agent: "Security reviewer" }, { agent: "Reviewer" }],
+  gates: [
+    { who: "Security reviewer", when: "plan" },
+    { who: "Reviewer", when: "change" },
+  ],
+};
+
+type Call = { method: string; options?: Record<string, unknown> };
+
+const tokens = (page: Page) =>
+  page.evaluate(() =>
+    (window as unknown as { __integrated: { calls: Call[] } }).__integrated.calls
+      .filter((call) => call.method === "start")
+      .map((call) => call.options?.token as string),
+  );
+
+interface Gate {
+  who: string;
+  when: "plan" | "change";
+  standing?: string;
+  atLimit?: boolean;
+  asks?: number;
+}
+
+/** Tells the window the run stands so. */
+async function tell(
+  page: Page,
+  lead: string,
+  state: { plan?: boolean; changed?: boolean; gates: Gate[]; members?: { token: string; agent: string }[] },
+) {
+  await page.evaluate(
+    ([lead, state, team]) => {
+      const w = window as unknown as {
+        __runs?: Record<string, unknown>;
+        __runChanged: (changed: { lead: string }) => void;
+      };
+      (w.__runs ??= {})[lead] = {
+        run: { lead, team, folder: "/projects/demo", base: "abc", at: 1_790_000_000 },
+        plan: state.plan ? { version: 1, text: "## Plan\n\nRotate the refresh tokens.", paths: [], hash: "h", at: 1 } : null,
+        places: [
+          {
+            folder: "/projects/demo",
+            base: "abc",
+            start: "abc",
+            head: "def",
+            tree: { ok: "tree" },
+            change: { ok: "change" },
+            changed: { ok: state.changed ? ["src/tokens.ts"] : [] },
+            merged: false,
+          },
+        ],
+        gone: [],
+        paths: [],
+        gates: state.gates.map((gate, index) => ({
+          gate: { id: index + 1, who: gate.who, when: gate.when, touches: null, rounds: 3, added: false },
+          standing: gate.standing ?? "waiting",
+          asks: gate.asks ?? 0,
+          atLimit: gate.atLimit ?? false,
+          reason: `${gate.who} has not reviewed the ${gate.when}`,
+          verdict: null,
+          waiver: null,
+          kept: null,
+          folders: [],
+        })),
+        members: state.members ?? [],
+        line: "",
+        buildingHeld: null,
+        handingOverHeld: null,
+        uncommittedHeld: null,
+        waitsForTheUser: false,
+      };
+      w.__runChanged({ lead });
+    },
+    [lead, state, team] as const,
+  );
+}
+
+async function lead(page: Page, settings: Record<string, unknown> = {}) {
+  await installFakeCore(page, { open: [PROJECT], settings: { integrated: ["claude-code"], teams: [team], ...settings } });
+  await page.goto("/");
+  await page.getByTestId("start-agent").click();
+  await startNew(page);
+  await page.locator("[data-testid='more-chip']:visible").click();
+  await page.getByTestId("more-option").filter({ hasText: "Agent" }).click();
+  await page.getByTestId("agent-option").filter({ hasText: "Ship with checks" }).click();
+  await page.getByTestId("composer-input").fill("Add refresh tokens to API sessions");
+  await page.keyboard.press("Enter");
+  await expect.poll(async () => (await tokens(page)).length).toBeGreaterThan(0);
+  return (await tokens(page)).at(-1)!;
+}
+
+const plan = { who: "Security reviewer", when: "plan" } as const;
+const change = { who: "Reviewer", when: "change" } as const;
+
+test("the strip and the lead's row name the step as the run moves", async ({ page }) => {
+  const own = await lead(page);
+  const strip = page.getByTestId("gate-line");
+  const row = page.getByTestId("session-step");
+
+  await tell(page, own, { gates: [plan, change] });
+  await expect(strip).toHaveAttribute("data-step", "plan");
+  await expect(page.getByTestId("gate-line-why")).toContainText("the plan");
+  await expect(row).toHaveText("Plan");
+  await expect(page.getByTestId("session-team")).toHaveText("Ship with checks");
+
+  await tell(page, own, { plan: true, gates: [plan, change] });
+  await expect(strip).toHaveAttribute("data-step", "planGates");
+  await expect(page.getByTestId("run-approvals-plan")).toHaveText("0 of 1");
+  await expect(row).toHaveText("Plan · 0 of 1");
+
+  const approved = { ...plan, standing: "approved" };
+  await tell(page, own, { plan: true, changed: true, gates: [approved, { ...change, atLimit: true, asks: 3 }] });
+  await expect(page.getByTestId("gate-line-why")).toHaveText("Reviewer asked for changes 3 times");
+  await strip.screenshot({ path: test.info().outputPath("waits.png") });
+  await page.getByTestId("run-waive").click();
+  await expect(page.getByTestId("gate-waive-why")).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("run-waive")).toBeFocused();
+
+  // Open, it is the team's flow top to bottom, above the composer.
+  await page.getByTestId("gate-line-toggle").click();
+  const ys: number[] = [];
+  for (const id of ["run-step-plan", "run-step-build", "run-step-hand-over"])
+    ys.push((await page.getByTestId(id).boundingBox())!.y);
+  expect(ys).toEqual([...ys].sort((a, b) => a - b));
+  await expect(page.getByTestId("run-step-build")).toContainText("Developer");
+  await expect(page.getByTestId("run-step-build")).toContainText("Sonnet 5.5");
+  const box = await strip.boundingBox();
+  const composer = await page.getByTestId("composer-input").boundingBox();
+  expect(box!.y + box!.height).toBeLessThanOrEqual(composer!.y);
+
+  await page.getByTestId("run-plan-open").click();
+  await expect(page.getByTestId("run-plan")).toContainText("Rotate the refresh tokens.");
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("run-plan-open")).toBeFocused();
+
+  await tell(page, own, { plan: true, changed: true, gates: [approved, { ...change, standing: "approved" }] });
+  await expect(strip).toHaveAttribute("data-step", /handOver|done/);
+  await page.getByTestId("gate-line-toggle").click();
+  await strip.screenshot({ path: test.info().outputPath("done.png") });
+});
+
+for (const look of ["modern", "terminal"]) {
+  for (const appearance of ["light", "dark"]) {
+    test(`a member's row says what it is doing, ${look} ${appearance}`, async ({ page }, info) => {
+      await page.setViewportSize({ width: 1280, height: 760 });
+      const own = await lead(page, { look, appearance });
+      await page.evaluate(
+        (project) =>
+          (window as unknown as { __conductRequest: (call: unknown) => void }).__conductRequest({
+            id: "o-1",
+            tool: "start",
+            arguments: { project, prompt: "Read the plan", name: "Security reviewer" },
+            cwd: project,
+            session: "integrated-session-1",
+          }),
+        PROJECT,
+      );
+      await expect(page.getByTestId("started-session")).toBeVisible();
+      await expect.poll(async () => (await tokens(page)).length).toBeGreaterThan(1);
+      const member = (await tokens(page)).at(-1)!;
+      await tell(page, own, {
+        plan: true,
+        gates: [plan, change],
+        members: [{ token: member, agent: "Security reviewer" }],
+      });
+      await expect(page.getByTestId("started-doing")).toHaveText("reading the plan");
+      await expect(page.getByTestId("session-step")).toContainText("0 of 1");
+      await page.getByTestId("gate-line-toggle").click();
+      await expect(page.getByTestId("gate-standing").first()).toHaveText("Reading");
+      await page.screenshot({ path: info.outputPath("open.png") });
+      await page.getByTestId("gate-line-toggle").click();
+      await page.getByTestId("gate-line").screenshot({ path: info.outputPath("closed.png") });
+    });
+  }
+}
