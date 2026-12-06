@@ -584,3 +584,18 @@ need no network. What `agy` says and takes beyond the schema is held to a
 capture of what the oldest version [Chord's conversations
 need](integrated.md#versions) said. A newer `agy` is checked by [a run a
 maintainer makes](testing.md#after-an-antigravity-cli-upgrade).
+
+## Carrying a conversation
+
+A harness may provide a carrying interface. It creates an opaque handle
+from a local conversation and its folder, reports its version, and lists
+only that conversation's files under an account root. Each file says
+whether it grows by appending or is replaced. The shared uploader handles
+bounded reads, compression, encryption, retrying and storage. It never
+chooses a file layout by the harness's name.
+
+Claude Code exports its main JSONL transcript and the folder beside it
+for the same conversation id, including subagents and tool results.
+Symbolic links below the account root are refused. Codex and Antigravity
+CLI do not export conversations. Placing a conversation on another
+machine is unavailable.

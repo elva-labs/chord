@@ -2103,3 +2103,24 @@ They go where the harness keeps local, uncommitted settings,
 so they never turn up in a diff, and turning them off removes only what was
 added. A worktree Chord makes for a session gets them too, as
 [hooks](../hooks.md) describes.
+
+## Conversations in the account
+
+While the machine's Sessions switch is on, a session in a project switched
+on for sync uploads its conversation when its harness provides an export.
+Claude Code provides one. The upload follows each turn and checks again
+every three minutes during a running turn. A partial final JSONL line waits
+for a later check. Exporting runs in the core without asking the agent.
+
+Only the conversation's own files are read. Reads stop at recorded file
+bounds, and symbolic links below the account root are refused. Appends
+send the new bytes. A rewritten or removed file starts a fresh base.
+Segments are compressed and encrypted before upload. The encrypted session
+record publishes the complete stream head only after all segments arrive.
+An interrupted upload leaves the previous published prefix available and
+retries on a fresh stream. Retry deadlines survive restarting Chord.
+
+Conversations count with work snapshots in Sessions storage, under the
+account's storage limit and retention setting. Archiving a session or
+pruning it from the list removes its conversation from the account.
+Continuing a conversation on another machine is unavailable.

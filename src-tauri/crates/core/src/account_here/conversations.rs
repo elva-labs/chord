@@ -1,0 +1,548 @@
+//! Shared harness-neutral conversation uploader. File bytes are read only on
+//! its worker, in recorded ranges. Checkpoints and backoff survive restarts.
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::{Cursor, Read, Seek, SeekFrom};
+use std::path::Path;
+use std::sync::Arc;
+
+use sha2::{Digest, Sha256};
+
+use super::streams::{jittered_ms, rate_limit_wait_ms, BACKOFF_MS};
+use super::streams::{random_id, upload_segment};
+use super::Inner;
+use crate::account_api;
+use crate::account_crypto::envelope::SegmentPlace;
+use crate::account_sync::conversations::{Checkpoint, FileCursor};
+use crate::account_sync::Engine;
+use crate::carry::{self, CarryCtx, Content, Entry, Growth, Origin, Platform, TakenOut};
+
+const RUNNING_EVERY_MS: u64 = 3 * 60_000;
+const FRAME_BYTES: usize = 8 * 1024 * 1024;
+const MAX_ENTRIES: usize = 10_000;
+
+impl Inner {
+    pub(super) fn upload_conversations(self: &Arc<Self>) {
+        let engine = {
+            let mut slot = self.slot();
+            slot.conversation_rows = Some(slot.held.rows.clone());
+            if slot.conversations_working {
+                return;
+            }
+            let Some(engine) = slot.engine.clone() else {
+                return;
+            };
+            slot.conversations_working = true;
+            engine
+        };
+        let inner = self.clone();
+        let spawned = std::thread::Builder::new()
+            .name("account-conversations".into())
+            .spawn(move || {
+                struct Working {
+                    inner: Arc<Inner>,
+                    armed: bool,
+                }
+                impl Drop for Working {
+                    fn drop(&mut self) {
+                        if self.armed {
+                            self.inner.slot().conversations_working = false;
+                            self.inner.poke();
+                        }
+                    }
+                }
+                let mut working = Working {
+                    inner: inner.clone(),
+                    armed: true,
+                };
+                loop {
+                    let rows = inner.slot().conversation_rows.take().unwrap_or_default();
+                    let tokens: Vec<_> = rows
+                        .iter()
+                        .filter(|row| {
+                            inner
+                                .settings
+                                .registry()
+                                .adapter_for(&row.harness)
+                                .is_some_and(|harness| harness.carry().is_some())
+                        })
+                        .map(|row| row.token.as_str())
+                        .collect();
+                    let mut checkpoints =
+                        engine.conversation_checkpoints(&tokens).unwrap_or_default();
+                    let settings = inner.settings.load().settings;
+                    for row in rows {
+                        // A row may have been archived since the record pass started.
+                        if !inner.slot().held.rows.iter().any(|r| r == &row) {
+                            continue;
+                        }
+                        let Some(harness) = inner.settings.registry().adapter_for(&row.harness)
+                        else {
+                            continue;
+                        };
+                        let Some(carry) = harness.carry() else {
+                            continue;
+                        };
+                        let Some((project, mut checkpoint)) = checkpoints.remove(&row.token) else {
+                            continue;
+                        };
+                        let now = inner.time.now();
+                        let ended = checkpoint.was_running && !row.running;
+                        let turn_changed = checkpoint.last_turn != row.last_turn;
+                        let due = checkpoint.checked_at.is_none()
+                            || ended
+                            || turn_changed
+                            || ((row.running
+                                || checkpoint
+                                    .files
+                                    .values()
+                                    .any(|f| f.observed_length > f.length))
+                                && checkpoint
+                                    .checked_at
+                                    .is_some_and(|at| now.saturating_sub(at) >= RUNNING_EVERY_MS));
+                        if now < checkpoint.retry_at || (!due && !checkpoint.interrupted) {
+                            continue;
+                        }
+                        let Some(session) = row.conversation.as_deref() else {
+                            continue;
+                        };
+                        let named = row
+                            .harness_account
+                            .as_ref()
+                            .and_then(|name| settings.accounts.list.get(name));
+                        // A named account that disappeared must never fall back to another login.
+                        if row.harness_account.is_some() && named.is_none() {
+                            continue;
+                        }
+                        let vars = &crate::env::environment().vars;
+                        let account_dir = crate::account::harness_dir(
+                            harness.describe(),
+                            &inner.home,
+                            named.and_then(|a| a.directories.of(&row.harness)),
+                            vars,
+                        );
+                        let ctx = CarryCtx {
+                            account_dir: &account_dir,
+                            vars,
+                        };
+                        let source = serde_json::to_string(&(
+                            session,
+                            &row.harness,
+                            &account_dir,
+                            row.cwd.as_deref().unwrap_or(&row.project),
+                        ))
+                        .unwrap();
+                        let result = (|| {
+                            let conversation = carry
+                                .conversation(
+                                    &ctx,
+                                    session,
+                                    Path::new(row.cwd.as_deref().unwrap_or(&row.project)),
+                                )
+                                .map_err(|_| Failure::Read)?;
+                            let version = carry.version(&ctx).map_err(|_| Failure::Read)?;
+                            let taken = carry
+                                .take_out(&ctx, &conversation)
+                                .map_err(|_| Failure::Read)?;
+                            let origin = Origin {
+                                project_root: row.project.clone(),
+                                folder: row.cwd.clone().unwrap_or_else(|| row.project.clone()),
+                                home: inner.home.to_string_lossy().into(),
+                                platform: Platform::current(),
+                            };
+                            let (mut candidate, _lease) = transfer(
+                                &engine,
+                                &row.token,
+                                &project,
+                                &source,
+                                &taken,
+                                &mut checkpoint,
+                            )?;
+                            candidate.checked_at = Some(now);
+                            candidate.last_turn = row.last_turn;
+                            candidate.was_running = row.running;
+                            candidate.retry_at = 0;
+                            candidate.failures = 0;
+                            candidate.interrupted = false;
+                            if !engine
+                                .publish_conversation(
+                                    &row.token,
+                                    &project,
+                                    &candidate,
+                                    &conversation,
+                                    &version,
+                                    &origin,
+                                    now,
+                                )
+                                .map_err(|_| Failure::Read)?
+                            {
+                                return Err(Failure::Read);
+                            }
+                            Ok(())
+                        })();
+                        if let Err(failure) = result {
+                            let delay = match failure {
+                                Failure::Api(account_api::Error::RateLimited { retry_after }) => {
+                                    rate_limit_wait_ms(retry_after)
+                                }
+                                _ => jittered_ms(
+                                    BACKOFF_MS
+                                        [(checkpoint.failures as usize).min(BACKOFF_MS.len() - 1)],
+                                ),
+                            };
+                            checkpoint.retry_at = now.saturating_add(delay);
+                            checkpoint.failures = checkpoint.failures.saturating_add(1);
+                            let _ = engine.begin_conversation_upload(
+                                &row.token,
+                                &project,
+                                &checkpoint,
+                                None,
+                            );
+                        }
+                    }
+                    let runner = { inner.slot().runner.clone() };
+                    if let Some(runner) = runner {
+                        runner.wake();
+                    }
+                    let mut slot = inner.slot();
+                    if slot.conversation_rows.is_none() {
+                        slot.conversations_working = false;
+                        working.armed = false;
+                        break;
+                    }
+                }
+            });
+        if spawned.is_err() {
+            self.slot().conversations_working = false;
+        }
+    }
+}
+
+#[derive(Debug)]
+pub(super) enum Failure {
+    Read,
+    Api(account_api::Error),
+}
+impl From<std::io::Error> for Failure {
+    fn from(_: std::io::Error) -> Self {
+        Self::Read
+    }
+}
+impl From<carry::Error> for Failure {
+    fn from(_: carry::Error) -> Self {
+        Self::Read
+    }
+}
+
+trait ReadSeek: Read + Seek {}
+impl<T: Read + Seek> ReadSeek for T {}
+
+fn open<'a>(
+    taken: &TakenOut,
+    entry: &'a Entry,
+) -> Result<(Box<dyn ReadSeek + 'a>, u64, String), Failure> {
+    match &entry.content {
+        Content::File => {
+            let file = carry::open_regular_under(&taken.root, &entry.path)?;
+            let meta = file.metadata()?;
+            let signature = signature(&meta);
+            Ok((Box::new(file), meta.len(), signature))
+        }
+        Content::Bytes(bytes) => Ok((
+            Box::new(Cursor::new(bytes.as_slice())),
+            bytes.len() as u64,
+            String::new(),
+        )),
+    }
+}
+
+fn signature(meta: &std::fs::Metadata) -> String {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        format!(
+            "{}:{}:{}:{}:{}:{:?}",
+            meta.dev(),
+            meta.ino(),
+            meta.len(),
+            meta.ctime(),
+            meta.ctime_nsec(),
+            meta.modified()
+        )
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = meta;
+        String::new()
+    }
+}
+
+/// The bound is captured before scanning backwards; a concurrent append is
+/// left for the next pass, including a partial final JSONL line.
+fn line_bound(reader: &mut dyn ReadSeek, mut length: u64) -> Result<u64, Failure> {
+    let mut buffer = [0; 65536];
+    while length > 0 {
+        let count = length.min(buffer.len() as u64) as usize;
+        let start = length - count as u64;
+        reader.seek(SeekFrom::Start(start))?;
+        reader.read_exact(&mut buffer[..count])?;
+        if let Some(pos) = buffer[..count].iter().rposition(|b| *b == b'\n') {
+            return Ok(start + pos as u64 + 1);
+        }
+        length = start;
+    }
+    Ok(0)
+}
+
+fn hash_range(reader: &mut dyn ReadSeek, offset: u64, length: u64) -> Result<[u8; 32], Failure> {
+    reader.seek(SeekFrom::Start(offset))?;
+    let mut hash = Sha256::new();
+    let mut remaining = length;
+    let mut buffer = [0; 65536];
+    while remaining > 0 {
+        let count = remaining.min(buffer.len() as u64) as usize;
+        reader.read_exact(&mut buffer[..count])?;
+        hash.update(&buffer[..count]);
+        remaining -= count as u64;
+    }
+    Ok(hash.finalize().into())
+}
+
+struct Planned {
+    index: usize,
+    cursor: FileCursor,
+    offset: u64,
+}
+
+pub(super) fn transfer(
+    engine: &Engine,
+    token: &str,
+    project: &str,
+    source: &str,
+    taken: &TakenOut,
+    previous: &mut Checkpoint,
+) -> Result<(Checkpoint, Option<crate::account_sync::engine::StreamLease>), Failure> {
+    if taken.entries.is_empty() || taken.entries.len() > MAX_ENTRIES {
+        return Err(Failure::Read);
+    }
+    let mut base = previous.stream.is_none()
+        || previous.interrupted
+        || previous.source != source
+        || previous.parts.len() > 128;
+    if let Some(stream) = previous.stream {
+        // Missing/evicted streams get a new base even if the local files stand.
+        match engine.api().transcript(&stream) {
+            Ok(t) if t.removed_at.is_none() => {}
+            Ok(_) | Err(account_api::Error::NotFound) => base = true,
+            Err(e) => return Err(Failure::Api(e)),
+        }
+    }
+    let mut paths = BTreeSet::new();
+    let mut exact_paths = BTreeSet::new();
+    let mut plan = Vec::new();
+    for (index, entry) in taken.entries.iter().enumerate() {
+        if !paths.insert(entry.path.as_str().to_lowercase()) {
+            return Err(Failure::Read);
+        }
+        let (mut reader, length, signature) = open(taken, entry)?;
+        exact_paths.insert(entry.path.as_str());
+        let old = previous
+            .files
+            .get(entry.path.as_str())
+            .filter(|_| previous.source == source);
+        if !base && !signature.is_empty() && old.is_some_and(|old| old.signature == signature) {
+            let old = old.unwrap();
+            plan.push(Planned {
+                index,
+                cursor: old.clone(),
+                offset: old.length,
+            });
+            continue;
+        }
+        let observed_length = length;
+        let length = if entry.growth == Growth::Append && entry.path.as_str().ends_with(".jsonl") {
+            line_bound(&mut *reader, length)?
+        } else {
+            length
+        };
+        let hash = hash_range(&mut *reader, 0, length)?;
+        let mut offset = 0;
+        if let Some(old) = old {
+            if old.growth == entry.growth && old.length == length && old.sha256 == hash {
+                offset = length;
+            } else if entry.growth == Growth::Append
+                && old.growth == Growth::Append
+                && old.length <= length
+                && hash_range(&mut *reader, 0, old.length)? == old.sha256
+            {
+                offset = old.length;
+            } else {
+                base = true;
+            }
+        } else if entry.growth == Growth::Replace {
+            base = true;
+        }
+        plan.push(Planned {
+            index,
+            cursor: FileCursor {
+                length,
+                observed_length,
+                sha256: hash,
+                growth: entry.growth,
+                signature,
+            },
+            offset,
+        });
+    }
+    if previous
+        .files
+        .keys()
+        .any(|path| !exact_paths.contains(path.as_str()))
+    {
+        base = true;
+    }
+    if !base
+        && plan.iter().all(|p| {
+            p.offset == p.cursor.length
+                && previous
+                    .files
+                    .contains_key(taken.entries[p.index].path.as_str())
+        })
+    {
+        let mut candidate = previous.clone();
+        candidate.files = plan
+            .into_iter()
+            .map(|p| (taken.entries[p.index].path.to_string(), p.cursor))
+            .collect();
+        return Ok((candidate, None));
+    }
+    let stream = if base {
+        random_id()
+    } else {
+        previous.stream.ok_or(Failure::Read)?
+    };
+    let lease = engine.lease_stream(stream).map_err(|_| Failure::Read)?;
+    previous.interrupted = true;
+    if !engine
+        .begin_conversation_upload(token, project, previous, base.then_some(stream))
+        .map_err(|_| Failure::Read)?
+    {
+        return Err(Failure::Read);
+    }
+    let mut candidate = if base {
+        Checkpoint {
+            stream: Some(stream),
+            source: source.into(),
+            ..Checkpoint::default()
+        }
+    } else {
+        previous.clone()
+    };
+    let keys = engine.epoch_keys().map_err(|_| Failure::Read)?;
+    let account = engine.account_id();
+    let limit = engine
+        .api()
+        .account()
+        .map_err(Failure::Api)?
+        .limits
+        .storage_bytes;
+    let mut frame = Vec::with_capacity(FRAME_BYTES);
+    let mut emit = |frame: &mut Vec<u8>, more: bool| -> Result<(), Failure> {
+        let compressed = crate::stream_bytes::compress(&mut frame.as_slice(), frame.len() as u64)?;
+        // The envelope holds a format byte, epoch, nonce and authentication tag.
+        if candidate.bytes.saturating_add(compressed.len() as u64 + 45) > limit {
+            return Err(Failure::Read);
+        }
+        let seq = candidate.parts.last().map_or(1, |(seq, _)| seq + 1);
+        if !engine
+            .conversation_checkpoint(token)
+            .map_err(|_| Failure::Read)?
+            .is_some_and(|(p, _)| p == project)
+        {
+            return Err(Failure::Read);
+        }
+        let (sha, bytes, evicted) = upload_segment(
+            engine.api(),
+            &keys,
+            SegmentPlace {
+                account: &account,
+                session: &stream,
+                seq,
+                base,
+            },
+            base && more,
+            &compressed,
+        )
+        .map_err(Failure::Api)?;
+        engine
+            .set_removed_streams(&evicted, &[])
+            .map_err(|_| Failure::Read)?;
+        candidate.parts.push((seq, sha));
+        candidate.bytes += bytes;
+        frame.clear();
+        Ok(())
+    };
+    for p in &plan {
+        let entry = &taken.entries[p.index];
+        if !base && p.offset == p.cursor.length && previous.files.contains_key(entry.path.as_str())
+        {
+            continue;
+        }
+        let (mut reader, _, _) = open(taken, entry)?;
+        let mut offset = if base { 0 } else { p.offset };
+        reader.seek(SeekFrom::Start(offset))?;
+        loop {
+            if frame.len() + 8192 >= FRAME_BYTES {
+                emit(&mut frame, true)?;
+            }
+            let count =
+                (p.cursor.length - offset).min((FRAME_BYTES - frame.len() - 8192) as u64) as usize;
+            let header = serde_json::to_vec(&serde_json::json!({"format":1, "path":entry.path,
+                "growth":entry.growth, "offset":offset, "length":count, "size":p.cursor.length}))
+            .map_err(|_| Failure::Read)?;
+            if header.len() > 4096 {
+                return Err(Failure::Read);
+            }
+            frame.extend_from_slice(&(header.len() as u32).to_be_bytes());
+            frame.extend_from_slice(&header);
+            let start = frame.len();
+            frame.resize(start + count, 0);
+            reader.read_exact(&mut frame[start..])?;
+            offset += count as u64;
+            if offset == p.cursor.length {
+                break;
+            }
+        }
+        // Catch truncation/rewrite while reading without rejecting concurrent
+        // appends beyond the recorded bound.
+        if hash_range(&mut *reader, 0, p.cursor.length)? != p.cursor.sha256 {
+            return Err(Failure::Read);
+        }
+    }
+    if !frame.is_empty() {
+        emit(&mut frame, false)?;
+    }
+    candidate.files = plan
+        .into_iter()
+        .map(|p| (taken.entries[p.index].path.to_string(), p.cursor))
+        .collect::<BTreeMap<_, _>>();
+    Ok((candidate, Some(lease)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn jsonl_bound_excludes_partial_lines_and_later_appends() {
+        let mut reader = Cursor::new(b"complete\npartial".to_vec());
+        let recorded_length = reader.get_ref().len() as u64;
+        reader.get_mut().extend_from_slice(b" completed\nlater\n");
+        assert_eq!(line_bound(&mut reader, recorded_length).unwrap(), 9);
+        assert_eq!(line_bound(&mut Cursor::new(b"partial"), 7).unwrap(), 0);
+        assert_eq!(line_bound(&mut Cursor::new(b""), 0).unwrap(), 0);
+        assert_eq!(
+            hash_range(&mut reader, 0, 9).unwrap(),
+            <[u8; 32]>::from(Sha256::digest(b"complete\n"))
+        );
+    }
+}

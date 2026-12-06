@@ -718,6 +718,8 @@ struct Slot {
     held: elsewhere::Held,
     /// Work-snapshot scheduling and upload state per checkout.
     snapshots: snapshots::Snapshots,
+    conversations_working: bool,
+    conversation_rows: Option<Vec<SessionRow>>,
     /// The account's Sessions storage usage, once read.
     storage: Option<snapshots::StorageView>,
     /// The answers given in this run that can be taken back, by digest.
@@ -2003,6 +2005,7 @@ fn read_host_name() -> String {
         .unwrap_or_else(|| "This machine".into())
 }
 
+mod conversations;
 #[path = "account_here/elsewhere.rs"]
 mod elsewhere;
 #[path = "account_here/export.rs"]
@@ -2013,6 +2016,7 @@ mod leaving;
 mod setup;
 #[path = "account_here/snapshots.rs"]
 mod snapshots;
+mod streams;
 
 pub use elsewhere::{ElsewhereView, SessionRow, TurnThere};
 pub use export::{ExportProgress, ExportStage, Exported};

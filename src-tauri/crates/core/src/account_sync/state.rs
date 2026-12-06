@@ -258,8 +258,18 @@ pub struct State {
     /// the account, retried with backoff across restarts.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub pending_delete_streams: BTreeSet<Id>,
+    /// Shared cleanup retry deadline and failure count, in milliseconds.
+    #[serde(default, skip_serializing_if = "no_delete_retry")]
+    pub stream_delete_retry: (Option<u64>, u32),
+    /// Local upload checkpoints keyed by the encrypted session record's id.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub conversations: BTreeMap<String, super::conversations::Checkpoint>,
     #[serde(flatten)]
     pub rest: Map<String, Value>,
+}
+
+fn no_delete_retry(retry: &(Option<u64>, u32)) -> bool {
+    *retry == (None, 0)
 }
 
 /// A thing kept on this machine whose record is gone from the account
@@ -299,6 +309,8 @@ impl Default for State {
             deletions_checked: false,
             removed_streams: BTreeSet::new(),
             pending_delete_streams: BTreeSet::new(),
+            conversations: BTreeMap::new(),
+            stream_delete_retry: (None, 0),
             rest: Map::new(),
         }
     }

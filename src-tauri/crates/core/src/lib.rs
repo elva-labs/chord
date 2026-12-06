@@ -110,6 +110,7 @@ pub mod shell;
 pub(crate) mod short_lived;
 pub mod show;
 pub mod sign_in;
+mod stream_bytes;
 pub mod styles;
 pub mod team;
 pub mod transcripts;

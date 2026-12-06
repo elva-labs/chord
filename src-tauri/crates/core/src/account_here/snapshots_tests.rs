@@ -86,6 +86,10 @@ struct SnapWorld {
 
 impl SnapWorld {
     fn new(name: &str) -> Self {
+        Self::with_registry(name, crate::adapter::Registry::default())
+    }
+
+    fn with_registry(name: &str, registry: crate::adapter::Registry) -> Self {
         let home = Scratch::new(&format!("snap-world-{name}"));
         let keychain = MemoryKeychain::default();
         let store = AccountStore::new(keychain.clone(), &home);
@@ -129,7 +133,11 @@ impl SnapWorld {
         });
 
         let sink = Arc::new(Recorder::default());
-        let settings = Arc::new(settings::Store::new(&home, sink.clone()));
+        let settings = Arc::new(settings::Store::with_registry(
+            &home,
+            sink.clone(),
+            registry,
+        ));
         let clock = Arc::new(Clock::new(T0));
         let here = AccountHere::with_time(&home, settings, None, sink, clock.clone());
         here.connect(store, fake.clone(), BASE).unwrap();
@@ -1158,9 +1166,14 @@ fn restart_retries_persisted_pending_delete_stream() {
         .contains(&first_stream));
 
     // Simulate a full process restart (brand-new AccountHere, no open sessions
-    // reported yet) after the network recovers: persisted pending delete drains!
+    // reported yet) after the network recovers: the saved backoff still applies.
     w.server.state().fail_delete_transcript = false;
     let restarted = w.restart();
+    let (retry_at, _) = old_engine.stream_delete_retry().unwrap();
+    if let Some(retry_at) = retry_at {
+        w.clock
+            .advance(retry_at.saturating_sub(w.clock.now()).saturating_add(1));
+    }
     restarted.run_snapshots_now();
     until(
         "restarted instance deletes persisted pending stream",
@@ -1171,8 +1184,529 @@ fn restart_retries_persisted_pending_delete_stream() {
         },
     );
     let new_engine = restarted.inner().slot().engine.clone().unwrap();
-    assert!(new_engine.pending_delete_streams().unwrap().is_empty());
+    until("pending delete journal cleared", || {
+        new_engine.pending_delete_streams().unwrap().is_empty()
+    });
     assert!(w.server.state().transcripts[&second_stream]
         .removed_at
         .is_none());
+}
+
+fn conversation_world(name: &str) -> (SnapWorld, Arc<Engine>, String) {
+    let world = SnapWorld::new(name);
+    let engine = world.here.inner().slot().engine.clone().unwrap();
+    let project = engine.project_id(&world.identity).unwrap();
+    let session = crate::account_sync::sessions::SessionHere {
+        token: "conversation-token".into(),
+        project: project.clone(),
+        title: None,
+        harness: "claude-code".into(),
+        conversation: None,
+        harness_account: None,
+        started: Some(T0),
+        last_turn: Some(T0),
+        running: false,
+        work: None,
+    };
+    engine.sessions_here(&[session], &[], &[], T0).unwrap();
+    (world, engine, project)
+}
+
+fn taken_file(root: &Path) -> crate::carry::TakenOut {
+    crate::carry::TakenOut {
+        root: root.into(),
+        entries: vec![crate::carry::Entry {
+            path: crate::carry::RelativePath::new("session.jsonl").unwrap(),
+            growth: crate::carry::Growth::Append,
+            content: crate::carry::Content::File,
+        }],
+    }
+}
+
+fn publish_conversation_test(
+    engine: &Engine,
+    project: &str,
+    checkpoint: &crate::account_sync::conversations::Checkpoint,
+) -> bool {
+    let mut checkpoint = checkpoint.clone();
+    checkpoint.interrupted = false;
+    engine
+        .publish_conversation(
+            "conversation-token",
+            project,
+            &checkpoint,
+            &crate::carry::Conversation::new(1, serde_json::json!({"id":"conversation"})),
+            &crate::carry::Version::new("2.1.0"),
+            &crate::carry::Origin {
+                project_root: "/repo".into(),
+                folder: "/repo".into(),
+                home: "/home/user".into(),
+                platform: crate::carry::Platform::current(),
+            },
+            T0,
+        )
+        .unwrap()
+}
+
+fn conversation_archive(
+    w: &SnapWorld,
+    checkpoint: &crate::account_sync::conversations::Checkpoint,
+    seq: u32,
+) -> Vec<(serde_json::Value, Vec<u8>)> {
+    let stream = checkpoint.stream.unwrap();
+    let state = w.server.state();
+    let seg = &state.transcripts[&stream].segments[&seq];
+    let cipher = &state.objects[&(stream, 0, seq)];
+    let bytes = open_segment(
+        &w.keys,
+        &SegmentPlace {
+            account: &id(1),
+            session: &stream,
+            seq,
+            base: seg.base,
+        },
+        cipher,
+    )
+    .unwrap();
+    let mut input = bytes.as_slice();
+    let mut result = Vec::new();
+    while !input.is_empty() {
+        let count = u32::from_be_bytes(input[..4].try_into().unwrap()) as usize;
+        let header: serde_json::Value = serde_json::from_slice(&input[4..4 + count]).unwrap();
+        input = &input[4 + count..];
+        let count = header["length"].as_u64().unwrap() as usize;
+        result.push((header, input[..count].to_vec()));
+        input = &input[count..];
+    }
+    result
+}
+
+#[test]
+fn conversation_upload_appends_complete_lines_rebases_rewrites_and_deletes_on_archive() {
+    use super::super::conversations::transfer;
+    use crate::account_sync::conversations::Checkpoint;
+    let (w, engine, project) = conversation_world("conversation-appends");
+    fs::write(w._home.join("session.jsonl"), b"first\npartial").unwrap();
+    fs::write(w._home.join("credentials.json"), b"never upload").unwrap();
+    let taken = taken_file(&w._home);
+    let (first, lease) = transfer(
+        &engine,
+        "conversation-token",
+        &project,
+        "source",
+        &taken,
+        &mut Checkpoint::default(),
+    )
+    .unwrap();
+    assert!(
+        engine.pending_delete_streams().unwrap().is_empty(),
+        "active upload is protected from cleanup"
+    );
+    assert!(publish_conversation_test(&engine, &project, &first));
+    drop(lease);
+    let (_, mut previous) = engine
+        .conversation_checkpoint("conversation-token")
+        .unwrap()
+        .unwrap();
+    assert_eq!(previous.files["session.jsonl"].length, 6);
+    let archive = conversation_archive(&w, &first, 1);
+    assert_eq!(archive.len(), 1);
+    assert_eq!(archive[0].1, b"first\n");
+    assert_eq!(w.here.storage().unwrap().used_bytes, first.bytes);
+
+    fs::write(w._home.join("session.jsonl"), b"first\npartial done\nnext").unwrap();
+    let (second, lease) = transfer(
+        &engine,
+        "conversation-token",
+        &project,
+        "source",
+        &taken,
+        &mut previous,
+    )
+    .unwrap();
+    assert_eq!(second.stream, first.stream);
+    assert_eq!(second.parts.len(), 2);
+    assert!(publish_conversation_test(&engine, &project, &second));
+    drop(lease);
+    let archive = conversation_archive(&w, &second, 2);
+    assert_eq!(archive[0].0["offset"], 6);
+    assert_eq!(archive[0].1, b"partial done\n");
+    assert!(!w.server.state().transcripts[&second.stream.unwrap()].segments[&2].base);
+
+    let (_, mut previous) = engine
+        .conversation_checkpoint("conversation-token")
+        .unwrap()
+        .unwrap();
+    fs::write(w._home.join("session.jsonl"), b"changed\n").unwrap();
+    let (third, lease) = transfer(
+        &engine,
+        "conversation-token",
+        &project,
+        "source",
+        &taken,
+        &mut previous,
+    )
+    .unwrap();
+    assert_ne!(third.stream, second.stream);
+    assert!(publish_conversation_test(&engine, &project, &third));
+    drop(lease);
+    assert!(engine
+        .pending_delete_streams()
+        .unwrap()
+        .contains(&second.stream.unwrap()));
+    engine
+        .forget_sessions_here(&["conversation-token".into()], T0 + 1)
+        .unwrap();
+    assert!(engine
+        .pending_delete_streams()
+        .unwrap()
+        .contains(&third.stream.unwrap()));
+    assert!(engine
+        .conversation_checkpoint("conversation-token")
+        .unwrap()
+        .is_none());
+    assert!(!publish_conversation_test(&engine, &project, &third));
+    w.here.run_snapshots_now();
+    until("archived conversation removed", || {
+        w.server.state().transcripts[&third.stream.unwrap()]
+            .removed_at
+            .is_some()
+    });
+}
+
+#[test]
+fn conversation_upload_interrupted_append_keeps_published_prefix_and_recovers_after_restart() {
+    use super::super::conversations::transfer;
+    use crate::account_sync::conversations::Checkpoint;
+    let (w, engine, project) = conversation_world("conversation-restart");
+    let path = w._home.join("session.jsonl");
+    fs::write(&path, b"first\n").unwrap();
+    let taken = taken_file(&w._home);
+    let (first, lease) = transfer(
+        &engine,
+        "conversation-token",
+        &project,
+        "source",
+        &taken,
+        &mut Checkpoint::default(),
+    )
+    .unwrap();
+    assert!(publish_conversation_test(&engine, &project, &first));
+    drop(lease);
+    let (_, mut previous) = engine
+        .conversation_checkpoint("conversation-token")
+        .unwrap()
+        .unwrap();
+    // Two frames ensure the failure happens after an append committed.
+    let mut body = vec![b'x'; 9 * 1024 * 1024];
+    body[..6].copy_from_slice(b"first\n");
+    body.push(b'\n');
+    fs::write(&path, body).unwrap();
+    w.server.state().fail_segment_seq = Some(3);
+    assert!(transfer(
+        &engine,
+        "conversation-token",
+        &project,
+        "source",
+        &taken,
+        &mut previous
+    )
+    .is_err());
+    let (_, persisted) = engine
+        .conversation_checkpoint("conversation-token")
+        .unwrap()
+        .unwrap();
+    assert!(persisted.interrupted);
+    assert_eq!(persisted.parts, first.parts);
+    assert_eq!(conversation_archive(&w, &first, 1)[0].1, b"first\n");
+    let restarted = w.restart();
+    let next_engine = restarted.inner().slot().engine.clone().unwrap();
+    let (_, mut persisted) = next_engine
+        .conversation_checkpoint("conversation-token")
+        .unwrap()
+        .unwrap();
+    let (next, lease) = transfer(
+        &next_engine,
+        "conversation-token",
+        &project,
+        "source",
+        &taken,
+        &mut persisted,
+    )
+    .unwrap();
+    assert_ne!(first.stream, next.stream);
+    assert!(publish_conversation_test(&next_engine, &project, &next));
+    drop(lease);
+    assert_eq!(next.files["session.jsonl"].length, 9 * 1024 * 1024 + 1);
+}
+
+#[test]
+fn conversation_upload_replace_files_and_removed_entries_require_a_fresh_base() {
+    use super::super::conversations::transfer;
+    use crate::account_sync::conversations::Checkpoint;
+    use crate::carry::{Content, Entry, Growth, RelativePath};
+    let (w, engine, project) = conversation_world("conversation-replace");
+    fs::write(w._home.join("session.jsonl"), b"first\n").unwrap();
+    let mut taken = taken_file(&w._home);
+    taken.entries.push(Entry {
+        path: RelativePath::new("tool-result.txt").unwrap(),
+        growth: Growth::Replace,
+        content: Content::Bytes(b"result one".to_vec()),
+    });
+    let (first, lease) = transfer(
+        &engine,
+        "conversation-token",
+        &project,
+        "source",
+        &taken,
+        &mut Checkpoint::default(),
+    )
+    .unwrap();
+    assert!(publish_conversation_test(&engine, &project, &first));
+    drop(lease);
+    let (_, mut previous) = engine
+        .conversation_checkpoint("conversation-token")
+        .unwrap()
+        .unwrap();
+    taken.entries[1].content = Content::Bytes(b"result two".to_vec());
+    let (second, lease) = transfer(
+        &engine,
+        "conversation-token",
+        &project,
+        "source",
+        &taken,
+        &mut previous,
+    )
+    .unwrap();
+    assert_ne!(first.stream, second.stream);
+    assert!(publish_conversation_test(&engine, &project, &second));
+    drop(lease);
+    let (_, mut previous) = engine
+        .conversation_checkpoint("conversation-token")
+        .unwrap()
+        .unwrap();
+    taken.entries.pop();
+    let (third, lease) = transfer(
+        &engine,
+        "conversation-token",
+        &project,
+        "source",
+        &taken,
+        &mut previous,
+    )
+    .unwrap();
+    assert_ne!(second.stream, third.stream);
+    assert_eq!(third.files.len(), 1);
+    drop(lease);
+    assert!(
+        engine
+            .pending_delete_streams()
+            .unwrap()
+            .contains(&third.stream.unwrap()),
+        "unpublished base is recoverable garbage"
+    );
+    engine
+        .set_stream_delete_retry((Some(T0 + 60_000), 3))
+        .unwrap();
+    let restarted = w.restart();
+    assert_eq!(
+        restarted
+            .inner()
+            .slot()
+            .engine
+            .as_ref()
+            .unwrap()
+            .stream_delete_retry()
+            .unwrap(),
+        (Some(T0 + 60_000), 3)
+    );
+}
+
+#[test]
+fn conversation_upload_worker_obeys_turns_throttle_switches_and_durable_backoff() {
+    use crate::adapter::{Description, Harness, LaunchCtx, Surface};
+    use crate::carry::*;
+    use std::collections::HashMap;
+    struct TestCarrier(Description, PathBuf);
+    impl Harness for TestCarrier {
+        fn describe(&self) -> &Description {
+            &self.0
+        }
+        fn detect(&self, _: &HashMap<String, String>) -> Option<PathBuf> {
+            None
+        }
+        fn launch(&self, _: &LaunchCtx, _: &str) -> Result<Surface, String> {
+            Err("no process".into())
+        }
+        fn resume(&self, ctx: &LaunchCtx, id: &str) -> Result<Surface, String> {
+            self.launch(ctx, id)
+        }
+        fn carry(&self) -> Option<&dyn Carry> {
+            Some(self)
+        }
+    }
+    impl Carry for TestCarrier {
+        fn conversation(&self, _: &CarryCtx, id: &str, _: &Path) -> Result<Conversation, Error> {
+            Ok(Conversation::new(1, serde_json::json!({"id":id})))
+        }
+        fn version(&self, _: &CarryCtx) -> Result<Version, Error> {
+            Ok(Version::new("1.0.0"))
+        }
+        fn can_place(&self, _: &Version, _: &Version) -> CanPlace {
+            CanPlace::No("no placement".into())
+        }
+        fn take_out(&self, _: &CarryCtx, _: &Conversation) -> Result<TakenOut, Error> {
+            Ok(taken_file(&self.1))
+        }
+        fn place(
+            &self,
+            _: &CarryCtx,
+            _: &Carried,
+            _: &Origin,
+            _: &Target,
+            _: &mut dyn FnMut(&Receipt) -> Result<(), Error>,
+        ) -> Result<Placed, Error> {
+            Err(Error::Unavailable("no placement".into()))
+        }
+        fn unplace(&self, _: &CarryCtx, _: &Receipt) -> Result<(), Error> {
+            Ok(())
+        }
+    }
+    let files = Scratch::new("conversation-worker-files");
+    let path = files.join("session.jsonl");
+    fs::write(&path, b"one\n").unwrap();
+    let mut description = crate::adapter::CLAUDE_CODE_HARNESS.clone();
+    description.id = "test-carrier".into();
+    let mut registry = crate::adapter::Registry::default();
+    registry
+        .register(Arc::new(TestCarrier(description, files.to_path_buf())))
+        .unwrap();
+    let w = SnapWorld::with_registry("conversation-worker", registry);
+    let engine = w.here.inner().slot().engine.clone().unwrap();
+    let mut row = w.row(true, Some(T0));
+    row.harness = "test-carrier".into();
+    // Hold rows without scheduling git work; the worker's input remains the
+    // same input the ordinary session record pass supplies.
+    {
+        let mut slot = w.here.inner().slot();
+        slot.held.rows = vec![row.clone()];
+        slot.held.writing = true;
+    }
+    let project = engine.project_id(&w.identity).unwrap();
+    engine
+        .sessions_here(
+            &[crate::account_sync::sessions::SessionHere {
+                token: row.token.clone(),
+                project: project.clone(),
+                title: None,
+                harness: row.harness.clone(),
+                conversation: row.conversation.clone(),
+                harness_account: None,
+                started: Some(T0),
+                last_turn: Some(T0),
+                running: true,
+                work: None,
+            }],
+            &[],
+            &[],
+            T0,
+        )
+        .unwrap();
+    let run = |row: &SessionRow| {
+        w.here.inner().slot().held.rows = vec![row.clone()];
+        w.here.inner().upload_conversations();
+        until("conversation worker ended", || {
+            !w.here.inner().slot().conversations_working
+        });
+    };
+    run(&row);
+    let checkpoint = || {
+        engine
+            .conversation_checkpoint(&row.token)
+            .unwrap()
+            .unwrap()
+            .1
+    };
+    assert_eq!(checkpoint().parts.len(), 1);
+    fs::write(&path, b"one\ntwo\n").unwrap();
+    run(&row);
+    assert_eq!(checkpoint().parts.len(), 1);
+    w.clock.advance(3 * 60_000);
+    run(&row);
+    assert_eq!(checkpoint().parts.len(), 2);
+    fs::write(&path, b"one\ntwo\nthree\n").unwrap();
+    row.running = false;
+    run(&row);
+    assert_eq!(checkpoint().parts.len(), 3);
+    fs::write(&path, b"one\ntwo\nthree\nfour\n").unwrap();
+    row.last_turn = Some(w.clock.now());
+    w.server.state().rate_limit_segment = Some(30);
+    run(&row);
+    let failed = checkpoint();
+    assert!(failed.interrupted);
+    assert!(failed.retry_at >= w.clock.now() + 30_000);
+    assert_eq!(failed.parts.len(), 3);
+    run(&row);
+    assert_eq!(checkpoint(), failed);
+    w.clock.advance(
+        failed
+            .retry_at
+            .saturating_sub(w.clock.now())
+            .saturating_add(1),
+    );
+    w.server.state().rate_limit_segment = None;
+    run(&row);
+    assert_ne!(checkpoint().stream, failed.stream);
+    engine
+        .switch(
+            crate::account_sync::kinds::Part::Sessions,
+            false,
+            w.clock.now(),
+        )
+        .unwrap();
+    assert!(engine
+        .conversation_checkpoint(&row.token)
+        .unwrap()
+        .is_none());
+    let before = w.server.state().objects.len();
+    run(&row);
+    assert_eq!(w.server.state().objects.len(), before);
+}
+
+#[test]
+fn conversation_upload_respects_account_quota_and_project_opt_in() {
+    use super::super::conversations::transfer;
+    use crate::account_sync::conversations::Checkpoint;
+    let (w, engine, project) = conversation_world("conversation-quota");
+    fs::write(w._home.join("session.jsonl"), b"conversation\n").unwrap();
+    w.server.state().storage_limit = 1;
+    assert!(transfer(
+        &engine,
+        "conversation-token",
+        &project,
+        "source",
+        &taken_file(&w._home),
+        &mut Checkpoint::default()
+    )
+    .is_err());
+    assert!(w.server.state().objects.is_empty());
+    assert!(engine
+        .conversation_checkpoint("conversation-token")
+        .unwrap()
+        .unwrap()
+        .1
+        .stream
+        .is_none());
+    engine
+        .set_project_sync(&w.identity, "chord", false, T0 + 1)
+        .unwrap();
+    assert!(engine
+        .conversation_checkpoint("conversation-token")
+        .unwrap()
+        .is_none());
+    assert!(!publish_conversation_test(
+        &engine,
+        &project,
+        &Checkpoint::default()
+    ));
 }

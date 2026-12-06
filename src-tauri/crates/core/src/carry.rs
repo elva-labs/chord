@@ -354,7 +354,11 @@ fn open_under(root: &Path, path: &RelativePath, directory: bool) -> Result<std::
             // can be redirected by exchanging an intermediate directory.
             let fd = unsafe { libc::openat(current.as_raw_fd(), name.as_ptr(), flags) };
             if fd < 0 {
-                return Err(Error::io(path, std::io::Error::last_os_error()));
+                let error = std::io::Error::last_os_error();
+                if matches!(error.raw_os_error(), Some(libc::ELOOP | libc::ENOTDIR)) {
+                    return Err(invalid());
+                }
+                return Err(Error::io(path, error));
             }
             current = unsafe { std::fs::File::from_raw_fd(fd) };
         }

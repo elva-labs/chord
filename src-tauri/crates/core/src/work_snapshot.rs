@@ -31,7 +31,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs::{self, File};
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -42,7 +42,7 @@ use git2::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::account_crypto::envelope::{MAX_ARCHIVE, SEGMENT_ZSTD_LEVEL};
+use crate::account_crypto::envelope::MAX_ARCHIVE;
 
 /// Default per-file limit for untracked or changed files: 10 MiB.
 pub const DEFAULT_MAX_FILE_BYTES: u64 = 10 * 1024 * 1024;
@@ -86,7 +86,6 @@ pub const REF_WORKTREE: &str = "refs/chord/worktree";
 
 const LFS_POINTER_PREFIX: &[u8] = b"version https://git-lfs.github.com/spec/v1\n";
 const LFS_POINTER_MAX_BYTES: u64 = 1024;
-const STREAM_CHUNK_BYTES: usize = 64 * 1024;
 
 /// Configurable size bounds for taking a work snapshot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1226,7 +1225,6 @@ fn compress_file_into_segments(
     let max_compressed = segment_bytes.saturating_sub(ENVELOPE_OVERHEAD).max(1024) as usize;
     let mut file = File::open(bundle_path)
         .map_err(|e| BuildError::Transient(format!("could not open bundle: {e}")))?;
-    let mut buf = vec![0u8; STREAM_CHUNK_BYTES];
     let mut segments = Vec::new();
     let mut offset = 0u64;
     let mut total_compressed = 0u64;
@@ -1237,7 +1235,7 @@ fn compress_file_into_segments(
         let compressed = loop {
             file.seek(SeekFrom::Start(offset))
                 .map_err(|e| BuildError::Transient(format!("could not seek bundle: {e}")))?;
-            let frame = compress_stream_range(&mut file, take, &mut buf)?;
+            let frame = compress_stream_range(&mut file, take)?;
             if frame.len() <= max_compressed || take <= 1024 {
                 break frame;
             }
@@ -1267,29 +1265,9 @@ fn compress_file_into_segments(
     })
 }
 
-fn compress_stream_range(
-    file: &mut File,
-    mut remaining: usize,
-    buf: &mut [u8],
-) -> Result<Vec<u8>, BuildError> {
-    let mut encoder = zstd::stream::write::Encoder::new(Vec::new(), SEGMENT_ZSTD_LEVEL)
-        .map_err(|e| BuildError::Transient(format!("could not start zstd encoder: {e}")))?;
-    while remaining > 0 {
-        let to_read = remaining.min(buf.len());
-        let n = file
-            .read(&mut buf[..to_read])
-            .map_err(|e| BuildError::Transient(format!("could not read bundle: {e}")))?;
-        if n == 0 {
-            break;
-        }
-        encoder
-            .write_all(&buf[..n])
-            .map_err(|e| BuildError::Transient(format!("could not compress segment: {e}")))?;
-        remaining -= n;
-    }
-    encoder
-        .finish()
-        .map_err(|e| BuildError::Transient(format!("could not finish zstd segment: {e}")))
+fn compress_stream_range(file: &mut File, remaining: usize) -> Result<Vec<u8>, BuildError> {
+    crate::stream_bytes::compress(file, remaining as u64)
+        .map_err(|e| BuildError::Transient(format!("could not compress stream: {e}")))
 }
 
 enum UnpushedScan {

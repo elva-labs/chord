@@ -445,6 +445,7 @@ impl Inner {
                 }
                 inner.note_sessions_for_snapshots(&engine, &pass.rows, now);
                 drop(writing);
+                inner.upload_conversations();
                 if stamped {
                     if let Some(runner) = runner {
                         runner.wake();

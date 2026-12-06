@@ -533,7 +533,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
     asksBeforeStart: false,
     coldAfterMinutes: 58,
     startedColdAfterMinutes: 4,
-    carries: false,
+    carries: true,
   };
   const CODEX_CAPS: HarnessCaps = {
     ...CAPS,

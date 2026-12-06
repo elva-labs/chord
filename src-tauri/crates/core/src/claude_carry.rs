@@ -62,8 +62,7 @@ impl Carry for ClaudeCode {
         let binary = self
             .detect(ctx.vars)
             .ok_or_else(|| Error::Unavailable("Claude Code is not installed".into()))?;
-        crate::setup::version_of(&binary, ctx.account_dir, ctx.vars)
-            .map(Version::new)
+        cached_version(&binary, ctx)
             .ok_or_else(|| Error::Unavailable("Claude Code's version could not be read".into()))
     }
 
@@ -82,7 +81,7 @@ impl Carry for ClaudeCode {
         let folder = conversation.data()["folder"].as_str().unwrap();
         let base = RelativePath::new(format!("projects/{folder}/{id}"))?;
         match std::fs::symlink_metadata(base.join_under(ctx.account_dir)) {
-            Ok(_) => collect(ctx.account_dir, &base, 0, &mut entries)?,
+            Ok(_) => collect(ctx.account_dir, &base, 0, &mut entries, &mut 0)?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(Error::io("could not list conversation files", e)),
         }
@@ -113,17 +112,57 @@ impl Carry for ClaudeCode {
     }
 }
 
+struct CachedVersion {
+    modified: Option<std::time::SystemTime>,
+    length: u64,
+    read_at: std::time::Instant,
+    version: Option<Version>,
+}
+
+fn cached_version(binary: &Path, ctx: &CarryCtx) -> Option<Version> {
+    use std::collections::BTreeMap;
+    use std::sync::{Mutex, OnceLock};
+    use std::time::{Duration, Instant};
+    static CACHE: OnceLock<Mutex<BTreeMap<std::path::PathBuf, CachedVersion>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(Mutex::default);
+    let meta = std::fs::metadata(binary).ok()?;
+    let mut held = cache.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(cached) = held.get(binary).filter(|c| {
+        c.modified == meta.modified().ok()
+            && c.length == meta.len()
+            && c.read_at.elapsed() < Duration::from_secs(180)
+    }) {
+        return cached.version.clone();
+    }
+    let version = crate::setup::version_of(binary, ctx.account_dir, ctx.vars).map(Version::new);
+    held.insert(
+        binary.to_path_buf(),
+        CachedVersion {
+            modified: meta.modified().ok(),
+            length: meta.len(),
+            read_at: Instant::now(),
+            version: version.clone(),
+        },
+    );
+    version
+}
+
 fn collect(
     root: &Path,
     path: &RelativePath,
     depth: usize,
     entries: &mut Vec<Entry>,
+    scanned: &mut usize,
 ) -> Result<(), Error> {
     if depth > 64 || entries.len() >= MAX_FILES {
         return Err(Error::Failed("Too many conversation files".into()));
     }
     let _directory = crate::carry::open_directory_under(root, path)?;
     for child in std::fs::read_dir(path.join_under(root)).map_err(|e| Error::io(path, e))? {
+        *scanned += 1;
+        if *scanned > MAX_FILES {
+            return Err(Error::Failed("Too many conversation files".into()));
+        }
         let child = child.map_err(|e| Error::io(path, e))?;
         let name = child
             .file_name()
@@ -133,7 +172,7 @@ fn collect(
         let meta = std::fs::symlink_metadata(relative.join_under(root))
             .map_err(|e| Error::io(&relative, e))?;
         if meta.is_dir() {
-            collect(root, &relative, depth + 1, entries)?;
+            collect(root, &relative, depth + 1, entries, scanned)?;
         } else {
             open_regular_under(root, &relative)?;
             if entries.len() >= MAX_FILES {
