@@ -2538,6 +2538,157 @@ export interface ElsewhereSession {
   notes: ElsewhereNotes;
 }
 
+/** Where continued work goes: this checkout, or a new worktree named for
+    the branch. */
+export type ContinueDestination = "checkout" | "worktree";
+
+/** What becomes of the session's branch here. */
+export type ContinueReuse =
+  | { how: "create" }
+  | { how: "same" }
+  | { how: "forward"; from: string }
+  | { how: "beside"; wanted: string }
+  | { how: "detached" };
+
+export type CarryPlatform = "macos" | "linux" | "windows" | "unknown";
+
+/** One check of another machine's session, each saying what continuing
+    does about it. */
+export type ContinueCheck =
+  | { kind: "runningThere"; since: number | null }
+  | { kind: "cutOff"; at: number | null; workAt: number | null }
+  | { kind: "newerThere"; since: number; workAt: number | null }
+  | { kind: "noProject" }
+  | { kind: "noHarness"; harness: string | null }
+  | { kind: "cannotCarry"; harness: string }
+  | { kind: "noAccount"; account: string }
+  | { kind: "noConversation" }
+  | { kind: "version"; from: string; here: string }
+  | { kind: "acrossSystems"; from: CarryPlatform; to: CarryPlatform }
+  | {
+      kind: "workGoes";
+      into: ContinueDestination;
+      folder: string;
+      branch: string | null;
+      reuse: ContinueReuse;
+    }
+  | { kind: "keepsChanges" }
+  | { kind: "checkoutBusy" }
+  | { kind: "leftOut"; files: LeftOutFile[]; more: number }
+  | { kind: "workNotCarried"; why: ContinueNotCarried }
+  | { kind: "noCommit" };
+
+/** Why the session's work is not in the account to carry. */
+export type ContinueNotCarried = "tooLarge" | "heldBack" | "removed" | "none";
+
+/** A check, how much it weighs and what the card says of it: `info`
+    says what continuing does, `warn` lets it go ahead ("Continue
+    anyway"), `refuse` stops it until dealt with. */
+export type ContinueCheckLine = ContinueCheck & {
+  level: "info" | "warn" | "refuse";
+  text: string;
+};
+
+/** One place the work can go, as read now. */
+export interface ContinuePlace {
+  into: ContinueDestination;
+  folder: string;
+  branch: string | null;
+  reuse: ContinueReuse;
+  /** The checkout has changes of its own. */
+  changesHere: boolean;
+  /** A session here is in a turn in it. */
+  busy: boolean;
+}
+
+/** The checks of another machine's session, for its card. */
+export interface ContinueChecks {
+  token: string;
+  machineId: string;
+  machine: string | null;
+  harness: string | null;
+  harnessAccount: string | null;
+  /** The project's folder here, when this machine has it open. */
+  project: string | null;
+  /** Where the work goes: the place asked for, or this checkout when it
+      is clean and idle and a new worktree otherwise. */
+  into: ContinueDestination | null;
+  places: ContinuePlace[];
+  lines: ContinueCheckLine[];
+  /** Nothing refuses. */
+  canContinue: boolean;
+  /** A warning stands. */
+  warned: boolean;
+}
+
+/** What the window chose on the card. */
+export interface ContinueChoice {
+  token: string;
+  /** The project folders the window has open. */
+  folders: string[];
+  /** Where the work goes; null for where the checks put it. */
+  into: ContinueDestination | null;
+  /** Another harness account to continue under, by the name the user
+      gave it. */
+  account: string | null;
+}
+
+export type ContinueStep = "conversation" | "commits" | "files" | "placing" | "home";
+
+/** One line of continuing's progress. `fetching` is a fetch from the
+    project's remote, which may ask for a key. */
+export interface ContinueProgress {
+  token: string;
+  step: ContinueStep;
+  state: "started" | "fetching" | "done" | "failed" | "cancelled" | "undoing" | "undone";
+  /** What the step holds once done: bytes of conversation, commits not
+      pushed, files not committed. */
+  count: number | null;
+  /** The remote fetched from. */
+  remote: string | null;
+}
+
+/** The session continued here: what resuming it needs. */
+export interface Continued {
+  token: string;
+  harness: string;
+  harnessAccount: string | null;
+  /** The placed conversation: `conversation` is the harness's value to
+      keep for the session, `session` the id to resume. */
+  placed: { conversation: unknown; session: string; receipt: unknown };
+  /** The folder the session resumes in. */
+  folder: string;
+  /** The project's folder here. */
+  project: string;
+  /** The checkout the work is in, and whether it is a new worktree. */
+  checkout: string;
+  worktree: boolean;
+  branch: string | null;
+  head: string | null;
+  /** The branch this checkout's own changes were kept on. */
+  kept: string | null;
+  machineId: string;
+  machine: string | null;
+  unpushed: number;
+  changed: number;
+  /** When the work was taken there, in milliseconds. */
+  workAt: number | null;
+  leftOut: LeftOutFile[];
+  leftOutMore: number;
+  /** The work was not in the account; it went on from the branch tip. */
+  workNotCarried: ContinueNotCarried | null;
+  fromPlatform: CarryPlatform;
+  projectRootThere: string | null;
+}
+
+/** How continuing ended. `left` names what could not be undone. */
+export type ContinueOutcome =
+  | ({ outcome: "continued" } & Continued)
+  | { outcome: "refused"; lines: ContinueCheckLine[] }
+  | { outcome: "failed"; step: ContinueStep; reason: string; left: string | null }
+  | { outcome: "cancelled"; step: ContinueStep; left: string | null }
+  | { outcome: "moved"; machineId: string; machine: string | null; left: string | null };
+
 /** One session this window holds, as the core is told of it so it can
     write the sessions of projects that sync to the account. */
 export interface SessionHereRow {
@@ -3482,6 +3633,25 @@ export interface Core {
   /** The briefing a fresh session goes on from for another machine's
       session, from its notes as they reached the account. */
   accountElsewhereBriefing(token: string): Promise<string>;
+  /** The checks of another machine's session, read against the project
+      `folders` the window has open, with the work going `into` the
+      place asked for and under the harness `account` named, when given. */
+  accountContinueChecks(
+    token: string,
+    folders: string[],
+    into: ContinueDestination | null,
+    account: string | null,
+  ): Promise<ContinueChecks>;
+  /** Continues another machine's session here, telling each step on
+      `onAccountContinueProgress`. A step that fails or is cancelled
+      undoes what it did. */
+  accountContinue(choice: ContinueChoice): Promise<ContinueOutcome>;
+  /** Cancels continuing the session `token` before its next step. */
+  accountContinueCancel(token: string): Promise<void>;
+  onAccountContinueProgress(handler: (progress: ContinueProgress) => void): Promise<() => void>;
+  /** Says the session continued here has resumed, so its placing is kept
+      for good. */
+  accountContinueResumed(token: string): Promise<void>;
   /** Answers the joining choice: `side` for the single records, and what
       to keep of each clash, both kept for one left out. */
   accountChoose(side: "account" | "thisMachine", kept: AccountKept[]): Promise<AccountOverview>;
@@ -4171,6 +4341,14 @@ const tauriCore: Core = {
   accountSessionsHere: (rows) => invoke<void>("account_sessions_here", { rows }),
   accountSessionsGone: (tokens) => invoke<void>("account_sessions_gone", { tokens }),
   accountElsewhereBriefing: (token) => invoke<string>("account_elsewhere_briefing", { token }),
+  accountContinueChecks: (token, folders, into, account) =>
+    invoke<ContinueChecks>("account_continue_checks", { token, folders, into, account }),
+  accountContinue: (choice) => invoke<ContinueOutcome>("account_continue", { choice }),
+  accountContinueCancel: (token) => invoke<void>("account_continue_cancel", { token }),
+  async onAccountContinueProgress(handler) {
+    return listen<ContinueProgress>("account_continue_progress", (event) => handler(event.payload));
+  },
+  accountContinueResumed: (token) => invoke<void>("account_continue_resumed", { token }),
   accountProjectSync: (identity, name, on) =>
     invoke<AccountOverview>("account_project_sync", { identity, name, on }),
   accountProjectNever: (identity, never) =>
@@ -4752,6 +4930,17 @@ const detachedCore: Core = {
   async accountElsewhereBriefing() {
     throw new Error("no core");
   },
+  async accountContinueChecks() {
+    throw new Error("no core");
+  },
+  async accountContinue() {
+    throw new Error("no core");
+  },
+  async accountContinueCancel() {},
+  async onAccountContinueProgress() {
+    return () => {};
+  },
+  async accountContinueResumed() {},
   async accountProjectSync() {
     throw new Error("no core");
   },
