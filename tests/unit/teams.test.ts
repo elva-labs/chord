@@ -58,6 +58,7 @@ import {
 
 const ship: Team = {
   name: "Ship with checks",
+  build: "Builder",
   members: [{ agent: "Planner" }, { agent: "Builder" }, { agent: "Reviewer" }],
   gates: [
     { who: "Planner", when: "plan" },
@@ -113,10 +114,18 @@ describe("the teams in use", () => {
     expect(teamByName("Other")).toBeUndefined();
   });
 
-  it("say how many gates and agents", () => {
-    expect(teamSummary(ship)).toBe("2 gates · 3 agents");
-    expect(teamSummary({ name: "One", members: [{ agent: "A" }], gates: [{ who: "A", when: "plan" }] })).toBe(
-      "1 gate · 1 agent",
+  it("say who plans, who builds and how many gates", () => {
+    expect(teamSummary(ship)).toBe("Lead plans · Builder builds · 2 gates");
+    expect(
+      teamSummary({
+        name: "One",
+        plan: "Architect",
+        members: [{ agent: "Architect" }, { agent: "A" }],
+        gates: [{ who: "A", when: "plan" }],
+      }),
+    ).toBe("Architect plans · Lead builds · 1 gate");
+    expect(teamSummary({ name: "Solo", members: [{ agent: "Reviewer" }], gates: [] })).toBe(
+      "Lead plans · Lead builds · 0 gates",
     );
   });
 });
@@ -132,7 +141,7 @@ describe("a team kept", () => {
   });
 
   it("replaces the one edited in its place, keeping what the window does not know", async () => {
-    const odd = { ...ship, startOnly: true, later: 1 } as Team;
+    const odd = { ...ship, lead: { agent: "Lead" }, later: 1 } as Team;
     inUse[""] = [odd, { name: "B", members: [{ agent: "X" }], gates: [] }];
     await loadTeams();
     const draft = JSON.parse(JSON.stringify(odd)) as Team;
@@ -141,7 +150,7 @@ describe("a team kept", () => {
     expect(await saveTeam(draft, "Ship with checks")).toEqual([]);
     const kept = (sent[0] as { teams: Team[] }).teams;
     expect(kept.map((team) => team.name)).toEqual(["Ship", "B"]);
-    expect(kept[0]).toMatchObject({ startOnly: true, later: 1, gates: [{ who: "Planner", when: "plan" }] });
+    expect(kept[0]).toMatchObject({ lead: { agent: "Lead" }, later: 1, gates: [{ who: "Planner", when: "plan" }] });
   });
 
   it("is removed by name", async () => {

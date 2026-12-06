@@ -13,6 +13,7 @@ function calls(page: Page): Promise<Call[]> {
 
 const SHIP = {
   name: "Ship with checks",
+  build: "Developer",
   members: [{ agent: "Researcher" }, { agent: "Developer" }, { agent: "Reviewer" }],
   gates: [
     { who: "Researcher", when: "plan" },
@@ -40,7 +41,7 @@ test("lists the teams under the agents, and a team picked starts the session aga
   // The teams show whole under their heading, past the agents cut short.
   await expect(page.getByTestId("agent-menu-section")).toHaveText("Teams");
   const team = page.getByTestId("agent-option").filter({ hasText: "Ship with checks" });
-  await expect(team).toContainText("2 gates · 3 agents");
+  await expect(team).toContainText("Lead plans · Developer builds · 2 gates");
 
   await team.click();
   await expect(chip(page, "agent")).toHaveText("Ship with checks");
@@ -100,11 +101,11 @@ test("keeps the team for the run once something is said", async ({ page }) => {
   expect((await starts(page)).at(-1)?.options).toMatchObject({ team: "Ship with checks", again: true });
 });
 
-test("a team that does not start only leads without reading only", async ({ page }) => {
-  await open(page, [SHIP, { ...SHIP, name: "Quick fix", gates: [], startOnly: false }]);
-  await page.getByTestId("agent-option").filter({ hasText: "Quick fix" }).click();
-  await expect(chip(page, "agent")).toHaveText("Quick fix");
-  await expect.poll(async () => (await starts(page)).at(-1)?.options).toMatchObject({ team: "Quick fix" });
+test("a team with no builder leads without reading only", async ({ page }) => {
+  await open(page, [SHIP, { ...SHIP, name: "Solo", build: undefined, gates: [] }]);
+  await page.getByTestId("agent-option").filter({ hasText: "Solo" }).click();
+  await expect(chip(page, "agent")).toHaveText("Solo");
+  await expect.poll(async () => (await starts(page)).at(-1)?.options).toMatchObject({ team: "Solo" });
   // Nothing about the mode differs from the default, so no mode chip shows.
   await expect(chip(page, "mode")).toHaveCount(0);
   expect((await starts(page)).at(-1)?.options?.readsOnly).toBeFalsy();
