@@ -122,6 +122,8 @@ const B = "/home/ada/dev/two";
 
 const killed: string[] = [];
 const tabsClosed: unknown[] = [];
+/** The tokens the account was told left the list for good. */
+const gone: string[] = [];
 let historyReads = 0;
 /** The projects each batched reading was asked for. */
 const manyCalls: string[][] = [];
@@ -166,6 +168,9 @@ vi.mock("$lib/core", () => ({
       if (spawnsFailing > 0 && spawnsFailing--) throw new Error("the agent would not start");
       if (options.profile === "gone") throw new Error('there is no Codex profile "gone" in /home/.codex');
       return { ptyId: `pty-${spawned.length}`, sessionId: options.session ?? `sid-${spawned.length}` };
+    },
+    accountSessionsGone: async (tokens: string[]) => {
+      gone.push(...tokens);
     },
     kill: async (id: string) => {
       killed.push(id);
@@ -228,6 +233,7 @@ beforeEach(() => {
   resetZoom();
   killed.length = 0;
   tabsClosed.length = 0;
+  gone.length = 0;
   historyReads = 0;
   manyCalls.length = 0;
   holds = {};
@@ -3570,6 +3576,8 @@ describe("following a workflow", () => {
     ]);
     expect(JSON.parse(localStorage.getItem("chord.workflows")!)).not.toHaveProperty("gone");
     expect(Object.keys(JSON.parse(localStorage.getItem("chord.tokens")!)).sort()).toEqual(["elsewhere", "here"]);
+    // Off the list for good, their sessions leave the account.
+    expect([...gone].sort()).toEqual(["token-gone", "token-plain"]);
   });
 
   it("lets go of nothing kept while one source of history cannot be read", async () => {

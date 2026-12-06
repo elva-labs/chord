@@ -372,7 +372,7 @@ function putAway(key: string) {
   if (id !== null && (mode !== null || unknown)) keepMode(id, mode, mode !== null);
   close(key);
   if (id === null) return;
-  disown(project, id);
+  disown(project, id, false);
   if (owner === null) return;
   const entry = remembered(owner, id);
   if (entry === null) return;

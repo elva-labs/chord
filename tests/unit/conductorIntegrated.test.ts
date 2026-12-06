@@ -105,6 +105,7 @@ beforeEach(async () => {
     kill: async () => {},
     write: async () => {},
     setWindowTitle: async () => {},
+    accountSessionsGone: async () => {},
   };
   stop = await listenIntegrated();
   unwatch = watchStops();

@@ -57,8 +57,19 @@
   import { sizeOf } from "$lib/zoom.svelte";
   import { chats, isChat, isChatsFolder } from "$lib/chats.svelte";
   import Icon from "$lib/components/conversation/Icon.svelte";
+  import ElsewhereCard from "$lib/components/ElsewhereCard.svelte";
+  import MachineTag from "$lib/components/MachineTag.svelte";
+  import { closeElsewhereIfMoved, elsewhereName, openElsewhere } from "$lib/elsewhere.svelte";
 
   let current = $derived(activeSession());
+  /** Another machine's session picked in the sessions pane, shown in the
+      conversation's place until a session or project of this machine is. */
+  let away = $derived(openElsewhere());
+  $effect(() => {
+    void sessions.active;
+    void workspace.active;
+    untrack(closeElsewhereIfMoved);
+  });
   let blocked = $derived(unavailableReason());
   /** What the empty state of a project with no session says, for the line
       a screen reader hears. */
@@ -96,7 +107,9 @@
 
   // An integrated session's header names it, as a chat's does.
   let title = $derived(
-    current === null
+    away !== null
+      ? elsewhereName(away.session)
+      : current === null
       ? "Agent"
       : chat
         ? (rowName(current) ?? "New chat")
@@ -108,7 +121,15 @@
   /** The model a terminal session runs on, by its full display name: the
       header is the only place a terminal session says it, a chat's aside.
       A conversation says its model on the composer. */
-  let model = $derived(current === null || integrated || chat ? null : sessionModelName(current));
+  let model = $derived(
+    away !== null
+      ? away.session.harness === null
+        ? null
+        : harnessLabel(away.session.harness)
+      : current === null || integrated || chat
+        ? null
+        : sessionModelName(current),
+  );
 
   /** The workflow the session on screen is part of, and its place in it. */
   let tag = $derived(current === null ? null : workflowTag(current));
@@ -205,6 +226,11 @@
   {/if}
 {/snippet}
 
+<!-- The machine another machine's session is on, beside its name. -->
+{#snippet awayTag()}
+  {#if away !== null && away.session.machine !== null}<MachineTag name={away.session.machine} testid="elsewhere-machine" />{/if}
+{/snippet}
+
 {#snippet chatMark()}
   <span data-testid="chat-mark"><Icon name="chat" size={13} /></span>
 {/snippet}
@@ -214,7 +240,7 @@
   {title}
   meta={model ?? undefined}
   mark={chat ? chatMark : undefined}
-  head={tag !== null ? head : undefined}
+  head={away !== null ? awayTag : tag !== null ? head : undefined}
 >
   <div class="wrap" bind:this={wrap}>
     <!-- Stands ahead of the empty state, so a screen reader hears it come. -->
@@ -271,7 +297,9 @@
       {/if}
     {/each}
 
-    {#if blocked !== null}
+    {#if away !== null}
+      <ElsewhereCard session={away.session} project={away.project} />
+    {:else if blocked !== null}
       <div class="overlay" data-testid="agent-status">
         <p class="message">{blocked}</p>
         {#if harnesses.availability === "missing"}

@@ -389,6 +389,13 @@ async function installFakeCore(page: Page, options: FakeOptions = {}) {
         setSelection: async () => {},
         onOpenSettings: async () => () => {},
         onRemoteClosed: async () => () => {},
+        // The account hears of the window's sessions and of the ones that
+        // leave the list for good, whose tokens are kept in `__sessionsGone`.
+        accountSessionsHere: async () => {},
+        accountSessionsGone: async (tokens: string[]) => {
+          const w = window as unknown as { __sessionsGone?: string[] };
+          (w.__sessionsGone ??= []).push(...tokens);
+        },
         remoteHosts: async () => ({ configured: [], saved: [] }),
         sessionTitle: async (_agent: string, id: string) =>
           fake.codexTitles[id] ?? null,
@@ -1379,11 +1386,16 @@ test.describe("working, and waiting for you", () => {
     await expect(row.getByTestId("archive-past")).toHaveCount(0);
     await row.getByTestId("close-session").click();
     await expect(rows(page)).toHaveCount(before - 1);
+    // Closed, it can be resumed from Earlier, so it stays on the account.
+    const gone = () => page.evaluate(() => (window as unknown as { __sessionsGone?: string[] }).__sessionsGone ?? []);
+    expect(await gone()).toEqual([]);
     await expect(page.getByTestId("past-session")).toHaveText(/the one/);
     await page.getByTestId("past-session").hover();
     await page.getByTestId("archive-past").click();
     await expect(page.getByTestId("past-session")).toHaveCount(0);
     await expect(page.getByTestId("earlier-fold")).toHaveText("Earlier · 1");
+    // Archived, it leaves the account.
+    await expect.poll(gone).toEqual([expect.stringMatching(/.+/)]);
   });
 
   test("does not mark the session you are looking at", async ({ page }) => {

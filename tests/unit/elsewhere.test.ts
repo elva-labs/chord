@@ -1,0 +1,264 @@
+import { describe, expect, it } from "vitest";
+import type { ElsewhereSession, WorkState } from "$lib/core";
+import {
+  agoWords,
+  awayWords,
+  goOnOff,
+  stillRunningWords,
+  closeElsewhereIfMoved,
+  composerWords,
+  elsewhere,
+  elsewhereName,
+  kicker,
+  opensByItself,
+  rowParts,
+  showElsewhere,
+  unpushedThere,
+  workLines,
+} from "$lib/elsewhere.svelte";
+import { sessions } from "$lib/sessions.svelte";
+import { workspace } from "$lib/workspace.svelte";
+
+const NOW = Date.UTC(2026, 11, 6, 12, 0, 0);
+
+function work(fields: Partial<WorkState> = {}): WorkState {
+  return {
+    branch: "feat/list",
+    head: "0123456789abcdef",
+    upstream: "fedcba9876543210",
+    remote: true,
+    fetched: true,
+    unavailable: false,
+    unpushed: 0,
+    changed: { count: 0, files: [] },
+    ...fields,
+  };
+}
+
+function one(fields: Partial<ElsewhereSession> = {}): ElsewhereSession {
+  return {
+    token: "t1",
+    project: "p1",
+    title: "Fix the sync",
+    harness: "claude",
+    harnessAccount: null,
+    started: NOW - 3 * 3_600_000,
+    lastTurn: NOW - 40 * 60_000,
+    machineId: "d2",
+    machine: "Mac mini",
+    turn: "idle",
+    turnAt: null,
+    work: null,
+    workAt: null,
+    worktree: null,
+    notes: { brief: null, notes: [], items: [] },
+    ...fields,
+  };
+}
+
+const files = (...paths: string[]) => ({
+  count: paths.length,
+  files: paths.map((path) => ({ path, mark: "changed" as const })),
+});
+
+describe("rows of other machines' sessions", () => {
+  it("say a running turn first and keep at most two parts", () => {
+    const parts = rowParts(
+      one({
+        turn: "running",
+        work: work({ unpushed: 2, changed: files("a.ts") }),
+      }),
+    );
+    expect(parts).toEqual([
+      { text: "Running there", tone: "live" },
+      { text: "1 not committed", tone: "warm" },
+    ]);
+  });
+
+  it("say a cut-off turn and the commits not pushed", () => {
+    expect(
+      rowParts(one({ turn: "cutOff", work: work({ unpushed: 3 }) })),
+    ).toEqual([
+      { text: "Cut off mid-turn", tone: "warm" },
+      { text: "3 not pushed", tone: "warm" },
+    ]);
+  });
+
+  it("say all pushed, or that no work state reached the account yet", () => {
+    expect(rowParts(one({ work: work() }))).toEqual([
+      { text: "All pushed", tone: null },
+    ]);
+    expect(rowParts(one())).toEqual([
+      { text: "No work state yet", tone: null },
+    ]);
+  });
+
+  it("open the fold by itself only while one runs or has work not pushed", () => {
+    expect(opensByItself([one(), one({ work: work() })])).toBe(false);
+    expect(opensByItself([one(), one({ turn: "running" })])).toBe(true);
+    expect(opensByItself([one({ work: work({ changed: files("x") }) })])).toBe(
+      true,
+    );
+    expect(unpushedThere(one({ work: work({ unpushed: 1 }) }))).toBe(true);
+  });
+
+  it("name an untitled session as such", () => {
+    expect(elsewhereName(one({ title: "  " }))).toBe("Untitled session");
+    expect(elsewhereName(one({ title: null }))).toBe("Untitled session");
+  });
+});
+
+describe("the card of another machine's session", () => {
+  it("says where it is and how its turn stands", () => {
+    expect(kicker(one({ turn: "running" }), NOW)).toBe(
+      "Running on Mac mini now",
+    );
+    expect(kicker(one(), NOW)).toBe("On Mac mini · last turn 40 minutes ago");
+    expect(
+      kicker(one({ machine: null, lastTurn: null, started: null }), NOW),
+    ).toBe("On another machine");
+    expect(kicker(one({ turn: "cutOff", turnAt: null }), NOW)).toBe(
+      "On Mac mini · cut off",
+    );
+  });
+
+  it("says how long ago in minutes, hours or days", () => {
+    expect(agoWords(NOW - 20_000, NOW)).toBe("just now");
+    expect(agoWords(NOW - 60_000, NOW)).toBe("1 minute ago");
+    expect(agoWords(NOW - 2 * 3_600_000, NOW)).toBe("2 hours ago");
+    expect(agoWords(NOW - 3 * 86_400_000, NOW)).toBe("3 days ago");
+  });
+
+  it("has its composer say where it runs or that it continues here", () => {
+    expect(composerWords(one({ turn: "running" }))).toBe("Running on Mac mini");
+    expect(composerWords(one())).toBe("Continue to write here");
+  });
+
+  it("tells commits not pushed and files not committed on lines of their own", () => {
+    const lines = workLines(
+      work({
+        unpushed: 2,
+        changed: files("src/a.ts", "src/b.ts", "c.ts", "d.ts"),
+      }),
+    );
+    expect(lines).toEqual([
+      {
+        icon: "branch",
+        text: "Branch feat/list, 2 commits not pushed",
+        tip: "At 0123456.",
+      },
+      {
+        icon: "files",
+        text: "4 files not committed",
+        tip: "src/a.ts, src/b.ts, c.ts and 1 more.",
+      },
+    ]);
+  });
+
+  it("tells a branch with no upstream and a detached commit", () => {
+    expect(workLines(work({ unpushed: 1, upstream: null }))[0].tip).toBe(
+      "At 0123456. It has no upstream.",
+    );
+    expect(
+      workLines(work({ branch: null, changed: files("a.ts", "b.ts") })),
+    ).toEqual([
+      {
+        icon: "files",
+        text: "A detached commit, 2 files not committed",
+        tip: "Everything is pushed but these: a.ts and b.ts.",
+      },
+    ]);
+  });
+
+  it("tells all pushed when nothing is left", () => {
+    expect(workLines(work())).toEqual([
+      {
+        icon: "ok",
+        text: "Branch feat/list, all pushed",
+        tip: "At 0123456. Nothing is left to commit.",
+      },
+    ]);
+  });
+
+  it("gives way once the session or project in front changes", () => {
+    workspace.active = "/p";
+    sessions.active = null;
+    showElsewhere("t1");
+    closeElsewhereIfMoved();
+    expect(elsewhere.open).toBe("t1");
+    workspace.active = "/q";
+    closeElsewhereIfMoved();
+    expect(elsewhere.open).toBeNull();
+    expect(elsewhere.at).toBeNull();
+  });
+
+  it("tells a branch before its first commit and a repository with no remote", () => {
+    expect(workLines(work({ head: null, branch: "main" }))[0].text).toBe(
+      "Branch main, no commits yet",
+    );
+    expect(
+      workLines(work({ remote: false, changed: files("a.ts") })).map(
+        (line) => line.text,
+      ),
+    ).toEqual(["Branch feat/list, no remote", "1 file not committed"]);
+    expect(rowParts(one({ work: work({ remote: false }) }))).toEqual([
+      { text: "No remote", tone: null },
+    ]);
+  });
+
+  it("reads the core's cap on commits not pushed as more", () => {
+    expect(workLines(work({ unpushed: 999 }))[0].text).toBe(
+      "Branch feat/list, 999+ commits not pushed",
+    );
+    expect(rowParts(one({ work: work({ unpushed: 999 }) }))[0].text).toBe(
+      "999+ not pushed",
+    );
+  });
+
+  it("turns going on from its notes off when it kept none", () => {
+    expect(goOnOff(one())).toBe("It kept no notes");
+    const briefOnly = one({
+      notes: { brief: { text: "b", at: 1 }, notes: [], items: [] },
+    });
+    expect(goOnOff(briefOnly)).toBeNull();
+  });
+
+  it("asks first while it runs there, and says whose session the changes pane stands for", () => {
+    expect(stillRunningWords(one({ turn: "running" }))).toBe(
+      "It's still running on Mac mini. Start here anyway?",
+    );
+    expect(awayWords(one({ work: work() }))).toBe(
+      "This is Mac mini's session. Its work is on the card.",
+    );
+    expect(awayWords(one({ machine: null, work: work() }))).toBe(
+      "This is another machine's session. Its work is on the card.",
+    );
+  });
+
+  it("never says all pushed when git failed there, and says when nothing was fetched", () => {
+    const failed = work({ unavailable: true });
+    expect(workLines(failed).map((line) => line.text)).toEqual([
+      "Work state unavailable",
+    ]);
+    expect(rowParts(one({ work: failed }))).toEqual([
+      { text: "Work state unavailable", tone: null },
+    ]);
+    expect(
+      unpushedThere(one({ work: work({ unavailable: true, unpushed: 3 }) })),
+    ).toBe(false);
+    const unfetched = work({ fetched: false });
+    expect(workLines(unfetched)[0].text).toBe("Branch feat/list, not fetched");
+    expect(rowParts(one({ work: unfetched }))).toEqual([
+      { text: "Not fetched", tone: null },
+    ]);
+  });
+
+  it("says the work is not known when no work state reached here", () => {
+    expect(awayWords(one({ work: null }))).toBe(
+      "This is Mac mini's session. Its work is not known here yet.",
+    );
+    expect(awayWords(one({ work: work() }))).toBe(
+      "This is Mac mini's session. Its work is on the card.",
+    );
+  });
+});

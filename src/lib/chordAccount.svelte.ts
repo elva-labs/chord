@@ -74,6 +74,7 @@ function signedOut(): AccountOverview {
     kept: [],
     offeredPlugins: [],
     projects: [],
+    elsewhere: [],
     switches: { look: true, agentsAndPreferences: true, sessions: true },
     signedOutEverywhere: null,
     pages: ACCOUNT_PAGES,
@@ -271,7 +272,11 @@ export const PART_NAMES: Record<AccountSyncPart, string> = {
 };
 
 export const PROJECT_SYNC_TIP =
-  "Sessions, notes, conversations and work in progress, encrypted. On for this project on every machine.";
+  "Sessions, notes, conversations and work in progress, encrypted. On for this project on every machine. Switching it off removes its sessions from the account.";
+
+/** What switching a project off does to what it synced, under the
+    projects' switches. */
+export const PROJECT_OFF_LINE = "Switching a project off removes its sessions from the account.";
 
 export interface ProjectSyncWhyCopy {
   line: string;

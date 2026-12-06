@@ -2780,6 +2780,33 @@ async fn account_project_sync(
 }
 
 #[tauri::command]
+async fn account_sessions_here(
+    core: State<'_, Arc<Core>>,
+    rows: Vec<chord_core::account_here::SessionRow>,
+) -> Result<(), String> {
+    let core = Arc::clone(&core);
+    blocking(move || core.account()?.sessions_here(rows)).await
+}
+
+#[tauri::command]
+async fn account_sessions_gone(
+    core: State<'_, Arc<Core>>,
+    tokens: Vec<String>,
+) -> Result<(), String> {
+    let core = Arc::clone(&core);
+    blocking(move || core.account()?.sessions_gone(tokens)).await
+}
+
+#[tauri::command]
+async fn account_elsewhere_briefing(
+    core: State<'_, Arc<Core>>,
+    token: String,
+) -> Result<String, String> {
+    let core = Arc::clone(&core);
+    blocking(move || core.account()?.elsewhere_briefing(&token)).await
+}
+
+#[tauri::command]
 async fn account_choose(
     core: State<'_, Arc<Core>>,
     side: chord_core::account_here::Side,
@@ -3455,6 +3482,14 @@ pub fn run() {
         .on_window_event(|window, event| {
             leaving::on_window_event(window, event);
             welcome::on_window_event(window, event);
+            // The main window gone holds no sessions.
+            if matches!(event, tauri::WindowEvent::Destroyed) && window.label() == "main" {
+                if let Some(core) = window.app_handle().try_state::<Arc<Core>>() {
+                    if let Ok(account) = core.account() {
+                        account.window_closed();
+                    }
+                }
+            }
             if let tauri::WindowEvent::Focused(true) = event {
                 // The account's changes are read when the window comes
                 // forward.
@@ -3572,6 +3607,9 @@ pub fn run() {
             account_machine_remove,
             account_switch,
             account_project_sync,
+            account_sessions_here,
+            account_sessions_gone,
+            account_elsewhere_briefing,
             account_choose,
             account_approve,
             account_decline,

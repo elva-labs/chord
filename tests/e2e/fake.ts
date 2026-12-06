@@ -959,6 +959,7 @@ export async function installFakeCore(
         kept: [],
         offeredPlugins: [],
         projects: [],
+        elsewhere: [],
         switches: { look: true, agentsAndPreferences: true, sessions: true },
         signedOutEverywhere: null,
         pages: "https://chord.elva.land/",
@@ -2864,6 +2865,26 @@ export async function installFakeCore(
           const held = heldAccount;
           held.set({ ...held.overview, switches: { ...(held.overview.switches as object), [part]: on } });
           return held.overview;
+        },
+        // The sessions told are kept in `__sessionsHere`; the briefing for
+        // going on from another machine's notes is `__elsewhereBriefing`,
+        // or fails with `__elsewhereBriefingFails`.
+        accountSessionsHere: async (rows: unknown[]) => {
+          const w = window as unknown as { __sessionsHere?: unknown[][] };
+          (w.__sessionsHere ??= []).push(rows);
+        },
+        // The tokens of sessions archived or closed for good are kept in
+        // `__sessionsGone`.
+        accountSessionsGone: async (tokens: string[]) => {
+          const w = window as unknown as { __sessionsGone?: string[] };
+          (w.__sessionsGone ??= []).push(...tokens);
+        },
+        accountElsewhereBriefing: async (token: string) => {
+          accountCalls.push(["elsewhereBriefing", token]);
+          const w = window as unknown as { __elsewhereBriefing?: string; __elsewhereBriefingFails?: string | null };
+          const fail = w.__elsewhereBriefingFails;
+          if (fail !== undefined && fail !== null) throw new Error(fail);
+          return w.__elsewhereBriefing ?? `Going on from ${token}.`;
         },
         accountProjectSync: async (
           identity: { remote: string; subpath?: string | null },

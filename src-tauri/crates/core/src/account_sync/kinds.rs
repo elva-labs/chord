@@ -9,7 +9,8 @@
 //! which plugins are on, by plugin id. A named kind has one record per
 //! thing the user names: a saved theme, the style sheet, an agent of the
 //! user's own, a team or a workflow. How each maps onto the machine is in
-//! [`super::items`].
+//! [`super::items`]. The `project`, `session`, `note` and `work` kinds are
+//! kept in the mirror alone and read from there; see [`super::sessions`].
 //!
 //! Everything else stays on the machine: the last choices of model and
 //! mode, the harness accounts, everything kept for a project by its folder
@@ -56,6 +57,12 @@ pub enum Shape {
     Workflow,
     /// A record per synced project, keyed by its normalised remote identity.
     Project,
+    /// A record per session of a project that syncs, by its token.
+    Session,
+    /// A record per session's notes, brief and open items, by its token.
+    Note,
+    /// A record per checkout per machine, by an id drawn from both.
+    Work,
 }
 
 /// A kind of record.
@@ -80,6 +87,19 @@ impl Kind {
                 | Shape::Team
                 | Shape::Workflow
                 | Shape::Project
+                | Shape::Session
+                | Shape::Note
+                | Shape::Work
+        )
+    }
+
+    /// Whether the kind's records are kept in the mirror alone and never
+    /// laid over the machine's settings: what they hold is read from the
+    /// mirror where it is shown.
+    pub fn mirrored(&self) -> bool {
+        matches!(
+            self.shape,
+            Shape::Project | Shape::Session | Shape::Note | Shape::Work
         )
     }
 
@@ -197,10 +217,33 @@ pub const PROJECT: Kind = Kind {
     approval: false,
 };
 
+pub const SESSION: Kind = Kind {
+    kind: "session",
+    part: Part::Sessions,
+    shape: Shape::Session,
+    approval: false,
+};
+
+pub const NOTE: Kind = Kind {
+    kind: "note",
+    part: Part::Sessions,
+    shape: Shape::Note,
+    approval: false,
+};
+
+pub const WORK: Kind = Kind {
+    kind: "work",
+    part: Part::Sessions,
+    shape: Shape::Work,
+    approval: false,
+};
+
 /// Every kind this build syncs. Themes come before the look, so a palette
-/// that names a theme finds it, and agents before teams and workflows.
-pub const KINDS: [Kind; 11] = [
-    THEME, STYLE, LOOK, KEY_CHORDS, PREFS, PLUGINS, HOOKS, AGENT, TEAM, WORKFLOW, PROJECT,
+/// that names a theme finds it, agents before teams and workflows, and
+/// projects before the sessions, notes and work that name them.
+pub const KINDS: [Kind; 14] = [
+    THEME, STYLE, LOOK, KEY_CHORDS, PREFS, PLUGINS, HOOKS, AGENT, TEAM, WORKFLOW, PROJECT, SESSION,
+    NOTE, WORK,
 ];
 
 /// The kind called `kind`, when this build knows it.

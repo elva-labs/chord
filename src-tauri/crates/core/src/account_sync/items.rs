@@ -141,7 +141,7 @@ impl Ids {
 
     /// The record id of the thing of `kind` called `name`.
     pub fn id(&self, kind: &Kind, name: &str) -> String {
-        debug_assert_ne!(kind.shape, Shape::Project);
+        debug_assert!(kind.shape != Shape::Project);
         let name = same_name(kind, name);
         let mut info = Vec::with_capacity(ID_INFO.len() + kind.kind.len() + name.len() + 8);
         info.extend_from_slice(ID_INFO);
@@ -168,7 +168,9 @@ impl Drop for Ids {
 /// settings tell apart draw two ids.
 pub fn same_name(kind: &Kind, name: &str) -> String {
     match kind.shape {
-        Shape::Theme | Shape::Project => name.to_string(),
+        Shape::Theme | Shape::Project | Shape::Session | Shape::Note | Shape::Work => {
+            name.to_string()
+        }
         _ => name.trim().to_ascii_lowercase(),
     }
 }
@@ -195,6 +197,9 @@ pub fn owns(kind: &Kind, field: &str) -> bool {
         Shape::Team => true,
         Shape::Workflow => matches!(field, "name" | "orchestrator" | "steps" | "startOnly"),
         Shape::Project => matches!(field, "identity" | "name" | "sync" | "never"),
+        Shape::Session => SESSION_FIELDS.contains(&field),
+        Shape::Note => NOTE_FIELDS.contains(&field),
+        Shape::Work => WORK_FIELDS.contains(&field),
     }
 }
 
@@ -278,7 +283,7 @@ pub fn items(kind: &Kind, here: &Here, ids: &Ids) -> Option<BTreeMap<String, Fie
                 named(keys_of(serde_json::to_value(workflow).unwrap_or_default()));
             }
         }
-        Shape::Project => return None,
+        Shape::Project | Shape::Session | Shape::Note | Shape::Work => return None,
     }
     Some(items)
 }
@@ -293,6 +298,67 @@ pub fn valid_project_body(id: &str, body: &Body, ids: &Ids) -> bool {
         return false;
     };
     ids.project_id(&identity) == id
+}
+
+/// The fields of a `session` record, as the sessions design names them.
+pub const SESSION_FIELDS: &[&str] = &[
+    "token",
+    "project",
+    "title",
+    "harness",
+    "harness_version",
+    "conversation",
+    "harness_account",
+    "started",
+    "last_turn",
+    "home",
+    "state",
+    "origin",
+    "work",
+    "last_exchanges",
+    "stream",
+    "moved",
+];
+
+/// The fields of a `note` record.
+pub const NOTE_FIELDS: &[&str] = &["project", "brief", "notes", "items"];
+
+/// The fields of a `work` record.
+pub const WORK_FIELDS: &[&str] = &[
+    "device",
+    "project",
+    "worktree",
+    "branch",
+    "head",
+    "upstream",
+    "remote",
+    "fetched",
+    "unavailable",
+    "unpushed",
+    "changed",
+    "snapshot",
+    "since",
+    "kept",
+];
+
+/// Whether a project record id is well formed: 32 lowercase hex digits.
+pub fn is_project_id(id: &str) -> bool {
+    id.len() == 32 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// Whether a record of a kind kept in the mirror alone reads as one: a
+/// `project` record's identity draws its id, and a `session`, `note` or
+/// `work` record names a project by a well formed id.
+pub fn valid_mirrored_body(kind: &Kind, id: &str, body: &Body, ids: &Ids) -> bool {
+    match kind.shape {
+        Shape::Project => valid_project_body(id, body, ids),
+        Shape::Session | Shape::Note | Shape::Work => body
+            .fields
+            .get("project")
+            .and_then(|entry| entry.value.as_str())
+            .is_some_and(is_project_id),
+        _ => false,
+    }
 }
 
 /// Reads a [`ProjectRecord`] from the winning fields of a `project` record.
@@ -350,8 +416,8 @@ pub fn winning(kind: &Kind, id: &str, body: &Body, ids: &Ids) -> Option<Fields> 
         .filter(|(field, entry)| owns(kind, field) && !entry.value.is_null())
         .map(|(field, entry)| (field.clone(), entry.value.clone()))
         .collect();
-    if kind.shape == Shape::Project {
-        if !valid_project_body(id, body, ids) {
+    if kind.mirrored() {
+        if !valid_mirrored_body(kind, id, body, ids) {
             return None;
         }
         return Some(item);
@@ -453,7 +519,7 @@ pub fn lay_checked(
         Ok(Some(Lay::Settings(change)))
     };
     match kind.shape {
-        Shape::Fields(_) | Shape::Project => Ok(None),
+        Shape::Fields(_) | Shape::Project | Shape::Session | Shape::Note | Shape::Work => Ok(None),
         Shape::Hooks => {
             let Some(everywhere) = item.and_then(|item| item.get("everywhere")) else {
                 return Ok(None);

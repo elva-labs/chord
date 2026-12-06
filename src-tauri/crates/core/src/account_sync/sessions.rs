@@ -1,0 +1,740 @@
+//! The `session`, `note` and `work` records: this machine's sessions of
+//! projects that sync written to the account, and the sessions of the
+//! user's other machines read back from the mirror.
+//!
+//! The ids are drawn from the account's keys, so the server learns
+//! neither tokens nor folders: a `session` record's and its `note`
+//! record's from the session's token, which the `session` record carries
+//! inside its body, and a `work` record's, one checkout on one machine,
+//! from the machine and the checkout's folder.
+//!
+//! Nothing is written for a session whose project has no `project` record
+//! with `sync` on, and the records of a project are read back only while
+//! it has. Records that arrive for a project that does not sync are kept
+//! in the mirror, so switching the project on shows them at once. Switching
+//! a project off here deletes this machine's records of it.
+//!
+//! A field is stamped only when its value differs from the one the record
+//! holds, so a pass over sessions that did not change writes nothing.
+//!
+//! Records read back are checked before they are shown: the session's id
+//! is drawn from the token it carries, its state names its own machine,
+//! its work record is of the same project and machine, and its title,
+//! notes, items and changed files are held to [`TITLE_MOST`],
+//! [`NOTES_MOST`], [`ITEMS_MOST`] and [`NAMED_MOST`]. A record that fails
+//! a check is left out, and a `note` or `work` record that fails one
+//! leaves its session without notes or work.
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+
+use super::body::Entry;
+use super::engine::{held_newer, switched_on, Engine, Error};
+use super::items::{self, Fields, Ids};
+use super::kinds::{self, Kind};
+use super::state::State;
+use crate::account_crypto::wire::{is_valid_record_id, Id};
+use crate::work_state::{WorkState, NAMED_MOST};
+
+/// How long since a machine was last seen by the account that a turn it
+/// said was running still reads as running there, in seconds.
+pub const SEEN_MARGIN_SECS: u64 = 12 * 60;
+
+/// The most characters of a session's title that are written and read.
+pub const TITLE_MOST: usize = 200;
+
+/// The most notes of a session that are written and read: the newest.
+pub const NOTES_MOST: usize = 200;
+
+/// The most open items of a session that are written and read: the
+/// newest.
+pub const ITEMS_MOST: usize = 50;
+
+/// One session of this machine, as the window holds its row.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionHere {
+    pub token: String,
+    /// The `project` record id of the session's project.
+    pub project: String,
+    pub title: Option<String>,
+    /// The harness, by the name its adapter registers under.
+    pub harness: String,
+    /// The harness's own handle on the conversation.
+    pub conversation: Option<String>,
+    /// The harness account it runs under, by the name the user gave it.
+    pub harness_account: Option<String>,
+    /// When it started and when its last turn was, in milliseconds.
+    pub started: Option<u64>,
+    pub last_turn: Option<u64>,
+    /// A turn is under way.
+    pub running: bool,
+    /// The `work` record id of the checkout it runs in.
+    pub work: Option<String>,
+}
+
+/// One checkout of this machine and how its work stands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkHere {
+    pub id: String,
+    pub project: String,
+    /// The worktree's path from the project root; none for the project
+    /// folder.
+    pub worktree: Option<String>,
+    pub state: WorkState,
+}
+
+/// One note as the `note` record carries it: what is listed of it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NoteLine {
+    pub id: i64,
+    pub title: String,
+    pub summary: String,
+    /// When it was kept, in seconds.
+    pub at: i64,
+}
+
+/// One open item as the `note` record carries it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ItemLine {
+    pub id: i64,
+    pub text: String,
+    /// When it was opened, in seconds.
+    pub at: i64,
+}
+
+/// The brief as the `note` record carries it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BriefLine {
+    pub text: String,
+    /// When it was written, in seconds.
+    pub at: i64,
+}
+
+/// A session's brief, listed notes and open items.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NotesHere {
+    pub brief: Option<BriefLine>,
+    pub notes: Vec<NoteLine>,
+    pub items: Vec<ItemLine>,
+}
+
+impl NotesHere {
+    pub fn is_empty(&self) -> bool {
+        self.brief.is_none() && self.notes.is_empty() && self.items.is_empty()
+    }
+}
+
+/// A session of another machine, as its records hold it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Elsewhere {
+    pub token: String,
+    pub project: String,
+    pub title: Option<String>,
+    pub harness: Option<String>,
+    pub harness_account: Option<String>,
+    pub started: Option<u64>,
+    pub last_turn: Option<u64>,
+    /// The machine the session lives on.
+    pub home: Id,
+    /// The home said a turn is under way, and when it said so, in
+    /// milliseconds.
+    pub running: bool,
+    pub state_at: Option<u64>,
+    /// How its checkout stands there, when a `work` record names it.
+    pub work: Option<WorkState>,
+    /// When the work there last changed as its record says, in
+    /// milliseconds.
+    pub work_at: Option<u64>,
+    /// The worktree's path from the project root, none for the project
+    /// folder.
+    pub worktree: Option<String>,
+    pub notes: NotesHere,
+}
+
+impl Engine {
+    /// The `work` record id of the checkout at `folder` on this machine.
+    pub fn work_id(&self, folder: &str) -> Result<String, Error> {
+        let device = self.this_device()?;
+        Ok(self.ids()?.id(&kinds::WORK, &format!("{device}\n{folder}")))
+    }
+
+    /// Whether the project `id` has a `project` record with `sync` on.
+    pub fn project_syncs(&self, id: &str) -> Result<bool, Error> {
+        let ids = self.ids()?;
+        Ok(project_syncs(&self.folder.peek()?, &ids, id))
+    }
+
+    /// Writes this machine's sessions, their notes and the work of their
+    /// checkouts to the mirror, for each project whose `project` record has
+    /// `sync` on. Answers whether anything was stamped; the runner writes
+    /// it after its debounce.
+    pub fn sessions_here(
+        &self,
+        sessions: &[SessionHere],
+        notes: &[(String, NotesHere)],
+        work: &[WorkHere],
+        now: u64,
+    ) -> Result<bool, Error> {
+        let device = self.this_device()?;
+        let ids = self.ids()?;
+        let mut locked = self.folder.lock()?;
+        if !switched_on(&locked.state, kinds::SESSION.part) {
+            return Ok(false);
+        }
+        let mut stamped = false;
+        let home = Value::String(device.to_string());
+        for session in sessions {
+            if !is_valid_record_id(&session.token)
+                || !project_syncs(&locked.state, &ids, &session.project)
+            {
+                continue;
+            }
+            let id = ids.id(&kinds::SESSION, &session.token);
+            let title = session
+                .title
+                .as_ref()
+                .map(|title| title.chars().take(TITLE_MOST).collect::<String>());
+            let mut fields = Map::new();
+            fields.insert("token".into(), Value::String(session.token.clone()));
+            fields.insert("project".into(), Value::String(session.project.clone()));
+            fields.insert("title".into(), opt_str(&title));
+            fields.insert("harness".into(), Value::String(session.harness.clone()));
+            fields.insert("conversation".into(), opt_str(&session.conversation));
+            fields.insert("harness_account".into(), opt_str(&session.harness_account));
+            fields.insert("started".into(), opt_u64(session.started));
+            fields.insert("last_turn".into(), opt_u64(session.last_turn));
+            fields.insert("home".into(), home.clone());
+            fields.insert("work".into(), opt_str(&session.work));
+            let state_now = if session.running { "running" } else { "idle" };
+            let held_state = locked
+                .state
+                .mirror(kinds::SESSION.kind, &id)
+                .and_then(|mirror| mirror.body.fields.get("state"))
+                .map(|entry| entry.value.clone());
+            let same_state = held_state.as_ref().is_some_and(|held| {
+                held.get("state").and_then(Value::as_str) == Some(state_now)
+                    && held.get("device").and_then(Value::as_str) == Some(&device.to_string())
+            });
+            if !same_state {
+                fields.insert(
+                    "state".into(),
+                    serde_json::json!({ "state": state_now, "device": device.to_string(), "at": now }),
+                );
+            }
+            stamped |= stamp(&mut locked.state, &kinds::SESSION, &id, fields, device, now);
+        }
+        for (token, held) in notes {
+            let Some(session) = sessions.iter().find(|session| &session.token == token) else {
+                continue;
+            };
+            if !is_valid_record_id(token) || !project_syncs(&locked.state, &ids, &session.project) {
+                continue;
+            }
+            let newest = |count: usize, most: usize| count.saturating_sub(most);
+            let mut fields = Map::new();
+            fields.insert("project".into(), Value::String(session.project.clone()));
+            fields.insert(
+                "brief".into(),
+                serde_json::to_value(&held.brief).unwrap_or(Value::Null),
+            );
+            fields.insert(
+                "notes".into(),
+                serde_json::to_value(&held.notes[newest(held.notes.len(), NOTES_MOST)..])
+                    .unwrap_or(Value::Null),
+            );
+            fields.insert(
+                "items".into(),
+                serde_json::to_value(&held.items[newest(held.items.len(), ITEMS_MOST)..])
+                    .unwrap_or(Value::Null),
+            );
+            let id = ids.id(&kinds::NOTE, token);
+            stamped |= stamp(&mut locked.state, &kinds::NOTE, &id, fields, device, now);
+        }
+        for checkout in work {
+            if !is_valid_record_id(&checkout.id)
+                || !project_syncs(&locked.state, &ids, &checkout.project)
+            {
+                continue;
+            }
+            let state = &checkout.state;
+            let mut fields = Map::new();
+            fields.insert("device".into(), Value::String(device.to_string()));
+            fields.insert("project".into(), Value::String(checkout.project.clone()));
+            fields.insert("worktree".into(), opt_str(&checkout.worktree));
+            fields.insert("branch".into(), opt_str(&state.branch));
+            fields.insert("head".into(), opt_str(&state.head));
+            fields.insert("upstream".into(), opt_str(&state.upstream));
+            fields.insert("remote".into(), Value::Bool(state.remote));
+            fields.insert("fetched".into(), Value::Bool(state.fetched));
+            fields.insert("unavailable".into(), Value::Bool(state.unavailable));
+            fields.insert("unpushed".into(), Value::from(state.unpushed));
+            fields.insert(
+                "changed".into(),
+                serde_json::to_value(&state.changed).unwrap_or(Value::Null),
+            );
+            stamped |= stamp(
+                &mut locked.state,
+                &kinds::WORK,
+                &checkout.id,
+                fields,
+                device,
+                now,
+            );
+        }
+        if stamped {
+            locked.save()?;
+        }
+        Ok(stamped)
+    }
+
+    /// The sessions of the user's other machines in projects whose
+    /// `project` record has `sync` on, newest turn first.
+    pub fn elsewhere(&self) -> Result<Vec<Elsewhere>, Error> {
+        let device = self.this_device()?;
+        let ids = self.ids()?;
+        let state = self.folder.peek()?;
+        if !switched_on(&state, kinds::SESSION.part) {
+            return Ok(Vec::new());
+        }
+        let mut found: Vec<Elsewhere> = state
+            .records
+            .get(kinds::SESSION.kind)
+            .into_iter()
+            .flatten()
+            .filter(|(_, mirror)| !mirror.gone && !mirror.deleting && !mirror.held_newer())
+            .filter_map(|(id, mirror)| {
+                let item = items::winning(&kinds::SESSION, id, &mirror.body, &ids)?;
+                let (one, work) = session_of(&item, id, &ids)?;
+                if one.home == device || !project_syncs(&state, &ids, &one.project) {
+                    return None;
+                }
+                Some(one.with_records(work.as_deref(), &state, &ids))
+            })
+            .collect();
+        found.sort_by(|a, b| {
+            let at = |one: &Elsewhere| one.last_turn.or(one.started).unwrap_or(0);
+            at(b).cmp(&at(a)).then_with(|| a.token.cmp(&b.token))
+        });
+        Ok(found)
+    }
+
+    /// Deletes this machine's `session`, `note` and `work` records of every
+    /// project whose `project` record says it does not sync, whether it
+    /// was switched off here or the switch arrived from another machine.
+    /// Answers whether any was marked; the runner writes them.
+    pub fn forget_switched_off(&self, now: u64) -> Result<bool, Error> {
+        let ids = self.ids()?;
+        let mut locked = self.folder.lock()?;
+        let any = self.forget_unsynced(&mut locked.state, &ids, now)?;
+        if any {
+            locked.save()?;
+        }
+        Ok(any)
+    }
+
+    /// Marks this machine's records of projects switched off for deletion
+    /// in `state`; see [`Engine::forget_switched_off`].
+    pub(super) fn forget_unsynced(
+        &self,
+        state: &mut State,
+        ids: &Ids,
+        now: u64,
+    ) -> Result<bool, Error> {
+        let device = self.this_device()?.to_string();
+        let off = |item: &Fields| {
+            text(item, "project").is_some_and(|project| project_off(state, ids, &project))
+        };
+        let mut marked: Vec<(&Kind, String)> = Vec::new();
+        for (key, item) in ours(state, ids, &kinds::SESSION, "home", &device, off) {
+            marked.push((&kinds::SESSION, key));
+            if let Some(token) = text(&item, "token") {
+                marked.push((&kinds::NOTE, ids.id(&kinds::NOTE, &token)));
+            }
+        }
+        for (key, _) in ours(state, ids, &kinds::WORK, "device", &device, off) {
+            marked.push((&kinds::WORK, key));
+        }
+        Ok(mark_deleting(state, marked, now))
+    }
+
+    /// Deletes this machine's `session` and `note` records of the sessions
+    /// `tokens`, archived or pruned off the list, and the `work` records
+    /// only they named. Answers whether any was marked; the runner writes them.
+    pub fn forget_sessions_here(&self, tokens: &[String], now: u64) -> Result<bool, Error> {
+        let device = self.this_device()?.to_string();
+        let ids = self.ids()?;
+        let mut locked = self.folder.lock()?;
+        let state = &mut locked.state;
+        let wanted: Vec<String> = tokens
+            .iter()
+            .filter(|token| is_valid_record_id(token))
+            .map(|token| ids.id(&kinds::SESSION, token))
+            .collect();
+        let sessions = ours(state, &ids, &kinds::SESSION, "home", &device, |_| true);
+        let (gone, kept): (Vec<_>, Vec<_>) = sessions
+            .into_iter()
+            .partition(|(key, _)| wanted.contains(key));
+        let still_named: Vec<String> = kept
+            .iter()
+            .filter_map(|(_, item)| text(item, "work"))
+            .collect();
+        let mut marked: Vec<(&Kind, String)> = Vec::new();
+        for (key, item) in &gone {
+            marked.push((&kinds::SESSION, key.clone()));
+            if let Some(token) = text(item, "token") {
+                marked.push((&kinds::NOTE, ids.id(&kinds::NOTE, &token)));
+            }
+            if let Some(work) = text(item, "work").filter(|work| !still_named.contains(work)) {
+                if !marked
+                    .iter()
+                    .any(|(kind, key)| kind.kind == kinds::WORK.kind && *key == work)
+                {
+                    marked.push((&kinds::WORK, work));
+                }
+            }
+        }
+        let any = mark_deleting(state, marked, now);
+        if any {
+            locked.save()?;
+        }
+        Ok(any)
+    }
+
+    /// Writes an ended turn into this machine's `session` records that say
+    /// one is running: those of `tokens`, or every one when `tokens` is
+    /// none. Answers whether any was stamped.
+    pub fn end_turns_here(&self, tokens: Option<&[String]>, now: u64) -> Result<bool, Error> {
+        let device = self.this_device()?;
+        let ids = self.ids()?;
+        let mut locked = self.folder.lock()?;
+        let wanted: Option<Vec<String>> = tokens.map(|tokens| {
+            tokens
+                .iter()
+                .map(|token| ids.id(&kinds::SESSION, token))
+                .collect()
+        });
+        let running: Vec<String> = locked
+            .state
+            .records
+            .get(kinds::SESSION.kind)
+            .into_iter()
+            .flatten()
+            .filter(|(id, mirror)| {
+                !mirror.gone
+                    && !mirror.deleting
+                    && wanted.as_ref().is_none_or(|wanted| wanted.contains(id))
+            })
+            .filter(|(_, mirror)| {
+                mirror.body.fields.get("state").is_some_and(|entry| {
+                    entry.value.get("state").and_then(Value::as_str) == Some("running")
+                        && entry.value.get("device").and_then(Value::as_str)
+                            == Some(device.to_string().as_str())
+                })
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        let mut stamped = false;
+        for id in running {
+            let mut fields = Map::new();
+            fields.insert(
+                "state".into(),
+                serde_json::json!({ "state": "idle", "device": device.to_string(), "at": now }),
+            );
+            stamped |= stamp(&mut locked.state, &kinds::SESSION, &id, fields, device, now);
+        }
+        if stamped {
+            locked.save()?;
+        }
+        Ok(stamped)
+    }
+}
+
+/// A session of another machine from its record's winning fields, when it
+/// reads as one: its id is drawn from the token it carries, it names a
+/// project and its machine, its state names that machine, and its fields
+/// have their shapes. With it, the id of the `work` record it names.
+fn session_of(item: &Fields, id: &str, ids: &Ids) -> Option<(Elsewhere, Option<String>)> {
+    let token = text(item, "token")?;
+    if !is_valid_record_id(&token) || ids.id(&kinds::SESSION, &token) != id {
+        return None;
+    }
+    let project = text(item, "project")?;
+    let home: Id = text(item, "home")?.parse().ok()?;
+    let held_state = item.get("state");
+    if let Some(held) = held_state {
+        let said = held.get("device").and_then(Value::as_str)?;
+        if said != home.to_string() {
+            return None;
+        }
+    }
+    let optional_text = |field: &str| -> Option<Option<String>> {
+        match item.get(field) {
+            None => Some(None),
+            Some(Value::String(text)) => Some(Some(text.clone())),
+            Some(_) => None,
+        }
+    };
+    let optional_number = |field: &str| -> Option<Option<u64>> {
+        match item.get(field) {
+            None => Some(None),
+            Some(value) => value.as_u64().map(Some),
+        }
+    };
+    let work = optional_text("work")?;
+    let one = Elsewhere {
+        token,
+        project,
+        title: optional_text("title")?.map(|title| title.chars().take(TITLE_MOST).collect()),
+        harness: optional_text("harness")?,
+        harness_account: optional_text("harness_account")?,
+        started: optional_number("started")?,
+        last_turn: optional_number("last_turn")?,
+        home,
+        running: held_state
+            .and_then(|held| held.get("state"))
+            .and_then(Value::as_str)
+            == Some("running"),
+        state_at: held_state
+            .and_then(|held| held.get("at"))
+            .and_then(Value::as_u64),
+        work: None,
+        work_at: None,
+        worktree: None,
+        notes: NotesHere::default(),
+    };
+    Some((one, work))
+}
+
+impl Elsewhere {
+    /// Adds the session's work, when its `work` record is of the same
+    /// project and machine, and its notes, when its `note` record reads.
+    fn with_records(mut self, work_id: Option<&str>, state: &State, ids: &Ids) -> Self {
+        let live = |kind: &Kind, id: &str| {
+            state
+                .mirror(kind.kind, id)
+                .filter(|mirror| !mirror.gone && !mirror.deleting && !mirror.held_newer())
+        };
+        if let Some((item, at)) = work_id.and_then(|work| {
+            let mirror = live(&kinds::WORK, work)?;
+            let item = items::winning(&kinds::WORK, work, &mirror.body, ids)?;
+            let same = text(&item, "project").as_deref() == Some(self.project.as_str())
+                && text(&item, "device").as_deref() == Some(self.home.to_string().as_str());
+            let at = mirror
+                .body
+                .fields
+                .values()
+                .map(|entry| entry.stamp.ms)
+                .max();
+            same.then_some((item, at))
+        }) {
+            if let Some(work) = work_of(&item) {
+                self.worktree = text(&item, "worktree");
+                self.work = Some(work);
+                self.work_at = at;
+            }
+        }
+        let note_id = ids.id(&kinds::NOTE, &self.token);
+        self.notes = live(&kinds::NOTE, &note_id)
+            .and_then(|mirror| items::winning(&kinds::NOTE, &note_id, &mirror.body, ids))
+            .filter(|note| text(note, "project").as_deref() == Some(self.project.as_str()))
+            .and_then(|note| notes_of(&note))
+            .unwrap_or_default();
+        self
+    }
+}
+
+/// This machine's records of `kind` not deleted, with their winning fields,
+/// whose `field` names this machine and that `keep` takes.
+fn ours(
+    state: &State,
+    ids: &Ids,
+    kind: &Kind,
+    field: &str,
+    device: &str,
+    keep: impl Fn(&Fields) -> bool,
+) -> Vec<(String, Fields)> {
+    state
+        .records
+        .get(kind.kind)
+        .into_iter()
+        .flatten()
+        .filter(|(_, mirror)| !mirror.gone && !mirror.deleting)
+        .filter_map(|(key, mirror)| {
+            let item = items::winning(kind, key, &mirror.body, ids)?;
+            let mine = text(&item, field).as_deref() == Some(device) && keep(&item);
+            mine.then(|| (key.clone(), item))
+        })
+        .collect()
+}
+
+/// Marks each of `marked` held here for deletion. Answers whether any was.
+fn mark_deleting(state: &mut State, marked: Vec<(&Kind, String)>, now: u64) -> bool {
+    let mut any = false;
+    for (kind, key) in marked {
+        if held_newer(state, kind.kind) {
+            continue;
+        }
+        let Some(mirror) = state
+            .records
+            .get_mut(kind.kind)
+            .and_then(|records| records.get_mut(&key))
+        else {
+            continue;
+        };
+        if mirror.gone || mirror.deleting {
+            continue;
+        }
+        mirror.pending.clear();
+        mirror.deleting = true;
+        mirror.too_large = false;
+        mirror.changed_at = now;
+        any = true;
+    }
+    any
+}
+
+/// Whether the project `id` has a `project` record that this machine
+/// reads and that does not sync: switched off, or deleted. A project with
+/// no record here, or one written by a newer Chord, is not known to be off.
+fn project_off(state: &State, ids: &Ids, id: &str) -> bool {
+    let Some(mirror) = state.mirror(kinds::PROJECT.kind, id) else {
+        return false;
+    };
+    if mirror.held_newer() {
+        return false;
+    }
+    if mirror.gone {
+        return true;
+    }
+    items::winning(&kinds::PROJECT, id, &mirror.body, ids)
+        .and_then(|item| item.get("sync").and_then(Value::as_bool))
+        .is_some_and(|sync| !sync)
+}
+
+/// Whether the project `id` has a `project` record with `sync` on.
+fn project_syncs(state: &State, ids: &Ids, id: &str) -> bool {
+    if !items::is_project_id(id) {
+        return false;
+    }
+    state
+        .mirror(kinds::PROJECT.kind, id)
+        .filter(|mirror| !mirror.gone && !mirror.held_newer())
+        .and_then(|mirror| items::winning(&kinds::PROJECT, id, &mirror.body, ids))
+        .and_then(|item| item.get("sync").and_then(Value::as_bool))
+        .unwrap_or(false)
+}
+
+/// Stamps each of `fields` whose value differs from the one the record
+/// holds. Answers whether any was.
+fn stamp(
+    state: &mut State,
+    kind: &Kind,
+    id: &str,
+    fields: Map<String, Value>,
+    device: Id,
+    now: u64,
+) -> bool {
+    if held_newer(state, kind.kind) {
+        return false;
+    }
+    let State { clock, records, .. } = state;
+    let mirror = records
+        .entry(kind.kind.to_string())
+        .or_default()
+        .entry(id.to_string())
+        .or_default();
+    let mut stamped = false;
+    for (field, value) in fields {
+        let held = mirror.body.fields.get(&field);
+        let same = match held {
+            Some(entry) => entry.value == value,
+            None => value.is_null(),
+        };
+        if same && !mirror.gone && !mirror.deleting {
+            continue;
+        }
+        let stamp = clock.stamp_over(held, now);
+        mirror.body.set(&field, Entry::new(value, stamp, device));
+        mirror.pending.insert(field);
+        stamped = true;
+    }
+    if stamped {
+        mirror.gone = false;
+        mirror.deleting = false;
+        mirror.too_large = false;
+        mirror.changed_at = now;
+    }
+    stamped
+}
+
+fn opt_str(value: &Option<String>) -> Value {
+    value.clone().map(Value::String).unwrap_or(Value::Null)
+}
+
+fn opt_u64(value: Option<u64>) -> Value {
+    value.map(Value::from).unwrap_or(Value::Null)
+}
+
+fn text(item: &Fields, field: &str) -> Option<String> {
+    item.get(field).and_then(Value::as_str).map(str::to_string)
+}
+
+/// How a checkout stands from its `work` record, when its fields have
+/// their shapes; the changed files named are held to [`NAMED_MOST`].
+fn work_of(item: &Fields) -> Option<WorkState> {
+    let optional_text = |field: &str| -> Option<Option<String>> {
+        match item.get(field) {
+            None => Some(None),
+            Some(Value::String(text)) => Some(Some(text.clone())),
+            Some(_) => None,
+        }
+    };
+    let mut changed: crate::work_state::Changed = match item.get("changed") {
+        None => Default::default(),
+        Some(changed) => serde_json::from_value(changed.clone()).ok()?,
+    };
+    changed.files.truncate(NAMED_MOST);
+    Some(WorkState {
+        branch: optional_text("branch")?,
+        head: optional_text("head")?,
+        upstream: optional_text("upstream")?,
+        remote: item.get("remote").and_then(Value::as_bool).unwrap_or(true),
+        fetched: item.get("fetched").and_then(Value::as_bool).unwrap_or(true),
+        unavailable: item
+            .get("unavailable")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        unpushed: match item.get("unpushed") {
+            None => 0,
+            Some(value) => value.as_u64()?,
+        },
+        changed,
+    })
+}
+
+/// A session's notes from its `note` record, when its fields have their
+/// shapes; the newest [`NOTES_MOST`] notes and [`ITEMS_MOST`] items.
+fn notes_of(item: &Fields) -> Option<NotesHere> {
+    let read = |field: &str| item.get(field).cloned().unwrap_or(Value::Null);
+    let mut notes: Vec<NoteLine> = match read("notes") {
+        Value::Null => Vec::new(),
+        value => serde_json::from_value(value).ok()?,
+    };
+    let mut held: Vec<ItemLine> = match read("items") {
+        Value::Null => Vec::new(),
+        value => serde_json::from_value(value).ok()?,
+    };
+    notes.drain(..notes.len().saturating_sub(NOTES_MOST));
+    held.drain(..held.len().saturating_sub(ITEMS_MOST));
+    Some(NotesHere {
+        brief: serde_json::from_value(read("brief")).ok()?,
+        notes,
+        items: held,
+    })
+}

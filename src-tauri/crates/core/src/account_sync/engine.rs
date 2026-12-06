@@ -449,7 +449,7 @@ fn read_tombstone(json: &[u8]) -> Option<Stamp> {
 /// The record sync of one account on this machine.
 pub struct Engine {
     account: Id,
-    folder: Folder,
+    pub(super) folder: Folder,
     store: AccountStore,
     api: Arc<Api>,
     pub(super) local: Arc<dyn Local>,
@@ -1092,7 +1092,7 @@ impl Engine {
         Ok((device, keys))
     }
 
-    pub(super) fn this_device(&self) -> Result<Id, Error> {
+    pub(crate) fn this_device(&self) -> Result<Id, Error> {
         self.keys().map(|(device, _)| device)
     }
 
@@ -1210,6 +1210,9 @@ impl Engine {
             mirror.deleting = false;
             mirror.too_large = false;
             mirror.changed_at = now;
+        }
+        let forgot = !sync && self.forget_unsynced(&mut locked.state, &ids, now)?;
+        if stamped || forgot {
             locked.save()?;
         }
         let record = locked
@@ -1888,9 +1891,9 @@ impl Engine {
         let Ok(body) = Body::read(&json) else {
             return skipped(Why::NotABody);
         };
-        if kind.shape == Shape::Project {
+        if kind.mirrored() {
             let ids = self.ids()?;
-            if !items::valid_project_body(&record.id, &body, &ids) {
+            if !items::valid_mirrored_body(kind, &record.id, &body, &ids) {
                 if current {
                     // Keep transport-version bookkeeping separate from
                     // accepted content so a valid local write can advance past
@@ -2036,11 +2039,11 @@ impl Engine {
         };
         let device = self.this_device()?;
         let ids = self.ids()?;
-        if kind.shape == Shape::Project {
+        if kind.mirrored() {
             if matches!(at, At::Kept) {
                 return Ok(Some(false));
             }
-            let (saved, laid) = merge_project(
+            let (saved, laid) = merge_mirrored(
                 &mut locked.state,
                 kind,
                 id,
@@ -2167,6 +2170,8 @@ impl Engine {
     pub fn pull(&self, now: u64) -> Result<Pulled, Error> {
         let mut pulled = Pulled::default();
         let (device, keys) = self.keys()?;
+        // Only a `project` record can switch a project's sync off.
+        let mut projects_moved = false;
         for _ in 0..MOST_PAGES {
             self.go_on()?;
             let state = self.folder.peek()?;
@@ -2181,6 +2186,7 @@ impl Engine {
                 Err(account_api::Error::CursorExpired) => {
                     let parts = parts_on(&state);
                     self.relist(&parts, true, now, &mut pulled)?;
+                    self.forget_switched_off(now)?;
                     return Ok(pulled);
                 }
                 Err(error) => return Err(error.into()),
@@ -2191,6 +2197,7 @@ impl Engine {
                         let Some(kind) = kinds::find(&record.kind) else {
                             continue;
                         };
+                        projects_moved |= kind.kind == kinds::PROJECT.kind;
                         self.note(self.take_in(record, false, now)?, kind, &mut pulled);
                     }
                     Change::Device {
@@ -2215,6 +2222,9 @@ impl Engine {
             if !page.more || page.next_since <= state.feed {
                 break;
             }
+        }
+        if projects_moved {
+            self.forget_switched_off(now)?;
         }
         Ok(pulled)
     }
@@ -2354,9 +2364,9 @@ impl Engine {
         let Ok(body) = Body::read(&json) else {
             return Ok(Opened::Skip(Why::NotABody));
         };
-        if kind.shape == Shape::Project {
+        if kind.mirrored() {
             let ids = self.ids()?;
-            if !items::valid_project_body(&record.id, &body, &ids) {
+            if !items::valid_mirrored_body(kind, &record.id, &body, &ids) {
                 return Ok(Opened::Skip(Why::WrongId));
             }
         }
@@ -2735,12 +2745,12 @@ enum Opened {
     Skip(Why),
 }
 
-/// Merges an incoming `project` record into the mirror in `state`, without
-/// touching `settings.json`. Validates the incoming body's identity against
-/// `id` before observing any clocks or merging any fields. Answers
-/// `(state_changed, effective_project_changed)`.
+/// Merges an incoming record of a kind kept in the mirror alone into the
+/// mirror in `state`, without touching `settings.json`. Validates the
+/// incoming body (a project's identity against `id`) before observing any
+/// clocks or merging any fields. Answers `(state_changed, item_changed)`.
 #[allow(clippy::too_many_arguments)]
-fn merge_project(
+fn merge_mirrored(
     state: &mut State,
     kind: &'static Kind,
     id: &str,
@@ -2752,7 +2762,7 @@ fn merge_project(
 ) -> (bool, bool) {
     match incoming {
         Incoming::Body(body) => {
-            if !items::valid_project_body(id, body, ids) {
+            if !items::valid_mirrored_body(kind, id, body, ids) {
                 if matches!(at, At::Current(_)) {
                     if let Some(mirror) = state
                         .records
@@ -2790,7 +2800,7 @@ fn merge_project(
         Incoming::Deleted(t) => {
             let mirror = state.mirror_mut(kind.kind, id);
             if !later_than_held(mirror, t) {
-                return merge_project(state, kind, id, at, version, Incoming::Unsealed, ids, now);
+                return merge_mirrored(state, kind, id, at, version, Incoming::Unsealed, ids, now);
             }
             let local_wins = !mirror.pending.is_empty() || mirror.deleting;
             let had = !mirror.gone && items::winning(kind, id, &mirror.body, ids).is_some();

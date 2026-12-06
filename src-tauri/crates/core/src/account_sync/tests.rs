@@ -18,6 +18,8 @@ mod review;
 mod rewrite;
 #[path = "tests/run.rs"]
 mod run;
+#[path = "tests/sessions.rs"]
+mod sessions;
 #[path = "tests/state.rs"]
 mod state;
 #[path = "tests/tombstones.rs"]

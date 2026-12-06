@@ -2395,6 +2395,84 @@ export interface AccountOfferedPlugin {
   reference: string | null;
 }
 
+/** How a changed file of another machine's checkout differs from its
+    commit. */
+export type WorkMark = "added" | "changed" | "removed" | "staged";
+
+/** How the work in a checkout of another machine stands, as its `work`
+    record says. */
+export interface WorkState {
+  branch: string | null;
+  head: string | null;
+  /** The last commit of the branch's upstream as that machine knows it;
+      null when the branch has none. */
+  upstream: string | null;
+  /** The repository there has a remote. */
+  remote: boolean;
+  /** It has a remote-tracking branch: some remote was fetched from. */
+  fetched: boolean;
+  /** Git failed to say how the files or the commits stand there. */
+  unavailable: boolean;
+  /** How many commits no remote branch has, at most 999; none are
+      counted without a remote. */
+  unpushed: number;
+  /** How many files differ from the commit, and the first of them. */
+  changed: { count: number; files: { path: string; mark: WorkMark }[] };
+}
+
+/** A session's brief, listed notes and open items, as they reached the
+    account; times in seconds. */
+export interface ElsewhereNotes {
+  brief: { text: string; at: number } | null;
+  notes: { id: number; title: string; summary: string; at: number }[];
+  items: { id: number; text: string; at: number }[];
+}
+
+/** A session of another of the user's machines, in a project that syncs. */
+export interface ElsewhereSession {
+  token: string;
+  /** The `project` record id, which `AccountSyncedProject.id` matches. */
+  project: string;
+  title: string | null;
+  /** The harness, by its id. */
+  harness: string | null;
+  harnessAccount: string | null;
+  /** In milliseconds. */
+  started: number | null;
+  lastTurn: number | null;
+  machineId: string;
+  /** The machine's name, once the machines were listed. */
+  machine: string | null;
+  /** How its turn stands there: running now, cut off mid-turn when the
+      machine went quiet inside a turn, or idle. */
+  turn: "running" | "cutOff" | "idle";
+  /** When the turn was said to start or end, and for a turn cut off
+      when its machine was last seen, in milliseconds. */
+  turnAt: number | null;
+  work: WorkState | null;
+  /** When the work was read there, in milliseconds. */
+  workAt: number | null;
+  /** The worktree's path from the project root; null for the project
+      folder. */
+  worktree: string | null;
+  notes: ElsewhereNotes;
+}
+
+/** One session this window holds, as the core is told of it so it can
+    write the sessions of projects that sync to the account. */
+export interface SessionHereRow {
+  token: string;
+  project: string;
+  title: string | null;
+  harness: string;
+  conversation: string | null;
+  harnessAccount: string | null;
+  started: number | null;
+  lastTurn: number | null;
+  running: boolean;
+  cwd: string | null;
+}
+
 /** A project known to the account's sync state. */
 export interface AccountSyncedProject {
   id: string;
@@ -2527,6 +2605,8 @@ export interface AccountOverview {
   kept: AccountKeptCopy[];
   offeredPlugins: AccountOfferedPlugin[];
   projects: AccountSyncedProject[];
+  /** The sessions of the user's other machines in projects that sync. */
+  elsewhere: ElsewhereSession[];
   switches: { look: boolean; agentsAndPreferences: boolean; sessions: boolean };
   /** The account was signed out everywhere, and from where, while this
       machine has not signed in since. */
@@ -2566,6 +2646,7 @@ export const SIGNED_OUT: AccountOverview = {
   kept: [],
   offeredPlugins: [],
   projects: [],
+  elsewhere: [],
   switches: { look: true, agentsAndPreferences: true, sessions: true },
   signedOutEverywhere: null,
   pages: ACCOUNT_PAGES,
@@ -3301,6 +3382,15 @@ export interface Core {
   accountMachineRemove(id: string): Promise<AccountMachine[]>;
   accountSwitch(part: AccountSyncPart, on: boolean): Promise<AccountOverview>;
   accountProjectSync(identity: ProjectIdentity, name: string, on: boolean): Promise<AccountOverview>;
+  /** Tells the core the sessions this window holds; it writes those of
+      projects that sync, with their notes and work, to the account. */
+  accountSessionsHere(rows: SessionHereRow[]): Promise<void>;
+  /** Tells the core the sessions `tokens` were archived or pruned off the
+      list; their records leave the account. */
+  accountSessionsGone(tokens: string[]): Promise<void>;
+  /** The briefing a fresh session goes on from for another machine's
+      session, from its notes as they reached the account. */
+  accountElsewhereBriefing(token: string): Promise<string>;
   /** Answers the joining choice: `side` for the single records, and what
       to keep of each clash, both kept for one left out. */
   accountChoose(side: "account" | "thisMachine", kept: AccountKept[]): Promise<AccountOverview>;
@@ -3987,6 +4077,9 @@ const tauriCore: Core = {
   accountMachines: () => invoke<AccountMachine[]>("account_machines"),
   accountMachineRemove: (id) => invoke<AccountMachine[]>("account_machine_remove", { id }),
   accountSwitch: (part, on) => invoke<AccountOverview>("account_switch", { part, on }),
+  accountSessionsHere: (rows) => invoke<void>("account_sessions_here", { rows }),
+  accountSessionsGone: (tokens) => invoke<void>("account_sessions_gone", { tokens }),
+  accountElsewhereBriefing: (token) => invoke<string>("account_elsewhere_briefing", { token }),
   accountProjectSync: (identity, name, on) =>
     invoke<AccountOverview>("account_project_sync", { identity, name, on }),
   accountChoose: (side, kept) => invoke<AccountOverview>("account_choose", { side, kept }),
@@ -4555,6 +4648,11 @@ const detachedCore: Core = {
     throw new Error("no core");
   },
   async accountSwitch() {
+    throw new Error("no core");
+  },
+  async accountSessionsHere() {},
+  async accountSessionsGone() {},
+  async accountElsewhereBriefing() {
     throw new Error("no core");
   },
   async accountProjectSync() {

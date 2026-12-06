@@ -19,6 +19,7 @@
     said,
     setPart,
     setProjectSync,
+    PROJECT_OFF_LINE,
     signIn,
     signOut,
     updateChord,
@@ -481,6 +482,11 @@
                   </div>
                 </div>
               {/each}
+              {#if syncedProjectCount > 0}
+                <div class="s-row muted-row" data-testid="sync-projects-off-line">
+                  <span class="s-name"><small>{PROJECT_OFF_LINE}</small></span>
+                </div>
+              {/if}
             {/if}
           </div>
         {/if}
