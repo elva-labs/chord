@@ -431,6 +431,8 @@ pub struct Overview {
     pub projects: Vec<SyncedProjectView>,
     /// The sessions of the user's other machines in projects that sync.
     pub elsewhere: Vec<elsewhere::ElsewhereView>,
+    /// The account's Sessions storage usage, once read.
+    pub storage: Option<snapshots::StorageView>,
     pub switches: Switches,
     /// The account was signed out everywhere, and who did it, while the
     /// machine has not signed in since.
@@ -480,6 +482,7 @@ impl Overview {
             offered_plugins: Vec::new(),
             projects: Vec::new(),
             elsewhere: Vec::new(),
+            storage: None,
             switches: Switches::default(),
             signed_out_everywhere: None,
             pages: signin::configured_issuer(),
@@ -580,10 +583,29 @@ pub struct Kept {
     pub account: Option<Map<String, Value>>,
 }
 
+/// Weak handle for forwarding filesystem-watcher events to the account
+/// service without holding it alive.
+#[derive(Clone)]
+pub(crate) struct TreeWatcher(Weak<Inner>);
+
+impl TreeWatcher {
+    pub(crate) fn tree_moved(&self, root: &Path) {
+        if let Some(inner) = self.0.upgrade() {
+            AccountHere { inner }.tree_moved(root);
+        }
+    }
+}
+
 /// The account on this machine. Clones are the same service.
 #[derive(Clone)]
 pub struct AccountHere {
     inner: Arc<Inner>,
+}
+
+impl AccountHere {
+    pub(crate) fn tree_watcher(&self) -> TreeWatcher {
+        TreeWatcher(Arc::downgrade(&self.inner))
+    }
 }
 
 struct Inner {
@@ -694,6 +716,10 @@ struct Slot {
     machines: elsewhere::Machines,
     /// The sessions the window holds, and when they are written.
     held: elsewhere::Held,
+    /// Work-snapshot scheduling and upload state per checkout.
+    snapshots: snapshots::Snapshots,
+    /// The account's Sessions storage usage, once read.
+    storage: Option<snapshots::StorageView>,
     /// The answers given in this run that can be taken back, by digest.
     answered: HashMap<String, Answered>,
     /// Look again at once.
@@ -1009,10 +1035,7 @@ impl AccountHere {
     /// holding the store. The sleep may go on either way. Before the store
     /// is first reached there is nothing under way, and nothing is done.
     pub fn sleeping(&self, within: Duration) -> bool {
-        match self.inner.wiring.get() {
-            Some(wiring) => wiring.store.sleeping(within),
-            None => true,
-        }
+        snapshots::finish_with_snapshots(&self.inner, within, true, true)
     }
 
     /// The system woke fully, with a user at it: refreshes may start again
@@ -1024,15 +1047,13 @@ impl AccountHere {
         if let Some(runner) = self.inner.runner() {
             runner.wake();
         }
+        self.inner.resume_snapshots_on_wake();
     }
 
-    /// The app is ending: no refresh starts from now, and a refresh under way
-    /// is given up to `within` to save. Answers whether it did.
+    /// The app is ending: pending work snapshots and any refresh under way
+    /// are given up to `within` to finish. Answers whether they did.
     pub fn ending(&self, within: Duration) -> bool {
-        match self.inner.wiring.get() {
-            Some(wiring) => wiring.store.sleeping(within),
-            None => true,
-        }
+        snapshots::finish_with_snapshots(&self.inner, within, false, false)
     }
 
     #[cfg(test)]
@@ -1371,6 +1392,8 @@ impl Inner {
             slot.labels.clear();
             slot.this_label = None;
             slot.machines = elsewhere::Machines::default();
+            slot.snapshots = snapshots::Snapshots::default();
+            slot.storage = None;
             slot.answered.clear();
             slot.not_held = None;
             slot.pairs = setup::Pairs::default();
@@ -1532,6 +1555,8 @@ impl Inner {
                     inner.look();
                     inner.list_machines_if_wanted();
                     inner.write_sessions_if_due();
+                    inner.run_snapshots_if_due();
+                    inner.refresh_storage_if_moved();
                     let slot = inner.slot();
                     if slot.poked {
                         continue;
@@ -1687,9 +1712,14 @@ impl Inner {
                 slot.labels.clone(),
             )
         };
-        let (loaded, no_keychain, unreadable) = {
+        let (loaded, no_keychain, unreadable, storage) = {
             let slot = self.slot();
-            (slot.loaded, slot.no_keychain, slot.unreadable)
+            (
+                slot.loaded,
+                slot.no_keychain,
+                slot.unreadable,
+                slot.storage.clone(),
+            )
         };
         let machine_name = self.machine_name();
         let Some(seen) = seen else {
@@ -1776,6 +1806,7 @@ impl Inner {
             offered_plugins: Vec::new(),
             projects: Vec::new(),
             elsewhere: Vec::new(),
+            storage,
             switches,
             signed_out_everywhere,
             pages: signin::configured_issuer(),
@@ -1980,6 +2011,8 @@ mod export;
 mod leaving;
 #[path = "account_here/setup.rs"]
 mod setup;
+#[path = "account_here/snapshots.rs"]
+mod snapshots;
 
 pub use elsewhere::{ElsewhereView, SessionRow, TurnThere};
 pub use export::{ExportProgress, ExportStage, Exported};
@@ -1987,6 +2020,9 @@ pub use leaving::{Deleted, Everywhere, FRESH_FOR_MS};
 pub use setup::{
     AnswerState, AnswerView, Code, JoiningStatus, JoiningView, KeyJoin, KeyRefused, LeftOutWhy,
     NewKeyMade, PlanMachineView, RequestView, JOINING_TRIES, PAIRS_EVERY_MS,
+};
+pub use snapshots::{
+    StorageView, StoredStreamView, FILES_QUIET_MS, MIN_INTERVAL_MS, TURN_END_DELAY_MS,
 };
 
 #[cfg(test)]

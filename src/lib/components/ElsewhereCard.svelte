@@ -19,14 +19,23 @@
     goOnFromNotes,
     goOnOff,
     kicker,
+    machineName,
+    newerWorkTip,
+    snapshotLines,
     stillRunningWords,
+    workAsOf,
     workLines,
   } from "$lib/elsewhere.svelte";
   import { focusPane } from "$lib/layout.svelte";
 
   let { session, project }: { session: ElsewhereSession; project: string } = $props();
 
-  let lines = $derived(session.work === null ? [] : workLines(session.work));
+  let lines = $derived([
+    ...(session.work === null ? [] : workLines(session.work)),
+    ...snapshotLines(session),
+  ]);
+  let asOf = $derived(workAsOf(session));
+  let hasNewerWork = $derived((session.workSince ?? null) !== null);
   let notes = $derived(session.notes);
   let hasNotes = $derived(notes.notes.length > 0 || notes.items.length > 0);
   let going = $derived(elsewhere.going === session.token);
@@ -89,6 +98,23 @@
       </div>
       <h3 tabindex="-1" bind:this={heading} data-testid="elsewhere-title">{elsewhereName(session)}</h3>
 
+      {#if hasNewerWork}
+        <div class="strip warm" data-testid="elsewhere-newer-strip">
+          <svg class="strip-ic" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+            <circle cx="8" cy="8" r="6.2" />
+            <path d="M8 4.8v3.6M8 11v.01" stroke-linecap="round" />
+          </svg>
+          <span>
+            <b>Newer work is still on {machineName(session)}.</b><InfoTip
+              text={newerWorkTip(session)}
+              label="About newer work"
+              size={13}
+              testid="elsewhere-newer-info"
+            />
+          </span>
+        </div>
+      {/if}
+
       {#if hasNotes}
         <div class="lbl">Its notes</div>
         <div class="notebox" data-testid="elsewhere-notes">
@@ -110,12 +136,12 @@
       {/if}
 
       {#if lines.length > 0}
-        <div class="lbl">
-          Its work{#if session.workAt !== null}, as of {clock(session.workAt)}{/if}
+        <div class="lbl" data-testid="elsewhere-work-label">
+          Its work{#if asOf !== null}, as of {clock(asOf)}{/if}
         </div>
         <div class="checks" data-testid="elsewhere-work">
           {#each lines as line (line.text)}
-            <div class="ck" data-testid="elsewhere-work-line">
+            <div class="ck" data-testid={line.testid ?? "elsewhere-work-line"}>
               {#if line.icon === "branch"}
                 <svg class="ic acc" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"
                   ><circle cx="4.5" cy="4" r="1.6" /><circle cx="4.5" cy="12" r="1.6" /><circle cx="11.5" cy="6" r="1.6" /><path
@@ -126,12 +152,31 @@
                 <svg class="ic acc" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"
                   ><path d="M4 2.5h5l3 3v8H4z" /><path d="M9 2.5v3h3" /></svg
                 >
+              {:else if line.icon === "warn"}
+                <svg class="ic warn" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"
+                  ><circle cx="8" cy="8" r="6.2" /><path d="M8 4.8v3.6M8 11v.01" stroke-linecap="round" /></svg
+                >
+              {:else if line.icon === "info"}
+                <svg class="ic" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"
+                  ><circle cx="8" cy="8" r="6.2" /><path d="M8 4.6V8l2.2 1.4" stroke-linecap="round" /></svg
+                >
               {:else}
                 <svg class="ic ok" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"
                   ><path d="m3.5 8.5 3 3 6-7" /></svg
                 >
               {/if}
-              <div class="tx"><b>{line.text}</b><InfoTip text={line.tip} label="About {line.text}" size={13} /></div>
+              <div class="tx">
+                <b>
+                  {#if line.code !== undefined}
+                    {line.prefix ?? ""}<code>{line.code}</code>{line.suffix ?? ""}
+                  {:else}
+                    {line.text}
+                  {/if}
+                </b><InfoTip text={line.tip} label="About {line.text}" size={13} />
+              </div>
+              {#if line.action !== undefined}
+                <span class="act q">{line.action}</span>
+              {/if}
             </div>
           {/each}
         </div>
@@ -296,6 +341,9 @@
   .ck .ic.acc {
     color: var(--accent);
   }
+  .ck .ic.warn {
+    color: var(--dormant);
+  }
   .ck .tx {
     flex: 1;
     min-width: 0;
@@ -305,7 +353,52 @@
     font-weight: 500;
     color: var(--ink);
   }
+  .ck code {
+    font: 11.5px var(--mono);
+    color: var(--ink);
+  }
+  .ck .act {
+    flex: none;
+    margin-top: 1px;
+    font-size: 12px;
+    white-space: nowrap;
+    color: var(--accent);
+  }
+  .ck .act.q {
+    color: var(--ink-3);
+  }
   .ck .tx :global(button) {
+    margin-left: 6px;
+    vertical-align: middle;
+  }
+  .strip {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    margin: 0 0 14px;
+    padding: 10px 12px;
+    border-radius: var(--radius);
+    background: color-mix(in srgb, var(--accent-soft) 60%, var(--surface));
+    font-size: 12.5px;
+    color: var(--ink-2);
+  }
+  .strip.warm {
+    background: color-mix(in srgb, var(--dormant) 11%, var(--surface));
+  }
+  :global(:root:not([data-look="modern"])) .strip.warm {
+    background: none;
+    box-shadow: inset 0 0 0 1px var(--dormant);
+  }
+  .strip-ic {
+    flex: none;
+    margin-top: 3px;
+    color: var(--dormant);
+  }
+  .strip b {
+    font-weight: 600;
+    color: var(--ink);
+  }
+  .strip :global(button) {
     margin-left: 6px;
     vertical-align: middle;
   }

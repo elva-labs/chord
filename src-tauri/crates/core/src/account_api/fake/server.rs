@@ -14,10 +14,11 @@ use super::{Fake, Scripted, Sent};
 use crate::account_crypto::device::verify_certificate;
 use crate::account_crypto::hybrid::verify_hybrid;
 use crate::account_crypto::wire::{
-    AccountKeys, AnswerPairing, CreateKeys, Device, DeviceList, ErrorBody, ErrorCode,
-    FinishPairing, Id, Pairing, PairingList, PairingOutcome, PairingState, PutRecord, Record,
-    RecordPage, RegisterDevice, RotateKeys, SealedAccountKey, StartPairing, UpdateDevice,
-    WriteResult, TOMBSTONE_BYTES,
+    AccountKeys, AccountSettings, AnswerPairing, BeginSegment, CommitResult, CreateKeys, Device,
+    DeviceList, Download, ErrorBody, ErrorCode, EvictResult, EvictTranscripts, FinishPairing, Id,
+    Limits, Pairing, PairingList, PairingOutcome, PairingState, PutRecord, Record, RecordPage,
+    RegisterDevice, RotateKeys, SealedAccountKey, Segment, StartPairing, Transcript,
+    TranscriptPage, UpdateDevice, Upload, Usage, WriteResult, TOMBSTONE_BYTES,
 };
 use crate::account_signin::http::Method;
 
@@ -66,6 +67,81 @@ pub(crate) struct State {
     pub issuer: super::issuer::Issuer,
     /// Deleting the account is refused as needing a recent sign-in.
     pub sign_in_required: bool,
+    /// Transcript and work-snapshot streams held on the server, by stream id.
+    pub transcripts: BTreeMap<Id, FakeTranscript>,
+    /// Uploaded ciphertext objects by `(stream_id, life, seq)`.
+    pub objects: BTreeMap<(Id, u64, u32), Vec<u8>>,
+    /// Storage quota in bytes; 0 falls back to 1 GiB.
+    pub storage_limit: u64,
+    /// Per-segment limit in bytes; 0 falls back to 16 MiB.
+    pub segment_limit: u64,
+    /// Account settings (e.g., retention days).
+    pub settings: AccountSettings,
+    /// When set, the next `begin_segment` returns `429 RateLimited` with this retry_after (secs).
+    pub rate_limit_segment: Option<u64>,
+    /// When true, every `begin_segment` fails with 500 Internal.
+    pub fail_all_uploads: bool,
+    /// One-shot: fail `begin_segment` with 500 Internal when `req.seq == seq`.
+    pub fail_segment_seq: Option<u32>,
+    /// When true, `DELETE /v1/transcripts/<id>` fails with 500 Internal.
+    pub fail_delete_transcript: bool,
+}
+
+/// One transcript/snapshot stream in the fake server.
+#[derive(Debug, Clone)]
+pub(crate) struct FakeTranscript {
+    pub session_id: Id,
+    pub life: u64,
+    pub first: u32,
+    pub last: u32,
+    pub bytes: u64,
+    pub last_upload: u64,
+    pub removed_at: Option<u64>,
+    pub open_base: Option<u32>,
+    pub base_bytes: u64,
+    pub begun: Option<BeginSegment>,
+    pub segments: BTreeMap<u32, Segment>,
+}
+
+impl FakeTranscript {
+    fn empty(session_id: Id) -> Self {
+        Self {
+            session_id,
+            life: 0,
+            first: 1,
+            last: 0,
+            bytes: 0,
+            last_upload: 0,
+            removed_at: None,
+            open_base: None,
+            base_bytes: 0,
+            begun: None,
+            segments: BTreeMap::new(),
+        }
+    }
+
+    fn to_wire(&self, with_segments: bool) -> Transcript {
+        let segments = if with_segments {
+            self.segments
+                .range(self.first..=self.last)
+                .map(|(_, seg)| seg.clone())
+                .collect()
+        } else {
+            Vec::new()
+        };
+        Transcript {
+            session_id: self.session_id,
+            bytes: self.bytes,
+            segment_count: if self.last >= self.first {
+                self.last - self.first + 1
+            } else {
+                0
+            },
+            last_upload: self.last_upload,
+            removed_at: self.removed_at,
+            segments,
+        }
+    }
 }
 
 /// Rotations an account may ask for in an hour, as the API's default.
@@ -329,6 +405,10 @@ impl State {
         if let Some(answer) = self.issue(sent, path) {
             return answer;
         }
+        let parts: Vec<&str> = path.split('/').collect();
+        if let Some(answer) = self.storage_object(sent, &parts) {
+            return answer;
+        }
         let Some(did) = did(sent) else {
             return refuse(ErrorCode::Unauthorized);
         };
@@ -341,7 +421,6 @@ impl State {
         if self.removed.contains(&did) {
             return refuse(ErrorCode::DeviceRevoked);
         }
-        let parts: Vec<&str> = path.split('/').collect();
         match (sent.method, parts.as_slice()) {
             (Method::Get, ["account", "keys"]) => match &self.keys {
                 Some(keys) => {
@@ -413,19 +492,54 @@ impl State {
                 });
                 self.register(did, create.device)
             }
-            (Method::Get, ["account"]) => json(
-                200,
-                &crate::account_crypto::wire::Account {
-                    id: Id::from([1; 16]),
-                    created: 1,
-                    terms_version: "1".into(),
-                    terms_accepted: 1,
-                    usage: Default::default(),
-                    limits: Default::default(),
-                    settings: Default::default(),
-                    feed: self.feed.len() as u64,
-                },
-            ),
+            (Method::Get, ["account"]) => {
+                let storage_bytes: u64 = self
+                    .transcripts
+                    .values()
+                    .filter(|t| t.removed_at.is_none())
+                    .map(|t| t.bytes)
+                    .sum();
+                let limit = if self.storage_limit == 0 {
+                    1 << 30
+                } else {
+                    self.storage_limit
+                };
+                let seg_limit = if self.segment_limit == 0 {
+                    16 << 20
+                } else {
+                    self.segment_limit
+                };
+                json(
+                    200,
+                    &crate::account_crypto::wire::Account {
+                        id: Id::from([1; 16]),
+                        created: 1,
+                        terms_version: "1".into(),
+                        terms_accepted: 1,
+                        usage: Usage {
+                            storage_bytes,
+                            devices: self.devices.len() as u32,
+                            records: self.records.len() as u64,
+                            ..Default::default()
+                        },
+                        limits: Limits {
+                            storage_bytes: limit,
+                            segment_bytes: seg_limit,
+                            ..Default::default()
+                        },
+                        settings: self.settings.clone(),
+                        feed: self.feed.len() as u64,
+                    },
+                )
+            }
+            (Method::Put, ["account", "settings"]) => {
+                let settings: AccountSettings =
+                    serde_json::from_slice(sent.body.as_ref().unwrap()).unwrap();
+                self.settings = settings.clone();
+                let feed = self.feed.len() as u64 + 1;
+                self.push_raw(serde_json::json!({ "type": "account", "feed": feed }));
+                json(200, &settings)
+            }
             (Method::Post, ["account", "sign-out-everywhere"]) => {
                 if !self.devices.contains_key(&did) {
                     return refuse(ErrorCode::DeviceRequired);
@@ -570,10 +684,329 @@ impl State {
             }
             (Method::Get, ["changes"]) => self.changes(query),
             (Method::Get, ["history"]) => json(200, &serde_json::json!({ "entries": [] })),
-            (Method::Get, ["transcripts"]) => json(200, &serde_json::json!({ "transcripts": [] })),
+            (Method::Get, ["transcripts"]) => {
+                let transcripts: Vec<Transcript> = self
+                    .transcripts
+                    .values()
+                    .map(|t| t.to_wire(false))
+                    .collect();
+                json(
+                    200,
+                    &TranscriptPage {
+                        transcripts,
+                        next: None,
+                    },
+                )
+            }
+            (Method::Post, ["transcripts", "evict"]) => {
+                let req: EvictTranscripts =
+                    serde_json::from_slice(sent.body.as_ref().unwrap()).unwrap();
+                let victims: Vec<Id> = self
+                    .transcripts
+                    .values()
+                    .filter(|t| t.removed_at.is_none() && t.last_upload < req.older_than)
+                    .map(|t| t.session_id)
+                    .collect();
+                let evicted = self.remove_transcripts(&victims);
+                json(200, &EvictResult { evicted })
+            }
+            (Method::Get, ["transcripts", id]) => match id
+                .parse::<Id>()
+                .ok()
+                .and_then(|id| self.transcripts.get(&id))
+            {
+                Some(t) => json(200, &t.to_wire(true)),
+                None => refuse(ErrorCode::NotFound),
+            },
+            (Method::Delete, ["transcripts", id]) => {
+                if self.fail_delete_transcript {
+                    return refuse(ErrorCode::Internal);
+                }
+                match id.parse::<Id>() {
+                    Ok(session) if self.transcripts.contains_key(&session) => {
+                        self.remove_transcripts(&[session]);
+                        json(204, &())
+                    }
+                    _ => refuse(ErrorCode::NotFound),
+                }
+            }
+            (Method::Post, ["transcripts", id, "segments"]) => match id.parse::<Id>() {
+                Ok(session) => {
+                    let req: BeginSegment =
+                        serde_json::from_slice(sent.body.as_ref().unwrap()).unwrap();
+                    self.begin_segment(session, req)
+                }
+                Err(_) => refuse(ErrorCode::BadRequest),
+            },
+            (Method::Post, ["transcripts", id, "segments", seq, "commit"]) => {
+                match (id.parse::<Id>(), seq.parse::<u32>()) {
+                    (Ok(session), Ok(seq)) => self.commit_segment(session, seq),
+                    _ => refuse(ErrorCode::BadRequest),
+                }
+            }
+            (Method::Get, ["transcripts", id, "segments", seq]) => {
+                match (id.parse::<Id>(), seq.parse::<u32>()) {
+                    (Ok(session), Ok(seq)) => self.get_segment(session, seq),
+                    _ => refuse(ErrorCode::BadRequest),
+                }
+            }
             (Method::Get, ["assets"]) => json(200, &serde_json::json!({ "assets": [] })),
             _ => refuse(ErrorCode::NotFound),
         }
+    }
+
+    fn storage_object(&mut self, sent: &Sent, parts: &[&str]) -> Option<Scripted> {
+        let ["", "storage", id, life, seq] = parts else {
+            return None;
+        };
+        let (Ok(session), Ok(life), Ok(seq)) =
+            (id.parse::<Id>(), life.parse::<u64>(), seq.parse::<u32>())
+        else {
+            return Some(Ok((400, Vec::new())));
+        };
+        match sent.method {
+            Method::Put => {
+                let body = sent.body.clone().unwrap_or_default();
+                self.objects.insert((session, life, seq), body);
+                Some(Ok((200, Vec::new())))
+            }
+            Method::Get => match self.objects.get(&(session, life, seq)) {
+                Some(bytes) => Some(Ok((200, bytes.clone()))),
+                None => Some(Ok((404, Vec::new()))),
+            },
+            _ => Some(Ok((405, Vec::new()))),
+        }
+    }
+
+    fn begin_segment(&mut self, session: Id, req: BeginSegment) -> Scripted {
+        if self.fail_all_uploads {
+            return refuse(ErrorCode::QuotaExceeded);
+        }
+        if self.fail_segment_seq == Some(req.seq) {
+            self.fail_segment_seq = None;
+            return refuse(ErrorCode::QuotaExceeded);
+        }
+        if let Some(retry) = self.rate_limit_segment.take() {
+            let mut body = ErrorBody::new(ErrorCode::RateLimited, "");
+            body.retry_after = Some(retry);
+            return json(ErrorCode::RateLimited.status(), &body);
+        }
+        let seg_limit = if self.segment_limit == 0 {
+            16 << 20
+        } else {
+            self.segment_limit
+        };
+        if req.seq == 0 || req.size == 0 || (req.more && !req.base) {
+            return refuse(ErrorCode::BadRequest);
+        }
+        if req.size > seg_limit {
+            return refuse(ErrorCode::TooLarge);
+        }
+        let entry = self
+            .transcripts
+            .entry(session)
+            .or_insert_with(|| FakeTranscript::empty(session));
+        if req.seq != entry.last + 1 {
+            return refuse(ErrorCode::VersionConflict);
+        }
+        let life = entry.life;
+        entry.begun = Some(req.clone());
+        let url = format!("{}/storage/{session}/{life}/{}", super::BASE, req.seq);
+        let headers = BTreeMap::from([("content-length".into(), req.size.to_string())]);
+        json(
+            200,
+            &Upload {
+                url,
+                headers,
+                expires: u64::MAX,
+            },
+        )
+    }
+
+    fn commit_segment(&mut self, session: Id, seq: u32) -> Scripted {
+        let Some(t) = self.transcripts.get(&session).cloned() else {
+            return refuse(ErrorCode::VersionConflict);
+        };
+        if let Some(existing) = t.segments.get(&seq) {
+            if seq <= t.last {
+                let _ = existing;
+                return json(
+                    200,
+                    &CommitResult {
+                        transcript: t.to_wire(false),
+                        evicted: Vec::new(),
+                    },
+                );
+            }
+        }
+        let Some(begun) = t.begun.clone().filter(|b| b.seq == seq) else {
+            return refuse(ErrorCode::VersionConflict);
+        };
+        let Some(uploaded) = self.objects.get(&(session, t.life, seq)) else {
+            return refuse(ErrorCode::BadRequest);
+        };
+        let actual_sha: [u8; 32] = {
+            use sha2::{Digest, Sha256};
+            Sha256::digest(uploaded).into()
+        };
+        if uploaded.len() as u64 != begun.size || actual_sha.as_slice() != begun.sha256.as_slice() {
+            return refuse(ErrorCode::BadRequest);
+        }
+        let limit = if self.storage_limit == 0 {
+            1 << 30
+        } else {
+            self.storage_limit
+        };
+        let now = self.now;
+        let mut next = t;
+        let was_removed = next.removed_at.is_some();
+        next.last = seq;
+        next.last_upload = now;
+        next.removed_at = None;
+        next.begun = None;
+        next.segments.insert(
+            seq,
+            Segment {
+                seq,
+                size: begun.size,
+                sha256: begun.sha256,
+                epoch: begun.epoch,
+                base: begun.base,
+                more: begun.more,
+                committed: now,
+            },
+        );
+        match (begun.base, begun.more) {
+            (true, true) => {
+                next.open_base = Some(next.open_base.unwrap_or(seq));
+                next.base_bytes += begun.size;
+                next.bytes += begun.size;
+            }
+            (true, false) => {
+                let start = next.open_base.unwrap_or(seq);
+                let base_bytes = if next.open_base.is_some() {
+                    next.base_bytes
+                } else {
+                    0
+                };
+                next.first = start;
+                next.bytes = base_bytes + begun.size;
+                next.open_base = None;
+                next.base_bytes = 0;
+                // Trim earlier segments and their objects.
+                let old_seqs: Vec<u32> = next
+                    .segments
+                    .keys()
+                    .copied()
+                    .filter(|s| *s < start)
+                    .collect();
+                for old in old_seqs {
+                    next.segments.remove(&old);
+                    self.objects.remove(&(session, next.life, old));
+                }
+            }
+            _ => {
+                next.open_base = None;
+                next.base_bytes = 0;
+                next.bytes += begun.size;
+            }
+        }
+        if next.bytes > limit {
+            return refuse(ErrorCode::QuotaExceeded);
+        }
+        let wire = next.to_wire(false);
+        self.transcripts.insert(session, next);
+        if was_removed {
+            let feed = self.feed.len() as u64 + 1;
+            self.push_raw(serde_json::json!({
+                "type": "transcript", "feed": feed, "session_id": session, "removed": false
+            }));
+        }
+        // Evict oldest other streams if total storage exceeds limit.
+        let total: u64 = self
+            .transcripts
+            .values()
+            .filter(|t| t.removed_at.is_none())
+            .map(|t| t.bytes)
+            .sum();
+        let evicted = if total > limit {
+            let excess = total - limit;
+            let mut candidates: Vec<(u64, Id, u64)> = self
+                .transcripts
+                .values()
+                .filter(|t| t.session_id != session && t.removed_at.is_none() && t.bytes > 0)
+                .map(|t| (t.last_upload, t.session_id, t.bytes))
+                .collect();
+            candidates.sort();
+            let mut freed = 0u64;
+            let mut victims = Vec::new();
+            for (_, id, bytes) in candidates {
+                if freed >= excess {
+                    break;
+                }
+                freed += bytes;
+                victims.push(id);
+            }
+            self.remove_transcripts(&victims)
+        } else {
+            Vec::new()
+        };
+        json(
+            200,
+            &CommitResult {
+                transcript: wire,
+                evicted,
+            },
+        )
+    }
+
+    fn get_segment(&self, session: Id, seq: u32) -> Scripted {
+        let Some(t) = self.transcripts.get(&session) else {
+            return refuse(ErrorCode::NotFound);
+        };
+        if t.removed_at.is_some() || seq < t.first || seq > t.last || !t.segments.contains_key(&seq)
+        {
+            return refuse(ErrorCode::NotFound);
+        }
+        json(
+            200,
+            &Download {
+                url: format!("{}/storage/{session}/{}/{seq}", super::BASE, t.life),
+                expires: u64::MAX,
+            },
+        )
+    }
+
+    fn remove_transcripts(&mut self, sessions: &[Id]) -> Vec<Id> {
+        let now = self.now;
+        let mut removed = Vec::new();
+        for &session in sessions {
+            if let Some(t) = self.transcripts.get_mut(&session) {
+                if t.removed_at.is_some() {
+                    continue;
+                }
+                let old_life = t.life;
+                let seqs: Vec<u32> = t.segments.keys().copied().collect();
+                for seq in seqs {
+                    self.objects.remove(&(session, old_life, seq));
+                }
+                t.life += 1;
+                t.first = 1;
+                t.last = 0;
+                t.bytes = 0;
+                t.removed_at = Some(now);
+                t.open_base = None;
+                t.base_bytes = 0;
+                t.begun = None;
+                t.segments.clear();
+                let feed = self.feed.len() as u64 + 1;
+                self.push_raw(serde_json::json!({
+                    "type": "transcript", "feed": feed, "session_id": session, "removed": true
+                }));
+                removed.push(session);
+            }
+        }
+        removed
     }
 
     /// A pairing as it reads now, expired once its time has passed.

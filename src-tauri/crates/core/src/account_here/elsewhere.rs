@@ -115,6 +115,13 @@ pub struct ElsewhereView {
     /// When the work there last changed, in milliseconds.
     pub work_at: Option<u64>,
     pub worktree: Option<String>,
+    /// What the account holds for this checkout's work snapshot, if any.
+    pub snapshot: Option<crate::work_snapshot::WorkSnapshot>,
+    /// True when the snapshot's stream was removed from the account.
+    pub snapshot_removed: bool,
+    /// When the home machine first saw file changes after the snapshot was
+    /// taken, in milliseconds.
+    pub work_since: Option<u64>,
     pub notes: NotesHere,
 }
 
@@ -436,12 +443,14 @@ impl Inner {
                         .forget_sessions_here(&pass.forget, now)
                         .unwrap_or(false);
                 }
+                inner.note_sessions_for_snapshots(&engine, &pass.rows, now);
                 drop(writing);
                 if stamped {
                     if let Some(runner) = runner {
                         runner.wake();
                     }
                 }
+                inner.poke();
             });
         if spawned.is_err() {
             self.slot().held.finish(now, BTreeMap::new());
@@ -535,6 +544,9 @@ fn view(
         work: one.work,
         work_at: one.work_at,
         worktree: one.worktree,
+        snapshot: one.snapshot,
+        snapshot_removed: one.snapshot_removed,
+        work_since: one.work_since,
         notes: one.notes,
     };
     (shown, flip)
@@ -642,7 +654,7 @@ fn read_work(
 /// The checkout's path from the project's root, none when it is the
 /// project's own folder. A checkout outside the project is named by its
 /// folder's name.
-fn worktree_of(project: &Path, checkout: &Path) -> Option<String> {
+pub(super) fn worktree_of(project: &Path, checkout: &Path) -> Option<String> {
     let root = crate::git::workdir(project).unwrap_or_else(|_| project.to_path_buf());
     let clean = |path: &Path| dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let (root, checkout) = (clean(&root), clean(checkout));

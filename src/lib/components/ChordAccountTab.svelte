@@ -34,6 +34,7 @@
   import AccountWaitingList from "./AccountWaitingList.svelte";
   import AccountRequests from "./AccountRequests.svelte";
   import AccountKeyGroup from "./AccountKeyGroup.svelte";
+  import AccountStorageGroup from "./AccountStorageGroup.svelte";
   import AccountYourData from "./AccountYourData.svelte";
   import {
     askEverywhere,
@@ -495,6 +496,8 @@
         <p class="s-after bad" role="alert" data-testid="chord-account-switch-error">{switchError}</p>
       {/if}
     </div>
+
+    <AccountStorageGroup {now} />
   {/if}
 
   {#if overview.signedIn && overview.met.length > 0}

@@ -457,6 +457,9 @@ pub struct Engine {
     /// How many `pairing` changes the feed has carried since the engine
     /// was made, for the service to read the pairings when it moves.
     pairing_changes: AtomicU64,
+    /// How many `transcript` or `account` changes the feed has carried
+    /// since the engine was made, so storage usage refreshes when it moves.
+    storage_changes: AtomicU64,
     /// Held through setting up the records, by the runner's start and the
     /// user's choice alike, so the runner does not finish a setup a
     /// choice is in the middle of.
@@ -1003,9 +1006,26 @@ impl Engine {
             local,
             halted: AtomicBool::new(false),
             pairing_changes: AtomicU64::new(0),
+            storage_changes: AtomicU64::new(0),
             setting_up: Mutex::new(()),
             rewriting: Mutex::new(None),
         }
+    }
+
+    pub fn account_id(&self) -> Id {
+        self.account
+    }
+
+    pub fn api(&self) -> &Arc<Api> {
+        &self.api
+    }
+
+    /// Epoch keys currently held in the keychain for this account.
+    pub fn epoch_keys(&self) -> Result<EpochKeys, Error> {
+        self.store
+            .account(&self.account)?
+            .and_then(|record| record.epoch_keys().cloned())
+            .ok_or(Error::KeysNotHeld)
     }
 
     /// How many `pairing` changes the feed has carried since the engine
@@ -1013,6 +1033,63 @@ impl Engine {
     /// it.
     pub fn pairing_changes(&self) -> u64 {
         self.pairing_changes.load(Ordering::SeqCst)
+    }
+
+    /// How many `transcript` or `account` changes the feed has carried
+    /// since the engine was made.
+    pub fn storage_changes(&self) -> u64 {
+        self.storage_changes.load(Ordering::SeqCst)
+    }
+
+    /// Records stream ids known to be removed (or restored) on the account
+    /// so `Elsewhere` views reflect evicted snapshots.
+    pub fn set_removed_streams(&self, removed: &[Id], live: &[Id]) -> Result<(), Error> {
+        if removed.is_empty() && live.is_empty() {
+            return Ok(());
+        }
+        let mut locked = self.folder.lock()?;
+        let mut changed = false;
+        for id in removed {
+            changed |= locked.state.removed_streams.insert(*id);
+        }
+        for id in live {
+            changed |= locked.state.removed_streams.remove(id);
+        }
+        if changed {
+            locked.save()?;
+        }
+        Ok(())
+    }
+
+    /// Superseded or aborted snapshot stream ids persisted for deletion retry.
+    pub fn pending_delete_streams(&self) -> Result<Vec<Id>, Error> {
+        let state = self.folder.peek()?;
+        Ok(state.pending_delete_streams.iter().copied().collect())
+    }
+
+    /// Persists a snapshot stream id to be deleted from the server on retry.
+    pub fn add_pending_delete_stream(&self, id: Id) -> Result<(), Error> {
+        let mut locked = self.folder.lock()?;
+        if locked.state.pending_delete_streams.insert(id) {
+            locked.save()?;
+        }
+        Ok(())
+    }
+
+    /// Clears snapshot stream ids that have been deleted from the server.
+    pub fn remove_pending_delete_streams(&self, ids: &[Id]) -> Result<(), Error> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let mut locked = self.folder.lock()?;
+        let mut changed = false;
+        for id in ids {
+            changed |= locked.state.pending_delete_streams.remove(id);
+        }
+        if changed {
+            locked.save()?;
+        }
+        Ok(())
     }
 
     /// Makes the engine's reading and writing stop at the next page or
@@ -2191,6 +2268,8 @@ impl Engine {
                 }
                 Err(error) => return Err(error.into()),
             };
+            let mut removed_streams: Vec<Id> = Vec::new();
+            let mut restored_streams: Vec<Id> = Vec::new();
             for change in page.changes {
                 match change {
                     Change::Record { record, .. } => {
@@ -2211,12 +2290,37 @@ impl Engine {
                     Change::Pairing { .. } => {
                         self.pairing_changes.fetch_add(1, Ordering::SeqCst);
                     }
+                    Change::Transcript {
+                        session_id,
+                        removed,
+                        ..
+                    } => {
+                        if removed {
+                            removed_streams.push(session_id);
+                        } else {
+                            restored_streams.push(session_id);
+                        }
+                        self.storage_changes.fetch_add(1, Ordering::SeqCst);
+                    }
+                    Change::Account { .. } => {
+                        self.storage_changes.fetch_add(1, Ordering::SeqCst);
+                    }
                     _ => {}
                 }
             }
             let mut locked = self.folder.lock()?;
+            let mut save = false;
+            for id in removed_streams {
+                save |= locked.state.removed_streams.insert(id);
+            }
+            for id in restored_streams {
+                save |= locked.state.removed_streams.remove(&id);
+            }
             if page.next_since > locked.state.feed {
                 locked.state.feed = page.next_since;
+                save = true;
+            }
+            if save {
                 locked.save()?;
             }
             if !page.more || page.next_since <= state.feed {

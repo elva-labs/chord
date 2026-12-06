@@ -188,15 +188,94 @@ test.describe("the Chord account page", () => {
     await expect(page.getByTestId("chord-account-state")).toHaveText("Up to date, synced 2 min ago");
     const card = await box(page.getByTestId("chord-account-card"));
     const syncs = await box(page.getByTestId("chord-account-syncs"));
+    const storage = await box(page.getByTestId("chord-account-storage"));
     const machines = await box(page.getByTestId("chord-account-machines"));
     expect(card.y + card.height).toBeLessThan(syncs.y);
-    expect(syncs.y + syncs.height).toBeLessThan(machines.y);
+    expect(syncs.y + syncs.height).toBeLessThan(storage.y);
+    expect(storage.y + storage.height).toBeLessThan(machines.y);
     await expect(page.getByTestId("sync-part")).toHaveCount(3);
     await expect(page.getByTestId("sync-projects-fold")).toBeVisible();
     await expect(page.getByTestId("machine-row")).toHaveCount(3);
     await expect(page.getByTestId("machines-count")).toHaveText("3 on this account");
     await expect(page.getByTestId("machine-this")).toBeVisible();
     await expect(page.locator('[data-testid="machine-row"][data-current="true"] [data-testid="machine-remove"]')).toHaveCount(0);
+  });
+
+  test("shows Sessions storage, changes retention, and previews and frees older copies", async ({ page }) => {
+    const MB = 1024 * 1024;
+    const GB = 1024 * MB;
+    const nowSec = Math.floor(Date.now() / 1000);
+    await setOverview(
+      page,
+      signedIn({
+        storage: {
+          usedBytes: 312 * MB,
+          limitBytes: GB,
+          retentionDays: null,
+          streams: [
+            { id: "old-a", bytes: 120 * MB, lastUpload: nowSec - 45 * DAY, removedAt: null },
+            { id: "old-b", bytes: 60 * MB, lastUpload: nowSec - 120 * DAY, removedAt: null },
+            { id: "fresh", bytes: 132 * MB, lastUpload: nowSec - 3 * DAY, removedAt: null },
+          ],
+        },
+      }),
+    );
+    await openPage(page);
+
+    const group = page.getByTestId("chord-account-storage");
+    await expect(group.getByTestId("storage-usage")).toHaveText("312 MB of 1 GB");
+    await expect(group.getByTestId("storage-retention-summary")).toHaveText("Oldest leave first");
+
+    const usedBox = await box(group.getByTestId("storage-bar-used"));
+    expect(usedBox.width).toBeGreaterThan(20);
+
+    await group.getByTestId("storage-fold").click();
+    await expect(group.getByTestId("storage-say")).toContainText("Oldest cloud copies leave first.");
+    await group.getByTestId("storage-retention-select").selectOption("90");
+    await expect.poll(() => accountCalls(page)).toContainEqual(["storageRetention", 90]);
+
+    await group.getByTestId("storage-free-open").click();
+    await expect(group.getByTestId("storage-free-inset")).toBeVisible();
+    const leaving = group.getByTestId("storage-bar-leaving");
+    await expect(leaving).toHaveAttribute("aria-label", "Would leave: 180 MB");
+    await expect(group.getByTestId("storage-leaving-legend")).toHaveText("Would leave: 180 MB");
+    const leavingBox = await box(leaving);
+    expect(leavingBox.width).toBeGreaterThan(10);
+    await expect(group.getByTestId("storage-free-confirm")).toHaveText("Take out 180 MB");
+
+    await group.getByTestId("storage-age-90").click();
+    await expect(group.getByTestId("storage-free-confirm")).toHaveText("Take out 60 MB");
+    await group.getByTestId("storage-free-confirm").click();
+
+    await expect(group.getByTestId("storage-usage")).toHaveText("252 MB of 1 GB");
+    await expect(group.getByTestId("storage-free-inset")).toHaveCount(0);
+  });
+
+  test("shows the warm full-storage strip when the limit is reached", async ({ page }) => {
+    const MB = 1024 * 1024;
+    const GB = 1024 * MB;
+    const nowSec = Math.floor(Date.now() / 1000);
+    await setOverview(
+      page,
+      signedIn({
+        storage: {
+          usedBytes: GB,
+          limitBytes: GB,
+          retentionDays: null,
+          streams: [
+            { id: "gone-1", bytes: 0, lastUpload: nowSec - 90 * DAY, removedAt: nowSec - 2 * DAY },
+            { id: "gone-2", bytes: 0, lastUpload: nowSec - 75 * DAY, removedAt: nowSec - 1 * DAY },
+            { id: "live", bytes: GB, lastUpload: nowSec - 1 * DAY, removedAt: null },
+          ],
+        },
+      }),
+    );
+    await openPage(page);
+
+    await expect(page.getByTestId("storage-meter")).toHaveAttribute("data-full", "true");
+    await expect(page.getByTestId("storage-full-strip")).toBeVisible();
+    await expect(page.getByTestId("storage-full-strip")).toContainText("Full.");
+    await expect(page.getByTestId("storage-full-strip")).toContainText("2 old cloud copies left this week.");
   });
 
   test("opens a machine's removal under its row, and removes it on yes", async ({ page }) => {

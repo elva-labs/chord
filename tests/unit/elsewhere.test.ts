@@ -10,10 +10,13 @@ import {
   elsewhere,
   elsewhereName,
   kicker,
+  newerWorkTip,
   opensByItself,
   rowParts,
   showElsewhere,
+  snapshotLines,
   unpushedThere,
+  workAsOf,
   workLines,
 } from "$lib/elsewhere.svelte";
 import { sessions } from "$lib/sessions.svelte";
@@ -260,5 +263,198 @@ describe("the card of another machine's session", () => {
     expect(awayWords(one({ work: work() }))).toBe(
       "This is Mac mini's session. Its work is on the card.",
     );
+  });
+
+  it("reports work snapshots, left-out files, too-large snapshots, and removed copies", () => {
+    const snapAt = NOW - 15 * 60_000;
+    const withSnap = one({
+      work: work({ unpushed: 1, changed: files("src/a.ts") }),
+      workAt: NOW - 5 * 60_000,
+      snapshot: {
+        stream: "st-1",
+        at: snapAt,
+        size: 1200 * 1024,
+        head: "0123456789abcdef",
+        tooLarge: false,
+        leftOut: [
+          { path: ".env.local", reason: "neverCarry", pattern: ".env.*" },
+          { path: "keys/dev.secret", reason: "projectNever", pattern: "*.secret" },
+          { path: "fixtures/trust.sqlite", reason: "tooLarge", size: 48 * 1024 * 1024 },
+        ],
+        leftOutMore: 0,
+      },
+    });
+    expect(workAsOf(withSnap)).toBe(snapAt);
+    const lines = snapshotLines(withSnap);
+    expect(lines.map((l) => l.text)).toEqual([
+      "In your account · 1.2 MB",
+      "Left out: .env.local",
+      "Left out: keys/dev.secret",
+      "Left out: fixtures/trust.sqlite, 48 MB",
+    ]);
+    expect(lines[1].code).toBe(".env.local");
+    expect(lines[1].tip).toContain(".env.*");
+    expect(lines[2].tip).toContain("*.secret");
+    expect(lines[3].tip).toContain("10 MB");
+
+    const overflow = one({
+      snapshot: {
+        stream: "st-2",
+        at: snapAt,
+        size: 400 * 1024,
+        head: null,
+        tooLarge: false,
+        leftOut: [
+          { path: "a.env", reason: "neverCarry", pattern: ".env" },
+          { path: "b.bin", reason: "snapshotLimit", size: 8 * 1024 * 1024 },
+          { path: "c.lfs", reason: "lfs" },
+          { path: "d.sock", reason: "unreadable" },
+        ],
+        leftOutMore: 2,
+      },
+    });
+    const overLines = snapshotLines(overflow);
+    expect(overLines.map((l) => l.text)).toEqual([
+      "In your account · 400 KB",
+      "Left out: a.env",
+      "Left out: b.bin, 8 MB",
+      "Left out: 4 more files",
+    ]);
+
+    const tooLarge = one({
+      work: work({ unpushed: 4 }),
+      workAt: NOW - 60_000,
+      snapshot: {
+        stream: "st-3",
+        at: snapAt,
+        size: 82 * 1024 * 1024,
+        head: "0123456789abcdef",
+        tooLarge: true,
+        leftOut: [],
+        leftOutMore: 0,
+      },
+    });
+    expect(workAsOf(tooLarge)).toBe(NOW - 60_000);
+    expect(snapshotLines(tooLarge)).toEqual([
+      expect.objectContaining({
+        icon: "warn",
+        text: "Too large to carry · 82 MB",
+        action: "Push the commits",
+      }),
+    ]);
+    expect(rowParts(tooLarge)[0]).toEqual({ text: "Too large to carry", tone: "warm" });
+
+    const removed = one({
+      workAt: NOW - 60_000,
+      snapshot: {
+        stream: "st-4",
+        at: snapAt,
+        size: 512 * 1024,
+        head: "0123456789abcdef",
+        tooLarge: false,
+        leftOut: [],
+        leftOutMore: 0,
+      },
+      snapshotRemoved: true,
+    });
+    expect(workAsOf(removed)).toBe(NOW - 60_000);
+    expect(snapshotLines(removed)[0].text).toBe("Its work is no longer in the account");
+
+    const pending = one({ work: work({ changed: files("a.ts") }) });
+    expect(snapshotLines(pending)[0].text).toBe("Not in the account yet");
+
+    const inCommit = one({
+      work: work({ unpushed: 1 }),
+      workAt: NOW - 60_000,
+      snapshot: {
+        stream: null,
+        head: null,
+        at: snapAt,
+        size: 0,
+        tooLarge: false,
+        leftOut: [{ path: ".env", reason: "inCommit", pattern: ".env" }],
+        leftOutMore: 0,
+      },
+    });
+    expect(workAsOf(inCommit)).toBe(NOW - 60_000);
+    expect(rowParts(inCommit)[0]).toEqual({ text: "Nothing in account", tone: "warm" });
+    const inCommitLines = snapshotLines(inCommit);
+    expect(inCommitLines).toHaveLength(1);
+    expect(inCommitLines[0].text).toBe(
+      "Nothing from this checkout is in the account: .env is in its unpushed commits.",
+    );
+    expect(inCommitLines[0].code).toBe(".env");
+    expect(inCommitLines[0].tip).toContain("not file contents");
+
+    const scanLimit = one({
+      work: work({ unpushed: 999 }),
+      workAt: NOW - 60_000,
+      snapshot: {
+        stream: null,
+        head: null,
+        at: snapAt,
+        size: 0,
+        tooLarge: false,
+        leftOut: [{ path: "chord", reason: "scanLimit" }],
+        leftOutMore: 0,
+      },
+    });
+    expect(rowParts(scanLimit)[0]).toEqual({ text: "Nothing in account", tone: "warm" });
+    expect(snapshotLines(scanLimit)[0].text).toBe(
+      "Too many commits not pushed to check. Push them.",
+    );
+
+    const scanLimitNoRemote = one({
+      work: work({ remote: false }),
+      workAt: NOW - 60_000,
+      snapshot: {
+        stream: null,
+        head: null,
+        at: snapAt,
+        size: 0,
+        tooLarge: false,
+        leftOut: [{ path: "scratch", reason: "scanLimit", pattern: "noRemote" }],
+        leftOutMore: 0,
+      },
+    });
+    expect(rowParts(scanLimitNoRemote)[0]).toEqual({ text: "Nothing in account", tone: "warm" });
+    expect(snapshotLines(scanLimitNoRemote)[0].text).toBe(
+      "No remote to compare with, so its commits can't be checked.",
+    );
+
+    const ignoredAndNested = one({
+      snapshot: {
+        stream: "st-5",
+        at: snapAt,
+        size: 120 * 1024,
+        head: "0123456789abcdef",
+        tooLarge: false,
+        leftOut: [
+          { path: "secrets/token.txt", reason: "ignored" },
+          { path: "vendor/sub-repo", reason: "nestedRepo" },
+        ],
+        leftOutMore: 0,
+      },
+    });
+    const extraLines = snapshotLines(ignoredAndNested);
+    expect(extraLines[0].tip).toContain("file contents are not scanned");
+    expect(extraLines[1].tip).toContain("force-staged");
+    expect(extraLines[2].tip).toContain("Nested git repository");
+  });
+
+  it("opens the fold and shows newer-work details when workSince is set", () => {
+    const stale = one({
+      turn: "cutOff",
+      work: work(),
+      workAt: NOW - 30 * 60_000,
+      workSince: NOW - 10 * 60_000,
+    });
+    expect(opensByItself([stale])).toBe(true);
+    expect(rowParts(stale)).toEqual([
+      { text: "Cut off mid-turn", tone: "warm" },
+      { text: "Newer work there", tone: "warm" },
+    ]);
+    expect(newerWorkTip(stale)).toContain("slept or quit during a turn");
+    expect(newerWorkTip(stale)).toContain("have not reached the account");
   });
 });
