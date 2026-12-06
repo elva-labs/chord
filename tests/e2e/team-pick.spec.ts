@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { PROJECT, SETTINGS_FILE, installFakeCore, startNew } from "./fake";
 
 // Picking a team shows what it does: beside the composer's list and the
@@ -69,8 +69,24 @@ const rows = (...said: [string, string][]) =>
 const chip = (page: Page, which: string) => page.locator(`[data-testid='${which}-chip']:visible`);
 const option = (page: Page, name: string) => page.getByTestId("agent-option").filter({ hasText: name });
 
-async function open(page: Page, teams: object[] = [SHIP, QUICK]) {
-  await installFakeCore(page, { open: [PROJECT], settings: { integrated: ["claude-code"], teams } });
+/** Whether what is painted at each of the element's corners is the
+    element, rather than a header or a pane over it, or nothing where a
+    pane cut it off. */
+const painted = (box: Locator) =>
+  box.evaluate((el) => {
+    const r = el.getBoundingClientRect();
+    // Far enough in to be inside a rounded corner.
+    const inset = 12;
+    return [
+      [r.left + inset, r.top + inset],
+      [r.right - inset, r.top + inset],
+      [r.left + inset, r.bottom - inset],
+      [r.right - inset, r.bottom - inset],
+    ].every(([x, y]) => el.contains(document.elementFromPoint(x, y)));
+  });
+
+async function open(page: Page, teams: object[] = [SHIP, QUICK], look = "modern") {
+  await installFakeCore(page, { open: [PROJECT], settings: { integrated: ["claude-code"], teams, look } });
   await page.goto("/");
   await page.getByTestId("start-agent").click();
   await startNew(page);
@@ -236,13 +252,15 @@ test("where the stops do not fit, the line over the composer sums the team up", 
   );
 });
 
-test("a long flow keeps inside a short window and leaves the composer in reach", async ({ page }) => {
+for (const look of ["modern", "terminal"])
+test(`a long flow keeps inside a short window and leaves the composer in reach, ${look}`, async ({ page }) => {
   await page.setViewportSize({ width: 1400, height: 400 });
-  await open(page, [LONG]);
+  await open(page, [LONG], look);
   await openMenu(page);
   await option(page, "Long release").hover();
   await expect(page.getByTestId("team-preview")).toBeVisible();
-  expect((await page.getByTestId("agent-menu-beside").boundingBox())!.y).toBeGreaterThanOrEqual(0);
+  expect(await painted(page.getByTestId("agent-menu-beside").locator("[data-card]"))).toBe(true);
+  expect(await painted(page.getByTestId("agent-menu"))).toBe(true);
 
   await option(page, "Long release").click();
   await page.getByTestId("team-track-toggle").click();
@@ -277,4 +295,16 @@ test("the palette's As entries keep their lines for a screen reader beside the f
   const ship = page.getByTestId("palette-row").filter({ hasText: "Ship with checks" });
   await expect(ship).toHaveAccessibleName(/Lead plans · Developer builds · 2 gates/);
   await expect(ship.getByTestId("palette-detail")).not.toBeInViewport();
+});
+
+for (const look of ["modern", "terminal"])
+test(`beside the composer's list at an ordinary width, a team shows whole or as its one line, ${look}`, async ({ page }) => {
+  await page.setViewportSize({ width: 1100, height: 800 });
+  await open(page, [LONG], look);
+  await openMenu(page);
+  await option(page, "Long release").hover();
+  const card = page.getByTestId("agent-menu-beside").locator("[data-card]");
+  if ((await card.count()) > 0 && (await card.isVisible())) expect(await painted(card)).toBe(true);
+  else await expect(option(page, "Long release").getByText("Software architect plans · Developer builds · 8 gates")).toBeVisible();
+  expect(await painted(page.getByTestId("agent-menu"))).toBe(true);
 });

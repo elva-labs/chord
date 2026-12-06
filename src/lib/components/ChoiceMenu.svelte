@@ -3,6 +3,7 @@
   import type { Choice } from "$lib/settingChoices";
   import Icon from "./conversation/Icon.svelte";
   import Plain from "./conversation/Plain.svelte";
+  import { clipArea } from "$lib/clipArea";
 
   /**
    * A small menu of one setting's choices, each with its name, a line on
@@ -29,13 +30,15 @@
    * what overflows it. Opened from the right edge it moves as far as it
    * takes to stay inside the box the owner names, as when what holds it
    * has wrapped to the left of a narrow row. It is never taller than the
-   * room between what holds it and the window's edge it opens toward; a
+   * room between what holds it and the edge it opens toward of where it
+   * can be seen, the window less any pane or list that clips it; a
    * list longer than that scrolls inside it, with the choice the keyboard
    * is on kept in view.
    *
    * With `aside`, a choice can show more of itself beside the menu: the
    * marked one where it has something to show, else the one in use. Where
-   * there is no room beside the menu, the choice's line says it instead.
+   * there is no room beside the menu, inside where it can be seen, the
+   * choice's line says it instead.
    */
   interface Props {
     label: string;
@@ -181,27 +184,25 @@
   /** How tall it may be, once measured. */
   let room = $state<number | null>(null);
 
-  /** Measures the room between what holds it and the window's edge it
-      opens toward, leaving a little to spare. */
+  /** Measures the room between what holds it and the edge it opens
+      toward of where it can be seen, leaving a little to spare. */
   function fit() {
     if (menu === null) return;
     const spare = 8;
-    if (aside !== undefined && at === null && !end && !below) {
-      const holder = menu.parentElement?.getBoundingClientRect();
-      const bound = (within ?? document.documentElement).getBoundingClientRect();
-      besideRoom = holder === undefined ? null : holder.top - 6 - spare;
-      roomBeside =
-        holder !== undefined &&
-        holder.left + menu.offsetWidth + 6 + ASIDE_WIDTH <= bound.right &&
-        (besideRoom ?? 0) >= ASIDE_LEAST;
-    }
     if (at !== null) {
       room = window.innerHeight - at.bottom - spare;
       return;
     }
     const holder = menu.parentElement?.getBoundingClientRect();
     if (holder === undefined) return;
-    room = below ? window.innerHeight - holder.bottom - 6 - spare : holder.top - 6 - spare;
+    // What it can be seen in: the window, less any pane or list that clips it.
+    const seen = clipArea(menu);
+    room = below ? seen.bottom - holder.bottom - 6 - spare : holder.top - seen.top - 6 - spare;
+    if (aside !== undefined && !end && !below) {
+      const right = Math.min(seen.right, within?.getBoundingClientRect().right ?? Infinity);
+      besideRoom = holder.top - seen.top - 6 - spare;
+      roomBeside = holder.left + menu.offsetWidth + 6 + ASIDE_WIDTH <= right && besideRoom >= ASIDE_LEAST;
+    }
   }
 
   onMount(() => {
