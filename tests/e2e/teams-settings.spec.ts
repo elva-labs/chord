@@ -355,6 +355,38 @@ test("a long lead agent leaves the lead's name whole in Who builds, its words at
   }
 });
 
+test("a long agent that only reads keeps its reads only and lock in Who builds, its name cut short", async ({
+  page,
+}) => {
+  const long = "Principal infrastructure and cloud platform security reviewer";
+  await installFakeCore(page, {
+    settings: {
+      agents: [{ title: long, description: "Reviews the platform.", model: null, effort: null, readsOnly: true }],
+      teams: [{ name: "Long reader", members: [{ agent: "Developer" }], gates: [] }],
+    },
+  });
+  await page.goto("/");
+  await openAgents(page);
+  await page.locator("[data-team='Long reader']").click();
+
+  await page.getByTestId("team-build").click();
+  const menu = page.getByTestId("team-step-menu");
+  const row = page.getByTestId("team-step-option").filter({ hasText: long.slice(0, 20) });
+  await expect(row).toHaveAttribute("aria-disabled", "true");
+  await expect(row.getByTestId("team-step-option-end")).toHaveText("reads only");
+  // The name gives way: the words and the lock stand whole inside the row.
+  const name = row.locator(".nm");
+  expect(await name.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(true);
+  expect(await row.getByTestId("team-step-option-end").evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  const rowBox = (await row.boundingBox())!;
+  const nameBox = (await name.boundingBox())!;
+  const lock = (await row.getByTestId("team-step-option-lock").boundingBox())!;
+  expect(lock.width).toBeGreaterThan(0);
+  expect(nameBox.x + nameBox.width).toBeLessThanOrEqual(lock.x);
+  expect(lock.x + lock.width).toBeLessThanOrEqual(rowBox.x + rowBox.width);
+  expect(await menu.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+});
+
 test("with no teams, the starters are offered to add, then a blank one", async ({ page }) => {
   await installFakeCore(page, { settings: { teams: [] } });
   await page.goto("/");
