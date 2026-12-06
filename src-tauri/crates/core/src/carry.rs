@@ -477,6 +477,36 @@ fn single_name(name: &str) -> Result<(), Error> {
     Ok(())
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+fn rename_error(target: &str, error: std::io::Error) -> Error {
+    if error.kind() == std::io::ErrorKind::AlreadyExists {
+        Error::Conflict(format!("A file is already here: {target}"))
+    } else {
+        Error::io("install conversation file without replacement", error)
+    }
+}
+
+/// `path` as a NUL-terminated verbatim (`\\?\`) path for wide Windows calls.
+#[cfg(windows)]
+fn verbatim(path: &Path) -> Vec<u16> {
+    use std::os::windows::ffi::OsStrExt;
+    let wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+    let utf16 = |text: &str| text.encode_utf16().collect::<Vec<u16>>();
+    let mut out = if wide.starts_with(&utf16(r"\\?\")) {
+        wide
+    } else if wide.starts_with(&utf16(r"\\")) {
+        let mut out = utf16(r"\\?\UNC\");
+        out.extend_from_slice(&wide[2..]);
+        out
+    } else {
+        let mut out = utf16(r"\\?\");
+        out.extend(wide);
+        out
+    };
+    out.push(0);
+    out
+}
+
 impl Directory {
     pub(crate) fn root(root: &Path) -> Result<Self, Error> {
         #[cfg(not(windows))]
@@ -609,7 +639,8 @@ impl Directory {
         Ok(())
     }
 
-    /// Moves a staged file without replacing an existing destination.
+    /// Moves a staged file without replacing an existing destination. An
+    /// existing destination is a [`Error::Conflict`].
     pub(crate) fn rename_new(&self, source: &Self, name: &str, target: &str) -> Result<(), Error> {
         for name in [name, target] {
             single_name(name)?;
@@ -617,15 +648,15 @@ impl Directory {
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         {
             use std::os::fd::AsRawFd;
-            let name = std::ffi::CString::new(name).unwrap();
-            let target = std::ffi::CString::new(target).unwrap();
+            let from = std::ffi::CString::new(name).unwrap();
+            let to = std::ffi::CString::new(target).unwrap();
             #[cfg(target_os = "macos")]
             let result = unsafe {
                 libc::renameatx_np(
                     source.opened.file.as_raw_fd(),
-                    name.as_ptr(),
+                    from.as_ptr(),
                     self.opened.file.as_raw_fd(),
-                    target.as_ptr(),
+                    to.as_ptr(),
                     libc::RENAME_EXCL,
                 )
             };
@@ -633,46 +664,28 @@ impl Directory {
             let result = unsafe {
                 libc::renameat2(
                     source.opened.file.as_raw_fd(),
-                    name.as_ptr(),
+                    from.as_ptr(),
                     self.opened.file.as_raw_fd(),
-                    target.as_ptr(),
+                    to.as_ptr(),
                     libc::RENAME_NOREPLACE,
                 )
             };
             if result != 0 {
-                return Err(Error::io(
-                    "install conversation file without replacement",
-                    std::io::Error::last_os_error(),
-                ));
+                return Err(rename_error(target, std::io::Error::last_os_error()));
             }
         }
         #[cfg(windows)]
         {
-            use std::os::windows::ffi::OsStrExt;
             #[link(name = "kernel32")]
             extern "system" {
                 fn MoveFileExW(from: *const u16, to: *const u16, flags: u32) -> i32;
             }
-            let from: Vec<u16> = source
-                .path
-                .join(name)
-                .as_os_str()
-                .encode_wide()
-                .chain(Some(0))
-                .collect();
-            let to: Vec<u16> = self
-                .path
-                .join(target)
-                .as_os_str()
-                .encode_wide()
-                .chain(Some(0))
-                .collect();
+            // Verbatim paths are not limited to 260 characters.
+            let from = verbatim(&source.path.join(name));
+            let to = verbatim(&self.path.join(target));
             // Flags zero refuses an existing destination, including directories.
             if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) } == 0 {
-                return Err(Error::io(
-                    "install conversation file without replacement",
-                    std::io::Error::last_os_error(),
-                ));
+                return Err(rename_error(target, std::io::Error::last_os_error()));
             }
         }
         #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
@@ -680,6 +693,16 @@ impl Directory {
             "No-replace rename is unavailable".into(),
         ));
         #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+        Ok(())
+    }
+
+    /// Makes the directory's entries durable where the platform allows it.
+    pub(crate) fn sync(&self) -> Result<(), Error> {
+        #[cfg(unix)]
+        self.opened
+            .file
+            .sync_all()
+            .map_err(|e| Error::io("sync a conversation folder", e))?;
         Ok(())
     }
 
@@ -1939,5 +1962,33 @@ mod sharing_review_tests {
         let mut bytes = Vec::new();
         file.read_to_end(&mut bytes).unwrap();
         assert_eq!(bytes, b"{}\n");
+    }
+
+    #[test]
+    fn a_staged_file_moves_without_replacing_into_a_folder_past_the_path_limit() {
+        use std::io::Read;
+        let root = crate::scratch::Scratch::new("carry-long-path");
+        let mut directory = Directory::root(&root).unwrap();
+        for _ in 0..3 {
+            directory = directory.ensure_child(&"f".repeat(100)).unwrap();
+        }
+        let stage = Directory::root(&root)
+            .unwrap()
+            .ensure_child(".stage")
+            .unwrap();
+        stage.create_file("0", b"placed").unwrap();
+        directory.rename_new(&stage, "0", "agent.jsonl").unwrap();
+        stage.create_file("1", b"other").unwrap();
+        assert!(matches!(
+            directory.rename_new(&stage, "1", "agent.jsonl"),
+            Err(Error::Conflict(_))
+        ));
+        let mut placed = String::new();
+        directory
+            .file("agent.jsonl", false)
+            .unwrap()
+            .read_to_string(&mut placed)
+            .unwrap();
+        assert_eq!(placed, "placed");
     }
 }

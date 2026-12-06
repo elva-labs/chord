@@ -21,9 +21,14 @@
 //! the conversation has moved on and every file is left. The caller never
 //! unplaces a conversation that was resumed.
 //!
-//! The next placing or unplacing of the same conversation first unplaces a
-//! leftover receipt and removes a leftover staging folder. Empty directories
-//! a placing created are left.
+//! The next placing of the same conversation first unplaces a leftover
+//! receipt and removes a leftover staging folder. Unplacing acts only on the
+//! receipt kept for the conversation. Empty directories a placing created
+//! are left.
+//!
+//! The target folder's name comes from the text of `Target::folder`, so the
+//! caller passes it canonical. A conversation already here in another project
+//! folder is refused; the caller places it into the folder it is in.
 
 use std::collections::BTreeSet;
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -45,14 +50,14 @@ const MAX_DEPTH: usize = 64;
 type Placeable = (RelativePath, Vec<u8>);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 struct Placing {
     conversation: Conversation,
     files: Vec<Change>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+#[serde(tag = "kind", rename_all = "camelCase")]
 enum Change {
     Created {
         path: RelativePath,
@@ -101,6 +106,9 @@ pub(crate) fn place(
     let _guard = PLACING.lock().unwrap_or_else(|e| e.into_inner());
     let (conversation, mut files) = target_files(carried, from, to)?;
     let (id, target_folder, primary) = handle(&conversation)?;
+    std::fs::create_dir_all(ctx.account_dir)
+        .map_err(|e| Error::io("create Claude Code's folder", e))?;
+    check_other_folders(ctx.account_dir, id, target_folder)?;
     let names: BTreeSet<String> = files
         .iter()
         .map(|(path, _)| path.as_str().to_lowercase())
@@ -201,12 +209,14 @@ pub(crate) fn place(
         return Err(e);
     }
 
-    let installed = plan
-        .iter()
-        .enumerate()
-        .try_for_each(|(index, item)| install(ctx.account_dir, &stage, index, item));
+    let mut made = 0;
+    let installed = plan.iter().enumerate().try_for_each(|(index, item)| {
+        install(ctx.account_dir, &stage, index, item)?;
+        made = index + 1;
+        Ok(())
+    });
     if let Err(error) = installed {
-        let undone = undo(ctx.account_dir, &placing, Some(&stage));
+        let undone = undo_made(ctx.account_dir, &placing, made);
         drop(stage);
         return Err(
             match undone.and_then(|left| finish(ctx, &conversation, left)) {
@@ -226,17 +236,24 @@ pub(crate) fn place(
     })
 }
 
-/// Undoes a placing that was not resumed. The caller never calls this for a
-/// conversation that was resumed after placing, since resuming grows the
-/// transcript the receipt describes.
+/// Undoes a placing that was not resumed. Only the receipt kept in the
+/// state folder is acted on: once it is discarded after resuming, or when
+/// another placing's receipt is kept, this undoes nothing, so a resumed
+/// conversation is never unplaced.
 pub(crate) fn unplace(ctx: &CarryCtx, receipt: &Receipt) -> Result<(), Error> {
     let _guard = PLACING.lock().unwrap_or_else(|e| e.into_inner());
     let placing = checked(receipt)?;
-    if read_journal(ctx, &placing.conversation)?.is_some_and(|held| held != placing) {
-        match recover(ctx, &placing.conversation) {
-            Ok(()) | Err(Error::Conflict(_)) => {}
-            Err(e) => return Err(e),
+    if !ctx.account_dir.exists() {
+        return Ok(());
+    }
+    match read_journal(ctx, &placing.conversation)? {
+        None => return remove_stage(ctx.account_dir, &placing.conversation),
+        Some(held) if held != placing => {
+            return Err(Error::Conflict(
+                "Another placing of this conversation is pending".into(),
+            ))
         }
+        Some(_) => {}
     }
     let stage = open_stage(ctx.account_dir, &placing.conversation)?;
     let left = undo(ctx.account_dir, &placing, stage.as_ref())?;
@@ -309,7 +326,7 @@ fn target_files(
             })?;
         let path = RelativePath::new(format!("projects/{target_folder}/{name}"))?;
         let bytes = if name.ends_with(".jsonl") {
-            rewrite(&file.bytes, &map)?
+            rewrite(&file.bytes, &map)
         } else {
             file.bytes.clone()
         };
@@ -339,7 +356,10 @@ fn target_files(
 fn install(root: &Path, stage: &Directory, index: usize, item: &Planned) -> Result<(), Error> {
     let (parent, name) = parent(root, item.change.path(), true)?;
     match &item.change {
-        Change::Created { .. } => parent.rename_new(stage, &index.to_string(), &name),
+        Change::Created { .. } => {
+            parent.rename_new(stage, &index.to_string(), &name)?;
+            parent.sync()
+        }
         Change::Appended { before, .. } => {
             let mut file = parent.file(&name, true)?;
             if length(&file)? != *before || Some(hash_file(&mut file, 0, *before)?) != item.prefix {
@@ -387,6 +407,25 @@ fn undo(root: &Path, placing: &Placing, stage: Option<&Directory>) -> Result<Lef
                     .map(|c| c.path().to_string()),
             );
             break;
+        }
+    }
+    Ok(left)
+}
+
+/// Undoes the first `made` changes of a placing that failed before its
+/// primary transcript went in. The conversation here is the one that was
+/// planned against, so each change that still matches is undone whatever the
+/// primary transcript holds.
+fn undo_made(root: &Path, placing: &Placing, made: usize) -> Result<Left, Error> {
+    let mut left = Left::default();
+    for (index, change) in placing.files[..made].iter().enumerate().rev() {
+        match undo_one(root, change, index, None) {
+            Ok(true) => {}
+            Ok(false) => left.paths.push(change.path().to_string()),
+            Err(e) => {
+                left.failed = true;
+                left.paths.push(format!("{} ({e})", change.path()));
+            }
         }
     }
     Ok(left)
@@ -521,11 +560,21 @@ fn write_journal(
             file.write_all(&serde_json::to_vec(receipt).map_err(std::io::Error::other)?)?;
             file.sync_all()
         })
-        .and_then(|()| std::fs::rename(&temporary, &path));
+        .and_then(|()| std::fs::rename(&temporary, &path))
+        .and_then(|()| sync_folder(folder));
     if let Err(e) = written {
         let _ = std::fs::remove_file(&temporary);
         return Err(Error::io("write the placing receipt", e));
     }
+    Ok(())
+}
+
+/// Makes a renamed journal durable before any harness file changes.
+fn sync_folder(folder: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    std::fs::File::open(folder)?.sync_all()?;
+    #[cfg(not(unix))]
+    let _ = folder;
     Ok(())
 }
 
@@ -605,6 +654,35 @@ fn clear(directory: &Directory, depth: usize) -> Result<(), Error> {
     Ok(())
 }
 
+/// Refuses when a transcript with this id is in another project folder here:
+/// the conversation is already on this machine, and the caller places it
+/// into the folder it is in.
+fn check_other_folders(root: &Path, id: &str, target_folder: &str) -> Result<(), Error> {
+    let projects = match std::fs::read_dir(root.join("projects")) {
+        Ok(projects) => projects,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(Error::io("list Claude Code's projects", e)),
+    };
+    for entry in projects.take(MAX_FILES) {
+        let entry = entry.map_err(|e| Error::io("list Claude Code's projects", e))?;
+        let Some(folder) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        if folder == target_folder || folder.contains('/') {
+            continue;
+        }
+        let Ok(path) = RelativePath::new(format!("projects/{folder}/{id}.jsonl")) else {
+            continue;
+        };
+        if open_regular_under(root, &path).is_ok() {
+            return Err(Error::Conflict(format!(
+                "This conversation is already here in another folder: projects/{folder}"
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Refuses when the conversation's auxiliary folder here holds a file the
 /// carried conversation lacks.
 fn check_auxiliary(
@@ -617,6 +695,11 @@ fn check_auxiliary(
         return Err(Error::Failed("The conversation folder is too deep".into()));
     }
     for (name, is_dir) in directory.entries(MAX_FILES)? {
+        // Claude Code writes no dot-named files; Finder's `.DS_Store` is not
+        // part of the conversation.
+        if name.starts_with('.') {
+            continue;
+        }
         let child = RelativePath::new(format!("{path}/{name}"))?;
         if is_dir {
             check_auxiliary(&directory.child(&name)?, &child, incoming, depth + 1)?;
@@ -674,101 +757,110 @@ fn json_error(error: serde_json::Error) -> Error {
 }
 
 /// Rewrites the paths in each entry's `cwd` and tool inputs from the origin's
-/// to this machine's. Only the rewritten string values change; every other
-/// byte of a line, its key order among them, stays as Claude Code wrote it,
-/// so a conversation carried there and back again matches its prefix here.
-fn rewrite(bytes: &[u8], map: &PathMap) -> Result<Vec<u8>, Error> {
-    let text = std::str::from_utf8(bytes)
-        .map_err(|_| Error::Failed("The conversation is not UTF-8".into()))?;
+/// to this machine's. Only those string values change; every other byte of a
+/// line stays as Claude Code wrote it, so a conversation carried there and
+/// back again matches its prefix here. A line that does not parse, such as
+/// one holding a lone surrogate or padding after a power cut, is copied
+/// unchanged.
+fn rewrite(bytes: &[u8], map: &PathMap) -> Vec<u8> {
     let mut output = Vec::with_capacity(bytes.len());
-    for line in text.split_inclusive('\n') {
-        if line.trim().is_empty() {
-            output.extend_from_slice(line.as_bytes());
-            continue;
-        }
-        let value: serde_json::Value = serde_json::from_str(line)
-            .map_err(|e| Error::Failed(format!("Invalid Claude Code conversation: {e}")))?;
-        let mut paths = std::collections::HashMap::new();
-        if let Some(cwd) = value.get("cwd") {
-            collect_paths(cwd, map, &mut paths);
-        }
-        if let Some(content) = value.pointer("/message/content").and_then(|v| v.as_array()) {
-            for block in content {
-                if block.get("type").and_then(|v| v.as_str()) == Some("tool_use") {
-                    if let Some(input) = block.get("input") {
-                        collect_paths(input, map, &mut paths);
-                    }
-                }
-            }
-        }
-        if paths.is_empty() {
-            output.extend_from_slice(line.as_bytes());
-        } else {
-            replace_strings(line, &paths, &mut output)?;
+    for line in bytes.split_inclusive(|b| *b == b'\n') {
+        let parsed = std::str::from_utf8(line)
+            .ok()
+            .and_then(|text| Some((text, serde_json::from_str(text).ok()?)));
+        match parsed {
+            Some((text, value)) => rewrite_line(text, &value, map, &mut output),
+            None => output.extend_from_slice(line),
         }
     }
-    Ok(output)
+    output
 }
 
-fn collect_paths(
-    value: &serde_json::Value,
-    map: &PathMap,
-    paths: &mut std::collections::HashMap<String, String>,
-) {
-    match value {
-        serde_json::Value::String(text) => {
-            if let Some(rewritten) = map.rewrite_path(text) {
-                paths.insert(text.clone(), rewritten);
-            }
-        }
-        serde_json::Value::Array(items) => items.iter().for_each(|v| collect_paths(v, map, paths)),
-        serde_json::Value::Object(fields) => {
-            fields.values().for_each(|v| collect_paths(v, map, paths))
-        }
-        _ => {}
-    }
+/// Where the scanner is inside a JSON line: an object and the key it is at,
+/// or an array and the index it is at.
+enum Frame {
+    Object { key: Option<String>, at_key: bool },
+    Array(usize),
 }
 
-/// Copies one JSON line, replacing each string value (never a key) found in
-/// `paths` with its rewritten form.
-fn replace_strings(
-    line: &str,
-    paths: &std::collections::HashMap<String, String>,
-    output: &mut Vec<u8>,
-) -> Result<(), Error> {
+/// Copies one parsed JSON line, replacing the string values at `cwd` and
+/// inside the `input` of each `tool_use` block of `message.content` that the
+/// map rewrites.
+fn rewrite_line(line: &str, value: &serde_json::Value, map: &PathMap, output: &mut Vec<u8>) {
+    let tools: BTreeSet<usize> = value
+        .pointer("/message/content")
+        .and_then(|v| v.as_array())
+        .map(|blocks| {
+            blocks
+                .iter()
+                .enumerate()
+                .filter(|(_, b)| b.get("type").and_then(|v| v.as_str()) == Some("tool_use"))
+                .map(|(i, _)| i)
+                .collect()
+        })
+        .unwrap_or_default();
+    let is_key = |frame: &Frame, name: &str| matches!(frame, Frame::Object { key: Some(key), .. } if key == name);
+    let eligible = |stack: &[Frame]| match stack {
+        [root] => is_key(root, "cwd"),
+        [root, message, Frame::Array(index), block, ..] => {
+            is_key(root, "message")
+                && is_key(message, "content")
+                && tools.contains(index)
+                && is_key(block, "input")
+        }
+        _ => false,
+    };
     let bytes = line.as_bytes();
+    let mut stack: Vec<Frame> = Vec::new();
     let mut copied = 0;
     let mut at = 0;
     while at < bytes.len() {
-        if bytes[at] != b'"' {
-            at += 1;
-            continue;
+        match bytes[at] {
+            b'{' => stack.push(Frame::Object {
+                key: None,
+                at_key: true,
+            }),
+            b'[' => stack.push(Frame::Array(0)),
+            b'}' | b']' => {
+                stack.pop();
+            }
+            b',' => match stack.last_mut() {
+                Some(Frame::Array(index)) => *index += 1,
+                Some(Frame::Object { at_key, .. }) => *at_key = true,
+                None => {}
+            },
+            b':' => {
+                if let Some(Frame::Object { at_key, .. }) = stack.last_mut() {
+                    *at_key = false;
+                }
+            }
+            b'"' => {
+                let start = at;
+                at += 1;
+                while at < bytes.len() && bytes[at] != b'"' {
+                    at += if bytes[at] == b'\\' { 2 } else { 1 };
+                }
+                let end = (at + 1).min(bytes.len());
+                let text = line
+                    .get(start..end)
+                    .and_then(|token| serde_json::from_str::<String>(token).ok());
+                if let Some(Frame::Object { key, at_key: true }) = stack.last_mut() {
+                    *key = text;
+                } else if let Some(rewritten) = text
+                    .filter(|_| eligible(&stack))
+                    .and_then(|text| map.rewrite_path(&text))
+                {
+                    output.extend_from_slice(&bytes[copied..start]);
+                    serde_json::to_writer(&mut *output, &rewritten)
+                        .expect("a string always serialises");
+                    copied = end;
+                }
+            }
+            _ => {}
         }
-        let start = at;
         at += 1;
-        while at < bytes.len() && bytes[at] != b'"' {
-            at += if bytes[at] == b'\\' { 2 } else { 1 };
-        }
-        at += 1;
-        let token = line
-            .get(start..at)
-            .ok_or_else(|| Error::Failed("Invalid Claude Code conversation".into()))?;
-        let is_key = bytes[at.min(bytes.len())..]
-            .iter()
-            .find(|b| !b.is_ascii_whitespace())
-            == Some(&b':');
-        if is_key {
-            continue;
-        }
-        let text: String = serde_json::from_str(token).map_err(json_error)?;
-        if let Some(rewritten) = paths.get(&text) {
-            output.extend_from_slice(&bytes[copied..start]);
-            serde_json::to_writer(&mut *output, rewritten).map_err(json_error)?;
-            copied = at;
-        }
     }
-    output.extend_from_slice(&bytes[copied..]);
-    Ok(())
+    output.extend_from_slice(&bytes[copied.min(bytes.len())..]);
 }
 
 #[cfg(test)]
@@ -1172,5 +1264,253 @@ mod tests {
             }),
         );
         assert!(unplace(&machine.ctx(), &forged).is_err());
+    }
+
+    fn place_recording(
+        machine: &Machine,
+        carried: &Carried,
+        record: &mut dyn FnMut(&Receipt) -> Result<(), Error>,
+    ) -> Result<Placed, Error> {
+        place(&machine.ctx(), carried, &origin(), &target(), record)
+    }
+
+    fn with_file(mut carried: Carried, name: &str, text: &str) -> Carried {
+        carried.files.push(CarriedFile {
+            path: RelativePath::new(format!("projects/-Users-a-repo/{ID}/subagents/{name}"))
+                .unwrap(),
+            bytes: text.into(),
+        });
+        carried
+    }
+
+    fn append(path: PathBuf, text: &str) {
+        let mut file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
+        file.write_all(text.as_bytes()).unwrap();
+    }
+
+    #[test]
+    fn a_placing_that_fails_at_the_primary_undoes_what_it_made() {
+        let machine = Machine::new();
+        std::fs::create_dir_all(machine.subagent().parent().unwrap()).unwrap();
+        std::fs::write(machine.primary(), here(FIRST)).unwrap();
+        std::fs::write(machine.subagent(), here(FIRST)).unwrap();
+        let incoming = with_file(
+            carried(
+                &format!("{FIRST}{SECOND}"),
+                Some(&format!("{FIRST}{SECOND}")),
+            ),
+            "agent-two.jsonl",
+            SECOND,
+        );
+        // The session here goes on while the placing runs.
+        let primary = machine.primary();
+        let error = place_recording(&machine, &incoming, &mut |_| {
+            append(primary.clone(), &here(THIRD));
+            Ok(())
+        })
+        .unwrap_err();
+        assert!(
+            matches!(error, Error::Conflict(ref m) if m.contains("changed while placing")),
+            "{error}"
+        );
+        assert_eq!(
+            machine.read(machine.primary()),
+            here(&format!("{FIRST}{THIRD}"))
+        );
+        assert_eq!(machine.read(machine.subagent()), here(FIRST));
+        assert!(!machine
+            .subagent()
+            .with_file_name("agent-two.jsonl")
+            .exists());
+        assert!(!machine.stage().exists());
+        assert!(!machine.journal());
+    }
+
+    #[test]
+    fn a_target_that_appears_while_placing_is_never_replaced() {
+        // The auxiliary file goes in before the primary transcript, so the
+        // primary is never placed when the auxiliary file collides.
+        let machine = Machine::new();
+        let subagent = machine.subagent();
+        let error = place_recording(&machine, &carried(FIRST, Some(SECOND)), &mut |_| {
+            std::fs::create_dir_all(subagent.parent().unwrap()).unwrap();
+            std::fs::write(&subagent, "theirs\n").unwrap();
+            Ok(())
+        })
+        .unwrap_err();
+        assert!(matches!(error, Error::Conflict(_)), "{error}");
+        assert_eq!(machine.read(machine.subagent()), "theirs\n");
+        assert!(!machine.primary().exists());
+        assert!(!machine.stage().exists());
+        assert!(!machine.journal());
+
+        // A primary transcript that appears is kept, and the files placed
+        // before it are taken out again.
+        let machine = Machine::new();
+        let primary = machine.primary();
+        let error = place_recording(&machine, &carried(FIRST, Some(SECOND)), &mut |_| {
+            std::fs::write(&primary, "theirs\n").unwrap();
+            Ok(())
+        })
+        .unwrap_err();
+        assert!(matches!(error, Error::Conflict(_)), "{error}");
+        assert_eq!(machine.read(machine.primary()), "theirs\n");
+        assert!(!machine.subagent().exists());
+        assert!(!machine.stage().exists());
+        assert!(!machine.journal());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn linked_folders_and_files_are_refused_without_writing_through_them() {
+        let link = |to: &Path, at: PathBuf| {
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink(to, at).unwrap();
+        };
+        type Setup<'a> = &'a dyn Fn(&Machine, &Path);
+        let setups: [Setup; 4] = [
+            &|m, outside| link(outside, m.folder()),
+            &|m, outside| link(outside, m.folder().join(ID)),
+            &|m, outside| {
+                std::fs::write(outside.join("file"), "outside\n").unwrap();
+                link(&outside.join("file"), m.subagent());
+            },
+            &|m, outside| link(outside, m.stage()),
+        ];
+        for setup in setups {
+            let machine = Machine::new();
+            let outside = Scratch::new("claude-place-outside");
+            setup(&machine, &outside);
+            let before: Vec<_> = std::fs::read_dir(&outside)
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .collect();
+            assert!(machine.place(&carried(FIRST, Some(SECOND))).is_err());
+            let after: Vec<_> = std::fs::read_dir(&outside)
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .collect();
+            assert_eq!(before, after);
+            if let Some(file) = after.first() {
+                assert_eq!(std::fs::read_to_string(file).unwrap(), "outside\n");
+            }
+            assert!(!machine.journal());
+        }
+    }
+
+    #[test]
+    fn unplace_leaves_an_appended_tail_of_the_same_length_that_differs() {
+        let machine = Machine::new();
+        std::fs::create_dir_all(machine.folder()).unwrap();
+        std::fs::write(machine.primary(), here(FIRST)).unwrap();
+        let placed = machine
+            .place(&carried(&format!("{FIRST}{THIRD}"), None))
+            .unwrap();
+        let changed = here(&format!("{FIRST}{}", THIRD.replace("more", "MORE")));
+        std::fs::write(machine.primary(), &changed).unwrap();
+        let error = unplace(&machine.ctx(), &placed.receipt).unwrap_err();
+        assert!(matches!(error, Error::Conflict(_)), "{error}");
+        assert_eq!(machine.read(machine.primary()), changed);
+    }
+
+    #[test]
+    fn the_next_placing_recovers_an_interrupted_append_whole_or_partial() {
+        // Whole: the leftover append is truncated and the new one made.
+        let machine = Machine::new();
+        std::fs::create_dir_all(machine.folder()).unwrap();
+        std::fs::write(machine.primary(), here(FIRST)).unwrap();
+        machine
+            .place(&carried(&format!("{FIRST}{SECOND}"), None))
+            .unwrap();
+        let all = format!("{FIRST}{SECOND}{THIRD}");
+        let again = machine.place(&carried(&all, None)).unwrap();
+        assert_eq!(machine.read(machine.primary()), here(&all));
+        assert!(matches!(
+            checked(&again.receipt).unwrap().files[..],
+            [Change::Appended { before, .. }] if before == here(FIRST).len() as u64
+        ));
+
+        // Partial: the torn tail is left, and as a prefix of the carried
+        // transcript it is completed.
+        let machine = Machine::new();
+        std::fs::create_dir_all(machine.folder()).unwrap();
+        std::fs::write(machine.primary(), here(FIRST)).unwrap();
+        machine
+            .place(&carried(&format!("{FIRST}{SECOND}"), None))
+            .unwrap();
+        let torn = here(FIRST).len() as u64 + 5;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(machine.primary())
+            .unwrap()
+            .set_len(torn)
+            .unwrap();
+        machine
+            .place(&carried(&format!("{FIRST}{SECOND}"), None))
+            .unwrap();
+        assert_eq!(
+            machine.read(machine.primary()),
+            here(&format!("{FIRST}{SECOND}"))
+        );
+    }
+
+    #[test]
+    fn lines_that_do_not_parse_and_strings_outside_paths_are_copied_unchanged() {
+        let machine = Machine::new();
+        let surrogate = "{\"cwd\":\"/Users/a/repo\",\"text\":\"x\\ud83d\"}\n";
+        let padding = "\0\0\0\0\n";
+        let prose = "{\"cwd\":\"/Users/a/repo\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"/Users/a/repo\"},{\"type\":\"tool_use\",\"input\":{\"p\":\"/Users/a/repo\"}},{\"type\":\"tool_result\",\"content\":\"/Users/a/repo\"}]}}\n";
+        let incoming = format!("{FIRST}{surrogate}{padding}{prose}{SECOND}");
+        machine.place(&carried(&incoming, None)).unwrap();
+        let placed_prose = "{\"cwd\":\"/work/repo\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"/Users/a/repo\"},{\"type\":\"tool_use\",\"input\":{\"p\":\"/work/repo\"}},{\"type\":\"tool_result\",\"content\":\"/Users/a/repo\"}]}}\n";
+        assert_eq!(
+            machine.read(machine.primary()),
+            format!(
+                "{}{surrogate}{padding}{placed_prose}{}",
+                here(FIRST),
+                here(SECOND)
+            )
+        );
+    }
+
+    #[test]
+    fn the_same_conversation_in_another_project_folder_is_refused() {
+        let machine = Machine::new();
+        let elsewhere = machine.account.join("projects/-Users-a-repo");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        std::fs::write(elsewhere.join(format!("{ID}.jsonl")), FIRST).unwrap();
+        let error = machine.place(&carried(FIRST, None)).unwrap_err();
+        assert!(
+            matches!(error, Error::Conflict(ref m) if m.contains("another folder")),
+            "{error}"
+        );
+        assert!(!machine.folder().exists());
+    }
+
+    #[test]
+    fn unplace_acts_only_on_the_receipt_kept_here() {
+        // Discarded after resuming: nothing is undone.
+        let machine = Machine::new();
+        let placed = machine.place(&carried(FIRST, None)).unwrap();
+        machine.ctx().discard_receipt(&placed).unwrap();
+        unplace(&machine.ctx(), &placed.receipt).unwrap();
+        assert_eq!(machine.read(machine.primary()), here(FIRST));
+
+        // Another placing's receipt is kept: refused, nothing undone.
+        let machine = Machine::new();
+        let placed = machine.place(&carried(FIRST, None)).unwrap();
+        let stale = Receipt::new(
+            1,
+            serde_json::json!({
+                "conversation": placed.conversation,
+                "files": [],
+            }),
+        );
+        assert!(matches!(
+            unplace(&machine.ctx(), &stale),
+            Err(Error::Conflict(_))
+        ));
+        assert_eq!(machine.read(machine.primary()), here(FIRST));
+        assert!(machine.journal());
     }
 }
