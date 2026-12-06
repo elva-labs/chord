@@ -263,7 +263,11 @@ fn developer_tools() -> bool {
 
 /// What `program --version` prints, read for its version, or None when it
 /// fails or outlasts the deadline.
-fn version_of(program: &Path, home: &Path, vars: &HashMap<String, String>) -> Option<String> {
+pub(crate) fn version_of(
+    program: &Path,
+    home: &Path,
+    vars: &HashMap<String, String>,
+) -> Option<String> {
     let mut command = adapter::process(program, vars);
     adapter::prepare_process(&mut command, home, vars);
     command.arg("--version").stdout(Stdio::piped());

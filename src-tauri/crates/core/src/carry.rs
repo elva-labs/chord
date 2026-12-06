@@ -306,69 +306,101 @@ pub struct TakenOut {
 /// link on any intermediate directory or on the final component, and refusing
 /// non-regular files such as directories, sockets or FIFOs.
 pub fn read_regular_under(root: &Path, path: &RelativePath) -> Result<Vec<u8>, Error> {
-    let root_meta = std::fs::symlink_metadata(root)
-        .map_err(|err| Error::io(format!("could not read {}", path), err))?;
-    if !root_meta.file_type().is_dir() {
-        return Err(Error::InvalidPath {
-            path: path.as_str().to_string(),
-            reason: "conversation root is not a directory".into(),
-        });
-    }
-
-    let parts: Vec<&str> = path.as_str().split('/').collect();
-    let mut cur = root.to_path_buf();
-    for (idx, part) in parts.iter().enumerate() {
-        cur.push(part);
-        let meta = std::fs::symlink_metadata(&cur)
-            .map_err(|err| Error::io(format!("could not read {path}"), err))?;
-        if meta.file_type().is_symlink() {
-            return Err(Error::InvalidPath {
-                path: path.as_str().to_string(),
-                reason: "carried path must not traverse a symbolic link".into(),
-            });
-        }
-        let is_last = idx + 1 == parts.len();
-        if is_last {
-            if !meta.file_type().is_file() {
-                return Err(Error::InvalidPath {
-                    path: path.as_str().to_string(),
-                    reason: "carried entry must be a regular file".into(),
-                });
-            }
-        } else if !meta.file_type().is_dir() {
-            return Err(Error::InvalidPath {
-                path: path.as_str().to_string(),
-                reason: "carried path parent is not a directory".into(),
-            });
-        }
-    }
-
-    let canon_root = std::fs::canonicalize(root)
-        .map_err(|err| Error::io(format!("could not resolve root for {path}"), err))?;
-    let canon_file = std::fs::canonicalize(&cur)
-        .map_err(|err| Error::io(format!("could not resolve {path}"), err))?;
-    if !canon_file.starts_with(&canon_root) {
-        return Err(Error::InvalidPath {
-            path: path.as_str().to_string(),
-            reason: "carried file escapes its root".into(),
-        });
-    }
-
-    let mut file = std::fs::File::open(&cur)
-        .map_err(|err| Error::io(format!("could not open {path}"), err))?;
-    let open_meta = file
-        .metadata()
-        .map_err(|err| Error::io(format!("could not stat {path}"), err))?;
-    if !open_meta.file_type().is_file() {
-        return Err(Error::InvalidPath {
-            path: path.as_str().to_string(),
-            reason: "carried entry must be a regular file".into(),
-        });
-    }
+    let mut file = open_regular_under(root, path)?;
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes)
         .map_err(|err| Error::io(format!("could not read {path}"), err))?;
     Ok(bytes)
+}
+
+/// Opens a carried regular file without following links below its root.
+/// The returned handle pins the file even when the harness renames it.
+pub fn open_regular_under(root: &Path, path: &RelativePath) -> Result<std::fs::File, Error> {
+    open_under(root, path, false)
+}
+
+/// Opens a directory inside the carry root without following links.
+pub(crate) fn open_directory_under(
+    root: &Path,
+    path: &RelativePath,
+) -> Result<std::fs::File, Error> {
+    open_under(root, path, true)
+}
+
+fn open_under(root: &Path, path: &RelativePath, directory: bool) -> Result<std::fs::File, Error> {
+    let invalid = || Error::InvalidPath {
+        path: path.to_string(),
+        reason: "carried path must be a regular file or directory without links".into(),
+    };
+    #[cfg(unix)]
+    {
+        use std::os::fd::{AsRawFd, FromRawFd};
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut current = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(root)
+            .map_err(|e| Error::io("could not open carry root", e))?;
+        let mut parts = path.as_str().split('/').peekable();
+        while let Some(part) = parts.next() {
+            let is_dir = parts.peek().is_some() || directory;
+            let name = std::ffi::CString::new(part).map_err(|_| invalid())?;
+            let flags = libc::O_RDONLY
+                | libc::O_NOFOLLOW
+                | libc::O_CLOEXEC
+                | libc::O_NONBLOCK
+                | if is_dir { libc::O_DIRECTORY } else { 0 };
+            // Each lookup is relative to the pinned parent, never a path that
+            // can be redirected by exchanging an intermediate directory.
+            let fd = unsafe { libc::openat(current.as_raw_fd(), name.as_ptr(), flags) };
+            if fd < 0 {
+                return Err(Error::io(path, std::io::Error::last_os_error()));
+            }
+            current = unsafe { std::fs::File::from_raw_fd(fd) };
+        }
+        let meta = current.metadata().map_err(|e| Error::io(path, e))?;
+        if (directory && !meta.is_dir()) || (!directory && !meta.is_file()) {
+            return Err(invalid());
+        }
+        Ok(current)
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+        // Holding each parent without FILE_SHARE_DELETE prevents a rename or
+        // junction exchange while descendants are opened. Reparse points,
+        // including junctions, are opened themselves and refused.
+        let mut parents = Vec::new();
+        let mut current = root.to_path_buf();
+        let parts: Vec<_> = path.as_str().split('/').collect();
+        for idx in 0..=parts.len() {
+            let is_dir = idx < parts.len() || directory;
+            let file = std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(3)
+                .custom_flags(0x00200000 | 0x02000000)
+                .open(&current)
+                .map_err(|e| Error::io(path, e))?;
+            let meta = file.metadata().map_err(|e| Error::io(path, e))?;
+            if meta.file_attributes() & 0x400 != 0
+                || (is_dir && !meta.is_dir())
+                || (!is_dir && !meta.is_file())
+            {
+                return Err(invalid());
+            }
+            if idx == parts.len() {
+                return Ok(file);
+            }
+            parents.push(file);
+            current.push(parts[idx]);
+        }
+        Err(invalid())
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (root, directory);
+        Err(invalid())
+    }
 }
 
 /// One carried file's relative path and decrypted bytes, handed to
