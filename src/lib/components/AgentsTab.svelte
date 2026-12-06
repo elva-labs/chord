@@ -159,10 +159,15 @@
   /** Why the starter last added was not kept, while it matters. */
   let starterRefused = $state<string | null>(null);
 
+  /** Whether a starter is being added, so a second press waits on it. */
+  let adding = false;
+
   /** Adds one of the starters as it ships, marked in the list. */
   async function addStarter(starter: Team) {
+    if (adding) return;
+    adding = true;
     starterRefused = null;
-    const said = await saveTeam(JSON.parse(JSON.stringify(starter)) as Team, null);
+    const said = await saveTeam(JSON.parse(JSON.stringify(starter)) as Team, null).finally(() => (adding = false));
     if (refuses(said)) {
       starterRefused = said.find((problem) => !problem.quiet)?.text ?? null;
       return;

@@ -315,12 +315,6 @@ fn name_problem(name: &str) -> Option<String> {
     }
 }
 
-/// Every rule a team breaks besides its name, in order: its agents, how
-/// many gates it has, its lead, each agent, who plans and who builds, then
-/// each gate. With `own_agents`, the user's own and changed shipped
-/// agents, a builder that only reads is refused, and so is a lead that
-/// works as an agent that only reads with no builder named; without, who
-/// reads only is not asked.
 /// The rules a team's planner and builder break, each with the step it
 /// is about: a planner or builder that is not one of its members, a
 /// builder that only reads, and a lead working as an agent that only
@@ -379,6 +373,12 @@ fn name_or_team(name: &str) -> &str {
     }
 }
 
+/// Every rule a team breaks besides its name, in order: its agents, how
+/// many gates it has, its lead, each agent, who plans and who builds, then
+/// each gate. With `own_agents`, the user's own and changed shipped
+/// agents, a builder that only reads is refused, and so is a lead that
+/// works as an agent that only reads with no builder named; without, who
+/// reads only is not asked.
 fn rest_problems(
     registry: &crate::adapter::Registry,
     team: &Team,

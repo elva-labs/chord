@@ -141,6 +141,9 @@
     if (next.kind === "more") {
       const touches = draft.gates[next.gate].touches;
       globText = touches?.join(", ") ?? "";
+      menu = next;
+      void focusOn(byTestid("team-gate-touches"));
+      return;
     }
     menu = next;
   }
@@ -230,7 +233,7 @@
           delete draft.lead.agent;
           if (Object.keys(draft.lead).length === 0) delete draft.lead;
         }
-      } else (draft.lead ??= {}).agent = value;
+      } else draft.lead = { ...draft.lead, agent: value };
     } else if (value === "") delete draft[step];
     else {
       addMember(value);
@@ -243,12 +246,20 @@
     if (menu?.kind !== "model") return;
     const step = menu.step;
     const chosen = modelFromKey(value);
+    const first = (modelsOf(step) ?? [])[0];
+    // The ticked model keeps the whole list: only another one replaces it.
+    const kept =
+      chosen === null ? first === undefined : first !== undefined && first.harness === chosen.agent && first.model === chosen.model;
+    if (kept) {
+      close();
+      return;
+    }
     const models = chosen === null ? undefined : [{ harness: chosen.agent, model: chosen.model }];
     if (step === "lead") {
-      const lead = (draft.lead ??= {});
-      if (models === undefined) delete lead.models;
-      else lead.models = models;
+      const { models: _, ...rest } = draft.lead ?? {};
+      const lead = models === undefined ? rest : { ...rest, models };
       if (Object.keys(lead).length === 0) delete draft.lead;
+      else draft.lead = lead;
     } else {
       const title = draft[step];
       const member = title === undefined ? undefined : draft.members.find((one) => same(one.agent, title));
@@ -373,14 +384,14 @@
     const first: Choice =
       step === "lead"
         ? { value: "", name: "No agent", about: "A plain session", on: current === undefined }
-        : { value: "", name: "The lead", about: leadAbout, on: current === undefined };
+        : { value: "", name: "The lead", about: null, end: leadAbout ?? undefined, on: current === undefined };
     const sorted =
       step === "build"
         ? [...agents.filter((agent) => !agent.readsOnly), ...agents.filter((agent) => agent.readsOnly)]
         : agents;
     const listed = sorted.map((agent) => {
       const choice = { ...asChoice(agent, current), about: null };
-      return step === "build" && agent.readsOnly ? { ...choice, about: "Only reads, so it cannot build", off: true } : choice;
+      return step === "build" && agent.readsOnly ? { ...choice, end: "reads only", off: true } : choice;
     });
     if (current !== undefined && !listed.some((choice) => choice.on))
       listed.unshift({ value: current, name: current, about: null, on: true });
@@ -425,6 +436,19 @@
     return choices;
   });
 
+  /** Where a step runs on more than one model, the model menu names them
+      all, since picking another replaces the whole list. */
+  const modelNote = $derived.by<string | null>(() => {
+    if (menu?.kind !== "model") return null;
+    const held = modelsOf(menu.step) ?? [];
+    if (held.length < 2) return null;
+    const names = held.map((model) => modelLabel(model.harness as HarnessId, model.model));
+    const rest = names.slice(1);
+    const then = rest.length === 1 ? rest[0] : `${rest.slice(0, -1).join(", ")} and ${rest[rest.length - 1]}`;
+    const all = held.length === 2 ? "both" : `all ${held.length}`;
+    return `Now: ${names[0]}, then ${then}. Picking another replaces ${all}.`;
+  });
+
   /** The ⋯ of an approval is put away when the keyboard leaves it. */
   function leaveMore(e: FocusEvent) {
     const next = e.relatedTarget as Node | null;
@@ -449,9 +473,10 @@
 
 {#snippet stepRow(step: Step, who: string, tip: string | null)}
   {@const models = modelsOf(step)}
+  {@const said = step === "lead" ? [] : aboutStep(step)}
   <div class="fr" data-testid="team-step" data-step={step}>
     <span class="nd"><i class="dot"></i></span>
-    <span class="k" id="team-step-{step}">{STEP_NAME[step]}</span>
+    <span class="k">{STEP_NAME[step]}</span>
     <span class="w">
       <span class="picker">
         <button
@@ -460,6 +485,7 @@
           aria-haspopup="menu"
           aria-expanded={menu?.kind === "step" && menu.step === step}
           aria-label="{STEP_NAME[step]}: {who}"
+          aria-describedby={said.length === 0 ? undefined : said.map((_, at) => `team-${step}-said-${at}`).join(" ")}
           onclick={() => open({ kind: "step", step })}
           data-testid="team-{step}"><span class="pt">{who}</span><Icon name="down" size={11} /></button
         >
@@ -493,6 +519,7 @@
             <ChoiceMenu
               label="Model"
               choices={modelChoices}
+              note={modelNote}
               below
               onpick={pickModel}
               onclose={close}
@@ -503,13 +530,14 @@
         </span>
       {/if}
     </span>
-    <span class="e">{#if tip !== null}<InfoTip text={tip} size={13} />{/if}</span>
+    <span class="e">{#if tip !== null}<InfoTip text={tip} label="About {STEP_NAME[step]}" size={13} />{/if}</span>
   </div>
   {#if step !== "lead"}
-    {#each aboutStep(step) as problem, at (at)}
+    {#each said as problem, at (at)}
       <div class="fr msg">
         <span class="nd"></span><span class="k"></span>
         <p
+          id="team-{step}-said-{at}"
           class={problem.quiet ? "hint" : "error"}
           role={problem.quiet ? undefined : "alert"}
           data-testid={problem.quiet ? "team-hint" : "team-problem"}
@@ -567,7 +595,7 @@
           <button
             type="button"
             class="more"
-            aria-label="More for this approval"
+            aria-label="More for {gate.who}'s approval of the {when === 'plan' ? 'plan' : 'change'}"
             aria-haspopup="dialog"
             aria-expanded={menu?.kind === "more" && menu.gate === at}
             onclick={() => (menu?.kind === "more" && menu.gate === at ? close() : open({ kind: "more", gate: at }))}
@@ -579,7 +607,7 @@
             <div
               class="fmenu"
               role="dialog"
-              aria-label="More for this approval"
+              aria-label="More for {gate.who}'s approval of the {when === 'plan' ? 'plan' : 'change'}"
               tabindex="-1"
               onfocusout={leaveMore}
               onkeydown={moreKeys}
@@ -587,7 +615,6 @@
             >
               <label class="gl">
                 <span class="gl-l">Only when it touches</span>
-                <!-- svelte-ignore a11y_autofocus -->
                 <input
                   type="text"
                   class="glob"
@@ -595,7 +622,6 @@
                   placeholder="infra/**"
                   spellcheck="false"
                   autocomplete="off"
-                  autofocus
                   onkeydown={(e) => {
                     if (e.key === "Enter") {
                       e.preventDefault();
@@ -725,8 +751,12 @@
   </div>
 
   <div class="f">
-    <span class="lab" id="team-callable"
-      >Can also call<InfoTip text="Agents the lead may start for other work, such as research or tests." size={13} /></span
+    <span class="lab"
+      ><span id="team-callable">Can also call</span><InfoTip
+        text="Agents the lead may start for other work, such as research or tests."
+        label="About Can also call"
+        size={13}
+      /></span
     >
     <div class="mems" role="group" aria-labelledby="team-callable" data-testid="team-members">
       {#each callable as member (member.agent)}
@@ -818,6 +848,8 @@
   .picker {
     position: relative;
     display: inline-flex;
+    min-width: 0;
+    max-width: 100%;
   }
 
   .flc {
@@ -1086,15 +1118,12 @@
     color: var(--ink);
   }
 
-
-
-
   .pick {
     display: inline-flex;
     align-items: center;
     gap: 3px;
     height: 24px;
-    max-width: 260px;
+    max-width: min(260px, 100%);
     padding: 0 5px 0 8px;
     border: 0;
     border-radius: var(--radius);
@@ -1127,7 +1156,6 @@
     overflow: hidden;
     text-overflow: ellipsis;
   }
-
 
   .more {
     display: grid;

@@ -72,7 +72,14 @@ test("lists the teams the workflows give, and the first change keeps them all", 
   expect(approval!.y).toBeGreaterThan(plan!.y);
   expect(approval!.y).toBeLessThan(build!.y);
 
-  await page.getByTestId("team-gate-more").click();
+  // The ⋯ is named for its approval, and opened by Enter it puts the
+  // keyboard in its paths field.
+  await expect(page.getByTestId("team-gate-more")).toHaveAccessibleName(
+    "More for Cloud architect's approval of the plan",
+  );
+  await page.getByTestId("team-gate-more").focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByTestId("team-gate-touches")).toBeFocused();
   // The core says what will not do, a path outside the project too.
   await page.getByTestId("team-gate-touches").fill("infra/**, /etc");
   await page.getByTestId("team-gate-touches-done").click();
@@ -175,8 +182,15 @@ test("the lead, who plans and who builds are picked with their models, and a lea
   await expect(page.getByTestId("team-lead")).toHaveText("Researcher");
   await page.getByTestId("team-build").click();
   // Build offers the agents that only read last, and they cannot be picked.
+  // Each is one line: the lead with its agent, one that only reads with
+  // a short word on why.
   const reads = page.getByTestId("team-step-option").filter({ hasText: /^Reviewer/ });
   await expect(reads).toHaveAttribute("aria-disabled", "true");
+  await expect(reads.getByTestId("team-step-option-end")).toHaveText("reads only");
+  await expect(
+    page.getByTestId("team-step-option").filter({ hasText: "The lead" }).getByTestId("team-step-option-end"),
+  ).toHaveText("As Researcher");
+  await expect(page.getByTestId("team-step-menu").locator(".about")).toHaveCount(0);
   await page.getByTestId("team-step-option").filter({ hasText: "The lead" }).click();
   const why = page.locator("[data-testid='team-problem'][data-step='build']");
   await expect(why).toHaveText(
@@ -187,6 +201,9 @@ test("the lead, who plans and who builds are picked with their models, and a lea
   const said = await why.boundingBox();
   expect(said!.y).toBeGreaterThan(build!.y);
   expect(said!.y).toBeLessThan(firstChange!.y);
+  await expect(page.getByTestId("team-build")).toHaveAccessibleDescription(
+    "The lead of Ship with checks works as Researcher, which only reads, so Ship with checks needs another agent to build.",
+  );
   await page.getByTestId("team-save").click();
   await expect(page.getByTestId("team-editor")).toBeVisible();
 
@@ -234,6 +251,72 @@ test("the lead, who plans and who builds are picked with their models, and a lea
     ]);
 });
 
+test("picking the model in use keeps a step's list of models, and another replaces it", async ({ page }) => {
+  const models = [
+    { harness: "claude-code", model: "sonnet" },
+    { harness: "claude-code", model: "opus" },
+  ];
+  const team = {
+    ...SHIP,
+    members: [{ agent: "Researcher" }, { agent: "Developer", models }, { agent: "Reviewer" }],
+  };
+  await installFakeCore(page, { settings: { teams: [team] } });
+  await page.goto("/");
+  await openAgents(page);
+  await page.locator("[data-team='Ship with checks']").click();
+
+  const pick = page.getByTestId("team-build-model");
+  await expect(pick).toHaveText("Sonnet +1");
+  await pick.click();
+  await expect(page.getByTestId("team-model-menu-note")).toHaveText(
+    "Now: Sonnet, then Opus. Picking another replaces both.",
+  );
+  await page.getByTestId("team-model-option").filter({ hasText: /^Sonnet/ }).click();
+  await expect(page.getByTestId("team-model-menu")).toHaveCount(0);
+  await expect(pick).toHaveText("Sonnet +1");
+  await expect(pick).toBeFocused();
+
+  await pick.click();
+  await page.getByTestId("team-model-option").filter({ hasText: /^Opus/ }).click();
+  await expect(pick).toHaveText("Opus");
+  await page.getByTestId("team-save").click();
+  await expect(page.getByTestId("team-editor")).toHaveCount(0);
+  await expect
+    .poll(async () => (await file(page))?.teams?.[0]?.members?.[1])
+    .toEqual({ agent: "Developer", models: [{ harness: "claude-code", model: "opus" }] });
+});
+
+test("in the narrowest window a long agent name stays inside its column", async ({ page }) => {
+  const long = "Infrastructure and cloud platform security reviewer";
+  await page.setViewportSize({ width: 706, height: 560 });
+  await installFakeCore(page, {
+    settings: {
+      teams: [
+        {
+          name: "Long names",
+          plan: long,
+          build: long,
+          members: [{ agent: long }],
+          gates: [{ who: long, when: "change" }],
+        },
+      ],
+    },
+  });
+  await page.goto("/");
+  await openAgents(page);
+  await page.locator("[data-team='Long names']").click();
+
+  const box = async (selector: string) => (await page.locator(selector).boundingBox())!;
+  for (const step of ["plan", "build"]) {
+    const pick = await box(`[data-testid='team-${step}']`);
+    const end = await box(`[data-testid='team-step'][data-step='${step}'] .e`);
+    expect(pick.x + pick.width).toBeLessThanOrEqual(end.x);
+  }
+  const who = await box("[data-testid='team-gate-who']");
+  const more = await box("[data-testid='team-gate-more']");
+  expect(who.x + who.width).toBeLessThanOrEqual(more.x);
+});
+
 test("with no teams, the starters are offered to add, then a blank one", async ({ page }) => {
   await installFakeCore(page, { settings: { teams: [] } });
   await page.goto("/");
@@ -249,7 +332,11 @@ test("with no teams, the starters are offered to add, then a blank one", async (
   await expect(page.getByTestId("team-new")).toHaveText("Blank team");
   await expect(page.getByTestId("team-about")).toBeVisible();
 
-  await starters.nth(0).click();
+  // Two presses before the core answers add it once.
+  await starters.nth(0).evaluate((starter: HTMLElement) => {
+    starter.click();
+    starter.click();
+  });
   const solo = page.locator("[data-testid='team-row'][data-team='Solo with a review']");
   await expect(solo).toBeFocused();
   await expect(starters).toHaveCount(0);
