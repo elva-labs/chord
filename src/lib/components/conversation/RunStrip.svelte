@@ -1,11 +1,11 @@
 <script lang="ts">
-  import { tick } from "svelte";
+  import { tick, untrack } from "svelte";
   import { coversBrowser } from "$lib/browser.svelte";
   import type { Conversation } from "$lib/conversation.svelte";
   import { core, type GateStanding, type RunGateState, type RunSeen } from "$lib/core";
   import { clock } from "$lib/limits.svelte";
-  import { endRun, hadRun, leadGone, readRun, runs, seenOf, waive, workingOf } from "$lib/runs.svelte";
-  import { approvals, builder, holds, past, planner, saying, stepOf, waitingOnYou, type Step } from "$lib/runSteps";
+  import { endRun, hadRun, leadGone, readRun, runs, seenOf, stepNow, waive, workingOf } from "$lib/runs.svelte";
+  import { approvals, builder, holds, past, planner, saying, waitingOnYou, type Step } from "$lib/runSteps";
   import { byKey, byToken, modelLabel, select, sessionModelName } from "$lib/sessions.svelte";
   import RunFollow from "../RunFollow.svelte";
   import Icon from "./Icon.svelte";
@@ -14,7 +14,8 @@
   /**
    * The run a session is in, above the composer. Closed, one line: the
    * team's steps in order with the approvals between them, the one the run
-   * is on marked, and who does what there. Opened, the team's flow top to
+   * is on marked, and who does what there; no step is marked while the lead
+   * is not running. Opened, the team's flow top to
    * bottom with who stands on each step: the plan, which opens to its
    * text, each approval as it stands, which opens to the record behind it,
    * the builder and the hand over. An approval the lead kept for a later
@@ -38,10 +39,11 @@
 
   let { sessionKey, conversation, active }: Props = $props();
 
-  // Read again when the view comes into sight and when a turn ends: a
-  // change to the files is not told.
+  // Read again when the view comes into sight: a change to the files is
+  // not told. Turns are watched by the store.
   $effect(() => {
-    if (active && conversation.current === null) void readRun(sessionKey);
+    const key = sessionKey;
+    if (active) untrack(() => void readRun(key));
   });
 
   let run = $derived(runs.of[sessionKey] ?? null);
@@ -63,8 +65,8 @@
   let copiedTimer: ReturnType<typeof setTimeout> | undefined;
 
   let working = $derived(run === null ? null : workingOf(run));
-  let step = $derived<Step | null>(run === null || working === null ? null : stepOf(run, working));
-  let said = $derived(run === null || step === null || working === null ? null : saying(run, step, working));
+  let step = $derived<Step | null>(run === null ? null : stepNow(run));
+  let said = $derived(run === null || working === null ? null : saying(run, step, working));
   let limit = $derived(run === null ? null : waitingOnYou(run));
   /** Whether the waiver being asked for was asked from the closed line. */
   let fromLine = $state(false);
@@ -153,7 +155,31 @@
     gate.standing === "waiting" &&
     !past(step, gate.gate.when === "plan" ? "plan" : "build");
 
-  const reading = (gate: RunGateState) => holds(gate) && !gate.atLimit && working !== null && working.member(gate.gate.who);
+  /** Whether a gate's approver is at work on it, which only the stretch
+      the run is on can be. */
+  const reading = (gate: RunGateState) =>
+    step === (gate.gate.when === "plan" ? "planGates" : "changeGates") &&
+    holds(gate) &&
+    !gate.atLimit &&
+    working !== null &&
+    working.member(gate.gate.who);
+
+  const STAGE: Record<Step, string> = {
+    plan: "Planning",
+    planGates: "Approving the plan",
+    build: "Building",
+    changeGates: "Approving the change",
+    handOver: "Handing over",
+    done: "Done",
+  };
+
+  /** The closed line as it is read out: where the run is, then what is said. */
+  let spoken = $derived.by(() => {
+    if (run === null || said === null) return "";
+    const at = step === "planGates" ? approvals(run, "plan") : step === "changeGates" ? approvals(run, "change") : null;
+    const stage = step === null ? "" : `${STAGE[step]}${at === null ? "" : `, ${at.passed} of ${at.of}`}`;
+    return [stage, `${said.who} ${said.what}`.trim()].filter((part) => part !== "").join(". ");
+  });
 
   function standing(gate: RunGateState): string {
     if (reading(gate)) return "Reading";
@@ -392,8 +418,8 @@
   </form>
 {/snippet}
 
-{#snippet pill(state: "done" | "live" | "todo", name: string)}
-  <span class="s {state}" data-state={state}>{#if state === "done"}<Icon name="check" size={11} />{/if}{name}</span>
+{#snippet pill(state: "done" | "live" | "todo", name: string, last = false)}
+  <span class="s {state}" class:last data-state={state}>{#if state === "done"}<Icon name="check" size={11} />{/if}{name}</span>
 {/snippet}
 
 {#snippet gatePill(when: "plan" | "change")}
@@ -406,7 +432,7 @@
 {/snippet}
 
 {#snippet gateRow(gate: RunGateState)}
-  <li class="fr gt {gate.standing}" class:todo={later(gate)} class:current={current === gate.gate.id} data-testid="gate-row" data-standing={gate.standing}>
+  <li class="fr gt {gate.standing}" class:todo={later(gate)} class:current={current === gate.gate.id} aria-current={current === gate.gate.id ? "step" : undefined} data-testid="gate-row" data-standing={gate.standing}>
     <span class="nd">
       {#if current === gate.gate.id}<i class="dot"></i>{:else}<Icon name={nodeIcon(gate)} size={13} />{/if}
     </span>
@@ -417,6 +443,7 @@
         <button type="button" class="wv" onclick={(event) => void askWhy(gate.gate.id, event)} data-testid="gate-waive">Waive</button>
       {/if}
       <span class="gv" class:due={reading(gate)} data-testid="gate-standing">{standing(gate)}</span>
+      {#if standing(gate) === ""}<span class="sr">not yet</span>{/if}
       <button
         type="button"
         class="op"
@@ -438,18 +465,23 @@
   </li>
 {/snippet}
 
+{#snippet stateSaid(state: "done" | "live" | "todo")}
+  {#if state !== "live"}<span class="sr">{state === "done" ? "done" : "not yet"}</span>{/if}
+{/snippet}
+
 {#snippet node(state: "done" | "live" | "todo")}
   <span class="nd">{#if state === "done"}<Icon name="check" size={13} />{:else}<i class="dot" class:open={state === "todo"}></i>{/if}</span>
 {/snippet}
 
-{#if run !== null && step !== null && said !== null}
+{#if run !== null && said !== null}
   {@const quiet = !open && step === "done" && said.what === ""}
-  <div class="gbox" class:open class:quiet class:ask={limit !== null} data-testid="gate-line" data-step={step}>
+  <div class="gbox" class:open class:quiet class:ask={limit !== null} data-testid="gate-line" data-step={step ?? undefined}>
     <div class="gbar">
       <button
         type="button"
         class="toggle"
         aria-expanded={open}
+        aria-label={spoken}
         onclick={() => (open = !open)}
         title={open ? "Hide the steps" : "Show the steps"}
         data-testid="gate-line-toggle"
@@ -459,7 +491,7 @@
           {@render gatePill("plan")}
           {@render pill(mark("build"), "Build")}<i class="ln"></i>
           {@render gatePill("change")}
-          {@render pill(step === "done" ? "done" : mark("handOver"), "Hand over")}
+          {@render pill(step === "done" ? "done" : mark("handOver"), "Hand over", true)}
         </span>
         <span class="now" title={`${said.who} ${said.what}`.trim()} data-testid="gate-line-why">{#if said.who !== ""}<b>{said.who}</b>{" "}{/if}{said.what}</span>
       </button>
@@ -494,25 +526,25 @@
     {/if}
     {#if open}
       <ol class="flow" aria-label="The run's steps" data-testid="gate-rows">
-        <li class="fr" class:todo={mark("plan") === "todo"} data-testid="run-step-plan">
+        <li class="fr" class:todo={mark("plan") === "todo"} aria-current={mark("plan") === "live" ? "step" : undefined} data-testid="run-step-plan">
           {@render node(mark("plan"))}
-          <span class="k">Plan</span>
+          <span class="k">Plan{@render stateSaid(mark("plan"))}</span>
           <span class="w"><b>{planner(run) ?? "Lead"}</b>{#if run.plan?.version}<span>v{run.plan.version}</span>{/if}</span>
           <span class="e">
             {#if run.plan?.text}<button type="button" class="link" onclick={(event) => void openPlan(event)} data-testid="run-plan-open">Open</button>{/if}
           </span>
         </li>
         {#each run.gates.filter((gate) => gate.gate.when === "plan") as gate (gate.gate.id)}{@render gateRow(gate)}{/each}
-        <li class="fr" class:todo={mark("build") === "todo"} data-testid="run-step-build">
+        <li class="fr" class:todo={mark("build") === "todo"} aria-current={mark("build") === "live" ? "step" : undefined} data-testid="run-step-build">
           {@render node(mark("build"))}
-          <span class="k">Build</span>
+          <span class="k">Build{@render stateSaid(mark("build"))}</span>
           <span class="w"><b>{builder(run) ?? "Lead"}</b>{#if buildModel !== null}<span>{buildModel}</span>{/if}</span>
           <span class="e">{mark("build") === "todo" ? "after the plan" : ""}</span>
         </li>
         {#each run.gates.filter((gate) => gate.gate.when === "change") as gate (gate.gate.id)}{@render gateRow(gate)}{/each}
-        <li class="fr" class:todo={step !== "done" && mark("handOver") === "todo"} data-testid="run-step-hand-over">
+        <li class="fr" class:todo={step !== "done" && mark("handOver") === "todo"} aria-current={step === "handOver" ? "step" : undefined} data-testid="run-step-hand-over">
           {@render node(step === "done" ? "done" : mark("handOver"))}
-          <span class="k">Hand over</span>
+          <span class="k">Hand over{@render stateSaid(step === "done" ? "done" : mark("handOver"))}</span>
           <span class="w"></span>
           <span class="e"></span>
         </li>
@@ -692,8 +724,9 @@
     flex: 1;
     min-width: 0;
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    gap: 10px;
+    gap: 4px 10px;
     padding: 6px 4px 6px 8px;
     border: 0;
     border-radius: calc(var(--radius) + 5px);
@@ -788,11 +821,20 @@
   }
 
   .now {
-    flex: 1;
+    flex: 1 1 auto;
     min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    white-space: normal;
+    overflow-wrap: anywhere;
     color: var(--ink);
+  }
+
+  .sr {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
   }
 
   .now b {
@@ -800,11 +842,15 @@
   }
 
   /* A narrow column keeps the step the run is on and drops the rest of
-     the track. */
+     the track; with none marked it keeps the last. */
   @container (max-width: 520px) {
     .trk .s:not(.live),
     .trk .ln {
       display: none;
+    }
+
+    .trk:not(:has(.live)) .s.last {
+      display: inline-flex;
     }
   }
 

@@ -35,7 +35,7 @@ interface Gate {
 async function tell(
   page: Page,
   lead: string,
-  state: { plan?: boolean; changed?: boolean; gates: Gate[]; members?: { token: string; agent: string }[] },
+  state: { plan?: boolean; changed?: boolean; merged?: boolean; gates: Gate[]; members?: { token: string; agent: string }[] },
 ) {
   await page.evaluate(
     ([lead, state, team]) => {
@@ -55,7 +55,7 @@ async function tell(
             tree: { ok: "tree" },
             change: { ok: "change" },
             changed: { ok: state.changed ? ["src/tokens.ts"] : [] },
-            merged: false,
+            merged: state.merged ?? false,
           },
         ],
         gone: [],
@@ -120,7 +120,7 @@ test("the strip and the lead's row name the step as the run moves", async ({ pag
   const approved = { ...plan, standing: "approved" };
   await tell(page, own, { plan: true, changed: true, gates: [approved, { ...change, atLimit: true, asks: 3 }] });
   await expect(page.getByTestId("gate-line-why")).toHaveText("Reviewer asked for changes 3 times");
-  await strip.screenshot({ path: test.info().outputPath("waits.png") });
+  await expect(row).toContainText("Waits for you");
   await page.getByTestId("run-waive").click();
   await expect(page.getByTestId("gate-waive-why")).toBeFocused();
   await page.keyboard.press("Escape");
@@ -144,14 +144,38 @@ test("the strip and the lead's row name the step as the run moves", async ({ pag
   await expect(page.getByTestId("run-plan-open")).toBeFocused();
 
   await tell(page, own, { plan: true, changed: true, gates: [approved, { ...change, standing: "approved" }] });
-  await expect(strip).toHaveAttribute("data-step", /handOver|done/);
+  await expect(strip).toHaveAttribute("data-step", "handOver");
+  await expect(page.getByTestId("run-step-hand-over")).toHaveAttribute("aria-current", "step");
   await page.getByTestId("gate-line-toggle").click();
-  await strip.screenshot({ path: test.info().outputPath("done.png") });
+  await expect(page.getByTestId("gate-line-toggle")).toHaveAccessibleName(/^Handing over\. Lead/);
+
+  await tell(page, own, { plan: true, changed: true, merged: true, gates: [approved, { ...change, standing: "approved" }] });
+  await expect(strip).toHaveAttribute("data-step", "done");
+});
+
+test("a narrow column keeps the sentence whole, and Hand over when done", async ({ page }) => {
+  const own = await lead(page);
+  const why = page.getByTestId("gate-line-why");
+  const whole = () => why.evaluate((node) => node.scrollWidth <= node.clientWidth);
+  const gates = [{ ...plan, standing: "approved" }, { ...change, atLimit: true, asks: 3 }];
+
+  for (const width of [1280, 900]) {
+    await page.setViewportSize({ width, height: 760 });
+    await tell(page, own, { plan: true, changed: true, gates });
+    await expect(why).toHaveText("Reviewer asked for changes 3 times");
+    expect(await whole()).toBe(true);
+  }
+
+  await tell(page, own, { plan: true, changed: true, merged: true, gates: [gates[0], { ...change, standing: "approved" }] });
+  await expect(page.getByTestId("gate-line")).toHaveAttribute("data-step", "done");
+  await page.getByTestId("gate-line").evaluate((node) => ((node as HTMLElement).style.maxWidth = "420px"));
+  await expect(page.getByTestId("run-track").getByText("Hand over")).toBeVisible();
+  await expect(page.getByTestId("run-track").getByText("Build")).toBeHidden();
 });
 
 for (const look of ["modern", "terminal"]) {
   for (const appearance of ["light", "dark"]) {
-    test(`a member's row says what it is doing, ${look} ${appearance}`, async ({ page }, info) => {
+    test(`a member's row says what it is doing, ${look} ${appearance}`, async ({ page }) => {
       await page.setViewportSize({ width: 1280, height: 760 });
       const own = await lead(page, { look, appearance });
       await page.evaluate(
@@ -177,9 +201,7 @@ for (const look of ["modern", "terminal"]) {
       await expect(page.getByTestId("session-step")).toContainText("0 of 1");
       await page.getByTestId("gate-line-toggle").click();
       await expect(page.getByTestId("gate-standing").first()).toHaveText("Reading");
-      await page.screenshot({ path: info.outputPath("open.png") });
-      await page.getByTestId("gate-line-toggle").click();
-      await page.getByTestId("gate-line").screenshot({ path: info.outputPath("closed.png") });
+      await expect(page.locator("[data-testid='composer-input']:visible")).toHaveAttribute("placeholder", "Reply to the lead");
     });
   }
 }

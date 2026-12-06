@@ -1,6 +1,7 @@
+import { untrack } from "svelte";
 import { SvelteSet } from "svelte/reactivity";
 import { core, type RunSeen, type RunState } from "$lib/core";
-import type { Working } from "$lib/runSteps";
+import { stepOf, type Step, type Working } from "$lib/runSteps";
 import { byKey, byToken, isLive } from "$lib/sessions.svelte";
 
 /**
@@ -8,7 +9,8 @@ import { byKey, byToken, isLive } from "$lib/sessions.svelte";
  * follows its session's run while it is drawn; the core says when a run
  * moved, and every view following a session of that run reads it again,
  * once for a burst of moves. A change of the tree is not told: it shows
- * on the next read, when the view comes into sight or a turn ends.
+ * on the next read, when the view comes into sight or a turn of a session
+ * in the run begins or ends.
  */
 
 /** The run each followed session leads or is a member of, by session key;
@@ -24,6 +26,8 @@ export const BURST = 100;
 
 /** How many views follow each session. */
 const followers = new Map<string, number>();
+/** The one watch on each followed session's turns, however many follow. */
+const watches = new Map<string, () => void>();
 /** The last read asked for each session: an older answer is dropped. */
 const latest = new Map<string, number>();
 let reads = 0;
@@ -52,6 +56,7 @@ export async function readRun(key: string, keepGone = false): Promise<void> {
 export function followRun(key: string): () => void {
   followers.set(key, (followers.get(key) ?? 0) + 1);
   void readRun(key);
+  if (!watches.has(key)) watches.set(key, watchTurns(key));
   return () => {
     const left = (followers.get(key) ?? 1) - 1;
     if (left > 0) {
@@ -59,9 +64,33 @@ export function followRun(key: string): () => void {
       return;
     }
     followers.delete(key);
+    watches.get(key)?.();
+    watches.delete(key);
     latest.delete(key);
     delete runs.of[key];
   };
+}
+
+/** Reads a followed session's run again when a turn of it, or of any
+    session in its run, begins or ends. A read that only learns who is in
+    the run is no turn, so each session is compared with its own last. */
+function watchTurns(key: string): () => void {
+  const before = new Map<string, boolean>();
+  return $effect.root(() => {
+    $effect(() => {
+      const own = byKey(key)?.token;
+      const run = runs.of[key];
+      const tokens = new Set(own === undefined ? [] : [own]);
+      if (run != null) for (const token of [run.run.lead, ...(run.members ?? []).map((member) => member.token)]) tokens.add(token);
+      let turned = false;
+      for (const token of tokens) {
+        const now = busy(token);
+        if (before.has(token) && before.get(token) !== now) turned = true;
+        before.set(token, now);
+      }
+      if (turned) untrack(() => void readRun(key));
+    });
+  });
 }
 
 function readMoved() {
@@ -155,8 +184,9 @@ export function workingOf(state: RunState): Working {
   };
 }
 
-/** Which of a run's sessions are at work, as one string: it changes when
-    a turn of one of them begins or ends. */
-export function atWork(state: RunState): string {
-  return [state.run.lead, ...(state.members ?? []).map((member) => member.token)].filter(busy).join(" ");
+/** The step a run is on, or null where its lead is not running, which
+    leaves nothing to say of where it stands. */
+export function stepNow(state: RunState): Step | null {
+  const lead = byToken(state.run.lead);
+  return lead !== null && isLive(lead) ? stepOf(state, workingOf(state)) : null;
 }

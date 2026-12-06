@@ -917,8 +917,8 @@ impl State {
         any && all
     }
 
-    /// The one line the window shows above the composer: how many gates
-    /// passed of how many, and while one holds, why, or while none does
+    /// The one line a run is summed up in: how many gates passed of how
+    /// many, and while one holds, why, or while none does
     /// and the lead kept one, that it did.
     pub fn line(&self) -> String {
         let passed = self.gates.iter().filter(|g| !g.standing.open()).count();
@@ -2425,7 +2425,7 @@ pub fn in_run(registry: &crate::adapter::Registry, home: &Path, token: &str) -> 
 pub struct View {
     #[serde(flatten)]
     pub state: State,
-    /// The line above the composer. See [`State::line`].
+    /// The run in one line. See [`State::line`].
     pub line: String,
     pub building_held: Option<String>,
     pub handing_over_held: Option<String>,

@@ -3,7 +3,9 @@ import type { RunGateState, RunState } from "$lib/core";
 /**
  * Which step of its team's flow a run is on, worked out from what the core
  * records of it and from who is working now: Plan, the approvals of the
- * plan, Build, the approvals of the change, Hand over, and done.
+ * plan, Build, the approvals of the change, Hand over, and done. Done is
+ * said only of work that is merged: nothing records a hand over, so a run
+ * whose approvals all stand rests at Hand over.
  */
 
 export type Step = "plan" | "planGates" | "build" | "changeGates" | "handOver" | "done";
@@ -31,26 +33,38 @@ function changed(run: RunState) {
   return run.places.filter((place) => place.merged || ("ok" in place.changed && place.changed.ok.length > 0));
 }
 
+/** Why a folder of the run's work cannot be read, where one cannot. */
+function unread(run: RunState): string | null {
+  for (const place of run.places) {
+    if (place.merged) continue;
+    if ("error" in place.change) return place.change.error;
+    if ("error" in place.changed) return place.changed.error;
+  }
+  return null;
+}
+
 export function stepOf(run: RunState, working: Working): Step {
   const plan = gatesOn(run, "plan");
   const change = gatesOn(run, "change");
   const places = changed(run);
   const open = run.gates.some(holds);
-  if (places.length > 0 && places.every((place) => place.merged) && !open) return "done";
+  if (places.length > 0 && places.every((place) => place.merged) && !open && unread(run) === null) return "done";
 
   const build = builder(run);
   const joined = build !== null && (run.members ?? []).some((member) => member.agent === build);
   const started = run.plan !== null || places.length > 0 || joined || run.gates.some((gate) => gate.verdict !== null);
   if (!started) return "plan";
-  if (run.plan === null && places.length === 0 && plan.some(holds)) return "plan";
+  // Files that differ from the base are no sign of building while a plan
+  // is owed: the folder may have held them before the run.
+  if (run.plan === null && plan.some(holds)) return "plan";
   if (plan.some(holds)) return "planGates";
 
   if (build !== null && working.member(build)) return "build";
-  if (change.some((gate) => gate.gate.who !== build && working.member(gate.gate.who))) return "changeGates";
   if (places.length === 0) return "build";
+  if (change.some((gate) => gate.gate.who !== build && working.member(gate.gate.who))) return "changeGates";
   if (build === null && working.lead && (change.length === 0 || change.some(holds))) return "build";
   if (change.some(holds)) return "changeGates";
-  return working.lead ? "handOver" : "done";
+  return "handOver";
 }
 
 /** Whether a run on `step` is past `other`. */
@@ -74,10 +88,16 @@ const sentence = (text: string) => text.charAt(0).toLocaleUpperCase() + text.sli
 
 /** What the strip says is happening: who, and what they do. `who` is empty
     where the words are the core's own, and both are where nothing is left
-    to say. */
-export function saying(run: RunState, step: Step, working: Working): { who: string; what: string } {
+    to say. `step` is null while the lead is not running. */
+export function saying(run: RunState, step: Step | null, working: Working): { who: string; what: string } {
   const limit = waitingOnYou(run);
   if (limit !== null) return { who: limit.gate.who, what: `asked for changes ${times(limit.asks)}` };
+  const broken = unread(run);
+  if (broken !== null) return { who: "", what: sentence(broken) };
+  if (step === null) {
+    const held = run.gates.find(holds);
+    return held === undefined ? { who: "Lead", what: "is not running" } : { who: "", what: sentence(held.reason) };
+  }
   const plans = planner(run);
   const builds = builder(run);
   const writes = plans === null ? working.lead : working.member(plans);
@@ -100,7 +120,8 @@ export function saying(run: RunState, step: Step, working: Working): { who: stri
   }
   const kept = run.gates.find((gate) => gate.standing === "kept");
   if (kept !== undefined) return { who: "", what: sentence(kept.reason) };
-  return step === "handOver" ? { who: "Lead", what: "is handing over" } : { who: "", what: "" };
+  if (step !== "handOver") return { who: "", what: "" };
+  return { who: "Lead", what: working.lead ? "is handing over" : "hands over" };
 }
 
 /** The lead's row: the step by name, and the approvals it is at. */
@@ -125,11 +146,15 @@ export function memberWords(run: RunState, step: Step, token: string, busy: bool
   if (busy) {
     if (agent === builder(run) && !past("build", step)) return "building";
     if (agent === planner(run) && (step === "plan" || step === "planGates")) return "planning";
-    const on = own.find((gate) => holds(gate) && (gate.gate.when === "plan") === !past(step, "planGates"));
+    const on = own.find((gate) => holds(gate) && step === (gate.gate.when === "plan" ? "planGates" : "changeGates"));
     if (on !== undefined) return `reading the ${on.gate.when}`;
     return null;
   }
-  const given = own.filter((gate) => gate.verdict?.token === token).sort((a, b) => b.verdict!.at - a.verdict!.at)[0];
+  // A verdict is said only while its gate still stands by it.
+  const given = own
+    .filter((gate) => gate.verdict?.token === token)
+    .filter((gate) => (gate.verdict!.approved ? gate.standing === "approved" || gate.standing === "kept" : holds(gate)))
+    .sort((a, b) => b.verdict!.at - a.verdict!.at)[0];
   if (given !== undefined)
     return given.verdict!.approved ? `approved the ${given.gate.when}` : "asked for changes";
   if (agent === builder(run)) return past("build", step) ? "builds next" : past(step, "build") ? "built" : null;

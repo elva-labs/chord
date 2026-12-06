@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { runs } from "$lib/runs.svelte";
   import { tick, untrack } from "svelte";
   import { core, type IntegratedImage } from "$lib/core";
   import type { Attached } from "$lib/integrated.svelte";
@@ -250,6 +251,8 @@
 
   // ---- going back to an earlier message ----
 
+  /** Whether the session leads a team's run that is read to be on. */
+  let leads = $derived(runs.of[sessionKey] != null && runs.of[sessionKey]?.run.lead === byKey(sessionKey)?.token);
   let back = $derived(backOf(sessionKey));
   let backChoices = $derived(back.phase === "choices" ? choicesOf(sessionKey) : []);
   let backId = $derived(`back-${sessionKey.replace(/[^\w-]/g, "_")}`);
@@ -1642,7 +1645,9 @@
       rows="1"
       placeholder={answers
         ? "↑ to answer, or write a message"
-        : `Message ${agent}`}
+        : leads
+          ? "Reply to the lead"
+          : `Message ${agent}`}
       aria-label="Message to {agent}"
       aria-autocomplete={slash || root !== null ? "list" : undefined}
       aria-controls={back.phase !== null

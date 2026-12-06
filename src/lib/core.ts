@@ -2148,8 +2148,8 @@ export interface RunState {
   gates: RunGateState[];
   /** Missing from a machine whose Chord does not say. */
   members?: RunMember[];
-  /** The line above the composer: gates passed of how many, and while one
-      holds, why. */
+  /** The run in one line: gates passed of how many, and while one holds,
+      why. */
   line: string;
   buildingHeld: string | null;
   handingOverHeld: string | null;

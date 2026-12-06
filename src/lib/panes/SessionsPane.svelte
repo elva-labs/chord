@@ -88,8 +88,8 @@
     workspace,
   } from "$lib/workspace.svelte";
   import RunFollow from "$lib/components/RunFollow.svelte";
-  import { runs, workingOf } from "$lib/runs.svelte";
-  import { memberWords, rowStep, stepOf } from "$lib/runSteps";
+  import { runs, stepNow } from "$lib/runs.svelte";
+  import { memberWords, rowStep, waitingOnYou } from "$lib/runSteps";
   import { switches } from "$lib/switches.svelte";
   import { chatLine, chatOf, chatStarted, childrenOf, conducting, isAsking, ownFor, parentOf, stateWord } from "$lib/orchestrator.svelte";
   import { chats, footEntries, isChat, isChatsFolder, olderCount } from "$lib/chats.svelte";
@@ -2025,19 +2025,23 @@
         : resumesSaid
           ? resumes
           : subsSaid))}
-  <!-- A team's lead says the step its run is on, with the team at the
-       line's end, unless it or a folded session of its asks, or it has
-       something unheard or waits on a limit. -->
+  <!-- A team's running lead says the step its run is on, with the team at
+       the line's end and marked where an approval waits for the user, unless
+       it or a folded session of its asks, or it has a note unread, something
+       unheard or waits on a limit. -->
   {@const run = leadRunOf(session)}
+  {@const on = run === null ? null : stepNow(run)}
   {@const step =
     run === null ||
-    session.status === "dormant" ||
+    on === null ||
     isAsking(session) ||
+    (session.unread && session.note !== null) ||
     news.length > 0 ||
     resumes !== null ||
     (folded && kids.some(isAsking))
       ? null
-      : rowStep(run, stepOf(run, workingOf(run)))}
+      : rowStep(run, on)}
+  {@const due = step !== null && run !== null && waitingOnYou(run) !== null}
   {@const owned = step === null && session.note !== null && !folded}
   <!-- What plugins mark the session with, quietly on its second line
        before what stands at its end. -->
@@ -2089,8 +2093,8 @@
       {#if step !== null || line !== null || marks.length > 0}
         <span class="second">
           {#if step !== null}
-            <span class="note run-step" data-testid="session-step"
-              >{step.name}{#if step.approvals !== null}{" · "}<Icon name="shield" size={11} />{` ${step.approvals}`}{/if}</span
+            <span class="note run-step" class:asking={due} data-testid="session-step"
+              >{due ? "Waits for you" : step.name}{#if step.approvals !== null}{" · "}<Icon name="shield" size={11} />{` ${step.approvals}`}{/if}</span
             >
           {:else if line === null}
             <span class="note"></span>
@@ -2349,7 +2353,7 @@
 {#snippet rail(parent: Session)}
   {@const kids = childrenOf(parent)}
   {@const run = leadRunOf(parent)}
-  {@const runStep = run === null ? null : stepOf(run, workingOf(run))}
+  {@const runStep = run === null ? null : stepNow(run)}
   {@const news = unheard(parent)}
   {#if kids.length > 0 && !isCollapsed(parent)}
     <div class="kids" class:after-subs={subGroups.has(parent.key)} data-testid="started-rail">

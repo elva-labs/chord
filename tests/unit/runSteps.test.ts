@@ -89,13 +89,41 @@ describe("stepOf", () => {
     expect(stepOf(now, at("lead", "Reviewer"))).toBe("changeGates");
   });
 
-  it("hands over, then is done, once every approval stands", () => {
+  it("rests at Hand over once every approval stands, and is done once merged", () => {
     const gates = [...passed, approved(3, "Reviewer", "change")];
     const now = run({ plan, gates, places: [place(["a.ts"])] });
     expect(stepOf(now, at("lead"))).toBe("handOver");
-    expect(stepOf(now, at())).toBe("done");
+    expect(stepOf(now, at())).toBe("handOver");
+    expect(saying(now, "handOver", at())).toEqual({ who: "Lead", what: "hands over" });
     expect(rowStep(now, "done")).toEqual({ name: "Done · handed over", approvals: null });
     expect(stepOf(run({ plan, gates, places: [place(["a.ts"], true)] }), at("lead"))).toBe("done");
+  });
+
+  it("stays on Plan in a folder that already differed, while a plan is owed", () => {
+    expect(stepOf(run({ places: [place(["old.ts"])] }), at())).toBe("plan");
+  });
+
+  it("builds next until there is a change, whoever still reads the plan", () => {
+    const now = run({ plan, gates: [approved(1, "Reviewer", "plan"), gate(2, "Reviewer", "change")] });
+    expect(stepOf(now, at("Reviewer"))).toBe("build");
+    expect(saying(now, "build", at("Reviewer"))).toEqual({ who: "Developer", what: "builds next" });
+  });
+
+  it("says who revises a plan that was sent back", () => {
+    const asked = gate(1, "Security", "plan", { verdict: { token: "s", approved: false, at: 1 } as RunGateState["verdict"] });
+    const now = run({ plan, gates: [asked] });
+    expect(saying(now, "planGates", at("lead"))).toEqual({ who: "Lead", what: "is revising the plan" });
+  });
+
+  it("says why a folder cannot be read", () => {
+    const broken = { ...place([]), change: { error: "the change in /p cannot be read: gone" } };
+    const now = run({ plan, gates: passed, places: [broken] });
+    expect(saying(now, stepOf(now, at()), at())).toEqual({ who: "", what: "The change in /p cannot be read: gone" });
+  });
+
+  it("has no step to name while the lead is not running", () => {
+    expect(saying(run(), null, at())).toEqual({ who: "", what: "Security has not reviewed the plan" });
+    expect(saying(run({ gates: [] }), null, at())).toEqual({ who: "Lead", what: "is not running" });
   });
 
   it("names the approval that waits for the user", () => {
@@ -115,6 +143,17 @@ describe("memberWords", () => {
     { token: "a", agent: "Architect" },
     { token: "d", agent: "Developer" },
   ];
+
+  it("drops an approval that is out of date", () => {
+    const stale = { ...approved(1, "Security", "plan", "s"), standing: "outOfDate" as const };
+    expect(memberWords(run({ plan, members, gates: [stale] }), "planGates", "s", false)).toBeNull();
+  });
+
+  it("reads only the stretch the run is on", () => {
+    const now = run({ plan, members, gates: [gate(1, "Security", "change")] });
+    expect(memberWords(now, "build", "s", true)).toBeNull();
+    expect(memberWords(now, "changeGates", "s", true)).toBe("reading the change");
+  });
 
   it("says what each member does while the plan is read", () => {
     const now = run({ plan, members, gates: [approved(1, "Security", "plan", "s"), gate(2, "Architect", "plan")] });

@@ -231,7 +231,7 @@ test("waives a gate, asking only why", async ({ page }) => {
   // The run is read again: the gate stands waived, the line counts it,
   // and its record says why.
   await expect(page.getByTestId("run-approvals-change")).toHaveAttribute("data-state", "done");
-  await expect(page.getByTestId("gate-line-why")).toHaveText("");
+  await expect(page.getByTestId("gate-line-why")).toHaveText("Lead hands over");
   await expect(waiting.getByTestId("gate-standing")).toHaveText("Waived");
   await expect(waiting.getByTestId("gate-waive")).toHaveCount(0);
   await waiting.getByTestId("gate-open").click();
