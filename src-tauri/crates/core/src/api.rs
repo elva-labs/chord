@@ -1654,26 +1654,87 @@ impl Core {
     }
 
     /// Tells a lead given no instructions the members and gates of its
-    /// team, and has it read and delegate only unless the team says
-    /// otherwise. A lead started with a team is told the team as it is in
-    /// use; one started again with none, while its run goes on, is told
-    /// the team its run began with, on every start, a resume or a fresh
-    /// conversation alike.
+    /// team, applies `lead.agent` (its description, reading-only rule and
+    /// effort) and the first usable model for its harness from
+    /// `lead.models` (or the lead agent's own model when `lead.models` is
+    /// empty) unless the start already names a model, and has it read and
+    /// delegate only when the team names a builder. A lead started with a
+    /// team is told the team as it is in use; one started again with none,
+    /// while its run goes on, is told the team its run began with, on every
+    /// start, a resume or a fresh conversation alike.
     fn tell_lead(&self, run: &mut Run) -> Result<(), String> {
         if run.instructions.is_some() || run.joining.is_some() {
             return Ok(());
         }
-        let team = match &run.team {
-            Some(name) => self.team_named(name)?,
+        let (team, own_agents) = match &run.team {
+            Some(name) => self.team_and_agents(name)?,
             None => match self.led_team(run) {
-                Some(team) => team,
+                Some(team) => {
+                    let own = self
+                        .settings()
+                        .ok()
+                        .map(|store| store.load().settings.agents)
+                        .unwrap_or_default();
+                    (team, own)
+                }
                 None => return Ok(()),
             },
         };
-        run.instructions = Some(crate::team::lead_instructions(&team));
+        let lead_agent = team
+            .lead
+            .as_ref()
+            .and_then(|lead| lead.agent.as_deref())
+            .and_then(|title| self.lead_agent(title, &own_agents, run));
+        let mut instructions = crate::team::lead_instructions(&team);
+        if let Some(agent) = &lead_agent {
+            let description = agent.description.trim();
+            if !description.is_empty() {
+                instructions.push_str(&format!(
+                    "\n\nYou work as the agent {}, as described below.\n{description}",
+                    crate::team::quoted(&agent.title)
+                ));
+            }
+        }
+        run.instructions = Some(instructions);
         let delegates = team.lead_only_reads();
         run.start_only = delegates;
-        run.reads_only = run.reads_only || delegates;
+        run.reads_only =
+            run.reads_only || delegates || lead_agent.as_ref().is_some_and(|a| a.reads_only);
+        let has_model = run.model.as_deref().is_some_and(|m| !m.trim().is_empty());
+        if !has_model {
+            let lead_models = team
+                .lead
+                .as_ref()
+                .map(|lead| lead.models.as_slice())
+                .unwrap_or(&[]);
+            if !lead_models.is_empty() {
+                if let Some(model) = lead_models.iter().find(|m| m.harness == run.agent) {
+                    run.model = (run.agent != "codex"
+                        || model.model != crate::workflow::CODEX_DEFAULT)
+                        .then(|| model.model.clone());
+                }
+            } else if let Some(agent_model) = lead_agent.as_ref().and_then(|a| a.model.as_ref()) {
+                if agent_model.harness == run.agent {
+                    run.model = (run.agent != "codex"
+                        || agent_model.model != crate::workflow::CODEX_DEFAULT)
+                        .then(|| agent_model.model.clone());
+                }
+            }
+        }
+        let has_effort = run.effort.as_deref().is_some_and(|e| !e.trim().is_empty());
+        if !has_effort {
+            if let Some(agent) = &lead_agent {
+                let fits = agent
+                    .model
+                    .as_ref()
+                    .is_none_or(|model| model.harness == run.agent);
+                if fits {
+                    if let Some(effort) = &agent.effort {
+                        run.effort = Some(effort.clone());
+                    }
+                }
+            }
+        }
         Ok(())
     }
 
@@ -1721,6 +1782,54 @@ impl Core {
         }
     }
 
+    /// Resolves a team's `lead.agent` title to its agent: the user's own,
+    /// a changed shipped agent, a shipped agent, then one installed for a
+    /// harness in the run's folder.
+    fn lead_agent(
+        &self,
+        title: &str,
+        own_agents: &[crate::agents::Agent],
+        run: &Run,
+    ) -> Option<crate::agents::Agent> {
+        if let Some(agent) = crate::agents::find(own_agents, title) {
+            return Some(agent);
+        }
+        let project = run.cwd.as_deref().unwrap_or(&run.project);
+        let mut dirs = account::Dirs::default();
+        if let Some(dir) = run.config_dir.as_deref().filter(|d| !d.trim().is_empty()) {
+            dirs = account::Dirs::one(run.agent.as_str(), dir);
+        }
+        let wanted = title.trim();
+        let home = self.home.as_deref()?;
+        let vars = &env::environment().vars;
+        self.registry.adapters().find_map(|adapter| {
+            let agents = adapter.agents()?;
+            let dir = account::harness_dir(adapter.describe(), home, dirs.of(adapter.id()), vars);
+            let agent = agents
+                .installed(home, project, &dir)
+                .into_iter()
+                .find(|agent| agent.name.trim().eq_ignore_ascii_case(wanted))?;
+            let description = if !agent.text.trim().is_empty() {
+                agent.text
+            } else {
+                agent.description
+            };
+            Some(crate::agents::Agent {
+                shipped: None,
+                title: agent.name,
+                description,
+                model: agent.model.map(|model| crate::agents::AgentModel {
+                    harness: adapter.id().into(),
+                    model,
+                    later: serde_json::Map::new(),
+                }),
+                effort: agent.effort,
+                reads_only: agent.reads_only,
+                later: serde_json::Map::new(),
+            })
+        })
+    }
+
     /// The team of the run a start's token leads, while that run goes on
     /// and agents are switched on.
     fn led_team(&self, run: &Run) -> Option<crate::team::Team> {
@@ -1737,18 +1846,27 @@ impl Core {
         Some(runs.run(token).ok()??.team)
     }
 
-    /// One of the teams in use, by name.
-    fn team_named(&self, name: &str) -> Result<crate::team::Team, String> {
+    /// One of the teams in use, by name, beside the user's own agents.
+    fn team_and_agents(
+        &self,
+        name: &str,
+    ) -> Result<(crate::team::Team, Vec<crate::agents::Agent>), String> {
         let stored = self.settings()?.load();
         if stored.unreadable {
             return Err(format!(
                 "The settings cannot be read, so the team {name} is not known."
             ));
         }
-        stored
+        let team = stored
             .settings
             .team_named(&self.registry, name)
-            .ok_or_else(|| format!("There is no team named {name}."))
+            .ok_or_else(|| format!("There is no team named {name}."))?;
+        Ok((team, stored.settings.agents))
+    }
+
+    /// One of the teams in use, by name.
+    fn team_named(&self, name: &str) -> Result<crate::team::Team, String> {
+        self.team_and_agents(name).map(|(team, _)| team)
     }
 
     /// Begins the team's run of a lead started with one, and records a
@@ -5381,6 +5499,155 @@ mod tests {
         std::fs::write(&settings, r#"{ "agentsOn": true }"#).unwrap();
         core.tell_lead(&mut resumed).unwrap();
         assert!(resumed.instructions.is_some());
+    }
+
+    #[test]
+    fn starting_a_lead_applies_its_agent_and_first_usable_model_unless_the_start_names_one() {
+        let home = Scratch::new("api-team-lead-agent");
+        let folder = Scratch::new("api-team-lead-agent-proj");
+        let settings = crate::settings::settings_path(&home);
+        std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+        std::fs::write(
+            &settings,
+            serde_json::json!({
+                "agents": [
+                    {
+                        "title": "Architect",
+                        "description": "Designs systems.\n\nKeep modules small.",
+                        "model": { "harness": "claude-code", "model": "opus" },
+                        "effort": "high",
+                        "readsOnly": false
+                    }
+                ],
+                "teams": [
+                    {
+                        "name": "Solo with lead",
+                        "lead": {
+                            "agent": "Architect",
+                            "models": [
+                                { "harness": "codex", "model": "gpt-5.5" },
+                                { "harness": "claude-code", "model": "sonnet" },
+                                { "harness": "claude-code", "model": "opus" }
+                            ]
+                        },
+                        "members": [{ "agent": "Reviewer" }],
+                        "gates": [{ "who": "Reviewer", "when": "change" }],
+                        "startOnly": false
+                    },
+                    {
+                        "name": "Agent default",
+                        "lead": { "agent": "Developer" },
+                        "build": "Developer",
+                        "members": [{ "agent": "Developer" }],
+                        "gates": []
+                    },
+                    {
+                        "name": "Codex default",
+                        "lead": {
+                            "models": [
+                                { "harness": "codex", "model": "default" },
+                                { "harness": "codex", "model": "gpt-5.5" }
+                            ]
+                        },
+                        "build": "Developer",
+                        "members": [{ "agent": "Developer" }],
+                        "gates": []
+                    },
+                    {
+                        "name": "Legacy lead",
+                        "lead": { "harness": "claude-code", "model": "opus" },
+                        "build": "Developer",
+                        "members": [{ "agent": "Developer" }],
+                        "gates": []
+                    }
+                ]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let core = Core {
+            settings: Some(Arc::new(crate::settings::Store::new(
+                &home,
+                Arc::new(Recorder::default()),
+            ))),
+            ..core_at(&home)
+        };
+        let make = |harness: &str, team: &str, model: Option<&str>| Run {
+            agent: harness.into(),
+            project: folder.to_path_buf(),
+            cwd: None,
+            session: None,
+            token: Some("lead".into()),
+            model: model.map(str::to_string),
+            mode: None,
+            effort: None,
+            config_dir: None,
+            profile: None,
+            instructions: None,
+            start_only: false,
+            afresh: false,
+            compact_at: None,
+            cache_ttl: None,
+            reads_only: false,
+            starter: None,
+            made_worktree: false,
+            plugin_start: None,
+            team: Some(team.into()),
+            joining: None,
+            wrap_up_at: None,
+            undo: None,
+            compaction: None,
+        };
+
+        // Picks the first usable model for claude-code (skipping codex),
+        // applies Architect's instructions and effort, and lets lead build.
+        let mut claude = make("claude-code", "Solo with lead", None);
+        core.tell_lead(&mut claude).unwrap();
+        assert_eq!(claude.model.as_deref(), Some("sonnet"));
+        assert_eq!(claude.effort.as_deref(), Some("high"));
+        assert!(!claude.start_only && !claude.reads_only);
+        assert!(claude
+            .instructions
+            .as_deref()
+            .is_some_and(|text| text.contains("You work as the agent \"Architect\"")
+                && text.contains("Keep modules small.")));
+
+        // On codex, picks codex's first usable model and skips claude-only effort.
+        let mut codex = make("codex", "Solo with lead", None);
+        core.tell_lead(&mut codex).unwrap();
+        assert_eq!(codex.model.as_deref(), Some("gpt-5.5"));
+        assert_eq!(codex.effort, None);
+
+        // When the start names a model, the start's model wins.
+        let mut explicit = make("claude-code", "Solo with lead", Some("haiku"));
+        core.tell_lead(&mut explicit).unwrap();
+        assert_eq!(explicit.model.as_deref(), Some("haiku"));
+
+        // With no lead.models, applies the shipped lead agent's own model and effort.
+        let mut shipped_lead = make("claude-code", "Agent default", None);
+        core.tell_lead(&mut shipped_lead).unwrap();
+        assert_eq!(shipped_lead.model.as_deref(), Some("sonnet"));
+        assert_eq!(shipped_lead.effort.as_deref(), Some("high"));
+        assert!(shipped_lead.start_only && shipped_lead.reads_only);
+        assert!(shipped_lead
+            .instructions
+            .as_deref()
+            .is_some_and(|text| text.contains("You work as the agent \"Developer\"")));
+
+        // Codex's sentinel "default" means Codex's own default (no model flag).
+        let mut codex_default = make("codex", "Codex default", None);
+        core.tell_lead(&mut codex_default).unwrap();
+        assert_eq!(codex_default.model, None);
+
+        // An earlier file's lead shape is not applied.
+        let mut legacy = make("claude-code", "Legacy lead", None);
+        core.tell_lead(&mut legacy).unwrap();
+        assert_eq!(legacy.model, None);
+        assert!(!legacy
+            .instructions
+            .as_deref()
+            .unwrap()
+            .contains("You work as the agent"));
     }
 
     #[test]
