@@ -705,10 +705,12 @@ and the first model in `lead.models` for the session's harness (or the
 lead agent's model when `lead.models` is empty) as the starting model,
 unless the start names a model. A new session the user starts in the
 window and gives a team before its first message starts on the team's
-model and effort rather than those last chosen, unless the user picked a
-model or an effort for that session. The lead's model is only a starting
-choice: the user may change it afterwards, and resuming the lead does not
-reset it. A lead whose agent only reads, on a team that names no builder,
+model and effort where the team gives them, in place of those last
+chosen, unless the user picked a model or an effort for that session;
+where the team gives none, it starts on those last chosen. Taking the team
+off, or picking another, before the first message goes back to the model
+last chosen. The lead's model is only a starting choice: the user may
+change it afterwards, and resuming the lead does not reset it. A lead whose agent only reads, on a team that names no builder,
 stays reading only and is told to leave the change to the user. A team sets
 neither how many sessions of a member run at once nor how many times a gate
 asks for changes: Chord runs three at once and lets a gate ask three times.

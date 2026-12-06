@@ -173,6 +173,18 @@ fn beneath_chats(folder: &Path, product: &str) -> String {
     )
 }
 
+/// Which of a start's model and effort are the user's last choice for
+/// the agent rather than picked for this session. A lead's fresh start
+/// with a team replaces such a one with what the team gives its lead, and
+/// keeps it where the team gives none.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, serde::Deserialize)]
+pub struct LastChosen {
+    #[serde(default)]
+    pub model: bool,
+    #[serde(default)]
+    pub effort: bool,
+}
+
 /// How an integrated session was started: what [`Core::integrated_start`]
 /// was given, its conversation's id where the workbench knows it, and what
 /// undoing the going back that started it goes back to.
@@ -207,6 +219,8 @@ struct Run {
     /// Whether the lead is started again leading `team`, as its row says,
     /// rather than beginning its run: see [`Core::integrated_start`].
     again: bool,
+    /// Which of `model` and `effort` are the user's last choice.
+    last_chosen: LastChosen,
     /// What the session that asked for this one says of it, so it joins
     /// the run that session is in.
     joining: Option<crate::run::Joining>,
@@ -1315,6 +1329,7 @@ impl Core {
         plugin_start: Option<&str>,
         team: Option<&str>,
         again: bool,
+        last_chosen: LastChosen,
         joining: Option<crate::run::Joining>,
         wrap_up_at: Option<u64>,
     ) -> Result<crate::integrated::Started, String> {
@@ -1346,6 +1361,7 @@ impl Core {
                 .filter(|team| !team.is_empty())
                 .map(str::to_string),
             again,
+            last_chosen,
             joining,
             wrap_up_at,
             undo: None,
@@ -1658,7 +1674,9 @@ impl Core {
     /// and on a fresh start with a team applies the first usable model for
     /// its harness from `lead.models` (or the lead agent's own model when
     /// `lead.models` is empty) unless the start already names a model, and
-    /// the lead agent's effort unless the start names one. The team's lead
+    /// the lead agent's effort unless the start names one; a model or an
+    /// effort that is only the user's last choice is replaced where the
+    /// team gives one, and kept where it gives none. The team's lead
     /// model is only the starting model and is never pinned on a resume or
     /// later start. Has the lead delegate when the team names a builder,
     /// and read only then or when its agent only reads. A lead started
@@ -1705,7 +1723,8 @@ impl Core {
         run.start_only = delegates;
         run.reads_only = run.reads_only || delegates || lead_reads_only;
         if fresh {
-            let has_model = run.model.as_deref().is_some_and(|m| !m.trim().is_empty());
+            let has_model = !run.last_chosen.model
+                && run.model.as_deref().is_some_and(|m| !m.trim().is_empty());
             if !has_model {
                 let lead_models = team
                     .lead
@@ -1727,7 +1746,8 @@ impl Core {
                     }
                 }
             }
-            let has_effort = run.effort.as_deref().is_some_and(|e| !e.trim().is_empty());
+            let has_effort = !run.last_chosen.effort
+                && run.effort.as_deref().is_some_and(|e| !e.trim().is_empty());
             if !has_effort {
                 if let Some(agent) = &lead_agent {
                     let fits = agent
@@ -4571,6 +4591,7 @@ mod tests {
                 None,
                 None,
                 false,
+                Default::default(),
                 None,
                 None,
             )
@@ -4756,6 +4777,7 @@ mod tests {
             plugin_start: None,
             team: None,
             again: false,
+            last_chosen: LastChosen::default(),
             joining: None,
             wrap_up_at: None,
             undo: None,
@@ -5146,6 +5168,7 @@ mod tests {
                     None,
                     None,
                     false,
+                    Default::default(),
                     None,
                     None,
                 )
@@ -5199,6 +5222,7 @@ mod tests {
             plugin_start: None,
             team: None,
             again: false,
+            last_chosen: LastChosen::default(),
             joining: None,
             wrap_up_at: None,
             undo: None,
@@ -5268,6 +5292,7 @@ mod tests {
             plugin_start: None,
             team: Some(team.into()),
             again: true,
+            last_chosen: LastChosen::default(),
             joining: None,
             wrap_up_at: None,
             undo: None,
@@ -5380,6 +5405,7 @@ mod tests {
             plugin_start: None,
             team: team.map(str::to_string),
             again: false,
+            last_chosen: LastChosen::default(),
             joining,
             wrap_up_at: None,
             undo: None,
@@ -5585,6 +5611,7 @@ mod tests {
             cwd: None,
             session: None,
             again: false,
+            last_chosen: LastChosen::default(),
             token: Some("lead".into()),
             model: model.map(str::to_string),
             mode: None,
@@ -5657,6 +5684,35 @@ mod tests {
             .unwrap()
             .contains("You work as the agent"));
 
+        // A model and an effort that are only the user's last choice give
+        // way to the team's, and stay where the team gives none.
+        let last_chosen = |team: &str| {
+            let mut run = make("claude-code", team, Some("haiku"));
+            run.effort = Some("low".into());
+            run.last_chosen = LastChosen {
+                model: true,
+                effort: true,
+            };
+            core.tell_lead(&mut run).unwrap();
+            (run.model, run.effort)
+        };
+        assert_eq!(
+            last_chosen("Solo with lead"),
+            (Some("sonnet".into()), Some("high".into()))
+        );
+        assert_eq!(
+            last_chosen("Legacy lead"),
+            (Some("haiku".into()), Some("low".into()))
+        );
+        // A model the user picked for the session, with the effort last
+        // chosen: the model stays, the effort gives way.
+        let mut picked = make("claude-code", "Solo with lead", Some("haiku"));
+        picked.effort = Some("low".into());
+        picked.last_chosen.effort = true;
+        core.tell_lead(&mut picked).unwrap();
+        assert_eq!(picked.model.as_deref(), Some("haiku"));
+        assert_eq!(picked.effort.as_deref(), Some("high"));
+
         // The team's lead model is only the starting model: resuming a
         // lead later keeps its instructions without pinning the model or
         // effort back to the team's starting choice.
@@ -5721,6 +5777,7 @@ mod tests {
                 None,
                 None,
                 false,
+                Default::default(),
                 None,
                 None,
             );
@@ -5768,6 +5825,7 @@ mod tests {
                 None,
                 team,
                 false,
+                Default::default(),
                 joining,
                 None,
             )
@@ -6696,6 +6754,7 @@ mod tests {
             plugin_start: None,
             team: None,
             again: false,
+            last_chosen: LastChosen::default(),
             joining: None,
             wrap_up_at: None,
             undo: None,

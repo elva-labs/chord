@@ -27,7 +27,7 @@ import { pluginMarkFor } from "$lib/pluginStarts.svelte";
 import { ranOn } from "$lib/sessionModels";
 import { keepMode, modeOf } from "$lib/sessionModes";
 import { modeName as nameOfMode, nextNarrower } from "$lib/modeFit";
-import { heardOffers } from "$lib/lastChosen.svelte";
+import { heardOffers, modelToStart } from "$lib/lastChosen.svelte";
 import { limitEnded, runOver, setHands, settle as settleAutoResume, turnMoved } from "$lib/autoResume.svelte";
 import { modelLabel } from "$lib/models";
 import { capsOf, harnessLabel } from "$lib/harness.svelte";
@@ -281,8 +281,9 @@ export class Link {
   effortChosen = false;
   /** The user chose the model the session runs on. */
   modelChosen = false;
-  /** The run behind the row starts on the model its team gives its lead,
-      which the row takes once the run says what it runs on. */
+  /** The run behind the row was started with a team on the model last
+      chosen, which the team's lead model replaces where it gives one: the
+      row takes the model once the run says what it runs on. */
   onTeamsModel = false;
   /** What the run behind the row was started on. */
   ranOn: Run | null = null;
@@ -564,7 +565,13 @@ function deliver(key: string, link: Link, body: IntegratedEventBody) {
         heardCatalog(session.agent, hostOf(session.project), session.account, body.models);
       }
       if (capsOf(session.agent).defaultModelOnly) session.runsOn = body.model ?? body.defaultModel ?? null;
-      else if (link.onTeamsModel) session.model = body.model;
+      else if (link.onTeamsModel) {
+        // The team gave its lead another model or effort than the ones
+        // last chosen: those are not what the run started on.
+        if (session.carried !== null && body.model !== session.carried.model)
+          session.carried = { ...session.carried, model: null, effort: null };
+        session.model = body.model;
+      }
       link.onTeamsModel = false;
       if (session.modeGiven !== null && session.modeNamed === session.modeGiven && body.mode !== session.modeGiven)
         void fallBack(key, link, session.agent, session.modeGiven, body.mode);
@@ -849,12 +856,12 @@ async function begin(key: string, link: Link, starting: Session, told: Told) {
   starting.modeNamed = mode ?? null;
   const run = runOfStart(key, link, starting);
   // A new session the user started, leading a team from its first start,
-  // begins on the model and at the effort the team gives its lead, which
-  // the core sets, rather than on those last chosen for its agent: only a
-  // model or an effort the user chose for this row is named.
-  const teamSets = run.team !== undefined && run.again !== true && carriedFor(starting) !== null;
-  link.onTeamsModel = teamSets && !link.modelChosen;
-  if (link.onTeamsModel) starting.model = null;
+  // begins on the model and at the effort the team gives its lead where
+  // it gives them. The core decides: it is told which of the model and
+  // effort sent are only those last chosen for the agent, rather than
+  // chosen for this row.
+  const teamFirst = run.team !== undefined && run.again !== true && carriedFor(starting) !== null;
+  link.onTeamsModel = teamFirst && !link.modelChosen;
   // A session started at an effort its starter named starts there, else
   // as an agent at the agent's effort, and one taken up again at the
   // effort it last ran at, each lowered as a carried one is where its
@@ -866,7 +873,10 @@ async function begin(key: string, link: Link, starting: Session, told: Told) {
   const kept = carriedFor(starting);
   const carried =
     startsAt === null ? kept : { model: kept?.model ?? null, effort: startsAt, mode: kept?.mode ?? null };
-  const effort = teamSets && !link.effortChosen && startsAt === null ? undefined : startEffort(starting, link, carried);
+  const effort = startEffort(starting, link, carried);
+  const lastChosen = teamFirst
+    ? { model: !link.modelChosen, effort: !(link.effortChosen && starting.profile === null) && startsAt === null }
+    : undefined;
   starting.carried =
     carried === null
       ? null
@@ -892,6 +902,7 @@ async function begin(key: string, link: Link, starting: Session, told: Told) {
     ...told,
     ...originOf(starting),
     ...run,
+    ...(lastChosen === undefined ? {} : { lastChosen }),
   });
   link.busy = false;
   const row = byKey(key);
@@ -1044,7 +1055,13 @@ export function lead(key: string, name: string | null) {
   if (session === null || !unspoken(session) || session.team === name) return;
   const link = linkFor(key);
   link.startedOn ??= session.agent;
-  if (session.workflow !== null && !putUnder(key, null, link.startedOn)) return;
+  if (session.workflow !== null) {
+    if (!putUnder(key, null, link.startedOn)) return;
+  } else if (!link.modelChosen && carriedFor(session) !== null) {
+    // A model a team's lead took is the team's: a change of team starts
+    // again from the model last chosen, unless the user picked one.
+    session.model = modelToStart(session.agent, session.account);
+  }
   session.team = name;
   settleRun(key);
 }

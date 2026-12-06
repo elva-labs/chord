@@ -440,6 +440,10 @@ export interface IntegratedStartOptions {
       goes on, an ended one holding again, and one no longer kept begins
       with the team as in use. */
   again?: boolean;
+  /** Which of `model` and `effort` are only the user's last choice for
+      the agent: a lead's first start with a team takes the team's
+      instead, where the team gives one. */
+  lastChosen?: { model: boolean; effort: boolean };
   /** For a session another started as one of its agents: the starter's
       token, the agent's title and the prompt it is started with. Where the
       starter is in a team's run, the session joins it, and an agent the
