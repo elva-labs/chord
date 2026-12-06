@@ -158,18 +158,38 @@ test.describe("project menu sync keyboard interaction", () => {
     const retry = menu.getByTestId("project-menu-sync-retry");
     await expect(retry).toBeVisible();
 
-    // Clear the error condition, Tab to Retry, press Enter to recover.
-    await page.evaluate(() => {
-      (window as unknown as { __projectSyncFails?: string | null }).__projectSyncFails = null;
-    });
+    // A retry that fails again keeps focus on the switch (never drops to BODY),
+    // and Tab reaches Retry again.
     await page.keyboard.press("Tab");
     await expect(retry).toBeFocused();
     await page.keyboard.press("Enter");
+    await expect(menu.getByTestId("project-menu-sync-error")).toBeVisible();
+    await expect(toggle).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(retry).toBeFocused();
+
+    // Clear the error condition and press Enter on Retry: focus moves to the
+    // project switch before Retry unmounts, and menu navigation keeps working.
+    await page.evaluate(() => {
+      (window as unknown as { __projectSyncFails?: string | null }).__projectSyncFails = null;
+    });
+    await page.keyboard.press("Enter");
     await expect(menu.getByTestId("project-menu-sync-error")).toHaveCount(0);
     await expect(toggle).toHaveAttribute("aria-checked", "true");
+    await expect(toggle).toBeFocused();
+    await expect(menu).toBeVisible();
 
-    await page.keyboard.press("Escape");
+    // ArrowDown from the focused switch moves menu highlight to Close project,
+    // ArrowUp walks back up through Sync to Make inactive, and Enter activates it.
+    await page.keyboard.press("ArrowDown");
+    await expect(menu.getByTestId("close-project")).toHaveClass(/\bat\b/);
+    await page.keyboard.press("ArrowUp");
+    await expect(menu.getByTestId("project-menu-sync")).toHaveClass(/\bat\b/);
+    await page.keyboard.press("ArrowUp");
+    await expect(menu.getByTestId("project-menu-inactive")).toHaveClass(/\bat\b/);
+    await page.keyboard.press("Enter");
     await expect(menu).toHaveCount(0);
+    await expect(page.getByTestId("inactive-fold")).toBeVisible();
 
     // No-remote project: Tab skips the disabled switch and reaches the why-info button.
     const scratchHead = page.locator(`[data-row='project:${SCRATCH}']`);
@@ -185,5 +205,56 @@ test.describe("project menu sync keyboard interaction", () => {
     await page.keyboard.press("Escape");
     await expect(page.getByRole("tooltip")).toHaveCount(0);
     await expect(menu).toBeVisible();
+  });
+
+  test("ignores a deferred failure after menu dismissal and reopening", async ({ page }) => {
+    await setup(page);
+    await page.evaluate(() => {
+      (window as unknown as { __projectSyncDefer?: boolean }).__projectSyncDefer = true;
+    });
+
+    const chordHead = page.locator(`[data-row='project:${CHORD}']`);
+    await chordHead.hover();
+    await chordHead.getByTestId("project-more").click();
+    const menu = page.getByTestId("project-menu");
+    await expect(menu).toBeVisible();
+
+    // Start a deferred switch request, verify busy state, close and reopen the menu.
+    const toggle = menu.getByTestId("project-menu-sync-switch");
+    await toggle.click();
+    await expect(toggle).toHaveAttribute("aria-busy", "true");
+
+    await page.keyboard.press("Escape");
+    await expect(menu).toHaveCount(0);
+
+    await chordHead.hover();
+    await chordHead.getByTestId("project-more").click();
+    await expect(menu).toBeVisible();
+
+    // Reject the stale deferred request: the reopened menu stays error-free.
+    await page.evaluate(() => {
+      const pending = (
+        window as unknown as { __projectSyncPending?: { reject: (reason: string) => void }[] }
+      ).__projectSyncPending;
+      pending?.shift()?.reject("stale failure after dismissal");
+    });
+    await expect(menu.getByTestId("project-menu-sync-error")).toHaveCount(0);
+
+    // Out-of-order pair: start two attempts, resolve the newer one, then reject the older one.
+    await toggle.click();
+    await toggle.click();
+    await page.evaluate(() => {
+      const pending = (
+        window as unknown as {
+          __projectSyncPending?: { resolve: () => void; reject: (reason: string) => void }[];
+        }
+      ).__projectSyncPending!;
+      const older = pending.shift()!;
+      const newer = pending.shift()!;
+      newer.resolve();
+      older.reject("older stale failure");
+    });
+    await expect(toggle).toHaveAttribute("aria-checked", "true");
+    await expect(menu.getByTestId("project-menu-sync-error")).toHaveCount(0);
   });
 });

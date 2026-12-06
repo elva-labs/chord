@@ -13,6 +13,7 @@
     role = "switch",
     tabindex,
     disabled = false,
+    busy = false,
     compact = false,
     testid,
   }: {
@@ -24,6 +25,7 @@
     role?: "switch" | "menuitemcheckbox";
     tabindex?: number;
     disabled?: boolean;
+    busy?: boolean;
     compact?: boolean;
     testid?: string;
   } = $props();
@@ -37,6 +39,7 @@
   class:on
   class:compact
   aria-checked={on}
+  aria-busy={busy ? "true" : undefined}
   aria-label={label}
   aria-labelledby={labelledby}
   aria-describedby={describedby}

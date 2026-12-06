@@ -383,13 +383,13 @@ describe("what syncs", () => {
     const view = render(ChordAccountTab);
     await fireEvent.click(screen.getByTestId("sync-projects-fold"));
     const offReason = screen.getByTestId("sync-projects-disabled-reason");
-    expect(offReason).toHaveTextContent("Turn Sessions on above to change which projects sync on this machine.");
+    expect(offReason).toHaveTextContent("Turn Sessions on above to change which projects sync.");
     const rows = screen.getAllByTestId("sync-project-row");
     const chordSwitch = within(rows[0]).getByTestId("sync-project-switch");
     expect(chordSwitch).toBeDisabled();
     expect(chordSwitch).toHaveAttribute("aria-describedby", "sync-projects-disabled-reason");
     expect(document.getElementById("sync-projects-disabled-reason")).toHaveTextContent(
-      "Turn Sessions on above to change which projects sync on this machine.",
+      "Turn Sessions on above to change which projects sync.",
     );
     // The no-remote row still points at its own no-remote explanation.
     const scratchSwitch = within(rows[1]).getByTestId("sync-project-switch");

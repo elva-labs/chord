@@ -106,6 +106,10 @@ const fake = {
   said: null as { words: string; error: boolean } | null,
   /** Who listens for what the system says. */
   hearing: null as ((told: { words: string; error: boolean }) => void) | null,
+  /** Optional deferred handler for `accountProjectSync`. */
+  projectSyncHandler: null as
+    | ((identity: { remote: string; subpath?: string | null }, name: string, on: boolean) => Promise<AccountOverview>)
+    | null,
 };
 
 /** As the core: no password where one is needed, or the wrong one. */
@@ -153,6 +157,9 @@ vi.mock("$lib/core", async (original) => ({
       on: boolean,
     ) => {
       fake.calls.push(["projectSync", identity, name, on]);
+      if (fake.projectSyncHandler !== null) {
+        return fake.projectSyncHandler(identity, name, on);
+      }
       if (fake.failing) throw new Error("the sync state could not be saved");
       const sameId = (
         a: { remote: string; subpath?: string | null },
@@ -1278,6 +1285,89 @@ describe("project sync", () => {
     expect(await setProjectSync(chordId, "chord", true)).toBe(true);
     expect(chordAccount.projectSyncError).toBeNull();
     expect(isProjectSynced(chordAccount.overview, chordId)).toBe(true);
+  });
+
+  it("ignores stale failures after dismissal or a newer attempt while still adopting completed writes", async () => {
+    fake.overview = signedIn();
+    adoptOverview(told(fake.overview));
+
+    type Deferred = {
+      resolve: (overview: AccountOverview) => void;
+      reject: (error: Error) => void;
+    };
+    const pending: Deferred[] = [];
+    fake.projectSyncHandler = () =>
+      new Promise<AccountOverview>((resolve, reject) => {
+        pending.push({ resolve, reject });
+      });
+
+    try {
+      // 1. Deferred failure rejected after dismissal never resurfaces.
+      const first = setProjectSync(chordId, "chord", true);
+      expect(chordAccount.projectSyncPendingKey).toBe(projectIdentityKey(chordId));
+      clearProjectSyncError();
+      expect(chordAccount.projectSyncPendingKey).toBeNull();
+      pending.shift()!.reject(new Error("stale failure after close"));
+      expect(await first).toBe(false);
+      expect(chordAccount.projectSyncError).toBeNull();
+      expect(chordAccount.error).toBeNull();
+
+      // 2. A write that actually completes after dismissal still updates overview.
+      const completedAfterClose = setProjectSync(chordId, "chord", true);
+      clearProjectSyncError();
+      pending.shift()!.resolve(
+        told(
+          signedIn({
+            projects: [
+              { id: "p-1", identity: chordId, display: "github.com/elva-labs/chord", name: "chord", sync: true, never: [] },
+            ],
+          }),
+        ),
+      );
+      expect(await completedAfterClose).toBe(true);
+      expect(isProjectSynced(chordAccount.overview, chordId)).toBe(true);
+      expect(chordAccount.projectSyncError).toBeNull();
+
+      // 3. Out-of-order pair: older request rejecting after a newer attempt
+      // never overwrites the newer attempt's error or success.
+      const older = setProjectSync(chordId, "chord", false);
+      const newer = setProjectSync(chordId, "chord", true);
+      const olderDeferred = pending.shift()!;
+      const newerDeferred = pending.shift()!;
+
+      newerDeferred.reject(new Error("newer failure"));
+      expect(await newer).toBe(false);
+      expect(chordAccount.projectSyncError?.text).toBe("The switch did not change. Newer failure.");
+
+      olderDeferred.reject(new Error("older stale failure"));
+      expect(await older).toBe(false);
+      expect(chordAccount.projectSyncError?.text).toBe("The switch did not change. Newer failure.");
+
+      // And an older rejection never clobbers a newer success either.
+      const older2 = setProjectSync(chordId, "chord", false);
+      const newer2 = setProjectSync(chordId, "chord", true);
+      const older2Deferred = pending.shift()!;
+      const newer2Deferred = pending.shift()!;
+
+      newer2Deferred.resolve(
+        told(
+          signedIn({
+            projects: [
+              { id: "p-1", identity: chordId, display: "github.com/elva-labs/chord", name: "chord", sync: true, never: [] },
+            ],
+          }),
+        ),
+      );
+      expect(await newer2).toBe(true);
+      expect(chordAccount.projectSyncError).toBeNull();
+
+      older2Deferred.reject(new Error("stale rejection after success"));
+      expect(await older2).toBe(false);
+      expect(chordAccount.projectSyncError).toBeNull();
+      expect(chordAccount.error).toBeNull();
+    } finally {
+      fake.projectSyncHandler = null;
+    }
   });
 
   it("merges open projects with account projects without duplicating shared identities or colliding subpaths", () => {

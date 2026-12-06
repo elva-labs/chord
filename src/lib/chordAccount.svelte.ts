@@ -101,6 +101,9 @@ export const chordAccount = $state({
     wanted: boolean;
     text: string;
   } | null,
+  /** Identity key of a project sync request currently in flight for the
+      active UI attempt, or null. */
+  projectSyncPendingKey: null as string | null,
   /** A sign-in went through in this window and the joining dialog has not
       been offered for it yet. */
   joinAfterSignIn: false,
@@ -577,7 +580,13 @@ export async function setPart(part: AccountSyncPart, on: boolean) {
   }
 }
 
+/** Monotonic token for project sync UI attempts. Bumping it on dismissal or
+    on a newer attempt invalidates error feedback from any earlier in-flight
+    request while still allowing completed writes to update the overview. */
+let projectSyncGeneration = 0;
+
 export function clearProjectSyncError() {
+  projectSyncGeneration += 1;
   if (
     chordAccount.projectSyncError !== null &&
     chordAccount.error?.at === "switch" &&
@@ -586,6 +595,7 @@ export function clearProjectSyncError() {
     chordAccount.error = null;
   }
   chordAccount.projectSyncError = null;
+  chordAccount.projectSyncPendingKey = null;
 }
 
 function projectSyncFailedWords(error: unknown): string {
@@ -595,16 +605,29 @@ function projectSyncFailedWords(error: unknown): string {
 }
 
 export async function setProjectSync(identity: ProjectIdentity, name: string, on: boolean): Promise<boolean> {
+  const generation = ++projectSyncGeneration;
+  const key = projectIdentityKey(identity);
   chordAccount.error = null;
   chordAccount.projectSyncError = null;
+  chordAccount.projectSyncPendingKey = key;
   try {
+    // Always adopt an authoritative overview from a write that completed, even
+    // if the menu was dismissed or another UI attempt started meanwhile.
     adoptOverview(await core().accountProjectSync(identity, name, on));
+    if (generation === projectSyncGeneration) {
+      chordAccount.projectSyncPendingKey = null;
+      chordAccount.projectSyncError = null;
+    }
     return true;
   } catch (error) {
+    if (generation !== projectSyncGeneration) {
+      return false;
+    }
+    chordAccount.projectSyncPendingKey = null;
     const text = projectSyncFailedWords(error);
     chordAccount.error = { at: "switch", text };
     chordAccount.projectSyncError = {
-      key: projectIdentityKey(identity),
+      key,
       identity,
       name,
       wanted: on,
@@ -1918,6 +1941,8 @@ export function reset() {
   chordAccount.error = null;
   chordAccount.rowError = null;
   chordAccount.projectSyncError = null;
+  chordAccount.projectSyncPendingKey = null;
+  projectSyncGeneration = 0;
   chordAccount.joinAfterSignIn = false;
   chordAccount.keyNotKept = false;
   chordAccount.signOutAsked = false;

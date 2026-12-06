@@ -415,12 +415,12 @@
     const overview = chordAccount.overview;
     const on = isProjectSynced(overview, identity);
     const sessionsReadOnly = newerParts(overview).includes("sessions");
+    const key = identity !== null ? projectIdentityKey(identity) : null;
     const error =
-      identity !== null &&
-      chordAccount.projectSyncError !== null &&
-      chordAccount.projectSyncError.key === projectIdentityKey(identity)
+      key !== null && chordAccount.projectSyncError !== null && chordAccount.projectSyncError.key === key
         ? chordAccount.projectSyncError
         : null;
+    const pending = key !== null && chordAccount.projectSyncPendingKey === key;
     if (identity === null) {
       return {
         info,
@@ -429,6 +429,7 @@
         disabled: true,
         why: projectIdentityWhyCopy(info?.identityWhy),
         error: null,
+        pending: false,
       };
     }
     if (sessionsReadOnly) {
@@ -442,6 +443,7 @@
           tip: "Project sync settings were saved by a newer version of Chord on another machine.",
         },
         error,
+        pending,
       };
     }
     if (!overview.switches.sessions) {
@@ -455,9 +457,10 @@
           tip: "Turn Sessions on in Settings to sync projects on this machine.",
         },
         error,
+        pending,
       };
     }
-    return { info, identity, on, disabled: false, why: null, error };
+    return { info, identity, on, disabled: false, why: null, error, pending };
   }
 
   let projectItems = $derived.by((): MenuItem[] => {
@@ -2470,6 +2473,9 @@
             class="project-sync-row"
             class:at={projectMenuAt === index}
             class:off={syncState.disabled}
+            onfocusin={() => {
+              projectMenuAt = index;
+            }}
             onclick={(e) => {
               if ((e.target as HTMLElement).closest("button") !== null) return;
               if (!syncState.disabled) fromProjectMenu(item);
@@ -2496,6 +2502,7 @@
               role="menuitemcheckbox"
               tabindex={0}
               disabled={syncState.disabled}
+              busy={syncState.pending}
               compact
               labelledby="project-menu-sync-label"
               describedby={syncDescribedBy}
@@ -2523,9 +2530,19 @@
                 tabindex={0}
                 onclick={(e) => {
                   e.stopPropagation();
-                  if (syncState.error !== null) {
-                    void setProjectSync(syncState.error.identity, syncState.error.name, syncState.error.wanted);
+                  if (syncState.error === null) return;
+                  const err = syncState.error;
+                  // Move focus to the stable project switch before clearing the
+                  // error unmounts Retry, so keyboard navigation stays inside the menu.
+                  const menuEl = (e.currentTarget as HTMLElement).closest<HTMLElement>("[data-testid='project-menu']");
+                  const toggleEl = menuEl?.querySelector<HTMLButtonElement>("[data-testid='project-menu-sync-switch']");
+                  projectMenuAt = index;
+                  if (toggleEl !== null && toggleEl !== undefined && !toggleEl.disabled) {
+                    toggleEl.focus();
+                  } else {
+                    nav?.focus();
                   }
+                  void setProjectSync(err.identity, err.name, err.wanted);
                 }}
                 data-testid="project-menu-sync-retry">Retry</button
               >

@@ -328,7 +328,7 @@ test.describe("the Chord account page", () => {
     await sessionsRow.getByTestId("sync-part-switch").click();
     const reason = list.getByTestId("sync-projects-disabled-reason");
     await expect(reason).toBeVisible();
-    await expect(reason).toContainText("Turn Sessions on above to change which projects sync on this machine.");
+    await expect(reason).toContainText("Turn Sessions on above to change which projects sync.");
     await expect(rows.nth(0).getByTestId("sync-project-switch")).toBeDisabled();
     await expect(rows.nth(0).getByTestId("sync-project-switch")).toHaveAttribute(
       "aria-describedby",

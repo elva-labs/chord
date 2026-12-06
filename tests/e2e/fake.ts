@@ -2797,42 +2797,73 @@ export async function installFakeCore(
           on: boolean,
         ) => {
           accountCalls.push(["projectSync", identity, name, on]);
-          const fail = (window as unknown as { __projectSyncFails?: string | null }).__projectSyncFails;
-          if (fail !== undefined && fail !== null) throw new Error(fail);
-          const held = heldAccount;
-          type SyncedProj = {
-            id: string;
-            identity: { remote: string; subpath?: string | null };
-            display?: string;
-            name: string;
-            sync: boolean;
-            never: string[];
+          const w = window as unknown as {
+            __projectSyncFails?: string | null;
+            __projectSyncDefer?: boolean;
+            __projectSyncPending?: {
+              identity: { remote: string; subpath?: string | null };
+              name: string;
+              on: boolean;
+              resolve: () => void;
+              reject: (reason: string) => void;
+            }[];
           };
-          const sameId = (
-            a: { remote: string; subpath?: string | null },
-            b: { remote: string; subpath?: string | null },
-          ) => a.remote === b.remote && (a.subpath ?? null) === (b.subpath ?? null);
-          const displayOf = (id: { remote: string; subpath?: string | null }) =>
-            id.subpath ? `${id.remote} · ${id.subpath}` : id.remote;
-          const existing = (held.overview.projects as SyncedProj[]) ?? [];
-          const has = existing.some((project) => sameId(project.identity, identity));
-          const next = has
-            ? existing.map((project) => (sameId(project.identity, identity) ? { ...project, sync: on } : project))
-            : on
-              ? [
-                  ...existing,
-                  {
-                    id: `proj-${identity.remote}-${identity.subpath ?? ""}`,
-                    identity,
-                    display: displayOf(identity),
-                    name,
-                    sync: true,
-                    never: [],
-                  },
-                ]
-              : existing;
-          held.set({ ...held.overview, projects: next });
-          return held.overview;
+          const apply = () => {
+            const fail = w.__projectSyncFails;
+            if (fail !== undefined && fail !== null) throw new Error(fail);
+            const held = heldAccount;
+            type SyncedProj = {
+              id: string;
+              identity: { remote: string; subpath?: string | null };
+              display?: string;
+              name: string;
+              sync: boolean;
+              never: string[];
+            };
+            const sameId = (
+              a: { remote: string; subpath?: string | null },
+              b: { remote: string; subpath?: string | null },
+            ) => a.remote === b.remote && (a.subpath ?? null) === (b.subpath ?? null);
+            const displayOf = (id: { remote: string; subpath?: string | null }) =>
+              id.subpath ? `${id.remote} · ${id.subpath}` : id.remote;
+            const existing = (held.overview.projects as SyncedProj[]) ?? [];
+            const has = existing.some((project) => sameId(project.identity, identity));
+            const next = has
+              ? existing.map((project) => (sameId(project.identity, identity) ? { ...project, sync: on } : project))
+              : on
+                ? [
+                    ...existing,
+                    {
+                      id: `proj-${identity.remote}-${identity.subpath ?? ""}`,
+                      identity,
+                      display: displayOf(identity),
+                      name,
+                      sync: true,
+                      never: [],
+                    },
+                  ]
+                : existing;
+            held.set({ ...held.overview, projects: next });
+            return held.overview;
+          };
+          if (w.__projectSyncDefer) {
+            return new Promise((resolve, reject) => {
+              (w.__projectSyncPending ??= []).push({
+                identity,
+                name,
+                on,
+                resolve: () => {
+                  try {
+                    resolve(apply());
+                  } catch (error) {
+                    reject(error);
+                  }
+                },
+                reject: (reason: string) => reject(new Error(reason)),
+              });
+            });
+          }
+          return apply();
         },
         // The joining choice starts the sync, as the core does.
         accountChoose: async (side: string, kept: unknown[]) => {

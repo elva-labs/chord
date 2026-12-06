@@ -91,7 +91,7 @@
     sessionsReadOnly
       ? "Update Chord to change which projects sync."
       : !overview.switches.sessions
-        ? "Turn Sessions on above to change which projects sync on this machine."
+        ? "Turn Sessions on above to change which projects sync."
         : null,
   );
   /** The parts a newer Chord saved are said on their rows, with the
