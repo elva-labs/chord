@@ -22,27 +22,32 @@ describe("InfoTip", () => {
     expect(screen.queryByRole("tooltip")).toBeNull();
   });
 
-  it("opens on hover and closes on leave", async () => {
+  it("opens on hover, closes on Escape while hovered, and closes on leave", async () => {
     render(InfoTip, { text: "Encrypted on this machine.", testid: "enc-tip" });
     const button = screen.getByTestId("enc-tip");
     await fireEvent.mouseEnter(button);
     const tip = screen.getByRole("tooltip");
     expect(tip).toHaveTextContent("Encrypted on this machine.");
     expect(button).toHaveAttribute("aria-describedby", tip.id);
+    await fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    expect(button).not.toHaveAttribute("aria-describedby");
+    await fireEvent.mouseLeave(button);
+    await fireEvent.mouseEnter(button);
+    expect(screen.getByRole("tooltip")).toHaveTextContent("Encrypted on this machine.");
     await fireEvent.mouseLeave(button);
     expect(screen.queryByRole("tooltip")).toBeNull();
     expect(button).not.toHaveAttribute("aria-describedby");
   });
 
-  it("opens on keyboard focus, closes on Escape and blur", async () => {
+  it("opens on keyboard focus, closes on Escape, toggles cleanly, and closes on blur", async () => {
     render(InfoTip, { text: "Sessions and notes.", testid: "focus-tip" });
     const button = screen.getByTestId("focus-tip");
     await fireEvent.focus(button);
     expect(screen.getByRole("tooltip")).toHaveTextContent("Sessions and notes.");
     await fireEvent.keyDown(button, { key: "Escape" });
     expect(screen.queryByRole("tooltip")).toBeNull();
-    await fireEvent.blur(button);
-    await fireEvent.focus(button);
+    await fireEvent.click(button);
     expect(screen.getByRole("tooltip")).toBeInTheDocument();
     await fireEvent.blur(button);
     expect(screen.queryByRole("tooltip")).toBeNull();

@@ -11,8 +11,11 @@ import {
   loadMachines,
   machineLine,
   accountProjectRows,
+  clearProjectSyncError,
   isProjectSynced,
   newerParts,
+  projectIdentityDisplay,
+  projectIdentityKey,
   projectIdentityWhyCopy,
   removeMachine,
   reset,
@@ -144,15 +147,33 @@ vi.mock("$lib/core", async (original) => ({
       fake.calls.push(["switch", part, on]);
       return told({ ...fake.overview, switches: { ...fake.overview.switches, [part]: on } });
     },
-    accountProjectSync: async (identity: string, name: string, on: boolean) => {
+    accountProjectSync: async (
+      identity: { remote: string; subpath?: string | null },
+      name: string,
+      on: boolean,
+    ) => {
       fake.calls.push(["projectSync", identity, name, on]);
-      if (fake.failing) throw new Error("offline");
+      if (fake.failing) throw new Error("the sync state could not be saved");
+      const sameId = (
+        a: { remote: string; subpath?: string | null },
+        b: { remote: string; subpath?: string | null },
+      ) => a.remote === b.remote && (a.subpath ?? null) === (b.subpath ?? null);
       const existing = fake.overview.projects;
-      const has = existing.some((project) => project.identity === identity);
+      const has = existing.some((project) => sameId(project.identity, identity));
       const next = has
-        ? existing.map((project) => (project.identity === identity ? { ...project, sync: on } : project))
+        ? existing.map((project) => (sameId(project.identity, identity) ? { ...project, sync: on } : project))
         : on
-          ? [...existing, { id: `proj-${identity}`, identity, name, sync: true, never: [] }]
+          ? [
+              ...existing,
+              {
+                id: `proj-${identity.remote}-${identity.subpath ?? ""}`,
+                identity,
+                display: projectIdentityDisplay(identity),
+                name,
+                sync: true,
+                never: [],
+              },
+            ]
           : existing;
       fake.overview = { ...fake.overview, projects: next };
       return told(fake.overview);
@@ -1213,41 +1234,89 @@ describe("the words of setting up", () => {
 });
 
 describe("project sync", () => {
+  const chordId = { remote: "github.com/elva-labs/chord" };
+  const webSubId = { remote: "github.com/elva-labs/chord", subpath: "apps/web" };
+
   it("switches a project on and off and reflects it in overview", async () => {
     fake.overview = signedIn();
     adoptOverview(told(fake.overview));
-    expect(isProjectSynced(chordAccount.overview, "github.com/elva-labs/chord")).toBe(false);
+    expect(isProjectSynced(chordAccount.overview, chordId)).toBe(false);
 
-    await setProjectSync("github.com/elva-labs/chord", "chord", true);
-    expect(fake.calls).toEqual([["projectSync", "github.com/elva-labs/chord", "chord", true]]);
-    expect(isProjectSynced(chordAccount.overview, "github.com/elva-labs/chord")).toBe(true);
+    expect(await setProjectSync(chordId, "chord", true)).toBe(true);
+    expect(fake.calls).toEqual([["projectSync", chordId, "chord", true]]);
+    expect(isProjectSynced(chordAccount.overview, chordId)).toBe(true);
+    expect(isProjectSynced(chordAccount.overview, webSubId)).toBe(false);
 
-    await setProjectSync("github.com/elva-labs/chord", "chord", false);
-    expect(isProjectSynced(chordAccount.overview, "github.com/elva-labs/chord")).toBe(false);
+    expect(await setProjectSync(chordId, "chord", false)).toBe(true);
+    expect(isProjectSynced(chordAccount.overview, chordId)).toBe(false);
   });
 
-  it("merges open projects with account projects without duplicating shared identities", () => {
+  it("records a project-specific error on failure and clears it on retry or dismissal", async () => {
+    fake.overview = signedIn();
+    adoptOverview(told(fake.overview));
+    fake.failing = true;
+    expect(await setProjectSync(chordId, "chord", true)).toBe(false);
+    expect(chordAccount.projectSyncError).toEqual({
+      key: projectIdentityKey(chordId),
+      identity: chordId,
+      name: "chord",
+      wanted: true,
+      text: "The switch did not change. The sync state could not be saved.",
+    });
+    expect(chordAccount.error).toEqual({
+      at: "switch",
+      text: "The switch did not change. The sync state could not be saved.",
+    });
+
+    clearProjectSyncError();
+    expect(chordAccount.projectSyncError).toBeNull();
+
+    // Failing again and retrying once recovered clears the error.
+    expect(await setProjectSync(chordId, "chord", true)).toBe(false);
+    expect(chordAccount.projectSyncError).not.toBeNull();
+    fake.failing = false;
+    expect(await setProjectSync(chordId, "chord", true)).toBe(true);
+    expect(chordAccount.projectSyncError).toBeNull();
+    expect(isProjectSynced(chordAccount.overview, chordId)).toBe(true);
+  });
+
+  it("merges open projects with account projects without duplicating shared identities or colliding subpaths", () => {
+    const hashRemote = { remote: "git@host/~/team/repo%23apps/web" };
+    const subpathProject = { remote: "git@host/~/team/repo", subpath: "apps/web" };
+    const awayId = { remote: "github.com/acme/away" };
     const overview = signedIn({
       projects: [
-        { id: "1", identity: "github.com/elva-labs/chord", name: "chord", sync: true, never: [] },
-        { id: "2", identity: "github.com/acme/away", name: "away", sync: true, never: [] },
+        { id: "1", identity: chordId, display: "github.com/elva-labs/chord", name: "chord", sync: true, never: [] },
+        { id: "2", identity: awayId, display: "github.com/acme/away", name: "away", sync: true, never: [] },
+        {
+          id: "3",
+          identity: subpathProject,
+          display: "git@host/~/team/repo · apps/web",
+          name: "web",
+          sync: true,
+          never: [],
+        },
       ],
     });
     const rows = accountProjectRows(
       [
-        { path: "/a/chord", name: "chord", repository: "/a/chord", isGit: true, identity: "github.com/elva-labs/chord", identityWhy: null },
-        { path: "/b/chord-wt", name: "chord-wt", repository: "/b/chord-wt", isGit: true, identity: "github.com/elva-labs/chord", identityWhy: null },
+        { path: "/a/chord", name: "chord", repository: "/a/chord", isGit: true, identity: chordId, identityWhy: null },
+        { path: "/b/chord-wt", name: "chord-wt", repository: "/b/chord-wt", isGit: true, identity: chordId, identityWhy: null },
+        { path: "/a/repo-hash", name: "repo-hash", repository: "/a/repo-hash", isGit: true, identity: hashRemote, identityWhy: null },
         { path: "/a/scratch", name: "scratch", repository: null, isGit: false, identity: null, identityWhy: "noRemote" },
       ],
       overview,
     );
-    expect(rows.map((row) => [row.name, row.identity, row.sync, row.openHere])).toEqual([
+    expect(rows.map((row) => [row.name, row.display, row.sync, row.openHere])).toEqual([
       ["chord", "github.com/elva-labs/chord", true, true],
+      ["repo-hash", "git@host/~/team/repo%23apps/web", false, true],
       ["scratch", null, false, true],
       ["away", "github.com/acme/away", true, false],
+      ["web", "git@host/~/team/repo · apps/web", true, false],
     ]);
     expect(projectIdentityWhyCopy("noRemote").line).toBe("Add a git remote to sync.");
     expect(projectIdentityWhyCopy("multipleRemotes").line).toBe("Name one remote origin to sync.");
     expect(projectIdentityWhyCopy("localRemote").line).toBe("Point origin at a remote host to sync.");
+    expect(projectIdentityWhyCopy("unsupportedPath").line).toBe("Rename this folder to sync.");
   });
 });

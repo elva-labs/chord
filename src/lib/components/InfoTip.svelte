@@ -1,19 +1,24 @@
 <script lang="ts">
+  import { registerOpenInfoTip } from "$lib/infoTip";
+
   /**
    * A small info icon that reveals explanatory text on hover or keyboard
    * focus. Drawn as an inline SVG line icon matching the app's other glyphs,
-   * and portalled to the document body so tooltips never clip inside cards
-   * or menus.
+   * and promoted to the top layer so tooltips never clip inside cards or
+   * menus. Pressing Escape dismisses an open tip before any enclosing menu
+   * or dialog sees it.
    */
   let {
     text,
     label = "More info",
     size = 14,
+    tabindex,
     testid,
   }: {
     text: string;
     label?: string;
     size?: number;
+    tabindex?: number;
     testid?: string;
   } = $props();
 
@@ -23,11 +28,17 @@
   let tipEl = $state<HTMLDivElement | null>(null);
   let hovered = $state(false);
   let focused = $state(false);
+  let toggled = $state(false);
   let dismissed = $state(false);
   let left = $state(8);
   let top = $state(8);
 
-  let open = $derived((hovered || focused) && !dismissed && text.trim() !== "");
+  let open = $derived((hovered || focused || toggled) && !dismissed && text.trim() !== "");
+
+  function dismiss() {
+    dismissed = true;
+    toggled = false;
+  }
 
   function place() {
     if (button === null || tipEl === null) return;
@@ -45,6 +56,22 @@
     left = nextLeft;
     top = nextTop;
   }
+
+  $effect(() => {
+    if (!open) return;
+    const unregister = registerOpenInfoTip(dismiss);
+    const onEscape = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.isComposing) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      dismiss();
+    };
+    window.addEventListener("keydown", onEscape, true);
+    return () => {
+      unregister();
+      window.removeEventListener("keydown", onEscape, true);
+    };
+  });
 
   $effect(() => {
     if (!open || tipEl === null) return;
@@ -86,11 +113,9 @@
 
   function directEvents(node: HTMLButtonElement) {
     node.addEventListener("click", onClick);
-    node.addEventListener("keydown", onKeyDown);
     return {
       destroy() {
         node.removeEventListener("click", onClick);
-        node.removeEventListener("keydown", onKeyDown);
       },
     };
   }
@@ -102,6 +127,7 @@
 
   function onLeave() {
     hovered = false;
+    toggled = false;
     if (!focused) dismissed = false;
   }
 
@@ -112,24 +138,17 @@
 
   function onBlur() {
     focused = false;
+    toggled = false;
     dismissed = false;
   }
 
   function onClick(e: MouseEvent) {
     e.stopPropagation();
     if (open) {
-      dismissed = true;
+      dismiss();
     } else {
       dismissed = false;
-      hovered = true;
-    }
-  }
-
-  function onKeyDown(e: KeyboardEvent) {
-    if (e.key === "Escape" && open) {
-      e.preventDefault();
-      e.stopPropagation();
-      dismissed = true;
+      if (!focused && !hovered) toggled = true;
     }
   }
 </script>
@@ -137,6 +156,7 @@
 <button
   type="button"
   class="info-btn"
+  {tabindex}
   aria-label={label}
   aria-describedby={open ? tipId : undefined}
   bind:this={button}

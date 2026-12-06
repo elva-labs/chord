@@ -87,6 +87,13 @@
   let projectRows = $derived(accountProjectRows(workspace.open, overview));
   let syncedProjectCount = $derived(projectRows.filter((row) => row.sync).length);
   let sessionsReadOnly = $derived(newer.includes("sessions"));
+  let projectsDisabledReason = $derived(
+    sessionsReadOnly
+      ? "Update Chord to change which projects sync."
+      : !overview.switches.sessions
+        ? "Turn Sessions on above to change which projects sync on this machine."
+        : null,
+  );
   /** The parts a newer Chord saved are said on their rows, with the
       update, so the card does not say it again. */
   let saidOnRows = $derived(told.state === "update" && newer.length > 0 && overview.keys === "held");
@@ -420,25 +427,40 @@
                 <span class="s-name"><small>Open a project with a git remote to sync it.</small></span>
               </div>
             {:else}
-              {#each projectRows as row (row.key)}
+              {#if projectsDisabledReason !== null}
+                <div class="s-row muted-row" data-testid="sync-projects-disabled-reason">
+                  <span class="s-name"
+                    ><small
+                      id="sync-projects-disabled-reason"
+                      class:warn={sessionsReadOnly}>{projectsDisabledReason}</small
+                    ></span
+                  >
+                </div>
+              {/if}
+              {#each projectRows as row, index (row.key)}
                 {@const hasRemote = row.identity !== null}
                 {@const disabled = !hasRemote || !overview.switches.sessions || sessionsReadOnly}
                 {@const whyCopy = hasRemote ? null : projectIdentityWhyCopy(row.identityWhy)}
+                {@const describedby = !hasRemote
+                  ? `sync-project-why-${index}`
+                  : projectsDisabledReason !== null
+                    ? "sync-projects-disabled-reason"
+                    : undefined}
                 <div
                   class="s-row"
                   data-testid="sync-project-row"
-                  data-project={row.identity ?? row.name}
+                  data-project={row.display ?? row.name}
                   data-synced={row.sync ? "true" : "false"}
                   data-no-remote={hasRemote ? null : "true"}
                 >
                   <span class="s-name proj" class:muted={!hasRemote}>
-                    <span id="sync-project-{row.key}">{row.name}</span>
-                    {#if row.sync && row.identity !== null}
-                      <small data-testid="sync-project-sub">{row.identity}</small>
+                    <span id="sync-project-{index}">{row.name}</span>
+                    {#if row.sync && row.display !== null}
+                      <small data-testid="sync-project-sub">{row.display}</small>
                     {:else if hasRemote}
                       <small data-testid="sync-project-sub">Off</small>
                     {:else if whyCopy !== null}
-                      <small class="why-inline" data-testid="sync-project-sub"
+                      <small id="sync-project-why-{index}" class="why-inline" data-testid="sync-project-sub"
                         ><span>{whyCopy.line.replace(/\.$/, "")}</span><InfoTip
                           text={whyCopy.tip}
                           label="Why {row.name} cannot sync"
@@ -455,7 +477,8 @@
                         if (row.identity !== null) void setProjectSync(row.identity, row.name, on);
                       }}
                       {disabled}
-                      labelledby="sync-project-{row.key}"
+                      labelledby="sync-project-{index}"
+                      {describedby}
                       testid="sync-project-switch"
                     />
                   </div>

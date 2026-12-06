@@ -10,6 +10,8 @@
     label,
     labelledby,
     describedby,
+    role = "switch",
+    tabindex,
     disabled = false,
     compact = false,
     testid,
@@ -19,6 +21,8 @@
     label?: string;
     labelledby?: string;
     describedby?: string;
+    role?: "switch" | "menuitemcheckbox";
+    tabindex?: number;
     disabled?: boolean;
     compact?: boolean;
     testid?: string;
@@ -27,7 +31,8 @@
 
 <button
   type="button"
-  role="switch"
+  {role}
+  {tabindex}
   class="switch"
   class:on
   class:compact

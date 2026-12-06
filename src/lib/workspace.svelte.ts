@@ -124,6 +124,15 @@ export function isOpen(path: string): boolean {
   return workspace.open.some((project) => project.path === path);
 }
 
+function sameIdentity(
+  a: ProjectInfo["identity"],
+  b: ProjectInfo["identity"],
+): boolean {
+  if (a == null && b == null) return true;
+  if (a == null || b == null) return false;
+  return a.remote === b.remote && (a.subpath ?? null) === (b.subpath ?? null);
+}
+
 /** Re-reads a project's metadata (including its git remote identity) from the
     core and updates it in place when it is open and anything changed. */
 export async function refreshProject(path: string): Promise<void> {
@@ -138,7 +147,7 @@ export async function refreshProject(path: string): Promise<void> {
       prev.repository === info.repository &&
       prev.isGit === info.isGit &&
       prev.branch === info.branch &&
-      prev.identity === info.identity &&
+      sameIdentity(prev.identity, info.identity) &&
       prev.identityWhy === info.identityWhy
     ) {
       return;

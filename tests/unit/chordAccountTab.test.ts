@@ -53,14 +53,23 @@ vi.mock("$lib/core", async (original) => ({
       fake.calls.push(["switch", part, on]);
       return told({ ...chordAccount.overview, switches: { ...chordAccount.overview.switches, [part]: on } });
     },
-    accountProjectSync: async (identity: string, name: string, on: boolean) => {
+    accountProjectSync: async (
+      identity: { remote: string; subpath?: string | null },
+      name: string,
+      on: boolean,
+    ) => {
       fake.calls.push(["projectSync", identity, name, on]);
+      const sameId = (
+        a: { remote: string; subpath?: string | null },
+        b: { remote: string; subpath?: string | null },
+      ) => a.remote === b.remote && (a.subpath ?? null) === (b.subpath ?? null);
+      const display = identity.subpath ? `${identity.remote} · ${identity.subpath}` : identity.remote;
       const existing = chordAccount.overview.projects;
-      const has = existing.some((project) => project.identity === identity);
+      const has = existing.some((project) => sameId(project.identity, identity));
       const next = has
-        ? existing.map((project) => (project.identity === identity ? { ...project, sync: on } : project))
+        ? existing.map((project) => (sameId(project.identity, identity) ? { ...project, sync: on } : project))
         : on
-          ? [...existing, { id: `proj-${identity}`, identity, name, sync: true, never: [] }]
+          ? [...existing, { id: `proj-${identity.remote}-${identity.subpath ?? ""}`, identity, display, name, sync: true, never: [] }]
           : existing;
       return told({ ...chordAccount.overview, projects: next });
     },
@@ -270,13 +279,16 @@ describe("what syncs", () => {
   });
 
   it("folds Projects that sync, toggles a project switch, and disables projects with no remote", async () => {
+    const chordId = { remote: "github.com/elva-labs/chord" };
+    const taxId = { remote: "github.com/acme/tax-returns" };
+    const portalId = { remote: "github.com/acme/client-portal", subpath: "apps/web" };
     workspace.open = [
       {
         path: "/code/chord",
         name: "chord",
         repository: "/code/chord",
         isGit: true,
-        identity: "github.com/elva-labs/chord",
+        identity: chordId,
         identityWhy: null,
       },
       {
@@ -284,7 +296,7 @@ describe("what syncs", () => {
         name: "tax-returns",
         repository: "/code/tax-returns",
         isGit: true,
-        identity: "github.com/acme/tax-returns",
+        identity: taxId,
         identityWhy: null,
       },
       {
@@ -299,8 +311,8 @@ describe("what syncs", () => {
     adoptOverview(
       signedIn({
         projects: [
-          { id: "id-chord", identity: "github.com/elva-labs/chord", name: "chord", sync: true, never: [] },
-          { id: "id-portal", identity: "github.com/acme/client-portal", name: "client-portal", sync: true, never: [] },
+          { id: "id-chord", identity: chordId, display: "github.com/elva-labs/chord", name: "chord", sync: true, never: [] },
+          { id: "id-portal", identity: portalId, display: "github.com/acme/client-portal · apps/web", name: "client-portal", sync: true, never: [] },
         ],
       }),
     );
@@ -309,6 +321,7 @@ describe("what syncs", () => {
     expect(screen.queryByTestId("sync-projects-list")).toBeNull();
 
     await fireEvent.click(screen.getByTestId("sync-projects-fold"));
+    expect(screen.queryByTestId("sync-projects-disabled-reason")).toBeNull();
     const rows = screen.getAllByTestId("sync-project-row");
     expect(rows).toHaveLength(4);
     expect(rows[0]).toHaveTextContent("chord");
@@ -321,20 +334,83 @@ describe("what syncs", () => {
 
     expect(rows[2]).toHaveTextContent("scratch");
     expect(rows[2]).toHaveTextContent("Add a git remote to sync");
-    expect(within(rows[2]).getByTestId("sync-project-switch")).toBeDisabled();
+    const scratchSwitch = within(rows[2]).getByTestId("sync-project-switch");
+    expect(scratchSwitch).toBeDisabled();
+    const scratchDescribedBy = scratchSwitch.getAttribute("aria-describedby");
+    expect(scratchDescribedBy).toBeTruthy();
+    expect(document.getElementById(scratchDescribedBy!)).toHaveTextContent("Add a git remote to sync");
     const whyInfo = within(rows[2]).getByTestId("sync-project-why-info");
     await fireEvent.focus(whyInfo);
     expect(screen.getByRole("tooltip")).toHaveTextContent("A remote lets your machines match this project.");
     await fireEvent.blur(whyInfo);
 
-    // Account-only project from another machine is also listed.
+    // Account-only subfolder project from another machine shows its display form.
     expect(rows[3]).toHaveTextContent("client-portal");
-    expect(rows[3]).toHaveTextContent("github.com/acme/client-portal");
+    expect(rows[3]).toHaveTextContent("github.com/acme/client-portal · apps/web");
 
     // Switching tax-returns on calls accountProjectSync and updates the count.
     await fireEvent.click(within(rows[1]).getByTestId("sync-project-switch"));
-    expect(fake.calls).toEqual([["projectSync", "github.com/acme/tax-returns", "tax-returns", true]]);
+    expect(fake.calls).toEqual([["projectSync", taxId, "tax-returns", true]]);
     await waitFor(() => expect(screen.getByTestId("sync-projects-count")).toHaveTextContent("3 of 4"));
+  });
+
+  it("explains why project switches are disabled when Sessions is off or read-only, linked by aria-describedby", async () => {
+    const chordId = { remote: "github.com/elva-labs/chord" };
+    workspace.open = [
+      {
+        path: "/code/chord",
+        name: "chord",
+        repository: "/code/chord",
+        isGit: true,
+        identity: chordId,
+        identityWhy: null,
+      },
+      {
+        path: "/code/scratch",
+        name: "scratch",
+        repository: null,
+        isGit: false,
+        identity: null,
+        identityWhy: "noRemote",
+      },
+    ];
+    adoptOverview(
+      signedIn({
+        switches: { look: true, agentsAndPreferences: true, sessions: false },
+        projects: [{ id: "id-chord", identity: chordId, display: "github.com/elva-labs/chord", name: "chord", sync: true, never: [] }],
+      }),
+    );
+    const view = render(ChordAccountTab);
+    await fireEvent.click(screen.getByTestId("sync-projects-fold"));
+    const offReason = screen.getByTestId("sync-projects-disabled-reason");
+    expect(offReason).toHaveTextContent("Turn Sessions on above to change which projects sync on this machine.");
+    const rows = screen.getAllByTestId("sync-project-row");
+    const chordSwitch = within(rows[0]).getByTestId("sync-project-switch");
+    expect(chordSwitch).toBeDisabled();
+    expect(chordSwitch).toHaveAttribute("aria-describedby", "sync-projects-disabled-reason");
+    expect(document.getElementById("sync-projects-disabled-reason")).toHaveTextContent(
+      "Turn Sessions on above to change which projects sync on this machine.",
+    );
+    // The no-remote row still points at its own no-remote explanation.
+    const scratchSwitch = within(rows[1]).getByTestId("sync-project-switch");
+    expect(scratchSwitch).toBeDisabled();
+    expect(scratchSwitch.getAttribute("aria-describedby")).not.toBe("sync-projects-disabled-reason");
+
+    // Newer Sessions schema: shows the update explanation and associates it.
+    view.unmount();
+    adoptOverview(
+      signedIn({
+        newerKinds: ["project"],
+        projects: [{ id: "id-chord", identity: chordId, display: "github.com/elva-labs/chord", name: "chord", sync: true, never: [] }],
+      }),
+    );
+    render(ChordAccountTab);
+    await fireEvent.click(screen.getByTestId("sync-projects-fold"));
+    const updateReason = screen.getByTestId("sync-projects-disabled-reason");
+    expect(updateReason).toHaveTextContent("Update Chord to change which projects sync.");
+    const updatedSwitch = within(screen.getAllByTestId("sync-project-row")[0]).getByTestId("sync-project-switch");
+    expect(updatedSwitch).toBeDisabled();
+    expect(updatedSwitch).toHaveAttribute("aria-describedby", "sync-projects-disabled-reason");
   });
 
   it("reads a part a newer Chord saved only, and offers the update", async () => {

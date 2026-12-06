@@ -14,6 +14,7 @@ import {
   type AccountOfferedPlugin,
   type AccountSyncPart,
   type AccountWaiting,
+  type ProjectIdentity,
   type ProjectIdentityWhy,
   type ProjectInfo,
 } from "$lib/core";
@@ -91,6 +92,15 @@ export const chordAccount = $state({
   /** Why the last answer to a change, or taking one back, did not go
       through, shown on the change's row. */
   rowError: null as { key: string; text: string } | null,
+  /** Why the last change to a project's sync switch did not go through,
+      shown beside that project's switch in the project menu with a retry. */
+  projectSyncError: null as {
+    key: string;
+    identity: ProjectIdentity;
+    name: string;
+    wanted: boolean;
+    text: string;
+  } | null,
   /** A sign-in went through in this window and the joining dialog has not
       been offered for it yet. */
   joinAfterSignIn: false,
@@ -265,6 +275,27 @@ export interface ProjectSyncWhyCopy {
   tip: string;
 }
 
+/** Unambiguous map key for a structured project identity. */
+export function projectIdentityKey(identity: ProjectIdentity): string {
+  return JSON.stringify([identity.remote, identity.subpath ?? null]);
+}
+
+/** Human-readable display form for a structured project identity in Settings. */
+export function projectIdentityDisplay(identity: ProjectIdentity): string {
+  return identity.subpath !== undefined && identity.subpath !== null && identity.subpath !== ""
+    ? `${identity.remote} · ${identity.subpath}`
+    : identity.remote;
+}
+
+/** Whether two structured project identities refer to the same project. */
+export function sameProjectIdentity(
+  a: ProjectIdentity | null | undefined,
+  b: ProjectIdentity | null | undefined,
+): boolean {
+  if (a === null || a === undefined || b === null || b === undefined) return false;
+  return a.remote === b.remote && (a.subpath ?? null) === (b.subpath ?? null);
+}
+
 /** Why a project without a usable git remote cannot be switched on for sync. */
 export function projectIdentityWhyCopy(why: ProjectIdentityWhy | null | undefined): ProjectSyncWhyCopy {
   switch (why) {
@@ -278,6 +309,11 @@ export function projectIdentityWhyCopy(why: ProjectIdentityWhy | null | undefine
         line: "Point origin at a remote host to sync.",
         tip: "A remote on a folder of this machine cannot be matched on another machine.",
       };
+    case "unsupportedPath":
+      return {
+        line: "Rename this folder to sync.",
+        tip: "This folder's path inside the repository cannot be matched across machines.",
+      };
     default:
       return {
         line: "Add a git remote to sync.",
@@ -287,16 +323,17 @@ export function projectIdentityWhyCopy(why: ProjectIdentityWhy | null | undefine
 }
 
 /** Whether the project with `identity` is switched on for sync. */
-export function isProjectSynced(overview: AccountOverview, identity: string | null | undefined): boolean {
-  if (identity === null || identity === undefined || identity === "") return false;
-  return overview.projects.some((project) => project.identity === identity && project.sync);
+export function isProjectSynced(overview: AccountOverview, identity: ProjectIdentity | null | undefined): boolean {
+  if (identity === null || identity === undefined || identity.remote === "") return false;
+  return overview.projects.some((project) => sameProjectIdentity(project.identity, identity) && project.sync);
 }
 
 /** One row in Settings -> "Projects that sync". */
 export interface AccountProjectRow {
   key: string;
   name: string;
-  identity: string | null;
+  identity: ProjectIdentity | null;
+  display: string | null;
   identityWhy: ProjectIdentityWhy | null;
   sync: boolean;
   openHere: boolean;
@@ -309,19 +346,21 @@ export function accountProjectRows(
   open: ProjectInfo[],
   overview: AccountOverview,
 ): AccountProjectRow[] {
-  const byIdentity = new Map(overview.projects.map((project) => [project.identity, project]));
+  const byKey = new Map(overview.projects.map((project) => [projectIdentityKey(project.identity), project]));
   const seen = new Set<string>();
   const rows: AccountProjectRow[] = [];
   for (const project of open) {
     const identity = project.identity ?? null;
     if (identity !== null) {
-      if (seen.has(identity)) continue;
-      seen.add(identity);
-      const synced = byIdentity.get(identity);
+      const idKey = projectIdentityKey(identity);
+      if (seen.has(idKey)) continue;
+      seen.add(idKey);
+      const synced = byKey.get(idKey);
       rows.push({
-        key: `id:${identity}`,
+        key: `id:${idKey}`,
         name: project.name,
         identity,
+        display: synced?.display ?? projectIdentityDisplay(identity),
         identityWhy: null,
         sync: synced?.sync ?? false,
         openHere: true,
@@ -331,6 +370,7 @@ export function accountProjectRows(
         key: `path:${project.path}`,
         name: project.name,
         identity: null,
+        display: null,
         identityWhy: project.identityWhy ?? "noRemote",
         sync: false,
         openHere: true,
@@ -338,11 +378,13 @@ export function accountProjectRows(
     }
   }
   for (const project of overview.projects) {
-    if (seen.has(project.identity)) continue;
+    const idKey = projectIdentityKey(project.identity);
+    if (seen.has(idKey)) continue;
     rows.push({
-      key: `id:${project.identity}`,
+      key: `id:${idKey}`,
       name: project.name,
       identity: project.identity,
+      display: project.display ?? projectIdentityDisplay(project.identity),
       identityWhy: null,
       sync: project.sync,
       openHere: false,
@@ -410,6 +452,7 @@ export function adoptOverview(overview: AccountOverview): boolean {
   seeAnswers(overview, Date.now());
   if (!overview.signedIn) {
     chordAccount.machines = null;
+    chordAccount.projectSyncError = null;
     chordAccount.pairingLooked = false;
     chordAccount.signOutAsked = false;
     chordAccount.joinAfterSignIn = false;
@@ -534,12 +577,40 @@ export async function setPart(part: AccountSyncPart, on: boolean) {
   }
 }
 
-export async function setProjectSync(identity: string, name: string, on: boolean) {
+export function clearProjectSyncError() {
+  if (
+    chordAccount.projectSyncError !== null &&
+    chordAccount.error?.at === "switch" &&
+    chordAccount.error.text === chordAccount.projectSyncError.text
+  ) {
+    chordAccount.error = null;
+  }
+  chordAccount.projectSyncError = null;
+}
+
+function projectSyncFailedWords(error: unknown): string {
+  const raw = message(error).trim().replace(/\.$/, "");
+  const why = raw === "" ? "Try again." : `${raw[0].toUpperCase()}${raw.slice(1)}.`;
+  return `${FAILED.switch} ${why}`;
+}
+
+export async function setProjectSync(identity: ProjectIdentity, name: string, on: boolean): Promise<boolean> {
   chordAccount.error = null;
+  chordAccount.projectSyncError = null;
   try {
     adoptOverview(await core().accountProjectSync(identity, name, on));
+    return true;
   } catch (error) {
-    failed("switch", error);
+    const text = projectSyncFailedWords(error);
+    chordAccount.error = { at: "switch", text };
+    chordAccount.projectSyncError = {
+      key: projectIdentityKey(identity),
+      identity,
+      name,
+      wanted: on,
+      text,
+    };
+    return false;
   }
 }
 
@@ -1846,6 +1917,7 @@ export function reset() {
   chordAccount.machinesError = null;
   chordAccount.error = null;
   chordAccount.rowError = null;
+  chordAccount.projectSyncError = null;
   chordAccount.joinAfterSignIn = false;
   chordAccount.keyNotKept = false;
   chordAccount.signOutAsked = false;

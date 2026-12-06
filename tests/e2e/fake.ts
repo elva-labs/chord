@@ -327,10 +327,14 @@ export async function installFakeCore(
       cwd?: string | null;
     }[];
     /** Project sync identities by path: `{ identity, identityWhy }`. Paths
-        omitted default to `github.com/example/<name>`. */
+        omitted default to `{ remote: "github.com/example/<name>" }`. */
     projectIdentities?: Record<
       string,
-      { identity: string | null; identityWhy?: "noRemote" | "multipleRemotes" | "localRemote" | null; isGit?: boolean }
+      {
+        identity: { remote: string; subpath?: string | null } | null;
+        identityWhy?: "noRemote" | "multipleRemotes" | "localRemote" | "unsupportedPath" | null;
+        isGit?: boolean;
+      }
     >;
   } = {},
 ) {
@@ -1101,7 +1105,7 @@ export async function installFakeCore(
           const name = path.split("/").filter(Boolean).pop() ?? path;
           const given = projectIdentities[path];
           const isGit = given?.isGit ?? true;
-          const identity = given !== undefined ? given.identity : `github.com/example/${name}`;
+          const identity = given !== undefined ? given.identity : { remote: `github.com/example/${name}` };
           const identityWhy =
             given !== undefined
               ? (given.identityWhy ?? (given.identity === null ? "noRemote" : null))
@@ -2787,15 +2791,45 @@ export async function installFakeCore(
           held.set({ ...held.overview, switches: { ...(held.overview.switches as object), [part]: on } });
           return held.overview;
         },
-        accountProjectSync: async (identity: string, name: string, on: boolean) => {
+        accountProjectSync: async (
+          identity: { remote: string; subpath?: string | null },
+          name: string,
+          on: boolean,
+        ) => {
           accountCalls.push(["projectSync", identity, name, on]);
+          const fail = (window as unknown as { __projectSyncFails?: string | null }).__projectSyncFails;
+          if (fail !== undefined && fail !== null) throw new Error(fail);
           const held = heldAccount;
-          const existing = (held.overview.projects as { id: string; identity: string; name: string; sync: boolean; never: string[] }[]) ?? [];
-          const has = existing.some((project) => project.identity === identity);
+          type SyncedProj = {
+            id: string;
+            identity: { remote: string; subpath?: string | null };
+            display?: string;
+            name: string;
+            sync: boolean;
+            never: string[];
+          };
+          const sameId = (
+            a: { remote: string; subpath?: string | null },
+            b: { remote: string; subpath?: string | null },
+          ) => a.remote === b.remote && (a.subpath ?? null) === (b.subpath ?? null);
+          const displayOf = (id: { remote: string; subpath?: string | null }) =>
+            id.subpath ? `${id.remote} · ${id.subpath}` : id.remote;
+          const existing = (held.overview.projects as SyncedProj[]) ?? [];
+          const has = existing.some((project) => sameId(project.identity, identity));
           const next = has
-            ? existing.map((project) => (project.identity === identity ? { ...project, sync: on } : project))
+            ? existing.map((project) => (sameId(project.identity, identity) ? { ...project, sync: on } : project))
             : on
-              ? [...existing, { id: `proj-${identity}`, identity, name, sync: true, never: [] }]
+              ? [
+                  ...existing,
+                  {
+                    id: `proj-${identity.remote}-${identity.subpath ?? ""}`,
+                    identity,
+                    display: displayOf(identity),
+                    name,
+                    sync: true,
+                    never: [],
+                  },
+                ]
               : existing;
           held.set({ ...held.overview, projects: next });
           return held.overview;

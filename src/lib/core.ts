@@ -1710,7 +1710,14 @@ export interface RemoteClosed {
 }
 
 /** Why a project has no identity for syncing across machines. */
-export type ProjectIdentityWhy = "noRemote" | "multipleRemotes" | "localRemote";
+export type ProjectIdentityWhy = "noRemote" | "multipleRemotes" | "localRemote" | "unsupportedPath";
+
+/** A project's structured identity across machines: its normalised git remote
+    and optional POSIX subpath when opened inside a subfolder. */
+export interface ProjectIdentity {
+  remote: string;
+  subpath?: string | null;
+}
 
 export interface ProjectInfo {
   path: string;
@@ -1720,9 +1727,10 @@ export interface ProjectInfo {
   /** The branch checked out, short; null outside a repository and on a
       detached HEAD. */
   branch?: string | null;
-  /** The project's identity across machines: its normalised git remote, and
-      the folder's path from the repository root when it is a subfolder. */
-  identity?: string | null;
+  /** The project's structured identity across machines: its normalised git
+      remote, and the folder's path from the repository root when it is a
+      subfolder. */
+  identity?: ProjectIdentity | null;
   /** Why `identity` is null when the project cannot sync across machines. */
   identityWhy?: ProjectIdentityWhy | null;
 }
@@ -2390,7 +2398,8 @@ export interface AccountOfferedPlugin {
 /** A project known to the account's sync state. */
 export interface AccountSyncedProject {
   id: string;
-  identity: string;
+  identity: ProjectIdentity;
+  display?: string;
   name: string;
   sync: boolean;
   never: string[];
@@ -3198,7 +3207,7 @@ export interface Core {
       machine. */
   accountMachineRemove(id: string): Promise<AccountMachine[]>;
   accountSwitch(part: AccountSyncPart, on: boolean): Promise<AccountOverview>;
-  accountProjectSync(identity: string, name: string, on: boolean): Promise<AccountOverview>;
+  accountProjectSync(identity: ProjectIdentity, name: string, on: boolean): Promise<AccountOverview>;
   /** Answers the joining choice: `side` for the single records, and what
       to keep of each clash, both kept for one left out. */
   accountChoose(side: "account" | "thisMachine", kept: AccountKept[]): Promise<AccountOverview>;
