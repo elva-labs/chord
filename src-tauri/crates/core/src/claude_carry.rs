@@ -65,8 +65,18 @@ impl Carry for ClaudeCode {
             .ok_or_else(|| Error::Unavailable("Claude Code's version could not be read".into()))
     }
 
-    fn can_place(&self, _from: &Version, _here: &Version) -> CanPlace {
-        CanPlace::No("Continuing a conversation here is not available yet".into())
+    /// Claude Code reads the transcripts its older versions wrote, so only a
+    /// conversation from a newer version, or a version that cannot be read,
+    /// warns.
+    fn can_place(&self, from: &Version, here: &Version) -> CanPlace {
+        use crate::version::numbers;
+        match (numbers(&from.release), numbers(&here.release)) {
+            (Some(from), Some(here)) if from <= here => CanPlace::Yes,
+            _ if from.release == here.release => CanPlace::Yes,
+            _ => CanPlace::Warn(format!(
+                "This conversation last ran under Claude Code {from}, and this machine has {here}. Update Claude Code here if it does not resume cleanly."
+            )),
+        }
     }
 
     fn take_out(&self, ctx: &CarryCtx, conversation: &Conversation) -> Result<TakenOut, Error> {
@@ -365,5 +375,16 @@ mod review_tests {
             Version::new("2.1.0")
         );
         assert!(!missing.exists());
+    }
+
+    #[test]
+    fn only_a_conversation_from_a_newer_or_unreadable_version_warns() {
+        let place =
+            |from: &str, here: &str| ClaudeCode.can_place(&Version::new(from), &Version::new(here));
+        assert_eq!(place("2.1.0", "2.1.0"), CanPlace::Yes);
+        assert_eq!(place("2.0.9", "2.1.0"), CanPlace::Yes);
+        assert_eq!(place("nightly", "nightly"), CanPlace::Yes);
+        assert!(matches!(place("2.1.1", "2.1.0"), CanPlace::Warn(_)));
+        assert!(matches!(place("2.1.x", "2.1.0"), CanPlace::Warn(_)));
     }
 }
