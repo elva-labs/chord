@@ -126,6 +126,8 @@ const FRAME_GONE = `<!doctype html><script>parent.postMessage({workbenchFrameGon
 const FRAME_GONE_POLICY = "default-src 'none'; script-src 'unsafe-inline'; sandbox allow-scripts";
 /** Where the fake keeps the user's stylesheet the same way. */
 export const STYLES_FILE = "fake.userStyles";
+/** Where the fake keeps the core's session store the same way. */
+export const SESSION_STORE_FILE = "fake.sessions";
 
 /** The container of the Nth session of a project, whatever it reads as,
     by the number it carries for tests: a row with no name reads "New
@@ -374,7 +376,7 @@ export async function installFakeCore(
     `window.__integrated = (${fakeIntegrated.toString()})(${JSON.stringify(integratedOptions)});`,
   );
   await page.addInitScript(
-    ({ open, opened, fixture, settings, settingsFile, styles, stylesFile, transcripts, agents, integrable, active, used, held, buildAndReview, direct, orchestratorFolder, orchestratorTranscripts, chatsFolder, chatsForeign, chatsError, chatTranscripts, projectIdentities }) => {
+    ({ open, opened, fixture, settings, settingsFile, styles, stylesFile, sessionStoreFile, transcripts, agents, integrable, active, used, held, buildAndReview, direct, orchestratorFolder, orchestratorTranscripts, chatsFolder, chatsForeign, chatsError, chatTranscripts, projectIdentities }) => {
       const state = { fixture, changed: null as unknown, opened };
       (window as unknown as Record<string, unknown>).__fixture = state;
       const remotes = { reachable: new Set(["lab", "ada@lab"]) };
@@ -780,6 +782,78 @@ export async function installFakeCore(
       if (styles !== null && localStorage.getItem(stylesFile) === null) {
         localStorage.setItem(stylesFile, styles);
       }
+      const emptySessions = () => ({
+        version: 1,
+        revision: 0,
+        mine: {} as Record<string, string[]>,
+        names: {} as Record<string, string>,
+        ownNames: [] as string[],
+        placeholderNames: [] as string[],
+        tokens: {} as Record<string, { token: string; project: string; team?: string }>,
+        versions: {} as Record<string, number>,
+        tokenVersions: {} as Record<string, number>,
+        quarantined: [] as string[],
+        tombstones: {} as Record<string, Record<string, number>>,
+      });
+      const versionOf = (data: ReturnType<typeof emptySessions>, id: string) =>
+        data.versions[id] ?? 0;
+      const bumpVersion = (data: ReturnType<typeof emptySessions>, id: string) => {
+        const next = versionOf(data, id) + 1;
+        data.versions[id] = next;
+        return next;
+      };
+      const tokenVersionOf = (data: ReturnType<typeof emptySessions>, id: string) =>
+        data.tokenVersions[id] ?? 0;
+      const bumpTokenVersion = (data: ReturnType<typeof emptySessions>, id: string) => {
+        data.tokenVersions[id] = tokenVersionOf(data, id) + 1;
+      };
+      const entryOf = (data: ReturnType<typeof emptySessions>, id: string) => ({
+        id,
+        version: versionOf(data, id),
+        tokenVersion: tokenVersionOf(data, id),
+        quarantined: data.quarantined.includes(id),
+        projects: Object.entries(data.mine)
+          .filter(([, ids]) => ids.includes(id))
+          .map(([p]) => p),
+        tombstonedIn: Object.entries(data.tombstones)
+          .filter(([, ids]) => id in ids)
+          .map(([p]) => p),
+        ...(id in data.names ? { name: data.names[id] } : {}),
+        own: data.ownNames.includes(id),
+        placeholder: data.placeholderNames.includes(id),
+        ...(id in data.tokens ? { token: data.tokens[id] } : {}),
+      });
+      const hostFromProject = (project: string): string | null => {
+        if (!project.startsWith("ssh://")) return null;
+        const rest = project.slice("ssh://".length);
+        const end = rest.search(/[/#]/);
+        return end === -1 ? rest : rest.slice(0, end);
+      };
+      const sessionKeyFor = (project: string) => {
+        const host = hostFromProject(project);
+        return host === null ? sessionStoreFile : `${sessionStoreFile}@${host}`;
+      };
+      const readSessionStore = (project: string) => {
+        const raw = localStorage.getItem(sessionKeyFor(project));
+        if (raw === null) return { found: false as const, unreadable: false as const, data: emptySessions() };
+        try {
+          const parsed = JSON.parse(raw) as Record<string, unknown>;
+          return {
+            found: true as const,
+            unreadable: false as const,
+            data: { ...emptySessions(), ...parsed },
+          };
+        } catch {
+          return { found: true as const, unreadable: true as const, data: emptySessions() };
+        }
+      };
+      const emitSessionStore = (project: string, data: ReturnType<typeof emptySessions>) => {
+        const host = hostFromProject(project);
+        const w = window as unknown as {
+          __sessionStoreChanged?: (event: { host?: string; data: unknown }) => void;
+        };
+        w.__sessionStoreChanged?.(host === null ? { data } : { host, data });
+      };
       const settingsDefaults = {
         appearance: "system",
         look: "modern",
@@ -3066,6 +3140,262 @@ export async function installFakeCore(
             handler;
           return () => {};
         },
+        sessionStoreGet: async (project: string) => {
+          const res = readSessionStore(project);
+          return res.unreadable
+            ? { stored: true, unreadable: true, data: emptySessions() }
+            : { stored: res.found, data: res.data };
+        },
+        sessionStoreHandOver: async (
+          project: string,
+          heldData: ReturnType<typeof emptySessions>,
+        ) => {
+          const res = readSessionStore(project);
+          if (res.unreadable) return { stored: true, unreadable: true, data: emptySessions() };
+          const incoming = {
+            ...emptySessions(),
+            ...heldData,
+            versions: {} as Record<string, number>,
+            tokenVersions: {} as Record<string, number>,
+            tombstones: {} as Record<string, Record<string, number>>,
+            revision: 0,
+          };
+          if (!res.found) {
+            incoming.revision = 1;
+            const ids = new Set<string>();
+            for (const list of Object.values(incoming.mine)) for (const id of list) ids.add(id);
+            for (const id of Object.keys(incoming.names)) ids.add(id);
+            for (const id of incoming.ownNames) ids.add(id);
+            for (const id of incoming.placeholderNames) ids.add(id);
+            for (const id of ids) incoming.versions[id] = 1;
+            for (const id of Object.keys(incoming.tokens)) incoming.tokenVersions[id] = 1;
+            localStorage.setItem(sessionKeyFor(project), JSON.stringify(incoming));
+            emitSessionStore(project, incoming);
+            return { stored: true, data: incoming };
+          }
+          const data = res.data;
+          const existingVersions = { ...data.versions };
+          const existingTokenVersions = { ...data.tokenVersions };
+          const touchedTokens = new Set<string>();
+          const hadNames = new Set(Object.keys(data.names));
+          const touched = new Set<string>();
+          let changed = false;
+          for (const [p, ids] of Object.entries(incoming.mine)) {
+            const list = data.mine[p] ?? [];
+            for (const id of ids) {
+              if (data.tombstones[p]?.[id] !== undefined) continue;
+              if ((existingVersions[id] ?? 0) > 0) continue;
+              if (!list.includes(id)) {
+                list.push(id);
+                touched.add(id);
+                changed = true;
+              }
+            }
+            if (list.length > 0) data.mine[p] = list;
+          }
+          for (const [id, name] of Object.entries(incoming.names)) {
+            if ((existingVersions[id] ?? 0) > 0) continue;
+            if (!(id in data.names)) {
+              data.names[id] = name;
+              touched.add(id);
+              changed = true;
+            }
+          }
+          for (const id of incoming.ownNames) {
+            if ((existingVersions[id] ?? 0) > 0) continue;
+            if (!hadNames.has(id) && !data.ownNames.includes(id)) {
+              data.ownNames.push(id);
+              touched.add(id);
+              changed = true;
+            }
+          }
+          for (const id of incoming.placeholderNames) {
+            if ((existingVersions[id] ?? 0) > 0) continue;
+            if (!hadNames.has(id) && !data.ownNames.includes(id) && !data.placeholderNames.includes(id)) {
+              data.placeholderNames.push(id);
+              touched.add(id);
+              changed = true;
+            }
+          }
+          for (const [id, kept] of Object.entries(incoming.tokens)) {
+            if ((existingTokenVersions[id] ?? 0) > 0) continue;
+            if (!(id in data.tokens)) {
+              data.tokens[id] = kept;
+              touchedTokens.add(id);
+              changed = true;
+            }
+          }
+          for (const id of touched) {
+            if ((data.versions[id] ?? 0) === 0) data.versions[id] = 1;
+          }
+          for (const id of touchedTokens) {
+            if ((data.tokenVersions[id] ?? 0) === 0) data.tokenVersions[id] = 1;
+          }
+          if (changed) {
+            data.revision = (data.revision ?? 0) + 1;
+            localStorage.setItem(sessionKeyFor(project), JSON.stringify(data));
+            emitSessionStore(project, data);
+          }
+          return { stored: true, data };
+        },
+        sessionStoreUpdate: async (
+          project: string,
+          change: Record<string, unknown>,
+          baseVersion?: number,
+        ) => {
+          const res = readSessionStore(project);
+          if (res.unreadable) throw new Error("session store is unreadable");
+          if (!res.found) throw new Error("session store has not been initialized; hand over first");
+          const data = res.data;
+          const targets: string[] =
+            change.op === "removeTokens"
+              ? (change.ids as string[])
+              : [change.id as string];
+          const staleToken =
+            change.op === "setToken" &&
+            baseVersion !== undefined &&
+            tokenVersionOf(data, change.id as string) !== baseVersion;
+          const conflicted =
+            change.op === "setToken"
+              ? data.quarantined.includes(change.id as string) ||
+                (data.tokens[change.id as string] !== undefined &&
+                  data.tokens[change.id as string].token !== change.token) ||
+                (change.guarded === true && staleToken)
+              : change.op === "quarantine" ? false
+              : change.op === "rebind"
+                ? !data.quarantined.includes(change.id as string) ||
+                  baseVersion !== tokenVersionOf(data, change.id as string)
+              : baseVersion !== undefined &&
+                targets.some(
+                  (id) =>
+                    id !== "" &&
+                    (change.op === "removeTokens"
+                      ? tokenVersionOf(data, id)
+                      : versionOf(data, id)) !== baseVersion,
+                );
+          if (conflicted) {
+            const entries = targets.filter((id) => id !== "").map((id) => entryOf(data, id));
+            return {
+              conflict: true,
+              revision: data.revision ?? 0,
+              entry: entries[0],
+              ...(entries.length > 1 ? { entries } : {}),
+            };
+          }
+          const toggle = (list: string[], id: string, on: boolean) =>
+            on ? (list.includes(id) ? list : [...list, id]) : list.filter((x) => x !== id);
+          let changed = false;
+          if (change.op === "adopt") {
+            const p = change.project as string;
+            const id = change.id as string;
+            let removedTomb = false;
+            if (data.tombstones[p]?.[id] !== undefined) {
+              delete data.tombstones[p][id];
+              if (Object.keys(data.tombstones[p]).length === 0) delete data.tombstones[p];
+              removedTomb = true;
+            }
+            const list = data.mine[p] ?? [];
+            const added = !list.includes(id);
+            if (added) data.mine[p] = [...list, id];
+            if (added || removedTomb) {
+              bumpVersion(data, id);
+              changed = true;
+            }
+          } else if (change.op === "disown") {
+            const p = change.project as string;
+            const id = change.id as string;
+            if (!(id in data.tokens) && data.quarantined.includes(id)) {
+              data.quarantined = data.quarantined.filter((item) => item !== id);
+              bumpTokenVersion(data, id);
+              changed = true;
+            }
+            const before = data.mine[p] ?? [];
+            const next = before.filter((x) => x !== id);
+            const removed = next.length !== before.length;
+            if (removed || data.tombstones[p]?.[id] === undefined) {
+              if (next.length === 0) delete data.mine[p];
+              else data.mine[p] = next;
+              const ver = bumpVersion(data, id);
+              data.tombstones[p] = { ...(data.tombstones[p] ?? {}), [id]: ver };
+              changed = true;
+            }
+          } else if (change.op === "setName") {
+            const id = change.id as string;
+            let localChanged = false;
+            if (data.names[id] !== (change.name as string)) {
+              data.names[id] = change.name as string;
+              localChanged = true;
+            }
+            if (typeof change.own === "boolean") {
+              const next = toggle(data.ownNames, id, change.own);
+              if (next.length !== data.ownNames.length) {
+                data.ownNames = next;
+                localChanged = true;
+              }
+            }
+            if (typeof change.placeholder === "boolean") {
+              const next = toggle(data.placeholderNames, id, change.placeholder);
+              if (next.length !== data.placeholderNames.length) {
+                data.placeholderNames = next;
+                localChanged = true;
+              }
+            }
+            if (localChanged) {
+              bumpVersion(data, id);
+              changed = true;
+            }
+          } else if (change.op === "quarantine") {
+            const id = change.id as string;
+            if (id !== "" && !data.quarantined.includes(id)) {
+              data.quarantined.push(id);
+              bumpTokenVersion(data, id);
+              changed = true;
+            }
+          } else if (change.op === "setToken" || change.op === "rebind") {
+            const id = change.id as string;
+            const team = typeof change.team === "string" ? change.team : undefined;
+            const next =
+              team === undefined
+                ? { token: change.token as string, project: change.project as string }
+                : { token: change.token as string, project: change.project as string, team };
+            const prev = data.tokens[id];
+            const resolved = change.op === "rebind" && data.quarantined.includes(id);
+            if (resolved) data.quarantined = data.quarantined.filter((item) => item !== id);
+            if (prev !== undefined && staleToken) {
+              // The same token on a stale version: acknowledged, metadata unchanged.
+            } else if (
+              resolved ||
+              prev === undefined ||
+              prev.token !== next.token ||
+              prev.project !== next.project ||
+              prev.team !== next.team
+            ) {
+              data.tokens[id] = next;
+              bumpTokenVersion(data, id);
+              changed = true;
+            }
+          } else if (change.op === "removeTokens") {
+            for (const id of change.ids as string[]) {
+              const quarantined = data.quarantined.includes(id);
+              if (id in data.tokens || quarantined) {
+                delete data.tokens[id];
+                data.quarantined = data.quarantined.filter((item) => item !== id);
+                bumpTokenVersion(data, id);
+                changed = true;
+              }
+            }
+          }
+          if (changed) {
+            data.revision = (data.revision ?? 0) + 1;
+            localStorage.setItem(sessionKeyFor(project), JSON.stringify(data));
+            emitSessionStore(project, data);
+          }
+          return { conflict: false, revision: data.revision ?? 0, data };
+        },
+        onSessionStoreChanged: async (handler: (event: unknown) => void) => {
+          (window as unknown as Record<string, unknown>).__sessionStoreChanged = handler;
+          return () => {};
+        },
       };
     },
     {
@@ -3076,6 +3406,7 @@ export async function installFakeCore(
       settingsFile: SETTINGS_FILE,
       styles: options.styles ?? null,
       stylesFile: STYLES_FILE,
+      sessionStoreFile: SESSION_STORE_FILE,
       transcripts: options.transcripts ?? [],
       agents: options.agents ?? ["claude-code"],
       integrable: options.integrable ?? ["claude-code"],

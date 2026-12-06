@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { PROJECT, SETTINGS_FILE, installFakeCore } from "./fake";
+import { PROJECT, SESSION_STORE_FILE, SETTINGS_FILE, installFakeCore } from "./fake";
 
 const MOD = "ControlOrMeta";
 const AGENT = "section[data-pane='agent']";
@@ -409,4 +409,66 @@ test("draws a quiet row left from the last quit once its history gives it a time
   const names = () => rows.locator(".label").allTextContents().then((all) => all.map((name) => name.trim()));
   await expect.poll(names).toEqual(["in-front", "left-1", "left-4"]);
   await expect(page.getByTestId("earlier-fold")).toHaveText("Earlier · 2");
+});
+
+test("hands over legacy window storage to the core store and restores from it across reloads", async ({ page }) => {
+  const now = Math.floor(Date.now() / 1000);
+  await installFakeCore(page, {
+    open: [PROJECT],
+    transcripts: [
+      { id: "kept-1", modified: now - 60, size: 100, title: "raw one" },
+      { id: "kept-2", modified: now - 120, size: 100, title: "raw two" },
+    ],
+  });
+  await page.addInitScript(
+    ({ project, storeKey }) => {
+      if (localStorage.getItem(storeKey) !== null) return;
+      localStorage.setItem("chord.mine", JSON.stringify({ [project]: ["kept-1", "kept-2"] }));
+      localStorage.setItem("chord.names", JSON.stringify({ "kept-1": "Handed name", "kept-2": "Second name" }));
+      localStorage.setItem("chord.tokens", JSON.stringify({ "kept-1": { token: "tok-handed", project } }));
+    },
+    { project: PROJECT, storeKey: SESSION_STORE_FILE },
+  );
+  await page.goto("/");
+  await expect(page.getByTestId("past-session")).toHaveCount(2);
+  await expect(page.getByTestId("past-session").first()).toContainText("Handed name");
+
+  // Core store received the one-time handover.
+  await expect
+    .poll(() =>
+      page.evaluate((key) => JSON.parse(localStorage.getItem(key) ?? "null"), SESSION_STORE_FILE),
+    )
+    .toMatchObject({
+      mine: { [PROJECT]: ["kept-1", "kept-2"] },
+      names: { "kept-1": "Handed name", "kept-2": "Second name" },
+      tokens: { "kept-1": { token: "tok-handed", project: PROJECT } },
+    });
+
+  // Clearing legacy window keys and reloading restores rows and names from the core store.
+  await page.evaluate(() => {
+    for (const key of ["chord.mine", "chord.names", "chord.ownNames", "chord.placeholderNames", "chord.tokens"]) {
+      localStorage.removeItem(key);
+    }
+  });
+  await page.reload();
+  await expect(page.getByTestId("past-session")).toHaveCount(2);
+  await expect(page.getByTestId("past-session").first()).toContainText("Handed name");
+
+  // Disowning a row persists to the core store and keeps it in Earlier after reload.
+  await page.getByRole("button", { name: "Archive Second name" }).click({ force: true });
+  await expect(page.getByTestId("past-session")).toHaveCount(1);
+  await expect(page.getByTestId("earlier-fold")).toHaveText("Earlier · 1");
+  await expect
+    .poll(() =>
+      page.evaluate(
+        ({ key, project }) => JSON.parse(localStorage.getItem(key) ?? "null")?.mine?.[project],
+        { key: SESSION_STORE_FILE, project: PROJECT },
+      ),
+    )
+    .toEqual(["kept-1"]);
+
+  await page.reload();
+  await expect(page.getByTestId("past-session")).toHaveCount(1);
+  await expect(page.getByTestId("past-session")).toContainText("Handed name");
+  await expect(page.getByTestId("earlier-fold")).toHaveText("Earlier · 1");
 });

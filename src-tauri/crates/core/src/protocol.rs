@@ -529,6 +529,18 @@ struct SelectionParams {
 }
 
 #[derive(Deserialize)]
+struct SessionStoreHandOverParams {
+    held: crate::session_store::SessionData,
+}
+
+#[derive(Deserialize)]
+struct SessionStoreUpdateParams {
+    change: crate::session_store::Change,
+    #[serde(default, rename = "baseVersion")]
+    base_version: Option<u64>,
+}
+
+#[derive(Deserialize)]
 struct ProjectParams {
     project: PathBuf,
 }
@@ -1207,6 +1219,15 @@ pub fn dispatch(
             let p: NotesForgetParams = parse(params)?;
             core.notes_forget(&p.tokens)?;
             Ok(Value::Null)
+        }
+        "session_store_get" => value(core.session_store_get()?),
+        "session_store_hand_over" => {
+            let p: SessionStoreHandOverParams = parse(params)?;
+            value(core.session_store_hand_over(p.held)?)
+        }
+        "session_store_update" => {
+            let p: SessionStoreUpdateParams = parse(params)?;
+            value(core.session_store_update(&p.change, p.base_version)?)
         }
         "run_end" => {
             let p: RunParams = parse(params)?;
@@ -2242,5 +2263,75 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         assert!(text.contains("marker-42"), "{text}");
+    }
+
+    #[test]
+    fn session_store_dispatches_get_hand_over_and_update() {
+        let home = crate::scratch::Scratch::new("protocol-session-store");
+        let core = Core::in_home(Arc::new(Recorder::default()), home.path().to_path_buf());
+
+        let initial = dispatch(&core, "session_store_get", Value::Null, no_output).unwrap();
+        assert_eq!(initial["stored"], Value::Bool(false));
+
+        let handed = dispatch(
+            &core,
+            "session_store_hand_over",
+            json!({
+                "held": {
+                    "mine": { "/srv/app": ["s1"] },
+                    "names": { "s1": "Initial" },
+                    "ownNames": ["s1"],
+                    "placeholderNames": [],
+                    "tokens": { "s1": { "token": "tok-1", "project": "/srv/app" } }
+                }
+            }),
+            no_output,
+        )
+        .unwrap();
+        assert_eq!(handed["stored"], Value::Bool(true));
+        assert_eq!(handed["data"]["mine"]["/srv/app"], json!(["s1"]));
+        assert_eq!(handed["data"]["names"]["s1"], json!("Initial"));
+        assert_eq!(handed["data"]["tokens"]["s1"]["token"], json!("tok-1"));
+
+        let updated = dispatch(
+            &core,
+            "session_store_update",
+            json!({
+                "change": { "op": "adopt", "project": "/srv/app", "id": "s2" },
+                "baseVersion": 0
+            }),
+            no_output,
+        )
+        .unwrap();
+        assert_eq!(updated["data"]["mine"]["/srv/app"], json!(["s1", "s2"]));
+        assert_eq!(updated["revision"], json!(2));
+        assert_eq!(updated["data"]["versions"]["s2"], json!(1));
+
+        // Disown s2 (version 1 -> 2), then a stale retry with baseVersion 0 conflicts.
+        dispatch(
+            &core,
+            "session_store_update",
+            json!({
+                "change": { "op": "disown", "project": "/srv/app", "id": "s2" },
+                "baseVersion": 1
+            }),
+            no_output,
+        )
+        .unwrap();
+        let conflict = dispatch(
+            &core,
+            "session_store_update",
+            json!({
+                "change": { "op": "adopt", "project": "/srv/app", "id": "s2" },
+                "baseVersion": 0
+            }),
+            no_output,
+        )
+        .unwrap();
+        assert_eq!(conflict["conflict"], json!(true));
+        assert_eq!(conflict["revision"], json!(3));
+        assert_eq!(conflict["entry"]["id"], json!("s2"));
+        assert_eq!(conflict["entry"]["version"], json!(2));
+        assert_eq!(conflict["entry"]["tombstonedIn"], json!(["/srv/app"]));
     }
 }

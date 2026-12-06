@@ -1829,6 +1829,92 @@ async fn notes_forget(
     .await
 }
 
+/// Reads the session store of the core that owns `project` (empty string or
+/// local path for this machine, `ssh://host/...` for a remote machine).
+#[tauri::command]
+async fn session_store_get(
+    core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    project: String,
+) -> Result<Value, String> {
+    let core = Arc::clone(&core);
+    let remotes = Arc::clone(&remotes);
+    blocking(move || match route(&project) {
+        Route::Local(_) => core.session_store_get().and_then(value),
+        Route::Remote { host, .. } => {
+            let stored = remotes
+                .connection(&host)?
+                .call("session_store_get", Value::Null)?;
+            Ok(remote::session_store_stored_homeward(&host, stored))
+        }
+    })
+    .await
+}
+
+/// One-time handover of legacy window storage to the core that owns `project`.
+#[tauri::command]
+async fn session_store_hand_over(
+    core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    project: String,
+    held: Value,
+) -> Result<Value, String> {
+    let core = Arc::clone(&core);
+    let remotes = Arc::clone(&remotes);
+    blocking(move || match route(&project) {
+        Route::Local(_) => {
+            let data: chord_core::session_store::SessionData = serde_json::from_value(held)
+                .map_err(|e| format!("invalid session store handover: {e}"))?;
+            core.session_store_hand_over(data).and_then(value)
+        }
+        Route::Remote { host, .. } => {
+            let stripped = remote::session_store_data_remote(&host, held);
+            let stored = remotes
+                .connection(&host)?
+                .call("session_store_hand_over", json!({ "held": stripped }))?;
+            Ok(remote::session_store_stored_homeward(&host, stored))
+        }
+    })
+    .await
+}
+
+/// Applies one change to the session store of the core that owns `project`
+/// when `base_version` still matches. Remote mutations are forwarded only over
+/// an already-live ssh connection.
+#[tauri::command]
+async fn session_store_update(
+    core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    project: String,
+    change: Value,
+    base_version: Option<u64>,
+) -> Result<Value, String> {
+    let core = Arc::clone(&core);
+    let remotes = Arc::clone(&remotes);
+    blocking(move || match route(&project) {
+        Route::Local(_) => {
+            let parsed: chord_core::session_store::Change = serde_json::from_value(change)
+                .map_err(|e| format!("invalid session store change: {e}"))?;
+            core.session_store_update(&parsed, base_version)
+                .and_then(value)
+        }
+        Route::Remote { host, .. } => {
+            let conn = remotes
+                .live_connection(&host)
+                .ok_or_else(|| format!("{host} is not connected"))?;
+            let stripped = remote::session_store_change_remote(&host, change);
+            let outcome = conn.call(
+                "session_store_update",
+                json!({ "change": stripped, "baseVersion": base_version }),
+            )?;
+            Ok(remote::session_store_update_outcome_homeward(
+                &host, outcome,
+            ))
+        }
+    })
+    .await
+}
+
 /// Adds an entry to a session's usage log, where its project is. For a
 /// turn of a Claude Code session in a terminal, `transcript` names its
 /// conversation in the project, whose last turn the core reads the tokens
@@ -3402,6 +3488,9 @@ pub fn run() {
             team_check,
             run_waive,
             notes_forget,
+            session_store_get,
+            session_store_hand_over,
+            session_store_update,
             usage_log,
             going_on,
             file_info,

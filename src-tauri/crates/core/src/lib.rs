@@ -102,6 +102,7 @@ pub mod run;
 #[cfg(any(test, feature = "test-support"))]
 pub mod scratch;
 pub mod selection;
+pub mod session_store;
 pub mod settings;
 pub mod setup;
 pub mod shell;

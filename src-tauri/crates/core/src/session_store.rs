@@ -1,0 +1,2084 @@
+//! The session store kept by the core for the machine: which conversations
+//! belong to Chord per project, the names kept for them, whether a name is
+//! the user's own or a placeholder, and each conversation's session token.
+//!
+//! Kept in `sessions.json` under Chord's home, written atomically with
+//! user-only permissions on Unix, serialized across processes with an
+//! exclusive lock derived from the resolved target path, and served to the
+//! window over the same command and event seam as settings and notes. A remote
+//! machine runs its own core and keeps its own store for the projects on that
+//! machine.
+//!
+//! Concurrency and retries use per-conversation compare-and-set versions and
+//! disown tombstones. Each conversation has two independent versions:
+//! `versions` for row state (membership, name, flags) and `token_versions` for
+//! its identity token binding, so renames and token writes never conflict.
+//! `SetToken` succeeds when no token is kept or the same token is already
+//! kept, and conflicts when a different token is already bound. A same-token
+//! write on a stale token version leaves the binding's metadata as it is, and
+//! a guarded write (a startup replay) conflicts on any stale token version.
+//! An id found for two live sessions at once is quarantined: the mark is kept
+//! with the conversation and bumps its token version, whatever binding is
+//! kept. While it stands every `SetToken` for the id conflicts, and only a
+//! `Rebind` at the current token version replaces the kept token and lifts it.
+//! `RemoveTokens` checks the token version. The first disown of a
+//! conversation in a project records a tombstone and bumps the row version
+//! even when the row is already absent.
+//!
+//! Forward compatibility follows the release rules: every field defaults on
+//! read (a file without `versions`, `tokenVersions` or `tombstones` reads as
+//! version 0 everywhere) and unknown fields at the top level or inside a token
+//! entry are preserved through writes.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::File;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::events::{self, Sink};
+
+/// The file's name under Chord's home directory.
+pub const FILE: &str = "sessions.json";
+
+/// Current schema version written to `sessions.json`.
+pub const VERSION: u32 = 1;
+
+/// Emitted whenever the session store changes on this core.
+pub const SESSION_STORE_CHANGED: &str = "session_store_changed";
+
+/// Path to `sessions.json` under Chord's home directory.
+pub fn store_path(home: &Path) -> PathBuf {
+    crate::home::dir(home).join(FILE)
+}
+
+fn default_version() -> u32 {
+    VERSION
+}
+
+/// A session's token as kept by the core, keyed by conversation id.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeptToken {
+    pub token: String,
+    pub project: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team: Option<String>,
+    /// Preserves fields written by a newer version of Chord.
+    #[serde(flatten, default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extra: BTreeMap<String, Value>,
+}
+
+/// The full contents of `sessions.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionData {
+    #[serde(default = "default_version")]
+    pub version: u32,
+    /// Monotonically increasing revision bumped on every write to `sessions.json`.
+    #[serde(default)]
+    pub revision: u64,
+    /// Conversation ids Chord owns per project, in order.
+    #[serde(default)]
+    pub mine: BTreeMap<String, Vec<String>>,
+    /// Kept display names by conversation id.
+    #[serde(default)]
+    pub names: BTreeMap<String, String>,
+    /// Conversation ids whose kept name was given by the user.
+    #[serde(default)]
+    pub own_names: BTreeSet<String>,
+    /// Conversation ids whose kept name is only a placeholder from the first message.
+    #[serde(default)]
+    pub placeholder_names: BTreeSet<String>,
+    /// Session token, project and optional team by conversation id.
+    #[serde(default)]
+    pub tokens: BTreeMap<String, KeptToken>,
+    /// Per-conversation row version bumped on every change to that
+    /// conversation's membership, name or flags. Missing entries read as 0.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub versions: BTreeMap<String, u64>,
+    /// Per-conversation token version bumped on every change to that
+    /// conversation's token binding. Missing entries read as 0.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub token_versions: BTreeMap<String, u64>,
+    /// Ambiguous ids whose kept token cannot be reused until a guarded rebind.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub quarantined: BTreeSet<String>,
+    /// Disown tombstones per project (`project -> id -> version_at_disown`) so
+    /// handover or stale retries cannot resurrect an archived row.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub tombstones: BTreeMap<String, BTreeMap<String, u64>>,
+    /// Preserves top-level fields written by a newer version of Chord.
+    #[serde(flatten, default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extra: BTreeMap<String, Value>,
+}
+
+impl Default for SessionData {
+    fn default() -> Self {
+        Self {
+            version: VERSION,
+            revision: 0,
+            mine: BTreeMap::new(),
+            names: BTreeMap::new(),
+            own_names: BTreeSet::new(),
+            placeholder_names: BTreeSet::new(),
+            tokens: BTreeMap::new(),
+            versions: BTreeMap::new(),
+            token_versions: BTreeMap::new(),
+            quarantined: BTreeSet::new(),
+            tombstones: BTreeMap::new(),
+            extra: BTreeMap::new(),
+        }
+    }
+}
+
+/// The core's current state for one conversation id, returned on a
+/// compare-and-set conflict so the window adopts the winning state.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConversationEntry {
+    pub id: String,
+    pub version: u64,
+    #[serde(default)]
+    pub token_version: u64,
+    #[serde(default)]
+    pub projects: Vec<String>,
+    #[serde(default)]
+    pub tombstoned_in: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub own: bool,
+    #[serde(default)]
+    pub placeholder: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token: Option<KeptToken>,
+    #[serde(default)]
+    pub quarantined: bool,
+}
+
+/// Answer to `session_store_update`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateOutcome {
+    /// True when the mutation was refused because the conversation's version
+    /// changed (or a different token is already kept).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub conflict: bool,
+    /// Store revision after the write, or current revision on conflict.
+    pub revision: u64,
+    /// Full store snapshot when `conflict` is false.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data: Option<SessionData>,
+    /// Current entry for the conflicting conversation when `conflict` is true.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry: Option<ConversationEntry>,
+    /// Current entries for all target conversations when a multi-id mutation conflicted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub entries: Vec<ConversationEntry>,
+}
+
+impl SessionData {
+    /// True when no sessions, names, flags or tokens are stored.
+    pub fn is_empty(&self) -> bool {
+        self.mine.is_empty()
+            && self.names.is_empty()
+            && self.own_names.is_empty()
+            && self.placeholder_names.is_empty()
+            && self.tokens.is_empty()
+    }
+
+    /// Current row version of `id` (membership, name, flags), defaulting to 0.
+    pub fn version_of(&self, id: &str) -> u64 {
+        self.versions.get(id).copied().unwrap_or(0)
+    }
+
+    /// Current token version of `id`, defaulting to 0.
+    pub fn token_version_of(&self, id: &str) -> u64 {
+        self.token_versions.get(id).copied().unwrap_or(0)
+    }
+
+    fn bump_version(&mut self, id: &str) -> u64 {
+        let next = self.version_of(id).saturating_add(1);
+        self.versions.insert(id.to_string(), next);
+        next
+    }
+
+    fn bump_token_version(&mut self, id: &str) -> u64 {
+        let next = self.token_version_of(id).saturating_add(1);
+        self.token_versions.insert(id.to_string(), next);
+        next
+    }
+
+    /// True when `id` has a disown tombstone under `project`.
+    pub fn is_tombstoned(&self, project: &str, id: &str) -> bool {
+        self.tombstones
+            .get(project)
+            .is_some_and(|ids| ids.contains_key(id))
+    }
+
+    /// Snapshot of everything currently kept for `id`.
+    pub fn conversation_entry(&self, id: &str) -> ConversationEntry {
+        let projects = self
+            .mine
+            .iter()
+            .filter(|(_, ids)| ids.iter().any(|existing| existing == id))
+            .map(|(project, _)| project.clone())
+            .collect();
+        let tombstoned_in = self
+            .tombstones
+            .iter()
+            .filter(|(_, ids)| ids.contains_key(id))
+            .map(|(project, _)| project.clone())
+            .collect();
+        ConversationEntry {
+            id: id.to_string(),
+            version: self.version_of(id),
+            token_version: self.token_version_of(id),
+            projects,
+            tombstoned_in,
+            name: self.names.get(id).cloned(),
+            own: self.own_names.contains(id),
+            placeholder: self.placeholder_names.contains(id),
+            token: self.tokens.get(id).cloned(),
+            quarantined: self.quarantined.contains(id),
+        }
+    }
+
+    fn row_conversation_ids(&self) -> BTreeSet<String> {
+        let mut ids = BTreeSet::new();
+        for list in self.mine.values() {
+            for id in list {
+                ids.insert(id.clone());
+            }
+        }
+        for id in self.names.keys() {
+            ids.insert(id.clone());
+        }
+        for id in &self.own_names {
+            ids.insert(id.clone());
+        }
+        for id in &self.placeholder_names {
+            ids.insert(id.clone());
+        }
+        for map in self.tombstones.values() {
+            for id in map.keys() {
+                ids.insert(id.clone());
+            }
+        }
+        ids
+    }
+
+    /// Cleans up empty/duplicate entries while preserving order and unknown fields.
+    pub fn sanitize(&mut self) {
+        if self.version == 0 {
+            self.version = VERSION;
+        }
+        let mut cleaned_mine = BTreeMap::new();
+        for (project, ids) in std::mem::take(&mut self.mine) {
+            if project.is_empty() {
+                continue;
+            }
+            let mut seen = BTreeSet::new();
+            let mut deduped = Vec::with_capacity(ids.len());
+            for id in ids {
+                if !id.is_empty() && seen.insert(id.clone()) {
+                    deduped.push(id);
+                }
+            }
+            if !deduped.is_empty() {
+                cleaned_mine.insert(project, deduped);
+            }
+        }
+        self.mine = cleaned_mine;
+
+        self.quarantined.retain(|id| !id.is_empty());
+        self.names.retain(|id, _| !id.is_empty());
+        self.own_names.retain(|id| !id.is_empty());
+        self.placeholder_names.retain(|id| !id.is_empty());
+        self.tokens.retain(|id, kept| {
+            !id.is_empty() && !kept.token.is_empty() && !kept.project.is_empty()
+        });
+        self.versions.retain(|id, ver| !id.is_empty() && *ver > 0);
+        self.token_versions
+            .retain(|id, ver| !id.is_empty() && *ver > 0);
+        let mut cleaned_tombs = BTreeMap::new();
+        for (project, ids) in std::mem::take(&mut self.tombstones) {
+            if project.is_empty() {
+                continue;
+            }
+            let mut kept = BTreeMap::new();
+            for (id, ver) in ids {
+                if !id.is_empty() {
+                    let effective = ver.max(self.version_of(&id));
+                    kept.insert(id.clone(), effective);
+                    if effective > 0 && self.version_of(&id) < effective {
+                        self.versions.insert(id, effective);
+                    }
+                }
+            }
+            if !kept.is_empty() {
+                cleaned_tombs.insert(project, kept);
+            }
+        }
+        self.tombstones = cleaned_tombs;
+    }
+
+    /// Merges legacy window data into an existing store during handover:
+    /// merges row state and token state independently per conversation, never
+    /// re-adding a tombstoned id and never overwriting a conversation whose
+    /// row or token version is already `> 0`.
+    pub fn merge_from(&mut self, incoming: SessionData) -> bool {
+        let mut changed = false;
+        let existing_versions = self.versions.clone();
+        let existing_token_versions = self.token_versions.clone();
+        let existing_names: BTreeSet<String> = self.names.keys().cloned().collect();
+        let mut touched_rows = BTreeSet::new();
+        let mut touched_tokens = BTreeSet::new();
+
+        for (project, ids) in incoming.mine {
+            let tombstoned = self.tombstones.get(&project);
+            let list = self.mine.entry(project.clone()).or_default();
+            for id in ids {
+                if tombstoned.is_some_and(|map| map.contains_key(&id)) {
+                    continue;
+                }
+                if existing_versions.get(&id).copied().unwrap_or(0) > 0 {
+                    continue;
+                }
+                if !list.iter().any(|existing| existing == &id) {
+                    list.push(id.clone());
+                    touched_rows.insert(id);
+                    changed = true;
+                }
+            }
+            if list.is_empty() {
+                self.mine.remove(&project);
+            }
+        }
+
+        for (id, name) in incoming.names {
+            if existing_versions.get(&id).copied().unwrap_or(0) > 0 {
+                continue;
+            }
+            if let std::collections::btree_map::Entry::Vacant(slot) = self.names.entry(id.clone()) {
+                slot.insert(name);
+                touched_rows.insert(id);
+                changed = true;
+            }
+        }
+        for id in incoming.own_names {
+            if existing_versions.get(&id).copied().unwrap_or(0) > 0 {
+                continue;
+            }
+            if !existing_names.contains(&id) && self.own_names.insert(id.clone()) {
+                touched_rows.insert(id);
+                changed = true;
+            }
+        }
+        for id in incoming.placeholder_names {
+            if existing_versions.get(&id).copied().unwrap_or(0) > 0 {
+                continue;
+            }
+            if !existing_names.contains(&id)
+                && !self.own_names.contains(&id)
+                && self.placeholder_names.insert(id.clone())
+            {
+                touched_rows.insert(id);
+                changed = true;
+            }
+        }
+
+        for (id, kept) in incoming.tokens {
+            if existing_token_versions.get(&id).copied().unwrap_or(0) > 0 {
+                continue;
+            }
+            if let std::collections::btree_map::Entry::Vacant(slot) = self.tokens.entry(id.clone())
+            {
+                slot.insert(kept);
+                touched_tokens.insert(id);
+                changed = true;
+            }
+        }
+
+        for id in touched_rows {
+            if self.version_of(&id) == 0 {
+                self.versions.insert(id, 1);
+            }
+        }
+        for id in touched_tokens {
+            if self.token_version_of(&id) == 0 {
+                self.token_versions.insert(id, 1);
+            }
+        }
+
+        changed
+    }
+
+    /// Applies one mutation in place, bumping the affected conversation's row
+    /// or token version and updating disown tombstones. Returns whether
+    /// anything changed.
+    pub fn apply(&mut self, change: &Change) -> bool {
+        match change {
+            Change::Adopt { project, id } => {
+                if project.is_empty() || id.is_empty() {
+                    return false;
+                }
+                let removed_tomb = if let Some(tombs) = self.tombstones.get_mut(project) {
+                    let removed = tombs.remove(id).is_some();
+                    if tombs.is_empty() {
+                        self.tombstones.remove(project);
+                    }
+                    removed
+                } else {
+                    false
+                };
+                let list = self.mine.entry(project.clone()).or_default();
+                let added = if list.iter().any(|existing| existing == id) {
+                    false
+                } else {
+                    list.push(id.clone());
+                    true
+                };
+                if added || removed_tomb {
+                    self.bump_version(id);
+                    true
+                } else {
+                    false
+                }
+            }
+            Change::Disown { project, id } => {
+                if project.is_empty() || id.is_empty() {
+                    return false;
+                }
+                let removed = if let Some(list) = self.mine.get_mut(project) {
+                    let before = list.len();
+                    list.retain(|existing| existing != id);
+                    let changed = list.len() != before;
+                    if list.is_empty() {
+                        self.mine.remove(project);
+                    }
+                    changed
+                } else {
+                    false
+                };
+                // A quarantine with no token kept guards nothing once the row
+                // is gone; one with a token kept still keeps a resume off it.
+                if !self.tokens.contains_key(id) && self.quarantined.remove(id) {
+                    self.bump_token_version(id);
+                }
+                if !removed && self.is_tombstoned(project, id) {
+                    return false;
+                }
+                // Record a tombstone and version even when the row was already
+                // absent so a later legacy handover cannot resurrect it.
+                let ver = self.bump_version(id);
+                self.tombstones
+                    .entry(project.clone())
+                    .or_default()
+                    .insert(id.clone(), ver);
+                true
+            }
+            Change::SetName {
+                id,
+                name,
+                own,
+                placeholder,
+            } => {
+                if id.is_empty() {
+                    return false;
+                }
+                let mut changed = false;
+                if self.names.get(id) != Some(name) {
+                    self.names.insert(id.clone(), name.clone());
+                    changed = true;
+                }
+                if let Some(is_own) = own {
+                    let was = self.own_names.contains(id);
+                    if *is_own && !was {
+                        self.own_names.insert(id.clone());
+                        changed = true;
+                    } else if !*is_own && was {
+                        self.own_names.remove(id);
+                        changed = true;
+                    }
+                }
+                if let Some(is_placeholder) = placeholder {
+                    let was = self.placeholder_names.contains(id);
+                    if *is_placeholder && !was {
+                        self.placeholder_names.insert(id.clone());
+                        changed = true;
+                    } else if !*is_placeholder && was {
+                        self.placeholder_names.remove(id);
+                        changed = true;
+                    }
+                }
+                if changed {
+                    self.bump_version(id);
+                }
+                changed
+            }
+            Change::SetToken {
+                id,
+                token,
+                project,
+                team,
+                ..
+            }
+            | Change::Rebind {
+                id,
+                token,
+                project,
+                team,
+            } => {
+                if id.is_empty() || token.is_empty() || project.is_empty() {
+                    return false;
+                }
+                let extra = self
+                    .tokens
+                    .get(id)
+                    .map(|existing| existing.extra.clone())
+                    .unwrap_or_default();
+                let next = KeptToken {
+                    token: token.clone(),
+                    project: project.clone(),
+                    team: team.clone(),
+                    extra,
+                };
+                let resolved =
+                    matches!(change, Change::Rebind { .. }) && self.quarantined.remove(id);
+                if self.tokens.get(id) == Some(&next) && !resolved {
+                    return false;
+                }
+                self.tokens.insert(id.clone(), next);
+                self.bump_token_version(id);
+                true
+            }
+            Change::Quarantine { id } => {
+                if id.is_empty() || !self.quarantined.insert(id.clone()) {
+                    return false;
+                }
+                self.bump_token_version(id);
+                true
+            }
+            Change::RemoveTokens { ids } => {
+                let mut changed = false;
+                for id in ids {
+                    let removed = self.tokens.remove(id).is_some();
+                    let lifted = self.quarantined.remove(id);
+                    if removed || lifted {
+                        self.bump_token_version(id);
+                        changed = true;
+                    }
+                }
+                changed
+            }
+        }
+    }
+}
+
+/// A single mutation applied to the session store.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "camelCase")]
+pub enum Change {
+    /// Marks a conversation as belonging to Chord under `project`.
+    Adopt { project: String, id: String },
+    /// Removes a conversation from Chord's own list under `project`, recording a tombstone.
+    Disown { project: String, id: String },
+    /// Sets a conversation's kept display name and optionally its `own` and
+    /// `placeholder` flags.
+    SetName {
+        id: String,
+        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        own: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        placeholder: Option<bool>,
+    },
+    /// Maps a conversation id to its session token, project and optional team.
+    /// A guarded binding is a replay of an earlier write (startup recovery)
+    /// and applies only at the token version it was based on.
+    SetToken {
+        id: String,
+        token: String,
+        project: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        team: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        guarded: bool,
+    },
+    /// Marks an ambiguous id independently of concurrent token metadata edits.
+    Quarantine { id: String },
+    /// Replaces a quarantined binding at exactly the observed token version.
+    Rebind {
+        id: String,
+        token: String,
+        project: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        team: Option<String>,
+    },
+    /// Drops kept token mappings for the given conversation ids.
+    RemoveTokens { ids: Vec<String> },
+}
+
+impl Change {
+    /// Conversation ids targeted by this change.
+    pub fn target_ids(&self) -> Vec<&str> {
+        match self {
+            Change::Adopt { id, .. }
+            | Change::Disown { id, .. }
+            | Change::SetName { id, .. }
+            | Change::SetToken { id, .. }
+            | Change::Rebind { id, .. }
+            | Change::Quarantine { id } => vec![id.as_str()],
+            Change::RemoveTokens { ids } => ids.iter().map(String::as_str).collect(),
+        }
+    }
+}
+
+/// Answer to `session_store_get` and `session_store_hand_over`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Stored {
+    /// True when `sessions.json` exists on disk.
+    pub stored: bool,
+    /// True when `sessions.json` exists on disk but could not be read or parsed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unreadable: bool,
+    pub data: SessionData,
+}
+
+/// Payload emitted with [`SESSION_STORE_CHANGED`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Changed {
+    /// None for the local core; set to the remote host by the router when
+    /// forwarded from a remote core.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+    pub data: SessionData,
+}
+
+enum Found {
+    Whole(Box<SessionData>),
+    Missing,
+    Unreadable(String),
+}
+
+fn read_file(path: &Path) -> Found {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Found::Missing,
+        Err(e) => return Found::Unreadable(format!("could not read {}: {e}", path.display())),
+    };
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    match serde_json::from_str::<SessionData>(text) {
+        Ok(mut data) => {
+            data.sanitize();
+            Found::Whole(Box::new(data))
+        }
+        Err(e) => Found::Unreadable(format!("could not parse {}: {e}", path.display())),
+    }
+}
+
+fn render(data: &SessionData) -> Result<String, String> {
+    let text = serde_json::to_string_pretty(data)
+        .map_err(|e| format!("could not format session store: {e}"))?;
+    Ok(format!("{text}\n"))
+}
+
+/// Resolves symlink chains (including dangling links) and canonicalizes the
+/// target or its deepest existing ancestor so aliased paths share one storage,
+/// lock and staging identity.
+fn resolve_path(path: &Path) -> PathBuf {
+    let mut current = path.to_path_buf();
+    for _ in 0..40 {
+        match std::fs::symlink_metadata(&current) {
+            Ok(meta) if meta.file_type().is_symlink() => match std::fs::read_link(&current) {
+                Ok(link) => {
+                    current = if link.is_absolute() {
+                        link
+                    } else {
+                        current
+                            .parent()
+                            .map(|parent| parent.join(&link))
+                            .unwrap_or(link)
+                    };
+                }
+                Err(_) => break,
+            },
+            _ => break,
+        }
+    }
+    if let Ok(canon) = std::fs::canonicalize(&current) {
+        return canon;
+    }
+    let mut tail = Vec::new();
+    let mut ancestor = current.as_path();
+    while let Some(name) = ancestor.file_name() {
+        tail.push(name.to_os_string());
+        let Some(parent) = ancestor.parent() else {
+            break;
+        };
+        ancestor = parent;
+        if let Ok(mut base) = std::fs::canonicalize(ancestor) {
+            for part in tail.into_iter().rev() {
+                base.push(part);
+            }
+            return base;
+        }
+    }
+    current
+}
+
+fn sidecar_path(resolved: &Path, suffix: &str) -> Result<PathBuf, String> {
+    let name = resolved
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| format!("path has no file name: {}", resolved.display()))?;
+    Ok(resolved.with_file_name(format!("{name}.{suffix}")))
+}
+
+/// Acquires an exclusive cross-process lock derived from `resolved`.
+fn lock_resolved(resolved: &Path) -> Result<File, String> {
+    let lock = sidecar_path(resolved, "lock")?;
+    if let Some(parent) = lock.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("could not create {}: {e}", parent.display()))?;
+    }
+    let mut options = File::options();
+    options.write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let file = options
+        .open(&lock)
+        .map_err(|e| format!("could not open {}: {e}", lock.display()))?;
+    file.lock()
+        .map_err(|e| format!("could not lock {}: {e}", lock.display()))?;
+    Ok(file)
+}
+
+/// Writes `resolved` atomically under the caller's exclusive lock, using a
+/// staging file beside `resolved`.
+fn write_atomic_resolved(resolved: &Path, text: &str) -> Result<(), String> {
+    use std::io::Write;
+
+    let parent = resolved
+        .parent()
+        .ok_or_else(|| format!("path has no parent: {}", resolved.display()))?;
+    std::fs::create_dir_all(parent)
+        .map_err(|e| format!("could not create {}: {e}", parent.display()))?;
+
+    let temporary = sidecar_path(resolved, "tmp")?;
+    let _ = std::fs::remove_file(&temporary);
+
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+
+    let written = options.open(&temporary).and_then(|mut file| {
+        file.write_all(text.as_bytes())?;
+        file.sync_all()
+    });
+    written.map_err(|e| {
+        let _ = std::fs::remove_file(&temporary);
+        format!("could not write {}: {e}", temporary.display())
+    })?;
+
+    std::fs::rename(&temporary, resolved).map_err(|e| {
+        let _ = std::fs::remove_file(&temporary);
+        format!("could not write {}: {e}", resolved.display())
+    })
+}
+
+fn conflict_outcome(data: &SessionData, targets: &[&str]) -> UpdateOutcome {
+    let entries: Vec<ConversationEntry> = targets
+        .iter()
+        .filter(|id| !id.is_empty())
+        .map(|id| data.conversation_entry(id))
+        .collect();
+    let entry = entries.first().cloned();
+    UpdateOutcome {
+        conflict: true,
+        revision: data.revision,
+        data: None,
+        entry,
+        entries: if entries.len() > 1 {
+            entries
+        } else {
+            Vec::new()
+        },
+    }
+}
+
+/// The session store for one core instance (local or remote).
+pub struct SessionStore {
+    path: PathBuf,
+    sink: Arc<dyn Sink>,
+    writing: Mutex<()>,
+}
+
+impl SessionStore {
+    pub fn new(home: &Path, sink: Arc<dyn Sink>) -> Self {
+        Self {
+            path: store_path(home),
+            sink,
+            writing: Mutex::new(()),
+        }
+    }
+
+    /// Path to the backing `sessions.json` file.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Reads the store fresh without creating any file.
+    pub fn get(&self) -> Result<Stored, String> {
+        let _guard = self
+            .writing
+            .lock()
+            .map_err(|_| "the session store is stuck")?;
+        let target = resolve_path(&self.path);
+        let lock = sidecar_path(&target, "lock")?;
+        if !target.exists() && !lock.exists() {
+            return Ok(Stored {
+                stored: false,
+                unreadable: false,
+                data: SessionData::default(),
+            });
+        }
+        let _file_lock = lock_resolved(&target)?;
+        Ok(match read_file(&target) {
+            Found::Whole(data) => Stored {
+                stored: true,
+                unreadable: false,
+                data: *data,
+            },
+            Found::Missing => Stored {
+                stored: false,
+                unreadable: false,
+                data: SessionData::default(),
+            },
+            Found::Unreadable(reason) => {
+                eprintln!("chord: {reason}");
+                Stored {
+                    stored: true,
+                    unreadable: true,
+                    data: SessionData::default(),
+                }
+            }
+        })
+    }
+
+    /// One-time handover from a window install. Creates `sessions.json` when
+    /// missing (initializing every handed-over conversation's row and token
+    /// version to 1 where present), or merges `held` per conversation into an
+    /// existing file without re-adding tombstoned rows or overwriting
+    /// conversations that already have a version. An unreadable file is left
+    /// untouched.
+    pub fn hand_over(&self, mut held: SessionData) -> Result<Stored, String> {
+        held.sanitize();
+        held.versions.clear();
+        held.token_versions.clear();
+        held.quarantined.clear();
+        held.tombstones.clear();
+        held.revision = 0;
+
+        let _guard = self
+            .writing
+            .lock()
+            .map_err(|_| "the session store is stuck")?;
+        let target = resolve_path(&self.path);
+        let _file_lock = lock_resolved(&target)?;
+        match read_file(&target) {
+            Found::Whole(mut existing) => {
+                if existing.merge_from(held) {
+                    existing.revision = existing.revision.saturating_add(1);
+                    write_atomic_resolved(&target, &render(&existing)?)?;
+                    self.announce(&existing);
+                }
+                Ok(Stored {
+                    stored: true,
+                    unreadable: false,
+                    data: *existing,
+                })
+            }
+            Found::Unreadable(reason) => {
+                eprintln!("chord: {reason}");
+                Ok(Stored {
+                    stored: true,
+                    unreadable: true,
+                    data: SessionData::default(),
+                })
+            }
+            Found::Missing => {
+                held.revision = 1;
+                for id in held.row_conversation_ids() {
+                    held.versions.insert(id, 1);
+                }
+                for id in held.tokens.keys().cloned().collect::<Vec<_>>() {
+                    held.token_versions.insert(id, 1);
+                }
+                write_atomic_resolved(&target, &render(&held)?)?;
+                self.announce(&held);
+                Ok(Stored {
+                    stored: true,
+                    unreadable: false,
+                    data: held,
+                })
+            }
+        }
+    }
+
+    /// Applies one change atomically on top of a fresh read under the
+    /// cross-process lock:
+    /// - Row edits (`Adopt`, `Disown`, `SetName`) check `versions[id]`.
+    /// - `SetToken` conflicts when a different token is already bound. With no
+    ///   token kept it succeeds whatever its base. With the same token kept and
+    ///   a stale base it is acknowledged with the current binding unchanged, so
+    ///   team or project metadata changes need the current `token_versions[id]`.
+    ///   A guarded `SetToken` also conflicts on any stale base, and every
+    ///   `SetToken` conflicts while the id is quarantined.
+    /// - `Quarantine` applies at any base.
+    /// - `Rebind` applies only while the id is quarantined and at exactly the
+    ///   current `token_versions[id]`.
+    /// - `RemoveTokens` checks `token_versions[id]`.
+    pub fn update(
+        &self,
+        change: &Change,
+        base_version: Option<u64>,
+    ) -> Result<UpdateOutcome, String> {
+        let _guard = self
+            .writing
+            .lock()
+            .map_err(|_| "the session store is stuck")?;
+        let target = resolve_path(&self.path);
+        let _file_lock = lock_resolved(&target)?;
+        let mut data = match read_file(&target) {
+            Found::Whole(data) => *data,
+            Found::Missing => {
+                return Err(
+                    "the session store has not been initialized yet; hand over first".into(),
+                );
+            }
+            Found::Unreadable(reason) => {
+                eprintln!("chord: {reason}");
+                return Err(reason);
+            }
+        };
+
+        let targets = change.target_ids();
+        match change {
+            Change::Adopt { .. } | Change::Disown { .. } | Change::SetName { .. } => {
+                if let Some(expected) = base_version {
+                    if targets
+                        .iter()
+                        .any(|id| !id.is_empty() && data.version_of(id) != expected)
+                    {
+                        return Ok(conflict_outcome(&data, &targets));
+                    }
+                }
+            }
+            Change::SetToken {
+                id, token, guarded, ..
+            } => {
+                let kept = data.tokens.get(id);
+                let stale = base_version.is_some_and(|base| data.token_version_of(id) != base);
+                if data.quarantined.contains(id)
+                    || kept.is_some_and(|existing| existing.token != *token)
+                    || (*guarded && stale)
+                {
+                    return Ok(conflict_outcome(&data, &targets));
+                }
+                if kept.is_some() && stale {
+                    let revision = data.revision;
+                    return Ok(UpdateOutcome {
+                        conflict: false,
+                        revision,
+                        data: Some(data),
+                        entry: None,
+                        entries: Vec::new(),
+                    });
+                }
+            }
+            Change::Quarantine { .. } => {}
+            Change::Rebind { id, .. } => {
+                // Another writer bound the id first and wins; the resumed run's token stays unsaved.
+                if !data.quarantined.contains(id) || base_version != Some(data.token_version_of(id))
+                {
+                    return Ok(conflict_outcome(&data, &targets));
+                }
+            }
+            Change::RemoveTokens { .. } => {
+                if let Some(expected) = base_version {
+                    if targets
+                        .iter()
+                        .any(|id| !id.is_empty() && data.token_version_of(id) != expected)
+                    {
+                        return Ok(conflict_outcome(&data, &targets));
+                    }
+                }
+            }
+        }
+
+        if data.apply(change) {
+            data.revision = data.revision.saturating_add(1);
+            write_atomic_resolved(&target, &render(&data)?)?;
+            self.announce(&data);
+        }
+        let revision = data.revision;
+        Ok(UpdateOutcome {
+            conflict: false,
+            revision,
+            data: Some(data),
+            entry: None,
+            entries: Vec::new(),
+        })
+    }
+
+    fn announce(&self, data: &SessionData) {
+        events::emit(
+            &self.sink,
+            SESSION_STORE_CHANGED,
+            &Changed {
+                host: None,
+                data: data.clone(),
+            },
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scratch::Scratch;
+
+    #[derive(Default)]
+    struct RecordingSink {
+        events: Mutex<Vec<(String, Value)>>,
+    }
+
+    impl Sink for RecordingSink {
+        fn emit(&self, event: &str, payload: Value) {
+            self.events
+                .lock()
+                .unwrap()
+                .push((event.to_string(), payload));
+        }
+    }
+
+    impl RecordingSink {
+        fn take(&self) -> Vec<(String, Value)> {
+            std::mem::take(&mut *self.events.lock().unwrap())
+        }
+    }
+
+    fn make_store() -> (Scratch, Arc<RecordingSink>, SessionStore) {
+        let home = Scratch::new("session-store");
+        let sink = Arc::new(RecordingSink::default());
+        let store = SessionStore::new(home.path(), Arc::clone(&sink) as Arc<dyn Sink>);
+        (home, sink, store)
+    }
+
+    #[test]
+    fn get_returns_missing_without_creating_a_file() {
+        let (_home, sink, store) = make_store();
+        let stored = store.get().unwrap();
+        assert!(!stored.stored);
+        assert!(!stored.unreadable);
+        assert!(stored.data.is_empty());
+        assert_eq!(stored.data.revision, 0);
+        assert!(!store.path().exists());
+        assert!(sink.take().is_empty());
+    }
+
+    #[test]
+    fn update_refuses_to_create_a_missing_store() {
+        let (_home, sink, store) = make_store();
+        let err = store.update(
+            &Change::Adopt {
+                project: "/repo".into(),
+                id: "s1".into(),
+            },
+            Some(0),
+        );
+        assert!(err.is_err());
+        assert!(!store.path().exists());
+        assert!(sink.take().is_empty());
+    }
+
+    #[test]
+    fn adopt_disown_tombstones_and_re_adopt_advance_versions() {
+        let (_home, sink, store) = make_store();
+        let init = store.hand_over(SessionData::default()).unwrap();
+        assert_eq!(init.data.revision, 1);
+        sink.take();
+
+        let out = store
+            .update(
+                &Change::Adopt {
+                    project: "/repo".into(),
+                    id: "s1".into(),
+                },
+                Some(0),
+            )
+            .unwrap();
+        assert!(!out.conflict);
+        let data = out.data.unwrap();
+        assert_eq!(data.revision, 2);
+        assert_eq!(data.version_of("s1"), 1);
+        assert_eq!(data.mine.get("/repo").unwrap(), &vec!["s1".to_string()]);
+        assert_eq!(sink.take().len(), 1);
+
+        let stale = store
+            .update(
+                &Change::Adopt {
+                    project: "/repo".into(),
+                    id: "s1".into(),
+                },
+                Some(0),
+            )
+            .unwrap();
+        assert!(stale.conflict);
+        assert_eq!(stale.entry.unwrap().version, 1);
+        assert!(sink.take().is_empty());
+
+        store
+            .update(
+                &Change::Adopt {
+                    project: "/repo".into(),
+                    id: "s2".into(),
+                },
+                Some(0),
+            )
+            .unwrap();
+        store
+            .update(
+                &Change::Adopt {
+                    project: "/repo".into(),
+                    id: "s3".into(),
+                },
+                Some(0),
+            )
+            .unwrap();
+
+        let disowned = store
+            .update(
+                &Change::Disown {
+                    project: "/repo".into(),
+                    id: "s2".into(),
+                },
+                Some(1),
+            )
+            .unwrap();
+        assert!(!disowned.conflict);
+        let data = disowned.data.unwrap();
+        assert_eq!(
+            data.mine.get("/repo").unwrap(),
+            &vec!["s1".to_string(), "s3".to_string()]
+        );
+        assert_eq!(data.version_of("s2"), 2);
+        assert!(data.is_tombstoned("/repo", "s2"));
+
+        let readopted = store
+            .update(
+                &Change::Adopt {
+                    project: "/repo".into(),
+                    id: "s2".into(),
+                },
+                Some(2),
+            )
+            .unwrap();
+        assert!(!readopted.conflict);
+        let data = readopted.data.unwrap();
+        assert_eq!(
+            data.mine.get("/repo").unwrap(),
+            &vec!["s1".to_string(), "s3".to_string(), "s2".to_string()]
+        );
+        assert_eq!(data.version_of("s2"), 3);
+        assert!(!data.is_tombstoned("/repo", "s2"));
+
+        let reloaded = store.get().unwrap();
+        assert!(reloaded.stored);
+        assert_eq!(reloaded.data, data);
+    }
+
+    #[test]
+    fn first_disown_of_absent_v0_row_records_tombstone_and_blocks_later_handover() {
+        let (_home, sink, store) = make_store();
+        store.hand_over(SessionData::default()).unwrap();
+        sink.take();
+
+        // Disowning an absent unversioned conversation records a tombstone and version 1.
+        let disowned = store
+            .update(
+                &Change::Disown {
+                    project: "/repo".into(),
+                    id: "ghost".into(),
+                },
+                Some(0),
+            )
+            .unwrap();
+        assert!(!disowned.conflict);
+        let data = disowned.data.unwrap();
+        assert_eq!(data.version_of("ghost"), 1);
+        assert!(data.is_tombstoned("/repo", "ghost"));
+        assert_eq!(sink.take().len(), 1);
+
+        // Repeating disown on an already-tombstoned row at version 1 is a no-op.
+        let repeat = store
+            .update(
+                &Change::Disown {
+                    project: "/repo".into(),
+                    id: "ghost".into(),
+                },
+                Some(1),
+            )
+            .unwrap();
+        assert!(!repeat.conflict);
+        assert_eq!(repeat.data.unwrap().version_of("ghost"), 1);
+        assert!(sink.take().is_empty());
+
+        // A later legacy handover containing `ghost` cannot resurrect it.
+        let mut legacy = SessionData::default();
+        legacy
+            .mine
+            .insert("/repo".into(), vec!["ghost".into(), "kept".into()]);
+        let merged = store.hand_over(legacy).unwrap();
+        assert_eq!(
+            merged.data.mine.get("/repo").unwrap(),
+            &vec!["kept".to_string()]
+        );
+        assert!(merged.data.is_tombstoned("/repo", "ghost"));
+    }
+
+    #[test]
+    fn token_and_row_versions_are_independent_and_conflicting_tokens_are_refused() {
+        let (_home, _sink, store) = make_store();
+        store.hand_over(SessionData::default()).unwrap();
+
+        // Adopt + rename bump row version to 2 while token version remains 0.
+        store
+            .update(
+                &Change::Adopt {
+                    project: "/repo".into(),
+                    id: "c1".into(),
+                },
+                Some(0),
+            )
+            .unwrap();
+        let renamed = store
+            .update(
+                &Change::SetName {
+                    id: "c1".into(),
+                    name: "Renamed".into(),
+                    own: Some(true),
+                    placeholder: None,
+                },
+                Some(1),
+            )
+            .unwrap()
+            .data
+            .unwrap();
+        assert_eq!(renamed.version_of("c1"), 2);
+        assert_eq!(renamed.token_version_of("c1"), 0);
+
+        // SetToken based on token_version 0 succeeds without conflicting with the rename.
+        let bound = store
+            .update(
+                &Change::SetToken {
+                    id: "c1".into(),
+                    token: "tok-a".into(),
+                    project: "/repo".into(),
+                    team: None,
+                    guarded: false,
+                },
+                Some(0),
+            )
+            .unwrap();
+        assert!(!bound.conflict);
+        let data = bound.data.unwrap();
+        assert_eq!(data.version_of("c1"), 2);
+        assert_eq!(data.token_version_of("c1"), 1);
+        assert_eq!(data.tokens.get("c1").unwrap().token, "tok-a");
+
+        // Re-sending the exact same token at a stale base is acknowledged unchanged.
+        let same = store
+            .update(
+                &Change::SetToken {
+                    id: "c1".into(),
+                    token: "tok-a".into(),
+                    project: "/repo".into(),
+                    team: None,
+                    guarded: false,
+                },
+                Some(0),
+            )
+            .unwrap();
+        assert!(!same.conflict);
+
+        // Sending a different token conflicts and returns the kept token entry.
+        let diff = store
+            .update(
+                &Change::SetToken {
+                    id: "c1".into(),
+                    token: "tok-b".into(),
+                    project: "/repo".into(),
+                    team: None,
+                    guarded: false,
+                },
+                Some(0),
+            )
+            .unwrap();
+        assert!(diff.conflict);
+        let entry = diff.entry.unwrap();
+        assert_eq!(entry.token_version, 1);
+        assert_eq!(entry.token.unwrap().token, "tok-a");
+
+        // A rename based on row version 2 still succeeds without conflicting with the token write.
+        let renamed2 = store
+            .update(
+                &Change::SetName {
+                    id: "c1".into(),
+                    name: "Renamed again".into(),
+                    own: Some(true),
+                    placeholder: None,
+                },
+                Some(2),
+            )
+            .unwrap();
+        assert!(!renamed2.conflict);
+        assert_eq!(renamed2.data.unwrap().version_of("c1"), 3);
+
+        // RemoveTokens checks token_version (1) and bumps it to 2.
+        let removed = store
+            .update(
+                &Change::RemoveTokens {
+                    ids: vec!["c1".into()],
+                },
+                Some(1),
+            )
+            .unwrap();
+        assert!(!removed.conflict);
+        let data = removed.data.unwrap();
+        assert!(!data.tokens.contains_key("c1"));
+        assert_eq!(data.token_version_of("c1"), 2);
+        assert_eq!(data.version_of("c1"), 3);
+
+        // With no token kept, a binding succeeds whatever base it carries.
+        let rebound = store
+            .update(
+                &Change::SetToken {
+                    id: "c1".into(),
+                    token: "tok-c".into(),
+                    project: "/repo".into(),
+                    team: None,
+                    guarded: false,
+                },
+                Some(0),
+            )
+            .unwrap();
+        assert!(!rebound.conflict);
+        assert_eq!(rebound.data.unwrap().token_version_of("c1"), 3);
+
+        // The same token with a team at the current token version updates the binding.
+        let teamed = store
+            .update(
+                &Change::SetToken {
+                    id: "c1".into(),
+                    token: "tok-c".into(),
+                    project: "/repo".into(),
+                    team: Some("team-1".into()),
+                    guarded: false,
+                },
+                Some(3),
+            )
+            .unwrap();
+        assert!(!teamed.conflict);
+        let data = teamed.data.unwrap();
+        assert_eq!(
+            data.tokens.get("c1").unwrap().team.as_deref(),
+            Some("team-1")
+        );
+        assert_eq!(data.token_version_of("c1"), 4);
+        assert_eq!(data.version_of("c1"), 3);
+    }
+
+    fn bind(id: &str, token: &str, team: Option<&str>, guarded: bool) -> Change {
+        Change::SetToken {
+            id: id.into(),
+            token: token.into(),
+            project: "/repo".into(),
+            team: team.map(Into::into),
+            guarded,
+        }
+    }
+
+    #[test]
+    fn quarantine_survives_reload_and_only_current_rebind_resolves_it() {
+        let (_home, _sink, store) = make_store();
+        store.hand_over(SessionData::default()).unwrap();
+        store
+            .update(&bind("c1", "old", None, false), Some(0))
+            .unwrap();
+        store
+            .update(&bind("c1", "old", Some("new-team"), false), Some(1))
+            .unwrap();
+        assert!(
+            store
+                .update(
+                    &Change::RemoveTokens {
+                        ids: vec!["c1".into()]
+                    },
+                    Some(1)
+                )
+                .unwrap()
+                .conflict
+        );
+
+        // Quarantine is independent of the outdated removal base.
+        store
+            .update(&Change::Quarantine { id: "c1".into() }, Some(1))
+            .unwrap();
+        let data = store.get().unwrap().data;
+        assert!(data.quarantined.contains("c1"));
+        assert_eq!(data.tokens["c1"].token, "old");
+        assert_eq!(data.token_version_of("c1"), 3);
+        assert!(
+            store
+                .update(&bind("c1", "old", None, false), Some(3))
+                .unwrap()
+                .conflict
+        );
+        let fresh = Change::Rebind {
+            id: "c1".into(),
+            token: "fresh".into(),
+            project: "/repo".into(),
+            team: None,
+        };
+        let disk = std::fs::read(&store.path).unwrap();
+        for base in [None, Some(2)] {
+            let refused = store.update(&fresh, base).unwrap();
+            assert!(refused.conflict);
+            assert!(refused.entry.unwrap().quarantined);
+            assert_eq!(std::fs::read(&store.path).unwrap(), disk);
+        }
+        let resolved = store.update(&fresh, Some(3)).unwrap().data.unwrap();
+        assert!(!resolved.quarantined.contains("c1"));
+        assert_eq!(resolved.token_version_of("c1"), 4);
+        assert_eq!(resolved.tokens["c1"].token, "fresh");
+        assert!(
+            !store
+                .update(&bind("c1", "fresh", None, false), Some(4))
+                .unwrap()
+                .conflict
+        );
+        // A later rebind cannot replace the resolved identity, even with a current base.
+        assert!(store.update(&fresh, Some(4)).unwrap().conflict);
+        let reloaded = store.get().unwrap().data;
+        assert!(!reloaded.quarantined.contains("c1"));
+        assert_eq!(reloaded.tokens["c1"].token, "fresh");
+    }
+
+    #[test]
+    fn rebind_binds_a_quarantined_id_with_no_kept_token() {
+        let (_home, _sink, store) = make_store();
+        store.hand_over(SessionData::default()).unwrap();
+        store
+            .update(&Change::Quarantine { id: "c1".into() }, None)
+            .unwrap();
+        let fresh = Change::Rebind {
+            id: "c1".into(),
+            token: "fresh".into(),
+            project: "/repo".into(),
+            team: None,
+        };
+        let data = store.update(&fresh, Some(1)).unwrap().data.unwrap();
+        assert_eq!(data.tokens["c1"].token, "fresh");
+        assert!(!data.quarantined.contains("c1"));
+        assert_eq!(data.token_version_of("c1"), 2);
+    }
+
+    #[test]
+    fn removing_tokens_lifts_a_quarantine_and_disown_lifts_one_with_no_token() {
+        let (_home, _sink, store) = make_store();
+        store.hand_over(SessionData::default()).unwrap();
+        store
+            .update(&bind("c1", "old", None, false), Some(0))
+            .unwrap();
+        store
+            .update(&Change::Quarantine { id: "c1".into() }, None)
+            .unwrap();
+        let disown = |id: &str| Change::Disown {
+            project: "/repo".into(),
+            id: id.into(),
+        };
+        // A token is still kept, so the quarantine stays through a disown.
+        let data = store.update(&disown("c1"), None).unwrap().data.unwrap();
+        assert!(data.quarantined.contains("c1"));
+        let data = store
+            .update(
+                &Change::RemoveTokens {
+                    ids: vec!["c1".into()],
+                },
+                Some(2),
+            )
+            .unwrap()
+            .data
+            .unwrap();
+        assert!(!data.quarantined.contains("c1"));
+        assert_eq!(data.token_version_of("c1"), 3);
+
+        store
+            .update(&Change::Quarantine { id: "c2".into() }, None)
+            .unwrap();
+        let data = store.update(&disown("c2"), None).unwrap().data.unwrap();
+        assert!(!data.quarantined.contains("c2"));
+        assert_eq!(data.token_version_of("c2"), 2);
+    }
+
+    #[test]
+    fn a_stale_same_token_retry_keeps_newer_team_metadata() {
+        let (_home, _sink, store) = make_store();
+        store.hand_over(SessionData::default()).unwrap();
+
+        // A binds T at base 0 (committed, reply lost); B leads a team on T at v1.
+        store
+            .update(&bind("c1", "T", None, false), Some(0))
+            .unwrap();
+        let teamed = store
+            .update(&bind("c1", "T", Some("team-b"), false), Some(1))
+            .unwrap();
+        assert_eq!(teamed.data.unwrap().token_version_of("c1"), 2);
+
+        // A's retry of its original payload at base 0 is acknowledged unchanged.
+        let retry = store
+            .update(&bind("c1", "T", None, false), Some(0))
+            .unwrap();
+        assert!(!retry.conflict);
+        let data = retry.data.unwrap();
+        assert_eq!(data.tokens["c1"].team.as_deref(), Some("team-b"));
+        assert_eq!(data.token_version_of("c1"), 2);
+        assert_eq!(
+            store.get().unwrap().data.tokens["c1"].team.as_deref(),
+            Some("team-b")
+        );
+    }
+
+    #[test]
+    fn a_guarded_binding_never_restores_a_newer_removal() {
+        let (_home, _sink, store) = make_store();
+        store.hand_over(SessionData::default()).unwrap();
+
+        // T committed at v1, then another writer removes it at v2.
+        store
+            .update(&bind("c1", "T", None, false), Some(0))
+            .unwrap();
+        store
+            .update(
+                &Change::RemoveTokens {
+                    ids: vec!["c1".into()],
+                },
+                Some(1),
+            )
+            .unwrap();
+
+        // A startup replay based on v0 conflicts and leaves the id unbound.
+        let replay = store.update(&bind("c1", "T", None, true), Some(0)).unwrap();
+        assert!(replay.conflict);
+        let entry = replay.entry.unwrap();
+        assert_eq!(entry.token_version, 2);
+        assert!(entry.token.is_none());
+        let data = store.get().unwrap().data;
+        assert!(!data.tokens.contains_key("c1"));
+        assert_eq!(data.token_version_of("c1"), 2);
+
+        // At the current version a guarded binding applies.
+        let current = store.update(&bind("c1", "T", None, true), Some(2)).unwrap();
+        assert!(!current.conflict);
+        assert_eq!(current.data.unwrap().token_version_of("c1"), 3);
+    }
+
+    #[test]
+    fn hand_over_merges_per_conversation_and_never_re_adds_tombstoned_or_newer_entries() {
+        let (_home, sink, store) = make_store();
+
+        let mut first_held = SessionData::default();
+        first_held
+            .mine
+            .insert("/repo".into(), vec!["s1".into(), "s1".into(), "s2".into()]);
+        first_held.names.insert("s1".into(), "Core name".into());
+        first_held.own_names.insert("s1".into());
+        first_held.tokens.insert(
+            "s1".into(),
+            KeptToken {
+                token: "tok-1".into(),
+                project: "/repo".into(),
+                team: None,
+                extra: BTreeMap::new(),
+            },
+        );
+
+        let first = store.hand_over(first_held).unwrap();
+        assert!(first.stored);
+        assert_eq!(first.data.revision, 1);
+        assert_eq!(first.data.version_of("s1"), 1);
+        assert_eq!(first.data.token_version_of("s1"), 1);
+        assert_eq!(first.data.version_of("s2"), 1);
+        assert_eq!(first.data.token_version_of("s2"), 0);
+        assert_eq!(sink.take().len(), 1);
+
+        store
+            .update(
+                &Change::Disown {
+                    project: "/repo".into(),
+                    id: "s2".into(),
+                },
+                Some(1),
+            )
+            .unwrap();
+        sink.take();
+
+        let mut second_held = SessionData::default();
+        second_held
+            .mine
+            .insert("/repo".into(), vec!["s2".into(), "s3".into()]);
+        second_held.mine.insert("/other".into(), vec!["x1".into()]);
+        second_held.names.insert("s1".into(), "Stale name".into());
+        second_held.placeholder_names.insert("s1".into());
+        second_held.names.insert("s3".into(), "Added name".into());
+        second_held.own_names.insert("s3".into());
+        second_held.names.insert("x1".into(), "Draft".into());
+        second_held.placeholder_names.insert("x1".into());
+        second_held.tokens.insert(
+            "s1".into(),
+            KeptToken {
+                token: "tok-other".into(),
+                project: "/repo".into(),
+                team: None,
+                extra: BTreeMap::new(),
+            },
+        );
+        second_held.tokens.insert(
+            "s3".into(),
+            KeptToken {
+                token: "tok-3".into(),
+                project: "/repo".into(),
+                team: None,
+                extra: BTreeMap::new(),
+            },
+        );
+
+        let merged = store.hand_over(second_held).unwrap();
+        assert!(merged.stored);
+        assert_eq!(
+            merged.data.mine.get("/repo").unwrap(),
+            &vec!["s1".to_string(), "s3".to_string()]
+        );
+        assert!(merged.data.is_tombstoned("/repo", "s2"));
+        assert_eq!(
+            merged.data.mine.get("/other").unwrap(),
+            &vec!["x1".to_string()]
+        );
+        assert_eq!(
+            merged.data.names.get("s1").map(String::as_str),
+            Some("Core name")
+        );
+        assert!(merged.data.own_names.contains("s1"));
+        assert!(!merged.data.placeholder_names.contains("s1"));
+        assert_eq!(
+            merged.data.names.get("s3").map(String::as_str),
+            Some("Added name")
+        );
+        assert!(merged.data.own_names.contains("s3"));
+        assert!(merged.data.placeholder_names.contains("x1"));
+        assert_eq!(merged.data.tokens.get("s1").unwrap().token, "tok-1");
+        assert_eq!(merged.data.tokens.get("s3").unwrap().token, "tok-3");
+        assert_eq!(merged.data.version_of("s3"), 1);
+        assert_eq!(merged.data.token_version_of("s3"), 1);
+        assert_eq!(sink.take().len(), 1);
+
+        let again = store.hand_over(merged.data.clone()).unwrap();
+        assert_eq!(again.data, merged.data);
+        assert!(sink.take().is_empty());
+    }
+
+    #[test]
+    fn cas_conflict_refuses_stale_retry_after_lost_reply_and_newer_writer() {
+        let (_home, sink, store) = make_store();
+
+        let mut legacy = SessionData::default();
+        legacy.mine.insert("/repo".into(), vec!["s1".into()]);
+        legacy.names.insert("s1".into(), "Legacy title".into());
+        store.hand_over(legacy.clone()).unwrap();
+        sink.take();
+
+        store
+            .update(
+                &Change::Disown {
+                    project: "/repo".into(),
+                    id: "s1".into(),
+                },
+                Some(1),
+            )
+            .unwrap();
+        let after_b = store
+            .update(
+                &Change::SetName {
+                    id: "s1".into(),
+                    name: "B newer title".into(),
+                    own: Some(true),
+                    placeholder: None,
+                },
+                Some(2),
+            )
+            .unwrap()
+            .data
+            .unwrap();
+        sink.take();
+
+        let replayed_handover = store.hand_over(legacy).unwrap();
+        assert!(!replayed_handover.data.mine.contains_key("/repo"));
+        assert_eq!(
+            replayed_handover.data.names.get("s1"),
+            after_b.names.get("s1")
+        );
+        assert!(sink.take().is_empty());
+
+        let after_a = store
+            .update(
+                &Change::SetName {
+                    id: "s1".into(),
+                    name: "A title".into(),
+                    own: Some(true),
+                    placeholder: None,
+                },
+                Some(3),
+            )
+            .unwrap()
+            .data
+            .unwrap();
+        assert_eq!(after_a.version_of("s1"), 4);
+
+        let after_b2 = store
+            .update(
+                &Change::SetName {
+                    id: "s1".into(),
+                    name: "B final title".into(),
+                    own: Some(true),
+                    placeholder: None,
+                },
+                Some(4),
+            )
+            .unwrap()
+            .data
+            .unwrap();
+        assert_eq!(after_b2.version_of("s1"), 5);
+        sink.take();
+
+        let conflict = store
+            .update(
+                &Change::SetName {
+                    id: "s1".into(),
+                    name: "A title".into(),
+                    own: Some(true),
+                    placeholder: None,
+                },
+                Some(3),
+            )
+            .unwrap();
+        assert!(conflict.conflict);
+        assert!(conflict.data.is_none());
+        let entry = conflict.entry.unwrap();
+        assert_eq!(entry.id, "s1");
+        assert_eq!(entry.version, 5);
+        assert_eq!(entry.name.as_deref(), Some("B final title"));
+        assert!(entry.tombstoned_in.contains(&"/repo".to_string()));
+        assert!(sink.take().is_empty());
+    }
+
+    #[test]
+    fn two_stores_on_one_path_do_not_lose_concurrent_writes() {
+        let home = Scratch::new("session-store-concurrent");
+        let a = Arc::new(SessionStore::new(
+            home.path(),
+            Arc::new(RecordingSink::default()),
+        ));
+        let b = Arc::new(SessionStore::new(
+            home.path(),
+            Arc::new(RecordingSink::default()),
+        ));
+        a.hand_over(SessionData::default()).unwrap();
+
+        let a_clone = Arc::clone(&a);
+        let b_clone = Arc::clone(&b);
+        let t1 = std::thread::spawn(move || {
+            for i in 0..25 {
+                let id = format!("a-{i}");
+                let out = a_clone
+                    .update(
+                        &Change::Adopt {
+                            project: "/repo".into(),
+                            id: id.clone(),
+                        },
+                        Some(0),
+                    )
+                    .unwrap();
+                assert!(!out.conflict);
+                let out = a_clone
+                    .update(
+                        &Change::SetName {
+                            id,
+                            name: format!("Name A {i}"),
+                            own: None,
+                            placeholder: None,
+                        },
+                        Some(1),
+                    )
+                    .unwrap();
+                assert!(!out.conflict);
+            }
+        });
+        let t2 = std::thread::spawn(move || {
+            for i in 0..25 {
+                let id = format!("b-{i}");
+                let out = b_clone
+                    .update(
+                        &Change::Adopt {
+                            project: "/repo".into(),
+                            id: id.clone(),
+                        },
+                        Some(0),
+                    )
+                    .unwrap();
+                assert!(!out.conflict);
+                let out = b_clone
+                    .update(
+                        &Change::SetToken {
+                            id,
+                            token: format!("tok-b-{i}"),
+                            project: "/repo".into(),
+                            team: None,
+                            guarded: false,
+                        },
+                        Some(0),
+                    )
+                    .unwrap();
+                assert!(!out.conflict);
+            }
+        });
+        t1.join().unwrap();
+        t2.join().unwrap();
+
+        let final_a = a.get().unwrap().data;
+        let final_b = b.get().unwrap().data;
+        assert_eq!(final_a, final_b);
+        assert_eq!(final_a.revision, 101);
+        let list = final_a.mine.get("/repo").unwrap();
+        assert_eq!(list.len(), 50);
+        for i in 0..25 {
+            assert!(list.contains(&format!("a-{i}")));
+            assert!(list.contains(&format!("b-{i}")));
+            assert_eq!(final_a.version_of(&format!("a-{i}")), 2);
+            assert_eq!(final_a.version_of(&format!("b-{i}")), 1);
+            assert_eq!(final_a.token_version_of(&format!("b-{i}")), 1);
+            assert_eq!(
+                final_a.names.get(&format!("a-{i}")).map(String::as_str),
+                Some(format!("Name A {i}").as_str())
+            );
+            assert_eq!(
+                final_a.tokens.get(&format!("b-{i}")).unwrap().token,
+                format!("tok-b-{i}")
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_homes_share_one_lock_and_lose_no_writes() {
+        use std::os::unix::fs::symlink;
+
+        let shared = Scratch::new("session-store-symlink-target");
+        let home_a = Scratch::new("session-store-symlink-a");
+        let home_b = Scratch::new("session-store-symlink-b");
+        let target_file = shared.path().join("shared-sessions.json");
+
+        std::fs::create_dir_all(crate::home::dir(home_a.path())).unwrap();
+        std::fs::create_dir_all(crate::home::dir(home_b.path())).unwrap();
+        symlink(&target_file, store_path(home_a.path())).unwrap();
+        symlink(&target_file, store_path(home_b.path())).unwrap();
+
+        let a = Arc::new(SessionStore::new(
+            home_a.path(),
+            Arc::new(RecordingSink::default()),
+        ));
+        let b = Arc::new(SessionStore::new(
+            home_b.path(),
+            Arc::new(RecordingSink::default()),
+        ));
+
+        a.hand_over(SessionData::default()).unwrap();
+        assert!(target_file.exists());
+        assert!(shared.path().join("shared-sessions.json.lock").exists());
+        assert!(!crate::home::dir(home_a.path())
+            .join("sessions.json.lock")
+            .exists());
+        assert!(!crate::home::dir(home_b.path())
+            .join("sessions.json.lock")
+            .exists());
+
+        let a_clone = Arc::clone(&a);
+        let b_clone = Arc::clone(&b);
+        let t1 = std::thread::spawn(move || {
+            for i in 0..25 {
+                a_clone
+                    .update(
+                        &Change::Adopt {
+                            project: "/repo".into(),
+                            id: format!("sa-{i}"),
+                        },
+                        Some(0),
+                    )
+                    .unwrap();
+            }
+        });
+        let t2 = std::thread::spawn(move || {
+            for i in 0..25 {
+                b_clone
+                    .update(
+                        &Change::Adopt {
+                            project: "/repo".into(),
+                            id: format!("sb-{i}"),
+                        },
+                        Some(0),
+                    )
+                    .unwrap();
+            }
+        });
+        t1.join().unwrap();
+        t2.join().unwrap();
+
+        let final_data = a.get().unwrap().data;
+        assert_eq!(final_data.mine.get("/repo").unwrap().len(), 50);
+        assert_eq!(final_data.revision, 51);
+    }
+
+    #[test]
+    fn corrupt_file_reports_unreadable_and_is_not_overwritten() {
+        let (_home, _sink, store) = make_store();
+        std::fs::create_dir_all(store.path().parent().unwrap()).unwrap();
+        std::fs::write(store.path(), "{not valid json").unwrap();
+
+        let got = store.get().unwrap();
+        assert!(got.stored);
+        assert!(got.unreadable);
+
+        let handed = store.hand_over(SessionData::default()).unwrap();
+        assert!(handed.stored);
+        assert!(handed.unreadable);
+
+        let err = store.update(
+            &Change::Adopt {
+                project: "/repo".into(),
+                id: "s1".into(),
+            },
+            Some(0),
+        );
+        assert!(err.is_err());
+        assert_eq!(
+            std::fs::read_to_string(store.path()).unwrap(),
+            "{not valid json"
+        );
+    }
+
+    #[test]
+    fn v1_file_without_versions_reads_as_zero_and_unknown_fields_survive() {
+        let (_home, _sink, store) = make_store();
+        std::fs::create_dir_all(store.path().parent().unwrap()).unwrap();
+        std::fs::write(
+            store.path(),
+            r#"{
+                "version": 1,
+                "futureFlag": true,
+                "mine": { "/repo": ["s1"] },
+                "names": { "s1": "Old" },
+                "ownNames": [],
+                "placeholderNames": [],
+                "tokens": {
+                    "s1": {
+                        "token": "tok-1",
+                        "project": "/repo",
+                        "harness": "claude-code"
+                    }
+                }
+            }"#,
+        )
+        .unwrap();
+
+        let got = store.get().unwrap();
+        assert!(got.stored);
+        assert!(!got.unreadable);
+        assert_eq!(got.data.version_of("s1"), 0);
+        assert_eq!(got.data.token_version_of("s1"), 0);
+
+        let out = store
+            .update(
+                &Change::SetToken {
+                    id: "s1".into(),
+                    token: "tok-1".into(),
+                    project: "/repo".into(),
+                    team: Some("review".into()),
+                    guarded: false,
+                },
+                Some(0),
+            )
+            .unwrap();
+        assert!(!out.conflict);
+        let data = out.data.unwrap();
+        assert_eq!(data.token_version_of("s1"), 1);
+        assert_eq!(data.version_of("s1"), 0);
+
+        let raw: Value =
+            serde_json::from_str(&std::fs::read_to_string(store.path()).unwrap()).unwrap();
+        assert_eq!(raw["futureFlag"], Value::Bool(true));
+        assert_eq!(raw["tokenVersions"]["s1"], Value::from(1));
+        assert_eq!(
+            raw["tokens"]["s1"]["harness"],
+            Value::String("claude-code".into())
+        );
+        assert_eq!(raw["tokens"]["s1"]["team"], Value::String("review".into()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn store_file_is_readable_only_by_owner_on_unix() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let (_home, _sink, store) = make_store();
+        store.hand_over(SessionData::default()).unwrap();
+        store
+            .update(
+                &Change::Adopt {
+                    project: "/repo".into(),
+                    id: "s1".into(),
+                },
+                Some(0),
+            )
+            .unwrap();
+        let mode = std::fs::metadata(store.path())
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+}

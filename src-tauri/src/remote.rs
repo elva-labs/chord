@@ -254,6 +254,12 @@ pub fn homeward(host: &str, event: &str, mut payload: Value) -> Value {
         | chord_core::plugins::PLUGIN_PALETTE => {
             put_back(&mut payload, "project", |path| with_host(host, path));
         }
+        chord_core::session_store::SESSION_STORE_CHANGED => {
+            if let Some(data) = payload.get_mut("data") {
+                *data = session_store_data_homeward(host, data.take());
+            }
+            payload["host"] = Value::String(host.to_string());
+        }
         _ => {}
     }
     payload
@@ -264,6 +270,131 @@ pub fn project_homeward(host: &str, mut project: Value) -> Value {
     put_back(&mut project, "path", |path| with_host(host, path));
     put_back(&mut project, "repository", |path| with_host(host, path));
     project
+}
+
+fn strip_host(host: &str, path: &str) -> Option<String> {
+    match route(path) {
+        Route::Remote { host: h, rest } if h == host => Some(rest),
+        Route::Local(rest) => Some(rest),
+        Route::Remote { .. } => None,
+    }
+}
+
+/// Session store data returned from a remote core, with `ssh://{host}` put back
+/// on project paths in `mine`, `tombstones` and `tokens`.
+pub fn session_store_data_homeward(host: &str, mut data: Value) -> Value {
+    if let Some(mine) = data.get_mut("mine").and_then(Value::as_object_mut) {
+        let mut qualified = serde_json::Map::with_capacity(mine.len());
+        for (project, ids) in std::mem::take(mine) {
+            qualified.insert(with_host(host, &project), ids);
+        }
+        *mine = qualified;
+    }
+    if let Some(tombstones) = data.get_mut("tombstones").and_then(Value::as_object_mut) {
+        let mut qualified = serde_json::Map::with_capacity(tombstones.len());
+        for (project, ids) in std::mem::take(tombstones) {
+            qualified.insert(with_host(host, &project), ids);
+        }
+        *tombstones = qualified;
+    }
+    if let Some(tokens) = data.get_mut("tokens").and_then(Value::as_object_mut) {
+        for entry in tokens.values_mut() {
+            put_back(entry, "project", |path| with_host(host, path));
+        }
+    }
+    data
+}
+
+/// A `Stored` session store answer from a remote core, with project paths qualified.
+pub fn session_store_stored_homeward(host: &str, mut stored: Value) -> Value {
+    if let Some(data) = stored.get_mut("data") {
+        *data = session_store_data_homeward(host, data.take());
+    }
+    stored
+}
+
+fn session_store_entry_homeward(host: &str, mut entry: Value) -> Value {
+    for field in ["projects", "tombstonedIn"] {
+        if let Some(list) = entry.get_mut(field).and_then(Value::as_array_mut) {
+            for project in list.iter_mut() {
+                if let Some(path) = project.as_str() {
+                    *project = Value::String(with_host(host, path));
+                }
+            }
+        }
+    }
+    if let Some(token) = entry.get_mut("token") {
+        put_back(token, "project", |path| with_host(host, path));
+    }
+    entry
+}
+
+/// An `UpdateOutcome` answer from a remote core, with project paths qualified
+/// in `data`, `entry` and `entries`.
+pub fn session_store_update_outcome_homeward(host: &str, mut outcome: Value) -> Value {
+    if let Some(data) = outcome.get_mut("data") {
+        if !data.is_null() {
+            *data = session_store_data_homeward(host, data.take());
+        }
+    }
+    if let Some(entry) = outcome.get_mut("entry") {
+        if !entry.is_null() {
+            *entry = session_store_entry_homeward(host, entry.take());
+        }
+    }
+    if let Some(entries) = outcome.get_mut("entries").and_then(Value::as_array_mut) {
+        for entry in entries.iter_mut() {
+            *entry = session_store_entry_homeward(host, entry.take());
+        }
+    }
+    outcome
+}
+
+/// Session store data sent to a remote core for handover, with `ssh://{host}`
+/// stripped from project paths and entries for other hosts dropped.
+pub fn session_store_data_remote(host: &str, mut data: Value) -> Value {
+    if let Some(mine) = data.get_mut("mine").and_then(Value::as_object_mut) {
+        let mut stripped = serde_json::Map::with_capacity(mine.len());
+        for (project, ids) in std::mem::take(mine) {
+            if let Some(rest) = strip_host(host, &project) {
+                stripped.insert(rest, ids);
+            }
+        }
+        *mine = stripped;
+    }
+    if let Some(tombstones) = data.get_mut("tombstones").and_then(Value::as_object_mut) {
+        let mut stripped = serde_json::Map::with_capacity(tombstones.len());
+        for (project, ids) in std::mem::take(tombstones) {
+            if let Some(rest) = strip_host(host, &project) {
+                stripped.insert(rest, ids);
+            }
+        }
+        *tombstones = stripped;
+    }
+    if let Some(tokens) = data.get_mut("tokens").and_then(Value::as_object_mut) {
+        let mut stripped = serde_json::Map::with_capacity(tokens.len());
+        for (id, mut entry) in std::mem::take(tokens) {
+            if let Some(project) = entry.get("project").and_then(Value::as_str) {
+                if let Some(rest) = strip_host(host, project) {
+                    entry["project"] = Value::String(rest);
+                    stripped.insert(id, entry);
+                }
+            }
+        }
+        *tokens = stripped;
+    }
+    data
+}
+
+/// A session store change sent to a remote core, with `ssh://{host}` stripped
+/// from any `project` field.
+pub fn session_store_change_remote(host: &str, mut change: Value) -> Value {
+    if let Some(project) = change.get("project").and_then(Value::as_str) {
+        if let Some(rest) = strip_host(host, project) {
+            change["project"] = Value::String(rest);
+        }
+    }
+    change
 }
 
 pub struct Remotes {
@@ -277,6 +408,15 @@ impl Remotes {
             app,
             connections: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// Returns an already-open connection to `host` without dialing ssh.
+    pub fn live_connection(&self, host: &str) -> Option<Arc<Connection>> {
+        let connections = self.connections.lock().expect("connections lock");
+        connections
+            .get(host)
+            .filter(|connection| connection.is_alive())
+            .cloned()
     }
 
     /// The app's own files for remotes, under the user's home.
@@ -947,5 +1087,76 @@ mod tests {
         assert_eq!(command.get_program(), "/bin/echo");
         let args: Vec<_> = command.get_args().map(|a| a.to_string_lossy()).collect();
         assert_eq!(args, ["hello", "lab"]);
+    }
+
+    #[test]
+    fn session_store_payloads_strip_and_qualify_remote_paths() {
+        let outbound = session_store_data_remote(
+            "lab",
+            json!({
+                "version": 1,
+                "mine": {
+                    "ssh://lab/srv/api": ["r1"],
+                    "ssh://other/srv/web": ["o1"]
+                },
+                "names": { "r1": "API" },
+                "ownNames": ["r1"],
+                "placeholderNames": [],
+                "tokens": {
+                    "r1": { "token": "tok-r", "project": "ssh://lab/srv/api" },
+                    "o1": { "token": "tok-o", "project": "ssh://other/srv/web" }
+                }
+            }),
+        );
+        assert_eq!(outbound["mine"], json!({ "/srv/api": ["r1"] }));
+        assert_eq!(
+            outbound["tokens"],
+            json!({ "r1": { "token": "tok-r", "project": "/srv/api" } })
+        );
+
+        let change = session_store_change_remote(
+            "lab",
+            json!({ "op": "adopt", "project": "ssh://lab/srv/api", "id": "r2" }),
+        );
+        assert_eq!(change["project"], json!("/srv/api"));
+
+        let back = homeward(
+            "lab",
+            chord_core::session_store::SESSION_STORE_CHANGED,
+            json!({ "data": outbound }),
+        );
+        assert_eq!(back["host"], json!("lab"));
+        assert_eq!(back["data"]["mine"], json!({ "ssh://lab/srv/api": ["r1"] }));
+        assert_eq!(
+            back["data"]["tokens"]["r1"]["project"],
+            json!("ssh://lab/srv/api")
+        );
+
+        let conflict = session_store_update_outcome_homeward(
+            "lab",
+            json!({
+                "conflict": true,
+                "revision": 4,
+                "entry": {
+                    "id": "r1",
+                    "version": 3,
+                    "projects": ["/srv/api"],
+                    "tombstonedIn": ["/srv/old"],
+                    "name": "API",
+                    "own": true,
+                    "placeholder": false,
+                    "token": { "token": "tok-r", "project": "/srv/api" }
+                }
+            }),
+        );
+        assert_eq!(conflict["entry"]["projects"], json!(["ssh://lab/srv/api"]));
+        assert_eq!(
+            conflict["entry"]["tombstonedIn"],
+            json!(["ssh://lab/srv/old"])
+        );
+        assert_eq!(
+            conflict["entry"]["token"]["project"],
+            json!("ssh://lab/srv/api")
+        );
     }
 }

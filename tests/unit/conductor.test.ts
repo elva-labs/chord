@@ -6036,10 +6036,10 @@ describe("sessions told apart by their tokens", () => {
     expect(conductor.started[first.token].map((known) => known.id)).toEqual(["kid-old"]);
     expect(conductor.started[second.token]).toBeUndefined();
     expect(roundsOf(first.token, "Review", "kid-old")).toBe(2);
-    // Two live rows with one id keep a token neither holds for it, and the
-    // session the first started is still the first's: the token's list
-    // goes before the one kept under the id.
-    expect(sessions.tokens["orch-old"]?.token).not.toBe(first.token);
+    // Two live rows with one id quarantine it, so neither's token is taken
+    // up by a later resume, and the session the first started is still the
+    // first's: the token's list goes before the one kept under the id.
+    expect(sessions.quarantined).toContain("orch-old");
     const kid = reopened(B, "kid-old", "claude-code", null, null, null);
     expect(startedFor(kid.key)).toBe(first.token);
     await handle(raw("stop", { session: "kid-old" }, { session: first.token }));
@@ -6227,10 +6227,10 @@ describe("sessions told apart by their tokens", () => {
     cameUp(back.key, "pty-back", "orch-old");
     const token = back.token;
     // A second row with the same id, as two Codex sessions found by folder
-    // and time can be: the id is kept a token neither holds.
+    // and time can be: the id is quarantined.
     const second = create(A, "orch-old", "claude-code", null, null, null, null, null);
     cameUp(second.key, "pty-second", "orch-old");
-    expect(sessions.tokens["orch-old"]?.token).not.toBe(token);
+    expect(sessions.quarantined).toContain("orch-old");
     const kid = await resumed(raw("start", { session: "kid-old" }, { session: token }), "pty-kid");
     await handle(raw("stop", { session: "kid-old" }, { session: token }));
     expect(last().content).toBe("Stopped session kid-old. It is off your list now, and not offered to resume.");

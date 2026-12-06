@@ -36,7 +36,7 @@
   import { loadWrap } from "$lib/wrap.svelte";
   import { loadStarted, watchStops } from "$lib/conductor.svelte";
   import { followSetting } from "$lib/sessionMoves.svelte";
-  import { followWaiting, loadRemembered } from "$lib/sessions.svelte";
+  import { followSessionStore, followWaiting, loadRemembered } from "$lib/sessions.svelte";
   import { loadUsed } from "$lib/projects.svelte";
   import { reopen, settleWhen } from "$lib/reopen.svelte";
   import { dirKnown } from "$lib/orchestratorFolder.svelte";
@@ -104,12 +104,19 @@
       if (closed) stop();
       else stopIntegrated = stop;
     });
+    // The core's session store loads before open rows come back so names and
+    // tokens from `sessions.json` are already in place when rows reopen.
+    let stopSessionStore = () => {};
+    const sessionStoreReady = followSessionStore().then((stop) => {
+      if (closed) stop();
+      else stopSessionStore = stop;
+    });
     // The projects the window opened with are asked about together: those
     // on this machine when they are in, and each other machine's when its
     // projects have arrived or been given up.
     const open = () => workspace.open.map((project) => project.path);
     let arrivals: ReadonlyMap<string, Promise<void>> = new Map();
-    const restored = Promise.all([restore(), listening]).then(([arriving]) => {
+    const restored = Promise.all([restore(), listening, sessionStoreReady]).then(([arriving]) => {
       arrivals = arriving;
       if (!closed) stopReopen = reopen(arriving, dirKnown, chatsKnown);
     });
@@ -122,6 +129,7 @@
     return () => {
       closed = true;
       stopSettings();
+      stopSessionStore();
       stopAccount();
       stopStops();
       stopStray();
