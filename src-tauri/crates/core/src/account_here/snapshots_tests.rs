@@ -58,6 +58,24 @@ fn until(what: &str, holds: impl Fn() -> bool) {
     panic!("never {what}");
 }
 
+/// Keeps the periodic snapshot worker from starting a pass, once any pass
+/// already running has ended, so a test can drive stream cleanup itself.
+struct HeldWorker<'a>(&'a AccountHere);
+
+fn hold_worker(here: &AccountHere) -> HeldWorker<'_> {
+    until("snapshot worker idle", || {
+        let mut slot = here.inner().slot();
+        !std::mem::replace(&mut slot.snapshots.working, true)
+    });
+    HeldWorker(here)
+}
+
+impl Drop for HeldWorker<'_> {
+    fn drop(&mut self) {
+        self.0.inner().slot().snapshots.working = false;
+    }
+}
+
 fn git(dir: &Path, args: &[&str]) -> String {
     let output = crate::git::command(dir)
         .args(args)
@@ -2121,4 +2139,161 @@ fn an_idle_interrupted_upload_recovers_even_when_its_files_are_unchanged() {
     let (_, recovered) = engine.conversation_checkpoint(&row.token).unwrap().unwrap();
     assert_eq!(recovered.files, failed.files);
     assert_eq!(recovered.parts.len(), 2);
+}
+
+#[test]
+fn cleanup_does_not_delete_a_stream_adopted_after_candidate_selection() {
+    use super::super::conversations::transfer;
+    use crate::account_sync::conversations::Checkpoint;
+    let (w, engine, project) = conversation_world("cleanup-adopted-stream");
+    let held = hold_worker(&w.here);
+    fs::write(w._home.join("session.jsonl"), b"one\n").unwrap();
+    let (uploaded, lease) = transfer(
+        &engine,
+        "conversation-token",
+        &project,
+        "source",
+        &taken_file(&w._home),
+        &mut Checkpoint::default(),
+    )
+    .unwrap();
+    // A scheduler can read the journal before the uploader adopts the stream,
+    // then acquire its stripe only after publication and release of the lease.
+    let candidates: Vec<_> = engine
+        .folder()
+        .peek()
+        .unwrap()
+        .pending_delete_streams
+        .into_iter()
+        .collect();
+    assert!(candidates.contains(&uploaded.stream.unwrap()));
+    assert!(publish_conversation_test(&engine, &project, &uploaded));
+    drop(lease);
+    w.here.inner().execute_snapshot_jobs(
+        &engine,
+        None,
+        SnapshotLimits::default(),
+        Vec::new(),
+        candidates,
+        Vec::new(),
+    );
+    assert!(w.server.state().transcripts[&uploaded.stream.unwrap()]
+        .removed_at
+        .is_none());
+    assert_eq!(w.here.storage().unwrap().used_bytes, uploaded.bytes);
+    assert!(!w.fake.sent().iter().any(|request| request.method
+        == crate::account_signin::http::Method::Delete
+        && request.path() == format!("/v1/transcripts/{}", uploaded.stream.unwrap())));
+    drop(held);
+}
+
+#[test]
+fn cleanup_completion_preserves_a_newer_persisted_delete_backoff() {
+    use super::super::conversations::transfer;
+    use crate::account_api::fake::server::Gate;
+    use crate::account_sync::conversations::Checkpoint;
+    let (w, engine, project) = conversation_world("cleanup-newer-backoff");
+    let held = hold_worker(&w.here);
+    fs::write(w._home.join("session.jsonl"), b"one\n").unwrap();
+    let (uploaded, lease) = transfer(
+        &engine,
+        "conversation-token",
+        &project,
+        "source",
+        &taken_file(&w._home),
+        &mut Checkpoint::default(),
+    )
+    .unwrap();
+    drop(lease);
+    let stream = uploaded.stream.unwrap();
+    let gate = Gate::on(&w.server, move |request| {
+        request.method == crate::account_signin::http::Method::Delete
+            && request.path() == format!("/v1/transcripts/{stream}")
+    });
+    let inner = w.here.inner().clone();
+    let worker_engine = engine.clone();
+    let worker = std::thread::spawn(move || {
+        inner.execute_snapshot_jobs(
+            &worker_engine,
+            None,
+            SnapshotLimits::default(),
+            Vec::new(),
+            vec![stream],
+            Vec::new(),
+        )
+    });
+    gate.reached();
+    let newer = (Some(T0 + 60_000), 3);
+    engine.set_stream_delete_retry(newer).unwrap();
+    gate.release();
+    worker.join().unwrap();
+    assert_eq!(engine.stream_delete_retry().unwrap(), newer);
+    assert!(w.server.state().transcripts[&stream].removed_at.is_some());
+    drop(held);
+}
+
+#[test]
+fn cleanup_does_not_clear_backoff_while_a_locked_stream_is_still_pending() {
+    use super::super::conversations::transfer;
+    use crate::account_sync::conversations::Checkpoint;
+    let (w, engine, project) = conversation_world("cleanup-locked-pending");
+    let held = hold_worker(&w.here);
+    fs::write(w._home.join("session.jsonl"), b"one\n").unwrap();
+    let (uploaded, lease) = transfer(
+        &engine,
+        "conversation-token",
+        &project,
+        "source",
+        &taken_file(&w._home),
+        &mut Checkpoint::default(),
+    )
+    .unwrap();
+    // A different stripe lets one orphan finish while an upload stays leased.
+    let orphan = Id::from([uploaded.stream.unwrap().as_bytes()[0].wrapping_add(1); 16]);
+    engine.add_pending_delete_stream(orphan).unwrap();
+    let retry = (Some(T0), 3);
+    engine.set_stream_delete_retry(retry).unwrap();
+    w.here.inner().execute_snapshot_jobs(
+        &engine,
+        None,
+        SnapshotLimits::default(),
+        Vec::new(),
+        vec![orphan],
+        Vec::new(),
+    );
+    assert!(
+        engine.pending_delete_streams().unwrap().is_empty(),
+        "the remaining entry is locked"
+    );
+    assert!(engine
+        .folder()
+        .peek()
+        .unwrap()
+        .pending_delete_streams
+        .contains(&uploaded.stream.unwrap()));
+    assert_eq!(engine.stream_delete_retry().unwrap(), retry);
+    drop(lease);
+    drop(held);
+}
+
+#[test]
+fn a_queued_delete_does_not_replace_a_running_persisted_backoff() {
+    let (w, engine, _) = conversation_world("queued-delete-backoff");
+    let running = (Some(T0 + 60_000), 3);
+    engine.set_stream_delete_retry(running).unwrap();
+    assert_eq!(
+        engine
+            .start_stream_delete_backoff((Some(T0 + 1_000), 1))
+            .unwrap(),
+        running
+    );
+    assert_eq!(engine.stream_delete_retry().unwrap(), running);
+    engine.set_stream_delete_retry((None, 0)).unwrap();
+    assert_eq!(
+        engine
+            .start_stream_delete_backoff((Some(T0 + 1_000), 1))
+            .unwrap(),
+        (Some(T0 + 1_000), 1)
+    );
+    drop(w);
 }

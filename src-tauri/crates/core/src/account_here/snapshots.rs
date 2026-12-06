@@ -895,15 +895,21 @@ impl Inner {
             }
         }
 
-        // 3. Retry persisted pending deletes of superseded or aborted streams.
+        // 3. Retry persisted pending deletes of superseded or aborted streams,
+        // each only while its upload stripe is held and it is still journaled.
         if !pending_deletes.is_empty() {
             let now = self.time.now();
-            let mut removed_ids = Vec::new();
+            let before = engine.stream_delete_retry().unwrap_or((None, 0));
+            let mut attempted = false;
             let mut first_err: Option<account_api::Error> = None;
             for id in pending_deletes {
+                let Ok(Some(_lease)) = engine.claim_pending_stream_delete(id, now) else {
+                    continue;
+                };
+                attempted = true;
                 match delete_stream_checked(engine.api(), &id) {
                     Ok(()) => {
-                        removed_ids.push(id);
+                        let _ = engine.remove_pending_delete_streams(&[id]);
                         uploaded_any = true;
                     }
                     Err(err) => {
@@ -913,27 +919,21 @@ impl Inner {
                     }
                 }
             }
-            if !removed_ids.is_empty() {
-                let _ = engine.remove_pending_delete_streams(&removed_ids);
-            }
-            let remaining = engine
-                .pending_delete_streams()
-                .map(|ids| !ids.is_empty())
-                .unwrap_or(false);
-            let retry = {
-                let mut slot = self.slot();
-                if !remaining {
-                    slot.snapshots.delete_failures = 0;
-                    slot.snapshots.delete_retry_after = None;
-                } else if let Some(err) = first_err {
-                    schedule_delete_backoff(&mut slot.snapshots, Some(err), now);
+            if attempted {
+                let failed_retry = first_err.map(|err| {
+                    let mut scheduling = Snapshots {
+                        delete_failures: before.1,
+                        ..Snapshots::default()
+                    };
+                    schedule_delete_backoff(&mut scheduling, Some(err), now);
+                    (scheduling.delete_retry_after, scheduling.delete_failures)
+                });
+                if let Ok(retry) = engine.finish_stream_deletes(before, failed_retry) {
+                    let mut slot = self.slot();
+                    slot.snapshots.delete_retry_after = retry.0;
+                    slot.snapshots.delete_failures = retry.1;
                 }
-                (
-                    slot.snapshots.delete_retry_after,
-                    slot.snapshots.delete_failures,
-                )
-            };
-            let _ = engine.set_stream_delete_retry(retry);
+            }
         }
 
         // 4. Build and upload each due checkout snapshot.
@@ -1115,7 +1115,11 @@ impl Inner {
         });
         drop(slot);
         if let Some((engine, retry)) = persist {
-            let _ = engine.set_stream_delete_retry(retry);
+            if let Ok(persisted) = engine.start_stream_delete_backoff(retry) {
+                let mut slot = self.slot();
+                slot.snapshots.delete_retry_after = persisted.0;
+                slot.snapshots.delete_failures = persisted.1;
+            }
         }
     }
 }
