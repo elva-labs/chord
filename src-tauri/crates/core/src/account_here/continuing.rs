@@ -41,7 +41,7 @@ use crate::account_signin::Cancel;
 use crate::account_sync::moving::{Carrying, Claim};
 use crate::account_sync::Engine;
 use crate::carry::{CanPlace, Carried, CarryCtx, Origin, Placed, Platform, Target};
-use crate::continue_work::{self, Destination, Laid, Plan, Reuse, Work};
+use crate::continue_work::{self, Destination, Laid, Plan, Reuse};
 use crate::work_snapshot::LeftOutFile;
 
 /// How much a check weighs on continuing.
@@ -1029,18 +1029,16 @@ impl Run<'_> {
         self.stop_if_cancelled()?;
         self.tell(Step::Files, StepState::Started, None, None);
         let machine = view.machine.clone().unwrap_or_else(|| "elsewhere".into());
-        let plan = if plan.reuse_head_matches(&work) {
-            plan.clone()
-        } else {
-            continue_work::plan(
-                project,
-                plan.into,
-                work_state.branch.as_deref(),
-                work.head.as_deref(),
-                &machine,
-            )
-            .map_err(|e| Stop::Failed(e.to_string()))?
-        };
+        // Planned again over the head the work in the account holds, which
+        // may differ from the one the record named when the checks ran.
+        let plan = continue_work::plan(
+            project,
+            plan.into,
+            work_state.branch.as_deref(),
+            work.head.as_deref(),
+            &machine,
+        )
+        .map_err(|e| Stop::Failed(e.to_string()))?;
         if plan.into == Destination::Checkout && self.inner.busy(&plan.dir) {
             return Err(Stop::Failed(
                 "A session here started a turn in this checkout.".into(),
@@ -1206,17 +1204,6 @@ impl Run<'_> {
     }
 }
 
-impl Plan {
-    /// Whether this plan, read with the work record's tip, still fits the
-    /// tip the snapshot holds.
-    fn reuse_head_matches(&self, work: &Work) -> bool {
-        match &self.reuse {
-            Reuse::Detached => work.head.is_none() || self.branch.is_none(),
-            _ => work.head.is_some(),
-        }
-    }
-}
-
 /// A folder of the system's temporary folder, removed with what is in it.
 struct TempFolder(PathBuf);
 
@@ -1325,7 +1312,11 @@ fn folder_here(
         }
         _ => root_there,
     };
+    // Only plain names are joined onto the checkout here: a part holding a
+    // separator or a drive of this system's could leave it.
+    let plain = |part: &String| !part.contains(['/', '\\', ':']);
     let folder = below(&origin.folder, &checkout_there, platform)
+        .filter(|parts| parts.iter().all(plain))
         .map(|parts| join(checkout, &parts))
         .filter(|at| at.is_dir())
         .unwrap_or_else(|| project_here.clone());

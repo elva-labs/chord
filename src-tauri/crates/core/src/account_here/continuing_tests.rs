@@ -790,7 +790,14 @@ fn a_folder_inside_the_checkout_there_is_the_same_folder_here() {
     assert_eq!(folder, clean(here.join("app")));
 
     // A folder outside the checkout, or one missing here, is the project.
-    for there in ["/u/sam/other", "/u/sam/chord/gone", "/u/sam/chord/../other"] {
+    // So is one whose parts are not plain names here.
+    for there in [
+        "/u/sam/other",
+        "/u/sam/chord/gone",
+        "/u/sam/chord/../other",
+        r"/u/sam/chord/..\..\other",
+        "/u/sam/chord/C:",
+    ] {
         let (_, folder) = folder_here(
             &origin("/u/sam/chord", there, Platform::Linux),
             None,
