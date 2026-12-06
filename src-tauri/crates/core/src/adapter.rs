@@ -2291,10 +2291,12 @@ mod tests {
         let vars = HashMap::new();
         let origin_ctx = CarryCtx {
             account_dir: origin_dir.path(),
+            state_dir: &crate::scratch::Scratch::new("carry-state"),
             vars: &vars,
         };
         let target_ctx = CarryCtx {
             account_dir: target_dir.path(),
+            state_dir: &crate::scratch::Scratch::new("carry-state"),
             vars: &vars,
         };
 

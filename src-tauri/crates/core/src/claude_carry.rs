@@ -9,7 +9,7 @@ use crate::carry::*;
 
 const MAX_FILES: usize = 10_000;
 
-fn handle(conversation: &Conversation) -> Result<(&str, &str, RelativePath), Error> {
+pub(crate) fn handle(conversation: &Conversation) -> Result<(&str, &str, RelativePath), Error> {
     let id = conversation
         .data()
         .get("id")
@@ -65,8 +65,18 @@ impl Carry for ClaudeCode {
             .ok_or_else(|| Error::Unavailable("Claude Code's version could not be read".into()))
     }
 
-    fn can_place(&self, _from: &Version, _here: &Version) -> CanPlace {
-        CanPlace::No("Continuing a conversation here is not available yet".into())
+    /// Claude Code reads the transcripts its older versions wrote, so only a
+    /// conversation from a newer version, or a version that cannot be read,
+    /// warns.
+    fn can_place(&self, from: &Version, here: &Version) -> CanPlace {
+        use crate::version::numbers;
+        match (numbers(&from.release), numbers(&here.release)) {
+            (Some(from), Some(here)) if from <= here => CanPlace::Yes,
+            _ if from.release == here.release => CanPlace::Yes,
+            _ => CanPlace::Warn(format!(
+                "This conversation last ran under Claude Code {from}, and this machine has {here}. Update Claude Code here if it does not resume cleanly."
+            )),
+        }
     }
 
     fn take_out(&self, ctx: &CarryCtx, conversation: &Conversation) -> Result<TakenOut, Error> {
@@ -98,21 +108,17 @@ impl Carry for ClaudeCode {
 
     fn place(
         &self,
-        _ctx: &CarryCtx,
-        _carried: &Carried,
-        _from: &Origin,
-        _to: &Target,
-        _record_receipt: &mut dyn FnMut(&Receipt) -> Result<(), Error>,
+        ctx: &CarryCtx,
+        carried: &Carried,
+        from: &Origin,
+        to: &Target,
+        record_receipt: &mut dyn FnMut(&Receipt) -> Result<(), Error>,
     ) -> Result<Placed, Error> {
-        Err(Error::Unavailable(
-            "Continuing a conversation here is not available yet".into(),
-        ))
+        crate::claude_place::place(ctx, carried, from, to, record_receipt)
     }
 
-    fn unplace(&self, _ctx: &CarryCtx, _receipt: &Receipt) -> Result<(), Error> {
-        Err(Error::Unavailable(
-            "Continuing a conversation here is not available yet".into(),
-        ))
+    fn unplace(&self, ctx: &CarryCtx, receipt: &Receipt) -> Result<(), Error> {
+        crate::claude_place::unplace(ctx, receipt)
     }
 }
 
@@ -212,6 +218,7 @@ mod tests {
         let vars = HashMap::new();
         let ctx = CarryCtx {
             account_dir: &root,
+            state_dir: &crate::scratch::Scratch::new("carry-state"),
             vars: &vars,
         };
         let dir = crate::transcripts::directory_for(&root, Path::new("/repo"));
@@ -242,6 +249,7 @@ mod tests {
         let vars = HashMap::new();
         let ctx = CarryCtx {
             account_dir: &root,
+            state_dir: &crate::scratch::Scratch::new("carry-state"),
             vars: &vars,
         };
         let dir = crate::transcripts::directory_for(&root, Path::new("/repo"));
@@ -275,6 +283,7 @@ mod review_tests {
         let vars = HashMap::new();
         let ctx = CarryCtx {
             account_dir: &root,
+            state_dir: &crate::scratch::Scratch::new("carry-state"),
             vars: &vars,
         };
         let cwd = std::path::PathBuf::from(format!("/repo/{}", "folder".repeat(50)));
@@ -324,6 +333,7 @@ mod review_tests {
         let vars = HashMap::new();
         let ctx = CarryCtx {
             account_dir: &account,
+            state_dir: &crate::scratch::Scratch::new("carry-state"),
             vars: &vars,
         };
         let directory = account
@@ -358,11 +368,23 @@ mod review_tests {
             ClaudeCode
                 .version(&CarryCtx {
                     account_dir: &missing,
+                    state_dir: &crate::scratch::Scratch::new("carry-state"),
                     vars: &vars
                 })
                 .unwrap(),
             Version::new("2.1.0")
         );
         assert!(!missing.exists());
+    }
+
+    #[test]
+    fn only_a_conversation_from_a_newer_or_unreadable_version_warns() {
+        let place =
+            |from: &str, here: &str| ClaudeCode.can_place(&Version::new(from), &Version::new(here));
+        assert_eq!(place("2.1.0", "2.1.0"), CanPlace::Yes);
+        assert_eq!(place("2.0.9", "2.1.0"), CanPlace::Yes);
+        assert_eq!(place("nightly", "nightly"), CanPlace::Yes);
+        assert!(matches!(place("2.1.1", "2.1.0"), CanPlace::Warn(_)));
+        assert!(matches!(place("2.1.x", "2.1.0"), CanPlace::Warn(_)));
     }
 }

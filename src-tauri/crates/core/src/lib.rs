@@ -62,6 +62,7 @@ pub mod carry;
 pub mod chats;
 mod claude_carry;
 pub mod claude_history;
+mod claude_place;
 pub mod claude_stream;
 pub mod client;
 pub mod codex;

@@ -167,6 +167,7 @@ impl Inner {
                         );
                         let ctx = CarryCtx {
                             account_dir: &account_dir,
+                            state_dir: &crate::home::dir(&inner.home),
                             vars,
                         };
                         let source = serde_json::to_string(&(
