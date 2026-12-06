@@ -316,18 +316,41 @@ pub fn read_regular_under(root: &Path, path: &RelativePath) -> Result<Vec<u8>, E
 /// Opens a carried regular file without following links below its root.
 /// The returned handle pins the file even when the harness renames it.
 pub fn open_regular_under(root: &Path, path: &RelativePath) -> Result<std::fs::File, Error> {
-    open_under(root, path, false)
+    Ok(open_under(root, path, false)?.file)
 }
 
-/// Opens a directory inside the carry root without following links.
-pub(crate) fn open_directory_under(
-    root: &Path,
-    path: &RelativePath,
-) -> Result<std::fs::File, Error> {
-    open_under(root, path, true)
+struct Opened {
+    file: std::fs::File,
+    #[cfg(windows)]
+    parents: Vec<std::fs::File>,
 }
 
-fn open_under(root: &Path, path: &RelativePath, directory: bool) -> Result<std::fs::File, Error> {
+/// A directory and the handles that keep its traversal inside the carry root.
+pub(crate) struct Directory {
+    opened: Opened,
+    #[cfg(windows)]
+    path: PathBuf,
+}
+
+pub(crate) fn open_directory_under(root: &Path, path: &RelativePath) -> Result<Directory, Error> {
+    #[cfg(windows)]
+    let root = &dunce::canonicalize(root).map_err(|e| open_error(path, e))?;
+    Ok(Directory {
+        opened: open_under(root, path, true)?,
+        #[cfg(windows)]
+        path: path.join_under(root),
+    })
+}
+
+fn open_error(path: impl fmt::Display, error: std::io::Error) -> Error {
+    if error.kind() == std::io::ErrorKind::NotFound {
+        Error::NotFound(format!("{path} is not available"))
+    } else {
+        Error::io(path, error)
+    }
+}
+
+fn open_under(root: &Path, path: &RelativePath, directory: bool) -> Result<Opened, Error> {
     let invalid = || Error::InvalidPath {
         path: path.to_string(),
         reason: "carried path must be a regular file or directory without links".into(),
@@ -338,9 +361,9 @@ fn open_under(root: &Path, path: &RelativePath, directory: bool) -> Result<std::
         use std::os::unix::fs::OpenOptionsExt;
         let mut current = std::fs::OpenOptions::new()
             .read(true)
-            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .custom_flags(libc::O_DIRECTORY | libc::O_CLOEXEC)
             .open(root)
-            .map_err(|e| Error::io("could not open carry root", e))?;
+            .map_err(|e| open_error("carry root", e))?;
         let mut parts = path.as_str().split('/').peekable();
         while let Some(part) = parts.next() {
             let is_dir = parts.peek().is_some() || directory;
@@ -358,15 +381,15 @@ fn open_under(root: &Path, path: &RelativePath, directory: bool) -> Result<std::
                 if matches!(error.raw_os_error(), Some(libc::ELOOP | libc::ENOTDIR)) {
                     return Err(invalid());
                 }
-                return Err(Error::io(path, error));
+                return Err(open_error(path, error));
             }
             current = unsafe { std::fs::File::from_raw_fd(fd) };
         }
-        let meta = current.metadata().map_err(|e| Error::io(path, e))?;
+        let meta = current.metadata().map_err(|e| open_error(path, e))?;
         if (directory && !meta.is_dir()) || (!directory && !meta.is_file()) {
             return Err(invalid());
         }
-        Ok(current)
+        Ok(Opened { file: current })
     }
     #[cfg(windows)]
     {
@@ -375,17 +398,17 @@ fn open_under(root: &Path, path: &RelativePath, directory: bool) -> Result<std::
         // junction exchange while descendants are opened. Reparse points,
         // including junctions, are opened themselves and refused.
         let mut parents = Vec::new();
-        let mut current = root.to_path_buf();
+        let mut current = dunce::canonicalize(root).map_err(|e| open_error(path, e))?;
         let parts: Vec<_> = path.as_str().split('/').collect();
         for idx in 0..=parts.len() {
             let is_dir = idx < parts.len() || directory;
             let file = std::fs::OpenOptions::new()
                 .read(true)
-                .share_mode(3)
+                .share_mode(if is_dir { 3 } else { 7 })
                 .custom_flags(0x00200000 | 0x02000000)
                 .open(&current)
-                .map_err(|e| Error::io(path, e))?;
-            let meta = file.metadata().map_err(|e| Error::io(path, e))?;
+                .map_err(|e| open_error(path, e))?;
+            let meta = file.metadata().map_err(|e| open_error(path, e))?;
             if meta.file_attributes() & 0x400 != 0
                 || (is_dir && !meta.is_dir())
                 || (!is_dir && !meta.is_file())
@@ -393,7 +416,7 @@ fn open_under(root: &Path, path: &RelativePath, directory: bool) -> Result<std::
                 return Err(invalid());
             }
             if idx == parts.len() {
-                return Ok(file);
+                return Ok(Opened { file, parents });
             }
             parents.push(file);
             current.push(parts[idx]);
@@ -404,6 +427,190 @@ fn open_under(root: &Path, path: &RelativePath, directory: bool) -> Result<std::
     {
         let _ = (root, directory);
         Err(invalid())
+    }
+}
+
+impl Directory {
+    /// Enumerates the pinned directory, refusing links and special files.
+    pub(crate) fn entries(&self, most: usize) -> Result<Vec<(String, bool)>, Error> {
+        let mut entries = Vec::new();
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsRawFd;
+            let fd = unsafe { libc::fcntl(self.opened.file.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0) };
+            if fd < 0 {
+                return Err(Error::io(
+                    "duplicate directory",
+                    std::io::Error::last_os_error(),
+                ));
+            }
+            struct Dir(*mut libc::DIR);
+            impl Drop for Dir {
+                fn drop(&mut self) {
+                    unsafe {
+                        libc::closedir(self.0);
+                    }
+                }
+            }
+            let raw = unsafe { libc::fdopendir(fd) };
+            if raw.is_null() {
+                unsafe {
+                    libc::close(fd);
+                }
+                return Err(Error::io("list directory", std::io::Error::last_os_error()));
+            }
+            let dir = Dir(raw);
+            loop {
+                // readdir's null result distinguishes end from failure by errno.
+                #[cfg(target_os = "macos")]
+                unsafe {
+                    *libc::__error() = 0;
+                }
+                #[cfg(target_os = "linux")]
+                unsafe {
+                    *libc::__errno_location() = 0;
+                }
+                let item = unsafe { libc::readdir(dir.0) };
+                if item.is_null() {
+                    let error = std::io::Error::last_os_error();
+                    if error.raw_os_error().is_some_and(|e| e != 0) {
+                        return Err(Error::io("list directory", error));
+                    }
+                    break;
+                }
+                let name = unsafe { std::ffi::CStr::from_ptr((*item).d_name.as_ptr()) };
+                if name.to_bytes() == b"." || name.to_bytes() == b".." {
+                    continue;
+                }
+                if entries.len() >= most {
+                    return Err(Error::Failed("Too many conversation files".into()));
+                }
+                let mut meta = std::mem::MaybeUninit::<libc::stat>::uninit();
+                if unsafe {
+                    libc::fstatat(
+                        self.opened.file.as_raw_fd(),
+                        name.as_ptr(),
+                        meta.as_mut_ptr(),
+                        libc::AT_SYMLINK_NOFOLLOW,
+                    )
+                } != 0
+                {
+                    return Err(Error::io(
+                        "read directory entry",
+                        std::io::Error::last_os_error(),
+                    ));
+                }
+                let mode = unsafe { meta.assume_init() }.st_mode & libc::S_IFMT;
+                if mode != libc::S_IFDIR && mode != libc::S_IFREG {
+                    return Err(Error::InvalidPath {
+                        path: name.to_string_lossy().into(),
+                        reason: "carried entry is a link or special file".into(),
+                    });
+                }
+                let name = name
+                    .to_str()
+                    .map_err(|_| Error::Failed("Conversation filename is not Unicode".into()))?;
+                RelativePath::new(name)?;
+                entries.push((name.into(), mode == libc::S_IFDIR));
+            }
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            for item in std::fs::read_dir(&self.path).map_err(|e| Error::io("list directory", e))? {
+                if entries.len() >= most {
+                    return Err(Error::Failed("Too many conversation files".into()));
+                }
+                let item = item.map_err(|e| Error::io("read directory entry", e))?;
+                let meta = std::fs::symlink_metadata(item.path())
+                    .map_err(|e| Error::io("read directory entry", e))?;
+                if meta.file_attributes() & 0x400 != 0 || (!meta.is_file() && !meta.is_dir()) {
+                    return Err(Error::InvalidPath {
+                        path: item.path().display().to_string(),
+                        reason: "carried entry is a link or special file".into(),
+                    });
+                }
+                let name = item
+                    .file_name()
+                    .into_string()
+                    .map_err(|_| Error::Failed("Conversation filename is not Unicode".into()))?;
+                RelativePath::new(&name)?;
+                entries.push((name, meta.is_dir()));
+            }
+        }
+        Ok(entries)
+    }
+
+    pub(crate) fn child(&self, name: &str) -> Result<Self, Error> {
+        let path = RelativePath::new(name)?;
+        if name.contains('/') {
+            return Err(Error::InvalidPath {
+                path: name.into(),
+                reason: "expected one directory name".into(),
+            });
+        }
+        #[cfg(unix)]
+        {
+            use std::os::fd::{AsRawFd, FromRawFd};
+            let name = std::ffi::CString::new(path.as_str())
+                .map_err(|_| Error::Failed("invalid directory name".into()))?;
+            let fd = unsafe {
+                libc::openat(
+                    self.opened.file.as_raw_fd(),
+                    name.as_ptr(),
+                    libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                )
+            };
+            if fd < 0 {
+                return Err(open_error(&path, std::io::Error::last_os_error()));
+            }
+            Ok(Self {
+                opened: Opened {
+                    file: unsafe { std::fs::File::from_raw_fd(fd) },
+                },
+            })
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+            let current = self.path.join(path.as_str());
+            let file = std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(3)
+                .custom_flags(0x00200000 | 0x02000000)
+                .open(&current)
+                .map_err(|e| open_error(&path, e))?;
+            let meta = file.metadata().map_err(|e| open_error(&path, e))?;
+            if !meta.is_dir() || meta.file_attributes() & 0x400 != 0 {
+                return Err(Error::InvalidPath {
+                    path: path.to_string(),
+                    reason: "linked directory".into(),
+                });
+            }
+            let mut parents: Vec<_> = self
+                .opened
+                .parents
+                .iter()
+                .map(|f| f.try_clone())
+                .collect::<Result<_, _>>()
+                .map_err(|e| open_error(&path, e))?;
+            parents.push(
+                self.opened
+                    .file
+                    .try_clone()
+                    .map_err(|e| open_error(&path, e))?,
+            );
+            Ok(Self {
+                opened: Opened { file, parents },
+                path: current,
+            })
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            Err(Error::Unavailable(
+                "directory traversal is unavailable".into(),
+            ))
+        }
     }
 }
 
@@ -1320,5 +1527,48 @@ mod tests {
         );
         assert_eq!(record["tool"]["files"][0], "/home/alex/.gitconfig");
         assert_eq!(record["/Users/sam/code/chord"], "keep-key");
+    }
+}
+
+#[cfg(all(test, unix))]
+mod directory_review_tests {
+    use super::*;
+    use crate::scratch::Scratch;
+    #[test]
+    fn enumeration_and_recursion_stay_on_the_pinned_directory_after_a_swap() {
+        let root = Scratch::new("carry-pinned-enumeration");
+        std::fs::create_dir_all(root.join("own/nested")).unwrap();
+        std::fs::write(root.join("own/nested/kept"), b"own").unwrap();
+        std::fs::create_dir(root.join("outside")).unwrap();
+        std::fs::write(root.join("outside/secret"), b"outside").unwrap();
+        let directory = open_directory_under(&root, &RelativePath::new("own").unwrap()).unwrap();
+        std::fs::rename(root.join("own"), root.join("moved")).unwrap();
+        std::os::unix::fs::symlink(root.join("outside"), root.join("own")).unwrap();
+        assert_eq!(
+            directory.entries(10).unwrap(),
+            vec![("nested".into(), true)]
+        );
+        assert_eq!(
+            directory.child("nested").unwrap().entries(10).unwrap(),
+            vec![("kept".into(), false)]
+        );
+        assert!(open_regular_under(&root, &RelativePath::new("own/secret").unwrap()).is_err());
+    }
+}
+
+#[cfg(all(test, windows))]
+mod sharing_review_tests {
+    use super::*;
+    use crate::scratch::Scratch;
+    #[test]
+    fn an_open_transcript_can_be_renamed_by_the_harness() {
+        let root = Scratch::new("carry-leaf-sharing");
+        std::fs::write(root.join("chat.jsonl"), b"{}\n").unwrap();
+        let mut file =
+            open_regular_under(&root, &RelativePath::new("chat.jsonl").unwrap()).unwrap();
+        std::fs::rename(root.join("chat.jsonl"), root.join("old.jsonl")).unwrap();
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes).unwrap();
+        assert_eq!(bytes, b"{}\n");
     }
 }

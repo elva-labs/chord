@@ -9,7 +9,7 @@ use crate::carry::*;
 
 const MAX_FILES: usize = 10_000;
 
-fn handle(conversation: &Conversation) -> Result<(&str, RelativePath), Error> {
+fn handle(conversation: &Conversation) -> Result<(&str, &str, RelativePath), Error> {
     let id = conversation
         .data()
         .get("id")
@@ -25,8 +25,9 @@ fn handle(conversation: &Conversation) -> Result<(&str, RelativePath), Error> {
         || id.len() != 36
         || !id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
         || folder.is_empty()
-        || folder.contains('/')
-        || folder.contains('\\')
+        || !folder
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
     {
         return Err(Error::InvalidPath {
             path: id.into(),
@@ -35,6 +36,7 @@ fn handle(conversation: &Conversation) -> Result<(&str, RelativePath), Error> {
     }
     Ok((
         id,
+        folder,
         RelativePath::new(format!("projects/{folder}/{id}.jsonl"))?,
     ))
 }
@@ -50,11 +52,8 @@ impl Carry for ClaudeCode {
             1,
             json!({"id": session, "folder": crate::transcripts::folder_name(folder)}),
         );
-        let (_, path) = handle(&conversation)?;
-        open_regular_under(ctx.account_dir, &path).map_err(|e| match e {
-            Error::Io(_) => Error::NotFound("Claude Code conversation is not available".into()),
-            other => other,
-        })?;
+        let (_, _, path) = handle(&conversation)?;
+        open_regular_under(ctx.account_dir, &path)?;
         Ok(conversation)
     }
 
@@ -71,17 +70,22 @@ impl Carry for ClaudeCode {
     }
 
     fn take_out(&self, ctx: &CarryCtx, conversation: &Conversation) -> Result<TakenOut, Error> {
-        let (id, primary) = handle(conversation)?;
+        let (id, folder, primary) = handle(conversation)?;
         open_regular_under(ctx.account_dir, &primary)?;
         let mut entries = vec![Entry {
             path: primary,
             growth: Growth::Append,
             content: Content::File,
         }];
-        let folder = conversation.data()["folder"].as_str().unwrap();
         let base = RelativePath::new(format!("projects/{folder}/{id}"))?;
         match std::fs::symlink_metadata(base.join_under(ctx.account_dir)) {
-            Ok(_) => collect(ctx.account_dir, &base, 0, &mut entries, &mut 0)?,
+            Ok(_) => collect(
+                &crate::carry::open_directory_under(ctx.account_dir, &base)?,
+                &base,
+                0,
+                &mut entries,
+                &mut 0,
+            )?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(Error::io("could not list conversation files", e)),
         }
@@ -126,7 +130,7 @@ fn cached_version(binary: &Path, ctx: &CarryCtx) -> Option<Version> {
     static CACHE: OnceLock<Mutex<BTreeMap<std::path::PathBuf, CachedVersion>>> = OnceLock::new();
     let cache = CACHE.get_or_init(Mutex::default);
     let meta = std::fs::metadata(binary).ok()?;
-    let mut held = cache.lock().unwrap_or_else(|e| e.into_inner());
+    let held = cache.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(cached) = held.get(binary).filter(|c| {
         c.modified == meta.modified().ok()
             && c.length == meta.len()
@@ -134,7 +138,15 @@ fn cached_version(binary: &Path, ctx: &CarryCtx) -> Option<Version> {
     }) {
         return cached.version.clone();
     }
-    let version = crate::setup::version_of(binary, ctx.account_dir, ctx.vars).map(Version::new);
+    drop(held);
+    let fallback = std::env::temp_dir();
+    let cwd = if ctx.account_dir.is_dir() {
+        ctx.account_dir
+    } else {
+        &fallback
+    };
+    let version = crate::setup::version_of(binary, cwd, ctx.vars).map(Version::new);
+    let mut held = cache.lock().unwrap_or_else(|e| e.into_inner());
     held.insert(
         binary.to_path_buf(),
         CachedVersion {
@@ -148,7 +160,7 @@ fn cached_version(binary: &Path, ctx: &CarryCtx) -> Option<Version> {
 }
 
 fn collect(
-    root: &Path,
+    directory: &crate::carry::Directory,
     path: &RelativePath,
     depth: usize,
     entries: &mut Vec<Entry>,
@@ -157,24 +169,18 @@ fn collect(
     if depth > 64 || entries.len() >= MAX_FILES {
         return Err(Error::Failed("Too many conversation files".into()));
     }
-    let _directory = crate::carry::open_directory_under(root, path)?;
-    for child in std::fs::read_dir(path.join_under(root)).map_err(|e| Error::io(path, e))? {
+    for (name, is_dir) in directory.entries(MAX_FILES.saturating_sub(*scanned))? {
         *scanned += 1;
-        if *scanned > MAX_FILES {
-            return Err(Error::Failed("Too many conversation files".into()));
-        }
-        let child = child.map_err(|e| Error::io(path, e))?;
-        let name = child
-            .file_name()
-            .into_string()
-            .map_err(|_| Error::Failed("Conversation filename is not Unicode".into()))?;
         let relative = RelativePath::new(format!("{path}/{name}"))?;
-        let meta = std::fs::symlink_metadata(relative.join_under(root))
-            .map_err(|e| Error::io(&relative, e))?;
-        if meta.is_dir() {
-            collect(root, &relative, depth + 1, entries, scanned)?;
+        if is_dir {
+            collect(
+                &directory.child(&name)?,
+                &relative,
+                depth + 1,
+                entries,
+                scanned,
+            )?;
         } else {
-            open_regular_under(root, &relative)?;
             if entries.len() >= MAX_FILES {
                 return Err(Error::Failed("Too many conversation files".into()));
             }
@@ -253,5 +259,110 @@ mod tests {
             .unwrap();
         std::os::unix::fs::symlink(&*root, dir.join(ID)).unwrap();
         assert!(ClaudeCode.take_out(&ctx, &conversation).is_err());
+    }
+}
+
+#[cfg(test)]
+mod review_tests {
+    use super::*;
+    use crate::scratch::Scratch;
+    use std::collections::HashMap;
+    const ID: &str = "00000000-0000-4000-8000-000000000003";
+
+    #[test]
+    fn long_cwd_uses_claudes_folder_name_and_missing_files_are_not_found() {
+        let root = Scratch::new("carry-long-cwd");
+        let vars = HashMap::new();
+        let ctx = CarryCtx {
+            account_dir: &root,
+            vars: &vars,
+        };
+        let cwd = std::path::PathBuf::from(format!("/repo/{}", "folder".repeat(50)));
+        let directory = root
+            .join("projects")
+            .join(crate::transcripts::folder_name(&cwd));
+        std::fs::create_dir_all(&directory).unwrap();
+        let transcript = directory.join(format!("{ID}.jsonl"));
+        std::fs::write(&transcript, b"{}\n").unwrap();
+        let handle = ClaudeCode.conversation(&ctx, ID, &cwd).unwrap();
+        assert_eq!(ClaudeCode.take_out(&ctx, &handle).unwrap().entries.len(), 1);
+        std::fs::remove_file(transcript).unwrap();
+        assert!(matches!(
+            ClaudeCode.take_out(&ctx, &handle),
+            Err(Error::NotFound(_))
+        ));
+        assert!(matches!(
+            ClaudeCode.conversation(&ctx, ID, &cwd),
+            Err(Error::NotFound(_))
+        ));
+        let forged = Conversation::new(1, json!({"id":ID,"folder":"odd.folder"}));
+        assert!(matches!(
+            ClaudeCode.take_out(&ctx, &forged),
+            Err(Error::InvalidPath { .. })
+        ));
+    }
+
+    #[test]
+    fn export_enforces_enumeration_and_depth_bounds() {
+        let root = Scratch::new("carry-enumeration-bounds");
+        std::fs::create_dir(root.join("sub")).unwrap();
+        std::fs::write(root.join("sub/one"), b"x").unwrap();
+        let path = RelativePath::new("sub").unwrap();
+        let directory = crate::carry::open_directory_under(&root, &path).unwrap();
+        assert!(collect(&directory, &path, 65, &mut Vec::new(), &mut 0).is_err());
+        let mut scanned = MAX_FILES;
+        assert!(collect(&directory, &path, 0, &mut Vec::new(), &mut scanned).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn linked_account_root_is_allowed_but_nested_links_are_refused() {
+        let root = Scratch::new("carry-linked-account");
+        std::fs::create_dir(root.join("account")).unwrap();
+        std::os::unix::fs::symlink(root.join("account"), root.join("alias")).unwrap();
+        let account = root.join("alias");
+        let vars = HashMap::new();
+        let ctx = CarryCtx {
+            account_dir: &account,
+            vars: &vars,
+        };
+        let directory = account
+            .join("projects")
+            .join(crate::transcripts::folder_name(Path::new("/repo")));
+        std::fs::create_dir_all(directory.join(ID).join("subagents")).unwrap();
+        std::fs::write(directory.join(format!("{ID}.jsonl")), b"{}\n").unwrap();
+        let handle = ClaudeCode
+            .conversation(&ctx, ID, Path::new("/repo"))
+            .unwrap();
+        assert_eq!(ClaudeCode.take_out(&ctx, &handle).unwrap().entries.len(), 1);
+        std::os::unix::fs::symlink(
+            root.join("account"),
+            directory.join(ID).join("subagents/escape"),
+        )
+        .unwrap();
+        assert!(ClaudeCode.take_out(&ctx, &handle).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn version_does_not_require_an_existing_account_directory() {
+        let root = Scratch::new("carry-version-missing-account");
+        crate::executable::write(
+            root.join("claude"),
+            "#!/bin/sh\nprintf '2.1.0 (Claude Code)\\n'\n",
+        )
+        .unwrap();
+        let vars = HashMap::from([("PATH".into(), root.to_string_lossy().to_string())]);
+        let missing = root.join("missing");
+        assert_eq!(
+            ClaudeCode
+                .version(&CarryCtx {
+                    account_dir: &missing,
+                    vars: &vars
+                })
+                .unwrap(),
+            Version::new("2.1.0")
+        );
+        assert!(!missing.exists());
     }
 }
