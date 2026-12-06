@@ -129,6 +129,7 @@
     activeSession,
     cycle as cycleSession,
     ended as sessionEnded,
+    sessionStoreDisconnected,
     exact,
     followCwd,
     followHistory,
@@ -382,6 +383,7 @@
     // killed one does, and the pane says why.
     core()
       .onRemoteClosed((closed) => {
+        sessionStoreDisconnected(closed.host);
         const prefix = `ssh://${closed.host}#`;
         for (const session of sessions.all) {
           if (session.ptyId?.startsWith(prefix)) {

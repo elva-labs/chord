@@ -78,16 +78,17 @@ can instead run as a process the core speaks to in messages; see
 
 ## What is persisted
 
-The core keeps nothing across restarts but what the harnesses themselves write,
-what the tools need, what plugins are for and the user's settings: the
+The core keeps what the harnesses themselves write, what the tools need,
+what plugins are for, the session store and the user's settings: the
 request log, the record of what is on screen, the plugin sources with their
-clones and which of their plugins are on, and one settings file for the
-machine with the user's own stylesheet beside it, all under the app's
-directory in the user's home. The window remembers the workspace, the
-layout, which sessions were the app's own, which were open, the names it
-knew sessions by, what each session presented, and which words to the user
-were taken, all in the webview's local storage, keyed by the real project path, and a copy
-of the settings to paint its first frame with.
+clones and which of their plugins are on, the session list with kept names
+and session tokens for the machine, and one settings file for the machine
+with the user's own stylesheet beside it, all under the app's directory in
+the user's home. The window remembers the workspace, the layout, which
+sessions were open, what each session presented, and which words to the user
+were taken, all in the webview's local storage, keyed by the real project
+path, along with a copy of the settings and the session store to paint its
+first frame with and fall back to when a core has none.
 [Settings](reference/settings.md#where-they-are-kept) says how the file and that copy relate.
 Hooks the user turns on are written into the project's own harness
 configuration, and only there.

@@ -725,3 +725,32 @@ fn the_accounts_a_migration_reads_are_as_pinned() {
         ]
     );
 }
+
+#[test]
+fn sessions_json_paths_move_with_the_folder() {
+    let home = Scratch::new("migrate-sessions-json");
+    let old_orch = home.join(OLD_DIR).join("orchestrator");
+    let new_orch = home.join(".chord").join("orchestrator");
+    let old_str = old_orch.to_string_lossy().to_string();
+    let new_str = new_orch.to_string_lossy().to_string();
+    write(
+        &home.join(OLD_DIR).join("sessions.json"),
+        &serde_json::json!({
+            "version": 1,
+            "mine": { &old_str: ["s1"] },
+            "names": { "s1": "Run" },
+            "ownNames": [],
+            "placeholderNames": [],
+            "tokens": { "s1": { "token": "tok-1", "project": &old_str } }
+        })
+        .to_string(),
+    );
+
+    test_run(&home, None, &HashMap::new()).unwrap();
+
+    let moved: serde_json::Value =
+        serde_json::from_str(&read(&home.join(".chord").join("sessions.json"))).unwrap();
+    assert_eq!(moved["mine"][&new_str], serde_json::json!(["s1"]));
+    assert!(moved["mine"].get(&old_str).is_none());
+    assert_eq!(moved["tokens"]["s1"]["project"], serde_json::json!(new_str));
+}

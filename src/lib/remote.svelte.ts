@@ -10,6 +10,7 @@
  */
 
 import { core, type RemoteDirs, type RemoteHosts } from "$lib/core";
+import { ensureSessionStore } from "$lib/sessionStore";
 import { openPath } from "$lib/workspace.svelte";
 
 export const SCHEME = "ssh://";
@@ -108,6 +109,7 @@ export async function pair() {
     const opened = await core().remotePair(token);
     remote.token = "";
     remote.target = opened.host;
+    void ensureSessionStore(`${SCHEME}${opened.host}/`);
     await browse("");
   } catch (error) {
     remote.error = String(error);
@@ -128,6 +130,7 @@ export async function connect() {
   try {
     await core().remoteConnect(target);
     remote.target = target;
+    void ensureSessionStore(`${SCHEME}${target}/`);
     await browse("");
   } catch (error) {
     remote.error = String(error);

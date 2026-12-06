@@ -2633,6 +2633,78 @@ export interface StoredSettings {
   settings: Settings;
 }
 
+/** A session's token entry in the core's session store, keyed by conversation id. */
+export interface SessionStoreToken {
+  token: string;
+  project: string;
+  team?: string;
+}
+
+/** The session store contents kept by a core (`sessions.json`). */
+export interface SessionStoreData {
+  version?: number;
+  revision?: number;
+  mine: Record<string, string[]>;
+  names: Record<string, string>;
+  ownNames: string[];
+  placeholderNames: string[];
+  tokens: Record<string, SessionStoreToken>;
+  versions?: Record<string, number>;
+  tokenVersions?: Record<string, number>;
+  tombstones?: Record<string, Record<string, number>>;
+}
+
+/** The core's current state for one conversation id, returned on conflict. */
+export interface SessionStoreConversationEntry {
+  id: string;
+  version: number;
+  tokenVersion?: number;
+  projects: string[];
+  tombstonedIn: string[];
+  name?: string;
+  own: boolean;
+  placeholder: boolean;
+  token?: SessionStoreToken;
+}
+
+/** Answer to `sessionStoreUpdate`. */
+export interface SessionStoreUpdateOutcome {
+  conflict?: boolean;
+  revision: number;
+  data?: SessionStoreData;
+  entry?: SessionStoreConversationEntry;
+  entries?: SessionStoreConversationEntry[];
+}
+
+/** Answer to `sessionStoreGet` and `sessionStoreHandOver`. */
+export interface StoredSessionStore {
+  stored: boolean;
+  unreadable?: boolean;
+  data: SessionStoreData;
+}
+
+/** Event emitted whenever a core updates its session store. */
+export interface SessionStoreChanged {
+  host?: string | null;
+  data: SessionStoreData;
+}
+
+/** One atomic change applied to a core's session store. */
+export type SessionStoreChange =
+  | { op: "adopt"; project: string; id: string }
+  | { op: "disown"; project: string; id: string }
+  | { op: "setName"; id: string; name: string; own?: boolean; placeholder?: boolean }
+  | {
+      op: "setToken";
+      id: string;
+      token: string;
+      project: string;
+      team?: string;
+      /** A startup replay, applied only at the token version it was based on. */
+      guarded?: boolean;
+    }
+  | { op: "removeTokens"; ids: string[] };
+
 /** Words the system said while it checked a password Chord asked for. */
 export interface AccountKeySaid {
   words: string;
@@ -3149,6 +3221,23 @@ export interface Core {
   /** The settings file was there and is gone: the window hands over the
       settings it holds. A core that cannot say leaves it out. */
   onSettingsMissing?(handler: () => void): Promise<() => void>;
+  /** Reads the session store of the core owning `project` (empty string for
+      the local machine, `ssh://host/...` for a remote machine). */
+  sessionStoreGet(project: string): Promise<StoredSessionStore>;
+  /** One-time handover of legacy window storage to the core owning `project`.
+      Creates the file when missing or merges per conversation without
+      re-adding tombstoned rows or overwriting versioned entries. */
+  sessionStoreHandOver(project: string, held: SessionStoreData): Promise<StoredSessionStore>;
+  /** Applies one mutation directly to the session store of the core owning
+      `project` when `baseVersion` still matches, returning a conflict with
+      the conversation's current entry otherwise. */
+  sessionStoreUpdate(
+    project: string,
+    change: SessionStoreChange,
+    baseVersion?: number,
+  ): Promise<SessionStoreUpdateOutcome>;
+  /** The session store changed on a local or remote core. */
+  onSessionStoreChanged(handler: (event: SessionStoreChanged) => void): Promise<() => void>;
   /** The user's own stylesheet on the machine the window runs on. */
   stylesGet(): Promise<UserStyles>;
   /** Writes it, once it passes; rejects with the reason when it does not.
@@ -3833,6 +3922,17 @@ const tauriCore: Core = {
   async onSettingsMissing(handler) {
     return listen("settings_missing", () => handler());
   },
+  sessionStoreGet: (project) =>
+    invoke<StoredSessionStore>("session_store_get", { project }),
+  sessionStoreHandOver: (project, held) =>
+    invoke<StoredSessionStore>("session_store_hand_over", { project, held }),
+  sessionStoreUpdate: (project, change, baseVersion) =>
+    invoke<SessionStoreUpdateOutcome>("session_store_update", { project, change, baseVersion }),
+  async onSessionStoreChanged(handler) {
+    return listen<SessionStoreChanged>("session_store_changed", (event) =>
+      handler(event.payload),
+    );
+  },
   stylesGet: () => invoke<UserStyles>("styles_get"),
   stylesSet: (css) => invoke<UserStyles>("styles_set", { css }),
   async onStylesChanged(handler) {
@@ -4367,6 +4467,18 @@ const detachedCore: Core = {
     throw new Error("no core");
   },
   async onSettingsChanged() {
+    return () => {};
+  },
+  async sessionStoreGet() {
+    throw new Error("no core");
+  },
+  async sessionStoreHandOver() {
+    throw new Error("no core");
+  },
+  async sessionStoreUpdate() {
+    throw new Error("no core");
+  },
+  async onSessionStoreChanged() {
     return () => {};
   },
   async stylesGet() {

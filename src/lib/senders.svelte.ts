@@ -1,6 +1,6 @@
 import { lastSegment } from "$lib/paths";
 import { pluginOfMark } from "$lib/pluginStarts.svelte";
-import { sessions, shownName } from "$lib/sessions.svelte";
+import { conversationOfToken, sessions, shownName } from "$lib/sessions.svelte";
 
 /**
  * Who sent a message to a session, when it was not the user: a session
@@ -115,8 +115,7 @@ export function senderOf(message: { id: string }): Sender | null {
     sessions.all.find((candidate) => candidate.token === from) ??
     sessions.all.find((candidate) => candidate.id === from) ??
     null;
-  const id =
-    row?.id ?? Object.entries(sessions.tokens).find(([, kept]) => kept.token === from)?.[0] ?? null;
+  const id = row?.id ?? conversationOfToken(from);
   // An agent the workbench did not start, by the folder it called from;
   // an earlier version kept the folder bare.
   const folder = outsideFolder(from) ?? (from.startsWith("/") ? from : null);

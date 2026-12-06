@@ -1,0 +1,1569 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type {
+  SessionStoreChange,
+  SessionStoreChanged,
+  SessionStoreConversationEntry,
+  SessionStoreData,
+  SessionStoreUpdateOutcome,
+  StoredSessionStore,
+} from "$lib/core";
+import { hostOf } from "$lib/remote.svelte";
+
+interface MockStored extends SessionStoreData {
+  revision: number;
+  versions: Record<string, number>;
+  tokenVersions?: Record<string, number>;
+  tombstones: Record<string, Record<string, number>>;
+}
+
+const empty = (): MockStored => ({
+  version: 1,
+  revision: 0,
+  mine: {},
+  names: {},
+  ownNames: [],
+  placeholderNames: [],
+  tokens: {},
+  versions: {},
+  tombstones: {},
+});
+
+const state = {
+  byHost: new Map<string | null, MockStored>(),
+  hostAlias: new Map<string, string | null>(),
+  unreadable: new Set<string | null>(),
+  unreachable: new Set<string | null>(),
+  noCore: false,
+  handOverFails: false,
+  handOverFailAfterCommit: false,
+  updateFails: false,
+  updateFailAfterCommit: false,
+  handOvers: [] as { project: string; held: SessionStoreData }[],
+  handOverAttempts: 0,
+  updates: [] as {
+    project: string;
+    change: SessionStoreChange;
+    baseVersion?: number;
+    conflict: boolean;
+  }[],
+  inFlightUpdates: 0,
+  maxConcurrentUpdates: 0,
+  changedListeners: new Set<(event: SessionStoreChanged) => void>(),
+  holdGet: false,
+  releaseGet: null as (() => void) | null,
+  holdHandOver: false,
+  releaseHandOver: null as (() => void) | null,
+  holdUpdate: false,
+  releaseUpdate: null as (() => void) | null,
+  rejectUpdate: null as ((err: Error) => void) | null,
+  holdUpdateReply: false,
+  releaseUpdateReply: null as (() => void) | null,
+  /** Called with each update just before it is applied, to let a test act in between. */
+  beforeUpdate: null as ((change: SessionStoreChange, baseVersion?: number) => void) | null,
+};
+
+function backingHost(host: string | null): string | null {
+  if (host !== null && state.hostAlias.has(host)) return state.hostAlias.get(host)!;
+  return host;
+}
+
+function stripHostPrefix(host: string | null, path: string): string {
+  if (host === null) return path;
+  const prefix = `ssh://${host}`;
+  return path.startsWith(prefix) ? path.slice(prefix.length) : path;
+}
+
+function addHostPrefix(host: string | null, path: string): string {
+  if (host === null) return path;
+  return path.startsWith("ssh://") ? path : `ssh://${host}${path}`;
+}
+
+function toRawData(host: string | null, data: SessionStoreData): SessionStoreData {
+  if (host === null) return structuredClone(data);
+  const mine: Record<string, string[]> = {};
+  for (const [p, ids] of Object.entries(data.mine)) {
+    mine[stripHostPrefix(host, p)] = [...ids];
+  }
+  const tokens: SessionStoreData["tokens"] = {};
+  for (const [id, kept] of Object.entries(data.tokens)) {
+    tokens[id] = { ...kept, project: stripHostPrefix(host, kept.project) };
+  }
+  return { ...structuredClone(data), mine, tokens };
+}
+
+function fromRawData(host: string | null, stored: MockStored): SessionStoreData {
+  const copy = structuredClone(stored);
+  if (host === null) return copy;
+  const mine: Record<string, string[]> = {};
+  for (const [p, ids] of Object.entries(copy.mine)) {
+    mine[addHostPrefix(host, p)] = [...ids];
+  }
+  const tombstones: Record<string, Record<string, number>> = {};
+  for (const [p, map] of Object.entries(copy.tombstones)) {
+    tombstones[addHostPrefix(host, p)] = { ...map };
+  }
+  const tokens: SessionStoreData["tokens"] = {};
+  for (const [id, kept] of Object.entries(copy.tokens)) {
+    tokens[id] = { ...kept, project: addHostPrefix(host, kept.project) };
+  }
+  return { ...copy, mine, tombstones, tokens };
+}
+
+function toRawChange(host: string | null, change: SessionStoreChange): SessionStoreChange {
+  if (host === null) return structuredClone(change);
+  if (change.op === "adopt" || change.op === "disown" || change.op === "setToken") {
+    return { ...change, project: stripHostPrefix(host, change.project) };
+  }
+  return structuredClone(change);
+}
+
+function targetIds(change: SessionStoreChange): string[] {
+  return change.op === "removeTokens" ? change.ids : [change.id];
+}
+
+function entryOf(
+  host: string | null,
+  stored: MockStored,
+  id: string,
+): SessionStoreConversationEntry {
+  const projects = Object.entries(stored.mine)
+    .filter(([, ids]) => ids.includes(id))
+    .map(([p]) => addHostPrefix(host, p));
+  const tombstonedIn = Object.entries(stored.tombstones)
+    .filter(([, ids]) => id in ids)
+    .map(([p]) => addHostPrefix(host, p));
+  const tok = stored.tokens[id];
+  return {
+    id,
+    version: stored.versions[id] ?? 0,
+    tokenVersion: stored.tokenVersions?.[id] ?? 0,
+    projects,
+    tombstonedIn,
+    ...(id in stored.names ? { name: stored.names[id] } : {}),
+    own: stored.ownNames.includes(id),
+    placeholder: stored.placeholderNames.includes(id),
+    ...(tok === undefined ? {} : { token: { ...tok, project: addHostPrefix(host, tok.project) } }),
+  };
+}
+
+function emitChanged(host: string | null, data: SessionStoreData) {
+  const payload: SessionStoreChanged =
+    host === null
+      ? { data: structuredClone(data) }
+      : { host, data: structuredClone(data) };
+  for (const listener of state.changedListeners) listener(payload);
+}
+
+function applyOnHost(
+  host: string | null,
+  project: string,
+  change: SessionStoreChange,
+  baseVersion?: number,
+): SessionStoreUpdateOutcome {
+  const target = backingHost(host);
+  const current = state.byHost.get(target);
+  if (current === undefined) throw new Error("session store not initialized; hand over first");
+
+  const targets = targetIds(change);
+  const tokenVersionOf = (id: string) => current.tokenVersions?.[id] ?? 0;
+  const staleToken =
+    change.op === "setToken" &&
+    baseVersion !== undefined &&
+    tokenVersionOf(change.id) !== baseVersion;
+  const conflicted =
+    change.op === "setToken"
+      ? (current.tokens[change.id] !== undefined &&
+          current.tokens[change.id].token !== change.token) ||
+        (change.guarded === true && staleToken)
+      : baseVersion !== undefined &&
+        targets.some(
+          (id) =>
+            id !== "" &&
+            (change.op === "removeTokens" ? tokenVersionOf(id) : (current.versions[id] ?? 0)) !==
+              baseVersion,
+        );
+  if (conflicted) {
+    state.updates.push({ project, change, baseVersion, conflict: true });
+    const entries = targets.filter((id) => id !== "").map((id) => entryOf(host, current, id));
+    return {
+      conflict: true,
+      revision: current.revision,
+      entry: entries[0],
+      ...(entries.length > 1 ? { entries } : {}),
+    };
+  }
+
+  state.updates.push({ project, change, baseVersion, conflict: false });
+  if (change.op === "setToken" && staleToken && current.tokens[change.id] !== undefined) {
+    return { conflict: false, revision: current.revision, data: fromRawData(host, current) };
+  }
+  const rawChange = toRawChange(host, change);
+  const next: MockStored = {
+    ...structuredClone(current),
+    versions: { ...current.versions },
+    tokenVersions: { ...(current.tokenVersions ?? {}) },
+    tombstones: Object.fromEntries(
+      Object.entries(current.tombstones).map(([p, map]) => [p, { ...map }]),
+    ),
+  };
+  const tokenVersions = next.tokenVersions!;
+
+  let changed = false;
+  if (rawChange.op === "adopt") {
+    let removedTomb = false;
+    if (next.tombstones[rawChange.project]?.[rawChange.id] !== undefined) {
+      delete next.tombstones[rawChange.project][rawChange.id];
+      if (Object.keys(next.tombstones[rawChange.project]).length === 0) {
+        delete next.tombstones[rawChange.project];
+      }
+      removedTomb = true;
+    }
+    const list = next.mine[rawChange.project] ?? [];
+    const added = !list.includes(rawChange.id);
+    if (added) next.mine[rawChange.project] = [...list, rawChange.id];
+    if (added || removedTomb) {
+      next.versions[rawChange.id] = (next.versions[rawChange.id] ?? 0) + 1;
+      changed = true;
+    }
+  } else if (rawChange.op === "disown") {
+    const list = next.mine[rawChange.project] ?? [];
+    const filtered = list.filter((id) => id !== rawChange.id);
+    const tombstoned = next.tombstones[rawChange.project]?.[rawChange.id] !== undefined;
+    if (filtered.length !== list.length || !tombstoned) {
+      if (filtered.length === 0) delete next.mine[rawChange.project];
+      else next.mine[rawChange.project] = filtered;
+      const ver = (next.versions[rawChange.id] ?? 0) + 1;
+      next.versions[rawChange.id] = ver;
+      next.tombstones[rawChange.project] = {
+        ...(next.tombstones[rawChange.project] ?? {}),
+        [rawChange.id]: ver,
+      };
+      changed = true;
+    }
+  } else {
+    const beforeJson = JSON.stringify({
+      mine: next.mine,
+      names: next.names,
+      ownNames: next.ownNames,
+      placeholderNames: next.placeholderNames,
+      tokens: next.tokens,
+    });
+    const applied = applySessionStoreChange(next, rawChange);
+    const afterJson = JSON.stringify({
+      mine: applied.mine,
+      names: applied.names,
+      ownNames: applied.ownNames,
+      placeholderNames: applied.placeholderNames,
+      tokens: applied.tokens,
+    });
+    if (beforeJson !== afterJson) {
+      next.mine = applied.mine;
+      next.names = applied.names;
+      next.ownNames = applied.ownNames;
+      next.placeholderNames = applied.placeholderNames;
+      next.tokens = applied.tokens;
+      const versions =
+        rawChange.op === "setToken" || rawChange.op === "removeTokens" ? tokenVersions : next.versions;
+      for (const id of targets) {
+        if (id !== "") versions[id] = (versions[id] ?? 0) + 1;
+      }
+      changed = true;
+    }
+  }
+
+  if (changed) {
+    next.revision += 1;
+    state.byHost.set(target, next);
+  }
+  return { conflict: false, revision: next.revision, data: fromRawData(host, next) };
+}
+
+vi.mock("$lib/core", () => ({
+  isHeld: () => false,
+  core: () => ({
+    async sessionStoreGet(project: string): Promise<StoredSessionStore> {
+      if (state.noCore) throw new Error("no core");
+      const host = project === "" ? null : hostOf(project);
+      if (state.unreachable.has(host)) throw new Error(`unreachable: ${host}`);
+      const answer = (): StoredSessionStore => {
+        const target = backingHost(host);
+        if (state.unreadable.has(target)) {
+          return { stored: true, unreadable: true, data: fromRawData(host, empty()) };
+        }
+        const found = state.byHost.get(target);
+        if (found === undefined) return { stored: false, data: fromRawData(host, empty()) };
+        return { stored: true, data: fromRawData(host, found) };
+      };
+      if (!state.holdGet) return answer();
+      state.holdGet = false;
+      return new Promise((resolve) => {
+        state.releaseGet = () => resolve(answer());
+      });
+    },
+    async sessionStoreHandOver(
+      project: string,
+      held: SessionStoreData,
+    ): Promise<StoredSessionStore> {
+      if (state.noCore) throw new Error("no core");
+      state.handOverAttempts += 1;
+      const host = project === "" ? null : hostOf(project);
+      if (state.unreachable.has(host)) throw new Error(`unreachable: ${host}`);
+      if (state.handOverFails) throw new Error("disk full");
+      const run = (): StoredSessionStore => {
+        state.handOvers.push({ project, held: structuredClone(held) });
+        const target = backingHost(host);
+        if (state.unreadable.has(target)) {
+          return { stored: true, unreadable: true, data: fromRawData(host, empty()) };
+        }
+        const rawHeld = toRawData(host, held);
+        const existing = state.byHost.get(target);
+        let saved: MockStored;
+        if (existing === undefined) {
+          const versions: Record<string, number> = {};
+          for (const ids of Object.values(rawHeld.mine)) for (const id of ids) versions[id] = 1;
+          for (const id of Object.keys(rawHeld.names)) versions[id] = 1;
+          for (const id of rawHeld.ownNames) versions[id] = 1;
+          for (const id of rawHeld.placeholderNames) versions[id] = 1;
+          const tokenVersions: Record<string, number> = {};
+          for (const id of Object.keys(rawHeld.tokens)) tokenVersions[id] = 1;
+          saved = { ...rawHeld, revision: 1, versions, tokenVersions, tombstones: {} };
+          state.byHost.set(target, saved);
+        } else {
+          const merged = mergeHandOver(existing, rawHeld);
+          const changed = JSON.stringify(merged) !== JSON.stringify(existing);
+          saved = {
+            ...merged,
+            revision: changed ? existing.revision + 1 : existing.revision,
+            versions: { ...(merged.versions ?? {}) },
+            tokenVersions: { ...(merged.tokenVersions ?? {}) },
+            tombstones: Object.fromEntries(
+              Object.entries(existing.tombstones).map(([p, m]) => [p, { ...m }]),
+            ),
+          };
+          if (changed) state.byHost.set(target, saved);
+        }
+        if (state.handOverFailAfterCommit) {
+          state.handOverFailAfterCommit = false;
+          throw new Error("reply lost after handover commit");
+        }
+        return { stored: true, data: fromRawData(host, saved) };
+      };
+      if (!state.holdHandOver) return run();
+      state.holdHandOver = false;
+      return new Promise((resolve, reject) => {
+        state.releaseHandOver = () => {
+          try {
+            resolve(run());
+          } catch (e) {
+            reject(e);
+          }
+        };
+      });
+    },
+    async sessionStoreUpdate(
+      project: string,
+      change: SessionStoreChange,
+      baseVersion?: number,
+    ): Promise<SessionStoreUpdateOutcome> {
+      if (state.noCore) throw new Error("no core");
+      const host = project === "" ? null : hostOf(project);
+      if (state.unreachable.has(host)) throw new Error(`${host ?? "local"} is not connected`);
+      state.beforeUpdate?.(change, baseVersion);
+      if (state.updateFails) throw new Error("disk full");
+      if (state.unreadable.has(backingHost(host))) throw new Error("unreadable");
+      state.inFlightUpdates += 1;
+      if (state.inFlightUpdates > state.maxConcurrentUpdates) {
+        state.maxConcurrentUpdates = state.inFlightUpdates;
+      }
+      const finish = () => {
+        state.inFlightUpdates -= 1;
+      };
+      if (state.holdUpdateReply) {
+        state.holdUpdateReply = false;
+        const computed = applyOnHost(host, project, change, baseVersion);
+        return new Promise((resolve) => {
+          state.releaseUpdateReply = () => {
+            finish();
+            resolve(computed);
+          };
+        });
+      }
+      if (!state.holdUpdate) {
+        try {
+          const outcome = applyOnHost(host, project, change, baseVersion);
+          if (state.updateFailAfterCommit) {
+            state.updateFailAfterCommit = false;
+            throw new Error("reply lost after commit");
+          }
+          return outcome;
+        } finally {
+          finish();
+        }
+      }
+      state.holdUpdate = false;
+      return new Promise((resolve, reject) => {
+        state.releaseUpdate = () => {
+          try {
+            const outcome = applyOnHost(host, project, change, baseVersion);
+            finish();
+            resolve(outcome);
+          } catch (e) {
+            finish();
+            reject(e);
+          }
+        };
+        state.rejectUpdate = (err: Error) => {
+          finish();
+          reject(err);
+        };
+      });
+    },
+    async onSessionStoreChanged(handler: (event: SessionStoreChanged) => void) {
+      if (state.noCore) throw new Error("no core");
+      state.changedListeners.add(handler);
+      return () => {
+        state.changedListeners.delete(handler);
+      };
+    },
+  }),
+}));
+
+import { flash, resetFlash } from "$lib/flash.svelte";
+import {
+  applySessionStoreChange,
+  ensureSessionStoreIfNeeded,
+  lastSessionStoreError,
+  mergeHandOver,
+  sendSessionStoreChange,
+} from "$lib/sessionStore";
+import { resetGoingOn } from "$lib/goingOn.svelte";
+import { nameKeptBy, resetSenders, senderOf, sentBy } from "$lib/senders.svelte";
+import {
+  adopt,
+  conversationOfToken,
+  create,
+  disown,
+  ensureSessionStore,
+  flushSessionStore,
+  followSessionStore,
+  keepToken,
+  loadRemembered,
+  named,
+  namedForNow,
+  renamed,
+  reset,
+  sessionStoreDisconnected,
+  sessions,
+} from "$lib/sessions.svelte";
+
+const LOCAL = "/repo/local";
+const REMOTE = "ssh://lab/srv/api";
+const REMOTE_ALIAS = "ssh://user@lab/srv/api";
+
+beforeEach(() => {
+  localStorage.clear();
+  resetGoingOn();
+  resetSenders();
+  resetFlash();
+  reset();
+  state.byHost.clear();
+  state.hostAlias.clear();
+  state.unreadable.clear();
+  state.unreachable.clear();
+  state.noCore = false;
+  state.handOverFails = false;
+  state.handOverFailAfterCommit = false;
+  state.updateFails = false;
+  state.updateFailAfterCommit = false;
+  state.handOvers = [];
+  state.handOverAttempts = 0;
+  state.updates = [];
+  state.inFlightUpdates = 0;
+  state.maxConcurrentUpdates = 0;
+  state.changedListeners.clear();
+  state.holdGet = false;
+  state.releaseGet = null;
+  state.holdHandOver = false;
+  state.releaseHandOver = null;
+  state.holdUpdate = false;
+  state.releaseUpdate = null;
+  state.rejectUpdate = null;
+  state.holdUpdateReply = false;
+  state.releaseUpdateReply = null;
+  state.beforeUpdate = null;
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+describe("core-backed session store", () => {
+  it("R4-M1: lost reply then newer writer then retry conflicts silently, and handover retry after archive never resurrects", async () => {
+    // Part 1: Handover commits on core, reply lost, another writer archives s1, restart retries handover.
+    localStorage.setItem("chord.mine", JSON.stringify({ [LOCAL]: ["s1"] }));
+    state.handOverFailAfterCommit = true;
+    loadRemembered();
+    const stop1 = await followSessionStore();
+    await flushSessionStore();
+    stop1();
+
+    expect(state.byHost.get(null)?.mine[LOCAL]).toEqual(["s1"]);
+    expect(localStorage.getItem("chord.sessionStoreHandedOver")).toBeNull();
+
+    // Another writer archives s1 (version 1 -> 2, tombstone recorded).
+    applyOnHost(null, "", { op: "disown", project: LOCAL, id: "s1" }, 1);
+    expect(state.byHost.get(null)?.mine[LOCAL]).toBeUndefined();
+    expect(state.byHost.get(null)?.tombstones[LOCAL]?.["s1"]).toBe(2);
+
+    // Restart and retry handover without any receipt: tombstoned s1 stays archived.
+    reset();
+    loadRemembered();
+    const stop2 = await followSessionStore();
+    await flushSessionStore();
+    expect(state.byHost.get(null)?.mine[LOCAL]).toBeUndefined();
+
+    // Part 2: Remote update commits (v1 -> v2), reply lost, writer B updates (v2 -> v3),
+    // live window retries its stale v1 op -> core conflicts, window adopts B silently (no toast).
+    state.byHost.set("lab", {
+      version: 1,
+      revision: 1,
+      mine: { "/srv/api": ["r1"] },
+      names: { r1: "Original" },
+      ownNames: [],
+      placeholderNames: [],
+      tokens: {},
+      versions: { r1: 1 },
+      tombstones: {},
+    });
+    localStorage.setItem("chord.sessionStoreHandedOver", JSON.stringify(["local", "ssh:lab"]));
+    await ensureSessionStore(REMOTE);
+    await flushSessionStore();
+
+    state.updateFailAfterCommit = true;
+    await sendSessionStoreChange(REMOTE, {
+      op: "setName",
+      id: "r1",
+      name: "From A",
+      own: true,
+    });
+    expect(state.byHost.get("lab")?.names["r1"]).toBe("From A");
+    expect(state.byHost.get("lab")?.versions["r1"]).toBe(2);
+
+    // Writer B overwrites r1 on lab (v2 -> v3).
+    applyOnHost("lab", REMOTE, { op: "setName", id: "r1", name: "From B", own: true }, 2);
+    expect(state.byHost.get("lab")?.versions["r1"]).toBe(3);
+
+    // Clear previous network-error toast and trigger retry via reconnect:
+    // retry carries baseVersion 1, conflicts against 3, adopts "From B" with NO toast.
+    resetFlash();
+    sessionStoreDisconnected("lab");
+    await ensureSessionStore(REMOTE);
+    await flushSessionStore();
+
+    expect(state.byHost.get("lab")?.names["r1"]).toBe("From B");
+    expect(sessions.names["r1"]).toBe("From B");
+    expect(flash.text).toBeNull();
+    stop2();
+  });
+
+  it("R4-M2: committed remote edit with lost reply then reload and newer writer conflicts on recovery without reverting", async () => {
+    state.byHost.set("lab", {
+      version: 1,
+      revision: 1,
+      mine: { "/srv/api": ["r1"] },
+      names: { r1: "Original" },
+      ownNames: [],
+      placeholderNames: [],
+      tokens: {},
+      versions: { r1: 1 },
+      tombstones: {},
+    });
+    localStorage.setItem("chord.sessionStoreHandedOver", JSON.stringify(["local", "ssh:lab"]));
+
+    loadRemembered();
+    await ensureSessionStore(REMOTE);
+    await flushSessionStore();
+
+    // Window 1 renames r1 to "From A" (baseVersion 1); core commits (v2), reply is lost.
+    const row = create(REMOTE, "r1", "claude-code", null, null, null, null, null, "integrated");
+    await flushSessionStore();
+    const verBeforeRename = state.byHost.get("lab")!.versions["r1"];
+    state.updateFailAfterCommit = true;
+    renamed(row.key, "From A");
+    await flushSessionStore();
+    expect(state.byHost.get("lab")?.names["r1"]).toBe("From A");
+    expect(state.byHost.get("lab")?.versions["r1"]).toBe(verBeforeRename + 1);
+
+    // Window 1 closes. Writer B commits "From B" (bumping version again).
+    reset();
+    applyOnHost(
+      "lab",
+      REMOTE,
+      { op: "setName", id: "r1", name: "From B", own: true },
+      verBeforeRename + 1,
+    );
+    expect(state.byHost.get("lab")?.names["r1"]).toBe("From B");
+
+    // Window 2 reloads: recovery op is based on baseline version, conflicts against B, drops silently.
+    resetFlash();
+    loadRemembered();
+    await ensureSessionStore(REMOTE);
+    await flushSessionStore();
+
+    expect(state.byHost.get("lab")?.names["r1"]).toBe("From B");
+    expect(sessions.names["r1"]).toBe("From B");
+    expect(flash.text).toBeNull();
+  });
+
+  it("R4-M3: baseline guard protects only the pending conversation so unrelated acknowledged rows are never resurrected after archive and restart", async () => {
+    localStorage.setItem("chord.mine", JSON.stringify({ [LOCAL]: ["s"] }));
+    loadRemembered();
+    const stop1 = await followSessionStore();
+    await flushSessionStore();
+
+    // Window has a failed/unacked adopt("pending").
+    state.updateFails = true;
+    adopt(LOCAL, "pending");
+    await flushSessionStore();
+    expect(state.byHost.get(null)?.mine[LOCAL]).toEqual(["s"]);
+
+    // Another window adopts "learned" and emits its event.
+    const learnedEvent = applyOnHost(null, "", { op: "adopt", project: LOCAL, id: "learned" }, 0);
+    emitChanged(null, learnedEvent.data!);
+    await flushSessionStore();
+
+    // Visible & mirror have ["s", "learned", "pending"]; baseline MUST include "learned" (and NOT "pending").
+    expect(sessions.mine[LOCAL]).toEqual(["s", "learned", "pending"]);
+    const acked = JSON.parse(localStorage.getItem("chord.sessionStoreAcked")!);
+    expect(acked.mine[LOCAL]).toEqual(["s", "learned"]);
+    expect(acked.versions["learned"]).toBe(1);
+    stop1();
+
+    // First window closes; another writer archives "learned" (v1 -> v2, tombstoned).
+    reset();
+    applyOnHost(null, "", { op: "disown", project: LOCAL, id: "learned" }, 1);
+    expect(state.byHost.get(null)?.mine[LOCAL]).toEqual(["s"]);
+
+    // Restart with disk recovered: "pending" recovers, while archived "learned" is NOT resurrected.
+    state.updateFails = false;
+    loadRemembered();
+    const stop2 = await followSessionStore();
+    await flushSessionStore();
+
+    expect(state.byHost.get(null)?.mine[LOCAL]).toEqual(["s", "pending"]);
+    expect(sessions.mine[LOCAL]).toEqual(["s", "pending"]);
+    stop2();
+  });
+
+  it("R4-S1: reconnect ensure requested during an old failing send loads and drains after the old send settles with no concurrent sends", async () => {
+    localStorage.setItem("chord.mine", JSON.stringify({ [REMOTE]: ["r1"] }));
+    loadRemembered();
+    await ensureSessionStore(REMOTE);
+    await flushSessionStore();
+
+    // Start an update on the old connection and hold it in flight.
+    state.holdUpdate = true;
+    adopt(REMOTE, "r-queued");
+    await vi.waitFor(() => expect(state.rejectUpdate).not.toBeNull());
+
+    // Connection drops and a new connection immediately calls ensureSessionStore while old send is still pending.
+    sessionStoreDisconnected("lab");
+    const reconnect = ensureSessionStore(REMOTE);
+
+    // Old send now rejects on the dead connection.
+    state.rejectUpdate!(new Error("old connection closed"));
+    await reconnect;
+    await flushSessionStore();
+
+    // Fresh load ran after old send settled, pending op was delivered, and never two sends at once.
+    expect(state.maxConcurrentUpdates).toBe(1);
+    expect(state.byHost.get("lab")?.mine["/srv/api"]).toEqual(["r1", "r-queued"]);
+    expect(sessions.mine[REMOTE]).toEqual(["r1", "r-queued"]);
+  });
+
+  it("R4-S2: failed local handover surfaces once per episode and retries automatically on next local mutation and backoff", async () => {
+    vi.useFakeTimers();
+    localStorage.setItem("chord.mine", JSON.stringify({ [LOCAL]: ["legacy-1"] }));
+    state.handOverFails = true;
+
+    loadRemembered();
+    const stop = await followSessionStore();
+    await flushSessionStore();
+
+    // Initial failure surfaced once via sayError and scheduled backoff.
+    expect(flash.text).toContain("disk full");
+    expect(state.handOverAttempts).toBe(1);
+
+    // Next local mutation retries handover immediately (still failing) without repeating toast or sending updates.
+    resetFlash();
+    adopt(LOCAL, "local-1");
+    await flushSessionStore();
+    expect(state.handOverAttempts).toBe(2);
+    expect(state.updates).toHaveLength(0);
+    expect(flash.text).toBeNull();
+
+    // Disk recovers; another local mutation automatically retries handover AND drains both local edits without explicit ensure.
+    state.handOverFails = false;
+    adopt(LOCAL, "local-2");
+    await flushSessionStore();
+
+    expect(state.handOvers).toHaveLength(1);
+    expect(state.byHost.get(null)?.mine[LOCAL]).toEqual(["legacy-1", "local-1", "local-2"]);
+    expect(lastSessionStoreError()).toBeNull();
+
+    // Also verify backoff retries local init without any user mutation.
+    stop();
+    reset();
+    resetFlash();
+    localStorage.clear();
+    state.byHost.clear();
+    state.handOvers = [];
+    state.handOverAttempts = 0;
+    localStorage.setItem("chord.mine", JSON.stringify({ [LOCAL]: ["backoff-1"] }));
+    state.handOverFails = true;
+
+    loadRemembered();
+    const stop2 = await followSessionStore();
+    await flushSessionStore();
+    expect(flash.text).toContain("disk full");
+    resetFlash();
+
+    state.handOverFails = false;
+    await vi.advanceTimersByTimeAsync(1100);
+    await flushSessionStore();
+    expect(state.byHost.get(null)?.mine[LOCAL]).toEqual(["backoff-1"]);
+    expect(flash.text).toBeNull();
+    stop2();
+  });
+
+  it("caps backoff at 15s, surfaces error once across repeated retries, and cancels timers on disconnect/reset/success", async () => {
+    vi.useFakeTimers();
+    localStorage.setItem("chord.mine", JSON.stringify({ [REMOTE]: ["r1"] }));
+    loadRemembered();
+    await ensureSessionStore(REMOTE);
+    await flushSessionStore();
+
+    state.updateFails = true;
+    const errorNotifications: string[] = [];
+    const origSet = vi.spyOn(globalThis, "setTimeout");
+    adopt(REMOTE, "r-cap");
+    await flushSessionStore();
+    if (flash.text) errorNotifications.push(flash.text);
+    resetFlash();
+
+    // Advance through 1s, 2s, 4s, 8s, 15s, 15s and check retry delays + zero repeated toasts.
+    const expectedDelays = [1000, 2000, 4000, 8000, 15000, 15000];
+    for (const ms of expectedDelays) {
+      await vi.advanceTimersByTimeAsync(ms);
+      if (flash.text) errorNotifications.push(flash.text);
+    }
+    expect(errorNotifications).toHaveLength(1);
+    const retryDelays = origSet.mock.calls
+      .map(([, delay]) => delay)
+      .filter(
+        (d): d is number =>
+          typeof d === "number" && d >= 1000 && d <= 15000 && d % 1000 === 0,
+      );
+    expect(retryDelays.slice(0, 6)).toEqual(expectedDelays);
+    origSet.mockRestore();
+
+    // Disconnect cancels backoff timers.
+    sessionStoreDisconnected("lab");
+    state.updateFails = false;
+    await vi.advanceTimersByTimeAsync(30000);
+    expect(state.byHost.get("lab")?.mine["/srv/api"]).toEqual(["r1"]);
+
+    // Reconnect delivers the pending op and clears any timer.
+    await ensureSessionStore(REMOTE);
+    await flushSessionStore();
+    expect(state.byHost.get("lab")?.mine["/srv/api"]).toEqual(["r1", "r-cap"]);
+  });
+
+  it("R3-M1: startup recovery op is never overtaken by an ordinary mutation before or after failure", async () => {
+    state.byHost.set("lab", {
+      version: 1,
+      revision: 1,
+      mine: { "/srv/api": ["r1"] },
+      names: { r1: "Remote" },
+      ownNames: [],
+      placeholderNames: [],
+      tokens: {},
+      versions: { r1: 1 },
+      tombstones: {},
+    });
+    localStorage.setItem("chord.sessionStoreHandedOver", JSON.stringify(["local", "ssh:lab"]));
+    localStorage.setItem(
+      "chord.sessionStoreAcked",
+      JSON.stringify({
+        version: 1,
+        mine: { [REMOTE]: ["r1"] },
+        names: { r1: "Remote" },
+        ownNames: [],
+        placeholderNames: [],
+        tokens: {},
+        versions: { r1: 1 },
+      }),
+    );
+    localStorage.setItem("chord.mine", JSON.stringify({ [REMOTE]: ["r1"] }));
+    localStorage.setItem("chord.names", JSON.stringify({ r1: "Remote" }));
+    localStorage.setItem(
+      "chord.tokens",
+      JSON.stringify({ r1: { token: "tok-downgrade", project: REMOTE } }),
+    );
+
+    loadRemembered();
+    adopt(REMOTE, "r2");
+    await flushSessionStore();
+    expect(state.updates).toHaveLength(0);
+
+    await ensureSessionStore(REMOTE);
+    await flushSessionStore();
+
+    expect(state.updates.map((u) => [u.change.op, u.baseVersion])).toEqual([
+      ["setToken", 0],
+      ["adopt", 0],
+    ]);
+    expect(state.byHost.get("lab")?.tokens["r1"]?.token).toBe("tok-downgrade");
+    expect(state.byHost.get("lab")?.mine["/srv/api"]).toEqual(["r1", "r2"]);
+
+    state.updateFails = true;
+    adopt(REMOTE, "r3");
+    await flushSessionStore();
+    adopt(REMOTE, "r4");
+    await flushSessionStore();
+    expect(state.updates).toHaveLength(2);
+
+    state.updateFails = false;
+    await ensureSessionStoreIfNeeded(REMOTE);
+    await flushSessionStore();
+    expect(state.byHost.get("lab")?.mine["/srv/api"]).toEqual(["r1", "r2", "r3", "r4"]);
+  });
+
+  it("R3-M4: two routes to one sessions.json merge distinct legacy slices and apply updates independently", async () => {
+    state.hostAlias.set("user@lab", "lab");
+
+    localStorage.setItem(
+      "chord.mine",
+      JSON.stringify({
+        [REMOTE]: ["from-lab"],
+        [REMOTE_ALIAS]: ["from-user-lab"],
+      }),
+    );
+    localStorage.setItem(
+      "chord.tokens",
+      JSON.stringify({
+        "from-lab": { token: "tok-lab", project: REMOTE },
+        "from-user-lab": { token: "tok-user-lab", project: REMOTE_ALIAS },
+      }),
+    );
+
+    loadRemembered();
+    await ensureSessionStore(REMOTE);
+    await ensureSessionStore(REMOTE_ALIAS);
+    await flushSessionStore();
+
+    expect(state.byHost.get("lab")?.mine["/srv/api"]).toEqual(["from-lab", "from-user-lab"]);
+    expect(state.byHost.get("lab")?.tokens["from-lab"]?.token).toBe("tok-lab");
+    expect(state.byHost.get("lab")?.tokens["from-user-lab"]?.token).toBe("tok-user-lab");
+
+    adopt(REMOTE_ALIAS, "alias-1");
+    adopt(REMOTE_ALIAS, "alias-2");
+    await flushSessionStore();
+    adopt(REMOTE, "lab-1");
+    await flushSessionStore();
+
+    expect(state.byHost.get("lab")?.mine["/srv/api"]).toEqual([
+      "from-lab",
+      "from-user-lab",
+      "alias-1",
+      "alias-2",
+      "lab-1",
+    ]);
+  });
+
+  it("M2: an event after failed initial handover never destroys the unhanded legacy snapshot across restart", async () => {
+    state.byHost.set(null, {
+      version: 1,
+      revision: 1,
+      mine: { [LOCAL]: ["other-1"] },
+      names: { "other-1": "Other" },
+      ownNames: [],
+      placeholderNames: [],
+      tokens: {},
+      versions: { "other-1": 1 },
+      tombstones: {},
+    });
+
+    localStorage.setItem("chord.mine", JSON.stringify({ [LOCAL]: ["legacy-only"] }));
+    localStorage.setItem("chord.names", JSON.stringify({ "legacy-only": "Legacy kept" }));
+    localStorage.setItem(
+      "chord.tokens",
+      JSON.stringify({ "legacy-only": { token: "tok-legacy-only", project: LOCAL } }),
+    );
+
+    state.handOverFails = true;
+    loadRemembered();
+    const stop = await followSessionStore();
+    await flushSessionStore();
+
+    const otherSnapshot: MockStored = {
+      version: 1,
+      revision: 2,
+      mine: { [LOCAL]: ["other-1", "other-2"] },
+      names: { "other-1": "Other", "other-2": "Other 2" },
+      ownNames: [],
+      placeholderNames: [],
+      tokens: {},
+      versions: { "other-1": 1, "other-2": 1 },
+      tombstones: {},
+    };
+    state.byHost.set(null, otherSnapshot);
+    emitChanged(null, fromRawData(null, otherSnapshot));
+    await flushSessionStore();
+
+    expect(sessions.mine[LOCAL]).toEqual(["legacy-only"]);
+    expect(sessions.tokens["legacy-only"]?.token).toBe("tok-legacy-only");
+    expect(JSON.parse(localStorage.getItem("chord.mine")!)[LOCAL]).toEqual(["legacy-only"]);
+    stop();
+
+    reset();
+    state.handOverFails = false;
+    loadRemembered();
+    const stop2 = await followSessionStore();
+    await flushSessionStore();
+    stop2();
+
+    expect(state.byHost.get(null)?.mine[LOCAL]).toEqual(["other-1", "other-2", "legacy-only"]);
+    expect(state.byHost.get(null)?.names["legacy-only"]).toBe("Legacy kept");
+    expect(state.byHost.get(null)?.tokens["legacy-only"]?.token).toBe("tok-legacy-only");
+  });
+
+  it("M5: downgrade diff runs before startup inheritNames writes anything, and inherited names go to core as their own ops", async () => {
+    localStorage.setItem("chord.mine", JSON.stringify({ [LOCAL]: ["parent-1", "to-archive"] }));
+    localStorage.setItem("chord.names", JSON.stringify({ "parent-1": "Parent title" }));
+    localStorage.setItem("chord.ownNames", JSON.stringify(["parent-1"]));
+    loadRemembered();
+    let stop = await followSessionStore();
+    await flushSessionStore();
+    stop();
+    expect(state.handOvers).toHaveLength(1);
+
+    localStorage.setItem("chord.mine", JSON.stringify({ [LOCAL]: ["parent-1", "added-on-old"] }));
+    localStorage.setItem("chord.names", JSON.stringify({ "parent-1": "Parent title" }));
+    localStorage.setItem(
+      "chord.tokens",
+      JSON.stringify({ "added-on-old": { token: "tok-old", project: LOCAL } }),
+    );
+    localStorage.setItem("chord.wentOn", JSON.stringify({ "child-1": "parent-1" }));
+
+    reset();
+    resetGoingOn();
+    loadRemembered();
+    stop = await followSessionStore();
+    await flushSessionStore();
+    stop();
+
+    const stored = state.byHost.get(null)!;
+    expect(stored.mine[LOCAL]).toEqual(["parent-1", "added-on-old"]);
+    expect(stored.tokens["added-on-old"]?.token).toBe("tok-old");
+    expect(stored.names["child-1"]).toBe("Parent title");
+    expect(stored.ownNames).toContain("child-1");
+    expect(
+      state.updates.some(
+        (u) =>
+          u.change.op === "setName" &&
+          u.change.id === "child-1" &&
+          u.change.name === "Parent title",
+      ),
+    ).toBe(true);
+  });
+
+  it("S1: keeps a newer event arriving before an older update reply instead of dropping or reverting it", async () => {
+    localStorage.setItem("chord.mine", JSON.stringify({ [LOCAL]: ["s1"] }));
+    loadRemembered();
+    const stop = await followSessionStore();
+    await flushSessionStore();
+
+    // Pre-apply S1 (rev 2) and hold its reply in flight while Writer B writes S2 (rev 3).
+    state.holdUpdateReply = true;
+    adopt(LOCAL, "from-a");
+    await vi.waitFor(() => expect(state.releaseUpdateReply).not.toBeNull());
+
+    const s2 = applyOnHost(null, "", { op: "adopt", project: LOCAL, id: "from-b" }, 0);
+    expect(s2.revision).toBe(3);
+    emitChanged(null, s2.data!);
+    expect(sessions.mine[LOCAL]).toEqual(["s1", "from-a", "from-b"]);
+
+    // Older S1 reply (revision 2, lacking "from-b") now resolves and must be ignored.
+    state.releaseUpdateReply!();
+    await flushSessionStore();
+
+    expect(sessions.mine[LOCAL]).toEqual(["s1", "from-a", "from-b"]);
+    expect(JSON.parse(localStorage.getItem("chord.mine")!)[LOCAL]).toEqual([
+      "s1",
+      "from-a",
+      "from-b",
+    ]);
+    stop();
+  });
+
+  it("N1: selects the most recent conversation in lineage for a shared token independent of map order", () => {
+    localStorage.setItem("chord.wentOn", JSON.stringify({ "conv-a": "conv-z" }));
+    resetGoingOn();
+    nameKeptBy((id) => sessions.names[id] ?? null);
+
+    sessions.names = { "conv-z": "Older name", "conv-a": "Newer name" };
+    sessions.tokens = {
+      "conv-z": { token: "tok-shared", project: LOCAL },
+      "conv-a": { token: "tok-shared", project: LOCAL },
+    };
+    sentBy("msg-1", "tok-shared");
+    expect(conversationOfToken("tok-shared")).toBe("conv-a");
+    expect(senderOf({ id: "msg-1" })?.name).toBe("Newer name");
+
+    sessions.tokens = {
+      "conv-a": { token: "tok-shared", project: LOCAL },
+      "conv-z": { token: "tok-shared", project: LOCAL },
+    };
+    expect(conversationOfToken("tok-shared")).toBe("conv-a");
+    expect(senderOf({ id: "msg-1" })?.name).toBe("Newer name");
+    nameKeptBy(null);
+  });
+
+  it("N2: coalesces mirror writes on rename without synchronously rewriting unrelated keys", async () => {
+    localStorage.setItem("chord.mine", JSON.stringify({ [LOCAL]: ["s1"] }));
+    loadRemembered();
+    const stop = await followSessionStore();
+    await flushSessionStore();
+
+    const row = create(LOCAL, "s1", "claude-code", null, null, null, null, null, "integrated");
+    await flushSessionStore();
+
+    const setSpy = vi.spyOn(Storage.prototype, "setItem");
+    for (let i = 1; i <= 10; i += 1) {
+      renamed(row.key, `Title ${i}`);
+    }
+    expect(setSpy).not.toHaveBeenCalled();
+
+    await Promise.resolve();
+    const writtenKeys = setSpy.mock.calls.map(([key]) => key);
+    expect(writtenKeys.filter((k) => k === "chord.names")).toHaveLength(1);
+    expect(writtenKeys).not.toContain("chord.mine");
+    expect(writtenKeys).not.toContain("chord.tokens");
+    setSpy.mockRestore();
+
+    await flushSessionStore();
+    expect(state.byHost.get(null)?.names["s1"]).toBe("Title 10");
+    stop();
+  });
+
+  it("keeps offline remote edits in memory and delivers them on reconnect", async () => {
+    localStorage.setItem("chord.mine", JSON.stringify({ [REMOTE]: ["r1"] }));
+    loadRemembered();
+    const stop = await followSessionStore();
+    await ensureSessionStore(REMOTE);
+    await flushSessionStore();
+    expect(state.byHost.get("lab")?.mine["/srv/api"]).toEqual(["r1"]);
+
+    sessionStoreDisconnected("lab");
+    state.unreachable.add("lab");
+    adopt(REMOTE, "r2");
+    disown(REMOTE, "r1");
+    await flushSessionStore();
+
+    expect(state.byHost.get("lab")?.mine["/srv/api"]).toEqual(["r1"]);
+    expect(sessions.mine[REMOTE]).toEqual(["r2"]);
+
+    state.unreachable.delete("lab");
+    await ensureSessionStore(REMOTE);
+    await flushSessionStore();
+
+    expect(state.byHost.get("lab")?.mine["/srv/api"]).toEqual(["r2"]);
+    expect(sessions.mine[REMOTE]).toEqual(["r2"]);
+    expect(localStorage.getItem("chord.sessionStoreOutbox")).toBeNull();
+    stop();
+  });
+
+  it("handles a write racing an in-flight handover for a host with no file yet", async () => {
+    localStorage.setItem("chord.mine", JSON.stringify({ [LOCAL]: ["legacy-1"] }));
+    localStorage.setItem("chord.names", JSON.stringify({ "legacy-1": "Kept" }));
+    state.holdHandOver = true;
+
+    loadRemembered();
+    const following = followSessionStore();
+
+    adopt(LOCAL, "racing-1");
+    expect(sessions.mine[LOCAL]).toEqual(["legacy-1", "racing-1"]);
+
+    await vi.waitFor(() => expect(state.releaseHandOver).not.toBeNull());
+    state.releaseHandOver!();
+    const stop = await following;
+    await flushSessionStore();
+
+    expect(state.byHost.get(null)?.mine[LOCAL]).toEqual(["legacy-1", "racing-1"]);
+    expect(state.byHost.get(null)?.names["legacy-1"]).toBe("Kept");
+    expect(sessions.mine[LOCAL]).toEqual(["legacy-1", "racing-1"]);
+    stop();
+  });
+
+  it("falls back to localStorage when the core is absent or unreadable", async () => {
+    localStorage.setItem("chord.mine", JSON.stringify({ [LOCAL]: ["kept-1"] }));
+    localStorage.setItem("chord.names", JSON.stringify({ "kept-1": "Safe" }));
+    localStorage.setItem(
+      "chord.tokens",
+      JSON.stringify({ "kept-1": { token: "tok-safe", project: LOCAL } }),
+    );
+
+    state.noCore = true;
+    loadRemembered();
+    let stop = await followSessionStore();
+    stop();
+    expect(sessions.mine[LOCAL]).toEqual(["kept-1"]);
+    expect(sessions.names["kept-1"]).toBe("Safe");
+
+    reset();
+    state.noCore = false;
+    state.unreadable.add(null);
+    loadRemembered();
+    stop = await followSessionStore();
+    stop();
+    expect(sessions.mine[LOCAL]).toEqual(["kept-1"]);
+    expect(sessions.names["kept-1"]).toBe("Safe");
+    expect(localStorage.getItem("chord.sessionStoreHandedOver")).toBeNull();
+  });
+
+  it("persists names, tokens, and queues behind an in-flight read when file exists", async () => {
+    localStorage.setItem("chord.sessionStoreHandedOver", JSON.stringify(["local"]));
+    state.byHost.set(null, {
+      version: 1,
+      revision: 1,
+      mine: { [LOCAL]: ["existing"] },
+      names: { existing: "From disk" },
+      ownNames: [],
+      placeholderNames: [],
+      tokens: {},
+      versions: { existing: 1 },
+      tombstones: {},
+    });
+    state.holdGet = true;
+
+    loadRemembered();
+    const following = followSessionStore();
+
+    adopt(LOCAL, "fresh");
+    expect(sessions.mine[LOCAL]).toEqual(["fresh"]);
+
+    await vi.waitFor(() => expect(state.releaseGet).not.toBeNull());
+    state.releaseGet!();
+    const stop = await following;
+    await flushSessionStore();
+
+    expect(sessions.mine[LOCAL]).toEqual(["existing", "fresh"]);
+    expect(sessions.names["existing"]).toBe("From disk");
+
+    const row = create(LOCAL, null, "claude-code", null, null, null, null, null, "integrated");
+    row.id = "fresh";
+    keepToken(row);
+    namedForNow(row.key, "Draft line");
+    named(row.key, "Final title");
+    renamed(row.key, "My title");
+    await flushSessionStore();
+
+    const stored = state.byHost.get(null)!;
+    expect(stored.names["fresh"]).toBe("My title");
+    expect(stored.ownNames).toContain("fresh");
+    expect(stored.placeholderNames).not.toContain("fresh");
+    expect(stored.tokens["fresh"]).toEqual({ token: row.token, project: LOCAL });
+    stop();
+  });
+
+  it("partitions handover and updates per host and never leaks remote lineage names locally", async () => {
+    localStorage.setItem(
+      "chord.mine",
+      JSON.stringify({ [LOCAL]: ["loc-1"], [REMOTE]: ["rem-1"] }),
+    );
+    localStorage.setItem(
+      "chord.names",
+      JSON.stringify({ "loc-1": "Local task", "rem-1": "Remote task" }),
+    );
+    localStorage.setItem("chord.ownNames", JSON.stringify(["rem-1"]));
+    localStorage.setItem(
+      "chord.tokens",
+      JSON.stringify({
+        "loc-1": { token: "tok-loc", project: LOCAL },
+        "rem-1": { token: "tok-rem", project: REMOTE },
+      }),
+    );
+    localStorage.setItem("chord.wentOn", JSON.stringify({ "rem-child": "rem-1" }));
+
+    loadRemembered();
+    const stop = await followSessionStore();
+    await flushSessionStore();
+
+    expect(state.byHost.get(null)).toMatchObject({
+      mine: { [LOCAL]: ["loc-1"] },
+      names: { "loc-1": "Local task" },
+      ownNames: [],
+      tokens: { "loc-1": { token: "tok-loc", project: LOCAL } },
+    });
+    expect(state.byHost.has("lab")).toBe(false);
+
+    await ensureSessionStore(REMOTE);
+    await flushSessionStore();
+    expect(state.byHost.get("lab")?.mine["/srv/api"]).toEqual(["rem-1"]);
+    expect(state.byHost.get("lab")?.names["rem-1"]).toBe("Remote task");
+    expect(state.byHost.get("lab")?.names["rem-child"]).toBe("Remote task");
+    expect(state.byHost.get(null)?.names["rem-child"]).toBeUndefined();
+    stop();
+  });
+
+  it("R5-M1: a later op on a conversation waits for the earlier one and takes its base when sent", async () => {
+    state.byHost.set("lab", {
+      version: 1,
+      revision: 1,
+      mine: { "/srv/api": ["r1"] },
+      names: { r1: "Original" },
+      ownNames: [],
+      placeholderNames: [],
+      tokens: {},
+      versions: { r1: 1 },
+      tombstones: {},
+    });
+    localStorage.setItem("chord.sessionStoreHandedOver", JSON.stringify(["local", "ssh:lab"]));
+    loadRemembered();
+    const stop = await followSessionStore();
+    await ensureSessionStore(REMOTE);
+    await flushSessionStore();
+
+    const sent: [string, number | undefined][] = [];
+    state.beforeUpdate = (change, base) =>
+      sent.push([change.op === "setName" ? change.name : change.op, base]);
+
+    // A1 is in flight when A2 is made: A2 is not sent and has no base yet.
+    state.holdUpdate = true;
+    void sendSessionStoreChange(REMOTE, { op: "setName", id: "r1", name: "A1", own: true });
+    await vi.waitFor(() => expect(state.releaseUpdate).not.toBeNull());
+    void sendSessionStoreChange(REMOTE, { op: "setName", id: "r1", name: "A2", own: true });
+    expect(sent).toEqual([["A1", 1]]);
+
+    // B commits first, so A1 conflicts; A2 is then sent with the version observed from that conflict.
+    applyOnHost("lab", REMOTE, { op: "setName", id: "r1", name: "B", own: true }, 1);
+    state.releaseUpdate!();
+    await flushSessionStore();
+
+    expect(sent).toEqual([
+      ["A1", 1],
+      ["A2", 2],
+    ]);
+    expect(
+      state.updates
+        .filter((u) => u.change.op === "setName" && u.change.name.startsWith("A"))
+        .map((u) => [u.baseVersion, u.conflict]),
+    ).toEqual([
+      [1, true],
+      [2, false],
+    ]);
+    expect(state.maxConcurrentUpdates).toBe(1);
+    expect(state.byHost.get("lab")?.names["r1"]).toBe("A2");
+    expect(sessions.names["r1"]).toBe("A2");
+
+    // A failed head superseded by an event before its retry: the next op still takes its base at send.
+    sent.length = 0;
+    state.updateFails = true;
+    void sendSessionStoreChange(REMOTE, { op: "setName", id: "r1", name: "A3", own: true });
+    await flushSessionStore();
+    void sendSessionStoreChange(REMOTE, { op: "setName", id: "r1", name: "A4", own: true });
+    await flushSessionStore();
+    // A4's send retries the head A3 with its unchanged base; A4 is not sent behind it.
+    expect(sent).toEqual([
+      ["A3", 3],
+      ["A3", 3],
+    ]);
+
+    const c = applyOnHost("lab", REMOTE, { op: "setName", id: "r1", name: "C", own: true }, 3);
+    emitChanged("lab", c.data!);
+    state.updateFails = false;
+    await ensureSessionStoreIfNeeded(REMOTE);
+    await flushSessionStore();
+
+    expect(sent).toEqual([
+      ["A3", 3],
+      ["A3", 3],
+      ["A4", 4],
+    ]);
+    expect(state.byHost.get("lab")?.names["r1"]).toBe("A4");
+    stop();
+  });
+
+  it("R5-M2: an older conflict entry arriving after a newer event changes neither the view nor the baseline", async () => {
+    localStorage.setItem("chord.mine", JSON.stringify({ [LOCAL]: ["s1"] }));
+    localStorage.setItem("chord.names", JSON.stringify({ s1: "Start" }));
+    loadRemembered();
+    const stop = await followSessionStore();
+    await flushSessionStore();
+    expect(state.byHost.get(null)?.versions["s1"]).toBe(1);
+
+    // B commits v2 unseen; A's rename is sent on v1, conflicts, and its reply is held.
+    applyOnHost(null, "", { op: "setName", id: "s1", name: "B", own: true }, 1);
+    state.holdUpdateReply = true;
+    void sendSessionStoreChange(LOCAL, { op: "setName", id: "s1", name: "A", own: true });
+    await vi.waitFor(() => expect(state.releaseUpdateReply).not.toBeNull());
+
+    // C commits v3 and its event arrives first.
+    const c = applyOnHost(null, "", { op: "setName", id: "s1", name: "C", own: true }, 2);
+    emitChanged(null, c.data!);
+    expect(sessions.names["s1"]).toBe("C");
+
+    state.releaseUpdateReply!();
+    await flushSessionStore();
+
+    expect(state.updates.find((u) => u.change.op === "setName" && u.change.name === "A")?.conflict).toBe(
+      true,
+    );
+    expect(sessions.names["s1"]).toBe("C");
+    expect(JSON.parse(localStorage.getItem("chord.names")!)["s1"]).toBe("C");
+    const acked = JSON.parse(localStorage.getItem("chord.sessionStoreAcked")!);
+    expect(acked.names["s1"]).toBe("C");
+    expect(acked.versions["s1"]).toBe(3);
+
+    // The next edit is based on v3 and applies.
+    void sendSessionStoreChange(LOCAL, { op: "setName", id: "s1", name: "D", own: true });
+    await flushSessionStore();
+    expect(state.updates.at(-1)).toMatchObject({ baseVersion: 3, conflict: false });
+    expect(state.byHost.get(null)?.names["s1"]).toBe("D");
+    stop();
+  });
+
+  it("R5-M3: an edit made during handover takes its base from the handover reply", async () => {
+    // An existing file without versions that this window's handover merges into.
+    state.byHost.set(null, {
+      version: 1,
+      revision: 7,
+      mine: {},
+      names: { s: "Core" },
+      ownNames: [],
+      placeholderNames: [],
+      tokens: {},
+      versions: {},
+      tombstones: {},
+    });
+    localStorage.setItem("chord.mine", JSON.stringify({ [LOCAL]: ["s"] }));
+    localStorage.setItem("chord.tokens", JSON.stringify({ s: { token: "tok-s", project: LOCAL } }));
+    state.holdHandOver = true;
+
+    loadRemembered();
+    const following = followSessionStore();
+    void sendSessionStoreChange(LOCAL, { op: "setName", id: "s", name: "Mine", own: true });
+    await vi.waitFor(() => expect(state.releaseHandOver).not.toBeNull());
+    state.releaseHandOver!();
+    const stop = await following;
+    await flushSessionStore();
+
+    // The merge moved s to row v1 and token v1; the rename is based on v1 and applies.
+    expect(state.updates.map((u) => [u.change.op, u.baseVersion, u.conflict])).toEqual([
+      ["setName", 1, false],
+    ]);
+    expect(state.byHost.get(null)?.names["s"]).toBe("Mine");
+    expect(state.byHost.get(null)?.versions["s"]).toBe(2);
+    expect(state.byHost.get(null)?.tokens["s"]?.token).toBe("tok-s");
+    stop();
+
+    // A store that already holds s at v1: the handover leaves it alone, and an edit made
+    // before it is sent on the observed v1 as the user's latest action.
+    reset();
+    localStorage.clear();
+    state.byHost.set(null, {
+      version: 1,
+      revision: 1,
+      mine: { [LOCAL]: ["s"] },
+      names: { s: "B" },
+      ownNames: [],
+      placeholderNames: [],
+      tokens: {},
+      versions: { s: 1 },
+      tombstones: {},
+    });
+    state.updates = [];
+    state.releaseHandOver = null;
+    localStorage.setItem("chord.mine", JSON.stringify({ [LOCAL]: ["s"] }));
+    localStorage.setItem("chord.names", JSON.stringify({ s: "Stale" }));
+    state.holdHandOver = true;
+    loadRemembered();
+    const following2 = followSessionStore();
+    void sendSessionStoreChange(LOCAL, { op: "setName", id: "s", name: "Latest", own: true });
+    await vi.waitFor(() => expect(state.releaseHandOver).not.toBeNull());
+    state.releaseHandOver!();
+    const stop2 = await following2;
+    await flushSessionStore();
+
+    expect(state.updates.map((u) => [u.change.op, u.baseVersion, u.conflict])).toEqual([
+      ["setName", 1, false],
+    ]);
+    expect(state.byHost.get(null)?.names["s"]).toBe("Latest");
+    stop2();
+  });
+
+  it("R5-M4: a token write never conflicts with a rename, and a different kept token is taken for future resumes", async () => {
+    localStorage.setItem("chord.mine", JSON.stringify({ [LOCAL]: ["s", "t"] }));
+    loadRemembered();
+    const stop = await followSessionStore();
+    await flushSessionStore();
+
+    // Another window renames s unseen (row v2); this window then keeps its running token for s.
+    applyOnHost(null, "", { op: "setName", id: "s", name: "Other window", own: true }, 1);
+    const row = create(LOCAL, null, "claude-code", null, null, null, null, null, "integrated");
+    row.id = "s";
+    keepToken(row);
+    await flushSessionStore();
+
+    expect(state.updates.at(-1)).toMatchObject({ conflict: false });
+    expect(state.byHost.get(null)?.tokens["s"]?.token).toBe(row.token);
+    expect(state.byHost.get(null)?.names["s"]).toBe("Other window");
+    expect(sessions.tokens["s"]?.token).toBe(row.token);
+
+    // Another window already bound t to its own token: this window takes it and leaves its row alone.
+    applyOnHost(null, "", { op: "setToken", id: "t", token: "tok-other", project: LOCAL }, 0);
+    const second = create(LOCAL, null, "claude-code", null, null, null, null, null, "integrated");
+    const running = second.token;
+    second.id = "t";
+    keepToken(second);
+    await flushSessionStore();
+
+    expect(state.updates.at(-1)).toMatchObject({ conflict: true });
+    expect(state.byHost.get(null)?.tokens["t"]?.token).toBe("tok-other");
+    expect(sessions.tokens["t"]?.token).toBe("tok-other");
+    expect(second.token).toBe(running);
+    expect(sessions.all.find((r) => r.key === second.key)?.token).toBe(running);
+    expect(flash.text).toBeNull();
+    stop();
+  });
+
+  it("R6-M1: a startup token recovery never restores a binding a newer writer removed", async () => {
+    localStorage.setItem("chord.mine", JSON.stringify({ [LOCAL]: ["s"] }));
+    loadRemembered();
+    const stop = await followSessionStore();
+    await flushSessionStore();
+
+    // The window keeps T for s: the core commits it at token v1 but the reply is lost.
+    const row = create(LOCAL, null, "claude-code", null, null, null, null, null, "integrated");
+    row.id = "s";
+    state.updateFailAfterCommit = true;
+    keepToken(row);
+    await flushSessionStore();
+    expect(state.byHost.get(null)?.tokens["s"]?.token).toBe(row.token);
+    stop();
+    reset();
+
+    // Another installation removes the binding on purpose (token v2).
+    applyOnHost(null, "", { op: "removeTokens", ids: ["s"] }, 1);
+    state.updates = [];
+    resetFlash();
+
+    // On restart the recovery based on v0 is retired and the removal stands.
+    loadRemembered();
+    const stop2 = await followSessionStore();
+    await flushSessionStore();
+
+    expect(state.byHost.get(null)?.tokens["s"]).toBeUndefined();
+    expect(state.byHost.get(null)?.tokenVersions?.["s"]).toBe(2);
+    expect(sessions.tokens["s"]).toBeUndefined();
+    expect(state.updates.filter((u) => u.change.op === "setToken" && !u.conflict)).toEqual([]);
+    expect(flash.text).toBeNull();
+    stop2();
+  });
+
+  it("R6-S1: retrying a same-token binding on a stale version keeps newer team metadata", async () => {
+    localStorage.setItem("chord.mine", JSON.stringify({ [LOCAL]: ["s"] }));
+    loadRemembered();
+    const stop = await followSessionStore();
+    await flushSessionStore();
+
+    // A binds T with no team: committed at token v1, reply lost.
+    const row = create(LOCAL, null, "claude-code", null, null, null, null, null, "integrated");
+    row.id = "s";
+    state.updateFailAfterCommit = true;
+    keepToken(row);
+    await flushSessionStore();
+
+    // B makes T lead a team (token v2), unseen by A.
+    const teamB = { op: "setToken", id: "s", token: row.token, project: LOCAL, team: "team-b" } as const;
+    applyOnHost(null, "", teamB, 1);
+
+    // A's next send retries the original payload on its unchanged base.
+    sendSessionStoreChange(LOCAL, { op: "adopt", project: LOCAL, id: "other" });
+    await flushSessionStore();
+
+    const retry = state.updates.filter((u) => u.change.op === "setToken").at(-1);
+    expect(retry).toMatchObject({ baseVersion: 0, conflict: false });
+    expect(state.byHost.get(null)?.tokens["s"]).toMatchObject({ token: row.token, team: "team-b" });
+    expect(state.byHost.get(null)?.tokenVersions?.["s"]).toBe(2);
+    expect(sessions.tokens["s"]).toMatchObject({ token: row.token, team: "team-b" });
+    stop();
+  });
+
+  it("R6-S2: an id found for two live rows is quarantined and a resume takes neither row's token", async () => {
+    localStorage.setItem("chord.mine", JSON.stringify({ [LOCAL]: ["s", "u"] }));
+    loadRemembered();
+    const stop = await followSessionStore();
+    await flushSessionStore();
+
+    const live = (id: string) => {
+      const made = create(LOCAL, null, "codex", null, null, null, null, null, "integrated");
+      const row = sessions.all.find((r) => r.key === made.key) ?? made;
+      row.id = id;
+      return row;
+    };
+
+    // s: the first row's token is kept, then a second live row is found for s.
+    const first = live("s");
+    keepToken(first);
+    await flushSessionStore();
+    expect(state.byHost.get(null)?.tokens["s"]?.token).toBe(first.token);
+    const second = live("s");
+    keepToken(second);
+    await flushSessionStore();
+
+    expect(state.updates.at(-1)).toMatchObject({
+      change: { op: "removeTokens", ids: ["s"] },
+      baseVersion: 1,
+      conflict: false,
+    });
+    expect(state.byHost.get(null)?.tokens["s"]).toBeUndefined();
+    expect(sessions.tokens["s"]).toBeUndefined();
+
+    // Once the second row stops, the first row's token is still not kept for s.
+    second.status = "exited";
+    const sent = state.updates.length;
+    keepToken(first);
+    await flushSessionStore();
+    expect(state.updates.length).toBe(sent);
+
+    first.status = "exited";
+    const resumed = create(LOCAL, "s", "codex");
+    expect([first.token, second.token]).not.toContain(resumed.token);
+
+    // u: another writer changes u's binding first, so the guarded clear is refused
+    // and its binding comes back, but a resume still takes neither row's token.
+    const third = live("u");
+    keepToken(third);
+    await flushSessionStore();
+    const teamX = { op: "setToken", id: "u", token: third.token, project: LOCAL, team: "x" } as const;
+    applyOnHost(null, "", teamX, 1);
+    const fourth = live("u");
+    keepToken(fourth);
+    await flushSessionStore();
+
+    expect(state.updates.at(-1)).toMatchObject({
+      change: { op: "removeTokens", ids: ["u"] },
+      baseVersion: 1,
+      conflict: true,
+    });
+    expect(sessions.tokens["u"]?.token).toBe(third.token);
+    third.status = "exited";
+    fourth.status = "exited";
+    const resumedU = create(LOCAL, "u", "codex");
+    expect([third.token, fourth.token]).not.toContain(resumedU.token);
+    expect(flash.text).toBeNull();
+    stop();
+  });
+});

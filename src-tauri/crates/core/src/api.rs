@@ -118,6 +118,8 @@ pub struct Core {
     plugins: Option<crate::plugins::Plugins>,
     /// None without a home directory, for the same reason.
     settings: Option<Arc<crate::settings::Store>>,
+    /// The machine's session store, none without a home directory.
+    session_store: Option<Arc<crate::session_store::SessionStore>>,
     /// The Chord account on this machine, none without a home directory.
     #[cfg(all(
         any(target_os = "macos", target_os = "windows", target_os = "linux"),
@@ -391,6 +393,11 @@ impl Core {
         Self::at_home(sink, home_directory())
     }
 
+    #[cfg(test)]
+    pub(crate) fn in_home(sink: Arc<dyn Sink>, home: PathBuf) -> Self {
+        Self::at_home(sink, Some(home))
+    }
+
     /// A core whose home is the one given rather than the user's.
     fn at_home(sink: Arc<dyn Sink>, home: Option<PathBuf>) -> Self {
         Self::at_home_with_registry(sink, home, adapter::Registry::default())
@@ -424,6 +431,12 @@ impl Core {
                 registry.clone(),
             ))
         });
+        let session_store = home.as_deref().map(|home| {
+            Arc::new(crate::session_store::SessionStore::new(
+                home,
+                Arc::clone(&sink),
+            ))
+        });
         #[cfg(all(
             any(target_os = "macos", target_os = "windows", target_os = "linux"),
             not(target_env = "musl")
@@ -448,6 +461,7 @@ impl Core {
             sink,
             plugins,
             settings,
+            session_store,
             #[cfg(all(
                 any(target_os = "macos", target_os = "windows", target_os = "linux"),
                 not(target_env = "musl")
@@ -631,6 +645,39 @@ impl Core {
         self.settings
             .as_ref()
             .ok_or_else(|| "no home directory".to_string())
+    }
+
+    fn session_store(&self) -> Result<&Arc<crate::session_store::SessionStore>, String> {
+        self.session_store
+            .as_ref()
+            .ok_or_else(|| "no home directory".to_string())
+    }
+
+    /// Reads this machine's session store without creating a file.
+    pub fn session_store_get(&self) -> Result<crate::session_store::Stored, String> {
+        self.session_store()?.get()
+    }
+
+    /// One-time handover of the window's legacy session storage. Creates
+    /// `sessions.json` when missing or merges per conversation into an
+    /// existing store without re-adding tombstoned rows or overwriting
+    /// versioned entries.
+    pub fn session_store_hand_over(
+        &self,
+        held: crate::session_store::SessionData,
+    ) -> Result<crate::session_store::Stored, String> {
+        self.session_store()?.hand_over(held)
+    }
+
+    /// Applies one change to this machine's session store when every targeted
+    /// conversation still matches `base_version`, returning a conflict with
+    /// the current entry otherwise.
+    pub fn session_store_update(
+        &self,
+        change: &crate::session_store::Change,
+        base_version: Option<u64>,
+    ) -> Result<crate::session_store::UpdateOutcome, String> {
+        self.session_store()?.update(change, base_version)
     }
 
     /// Whether a switch of the settings is on, as stored, or as by default
@@ -3562,6 +3609,7 @@ mod tests {
             home: Some(home.to_path_buf()),
             plugins: None,
             settings: None,
+            session_store: None,
             #[cfg(all(
                 any(target_os = "macos", target_os = "windows", target_os = "linux"),
                 not(target_env = "musl")

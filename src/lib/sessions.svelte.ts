@@ -4,11 +4,25 @@ import {
   type HarnessId,
   type SessionEnded,
   type SessionEvent,
+  type SessionStoreChange,
+  type SessionStoreData,
   type PastSessions,
   type Settings,
   type Transcript,
   type Workflow,
 } from "$lib/core";
+import {
+  configureSessionStore,
+  ensureSessionStore,
+  ensureSessionStoreIfNeeded,
+  flushSessionStore,
+  followSessionStore,
+  lastSessionStoreError,
+  resetSessionStore,
+  seedFallback,
+  sendSessionStoreChange,
+  sessionStoreDisconnected,
+} from "$lib/sessionStore";
 import { SvelteSet } from "svelte/reactivity";
 import { accountToStart, dirFor, loadPicked, names } from "$lib/accounts.svelte";
 import { loadPickedProfiles } from "$lib/codexProfiles.svelte";
@@ -23,6 +37,7 @@ import {
   workflowOf,
   workflowsKnown,
 } from "$lib/workflows.svelte";
+import { sayError } from "$lib/flash.svelte";
 import { persist } from "$lib/persist";
 import { backstopFor, backstopsOn, compactFigure } from "$lib/compactAt.svelte";
 import { switches } from "$lib/switches.svelte";
@@ -409,6 +424,146 @@ export const sessions = $state({
   pastSessions: "forever" as PastSessions,
 });
 
+export {
+  ensureSessionStore,
+  flushSessionStore,
+  followSessionStore,
+  lastSessionStoreError,
+  sessionStoreDisconnected,
+};
+
+function snapshotSessionStore(): SessionStoreData {
+  return {
+    version: 1,
+    mine: Object.fromEntries(
+      Object.entries(sessions.mine).map(([project, ids]) => [project, [...ids]]),
+    ),
+    names: { ...sessions.names },
+    ownNames: Object.keys(sessions.own),
+    placeholderNames: Object.keys(sessions.placeholders),
+    tokens: Object.fromEntries(
+      Object.entries(sessions.tokens).map(([id, kept]) => [
+        id,
+        kept.team === undefined
+          ? { token: kept.token, project: kept.project }
+          : { token: kept.token, project: kept.project, team: kept.team },
+      ]),
+    ),
+  };
+}
+
+type MirrorKey = "mine" | "names" | "own" | "placeholders" | "tokens";
+const dirtyMirror = new Set<MirrorKey>();
+let mirrorFlushScheduled = false;
+
+function flushSessionStoreMirror() {
+  mirrorFlushScheduled = false;
+  if (dirtyMirror.size === 0) return;
+  const keys = [...dirtyMirror];
+  dirtyMirror.clear();
+  for (const key of keys) {
+    try {
+      switch (key) {
+        case "mine":
+          localStorage.setItem(MINE_KEY, JSON.stringify(sessions.mine));
+          break;
+        case "names":
+          localStorage.setItem(NAMES_KEY, JSON.stringify(sessions.names));
+          break;
+        case "own":
+          localStorage.setItem(OWN_NAMES_KEY, JSON.stringify(Object.keys(sessions.own)));
+          break;
+        case "placeholders":
+          localStorage.setItem(
+            PLACEHOLDERS_KEY,
+            JSON.stringify(Object.keys(sessions.placeholders)),
+          );
+          break;
+        case "tokens":
+          localStorage.setItem(TOKENS_KEY, JSON.stringify(sessions.tokens));
+          break;
+      }
+    } catch {
+      // Non-fatal: the core holds the truth.
+    }
+  }
+}
+
+function scheduleSessionStoreMirror(keys: MirrorKey[]) {
+  for (const key of keys) dirtyMirror.add(key);
+  if (mirrorFlushScheduled) return;
+  mirrorFlushScheduled = true;
+  queueMicrotask(flushSessionStoreMirror);
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("pagehide", flushSessionStoreMirror);
+  window.addEventListener("beforeunload", flushSessionStoreMirror);
+}
+
+function persistSessionStoreChange(project: string, change: SessionStoreChange) {
+  void sendSessionStoreChange(project, change);
+}
+
+configureSessionStore({
+  current: snapshotSessionStore,
+  hostOfId(id) {
+    const project = projectOfConversation(id);
+    return project === null ? null : hostOf(project);
+  },
+  projectOfId: projectOfConversation,
+  flushMirror: flushSessionStoreMirror,
+  onError(message, host) {
+    const where =
+      host === null ? "Could not save sessions" : `Could not save sessions on ${host}`;
+    sayError(`${where}: ${message}`);
+  },
+  apply(next) {
+    const changed: MirrorKey[] = [];
+    const nextMine = Object.fromEntries(
+      Object.entries(next.mine).map(([project, ids]) => [project, [...ids]]),
+    );
+    if (JSON.stringify(sessions.mine) !== JSON.stringify(nextMine)) {
+      sessions.mine = nextMine;
+      changed.push("mine");
+    }
+    const nextNames = { ...next.names };
+    if (JSON.stringify(sessions.names) !== JSON.stringify(nextNames)) {
+      sessions.names = nextNames;
+      changed.push("names");
+    }
+    const own: Record<string, true> = {};
+    for (const id of next.ownNames) own[id] = true;
+    if (JSON.stringify(Object.keys(sessions.own)) !== JSON.stringify(Object.keys(own))) {
+      sessions.own = own;
+      changed.push("own");
+    }
+    const placeholders: Record<string, true> = {};
+    for (const id of next.placeholderNames) placeholders[id] = true;
+    if (
+      JSON.stringify(Object.keys(sessions.placeholders)) !==
+      JSON.stringify(Object.keys(placeholders))
+    ) {
+      sessions.placeholders = placeholders;
+      changed.push("placeholders");
+    }
+    const nextTokens = Object.fromEntries(
+      Object.entries(next.tokens).map(([id, kept]) => [
+        id,
+        kept.team === undefined
+          ? { token: kept.token, project: kept.project }
+          : { token: kept.token, project: kept.project, team: kept.team },
+      ]),
+    );
+    if (JSON.stringify(sessions.tokens) !== JSON.stringify(nextTokens)) {
+      sessions.tokens = nextTokens;
+      changed.push("tokens");
+    }
+    if (changed.length > 0) scheduleSessionStoreMirror(changed);
+    inheritNames(true);
+  },
+});
+
 /** The spans a past session may stay listed for, in the order they are
     offered, with the seconds each stands for. Forever has no limit. */
 export const PAST_SESSIONS: {
@@ -542,6 +697,9 @@ export async function loadHistories(projects: string[]) {
       // A source that could not be read may hold sessions the others do
       // not list, so nothing kept is let go of on this reading.
       const whole = lists.every((source) => source !== null);
+      if (lists.some((source) => source !== null) && group.length > 0 && hostOf(group[0]) !== null) {
+        void ensureSessionStoreIfNeeded(group[0]);
+      }
       group.forEach((project, at) => {
         if (readings.get(project) !== ticket) return;
         // Listed once per id, as the newest: a session resumed from another
@@ -711,11 +869,8 @@ export function isMine(project: string, id: string): boolean {
 export function adopt(project: string, id: string) {
   if (isMine(project, id)) return;
   sessions.mine[project] = [...(sessions.mine[project] ?? []), id];
-  try {
-    localStorage.setItem(MINE_KEY, JSON.stringify(sessions.mine));
-  } catch {
-    // Non-fatal: the split into ours and outside does not survive a restart.
-  }
+  scheduleSessionStoreMirror(["mine"]);
+  persistSessionStoreChange(project, { op: "adopt", project, id });
 }
 
 /** What is remembered between runs: which sessions are ours, and what they
@@ -725,9 +880,12 @@ export function loadRemembered() {
   loadPicked();
   loadPickedProfiles();
   loadPickedAgents();
+  const presence = { any: false, mine: false, names: false, tokens: false };
   try {
     const raw = localStorage.getItem(MINE_KEY);
     if (raw !== null) {
+      presence.any = true;
+      presence.mine = true;
       const stored: unknown = JSON.parse(raw);
       if (typeof stored === "object" && stored !== null) {
         const mine: Record<string, string[]> = {};
@@ -747,6 +905,8 @@ export function loadRemembered() {
   try {
     const raw = localStorage.getItem(NAMES_KEY);
     if (raw !== null) {
+      presence.any = true;
+      presence.names = true;
       const stored: unknown = JSON.parse(raw);
       if (typeof stored === "object" && stored !== null) {
         const names: Record<string, string> = {};
@@ -761,6 +921,7 @@ export function loadRemembered() {
   }
   try {
     const raw = localStorage.getItem(OWN_NAMES_KEY);
+    if (raw !== null) presence.any = true;
     const stored: unknown = raw === null ? null : JSON.parse(raw);
     if (Array.isArray(stored)) {
       const own: Record<string, true> = {};
@@ -772,6 +933,7 @@ export function loadRemembered() {
   }
   try {
     const raw = localStorage.getItem(PLACEHOLDERS_KEY);
+    if (raw !== null) presence.any = true;
     const stored: unknown = raw === null ? null : JSON.parse(raw);
     if (Array.isArray(stored)) {
       const placeholders: Record<string, true> = {};
@@ -781,11 +943,11 @@ export function loadRemembered() {
   } catch {
     // Every kept name is a name, then.
   }
-  inheritNames();
-  loadWaiting();
   try {
     const raw = localStorage.getItem(TOKENS_KEY);
     if (raw !== null) {
+      presence.any = true;
+      presence.tokens = true;
       const stored: unknown = JSON.parse(raw);
       if (typeof stored === "object" && stored !== null) {
         const tokens: Record<string, KeptToken> = {};
@@ -801,6 +963,9 @@ export function loadRemembered() {
   } catch {
     // No token is kept, then: a session resumed is given a new one.
   }
+  seedFallback(snapshotSessionStore(), presence);
+  inheritNames(false, false);
+  loadWaiting();
   try {
     const raw = localStorage.getItem(WORKFLOWS_KEY);
     if (raw !== null) {
@@ -973,7 +1138,12 @@ function pruneKept(project: string) {
   for (const id of workflows) delete sessions.workflows[id];
   for (const id of tokens) delete sessions.tokens[id];
   if (workflows.length > 0) saveKept();
-  if (tokens.length > 0) saveTokens();
+  if (tokens.length > 0) {
+    saveTokens();
+    for (const id of tokens) {
+      persistSessionStoreChange(project, { op: "removeTokens", ids: [id] });
+    }
+  }
   if (callers.length > 0) forgotten(callers, project);
 }
 
@@ -1023,7 +1193,7 @@ function tokenFor(resumedFrom: string | null, project: string): string {
   if (heldLive(resumedFrom)) return crypto.randomUUID();
   const kept = keptToken(resumedFrom);
   if (kept !== null) {
-    if (heldLive(kept)) return crypto.randomUUID();
+    if (heldLive(kept) || quarantined(resumedFrom, kept)) return crypto.randomUUID();
     moving(resumedFrom, kept);
     return kept;
   }
@@ -1032,6 +1202,12 @@ function tokenFor(resumedFrom: string | null, project: string): string {
   const token = crypto.randomUUID();
   sessions.tokens[resumedFrom] = { token, project };
   saveTokens();
+  persistSessionStoreChange(project, {
+    op: "setToken",
+    id: resumedFrom,
+    token,
+    project,
+  });
   moving(resumedFrom, token);
   return token;
 }
@@ -1040,6 +1216,25 @@ function tokenFor(resumedFrom: string | null, project: string): string {
 function keptToken(id: string): string | null {
   const kept = sessions.tokens[id]?.token;
   return kept === undefined || kept === id ? null : kept;
+}
+
+/** Ids found for two live rows at once, each with the tokens of the rows it
+    was found for. None of those tokens is kept for the id or taken up by a
+    resume of it while the window lasts, since the id may be either row's. */
+const ambiguous = new Map<string, Set<string>>();
+
+function quarantined(id: string, token: string): boolean {
+  return ambiguous.get(id)?.has(token) ?? false;
+}
+
+/** Drops the token kept for `id`. The core applies it only at the token
+    version the window last saw, so a newer binding made elsewhere stands. */
+function clearToken(id: string) {
+  const kept = sessions.tokens[id];
+  if (kept === undefined) return;
+  delete sessions.tokens[id];
+  saveTokens();
+  persistSessionStoreChange(kept.project, { op: "removeTokens", ids: [id] });
 }
 
 /** Whether a live row other than this one answers to this token. */
@@ -1067,26 +1262,40 @@ export function renewToken(session: Session) {
  *
  * An id that a live row has already is found for two sessions at once, as
  * two Codex sessions started in one folder close together can be, whose id
- * the window finds by folder and time. Neither row's token is kept for it:
- * the id is kept a token of its own that neither holds, so the session
- * resumed by that id owns nothing either of them started.
+ * the window finds by folder and time. The id is quarantined: what is kept
+ * for it is dropped, neither row's token is kept for it later, and a resume
+ * of it is given a fresh token, so the resumed session owns nothing either
+ * of them started. A drop refused by the core because the binding changed
+ * elsewhere leaves that binding kept, but the quarantine still keeps a
+ * resume off either row's token.
  */
 export function keepToken(session: Session) {
   const id = session.id;
   if (id === null) return;
-  const twice = sessions.all.some(
+  const twins = sessions.all.filter(
     (row) => row.key !== session.key && row.id === id && isLive(row),
   );
-  if (twice) {
-    sessions.tokens[id] = { token: crypto.randomUUID(), project: session.project };
-    saveTokens();
+  if (twins.length > 0) {
+    const tokens = ambiguous.get(id) ?? new Set<string>();
+    for (const row of [session, ...twins]) tokens.add(row.token);
+    ambiguous.set(id, tokens);
+    clearToken(id);
     return;
   }
+  if (quarantined(id, session.token)) return;
   const before = sessions.tokens[id];
   if (before?.token === session.token) {
     if ((before.team ?? null) === session.team) return;
-    sessions.tokens[id] = tokenKept(session);
+    const kept = tokenKept(session);
+    sessions.tokens[id] = kept;
     saveTokens();
+    persistSessionStoreChange(session.project, {
+      op: "setToken",
+      id,
+      token: kept.token,
+      project: kept.project,
+      ...(kept.team === undefined ? {} : { team: kept.team }),
+    });
     return;
   }
   // A run taken up after a reload that was named by its id goes on so
@@ -1097,8 +1306,16 @@ export function keepToken(session: Session) {
   // what is kept under the id is that run's, and goes to the token its
   // next start gives it.
   if (sessions.all.some((row) => row.key !== session.key && row.token === id)) return;
-  sessions.tokens[id] = tokenKept(session);
+  const kept = tokenKept(session);
+  sessions.tokens[id] = kept;
   saveTokens();
+  persistSessionStoreChange(session.project, {
+    op: "setToken",
+    id,
+    token: kept.token,
+    project: kept.project,
+    ...(kept.team === undefined ? {} : { team: kept.team }),
+  });
 }
 
 /** A row's token as it is kept, with the team its run leads. */
@@ -1116,11 +1333,59 @@ function keptTeam(resumedFrom: string | null, token: string): string | null {
 }
 
 function saveTokens() {
+  dirtyMirror.delete("tokens");
   try {
     localStorage.setItem(TOKENS_KEY, JSON.stringify(sessions.tokens));
   } catch {
     // Non-fatal: the session resumed after a restart is given a new token.
   }
+}
+
+/** Chooses a single conversation id among all kept entries sharing `token`,
+    preferring the most recent conversation in its lineage and breaking ties
+    deterministically independent of object insertion order. */
+export function conversationOfToken(token: string): string | null {
+  const candidates: string[] = [];
+  for (const [id, kept] of Object.entries(sessions.tokens)) {
+    if (kept.token === token) candidates.push(id);
+  }
+  if (candidates.length === 0) return null;
+  if (candidates.length === 1) return candidates[0];
+
+  const lineages = new Map<string, string[]>();
+  const ancestors = new Set<string>();
+  for (const id of candidates) {
+    const chain = lineageOf(id);
+    lineages.set(id, chain);
+    for (let i = 0; i < chain.length - 1; i += 1) ancestors.add(chain[i]);
+  }
+  const leaves = candidates.filter((id) => !ancestors.has(id));
+  const pool = leaves.length > 0 ? leaves : candidates;
+
+  const modifiedOf = (id: string): number => {
+    const project = sessions.tokens[id]?.project;
+    if (project !== undefined) {
+      const entry = sessions.history[project]?.find((item) => item.id === id);
+      if (entry !== undefined) return entry.modified;
+    }
+    return -1;
+  };
+  const mineOrderOf = (id: string): number => {
+    const project = sessions.tokens[id]?.project;
+    if (project === undefined) return -1;
+    return (sessions.mine[project] ?? []).indexOf(id);
+  };
+
+  pool.sort((a, b) => {
+    const depthDiff = (lineages.get(b)?.length ?? 0) - (lineages.get(a)?.length ?? 0);
+    if (depthDiff !== 0) return depthDiff;
+    const modDiff = modifiedOf(b) - modifiedOf(a);
+    if (modDiff !== 0) return modDiff;
+    const mineDiff = mineOrderOf(b) - mineOrderOf(a);
+    if (mineDiff !== 0) return mineDiff;
+    return a < b ? -1 : a > b ? 1 : 0;
+  });
+  return pool[0];
 }
 
 /** The row whose tools name it by this token: the live one, where a row
@@ -1144,13 +1409,62 @@ export function runningByToken(token: string | null): Session | null {
   return row !== null && isLive(row) ? row : null;
 }
 
-function rememberName(id: string, name: string) {
-  if (sessions.names[id] === name) return;
-  sessions.names[id] = name;
-  try {
-    localStorage.setItem(NAMES_KEY, JSON.stringify(sessions.names));
-  } catch {
-    // Non-fatal: the name does not survive a restart.
+function directProjectOf(id: string): string | null {
+  const row = sessions.all.find((session) => session.id === id);
+  if (row !== undefined) return row.project;
+  const kept = sessions.tokens[id];
+  if (kept !== undefined) return kept.project;
+  for (const [project, ids] of Object.entries(sessions.mine)) {
+    if (ids.includes(id)) return project;
+  }
+  for (const [project, entries] of Object.entries(sessions.history)) {
+    if (entries.some((entry) => entry.id === id)) return project;
+  }
+  return null;
+}
+
+function projectOfConversation(id: string): string | null {
+  for (const at of lineageOf(id).reverse()) {
+    const project = directProjectOf(at);
+    if (project !== null) return project;
+  }
+  return null;
+}
+
+function saveNameState(
+  id: string,
+  name: string,
+  own: boolean | undefined,
+  placeholder: boolean | undefined,
+  project: string | null,
+  persistToCore = true,
+  writeMirror = true,
+) {
+  const changedKeys: MirrorKey[] = [];
+  if (sessions.names[id] !== name) {
+    sessions.names[id] = name;
+    changedKeys.push("names");
+  }
+  if (own !== undefined && (sessions.own[id] === true) !== own) {
+    if (own) sessions.own[id] = true;
+    else delete sessions.own[id];
+    changedKeys.push("own");
+  }
+  if (placeholder !== undefined && (sessions.placeholders[id] === true) !== placeholder) {
+    if (placeholder) sessions.placeholders[id] = true;
+    else delete sessions.placeholders[id];
+    changedKeys.push("placeholders");
+  }
+  if (changedKeys.length === 0) return;
+  if (writeMirror) scheduleSessionStoreMirror(changedKeys);
+  if (persistToCore && project !== null) {
+    persistSessionStoreChange(project, {
+      op: "setName",
+      id,
+      name,
+      ...(own === undefined ? {} : { own }),
+      ...(placeholder === undefined ? {} : { placeholder }),
+    });
   }
 }
 
@@ -1168,37 +1482,21 @@ function keptName(id: string): { name: string; own: boolean; placeholder: boolea
 
 /** A conversation that went on from another goes by the name the one
     before it had, where none of its own is kept. */
-function inheritNames() {
+function inheritNames(persistToCore = true, writeMirror = persistToCore) {
   for (const id of Object.keys(lineage())) {
     if (sessions.names[id] !== undefined) continue;
     const kept = keptName(id);
     if (kept === null) continue;
-    rememberName(id, kept.name);
-    if (kept.own) rememberOwn(id);
-    if (kept.placeholder) rememberPlaceholder(id, true);
-  }
-}
-
-function rememberOwn(id: string) {
-  if (sessions.own[id]) return;
-  sessions.own[id] = true;
-  try {
-    localStorage.setItem(OWN_NAMES_KEY, JSON.stringify(Object.keys(sessions.own)));
-  } catch {
-    // Non-fatal: a later automatic title may replace the name after a restart.
-  }
-}
-
-/** Keeps, or forgets, that a session's kept name is only a line of its
-    first message. */
-function rememberPlaceholder(id: string, placeholder: boolean) {
-  if ((sessions.placeholders[id] === true) === placeholder) return;
-  if (placeholder) sessions.placeholders[id] = true;
-  else delete sessions.placeholders[id];
-  try {
-    localStorage.setItem(PLACEHOLDERS_KEY, JSON.stringify(Object.keys(sessions.placeholders)));
-  } catch {
-    // Non-fatal: after a restart the line stays the name.
+    const project = projectOfConversation(id);
+    saveNameState(
+      id,
+      kept.name,
+      kept.own ? true : undefined,
+      kept.placeholder ? true : undefined,
+      project,
+      persistToCore && project !== null,
+      writeMirror,
+    );
   }
 }
 
@@ -1770,9 +2068,13 @@ export function keepName(session: Session) {
   if (session.id === null) return;
   const name = session.title ?? givenName(session);
   if (name === null || name.trim() === "" || reservedName(name)) return;
-  rememberName(session.id, name);
-  if (session.ownTitle && session.title === name) rememberOwn(session.id);
-  rememberPlaceholder(session.id, session.placeholder && session.title === name);
+  saveNameState(
+    session.id,
+    name,
+    session.ownTitle && session.title === name ? true : undefined,
+    session.placeholder && session.title === name,
+    session.project,
+  );
 }
 
 /** The agent's index calls the session this. Taken as it is, unlike a
@@ -1783,8 +2085,7 @@ export function named(key: string, title: string) {
   session.title = title;
   session.placeholder = false;
   if (session.id === null) return;
-  rememberName(session.id, title);
-  rememberPlaceholder(session.id, false);
+  saveNameState(session.id, title, undefined, false, session.project);
 }
 
 /** Names a conversation after a line of the first message the user sent
@@ -1792,9 +2093,9 @@ export function named(key: string, title: string) {
 export function namedForNow(key: string, title: string) {
   const session = byKey(key);
   if (session === null || title === "") return;
-  named(key, title);
+  session.title = title;
   session.placeholder = true;
-  if (session.id !== null) rememberPlaceholder(session.id, true);
+  if (session.id !== null) saveNameState(session.id, title, undefined, true, session.project);
 }
 
 /** The agent named its conversation. The row takes the name once, in
@@ -1823,13 +2124,8 @@ export function renamed(key: string, title: string) {
   if (session === null || name === "" || reservedName(name) || nameTaken(name, key)) return;
   session.ownTitle = true;
   session.placeholder = false;
-  if (session.id !== null) {
-    rememberOwn(session.id);
-    rememberPlaceholder(session.id, false);
-  }
-  if (session.title === name) return;
   session.title = name;
-  if (session.id !== null) rememberName(session.id, name);
+  if (session.id !== null) saveNameState(session.id, name, true, false, session.project);
 }
 
 /** The agent set the terminal title: that is what the session is called,
@@ -1840,7 +2136,7 @@ export function titled(key: string, raw: string) {
   if (session === null || session.ownTitle) return;
   session.title = sessionTitle(raw);
   if (session.title !== null && session.id !== null)
-    rememberName(session.id, session.title);
+    saveNameState(session.id, session.title, undefined, undefined, session.project);
 }
 
 /**
@@ -2235,6 +2531,7 @@ export function leaveRun(session: Session) {
   if (sessions.tokens[id] !== undefined) {
     delete sessions.tokens[id];
     saveTokens();
+    persistSessionStoreChange(session.project, { op: "removeTokens", ids: [id] });
   }
   if (sessions.workflows[id] !== undefined) {
     delete sessions.workflows[id];
@@ -2880,11 +3177,8 @@ export function disown(project: string, id: string) {
   sessions.mine[project] = (sessions.mine[project] ?? []).filter(
     (mine) => mine !== id,
   );
-  try {
-    localStorage.setItem(MINE_KEY, JSON.stringify(sessions.mine));
-  } catch {
-    // Non-fatal: the split into ours and outside does not survive a restart.
-  }
+  scheduleSessionStoreMirror(["mine"]);
+  persistSessionStoreChange(project, { op: "disown", project, id });
 }
 
 /** Who hears that a session, or a project with `project:` before its
@@ -4219,6 +4513,7 @@ export function nextNeedingYou(): Session | null {
 
 /** Test seam: the counter is module state and rows outlive a component. */
 export function reset() {
+  ambiguous.clear();
   pendingActivity.clear();
   reopening.clear();
   quietly.clear();
@@ -4251,6 +4546,7 @@ export function reset() {
   stopHistoryClock();
   watched = () => [];
   loading.clear();
+  flushSessionStoreMirror();
   sessions.mine = {};
   sessions.names = {};
   sessions.own = {};
@@ -4262,5 +4558,6 @@ export function reset() {
   sessions.pastSessions = "forever";
   counter = 0;
   ordinals = {};
+  resetSessionStore();
   resetExits();
 }

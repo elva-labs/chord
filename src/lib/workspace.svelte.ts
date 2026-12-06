@@ -10,6 +10,7 @@ import {
   activeSession,
   byKey,
   closeProject,
+  ensureSessionStore,
   ownerGone,
   create,
   select,
@@ -145,6 +146,7 @@ export async function openPath(path: string): Promise<boolean> {
     const info = await core().projectInfo(path);
     if (isOrchestratorFolder(info.path)) return showFolder(info.path);
     if (isChatsFolder(info.path)) return showChats(info.path);
+    if (info.path.startsWith("ssh://")) await ensureSessionStore(info.path);
     if (!isOpen(info.path)) workspace.open.push(info);
     bringForward(info.path);
     return true;
@@ -580,9 +582,13 @@ export async function restore(): Promise<Map<string, Promise<void>>> {
   };
 
   for (const entry of asked.filter((entry) => remote(entry.path))) {
-    const arrived = entry.info.then((info) => {
+    const arrived = entry.info.then(async (info) => {
       if (restores !== mine) return;
-      if (info !== null) insert(info);
+      if (info !== null) {
+        await ensureSessionStore(info.path);
+        if (restores !== mine) return;
+        insert(info);
+      }
       state.pending.delete(entry.path);
       front();
       save();
