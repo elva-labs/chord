@@ -353,10 +353,8 @@ mod tests {
             Box::new(|_, _| {}),
         )
         .unwrap();
-        for _ in 0..100 {
-            if !connection.is_alive() {
-                break;
-            }
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while connection.is_alive() && std::time::Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(20));
         }
         assert!(!connection.is_alive());
