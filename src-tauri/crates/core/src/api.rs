@@ -258,6 +258,11 @@ struct Overheard {
     plugins: crate::plugins::Plugins,
     /// The shell commands integrated sessions are running.
     commands: Mutex<Followed>,
+    #[cfg(all(
+        any(target_os = "macos", target_os = "windows", target_os = "linux"),
+        not(target_env = "musl")
+    ))]
+    tree_watcher: Arc<std::sync::OnceLock<crate::account_here::TreeWatcher>>,
 }
 
 /// How many shell commands of integrated sessions are followed at once. A
@@ -319,6 +324,13 @@ impl Sink for Overheard {
             watch::GIT_CHANGED => {
                 if let Some(root) = payload.as_str() {
                     self.plugins.tree_moved(root);
+                    #[cfg(all(
+                        any(target_os = "macos", target_os = "windows", target_os = "linux"),
+                        not(target_env = "musl")
+                    ))]
+                    if let Some(watcher) = self.tree_watcher.get() {
+                        watcher.tree_moved(Path::new(root));
+                    }
                 }
             }
             SESSION_IDENTIFIED => {
@@ -416,11 +428,22 @@ impl Core {
         let plugins = home
             .as_deref()
             .map(|home| crate::plugins::Plugins::new(home, Arc::clone(&sink)));
+        #[cfg(all(
+            any(target_os = "macos", target_os = "windows", target_os = "linux"),
+            not(target_env = "musl")
+        ))]
+        let tree_watcher: Arc<std::sync::OnceLock<crate::account_here::TreeWatcher>> =
+            Arc::new(std::sync::OnceLock::new());
         let sink: Arc<dyn Sink> = match plugins.clone() {
             Some(plugins) => Arc::new(Overheard {
                 inner: sink,
                 plugins,
                 commands: Mutex::new(HashMap::new()),
+                #[cfg(all(
+                    any(target_os = "macos", target_os = "windows", target_os = "linux"),
+                    not(target_env = "musl")
+                ))]
+                tree_watcher: Arc::clone(&tree_watcher),
             }),
             None => sink,
         };
@@ -445,12 +468,14 @@ impl Core {
             .as_deref()
             .zip(settings.clone())
             .map(|(home, settings)| {
-                crate::account_here::AccountHere::new(
+                let account = crate::account_here::AccountHere::new(
                     home,
                     settings,
                     plugins.clone(),
                     Arc::clone(&sink),
-                )
+                );
+                let _ = tree_watcher.set(account.tree_watcher());
+                account
             });
         Self {
             registry,

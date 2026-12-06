@@ -408,6 +408,16 @@ pub(crate) fn seal_segment_with(
     seal_compressed_segment_with(rng, keys, place, &compressed)
 }
 
+/// Seals bytes that are already a zstd frame as a segment under the newest
+/// epoch.
+pub fn seal_compressed_segment(
+    keys: &EpochKeys,
+    place: &SegmentPlace<'_>,
+    compressed: &[u8],
+) -> Result<Vec<u8>, Error> {
+    seal_compressed_segment_with(&mut rng::os(), keys, place, compressed)
+}
+
 /// Seals bytes that are already a zstd frame as a segment.
 pub(crate) fn seal_compressed_segment_with(
     rng: &mut impl CryptoRng,

@@ -2,8 +2,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
 import ChordAccountTab from "$lib/components/ChordAccountTab.svelte";
 import Settings from "$lib/components/Settings.svelte";
-import { SIGNED_OUT, type AccountMachine, type AccountOverview } from "$lib/core";
+import { SIGNED_OUT, type AccountMachine, type AccountOverview, type AccountStorage } from "$lib/core";
 import { adoptOverview, askSignOut, chordAccount, reset, UPDATE_URL } from "$lib/chordAccount.svelte";
+import { resetStorage } from "$lib/accountStorage.svelte";
 import { closeSettings, settings } from "$lib/settings.svelte";
 import { reset as resetHook } from "$lib/hook.svelte";
 import { reset as resetWorkspace, workspace } from "$lib/workspace.svelte";
@@ -23,6 +24,12 @@ function told(overview: AccountOverview): AccountOverview {
 const fake = {
   calls: [] as unknown[][],
   machines: [] as AccountMachine[],
+  storage: {
+    usedBytes: 312 * 1024 * 1024,
+    limitBytes: 1024 * 1024 * 1024,
+    retentionDays: null as number | null,
+    streams: [] as AccountStorage["streams"],
+  } as AccountStorage,
   signOut: { outcome: "signedOut", removed: true, revoked: true } as unknown,
 };
 
@@ -85,6 +92,24 @@ vi.mock("$lib/core", async (original) => ({
     openUrl: async (url: string) => {
       fake.calls.push(["openUrl", url]);
     },
+    accountStorage: async () => fake.storage,
+    accountStorageRetention: async (days: number | null) => {
+      fake.calls.push(["storageRetention", days]);
+      fake.storage = { ...fake.storage, retentionDays: days };
+      return fake.storage;
+    },
+    accountStorageEvict: async (olderThan: number) => {
+      fake.calls.push(["storageEvict", olderThan]);
+      const nowSec = nowSeconds();
+      let usedBytes = 0;
+      const streams = fake.storage.streams.map((s) => {
+        if (s.removedAt === null && s.lastUpload < olderThan) return { ...s, bytes: 0, removedAt: nowSec };
+        if (s.removedAt === null) usedBytes += s.bytes;
+        return s;
+      });
+      fake.storage = { ...fake.storage, usedBytes, streams };
+      return fake.storage;
+    },
   }),
 }));
 
@@ -109,12 +134,19 @@ const MACHINES: AccountMachine[] = [
 
 beforeEach(() => {
   reset();
+  resetStorage();
   resetHook();
   resetWorkspace();
   closeSettings();
   settings.chordAccount = false;
   fake.calls = [];
   fake.machines = MACHINES.map((machine) => ({ ...machine }));
+  fake.storage = {
+    usedBytes: 312 * 1024 * 1024,
+    limitBytes: 1024 * 1024 * 1024,
+    retentionDays: null,
+    streams: [],
+  };
   fake.signOut = { outcome: "signedOut", removed: true, revoked: true };
 });
 
@@ -466,5 +498,69 @@ describe("the machines", () => {
     await fireEvent.click(screen.getByTestId("machine-remove-confirm"));
     await waitFor(() => expect(screen.getAllByTestId("machine-row")).toHaveLength(2));
     expect(fake.calls).toEqual([["remove", "mini"]]);
+  });
+});
+
+describe("storage", () => {
+  const MB = 1024 * 1024;
+  const GB = 1024 * MB;
+
+  it("shows Sessions usage, changes retention, and frees older cloud copies", async () => {
+    const nowSec = nowSeconds();
+    fake.storage = {
+      usedBytes: 312 * MB,
+      limitBytes: GB,
+      retentionDays: null,
+      streams: [
+        { id: "old-1", bytes: 140 * MB, lastUpload: nowSec - 45 * DAY, removedAt: null },
+        { id: "old-2", bytes: 40 * MB, lastUpload: nowSec - 120 * DAY, removedAt: null },
+        { id: "fresh", bytes: 132 * MB, lastUpload: nowSec - 2 * DAY, removedAt: null },
+      ],
+    };
+    adoptOverview(signedIn({ storage: fake.storage }));
+    render(ChordAccountTab);
+
+    expect(screen.getByTestId("chord-account-storage")).toBeInTheDocument();
+    expect(screen.getByTestId("storage-usage")).toHaveTextContent("312 MB of 1 GB");
+    expect(screen.getByTestId("storage-retention-summary")).toHaveTextContent("Oldest leave first");
+
+    await fireEvent.click(screen.getByTestId("storage-fold"));
+    expect(screen.getByTestId("storage-say")).toHaveTextContent("Oldest cloud copies leave first.");
+
+    const select = screen.getByTestId("storage-retention-select") as HTMLSelectElement;
+    await fireEvent.change(select, { target: { value: "90" } });
+    expect(fake.calls).toEqual([["storageRetention", 90]]);
+
+    await fireEvent.click(screen.getByTestId("storage-free-open"));
+    expect(screen.getByTestId("storage-bar-leaving")).toHaveAttribute("aria-label", "Would leave: 180 MB");
+    expect(screen.getByTestId("storage-leaving-legend")).toHaveTextContent("Would leave: 180 MB");
+    expect(screen.getByTestId("storage-free-summary")).toHaveTextContent("Remove 2 cloud copies.");
+    expect(screen.getByTestId("storage-free-confirm")).toHaveTextContent("Take out 180 MB");
+
+    await fireEvent.click(screen.getByTestId("storage-age-90"));
+    expect(screen.getByTestId("storage-free-summary")).toHaveTextContent("Remove 1 cloud copy.");
+    expect(screen.getByTestId("storage-free-confirm")).toHaveTextContent("Take out 40 MB");
+
+    await fireEvent.click(screen.getByTestId("storage-free-confirm"));
+    await waitFor(() => expect(screen.getByTestId("storage-usage")).toHaveTextContent("272 MB of 1 GB"));
+    expect(screen.queryByTestId("storage-free-inset")).toBeNull();
+  });
+
+  it("shows the calm warning strip when storage is full", () => {
+    const nowSec = nowSeconds();
+    fake.storage = {
+      usedBytes: GB,
+      limitBytes: GB,
+      retentionDays: null,
+      streams: [
+        { id: "gone", bytes: 0, lastUpload: nowSec - 80 * DAY, removedAt: nowSec - 2 * DAY },
+      ],
+    };
+    adoptOverview(signedIn({ storage: fake.storage }));
+    render(ChordAccountTab);
+
+    expect(screen.getByTestId("storage-meter")).toHaveAttribute("data-full", "true");
+    expect(screen.getByTestId("storage-full-strip")).toHaveTextContent("Full.");
+    expect(screen.getByTestId("storage-full-strip")).toHaveTextContent("1 old cloud copy left this week.");
   });
 });

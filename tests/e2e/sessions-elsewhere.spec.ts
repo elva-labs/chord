@@ -341,3 +341,156 @@ test("the ask goes once the turn there is no longer running", async ({
   // The focus Start held moves to the way on.
   await expect(page.getByTestId("elsewhere-go-on")).toBeFocused();
 });
+
+test("the card shows the work snapshot, held-back files, and newer-work strip", async ({
+  page,
+}) => {
+  const withSnapshot = {
+    ...idle,
+    token: "away-snap",
+    title: "Tighten the snapshot filter",
+    work: {
+      ...running.work,
+      unpushed: 2,
+      changed: {
+        count: 3,
+        files: [
+          { path: "src/filter.rs", mark: "changed" },
+          { path: ".env.local", mark: "untracked" },
+          { path: "fixtures/trust.sqlite", mark: "untracked" },
+        ],
+      },
+    },
+    workAt: now - 5 * 60_000,
+    workSince: now - 2 * 60_000,
+    snapshot: {
+      stream: "snap-1",
+      at: now - 15 * 60_000,
+      size: 1400 * 1024,
+      head: "0123456789abcdef",
+      tooLarge: false,
+      leftOut: [
+        { path: ".env.local", reason: "neverCarry", pattern: ".env.*" },
+        { path: "keys/dev.secret", reason: "projectNever", pattern: "*.secret" },
+        { path: "fixtures/trust.sqlite", reason: "tooLarge", size: 48 * 1024 * 1024 },
+      ],
+      leftOutMore: 0,
+    },
+    snapshotRemoved: false,
+  };
+  await setup(page, true, [withSnapshot]);
+
+  const row = page.getByTestId("elsewhere-row");
+  await expect(row).toHaveCount(1);
+  await row.click();
+
+  const card = page.getByTestId("elsewhere-card");
+  await expect(card.getByTestId("elsewhere-newer-strip")).toBeVisible();
+  await expect(card.getByTestId("elsewhere-newer-strip")).toContainText(
+    "Newer work is still on Mac mini.",
+  );
+  await card.getByTestId("elsewhere-newer-info").focus();
+  await expect(page.getByRole("tooltip")).toContainText(
+    "have not reached the account",
+  );
+
+  await expect(card.getByTestId("elsewhere-snapshot-line")).toContainText(
+    "In your account · 1.4 MB",
+  );
+  const leftOut = card.getByTestId("elsewhere-left-out-line");
+  await expect(leftOut).toHaveCount(3);
+  await expect(leftOut.nth(0)).toContainText("Left out: .env.local");
+  await expect(leftOut.nth(1)).toContainText("Left out: keys/dev.secret");
+  await expect(leftOut.nth(2)).toContainText(
+    "Left out: fixtures/trust.sqlite, 48 MB",
+  );
+});
+
+test("the card shows too-large and removed snapshot states", async ({
+  page,
+}) => {
+  const tooLarge = {
+    ...idle,
+    token: "away-big",
+    title: "Rebuild the index",
+    work: { ...running.work, unpushed: 5, changed: { count: 0, files: [] } },
+    snapshot: {
+      stream: "snap-big",
+      at: now - 10 * 60_000,
+      size: 78 * 1024 * 1024,
+      head: "0123456789abcdef",
+      tooLarge: true,
+      leftOut: [],
+      leftOutMore: 0,
+    },
+    snapshotRemoved: false,
+  };
+  const removed = {
+    ...idle,
+    token: "away-gone",
+    title: "Old spike",
+    work: { ...running.work, unpushed: 1, changed: { count: 0, files: [] } },
+    snapshot: {
+      stream: "snap-gone",
+      at: now - 86_400_000,
+      size: 256 * 1024,
+      head: "0123456789abcdef",
+      tooLarge: false,
+      leftOut: [],
+      leftOutMore: 0,
+    },
+    snapshotRemoved: true,
+  };
+  await setup(page, true, [tooLarge, removed]);
+
+  const rows = page.getByTestId("elsewhere-row");
+  await expect(rows.nth(0).getByTestId("elsewhere-row-state")).toContainText(
+    "Too large to carry",
+  );
+  await rows.nth(0).click();
+  await expect(page.getByTestId("elsewhere-snapshot-line")).toContainText(
+    "Too large to carry · 78 MB",
+  );
+  await expect(page.getByTestId("elsewhere-snapshot-line")).toContainText(
+    "Push the commits",
+  );
+
+  await rows.nth(1).click();
+  await expect(page.getByTestId("elsewhere-snapshot-line")).toContainText(
+    "Its work is no longer in the account",
+  );
+});
+
+test("the card reports when unpushed commits contain a never-carry file", async ({
+  page,
+}) => {
+  const heldBack = {
+    ...idle,
+    token: "away-incommit",
+    title: "Add env config",
+    work: { ...running.work, unpushed: 1, changed: { count: 0, files: [] } },
+    snapshot: {
+      stream: null,
+      head: null,
+      at: now - 5 * 60_000,
+      size: 0,
+      tooLarge: false,
+      leftOut: [{ path: ".env", reason: "inCommit", pattern: ".env" }],
+      leftOutMore: 0,
+    },
+    snapshotRemoved: false,
+  };
+  await setup(page, true, [heldBack]);
+
+  const row = page.getByTestId("elsewhere-row").first();
+  await expect(row.getByTestId("elsewhere-row-state")).toContainText(
+    "Nothing in account",
+  );
+  await row.click();
+  const line = page.getByTestId("elsewhere-snapshot-line");
+  await expect(line).toContainText(
+    "Nothing from this checkout is in the account: .env is in its unpushed commits.",
+  );
+  await line.locator("button").focus();
+  await expect(page.getByRole("tooltip")).toContainText("not file contents");
+});

@@ -2780,6 +2780,44 @@ async fn account_project_sync(
 }
 
 #[tauri::command]
+async fn account_project_never(
+    core: State<'_, Arc<Core>>,
+    identity: chord_core::project::ProjectIdentity,
+    never: Vec<String>,
+) -> Result<Value, String> {
+    let core = Arc::clone(&core);
+    blocking(move || value(core.account()?.set_project_never(&identity, &never)?)).await
+}
+
+#[tauri::command]
+async fn account_storage(
+    core: State<'_, Arc<Core>>,
+    include_streams: Option<bool>,
+) -> Result<Value, String> {
+    let core = Arc::clone(&core);
+    let include_streams = include_streams.unwrap_or(false);
+    blocking(move || value(core.account()?.storage_view(include_streams)?)).await
+}
+
+#[tauri::command]
+async fn account_storage_retention(
+    core: State<'_, Arc<Core>>,
+    days: Option<u32>,
+) -> Result<Value, String> {
+    let core = Arc::clone(&core);
+    blocking(move || value(core.account()?.set_storage_retention(days)?)).await
+}
+
+#[tauri::command]
+async fn account_storage_evict(
+    core: State<'_, Arc<Core>>,
+    older_than: u64,
+) -> Result<Value, String> {
+    let core = Arc::clone(&core);
+    blocking(move || value(core.account()?.evict_storage(older_than)?)).await
+}
+
+#[tauri::command]
 async fn account_sessions_here(
     core: State<'_, Arc<Core>>,
     rows: Vec<chord_core::account_here::SessionRow>,
@@ -3607,6 +3645,10 @@ pub fn run() {
             account_machine_remove,
             account_switch,
             account_project_sync,
+            account_project_never,
+            account_storage,
+            account_storage_retention,
+            account_storage_evict,
             account_sessions_here,
             account_sessions_gone,
             account_elsewhere_briefing,

@@ -21,6 +21,9 @@ fn one(running: bool, state_at: Option<u64>) -> Elsewhere {
         work: None,
         work_at: None,
         worktree: None,
+        snapshot: None,
+        snapshot_removed: false,
+        work_since: None,
         notes: NotesHere::default(),
     }
 }
