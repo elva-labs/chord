@@ -200,6 +200,7 @@ vi.mock("$lib/core", () => ({
     async kill(id: string) {
       killed.push(id);
     },
+    async accountSessionsGone() {},
     async notesForget(project: string, tokens: string[]) {
       notesForgotten.push({ project, tokens });
     },
