@@ -577,7 +577,7 @@ fn checked_out(git: &Git, dir: &Path) -> Vec<(PathBuf, String)> {
     // A worktree in the middle of a rebase or a bisect lists itself as
     // detached, but its branch is still its own: git moves it at the end.
     for path in paths {
-        for branch in branch_under_way(git, &path) {
+        for branch in branch_under_way(&path) {
             found.push((path.clone(), branch));
         }
     }
@@ -585,18 +585,19 @@ fn checked_out(git: &Git, dir: &Path) -> Vec<(PathBuf, String)> {
 }
 
 /// The branches a rebase or a bisect in the worktree at `dir` holds, as
-/// full ref names.
-fn branch_under_way(git: &Git, dir: &Path) -> Vec<String> {
+/// full ref names. Read from its git folder's files, without running git,
+/// since a repository can have hundreds of worktrees.
+fn branch_under_way(dir: &Path) -> Vec<String> {
+    let Some(git_dir) = git_dir_of(dir) else {
+        return Vec::new();
+    };
     let mut held = Vec::new();
     for name in [
         "rebase-merge/head-name",
         "rebase-apply/head-name",
         "BISECT_START",
     ] {
-        let Ok(path) = git_path(git, dir, name) else {
-            continue;
-        };
-        let Ok(text) = std::fs::read_to_string(&path) else {
+        let Ok(text) = std::fs::read_to_string(git_dir.join(name)) else {
             continue;
         };
         let text = text.trim();
@@ -607,6 +608,25 @@ fn branch_under_way(git: &Git, dir: &Path) -> Vec<String> {
         }
     }
     held
+}
+
+/// The git folder of the worktree at `dir`: its `.git` folder, the folder
+/// its `.git` file names, or `dir` itself for a bare repository.
+fn git_dir_of(dir: &Path) -> Option<PathBuf> {
+    let dot = dir.join(".git");
+    if dot.is_dir() {
+        return Some(dot);
+    }
+    if dot.is_file() {
+        let text = std::fs::read_to_string(&dot).ok()?;
+        let named = Path::new(text.lines().next()?.strip_prefix("gitdir:")?.trim());
+        return Some(if named.is_absolute() {
+            named.to_path_buf()
+        } else {
+            dir.join(named)
+        });
+    }
+    dir.join("HEAD").is_file().then(|| dir.to_path_buf())
 }
 
 fn canonical(path: &Path) -> PathBuf {
