@@ -194,7 +194,6 @@ fn team(rest: &mut Map<String, Value>) -> Vec<String> {
     lines
 }
 
-/// Takes the text of `field` out of `object` when it is text.
 /// What a team's Lead line names for a lead that is a plain session.
 const PLAIN_LEAD: &str = "a plain session";
 
@@ -216,6 +215,7 @@ fn take_text_unlike(
     Some(text)
 }
 
+/// Takes the text of `field` out of `object` when it is text.
 fn take_text(object: &mut Map<String, Value>, field: &str) -> Option<String> {
     let text = object.get(field)?.as_str()?.to_string();
     object.remove(field);
