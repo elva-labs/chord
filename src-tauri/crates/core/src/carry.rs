@@ -22,15 +22,14 @@
 //! 2. It writes only inside the harness's own folders for the target account
 //!    and never follows an existing symbolic link anywhere below that root.
 //! 3. It persists its [`Receipt`] through the caller's callback before
-//!    modifying any harness file or index, stages writes so a failure or
-//!    crash leaves no unrecoverable partial state, and commits the primary
-//!    file or index entry last.
-//! 4. It handles an existing local conversation explicitly: identical
-//!    succeeds with nothing changed; older (every local append file is a
-//!    prefix of the carried one and replaceable files are older) is replaced
-//!    with the previous bytes backed up so [`Carry::unplace`] restores them;
-//!    any local content the carried conversation lacks is refused with
-//!    [`Error::Conflict`], untouched.
+//!    modifying any harness file or index outside its own staging, stages
+//!    writes so a failure or crash leaves no unrecoverable partial state, and
+//!    commits the primary file or index entry last.
+//! 4. It handles an existing local conversation explicitly: older (every
+//!    local append file is a prefix of the carried one and replaceable files
+//!    are older) is extended or replaced so [`Carry::unplace`] can restore
+//!    it; identical places nothing; any local content the carried
+//!    conversation lacks is refused with [`Error::Conflict`], untouched.
 //! 5. It runs no hooks or other side-effecting commands the harness would
 //!    trigger on its own.
 
@@ -47,9 +46,49 @@ pub struct CarryCtx<'a> {
     /// The harness's directory for the account on this machine, resolved from
     /// the harness's description and the account's configuration directory.
     pub account_dir: &'a Path,
+    /// The core's own state folder, outside the harness's folders. A
+    /// placing's receipt is kept here until the conversation is resumed or
+    /// the placing is undone.
+    pub state_dir: &'a Path,
     /// The captured environment on this machine, used when a harness needs to
     /// locate or invoke its binary (for example to read its version).
     pub vars: &'a HashMap<String, String>,
+}
+
+impl CarryCtx<'_> {
+    /// Where the receipt of a placing of `conversation` into this account is
+    /// kept while the placing is neither resumed nor undone. A harness reads
+    /// a receipt left there to undo an interrupted placing.
+    pub fn receipt_path(&self, conversation: &Conversation) -> Result<PathBuf, Error> {
+        use sha2::{Digest, Sha256};
+        let account = dunce::canonicalize(self.account_dir)
+            .map_err(|e| Error::io("resolve carry account", e))?;
+        let bytes = serde_json::to_vec(&(account, conversation))
+            .map_err(|e| Error::Failed(e.to_string()))?;
+        let key: String = Sha256::digest(bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        Ok(self.state_dir.join("carry").join(format!("{key}.json")))
+    }
+
+    /// Forgets the receipt of a placing once its conversation has resumed;
+    /// a resumed conversation is never unplaced. A receipt kept for another
+    /// placing of the same conversation stays.
+    pub fn discard_receipt(&self, placed: &Placed) -> Result<(), Error> {
+        let path = self.receipt_path(&placed.conversation)?;
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(Error::io("read placement receipt", e)),
+        };
+        let held: Receipt =
+            serde_json::from_slice(&bytes).map_err(|e| Error::Failed(e.to_string()))?;
+        if held != placed.receipt {
+            return Err(Error::Conflict("A different placement is pending".into()));
+        }
+        std::fs::remove_file(path).map_err(|e| Error::io("discard placement receipt", e))
+    }
 }
 
 /// A harness's own versioned handle on a conversation, opaque to everything
@@ -430,7 +469,305 @@ fn open_under(root: &Path, path: &RelativePath, directory: bool) -> Result<Opene
     }
 }
 
+fn single_name(name: &str) -> Result<(), Error> {
+    RelativePath::new(name)?;
+    if name.contains('/') {
+        return Err(Error::Failed("Expected one entry name".into()));
+    }
+    Ok(())
+}
+
 impl Directory {
+    pub(crate) fn root(root: &Path) -> Result<Self, Error> {
+        #[cfg(not(windows))]
+        let file = std::fs::File::open(root).map_err(|e| Error::io("open carry root", e))?;
+        #[cfg(windows)]
+        let file = {
+            use std::os::windows::fs::OpenOptionsExt;
+            std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(3)
+                .custom_flags(0x02000000)
+                .open(root)
+                .map_err(|e| Error::io("open carry root", e))?
+        };
+        if !file
+            .metadata()
+            .map_err(|e| Error::io("carry root", e))?
+            .is_dir()
+        {
+            return Err(Error::Failed("Carry root is not a directory".into()));
+        }
+        Ok(Self {
+            opened: Opened {
+                file,
+                #[cfg(windows)]
+                parents: Vec::new(),
+            },
+            #[cfg(windows)]
+            path: dunce::canonicalize(root).map_err(|e| Error::io("carry root", e))?,
+        })
+    }
+
+    pub(crate) fn ensure_child(&self, name: &str) -> Result<Self, Error> {
+        let path = RelativePath::new(name)?;
+        if name.contains('/') {
+            return Err(Error::Failed("Expected one directory name".into()));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsRawFd;
+            let name = std::ffi::CString::new(path.as_str()).unwrap();
+            if unsafe { libc::mkdirat(self.opened.file.as_raw_fd(), name.as_ptr(), 0o700) } != 0 {
+                let e = std::io::Error::last_os_error();
+                if e.kind() != std::io::ErrorKind::AlreadyExists {
+                    return Err(Error::io("create carry directory", e));
+                }
+            }
+        }
+        #[cfg(windows)]
+        {
+            match std::fs::create_dir(self.path.join(path.as_str())) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(Error::io("create carry directory", e)),
+            }
+        }
+        self.child(path.as_str())
+    }
+
+    pub(crate) fn create_file(&self, name: &str, bytes: &[u8]) -> Result<(), Error> {
+        use std::io::Write;
+        let path = RelativePath::new(name)?;
+        if name.contains('/') {
+            return Err(Error::Failed("Expected one file name".into()));
+        }
+        #[cfg(unix)]
+        let mut file = {
+            use std::os::fd::{AsRawFd, FromRawFd};
+            let name = std::ffi::CString::new(path.as_str()).unwrap();
+            let fd = unsafe {
+                libc::openat(
+                    self.opened.file.as_raw_fd(),
+                    name.as_ptr(),
+                    libc::O_WRONLY
+                        | libc::O_CREAT
+                        | libc::O_EXCL
+                        | libc::O_NOFOLLOW
+                        | libc::O_CLOEXEC,
+                    0o600,
+                )
+            };
+            if fd < 0 {
+                return Err(Error::io(
+                    "create conversation file",
+                    std::io::Error::last_os_error(),
+                ));
+            }
+            unsafe { std::fs::File::from_raw_fd(fd) }
+        };
+        #[cfg(windows)]
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(self.path.join(path.as_str()))
+            .map_err(|e| Error::io("create conversation file", e))?;
+        #[cfg(not(any(unix, windows)))]
+        return Err(Error::Unavailable(
+            "Conversation placement is unavailable".into(),
+        ));
+        #[cfg(any(unix, windows))]
+        file.write_all(bytes)
+            .and_then(|_| file.sync_all())
+            .map_err(|e| Error::io("write conversation file", e))
+    }
+
+    pub(crate) fn remove_file(&self, name: &str) -> Result<(), Error> {
+        let path = RelativePath::new(name)?;
+        if name.contains('/') {
+            return Err(Error::Failed("Expected one file name".into()));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsRawFd;
+            let name = std::ffi::CString::new(path.as_str()).unwrap();
+            if unsafe { libc::unlinkat(self.opened.file.as_raw_fd(), name.as_ptr(), 0) } != 0 {
+                let e = std::io::Error::last_os_error();
+                if e.kind() != std::io::ErrorKind::NotFound {
+                    return Err(Error::io("remove conversation file", e));
+                }
+            }
+        }
+        #[cfg(windows)]
+        {
+            match std::fs::remove_file(self.path.join(path.as_str())) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(Error::io("remove conversation file", e)),
+            }
+        }
+        Ok(())
+    }
+
+    /// Moves a staged file without replacing an existing destination.
+    pub(crate) fn rename_new(&self, source: &Self, name: &str, target: &str) -> Result<(), Error> {
+        for name in [name, target] {
+            single_name(name)?;
+        }
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        {
+            use std::os::fd::AsRawFd;
+            let name = std::ffi::CString::new(name).unwrap();
+            let target = std::ffi::CString::new(target).unwrap();
+            #[cfg(target_os = "macos")]
+            let result = unsafe {
+                libc::renameatx_np(
+                    source.opened.file.as_raw_fd(),
+                    name.as_ptr(),
+                    self.opened.file.as_raw_fd(),
+                    target.as_ptr(),
+                    libc::RENAME_EXCL,
+                )
+            };
+            #[cfg(target_os = "linux")]
+            let result = unsafe {
+                libc::renameat2(
+                    source.opened.file.as_raw_fd(),
+                    name.as_ptr(),
+                    self.opened.file.as_raw_fd(),
+                    target.as_ptr(),
+                    libc::RENAME_NOREPLACE,
+                )
+            };
+            if result != 0 {
+                return Err(Error::io(
+                    "install conversation file without replacement",
+                    std::io::Error::last_os_error(),
+                ));
+            }
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::ffi::OsStrExt;
+            #[link(name = "kernel32")]
+            extern "system" {
+                fn MoveFileExW(from: *const u16, to: *const u16, flags: u32) -> i32;
+            }
+            let from: Vec<u16> = source
+                .path
+                .join(name)
+                .as_os_str()
+                .encode_wide()
+                .chain(Some(0))
+                .collect();
+            let to: Vec<u16> = self
+                .path
+                .join(target)
+                .as_os_str()
+                .encode_wide()
+                .chain(Some(0))
+                .collect();
+            // Flags zero refuses an existing destination, including directories.
+            if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) } == 0 {
+                return Err(Error::io(
+                    "install conversation file without replacement",
+                    std::io::Error::last_os_error(),
+                ));
+            }
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+        return Err(Error::Unavailable(
+            "No-replace rename is unavailable".into(),
+        ));
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+        Ok(())
+    }
+
+    pub(crate) fn file(&self, name: &str, write: bool) -> Result<std::fs::File, Error> {
+        single_name(name)?;
+        #[cfg(unix)]
+        {
+            use std::os::fd::{AsRawFd, FromRawFd};
+            let name = std::ffi::CString::new(name).unwrap();
+            let flags = libc::O_NOFOLLOW
+                | libc::O_NONBLOCK
+                | libc::O_CLOEXEC
+                | if write {
+                    libc::O_RDWR | libc::O_APPEND
+                } else {
+                    libc::O_RDONLY
+                };
+            let fd = unsafe { libc::openat(self.opened.file.as_raw_fd(), name.as_ptr(), flags) };
+            if fd < 0 {
+                return Err(open_error(
+                    "conversation file",
+                    std::io::Error::last_os_error(),
+                ));
+            }
+            let file = unsafe { std::fs::File::from_raw_fd(fd) };
+            if !file
+                .metadata()
+                .map_err(|e| Error::io("conversation file", e))?
+                .is_file()
+            {
+                return Err(Error::Failed(
+                    "Conversation entry is not a regular file".into(),
+                ));
+            }
+            Ok(file)
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+            let file = std::fs::OpenOptions::new()
+                .read(true)
+                .write(write)
+                .share_mode(if write { 0 } else { 1 })
+                .custom_flags(0x00200000)
+                .open(self.path.join(name))
+                .map_err(|e| open_error("conversation file", e))?;
+            let metadata = file
+                .metadata()
+                .map_err(|e| Error::io("conversation file", e))?;
+            if !metadata.is_file() || metadata.file_attributes() & 0x400 != 0 {
+                return Err(Error::Failed(
+                    "Conversation entry is not a regular file without links".into(),
+                ));
+            }
+            Ok(file)
+        }
+        #[cfg(not(any(unix, windows)))]
+        Err(Error::Unavailable(
+            "Conversation files are unavailable".into(),
+        ))
+    }
+
+    pub(crate) fn remove_directory(&self, name: &str) -> Result<(), Error> {
+        single_name(name)?;
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsRawFd;
+            let name = std::ffi::CString::new(name).unwrap();
+            if unsafe {
+                libc::unlinkat(
+                    self.opened.file.as_raw_fd(),
+                    name.as_ptr(),
+                    libc::AT_REMOVEDIR,
+                )
+            } != 0
+            {
+                return Err(open_error(
+                    "remove staging directory",
+                    std::io::Error::last_os_error(),
+                ));
+            }
+        }
+        #[cfg(windows)]
+        std::fs::remove_dir(self.path.join(name))
+            .map_err(|e| open_error("remove staging directory", e))?;
+        Ok(())
+    }
+
     /// Enumerates the pinned directory, refusing links and special files.
     pub(crate) fn entries(&self, most: usize) -> Result<Vec<(String, bool)>, Error> {
         let mut entries = Vec::new();
@@ -1143,17 +1480,21 @@ pub trait Carry: Send + Sync {
     /// - Refuses incompatible versions with [`Error::Incompatible`] without
     ///   writing anything.
     /// - Handles an existing local conversation explicitly:
-    ///   - identical: succeeds without rewriting (empty undo receipt);
     ///   - older (local append files are byte prefixes of the carried files
     ///     and replaceable files are older, as when bringing a continued
-    ///     session back to its home machine): replaces them and keeps the
-    ///     previous bytes so [`Self::unplace`] restores them;
+    ///     session back to its home machine): extends or replaces them so
+    ///     [`Self::unplace`] can restore them. A harness whose files only grow
+    ///     appends the missing tails and replaces nothing;
+    ///   - identical: either succeeds with nothing changed, or, for a harness
+    ///     whose files only grow, refuses with [`Error::Conflict`] saying an
+    ///     equal or newer copy is here;
     ///   - diverged or newer (local files contain anything the carried
     ///     conversation lacks): refuses with [`Error::Conflict`], untouched.
     /// - Calls `record_receipt(&receipt)?` before modifying any harness file
-    ///   or index so a crash or quit mid-placement can be undone on the next
-    ///   start, stages writes so validation or parsing errors never leave
-    ///   partial files, and commits the primary file or index entry last.
+    ///   or index outside its own staging folder, so a crash or quit
+    ///   mid-placement can be undone on the next start, stages writes so
+    ///   validation or parsing errors never leave partial files, and commits
+    ///   the primary file or index entry last.
     /// - Runs no harness hooks or side-effecting commands.
     fn place(
         &self,
@@ -1168,10 +1509,13 @@ pub trait Carry: Send + Sync {
     /// interrupted by a crash or quit after `record_receipt` succeeded).
     ///
     /// Removes files and index rows created by the placement, restores any
-    /// older local files that were backed up when replaced, leaves every
-    /// other conversation untouched, leaves a conversation that has grown
-    /// since placement untouched, runs no hooks, and is safe to call again
-    /// once already undone.
+    /// older local files it replaced or extended, leaves every other
+    /// conversation untouched, leaves a conversation that has grown since
+    /// placement untouched, runs no hooks, and is safe to call again once
+    /// already undone. What it leaves because it changed is named in an
+    /// [`Error::Conflict`]. The caller never calls this after resuming the
+    /// conversation, and discards the receipt
+    /// ([`CarryCtx::discard_receipt`]) once it has resumed.
     fn unplace(&self, ctx: &CarryCtx, receipt: &Receipt) -> Result<(), Error>;
 }
 
