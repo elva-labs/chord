@@ -4,6 +4,8 @@ import { cleanup, render } from "@testing-library/svelte";
 
 vi.mock("$lib/core", () => ({
   core: () => ({
+    accountSessionsHere: async () => {},
+    accountSessionsGone: async () => {},
     transcripts: async () => [],
     kill: async () => {},
     projectInfo: async (path: string) => ({ path, name: path, repository: path, isGit: true }),

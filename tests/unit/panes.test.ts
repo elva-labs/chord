@@ -49,6 +49,8 @@ const fake = {
 
 vi.mock("$lib/core", () => ({
   core: () => ({
+    accountSessionsHere: async () => {},
+    accountSessionsGone: async () => {},
     pickProject: async () => {
       fake.picked += 1;
       return null;
