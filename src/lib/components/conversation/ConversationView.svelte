@@ -51,6 +51,8 @@
   import FindBar from "./FindBar.svelte";
   import LimitNotice from "./LimitNotice.svelte";
   import GateLine from "./GateLine.svelte";
+  import TeamTrack from "./TeamTrack.svelte";
+  import { loadProjectTeams, teamByName, teams, teamsFor } from "$lib/teams.svelte";
   import Icon from "./Icon.svelte";
   import Thread from "./Thread.svelte";
   import Plain from "./Plain.svelte";
@@ -346,6 +348,16 @@
   /** Nothing has been said in it yet, so its workflow can still be
       chosen, where there is a workflow to choose or one to leave. */
   let choosable = $derived(unspoken(session) && (workflows.list.length > 0 || session.workflow !== null));
+  /** The team a new session will lead from its first message, once read. */
+  let picked = $derived(
+    switches.agents && session.team !== null && unspoken(session)
+      ? (teamByName(session.team, teamsFor(session.project)) ?? null)
+      : null,
+  );
+  $effect(() => {
+    if (switches.agents && session.team !== null && untrack(() => teams.byProject[session.project]) === undefined)
+      void loadProjectTeams(session.project);
+  });
 
   /** Why the session is over, in a sentence. */
   let why = $derived.by(() => {
@@ -590,6 +602,7 @@
         </div>
       {:else}
         <LimitNotice sessionKey={session.key} {conversation} />
+        {#if picked !== null}<TeamTrack team={picked} />{/if}
         {#if switches.agents}<GateLine sessionKey={session.key} {conversation} {active} />{/if}
         <Dock bind:this={dock} sessionKey={session.key} agent={name} {active} onAnswered={answered} />
         <Composer
