@@ -669,6 +669,26 @@ fn references(
             let mut touched = false;
             let mut teams = teams.clone();
             for team in &mut teams {
+                if let Some(lead) = &mut team.lead {
+                    if let Some(agent) = &mut lead.agent {
+                        if same(agent) {
+                            *agent = new.to_string();
+                            touched = true;
+                        }
+                    }
+                }
+                if let Some(plan) = &mut team.plan {
+                    if same(plan) {
+                        *plan = new.to_string();
+                        touched = true;
+                    }
+                }
+                if let Some(build) = &mut team.build {
+                    if same(build) {
+                        *build = new.to_string();
+                        touched = true;
+                    }
+                }
                 for member in &mut team.members {
                     if same(&member.agent) {
                         member.agent = new.to_string();

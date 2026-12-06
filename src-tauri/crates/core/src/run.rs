@@ -943,6 +943,7 @@ pub(crate) fn capitalised(text: &str) -> String {
 /// The store, opened for one call.
 pub struct Runs {
     conn: Connection,
+    home: PathBuf,
 }
 
 impl Runs {
@@ -1091,7 +1092,10 @@ impl Runs {
             conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA}"))
                 .map_err(failed)?;
         }
-        Ok(Self { conn })
+        Ok(Self {
+            conn,
+            home: home.to_path_buf(),
+        })
     }
 
     /// Opens the store only when it is there: reading a run never makes
@@ -1209,8 +1213,14 @@ impl Runs {
         let Some((team, folder, base, at)) = row else {
             return Ok(None);
         };
-        let team = serde_json::from_str(&team)
-            .map_err(|e| format!("the run's team could not be read: {e}"))?;
+        let team = team::read_stored(&team, || {
+            let path = crate::settings::settings_path(&self.home);
+            std::fs::read_to_string(path)
+                .ok()
+                .and_then(|text| crate::settings::parse(&crate::adapter::Registry::default(), &text))
+                .map(|settings| settings.agents)
+                .unwrap_or_default()
+        })?;
         Ok(Some(Run {
             lead: lead.to_string(),
             team,
@@ -1562,7 +1572,7 @@ pub fn begin(
             base: git::head(folder),
             at: now(),
         };
-        let team_json = serde_json::to_string(team).map_err(|e| e.to_string())?;
+        let team_json = serde_json::to_string(&team::for_file(team)).map_err(|e| e.to_string())?;
         runs.conn
             .execute(
                 "INSERT INTO runs (lead, team, folder, base, at) VALUES (?1, ?2, ?3, ?4, ?5)",

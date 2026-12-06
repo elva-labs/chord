@@ -1,13 +1,15 @@
-//! Teams: the agents a lead may call and the gates their work passes.
+//! Teams: who leads, who plans, who builds, the other agents a lead may
+//! call, and the gates their work passes.
 //!
-//! A team names its members, each an agent by title with the models it may
-//! run on, and its gates. A gate says which member approves, and when: the
-//! plan, before building, or the change, before handing over. A gate may
-//! hold only when the work touches some paths. The lead is the session the
-//! user starts with the team; it has no agent of its own and, unless the
-//! team says otherwise, does no work itself. How many sessions of a member
-//! run at once and how many times a gate may ask for changes are the
-//! workbench's, not the team's.
+//! A team optionally names its lead's agent and models, who plans and who
+//! builds (each one of its members, or the lead when left out), its
+//! members (each an agent by title with the models it may run on), and its
+//! gates. A gate says which member approves, and when: the plan, before
+//! building, or the change, before handing over. A gate may hold only when
+//! the work touches some paths. When the team names a builder, the lead
+//! only reads and hands changes to it; otherwise the lead builds itself.
+//! How many sessions of a member run at once and how many times a gate may
+//! ask for changes are the workbench's, not the team's.
 //!
 //! The settings file keeps the teams beside the workflows, which stay as
 //! written for a version that knows no teams. A field this version does
@@ -16,6 +18,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::agents::Agent;
 use crate::workflow::{self, Step, Workflows};
 
 /// How many teams the settings may hold, how many members and gates one
@@ -35,6 +38,7 @@ const LONGEST_WORD: usize = 40;
 pub const AT_ONCE: u32 = 3;
 pub const ROUNDS: u32 = 3;
 
+pub const SOLO_WITH_A_REVIEW: &str = "Solo with a review";
 pub const SHIP_WITH_CHECKS: &str = "Ship with checks";
 pub const QUICK_FIX: &str = "Quick fix";
 
@@ -92,27 +96,45 @@ pub struct Gate {
     pub later: Map<String, Value>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Team {
-    pub name: String,
-    pub members: Vec<Member>,
-    #[serde(default)]
-    pub gates: Vec<Gate>,
-    /// Whether the lead only reads and calls its members, delegating
-    /// through the workbench's start tool. On unless the team says
-    /// otherwise, and written only when off.
-    #[serde(rename = "startOnly", default = "on", skip_serializing_if = "is_on")]
-    pub start_only: bool,
+/// Who leads the run: an optional agent by title, and optional models in
+/// order of choice. Missing agent means a plain session. A field this
+/// version does not know is kept, so an earlier file's `lead` holding
+/// another shape (such as a single harness and model) stays as written
+/// and is not used.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Lead {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub models: Vec<Model>,
     #[serde(flatten)]
     pub later: Map<String, Value>,
 }
 
-fn on() -> bool {
-    true
+impl Lead {
+    pub fn is_empty(&self) -> bool {
+        self.agent.is_none() && self.models.is_empty() && self.later.is_empty()
+    }
 }
 
-fn is_on(value: &bool) -> bool {
-    *value
+fn lead_is_empty(lead: &Option<Lead>) -> bool {
+    lead.as_ref().is_none_or(Lead::is_empty)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Team {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "lead_is_empty")]
+    pub lead: Option<Lead>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build: Option<String>,
+    pub members: Vec<Member>,
+    #[serde(default)]
+    pub gates: Vec<Gate>,
+    #[serde(flatten)]
+    pub later: Map<String, Value>,
 }
 
 impl Team {
@@ -128,6 +150,25 @@ impl Team {
             .iter()
             .any(|gate| gate.who.eq_ignore_ascii_case(agent))
     }
+
+    /// Whether the lead only reads and hands changes to its builder.
+    pub fn lead_only_reads(&self) -> bool {
+        self.build.is_some()
+    }
+}
+
+/// The team as the settings file and run store write it: when no builder
+/// is named, `startOnly: false` is written beside the team's fields so an
+/// earlier version lets the lead change files and reading the file back
+/// keeps `build` unset rather than carrying it over to a member.
+pub fn for_file(team: &Team) -> Value {
+    let mut value = serde_json::to_value(team).unwrap_or(Value::Null);
+    if team.build.is_none() {
+        if let Some(object) = value.as_object_mut() {
+            object.insert("startOnly".into(), Value::Bool(false));
+        }
+    }
+    value
 }
 
 fn member(agent: &str) -> Member {
@@ -147,25 +188,36 @@ fn gate(who: &str, when: When, touches: Option<&[&str]>) -> Gate {
     }
 }
 
-fn team(name: &str, members: &[&str], gates: Vec<Gate>) -> Team {
+fn team(name: &str, build: Option<&str>, members: &[&str], gates: Vec<Gate>) -> Team {
     Team {
         name: name.into(),
+        lead: None,
+        plan: None,
+        build: build.map(str::to_string),
         members: members.iter().map(|agent| member(agent)).collect(),
         gates,
-        start_only: true,
         later: Map::new(),
     }
 }
 
-/// The teams Chord ships. Ship with checks: a researcher, developers, a
-/// tester and three who approve: security on the plan and the change,
-/// the cloud architect on a plan that touches infrastructure, and a
-/// reviewer on the change. Quick fix: developers and a reviewer who
+/// The teams Chord ships. Solo with a review: the lead plans and builds,
+/// and a reviewer approves the change. Ship with checks: the lead plans,
+/// a developer builds, a researcher and a tester may also be called, and
+/// three approve: security on the plan and the change, the cloud
+/// architect on a plan that touches infrastructure, and a reviewer on the
+/// change. Quick fix: the lead plans, a developer builds, and a reviewer
 /// approves the change.
 pub fn shipped() -> Vec<Team> {
     vec![
         team(
+            SOLO_WITH_A_REVIEW,
+            None,
+            &[REVIEWER],
+            vec![gate(REVIEWER, When::Change, None)],
+        ),
+        team(
             SHIP_WITH_CHECKS,
+            Some(DEVELOPER),
             &[
                 "Researcher",
                 DEVELOPER,
@@ -183,6 +235,7 @@ pub fn shipped() -> Vec<Team> {
         ),
         team(
             QUICK_FIX,
+            Some(DEVELOPER),
             &[DEVELOPER, REVIEWER],
             vec![gate(REVIEWER, When::Change, None)],
         ),
@@ -249,8 +302,9 @@ fn name_problem(name: &str) -> Option<String> {
 }
 
 /// Every rule a team breaks besides its name, in order: its agents, how
-/// many gates it has, each agent, then each gate.
-fn rest_problems(registry: &crate::adapter::Registry, team: &Team) -> Vec<String> {
+/// many gates it has, its lead, each agent, who plans and who builds, then
+/// each gate.
+fn rest_problems(registry: &crate::adapter::Registry, team: &Team, own_agents: &[Agent]) -> Vec<String> {
     let mut problems = Vec::new();
     let name = match team.name.trim() {
         "" => "the team",
@@ -264,6 +318,29 @@ fn rest_problems(registry: &crate::adapter::Registry, team: &Team) -> Vec<String
     }
     if team.gates.len() > MOST_GATES {
         problems.push(format!("{name} has {MOST_GATES} gates at most"));
+    }
+    if let Some(lead) = &team.lead {
+        if let Some(agent) = &lead.agent {
+            if !fits_name(agent) {
+                problems.push(format!(
+                    "the lead agent of {name} is named by its title, {LONGEST_NAME} characters at most"
+                ));
+            }
+        }
+        let owner = format!("the lead of {name}");
+        if lead.models.len() > MOST_MODELS {
+            problems.push(format!("{owner} lists {MOST_MODELS} models at most"));
+        }
+        for (at, model) in lead.models.iter().enumerate() {
+            if let Err(problem) = check_model(registry, &owner, model) {
+                problems.push(problem);
+            } else if lead.models[..at]
+                .iter()
+                .any(|earlier| (&earlier.harness, &earlier.model) == (&model.harness, &model.model))
+            {
+                problems.push(format!("{owner} lists {} twice", model.model));
+            }
+        }
     }
     for (index, member) in team.members.iter().enumerate() {
         let agent = member.agent.trim();
@@ -292,6 +369,36 @@ fn rest_problems(registry: &crate::adapter::Registry, team: &Team) -> Vec<String
             {
                 problems.push(format!("{owner} lists {} twice", model.model));
             }
+        }
+    }
+    if let Some(plan) = &team.plan {
+        let plan = plan.trim();
+        if team.member(plan).is_none() {
+            problems.push(format!(
+                "{name} names {plan:?} to plan, which is not one of its agents"
+            ));
+        }
+    }
+    if let Some(build) = &team.build {
+        let build = build.trim();
+        if team.member(build).is_none() {
+            problems.push(format!(
+                "{name} names {build:?} to build, which is not one of its agents"
+            ));
+        } else if crate::agents::reads_only(own_agents, build) == Some(true) {
+            problems.push(format!("{build} only reads and cannot build for {name}"));
+        }
+    } else if let Some(lead_agent) = team
+        .lead
+        .as_ref()
+        .and_then(|lead| lead.agent.as_deref())
+        .map(str::trim)
+        .filter(|agent| !agent.is_empty())
+    {
+        if crate::agents::reads_only(own_agents, lead_agent) == Some(true) {
+            problems.push(format!(
+                "the lead of {name} works as {lead_agent}, which only reads, so {name} needs another agent to build"
+            ));
         }
     }
     for (index, gate) in team.gates.iter().enumerate() {
@@ -325,18 +432,22 @@ fn rest_problems(registry: &crate::adapter::Registry, team: &Team) -> Vec<String
     problems
 }
 
-/// Whether one team keeps the rules: a name, members each named once with
-/// models that exist, and gates each naming one of its members, with
-/// paths that will do. Refused, it gives the first rule it breaks.
-#[cfg(test)]
-pub(crate) fn test_check_team(team: &Team) -> Result<(), String> {
-    check_team(&crate::adapter::Registry::default(), team)
+/// Whether one team keeps the rules: a name, a lead whose agent and models
+/// will do, members each named once with models that exist, planner and
+/// builder naming members (with a builder that may change files, and no
+/// read-only lead left to build), and gates each naming one of its
+/// members, with paths that will do. Refused, it gives the first rule it
+/// breaks.
+pub fn check_team(registry: &crate::adapter::Registry, team: &Team) -> Result<(), String> {
+    check_team_with(registry, team, &[])
 }
 
-pub fn check_team(registry: &crate::adapter::Registry, team: &Team) -> Result<(), String> {
+/// As [`check_team`], checking the user's own and changed shipped agents
+/// in `own_agents` for whether an agent only reads.
+pub fn check_team_with(registry: &crate::adapter::Registry, team: &Team, own_agents: &[Agent]) -> Result<(), String> {
     match name_problem(&team.name)
         .into_iter()
-        .chain(rest_problems(registry, team))
+        .chain(rest_problems(registry, team, own_agents))
         .next()
     {
         Some(problem) => Err(problem),
@@ -353,26 +464,71 @@ pub struct Problem {
     pub quiet: bool,
 }
 
-/// Every problem with a team being edited, beside the other teams in use,
-/// the one that matters most first: its name, its name taken by another
-/// team, no room for one more team, the rest of the rules it breaks, and
-/// last a quiet hint for each path a gate holds for that matches no file
-/// in `files`, the files of each project it is checked against, which are
-/// listed only when a gate has a path that will do. A draft that is not a
-/// team at all has only that problem.
-#[cfg(test)]
-pub(crate) fn test_check_draft(
-    draft: &Value,
-    others: &[Team],
-    files: impl FnOnce() -> Vec<Vec<String>>,
-) -> Vec<Problem> {
-    check_draft(&crate::adapter::Registry::default(), draft, others, files)
+/// Quiet hints for gates whose approver is also the planner or builder.
+fn self_approval_hints(team: &Team) -> Vec<Problem> {
+    let lead_agent = team
+        .lead
+        .as_ref()
+        .and_then(|lead| lead.agent.as_deref())
+        .map(str::trim)
+        .filter(|agent| !agent.is_empty());
+    let planner = team
+        .plan
+        .as_deref()
+        .map(str::trim)
+        .filter(|agent| !agent.is_empty())
+        .or(lead_agent);
+    let builder = team
+        .build
+        .as_deref()
+        .map(str::trim)
+        .filter(|agent| !agent.is_empty())
+        .or(lead_agent);
+    let mut hints = Vec::new();
+    let mut seen: Vec<(String, When)> = Vec::new();
+    for gate in &team.gates {
+        let who = gate.who.trim();
+        if team.member(who).is_none() {
+            continue;
+        }
+        let key = (who.to_ascii_lowercase(), gate.when);
+        if seen.contains(&key) {
+            continue;
+        }
+        match gate.when {
+            When::Plan if planner.is_some_and(|p| p.eq_ignore_ascii_case(who)) => {
+                seen.push(key);
+                hints.push(Problem {
+                    text: format!("{who} both plans and approves the plan."),
+                    quiet: true,
+                });
+            }
+            When::Change if builder.is_some_and(|b| b.eq_ignore_ascii_case(who)) => {
+                seen.push(key);
+                hints.push(Problem {
+                    text: format!("{who} both builds and approves the change."),
+                    quiet: true,
+                });
+            }
+            _ => {}
+        }
+    }
+    hints
 }
 
+/// Every problem with a team being edited, beside the other teams in use,
+/// the one that matters most first: its name, its name taken by another
+/// team, no room for one more team, the rest of the rules it breaks, a
+/// quiet hint for an approver who also plans or builds, and last a quiet
+/// hint for each path a gate holds for that matches no file in `files`,
+/// the files of each project it is checked against, which are listed only
+/// when a gate has a path that will do. A draft that is not a team at all
+/// has only that problem.
 pub fn check_draft(
     registry: &crate::adapter::Registry,
     draft: &Value,
     others: &[Team],
+    own_agents: &[Agent],
     files: impl FnOnce() -> Vec<Vec<String>>,
 ) -> Vec<Problem> {
     let refused = |text: String| Problem {
@@ -397,7 +553,8 @@ pub fn check_draft(
             "the settings hold {MOST_TEAMS} teams at most"
         )));
     }
-    problems.extend(rest_problems(registry, &team).into_iter().map(refused));
+    problems.extend(rest_problems(registry, &team, own_agents).into_iter().map(refused));
+    problems.extend(self_approval_hints(&team));
     let globs: Vec<&String> = team
         .gates
         .iter()
@@ -441,22 +598,90 @@ pub struct SetAside {
 const SHAPE: &str = "teams is a list of teams";
 const ONE_SHAPE: &str = "a team is a name, its agents, and its gates, each an agent who approves the plan or the change";
 
-/// The team an entry holds, its names trimmed, or the reason it will not
-/// do beside the teams read before it. Names are unique, ignoring case.
-fn one(
-    registry: &crate::adapter::Registry,
-    entry: &Value,
-    earlier: &[Team],
-) -> Result<Team, String> {
-    let mut team: Team = serde_json::from_value(entry.clone()).map_err(|_| ONE_SHAPE)?;
-    check_team(registry, &team)?;
+/// Carries an earlier team's `startOnly` over into `build` on read:
+/// `startOnly: false` leaves `build` to the lead, while `startOnly: true`
+/// (and a missing `startOnly` when `carry_over_missing` is true) gives
+/// `build` the first member whose agent may change files. A boolean
+/// `startOnly` is taken out of `later`.
+fn carry_over(team: &mut Team, own_agents: &[Agent], carry_over_missing: bool) {
+    let start_only = match team.later.get("startOnly") {
+        Some(Value::Bool(flag)) => {
+            let flag = *flag;
+            team.later.remove("startOnly");
+            Some(flag)
+        }
+        _ => None,
+    };
+    if team.build.is_none()
+        && start_only != Some(false)
+        && (carry_over_missing || start_only == Some(true))
+    {
+        team.build = team
+            .members
+            .iter()
+            .find(|member| {
+                let agent = member.agent.trim();
+                !agent.is_empty() && crate::agents::reads_only(own_agents, agent) != Some(true)
+            })
+            .map(|member| member.agent.trim().to_string());
+    }
+}
+
+/// Trims a team's names after checking.
+fn trim_team(team: &mut Team) {
     team.name = team.name.trim().to_string();
+    if let Some(lead) = &mut team.lead {
+        if let Some(agent) = &mut lead.agent {
+            *agent = agent.trim().to_string();
+        }
+        if lead.is_empty() {
+            team.lead = None;
+        }
+    }
+    if let Some(plan) = &mut team.plan {
+        *plan = plan.trim().to_string();
+    }
+    if let Some(build) = &mut team.build {
+        *build = build.trim().to_string();
+    }
     for member in &mut team.members {
         member.agent = member.agent.trim().to_string();
     }
     for gate in &mut team.gates {
         gate.who = gate.who.trim().to_string();
     }
+}
+
+/// Reads a single team stored in a run's record, carrying over `startOnly`
+/// from earlier versions. `own_agents` is asked only when an earlier
+/// team's `build` must be carried over from its members.
+pub fn read_stored(text: &str, own_agents: impl FnOnce() -> Vec<Agent>) -> Result<Team, String> {
+    let mut team: Team =
+        serde_json::from_str(text).map_err(|e| format!("the run's team could not be read: {e}"))?;
+    let needs_carry = team.build.is_none() && team.later.get("startOnly") != Some(&Value::Bool(false));
+    let own = if needs_carry {
+        own_agents()
+    } else {
+        Vec::new()
+    };
+    carry_over(&mut team, &own, true);
+    trim_team(&mut team);
+    Ok(team)
+}
+
+/// The team an entry holds, its names trimmed, or the reason it will not
+/// do beside the teams read before it. Names are unique, ignoring case.
+fn one(
+    registry: &crate::adapter::Registry,
+    entry: &Value,
+    earlier: &[Team],
+    own_agents: &[Agent],
+    carry_over_missing: bool,
+) -> Result<Team, String> {
+    let mut team: Team = serde_json::from_value(entry.clone()).map_err(|_| ONE_SHAPE)?;
+    carry_over(&mut team, own_agents, carry_over_missing);
+    check_team_with(registry, &team, own_agents)?;
+    trim_team(&mut team);
     if earlier
         .iter()
         .any(|kept| kept.name.eq_ignore_ascii_case(&team.name))
@@ -468,19 +693,19 @@ fn one(
 
 /// The teams a value holds, or the reason one will not do. A change sets
 /// the teams this way, whole or not at all.
-#[cfg(test)]
-pub(crate) fn test_read(value: &Value) -> Result<Vec<Team>, String> {
-    read(&crate::adapter::Registry::default(), value)
+pub fn read(registry: &crate::adapter::Registry, value: &Value) -> Result<Vec<Team>, String> {
+    read_with(registry, value, &[])
 }
 
-pub fn read(registry: &crate::adapter::Registry, value: &Value) -> Result<Vec<Team>, String> {
+/// As [`read`], checking against `own_agents`.
+pub fn read_with(registry: &crate::adapter::Registry, value: &Value, own_agents: &[Agent]) -> Result<Vec<Team>, String> {
     let list = value.as_array().ok_or(SHAPE)?;
     if list.len() > MOST_TEAMS {
         return Err(format!("the settings hold {MOST_TEAMS} teams at most"));
     }
     let mut teams: Vec<Team> = Vec::with_capacity(list.len());
     for entry in list {
-        let team = one(registry, entry, &teams)?;
+        let team = one(registry, entry, &teams, own_agents, false)?;
         teams.push(team);
     }
     Ok(teams)
@@ -490,19 +715,22 @@ pub fn read(registry: &crate::adapter::Registry, value: &Value) -> Result<Vec<Te
 /// that does not read or keep the rules, one whose name an earlier one
 /// has, and one past the most the settings hold is set aside with the
 /// reason, and the rest are used.
-#[cfg(test)]
-pub(crate) fn test_read_lenient(list: &[Value]) -> (Vec<Team>, Vec<SetAside>) {
-    read_lenient(&crate::adapter::Registry::default(), list)
+pub fn read_lenient(registry: &crate::adapter::Registry, list: &[Value]) -> (Vec<Team>, Vec<SetAside>) {
+    read_lenient_with(registry, list, &[], true)
 }
 
-pub fn read_lenient(
+/// As [`read_lenient`], checking against `own_agents` and optionally
+/// carrying over a missing `startOnly` from earlier files.
+pub fn read_lenient_with(
     registry: &crate::adapter::Registry,
     list: &[Value],
+    own_agents: &[Agent],
+    carry_over_missing: bool,
 ) -> (Vec<Team>, Vec<SetAside>) {
     let mut teams: Vec<Team> = Vec::new();
     let mut aside = Vec::new();
     for (at, entry) in list.iter().enumerate() {
-        let reason = match one(registry, entry, &teams) {
+        let reason = match one(registry, entry, &teams, own_agents, carry_over_missing) {
             Ok(team) if teams.len() < MOST_TEAMS => {
                 teams.push(team);
                 continue;
@@ -573,8 +801,12 @@ pub fn from_workflow(source: &workflow::Workflow) -> Team {
     };
     let mut members = Vec::new();
     let mut gates = Vec::new();
+    let mut build = None;
     if let Some(models) = work {
         members.push(with_models(DEVELOPER, models));
+        if source.start_only {
+            build = Some(DEVELOPER.into());
+        }
     }
     if let Some(models) = review {
         members.push(with_models(REVIEWER, models));
@@ -582,9 +814,11 @@ pub fn from_workflow(source: &workflow::Workflow) -> Team {
     }
     Team {
         name: source.name.trim().to_string(),
+        lead: None,
+        plan: None,
+        build,
         members,
         gates,
-        start_only: source.start_only,
         later: Map::new(),
     }
 }
@@ -745,7 +979,7 @@ fn model_words(model: &Model) -> String {
 
 /// A name between quotes, with any quotation mark or backslash of its own
 /// escaped, so it reads as one name.
-fn quoted(name: &str) -> String {
+pub(crate) fn quoted(name: &str) -> String {
     format!("\"{}\"", name.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
@@ -789,16 +1023,33 @@ const OWN_STEPS: &str = "Do the small steps that change no file yourself, withou
 const KEEP_OR_ASK: &str = "Ask the gate's agent to review once the change is whole, not after each batch of fixes or each rebase: hand out all of a verdict's findings at once and ask for one look when all are in. A change after an approval puts it out of date. When the change since is a follow-up the reviewer named, or changes no behaviour, such as a rename, a comment or formatting, keep the approval with the keep tool and say why in one sentence. An approval is kept once; then ask again. Ask again for a change in behaviour, for anything touching a risk the reviewer flagged, and whenever unsure. An approval of the plan is never kept, nor a gate that asked for changes, was never approved, or waits for the user.";
 
 /// What the lead of a team's run is told when it starts: which team it
-/// leads, how it hands out work and what it does itself, its members and
+/// leads, who builds and who plans, what it does itself, its members and
 /// its gates, numbered.
 pub fn lead_instructions(team: &Team) -> String {
-    let delegate = if team.start_only {
-        "You direct this work: do not edit files. Hand every piece of work on the code, a change to files, a conflict to resolve or anything else that edits a checkout, to a session you start with Chord's start tool, never to your own subagents."
-    } else {
-        "Hand each piece of work on the code, a change to files, a conflict to resolve or anything else that edits a checkout, to a session you start with Chord's start tool, so the user can see it; your own subagents are for help along the way."
+    let has_plan_gates = team.gates.iter().any(|gate| gate.when == When::Plan);
+    let has_change_gates = team.gates.iter().any(|gate| gate.when == When::Change);
+    let build = match &team.build {
+        Some(builder) => format!(
+            "You direct this work: do not edit files. Give the change itself, and anything else that edits a checkout such as resolving a conflict, to {} started with Chord's start tool, never to your own subagents. Name one of the team's agents in each start with agent, and its harness and model as listed below. A session that is not one of the team's agents is refused.",
+            quoted(builder.trim())
+        ),
+        None => "You build the change yourself. Start the team's other agents with Chord's start tool when you need them, naming one with agent and its harness and model as listed below; a session that is not one of the team's agents is refused.".into(),
+    };
+    let plan = match (&team.plan, has_plan_gates) {
+        (Some(planner), true) => format!(
+            "Hand the task to {} to draft the plan. Check the plan against what the user asked for first, then record it yourself with the plan tool (what will be built and every path it touches) before the gates.",
+            quoted(planner.trim())
+        ),
+        (Some(planner), false) => format!(
+            "Hand the task to {} to draft the plan. Check the plan against what the user asked for first, then record it yourself with the plan tool before building.",
+            quoted(planner.trim())
+        ),
+        (None, true) => "You plan the work. Check the plan against what the user asked for first, then record it with the plan tool (what you will build and every path it touches) before the gates.".into(),
+        (None, false) => "You plan the work. Check the plan against what the user asked for before building.".into(),
     };
     let mut lines = vec![
-        format!("{delegate} Name one of the team's agents in each start with agent, and its harness and model as listed below. A session that is not one of the team's agents is refused."),
+        build,
+        plan,
         OWN_STEPS.to_string(),
         format!("Run at most {AT_ONCE} sessions of one agent at once."),
     ];
@@ -806,13 +1057,9 @@ pub fn lead_instructions(team: &Team) -> String {
     if team.gates.is_empty() {
         lines.push("The team has no gates. When the work is done, report to the user.".into());
     } else {
-        let plan = team.gates.iter().any(|gate| gate.when == When::Plan);
-        if plan {
-            lines.push("Before building, write the plan with the plan tool: what you will build and every path it touches.".into());
-        }
         lines.extend(team.gates.iter().map(gate_line));
         lines.push("For a gate, start a session of its agent to read what it approves and give its verdict with the verdict tool. The gates tool says how each gate stands, what its last verdict found and the follow-ups it named. You may add a gate with gate_add.".into());
-        if team.gates.iter().any(|gate| gate.when == When::Change) {
+        if has_change_gates {
             lines.push(KEEP_OR_ASK.into());
         }
         lines.push(format!("A gate that asked for changes {ROUNDS} times on the plan, or in one folder, waits for the user there. When every gate stands approved, or waits for the user, report to the user."));
@@ -829,6 +1076,27 @@ pub fn lead_instructions(team: &Team) -> String {
     )
 }
 
+
+#[cfg(test)]
+pub(crate) fn test_check_team(team: &Team) -> Result<(), String> {
+    check_team(&crate::adapter::Registry::default(), team)
+}
+
+#[cfg(test)]
+pub(crate) fn test_read(value: &Value) -> Result<Vec<Team>, String> {
+    read(&crate::adapter::Registry::default(), value)
+}
+
+#[cfg(test)]
+pub(crate) fn test_read_lenient(list: &[Value]) -> (Vec<Team>, Vec<SetAside>) {
+    read_lenient(&crate::adapter::Registry::default(), list)
+}
+
+#[cfg(test)]
+pub(crate) fn test_check_draft(draft: &Value, others: &[Team], own_agents: &[Agent], files: impl FnOnce() -> Vec<Vec<String>>) -> Vec<Problem> {
+    check_draft(&crate::adapter::Registry::default(), draft, others, own_agents, files)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -841,11 +1109,19 @@ mod tests {
             test_check_team(team).unwrap();
         }
         let names: Vec<&str> = teams.iter().map(|team| team.name.as_str()).collect();
-        assert_eq!(names, [SHIP_WITH_CHECKS, QUICK_FIX]);
-        assert_eq!(teams[0].members.len(), 6);
-        assert_eq!(teams[0].gates.len(), 4);
-        assert_eq!(teams[1].members.len(), 2);
-        assert_eq!(teams[1].gates.len(), 1);
+        assert_eq!(names, [SOLO_WITH_A_REVIEW, SHIP_WITH_CHECKS, QUICK_FIX]);
+        assert_eq!(teams[0].plan, None);
+        assert_eq!(teams[0].build, None);
+        assert_eq!(teams[0].members.len(), 1);
+        assert_eq!(teams[0].gates.len(), 1);
+        assert_eq!(teams[1].plan, None);
+        assert_eq!(teams[1].build.as_deref(), Some(DEVELOPER));
+        assert_eq!(teams[1].members.len(), 6);
+        assert_eq!(teams[1].gates.len(), 4);
+        assert_eq!(teams[2].plan, None);
+        assert_eq!(teams[2].build.as_deref(), Some(DEVELOPER));
+        assert_eq!(teams[2].members.len(), 2);
+        assert_eq!(teams[2].gates.len(), 1);
         // Each shipped member is an agent Chord ships.
         for team in &teams {
             for member in &team.members {
@@ -856,7 +1132,7 @@ mod tests {
 
     #[test]
     fn the_lead_is_told_its_team_members_and_gates() {
-        let mut ship = shipped().remove(0);
+        let mut ship = shipped().remove(1);
         ship.members[1].models = vec![
             Model {
                 harness: "claude-code".into(),
@@ -871,37 +1147,47 @@ mod tests {
         ];
         let told = lead_instructions(&ship);
         assert!(told.starts_with(
-            "You lead the Chord team \"Ship with checks\". Work this way:\n1. You direct this work"
+            "You lead the Chord team \"Ship with checks\". Work this way:\n1. You direct this work: do not edit files."
         ));
+        assert!(told.contains("Give the change itself, and anything else that edits a checkout such as resolving a conflict, to \"Developer\""));
+        assert!(told.contains("You plan the work. Check the plan against what the user asked for first, then record it with the plan tool"));
         assert!(told.contains("\"Developer\", on claude-code with the model opus; when you have a reason to, on codex with no model instead."));
         assert!(told.contains("\"Tester\", on the model its agent names."));
-        assert!(told.contains("write the plan with the plan tool"));
         assert!(told.contains("\"Cloud architect\" approves the plan, before anything is built, when it touches `infra/**`."));
         assert!(told.contains("start a session of its agent to read"));
         assert!(told.contains("Run at most 3 sessions"));
-        assert!(told.contains("\n2. Do the small steps that change no file yourself"));
+        assert!(told.contains("\n3. Do the small steps that change no file yourself"));
         assert!(told.contains("marking a pull request ready or draft"));
         assert!(told.contains(
             "When your sandbox refuses one, ask the user rather than starting a session."
         ));
         assert!(told.contains(KEEP_OR_ASK));
 
-        let mut quick = shipped().remove(1);
-        quick.start_only = false;
-        let told = lead_instructions(&quick);
+        // When a member plans, the lead hands it the task, checks against
+        // what the user asked for, and records the plan itself.
+        let mut member_plans = ship.clone();
+        member_plans.plan = Some("Researcher".into());
+        let told = lead_instructions(&member_plans);
+        assert!(told.contains("Hand the task to \"Researcher\" to draft the plan. Check the plan against what the user asked for first, then record it yourself with the plan tool"));
+
+        // When no builder is named, the lead builds itself.
+        let mut solo = shipped().remove(0);
+        let told = lead_instructions(&solo);
+        assert!(told.contains("You build the change yourself."));
         assert!(!told.contains("do not edit files"));
         assert!(
             told.contains(OWN_STEPS),
             "a lead that may edit does these itself too"
         );
+        assert!(told.contains("Check the plan against what the user asked for before building."));
         assert!(!told.contains("plan tool"), "no gate is on the plan");
-        quick.gates[0].when = When::Plan;
+        solo.gates[0].when = When::Plan;
         assert!(
-            !lead_instructions(&quick).contains(KEEP_OR_ASK),
+            !lead_instructions(&solo).contains(KEEP_OR_ASK),
             "only an approval of the change is kept"
         );
-        quick.gates.clear();
-        let none = lead_instructions(&quick);
+        solo.gates.clear();
+        let none = lead_instructions(&solo);
         assert!(none.contains("The team has no gates."));
         assert!(!none.contains(KEEP_OR_ASK));
     }
@@ -914,30 +1200,43 @@ mod tests {
             .iter()
             .map(|team| lead_instructions(team).len())
             .collect();
-        assert!(told[0] <= 2767 && told[1] <= 2222, "{told:?}");
+        assert!(
+            told[0] <= 2300 && told[1] <= 2900 && told[2] <= 2350,
+            "{told:?}"
+        );
     }
 
     #[test]
     fn a_team_is_written_with_only_the_fields_that_say_something() {
-        let value = serde_json::to_value(&shipped()[1]).unwrap();
+        let solo = serde_json::to_value(&shipped()[0]).unwrap();
         assert_eq!(
-            value,
+            solo,
+            json!({
+                "name": "Solo with a review",
+                "members": [{ "agent": "Reviewer" }],
+                "gates": [{ "who": "Reviewer", "when": "change" }],
+            })
+        );
+        assert_eq!(test_read(&json!([solo])).unwrap(), vec![shipped()[0].clone()]);
+
+        let quick = serde_json::to_value(&shipped()[2]).unwrap();
+        assert_eq!(
+            quick,
             json!({
                 "name": "Quick fix",
+                "build": "Developer",
                 "members": [{ "agent": "Developer" }, { "agent": "Reviewer" }],
                 "gates": [{ "who": "Reviewer", "when": "change" }],
             })
         );
-        assert_eq!(
-            test_read(&json!([value])).unwrap(),
-            vec![shipped()[1].clone()]
-        );
+        assert_eq!(test_read(&json!([quick])).unwrap(), vec![shipped()[2].clone()]);
     }
 
     #[test]
     fn a_field_this_version_does_not_know_is_kept() {
         let entry = json!({
             "name": "Later",
+            "build": "Developer",
             "members": [{ "agent": "Developer", "brief": "short" }],
             "gates": [{ "who": "Developer", "when": "plan", "letter": "A" }],
             "goal": "ship it",
@@ -954,9 +1253,80 @@ mod tests {
             "gates": [{ "who": "Reviewer", "when": "change", "rounds": 0 }],
             "lead": { "harness": "nowhere", "model": "two words" },
         });
+        // Read as an incoming change: old lead shape stays untouched and unused.
         let teams = test_read(&json!([entry])).unwrap();
         assert_eq!(teams[0].gates.len(), 1);
+        assert_eq!(teams[0].lead.as_ref().unwrap().agent, None);
+        assert!(teams[0].lead.as_ref().unwrap().models.is_empty());
         assert_eq!(serde_json::to_value(&teams[0]).unwrap(), entry);
+        // Read from an earlier file: carries over build, keeps old lead untouched.
+        let (lenient, aside) = test_read_lenient(&[entry]);
+        assert!(aside.is_empty());
+        assert_eq!(lenient[0].build.as_deref(), Some(DEVELOPER));
+        assert_eq!(lenient[0].lead.as_ref().unwrap().agent, None);
+        assert!(lenient[0].lead.as_ref().unwrap().models.is_empty());
+        assert_eq!(
+            serde_json::to_value(&lenient[0]).unwrap()["lead"],
+            json!({ "harness": "nowhere", "model": "two words" })
+        );
+    }
+
+    #[test]
+    fn earlier_teams_carry_over_start_only_into_build_on_read() {
+        let list = vec![
+            // Missing startOnly: first member that may change files builds.
+            json!({
+                "name": "Missing",
+                "members": [{ "agent": "Researcher" }, { "agent": "Developer" }, { "agent": "Tester" }],
+                "gates": [{ "who": "Researcher", "when": "plan" }]
+            }),
+            // Explicit startOnly: true carries over the same way, and drops startOnly.
+            json!({
+                "name": "True",
+                "members": [{ "agent": "Reviewer" }, { "agent": "Tester" }],
+                "gates": [],
+                "startOnly": true
+            }),
+            // startOnly: false leaves build to the lead, and drops startOnly.
+            json!({
+                "name": "False",
+                "members": [{ "agent": "Developer" }, { "agent": "Reviewer" }],
+                "gates": [],
+                "startOnly": false
+            }),
+            // No writable member leaves build to the lead.
+            json!({
+                "name": "ReadOnlyMembers",
+                "members": [{ "agent": "Researcher" }, { "agent": "Reviewer" }],
+                "gates": []
+            }),
+        ];
+        let (teams, aside) = test_read_lenient(&list);
+        assert!(aside.is_empty(), "{aside:?}");
+        assert_eq!(teams[0].build.as_deref(), Some("Developer"));
+        assert_eq!(teams[1].build.as_deref(), Some("Tester"));
+        assert!(!teams[1].later.contains_key("startOnly"));
+        assert_eq!(teams[2].build, None);
+        assert!(!teams[2].later.contains_key("startOnly"));
+        assert_eq!(teams[3].build, None);
+
+        // A user-changed shipped agent that only reads is skipped during carry-over.
+        let own = crate::agents::test_read(&json!([
+            { "shipped": "Developer", "title": "Developer", "description": "Read only.", "readsOnly": true }
+        ]))
+        .unwrap();
+        let (teams, aside) = read_lenient_with(&crate::adapter::Registry::default(), &list[..1], &own, true);
+        assert!(aside.is_empty());
+        assert_eq!(teams[0].build.as_deref(), Some("Tester"));
+
+        // for_file writes startOnly: false when no builder is named, so
+        // reading the file back keeps build unset even with writable members.
+        let with_tester = team("Lead builds", None, &["Tester", REVIEWER], vec![]);
+        let stored = for_file(&with_tester);
+        assert_eq!(stored["startOnly"], json!(false));
+        let (round_trip, aside) = test_read_lenient(&[stored]);
+        assert!(aside.is_empty());
+        assert_eq!(round_trip, vec![with_tester]);
     }
 
     fn with(change: impl FnOnce(&mut Value)) -> Result<Vec<Team>, String> {
@@ -970,20 +1340,20 @@ mod tests {
         let registry = crate::adapter::Registry::default();
         assert!(with(|v| v[0]["name"] = json!(" ")).is_err());
         assert!(with(|v| v[0]["members"] = json!([])).is_err());
-        assert!(with(|v| v[1]["name"] = json!("ship WITH checks"))
+        assert!(with(|v| v[2]["name"] = json!("ship WITH checks"))
             .unwrap_err()
             .contains("already a team"));
-        assert!(with(|v| v[1]["gates"][0]["who"] = json!("Tester"))
+        assert!(with(|v| v[2]["gates"][0]["who"] = json!("Tester"))
             .unwrap_err()
             .contains("not one of its agents"));
-        assert!(with(|v| v[1]["gates"][0]["when"] = json!("done")).is_err());
-        assert!(with(|v| v[1]["members"][1]["agent"] = json!("developer"))
+        assert!(with(|v| v[2]["gates"][0]["when"] = json!("done")).is_err());
+        assert!(with(|v| v[2]["members"][1]["agent"] = json!("developer"))
             .unwrap_err()
             .contains("twice"));
-        assert!(with(|v| v[1]["gates"][0]["touches"] = json!([])).is_err());
-        assert!(with(|v| v[1]["gates"][0]["touches"] = json!(["/etc/**"])).is_err());
+        assert!(with(|v| v[2]["gates"][0]["touches"] = json!([])).is_err());
+        assert!(with(|v| v[2]["gates"][0]["touches"] = json!(["/etc/**"])).is_err());
         assert!(with(
-            |v| v[1]["members"][0]["models"] = json!([{ "harness": "gpt", "model": "x" }])
+            |v| v[2]["members"][0]["models"] = json!([{ "harness": "gpt", "model": "x" }])
         )
         .unwrap_err()
         .contains(&format!(
@@ -993,15 +1363,43 @@ mod tests {
         // A member runs on a harness whose turns are heard, as a workflow's
         // steps do, which Antigravity CLI's are off Windows.
         assert_eq!(
-            with(|v| v[1]["members"][0]["models"] =
+            with(|v| v[2]["members"][0]["models"] =
                 json!([{ "harness": "antigravity", "model": "gemini-4-neon" }]))
             .is_ok(),
             !cfg!(windows)
         );
-        assert!(with(|v| v[1]["gates"]
+        assert!(with(|v| v[2]["gates"]
             .as_array_mut()
             .unwrap()
             .push(json!({ "who": "Reviewer", "when": "change" })))
+        .unwrap_err()
+        .contains("twice"));
+        // plan and build must name members.
+        assert!(with(|v| v[2]["plan"] = json!("Researcher"))
+            .unwrap_err()
+            .contains("not one of its agents"));
+        assert!(with(|v| v[2]["build"] = json!("Tester"))
+            .unwrap_err()
+            .contains("not one of its agents"));
+        // A builder that only reads is refused.
+        assert!(with(|v| v[2]["build"] = json!("Reviewer"))
+            .unwrap_err()
+            .contains("only reads"));
+        // A read-only lead with no build is refused, and allowed with a builder.
+        assert!(with(|v| v[0]["lead"] = json!({ "agent": "Researcher" }))
+            .unwrap_err()
+            .contains("only reads"));
+        assert!(with(|v| v[2]["lead"] = json!({ "agent": "Researcher" })).is_ok());
+        // Lead models follow the same rules as member models.
+        assert!(with(|v| v[0]["lead"] = json!({ "agent": " " })).is_err());
+        assert!(with(
+            |v| v[0]["lead"] = json!({ "models": [{ "harness": "gpt", "model": "x" }] })
+        )
+        .is_err());
+        assert!(with(|v| v[0]["lead"] = json!({ "models": [
+            { "harness": "claude-code", "model": "opus" },
+            { "harness": "claude-code", "model": "opus" }
+        ] }))
         .unwrap_err()
         .contains("twice"));
     }
@@ -1010,8 +1408,8 @@ mod tests {
     fn a_team_that_does_not_read_is_set_aside_and_the_rest_are_used() {
         let list = vec![
             json!({ "name": "Broken", "members": "none" }),
-            serde_json::to_value(&shipped()[1]).unwrap(),
-            serde_json::to_value(&shipped()[1]).unwrap(),
+            serde_json::to_value(&shipped()[2]).unwrap(),
+            serde_json::to_value(&shipped()[2]).unwrap(),
         ];
         let (teams, aside) = test_read_lenient(&list);
         assert_eq!(teams.len(), 1);
@@ -1055,12 +1453,19 @@ mod tests {
         let names: Vec<&str> = teams.iter().map(|team| team.name.as_str()).collect();
         assert_eq!(
             names,
-            ["My build", "My direct", SHIP_WITH_CHECKS, QUICK_FIX]
+            [
+                "My build",
+                "My direct",
+                SOLO_WITH_A_REVIEW,
+                SHIP_WITH_CHECKS,
+                QUICK_FIX
+            ]
         );
         assert_eq!(
             serde_json::to_value(&teams[0]).unwrap(),
             json!({
                 "name": "My build",
+                "build": "Developer",
                 "members": [
                     { "agent": "Developer", "models": [{ "harness": "claude-code", "model": "sonnet" }] },
                     { "agent": "Reviewer", "models": [{ "harness": "claude-code", "model": "opus" }] }
@@ -1074,6 +1479,7 @@ mod tests {
             serde_json::to_value(&teams[1]).unwrap(),
             json!({
                 "name": "My direct",
+                "build": "Developer",
                 "members": [{ "agent": "Developer" }],
                 "gates": []
             })
@@ -1101,7 +1507,7 @@ mod tests {
             "overrides": { "/Users/someone/project": "Careful" }
         });
         let teams = test_from_workflows(&workflow::test_read(&stored).unwrap());
-        assert_eq!(teams.len(), 3);
+        assert_eq!(teams.len(), 4);
         assert_eq!(
             serde_json::to_value(&teams[0]).unwrap(),
             json!({
@@ -1110,8 +1516,7 @@ mod tests {
                     { "agent": "Developer", "models": [{ "harness": "codex", "model": "gpt-5.5" }, { "harness": "claude-code", "model": "sonnet" }] },
                     { "agent": "Reviewer", "models": [{ "harness": "claude-code", "model": "opus" }, { "harness": "codex", "model": "default" }] }
                 ],
-                "gates": [{ "who": "Reviewer", "when": "change" }],
-                "startOnly": false
+                "gates": [{ "who": "Reviewer", "when": "change" }]
             })
         );
         // A step that allows any model makes the member allow any.
@@ -1127,7 +1532,7 @@ mod tests {
         stored["list"][1]["name"] = json!("quick fix");
         let teams = test_from_workflows(&workflow::test_read(&stored).unwrap());
         let names: Vec<&str> = teams.iter().map(|team| team.name.as_str()).collect();
-        assert_eq!(names, ["quick fix", SHIP_WITH_CHECKS]);
+        assert_eq!(names, ["quick fix", SOLO_WITH_A_REVIEW, SHIP_WITH_CHECKS]);
     }
 
     #[test]
@@ -1227,17 +1632,25 @@ mod tests {
     fn a_workflow_equal_to_a_shipped_one_makes_no_team() {
         let teams = test_from_workflows(&Workflows::default());
         let names: Vec<&str> = teams.iter().map(|team| team.name.as_str()).collect();
-        assert_eq!(names, [SHIP_WITH_CHECKS, QUICK_FIX]);
+        assert_eq!(names, [SOLO_WITH_A_REVIEW, SHIP_WITH_CHECKS, QUICK_FIX]);
         // The stock workflows as an earlier version writes them read the same.
         let teams = test_from_workflows(&workflow::test_read(&stored_defaults()).unwrap());
         let names: Vec<&str> = teams.iter().map(|team| team.name.as_str()).collect();
-        assert_eq!(names, [SHIP_WITH_CHECKS, QUICK_FIX]);
+        assert_eq!(names, [SOLO_WITH_A_REVIEW, SHIP_WITH_CHECKS, QUICK_FIX]);
         // One the user changed becomes a team.
         let mut changed = stored_defaults();
         changed["list"][0]["steps"][1]["limit"] = json!(4);
         let teams = test_from_workflows(&workflow::test_read(&changed).unwrap());
         let names: Vec<&str> = teams.iter().map(|team| team.name.as_str()).collect();
-        assert_eq!(names, ["Build and review", SHIP_WITH_CHECKS, QUICK_FIX]);
+        assert_eq!(
+            names,
+            [
+                "Build and review",
+                SOLO_WITH_A_REVIEW,
+                SHIP_WITH_CHECKS,
+                QUICK_FIX
+            ]
+        );
     }
 
     #[test]
@@ -1252,7 +1665,7 @@ mod tests {
             vec!["src/main.rs".to_string()],
             vec!["docs/a.md".to_string()],
         ];
-        let problems = test_check_draft(&draft, &others, || files.clone());
+        let problems = test_check_draft(&draft, &others, &[], || files.clone());
         let texts: Vec<&str> = problems.iter().map(|p| p.text.as_str()).collect();
         assert_eq!(
             texts,
@@ -1266,12 +1679,12 @@ mod tests {
         let quiet: Vec<bool> = problems.iter().map(|p| p.quiet).collect();
         assert_eq!(quiet, [false, false, false, true]);
         // With no project to check against, no path is hinted at.
-        assert!(test_check_draft(&draft, &others, Vec::new)
+        assert!(test_check_draft(&draft, &others, &[], Vec::new)
             .iter()
             .all(|p| !p.quiet));
         // With no path that will do, no project's files are listed.
         let unlisted = |draft: Value| {
-            test_check_draft(&draft, &others, || panic!("the files were listed"));
+            test_check_draft(&draft, &others, &[], || panic!("the files were listed"));
         };
         unlisted(
             json!({ "name": "Plain", "members": [{ "agent": "Reviewer" }],
@@ -1284,6 +1697,7 @@ mod tests {
             test_check_draft(
                 &json!({ "name": name, "members": [{ "agent": "Developer" }] }),
                 &others,
+                &[],
                 Vec::new,
             )
         };
@@ -1299,24 +1713,108 @@ mod tests {
         assert!(named("Fine").is_empty());
         // A new team past the most there may be is refused.
         let full: Vec<Team> = (0..MOST_TEAMS)
-            .map(|at| team(&format!("Team {at}"), &[DEVELOPER], vec![]))
+            .map(|at| team(&format!("Team {at}"), Some(DEVELOPER), &[DEVELOPER], vec![]))
             .collect();
         let more = test_check_draft(
             &json!({ "name": "One more", "members": [{ "agent": "Developer" }] }),
             &full,
+            &[],
             Vec::new,
         );
         assert_eq!(more[0].text, "The settings hold 16 teams at most.");
         // What is not a team at all says only that.
-        assert_eq!(test_check_draft(&json!(3), &others, Vec::new).len(), 1);
+        assert_eq!(test_check_draft(&json!(3), &others, &[], Vec::new).len(), 1);
         // A team's name with a quotation mark is refused in the file too.
         assert!(with(|v| v[0]["name"] = json!("Say \"hi\"")).is_err());
-        assert!(with(|v| v[1]["gates"][0]["touches"] = json!(["a`b"])).is_err());
+        assert!(with(|v| v[2]["gates"][0]["touches"] = json!(["a`b"])).is_err());
+    }
+
+    #[test]
+    fn check_draft_refuses_read_only_builder_and_hints_on_self_approval() {
+        let own = crate::agents::test_read(&json!([
+            { "title": "Auditor", "description": "Audits.", "readsOnly": true }
+        ]))
+        .unwrap();
+        // Read-only lead with no build is refused (both shipped and user's own).
+        let ro_lead = test_check_draft(
+            &json!({
+                "name": "Bad lead",
+                "lead": { "agent": "Auditor" },
+                "members": [{ "agent": "Developer" }],
+                "gates": []
+            }),
+            &[],
+            &own,
+            Vec::new,
+        );
+        assert_eq!(ro_lead.len(), 1);
+        assert!(!ro_lead[0].quiet);
+        assert!(ro_lead[0].text.contains("Auditor") && ro_lead[0].text.contains("only reads"));
+        // Read-only builder is refused.
+        let ro_build = test_check_draft(
+            &json!({
+                "name": "Bad build",
+                "build": "Auditor",
+                "members": [{ "agent": "Auditor" }],
+                "gates": []
+            }),
+            &[],
+            &own,
+            Vec::new,
+        );
+        assert_eq!(ro_build.len(), 1);
+        assert!(!ro_build[0].quiet);
+        assert!(ro_build[0].text.contains("only reads"));
+        // Approver who also plans or builds is allowed, with quiet problems.
+        let self_ok = test_check_draft(
+            &json!({
+                "name": "Own check",
+                "plan": "Researcher",
+                "build": "Developer",
+                "members": [{ "agent": "Researcher" }, { "agent": "Developer" }],
+                "gates": [
+                    { "who": "Researcher", "when": "plan" },
+                    { "who": "Developer", "when": "change" }
+                ]
+            }),
+            &[],
+            &own,
+            Vec::new,
+        );
+        assert_eq!(
+            self_ok,
+            vec![
+                Problem {
+                    text: "Researcher both plans and approves the plan.".into(),
+                    quiet: true,
+                },
+                Problem {
+                    text: "Developer both builds and approves the change.".into(),
+                    quiet: true,
+                },
+            ]
+        );
+        // Same when the lead runs as the agent that also approves.
+        let lead_self = test_check_draft(
+            &json!({
+                "name": "Lead own",
+                "lead": { "agent": "Developer" },
+                "members": [{ "agent": "Developer" }],
+                "gates": [
+                    { "who": "Developer", "when": "plan" },
+                    { "who": "Developer", "when": "change" }
+                ]
+            }),
+            &[],
+            &own,
+            Vec::new,
+        );
+        assert!(lead_self.iter().all(|p| p.quiet) && lead_self.len() == 2);
     }
 
     #[test]
     fn names_and_paths_told_to_the_lead_cannot_run_into_the_line() {
-        let mut quick = shipped().remove(1);
+        let mut quick = shipped().remove(2);
         quick.members[1].agent = "The \"best\" reviewer".into();
         quick.gates[0].who = quick.members[1].agent.clone();
         quick.gates[0].touches = Some(vec!["a or b/**".into(), "src/**".into()]);

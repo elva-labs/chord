@@ -747,9 +747,14 @@ impl Core {
         editing: Option<&str>,
         folders: &[PathBuf],
     ) -> Result<Vec<crate::team::Problem>, String> {
+        let stored = self.settings()?.load();
+        if stored.unreadable {
+            return Err("The settings cannot be read, so no team is known.".into());
+        }
         let editing = editing.map(str::trim).filter(|name| !name.is_empty());
-        let others: Vec<crate::team::Team> = self
-            .teams_in_use()?
+        let others: Vec<crate::team::Team> = stored
+            .settings
+            .teams_in_use()
             .into_iter()
             .filter(|team| editing.is_none_or(|name| !team.name.eq_ignore_ascii_case(name)))
             .collect();
@@ -763,6 +768,7 @@ impl Core {
             &self.registry,
             draft,
             &others,
+            &stored.settings.agents,
             files,
         ))
     }
@@ -1665,8 +1671,9 @@ impl Core {
             },
         };
         run.instructions = Some(crate::team::lead_instructions(&team));
-        run.start_only = team.start_only;
-        run.reads_only = run.reads_only || team.start_only;
+        let delegates = team.lead_only_reads();
+        run.start_only = delegates;
+        run.reads_only = run.reads_only || delegates;
         Ok(())
     }
 
