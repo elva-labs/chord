@@ -304,7 +304,11 @@ fn name_problem(name: &str) -> Option<String> {
 /// Every rule a team breaks besides its name, in order: its agents, how
 /// many gates it has, its lead, each agent, who plans and who builds, then
 /// each gate.
-fn rest_problems(registry: &crate::adapter::Registry, team: &Team, own_agents: &[Agent]) -> Vec<String> {
+fn rest_problems(
+    registry: &crate::adapter::Registry,
+    team: &Team,
+    own_agents: &[Agent],
+) -> Vec<String> {
     let mut problems = Vec::new();
     let name = match team.name.trim() {
         "" => "the team",
@@ -444,7 +448,11 @@ pub fn check_team(registry: &crate::adapter::Registry, team: &Team) -> Result<()
 
 /// As [`check_team`], checking the user's own and changed shipped agents
 /// in `own_agents` for whether an agent only reads.
-pub fn check_team_with(registry: &crate::adapter::Registry, team: &Team, own_agents: &[Agent]) -> Result<(), String> {
+pub fn check_team_with(
+    registry: &crate::adapter::Registry,
+    team: &Team,
+    own_agents: &[Agent],
+) -> Result<(), String> {
     match name_problem(&team.name)
         .into_iter()
         .chain(rest_problems(registry, team, own_agents))
@@ -553,7 +561,11 @@ pub fn check_draft(
             "the settings hold {MOST_TEAMS} teams at most"
         )));
     }
-    problems.extend(rest_problems(registry, &team, own_agents).into_iter().map(refused));
+    problems.extend(
+        rest_problems(registry, &team, own_agents)
+            .into_iter()
+            .map(refused),
+    );
     problems.extend(self_approval_hints(&team));
     let globs: Vec<&String> = team
         .gates
@@ -699,7 +711,11 @@ pub fn read(registry: &crate::adapter::Registry, value: &Value) -> Result<Vec<Te
 }
 
 /// As [`read`], checking against `own_agents`.
-pub fn read_with(registry: &crate::adapter::Registry, value: &Value, own_agents: &[Agent]) -> Result<Vec<Team>, String> {
+pub fn read_with(
+    registry: &crate::adapter::Registry,
+    value: &Value,
+    own_agents: &[Agent],
+) -> Result<Vec<Team>, String> {
     let list = value.as_array().ok_or(SHAPE)?;
     if list.len() > MOST_TEAMS {
         return Err(format!("the settings hold {MOST_TEAMS} teams at most"));
@@ -716,7 +732,10 @@ pub fn read_with(registry: &crate::adapter::Registry, value: &Value, own_agents:
 /// that does not read or keep the rules, one whose name an earlier one
 /// has, and one past the most the settings hold is set aside with the
 /// reason, and the rest are used.
-pub fn read_lenient(registry: &crate::adapter::Registry, list: &[Value]) -> (Vec<Team>, Vec<SetAside>) {
+pub fn read_lenient(
+    registry: &crate::adapter::Registry,
+    list: &[Value],
+) -> (Vec<Team>, Vec<SetAside>) {
     read_lenient_with(registry, list, &[], true)
 }
 
@@ -1077,7 +1096,6 @@ pub fn lead_instructions(team: &Team) -> String {
     )
 }
 
-
 #[cfg(test)]
 pub(crate) fn test_check_team(team: &Team) -> Result<(), String> {
     check_team(&crate::adapter::Registry::default(), team)
@@ -1094,8 +1112,19 @@ pub(crate) fn test_read_lenient(list: &[Value]) -> (Vec<Team>, Vec<SetAside>) {
 }
 
 #[cfg(test)]
-pub(crate) fn test_check_draft(draft: &Value, others: &[Team], own_agents: &[Agent], files: impl FnOnce() -> Vec<Vec<String>>) -> Vec<Problem> {
-    check_draft(&crate::adapter::Registry::default(), draft, others, own_agents, files)
+pub(crate) fn test_check_draft(
+    draft: &Value,
+    others: &[Team],
+    own_agents: &[Agent],
+    files: impl FnOnce() -> Vec<Vec<String>>,
+) -> Vec<Problem> {
+    check_draft(
+        &crate::adapter::Registry::default(),
+        draft,
+        others,
+        own_agents,
+        files,
+    )
 }
 
 #[cfg(test)]
@@ -1218,7 +1247,10 @@ mod tests {
                 "gates": [{ "who": "Reviewer", "when": "change" }],
             })
         );
-        assert_eq!(test_read(&json!([solo])).unwrap(), vec![shipped()[0].clone()]);
+        assert_eq!(
+            test_read(&json!([solo])).unwrap(),
+            vec![shipped()[0].clone()]
+        );
 
         let quick = serde_json::to_value(&shipped()[2]).unwrap();
         assert_eq!(
@@ -1230,7 +1262,10 @@ mod tests {
                 "gates": [{ "who": "Reviewer", "when": "change" }],
             })
         );
-        assert_eq!(test_read(&json!([quick])).unwrap(), vec![shipped()[2].clone()]);
+        assert_eq!(
+            test_read(&json!([quick])).unwrap(),
+            vec![shipped()[2].clone()]
+        );
     }
 
     #[test]
@@ -1316,7 +1351,8 @@ mod tests {
             { "shipped": "Developer", "title": "Developer", "description": "Read only.", "readsOnly": true }
         ]))
         .unwrap();
-        let (teams, aside) = read_lenient_with(&crate::adapter::Registry::default(), &list[..1], &own, true);
+        let (teams, aside) =
+            read_lenient_with(&crate::adapter::Registry::default(), &list[..1], &own, true);
         assert!(aside.is_empty());
         assert_eq!(teams[0].build.as_deref(), Some("Tester"));
 

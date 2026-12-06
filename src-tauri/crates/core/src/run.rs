@@ -1217,7 +1217,9 @@ impl Runs {
             let path = crate::settings::settings_path(&self.home);
             std::fs::read_to_string(path)
                 .ok()
-                .and_then(|text| crate::settings::parse(&crate::adapter::Registry::default(), &text))
+                .and_then(|text| {
+                    crate::settings::parse(&crate::adapter::Registry::default(), &text)
+                })
                 .map(|settings| settings.agents)
                 .unwrap_or_default()
         })?;

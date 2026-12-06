@@ -754,7 +754,7 @@ impl Core {
         let editing = editing.map(str::trim).filter(|name| !name.is_empty());
         let others: Vec<crate::team::Team> = stored
             .settings
-            .teams_in_use()
+            .teams_in_use(&self.registry)
             .into_iter()
             .filter(|team| editing.is_none_or(|name| !team.name.eq_ignore_ascii_case(name)))
             .collect();
@@ -5584,6 +5584,7 @@ mod tests {
             project: folder.to_path_buf(),
             cwd: None,
             session: None,
+            again: false,
             token: Some("lead".into()),
             model: model.map(str::to_string),
             mode: None,

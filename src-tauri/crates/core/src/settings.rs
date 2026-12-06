@@ -924,7 +924,8 @@ fn teams_lenient(
         unused(unread, "teams", "", "", reason, value);
         return Vec::new();
     };
-    let (teams, aside) = crate::team::read_lenient_with(registry, list, own_agents, carry_over_missing);
+    let (teams, aside) =
+        crate::team::read_lenient_with(registry, list, own_agents, carry_over_missing);
     for entry in aside {
         unread.push(UnreadEntry {
             field: "teams".into(),
@@ -1811,7 +1812,11 @@ pub fn parse(registry: &crate::adapter::Registry, text: &str) -> Option<Settings
     parse_with(registry, text, true)
 }
 
-fn parse_with(registry: &crate::adapter::Registry, text: &str, carry_over_missing: bool) -> Option<Settings> {
+fn parse_with(
+    registry: &crate::adapter::Registry,
+    text: &str,
+    carry_over_missing: bool,
+) -> Option<Settings> {
     let fields: Map<String, Value> = serde_json::from_str(text).ok()?;
     let mut settings = Settings::default();
     let mut unread = Vec::new();
@@ -4189,7 +4194,8 @@ mod tests {
             "members": [{ "agent": "Tester" }, { "agent": "Reviewer" }],
             "gates": [{ "who": "Reviewer", "when": "change" }],
         });
-        let solo_next = test_apply(&Settings::default(), &json!({ "teams": [solo.clone()] })).unwrap();
+        let solo_next =
+            test_apply(&Settings::default(), &json!({ "teams": [solo.clone()] })).unwrap();
         assert_eq!(solo_next.teams.as_ref().unwrap()[0].build, None);
         let solo_written: Value = serde_json::from_str(&render(&solo_next)).unwrap();
         assert_eq!(solo_written["teams"][0]["startOnly"], json!(false));
@@ -4235,7 +4241,7 @@ mod tests {
         std::fs::write(settings_path(&home), file.to_string()).unwrap();
         let store = Store::new(&home, Arc::new(Recorder::default()));
         let read = store.load().settings;
-        let teams = read.teams_in_use();
+        let teams = read.test_teams_in_use();
         // Developer was changed to readsOnly: true, so Tester carries over as build.
         assert_eq!(teams[0].build.as_deref(), Some("Tester"));
         assert_eq!(teams[1].build, None);
