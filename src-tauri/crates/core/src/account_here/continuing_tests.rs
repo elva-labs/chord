@@ -771,6 +771,74 @@ fn a_claim_whose_outcome_cannot_be_read_is_undone_on_the_users_word() {
 }
 
 #[test]
+fn an_undo_that_stops_keeps_the_run_waiting_until_undo_finishes() {
+    let two = Two::new("continue-unsure-undo-stops");
+    two.publish(true);
+    let outcome = two.go_with_the_claim_lost();
+    assert!(
+        matches!(outcome, ContinueOutcome::Unsure { .. }),
+        "{outcome:?}"
+    );
+    two.server.state().offline = false;
+    let laid = std::fs::read(two.repo.join("src/feature.rs")).unwrap();
+    std::fs::write(two.repo.join("src/feature.rs"), "edited since\n").unwrap();
+
+    let left = two.here.continue_undo(TOKEN).unwrap().expect("undo stops");
+    assert!(left.contains("left laid"), "{left}");
+    assert!(left.contains("was on the branch main"), "{left}");
+    assert!(left.contains("tried again"), "{left}");
+    assert_eq!(two.carrier.unplaced.load(Ordering::SeqCst), 1);
+    assert_eq!(git(&two.repo, &["branch", "--show-current"]), "feature");
+
+    // The run still waits: continuing again is refused, and so is
+    // claiming a home whose conversation is already out.
+    let head = git(&two.repo, &["rev-parse", "HEAD"]);
+    let (second, told) = two.go(None);
+    let ContinueOutcome::Unsure { reason, .. } = second else {
+        panic!("not refused: {second:?}");
+    };
+    assert!(reason.contains("undo it again"), "{reason}");
+    assert!(told.is_empty(), "{told:?}");
+    assert_eq!(git(&two.repo, &["rev-parse", "HEAD"]), head);
+    assert!(two.here.continue_claim(TOKEN).is_err());
+    assert_eq!(two.here.inner().slot().unsure.len(), 1);
+
+    // With the file put back, undo finishes without unplacing twice.
+    std::fs::write(two.repo.join("src/feature.rs"), laid).unwrap();
+    assert_eq!(two.here.continue_undo(TOKEN).unwrap(), None);
+    assert_eq!(two.carrier.unplaced.load(Ordering::SeqCst), 1);
+    assert_eq!(git(&two.repo, &["branch", "--show-current"]), "main");
+    assert!(!two.repo.join("src/feature.rs").exists());
+    assert!(two.here.inner().slot().unsure.is_empty());
+}
+
+#[test]
+fn a_run_being_claimed_or_undone_refuses_another_claim_undo_or_continue() {
+    let two = Two::new("continue-unsure-busy");
+    two.publish(true);
+    let outcome = two.go_with_the_claim_lost();
+    assert!(
+        matches!(outcome, ContinueOutcome::Unsure { .. }),
+        "{outcome:?}"
+    );
+    two.server.state().offline = false;
+    let held = two.here.inner().take_unsure(TOKEN).unwrap();
+    assert!(two.here.continue_claim(TOKEN).is_err());
+    assert!(two.here.continue_undo(TOKEN).is_err());
+    let (second, told) = two.go(None);
+    assert!(
+        matches!(second, ContinueOutcome::Unsure { .. }),
+        "{second:?}"
+    );
+    assert!(told.is_empty(), "{told:?}");
+    assert_eq!(two.carrier.unplaced.load(Ordering::SeqCst), 0);
+
+    two.here.inner().settle_unsure(TOKEN, Some(held));
+    assert_eq!(two.here.continue_undo(TOKEN).unwrap(), None);
+    assert_eq!(git(&two.repo, &["branch", "--show-current"]), "main");
+}
+
+#[test]
 fn a_placing_that_fails_takes_the_work_back_out_and_leaves_the_home() {
     let two = Two::new("continue-fails");
     two.publish(true);

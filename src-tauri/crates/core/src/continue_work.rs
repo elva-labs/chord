@@ -1299,8 +1299,16 @@ fn undo_with(git: &Git, laid: &Laid) -> Result<(), WorkError> {
                 .as_deref()
                 .map(|name| format!("; this checkout's own changes are on {name}"))
                 .unwrap_or_default();
+            let was = match &laid.head_was {
+                Some(HeadWas::Branch(name)) => format!(
+                    "; this checkout was on the branch {}",
+                    name.strip_prefix("refs/heads/").unwrap_or(name)
+                ),
+                Some(HeadWas::Detached(oid)) => format!("; this checkout was at {oid}"),
+                None => String::new(),
+            };
             return Err(WorkError::Git(format!(
-                "Could not put back {}. The work is left laid, {on}{kept}",
+                "Could not put back {}. The work is left laid, {on}{kept}{was}",
                 left.join(", ")
             )));
         }

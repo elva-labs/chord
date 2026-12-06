@@ -349,14 +349,24 @@ impl super::AccountHere {
 }
 
 /// A run whose claim of the home could not be read, kept until the user
-/// claims again or undoes it.
+/// claims again or the undo of its work finishes.
 #[derive(Debug, Clone)]
 pub(super) struct Unsure {
     account_dir: PathBuf,
     home: Id,
     laid: Laid,
-    placed: (String, Placed),
+    /// The conversation placed; `None` once an undo took it out.
+    placed: Option<(String, Placed)>,
     continued: Box<Continued>,
+    /// A claim or undo of it is under way.
+    busy: bool,
+}
+
+/// What an undo could not take back.
+struct Left {
+    said: Option<String>,
+    placed: Option<(String, Placed)>,
+    laid: Option<Laid>,
 }
 
 /// What the checks read, kept for continuing.
@@ -795,8 +805,13 @@ impl Inner {
         // A run left unsure holds the only record of what it changed here;
         // another run would lay and place over it.
         if let Some(unsure) = self.slot().unsure.get(&choice.token) {
+            let reason = match (unsure.busy, &unsure.placed) {
+                (true, _) => "It is being claimed or undone.",
+                (false, Some(_)) => "It is waiting on its last try: claim it again, or undo it.",
+                (false, None) => "Its undo stopped partway: undo it again.",
+            };
             return Ok(ContinueOutcome::Unsure {
-                reason: "It is waiting on its last try: claim it again, or undo it.".into(),
+                reason: reason.into(),
                 checkout: unsure.continued.checkout.clone(),
                 kept: unsure.continued.kept.clone(),
             });
@@ -842,28 +857,39 @@ impl Inner {
 
     /// Claims the home again for a run whose claim could not be read.
     pub(super) fn continue_claim(&self, token: &str) -> Result<ContinueOutcome, String> {
-        let Some(unsure) = self.slot().unsure.remove(token) else {
-            return Err("Nothing waits on that session's home".into());
+        let unsure = self.take_unsure(token)?;
+        let Some(placed) = unsure.placed.clone() else {
+            self.settle_unsure(token, Some(unsure));
+            return Err("Its conversation is already taken out: undo it again".into());
         };
         let claim = self.engine_now().and_then(|engine| {
             engine
                 .claim_home(token, unsure.home, self.time.now())
                 .map_err(|e| e.to_string())
         });
+        let undo = |unsure: Unsure| {
+            let left = self.undo_run(
+                &unsure.account_dir,
+                unsure.placed.clone(),
+                Some(unsure.laid.clone()),
+            );
+            self.settle_left(token, unsure, left)
+        };
         Ok(match claim {
             Ok(Claim::Claimed) => {
-                self.claimed(&unsure.account_dir, &unsure.placed.1);
+                self.claimed(&unsure.account_dir, &placed.1);
+                self.settle_unsure(token, None);
                 ContinueOutcome::Continued(unsure.continued)
             }
             Ok(Claim::Moved(id)) => ContinueOutcome::Moved {
                 machine_id: id.to_string(),
                 machine: self.label_of(&id),
-                left: self.undo_run(&unsure.account_dir, Some(unsure.placed), Some(unsure.laid)),
+                left: undo(unsure),
             },
             Ok(Claim::Gone) => ContinueOutcome::Failed {
                 step: Step::Home,
                 reason: "The session is no longer in the account.".into(),
-                left: self.undo_run(&unsure.account_dir, Some(unsure.placed), Some(unsure.laid)),
+                left: undo(unsure),
             },
             Err(reason) => {
                 let outcome = ContinueOutcome::Unsure {
@@ -871,18 +897,75 @@ impl Inner {
                     checkout: unsure.continued.checkout.clone(),
                     kept: unsure.continued.kept.clone(),
                 };
-                self.slot().unsure.insert(token.to_string(), unsure);
+                self.settle_unsure(token, Some(unsure));
                 outcome
             }
         })
     }
 
-    /// Undoes a run whose claim could not be read.
+    /// Undoes a run whose claim could not be read. When its work cannot
+    /// be taken back, the run stays waiting so that undo can be tried
+    /// again.
     pub(super) fn continue_undo(&self, token: &str) -> Result<Option<String>, String> {
-        let Some(unsure) = self.slot().unsure.remove(token) else {
-            return Err("Nothing waits on that session's home".into());
-        };
-        Ok(self.undo_run(&unsure.account_dir, Some(unsure.placed), Some(unsure.laid)))
+        let unsure = self.take_unsure(token)?;
+        let left = self.undo_run(
+            &unsure.account_dir,
+            unsure.placed.clone(),
+            Some(unsure.laid.clone()),
+        );
+        Ok(self.settle_left(token, unsure, left))
+    }
+
+    /// Marks the run waiting on `token` busy and answers it; refuses when
+    /// none waits or another claim or undo of it is under way.
+    fn take_unsure(&self, token: &str) -> Result<Unsure, String> {
+        let mut slot = self.slot();
+        match slot.unsure.get_mut(token) {
+            None => Err("Nothing waits on that session's home".into()),
+            Some(unsure) if unsure.busy => {
+                Err("That session's home is being claimed or undone".into())
+            }
+            Some(unsure) => {
+                unsure.busy = true;
+                Ok(unsure.clone())
+            }
+        }
+    }
+
+    /// Ends a claim or undo of the run waiting on `token`: it waits again
+    /// as `unsure` says, or is done with when `None`.
+    fn settle_unsure(&self, token: &str, unsure: Option<Unsure>) {
+        let mut slot = self.slot();
+        match unsure {
+            Some(unsure) => {
+                slot.unsure.insert(
+                    token.to_string(),
+                    Unsure {
+                        busy: false,
+                        ..unsure
+                    },
+                );
+            }
+            None => {
+                slot.unsure.remove(token);
+            }
+        }
+    }
+
+    /// Ends an undo of the run waiting on `token`: it waits again while
+    /// its work is still laid, with the conversation as the undo left it.
+    fn settle_left(&self, token: &str, unsure: Unsure, left: Left) -> Option<String> {
+        let waits = left.laid.map(|laid| Unsure {
+            laid,
+            placed: left.placed,
+            ..unsure
+        });
+        let again = waits.is_some();
+        self.settle_unsure(token, waits);
+        match (left.said, again) {
+            (Some(said), true) => Some(format!("{said}. Undo can be tried again.")),
+            (said, _) => said,
+        }
     }
 
     /// Keeps the placing of a run whose home is claimed for good, and lets
@@ -909,8 +992,10 @@ impl Inner {
         account_dir: &Path,
         placed: Option<(String, Placed)>,
         laid: Option<Laid>,
-    ) -> Option<String> {
+    ) -> Left {
         let mut left = Vec::new();
+        let mut placed_left = None;
+        let mut laid_left = None;
         if let Some((harness_id, placed)) = placed {
             let registry = self.settings.registry();
             let ctx = CarryCtx {
@@ -922,17 +1007,26 @@ impl Inner {
                 Some(carry) => {
                     if let Err(error) = carry.unplace(&ctx, &placed.receipt) {
                         left.push(format!("the conversation ({error})"));
+                        placed_left = Some((harness_id, placed));
                     }
                 }
-                None => left.push("the conversation".into()),
+                None => {
+                    left.push("the conversation".into());
+                    placed_left = Some((harness_id, placed));
+                }
             }
         }
         if let Some(laid) = laid {
             if let Err(error) = continue_work::undo(&laid) {
                 left.push(error.to_string());
+                laid_left = Some(laid);
             }
         }
-        (!left.is_empty()).then(|| left.join("; "))
+        Left {
+            said: (!left.is_empty()).then(|| left.join("; ")),
+            placed: placed_left,
+            laid: laid_left,
+        }
     }
 }
 
@@ -1015,8 +1109,9 @@ impl Run<'_> {
                         account_dir: self.account_dir.clone(),
                         home,
                         laid,
-                        placed,
+                        placed: Some(placed),
                         continued,
+                        busy: false,
                     },
                 );
                 Ok(outcome)
@@ -1351,7 +1446,8 @@ impl Run<'_> {
         self.tell(step, StepState::Undoing, None, None);
         let left = self
             .inner
-            .undo_run(&self.account_dir, self.placed.take(), self.laid.take());
+            .undo_run(&self.account_dir, self.placed.take(), self.laid.take())
+            .said;
         self.tell(step, StepState::Undone, None, None);
         left
     }
