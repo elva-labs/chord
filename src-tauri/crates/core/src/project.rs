@@ -27,23 +27,44 @@ pub enum IdentityWhy {
     UnsupportedPath,
 }
 
-/// A project's structured identity across machines: its normalised git remote,
-/// and the folder's POSIX path from the repository root when opened in a
-/// subfolder.
+/// A project's validated structured identity across machines: its canonical
+/// normalised git remote, and the folder's POSIX path from the repository root
+/// when opened in a subfolder.
+///
+/// Fields are private and deserialisation validates through [`Self::new`], so
+/// callers outside this module cannot build an unchecked or credential-bearing
+/// identity.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(try_from = "RawProjectIdentity")]
 pub struct ProjectIdentity {
-    /// The normalised remote (`host[:port]/path`, or `user@host[:port]/path`
-    /// for non-forge SSH hosts).
-    pub remote: String,
+    /// The canonical normalised remote (`host[:port][/path]`, or
+    /// `user@host[:port][/path]` for non-forge SSH hosts).
+    remote: String,
     /// The folder's POSIX path from the repository root when it is a subfolder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub subpath: Option<String>,
+    subpath: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RawProjectIdentity {
+    remote: String,
+    #[serde(default)]
+    subpath: Option<String>,
+}
+
+impl TryFrom<RawProjectIdentity> for ProjectIdentity {
+    type Error = &'static str;
+
+    fn try_from(raw: RawProjectIdentity) -> Result<Self, Self::Error> {
+        ProjectIdentity::new(raw.remote, raw.subpath).ok_or("invalid canonical project identity")
+    }
 }
 
 impl ProjectIdentity {
-    /// Builds a validated identity, returning `None` when `remote` is empty or
-    /// malformed, or `subpath` is empty or contains invalid path segments.
+    /// Builds a validated identity, returning `None` when `remote` is not a
+    /// canonical credential-free remote or `subpath` is empty or contains
+    /// invalid path segments.
     pub fn new(remote: impl Into<String>, subpath: Option<String>) -> Option<Self> {
         let identity = ProjectIdentity {
             remote: remote.into(),
@@ -52,38 +73,33 @@ impl ProjectIdentity {
         identity.is_valid().then_some(identity)
     }
 
-    /// Whether both `remote` and any `subpath` are well formed.
+    /// The canonical normalised remote string.
+    pub fn remote(&self) -> &str {
+        &self.remote
+    }
+
+    /// The POSIX subpath from the repository root, when opened in a subfolder.
+    pub fn subpath(&self) -> Option<&str> {
+        self.subpath.as_deref()
+    }
+
+    /// Whether both `remote` and any `subpath` satisfy canonical syntax.
     pub fn is_valid(&self) -> bool {
-        if self.remote.is_empty()
-            || self.remote.trim() != self.remote
-            || self.remote.bytes().any(|b| b < 0x20 || b == 0x7f)
-        {
+        if !is_valid_canonical_remote(&self.remote) {
             return false;
         }
         if let Some(sub) = &self.subpath {
-            if sub.is_empty()
-                || sub.contains('\\')
-                || sub.bytes().any(|b| b < 0x20 || b == 0x7f)
-                || sub
-                    .split('/')
-                    .any(|seg| seg.is_empty() || seg == "." || seg == "..")
-            {
+            if !is_valid_subpath(sub) {
                 return false;
             }
         }
         true
     }
 
-    /// Parses a structured identity from a JSON record field value.
+    /// Parses and validates a structured identity from a JSON record field
+    /// value.
     pub fn from_value(value: &Value) -> Option<Self> {
-        let object = value.as_object()?;
-        let remote = object.get("remote")?.as_str()?.to_string();
-        let subpath = match object.get("subpath") {
-            None | Some(Value::Null) => None,
-            Some(Value::String(text)) => Some(text.clone()),
-            Some(_) => return None,
-        };
-        ProjectIdentity::new(remote, subpath)
+        serde_json::from_value(value.clone()).ok()
     }
 
     /// Length-delimited encoding hashed to derive the `project` record id:
@@ -203,22 +219,80 @@ pub fn identify(path: &Path) -> Result<ProjectIdentity, IdentityWhy> {
     ProjectIdentity::new(remote, subpath).ok_or(IdentityWhy::UnsupportedPath)
 }
 
-/// Known git forges where the SSH transport user is shared (`git`) rather than
-/// a per-user filesystem namespace, and repository paths are ASCII
-/// case-insensitive.
-const KNOWN_FORGES: &[&str] = &[
-    "github.com",
-    "ssh.github.com",
-    "gitlab.com",
-    "ssh.gitlab.com",
-    "bitbucket.org",
-    "ssh.bitbucket.org",
-    "codeberg.org",
-    "ssh.codeberg.org",
+/// One verified git forge transport endpoint mapped to its canonical forge host.
+///
+/// Hosts are matched exactly (never by suffix), together with the effective
+/// non-default port (`None` for a transport's default port or SCP syntax).
+/// Alternate transport aliases apply to SSH transports only.
+struct ForgeEndpoint {
+    host: &'static str,
+    port: Option<u16>,
+    ssh_only: bool,
+    canonical: &'static str,
+}
+
+/// Verified git forge endpoints mapped to their canonical forge host:
+/// - Plain hosts: `github.com`, `gitlab.com`, `bitbucket.org`, `codeberg.org`
+/// - Verified alternate SSH endpoints:
+///   - `ssh.github.com:443` -> `github.com`
+///   - `altssh.gitlab.com:443` -> `gitlab.com`
+///   - `ssh.bitbucket.org` (default/SCP or `:443`) -> `bitbucket.org`
+const FORGE_ENDPOINTS: &[ForgeEndpoint] = &[
+    ForgeEndpoint {
+        host: "github.com",
+        port: None,
+        ssh_only: false,
+        canonical: "github.com",
+    },
+    ForgeEndpoint {
+        host: "gitlab.com",
+        port: None,
+        ssh_only: false,
+        canonical: "gitlab.com",
+    },
+    ForgeEndpoint {
+        host: "bitbucket.org",
+        port: None,
+        ssh_only: false,
+        canonical: "bitbucket.org",
+    },
+    ForgeEndpoint {
+        host: "codeberg.org",
+        port: None,
+        ssh_only: false,
+        canonical: "codeberg.org",
+    },
+    ForgeEndpoint {
+        host: "ssh.github.com",
+        port: Some(443),
+        ssh_only: true,
+        canonical: "github.com",
+    },
+    ForgeEndpoint {
+        host: "altssh.gitlab.com",
+        port: Some(443),
+        ssh_only: true,
+        canonical: "gitlab.com",
+    },
+    ForgeEndpoint {
+        host: "ssh.bitbucket.org",
+        port: None,
+        ssh_only: true,
+        canonical: "bitbucket.org",
+    },
+    ForgeEndpoint {
+        host: "ssh.bitbucket.org",
+        port: Some(443),
+        ssh_only: true,
+        canonical: "bitbucket.org",
+    },
 ];
 
-fn is_known_forge(host: &str) -> bool {
-    KNOWN_FORGES.contains(&host)
+fn canonical_forge_host(host: &str, port: Option<u16>, is_ssh: bool) -> Option<&'static str> {
+    FORGE_ENDPOINTS
+        .iter()
+        .find(|entry| entry.host == host && entry.port == port && (!entry.ssh_only || is_ssh))
+        .map(|entry| entry.canonical)
 }
 
 /// The URL of `origin`, or of the only remote when there is one.
@@ -252,29 +326,34 @@ fn chosen_remote_url(repo: &Repository) -> Result<String, IdentityWhy> {
 
 /// Normalises a git remote URL to `[user@]host[:port][/path]`.
 ///
-/// - Drops the scheme, default ports, passwords/tokens, trailing slashes and a
-///   trailing `.git`, and lowercases the host.
-/// - Drops the SSH transport user and folds path ASCII case only for known
-///   forges (`github.com`, `gitlab.com`, `bitbucket.org`, `codeberg.org`, and
-///   their `ssh.` hosts).
-/// - For all other SSH hosts, keeps the username (never a password) and keeps
-///   home-relative paths (`~/` or SCP relative paths) distinct from absolute
-///   paths.
-/// - Applies one canonical path escaping to URL and SCP inputs (percent-decoding
-///   RFC 3986 unreserved characters and encoding reserved/non-ASCII bytes as
-///   uppercase `%XX`).
+/// - Drops the scheme, default ports, passwords/tokens, trailing slashes, and
+///   lowercases the host.
+/// - Maps verified forge transport endpoints (`ssh.github.com:443`,
+///   `altssh.gitlab.com:443`, `ssh.bitbucket.org`, and the four plain forge
+///   hosts) to their canonical forge host, then strips the SSH transport user,
+///   folds path ASCII case, and strips a trailing `.git` only for those known
+///   forges.
+/// - For all other hosts, keeps the SSH username (never a password), keeps
+///   non-default ports, preserves exact `.git` suffixes and path case, and
+///   keeps home-relative paths (`~/` or SCP relative paths) distinct from
+///   absolute paths.
+/// - Canonicalises SSH URL and SCP paths from the raw path bytes Git actually
+///   sends to `git-upload-pack`, while keeping RFC 3986 reserved escapes intact
+///   on non-SSH URLs (`http`/`https`/`git`).
 /// - Handles bracketed IPv6 hosts in both URL and SCP forms.
 /// - Returns `None` for local paths (`file://`, bare paths, Windows drive
-///   paths).
+///   paths) or malformed remotes.
 pub fn normalise_remote_url(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
     }
-    if trimmed.contains("://") {
-        return normalise_scheme_url(trimmed);
-    }
-    normalise_scp_url(trimmed)
+    let result = if trimmed.contains("://") {
+        normalise_scheme_url(trimmed)?
+    } else {
+        normalise_scp_url(trimmed)?
+    };
+    is_valid_canonical_remote(&result).then_some(result)
 }
 
 fn normalise_scheme_url(trimmed: &str) -> Option<String> {
@@ -283,12 +362,11 @@ fn normalise_scheme_url(trimmed: &str) -> Option<String> {
     if scheme == "file" {
         return None;
     }
-    let host = parsed.host_str()?.to_ascii_lowercase();
-    if host.is_empty() {
+    let raw_host = parsed.host_str()?.to_ascii_lowercase();
+    if raw_host.is_empty() {
         return None;
     }
     let is_ssh = matches!(scheme.as_str(), "ssh" | "git+ssh" | "ssh+git");
-    let forge = is_known_forge(&host);
     let default_port = match scheme.as_str() {
         "ssh" | "git+ssh" | "ssh+git" => Some(22),
         "git" => Some(9418),
@@ -296,19 +374,34 @@ fn normalise_scheme_url(trimmed: &str) -> Option<String> {
         "https" => Some(443),
         _ => None,
     };
-    let host_port = match parsed.port().filter(|port| Some(*port) != default_port) {
+    let effective_port = parsed.port().filter(|port| Some(*port) != default_port);
+
+    // Map verified forge endpoints first, then strip user / fold case / strip `.git`.
+    let (host, port, is_forge) = match canonical_forge_host(&raw_host, effective_port, is_ssh) {
+        Some(canonical) => (canonical.to_string(), None, true),
+        None => (raw_host, effective_port, false),
+    };
+    let host_port = match port {
         Some(port) => format!("{host}:{port}"),
         None => host,
     };
-    let authority = if is_ssh && !forge && !parsed.username().is_empty() {
+    let authority = if is_ssh && !is_forge && !parsed.username().is_empty() {
         // `username()` excludes any password component.
-        let user = canonical_url_segment(parsed.username(), false);
+        let user_bytes = decode_ssh_url_bytes(parsed.username())?;
+        let user = canonical_user_bytes(&user_bytes);
         format!("{user}@{host_port}")
     } else {
         host_port
     };
-    let raw_path = parsed.path().trim_start_matches('/');
-    let path = finish_remote_path(canonical_url_path(raw_path, forge));
+
+    let path = if is_ssh {
+        let decoded = decode_ssh_url_bytes(parsed.path())?;
+        let trimmed_bytes = strip_leading_slashes(&decoded);
+        finish_remote_path(canonical_bytes_path(trimmed_bytes, is_forge), is_forge)
+    } else {
+        let raw_path = parsed.path().trim_start_matches('/');
+        finish_remote_path(canonical_url_path(raw_path, is_forge)?, is_forge)
+    };
     Some(if path.is_empty() {
         authority
     } else {
@@ -335,7 +428,7 @@ fn normalise_scp_url(trimmed: &str) -> Option<String> {
         }
         _ => (None, trimmed),
     };
-    let (host, raw_path) = if let Some(after_open) = rest.strip_prefix('[') {
+    let (raw_host, raw_path) = if let Some(after_open) = rest.strip_prefix('[') {
         let close = after_open.find(']')?;
         let ip_str = &after_open[..close];
         let addr: Ipv6Addr = ip_str.parse().ok()?;
@@ -358,22 +451,31 @@ fn normalise_scp_url(trimmed: &str) -> Option<String> {
         }
         (host_str.to_ascii_lowercase(), path_part)
     };
+    if raw_path.as_bytes().contains(&0) {
+        return None;
+    }
 
-    let forge = is_known_forge(&host);
+    // Map verified forge endpoints first, then strip user / fold case / strip `.git`.
+    let (host, is_forge) = match canonical_forge_host(&raw_host, None, true) {
+        Some(canonical) => (canonical.to_string(), true),
+        None => (raw_host, false),
+    };
     let authority = match user {
-        Some(u) if !forge => format!("{}@{host}", canonical_scp_segment(u, false)),
+        Some(u) if !is_forge => format!("{}@{host}", canonical_user_bytes(u.as_bytes())),
         _ => host,
     };
 
-    let path = if forge {
-        let stripped = raw_path.trim_start_matches('/');
-        finish_remote_path(canonical_scp_path(stripped, true))
-    } else if let Some(abs) = raw_path.strip_prefix('/') {
-        finish_remote_path(canonical_scp_path(abs.trim_start_matches('/'), false))
-    } else if raw_path.starts_with('~') {
-        finish_remote_path(canonical_scp_path(raw_path, false))
+    let raw_bytes = raw_path.as_bytes();
+    let path = if is_forge {
+        let stripped = strip_leading_slashes(raw_bytes);
+        finish_remote_path(canonical_bytes_path(stripped, true), true)
+    } else if raw_bytes.starts_with(b"/") {
+        let stripped = strip_leading_slashes(raw_bytes);
+        finish_remote_path(canonical_bytes_path(stripped, false), false)
+    } else if raw_bytes.starts_with(b"~") {
+        finish_remote_path(canonical_bytes_path(raw_bytes, false), false)
     } else {
-        let rel = finish_remote_path(canonical_scp_path(raw_path, false));
+        let rel = finish_remote_path(canonical_bytes_path(raw_bytes, false), false);
         if rel.is_empty() {
             String::new()
         } else {
@@ -388,13 +490,47 @@ fn normalise_scp_url(trimmed: &str) -> Option<String> {
     })
 }
 
+fn strip_leading_slashes(bytes: &[u8]) -> &[u8] {
+    let start = bytes.iter().position(|&b| b != b'/').unwrap_or(bytes.len());
+    &bytes[start..]
+}
+
+/// Percent-decodes an SSH URL component the way Git's `url_decode_mem` does
+/// before passing the path bytes to `git-upload-pack`. Rejects NUL bytes.
+fn decode_ssh_url_bytes(input: &str) -> Option<Vec<u8>> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2])) {
+                i += 3;
+                (hi << 4) | lo
+            } else {
+                let literal = bytes[i];
+                i += 1;
+                literal
+            }
+        } else {
+            let literal = bytes[i];
+            i += 1;
+            literal
+        };
+        if b == 0 {
+            return None;
+        }
+        out.push(b);
+    }
+    Some(out)
+}
+
 /// RFC 3986 unreserved bytes: safe to percent-decode without changing URI
 /// semantics.
 fn is_unreserved(b: u8) -> bool {
     b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~')
 }
 
-/// Bytes kept literal in a canonical path segment across URL and SCP inputs.
+/// Bytes kept literal in a canonical path segment.
 fn is_canonical_literal(b: u8) -> bool {
     is_unreserved(b)
         || matches!(
@@ -414,10 +550,28 @@ fn is_canonical_literal(b: u8) -> bool {
         )
 }
 
+/// Bytes kept literal in a canonical username. Excludes `:` (password
+/// separator), `@` (host separator), and `/` (path separator).
+fn is_canonical_user_byte(b: u8) -> bool {
+    is_unreserved(b)
+        || matches!(
+            b,
+            b'!' | b'$' | b'&' | b'\'' | b'(' | b')' | b'*' | b'+' | b',' | b';' | b'='
+        )
+}
+
 fn hex_val(b: u8) -> Option<u8> {
     match b {
         b'0'..=b'9' => Some(b - b'0'),
         b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn upper_hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
         b'A'..=b'F' => Some(b - b'A' + 10),
         _ => None,
     }
@@ -439,10 +593,25 @@ fn push_literal(out: &mut String, byte: u8, fold_case: bool) {
     out.push(ch as char);
 }
 
-/// Canonicalises one URL path segment: decodes percent-encoded unreserved
-/// bytes, normalises remaining percent-escapes to uppercase hex, encodes
-/// non-canonical bytes, and folds ASCII case only when `fold_case`.
-fn canonical_url_segment(segment: &str, fold_case: bool) -> String {
+/// Canonicalises username bytes so the resulting authority never contains `:`
+/// (credentials), `@`, or `/`.
+fn canonical_user_bytes(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len());
+    for &b in bytes {
+        if is_canonical_user_byte(b) {
+            out.push(b as char);
+        } else {
+            push_pct(&mut out, b);
+        }
+    }
+    out
+}
+
+/// Canonicalises one non-SSH URL path segment under RFC 3986: decodes
+/// percent-encoded unreserved bytes, normalises remaining percent-escapes to
+/// uppercase hex, encodes non-canonical bytes, and folds ASCII case only when
+/// `fold_case`. Rejects NUL (`%00`).
+fn canonical_url_segment(segment: &str, fold_case: bool) -> Option<String> {
     let bytes = segment.as_bytes();
     let mut out = String::with_capacity(bytes.len());
     let mut i = 0;
@@ -450,6 +619,9 @@ fn canonical_url_segment(segment: &str, fold_case: bool) -> String {
         if bytes[i] == b'%' && i + 2 < bytes.len() {
             if let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2])) {
                 let decoded = (hi << 4) | lo;
+                if decoded == 0 {
+                    return None;
+                }
                 if is_unreserved(decoded) {
                     push_literal(&mut out, decoded, fold_case);
                 } else {
@@ -460,6 +632,9 @@ fn canonical_url_segment(segment: &str, fold_case: bool) -> String {
             }
         }
         let b = bytes[i];
+        if b == 0 {
+            return None;
+        }
         if is_canonical_literal(b) {
             push_literal(&mut out, b, fold_case);
         } else {
@@ -467,14 +642,13 @@ fn canonical_url_segment(segment: &str, fold_case: bool) -> String {
         }
         i += 1;
     }
-    out
+    Some(out)
 }
 
-/// Canonicalises one literal SCP path segment into the same canonical escaping
-/// as URL path segments.
-fn canonical_scp_segment(segment: &str, fold_case: bool) -> String {
+/// Canonicalises one raw path segment (from SCP or a percent-decoded SSH URL).
+fn canonical_bytes_segment(segment: &[u8], fold_case: bool) -> String {
     let mut out = String::with_capacity(segment.len());
-    for &b in segment.as_bytes() {
+    for &b in segment {
         if is_canonical_literal(b) {
             push_literal(&mut out, b, fold_case);
         } else {
@@ -484,25 +658,221 @@ fn canonical_scp_segment(segment: &str, fold_case: bool) -> String {
     out
 }
 
-fn canonical_url_path(path: &str, fold_case: bool) -> String {
-    path.split('/')
-        .map(|seg| canonical_url_segment(seg, fold_case))
+fn canonical_url_path(path: &str, fold_case: bool) -> Option<String> {
+    let mut segments = Vec::new();
+    for seg in path.split('/') {
+        segments.push(canonical_url_segment(seg, fold_case)?);
+    }
+    Some(segments.join("/"))
+}
+
+fn canonical_bytes_path(path: &[u8], fold_case: bool) -> String {
+    path.split(|&b| b == b'/')
+        .map(|seg| canonical_bytes_segment(seg, fold_case))
         .collect::<Vec<_>>()
         .join("/")
 }
 
-fn canonical_scp_path(path: &str, fold_case: bool) -> String {
-    path.split('/')
-        .map(|seg| canonical_scp_segment(seg, fold_case))
-        .collect::<Vec<_>>()
-        .join("/")
-}
-
-/// Drops trailing slashes and a trailing `.git` from a canonicalised path.
-fn finish_remote_path(path: String) -> String {
+/// Drops trailing slashes, and strips a trailing `.git` only when
+/// `strip_git_suffix` is true (verified forges only).
+fn finish_remote_path(path: String, strip_git_suffix: bool) -> String {
     let trimmed = path.trim_end_matches('/');
-    let without_git = trimmed.strip_suffix(".git").unwrap_or(trimmed);
-    without_git.trim_end_matches('/').to_string()
+    if strip_git_suffix {
+        trimmed
+            .strip_suffix(".git")
+            .unwrap_or(trimmed)
+            .trim_end_matches('/')
+            .to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// Validates a canonical, credential-free remote identity of the form
+/// `[user@]host[:port][/path]`. Rejects raw scheme URLs, credentials
+/// (`user:pass@`), raw SCP syntax, malformed authorities, unmapped verified
+/// forge aliases, forge usernames, and non-canonical path bytes.
+fn is_valid_canonical_remote(remote: &str) -> bool {
+    if remote.is_empty()
+        || remote.trim() != remote
+        || remote.contains("://")
+        || remote.bytes().any(|b| {
+            b < 0x20 || b == 0x7f || b.is_ascii_whitespace() || matches!(b, b'\\' | b'?' | b'#')
+        })
+    {
+        return false;
+    }
+
+    let (authority, path_opt) = match remote.split_once('/') {
+        Some((auth, path)) => (auth, Some(path)),
+        None => (remote, None),
+    };
+    if authority.is_empty() {
+        return false;
+    }
+
+    let (user, host_port) = match authority.split_once('@') {
+        Some((u, rest)) => {
+            if u.is_empty() || rest.contains('@') || !is_valid_canonical_user(u) {
+                return false;
+            }
+            (Some(u), rest)
+        }
+        None => (None, authority),
+    };
+
+    let Some((host, port)) = parse_canonical_host_port(host_port) else {
+        return false;
+    };
+
+    let forge_match = canonical_forge_host(host, port, true);
+    if let Some(canonical) = forge_match {
+        // Unmapped forge alias (e.g. `ssh.github.com:443`) or retained forge username.
+        if canonical != host || user.is_some() {
+            return false;
+        }
+    }
+    let is_forge = forge_match == Some(host);
+
+    if let Some(path) = path_opt {
+        if path.is_empty() || path.ends_with('/') {
+            return false;
+        }
+        if is_forge && path.ends_with(".git") {
+            return false;
+        }
+        if !path
+            .split('/')
+            .all(|seg| is_valid_canonical_path_segment(seg, is_forge))
+        {
+            return false;
+        }
+    }
+
+    true
+}
+
+fn is_valid_canonical_user(user: &str) -> bool {
+    let bytes = user.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'%' {
+            if i + 2 >= bytes.len() {
+                return false;
+            }
+            let (Some(hi), Some(lo)) = (upper_hex_val(bytes[i + 1]), upper_hex_val(bytes[i + 2]))
+            else {
+                return false;
+            };
+            let decoded = (hi << 4) | lo;
+            if decoded == 0 || is_canonical_user_byte(decoded) {
+                return false;
+            }
+            i += 3;
+        } else if is_canonical_user_byte(b) {
+            i += 1;
+        } else {
+            return false;
+        }
+    }
+    true
+}
+
+fn parse_canonical_host_port(host_port: &str) -> Option<(&str, Option<u16>)> {
+    if host_port.is_empty() {
+        return None;
+    }
+    if let Some(after_open) = host_port.strip_prefix('[') {
+        let close = after_open.find(']')?;
+        let ip_str = &after_open[..close];
+        let addr: Ipv6Addr = ip_str.parse().ok()?;
+        if addr.to_string() != ip_str {
+            return None;
+        }
+        let host = &host_port[..close + 2];
+        let rest = &after_open[close + 1..];
+        if rest.is_empty() {
+            return Some((host, None));
+        }
+        let port_str = rest.strip_prefix(':')?;
+        let port = parse_canonical_port(port_str)?;
+        return Some((host, Some(port)));
+    }
+
+    if host_port.contains(['[', ']']) {
+        return None;
+    }
+    let (host, port) = match host_port.split_once(':') {
+        Some((h, port_str)) => (h, Some(parse_canonical_port(port_str)?)),
+        None => (host_port, None),
+    };
+    if !is_valid_canonical_host(host) {
+        return None;
+    }
+    Some((host, port))
+}
+
+fn parse_canonical_port(port_str: &str) -> Option<u16> {
+    if port_str.is_empty() || !port_str.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let port: u16 = port_str.parse().ok()?;
+    if port == 0 || port.to_string() != port_str {
+        return None;
+    }
+    Some(port)
+}
+
+fn is_valid_canonical_host(host: &str) -> bool {
+    if host.is_empty()
+        || host.starts_with(['.', '-'])
+        || host.ends_with(['.', '-'])
+        || host.contains("..")
+    {
+        return false;
+    }
+    host.bytes()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'.'))
+}
+
+fn is_valid_canonical_path_segment(segment: &str, fold_case: bool) -> bool {
+    let bytes = segment.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'%' {
+            if i + 2 >= bytes.len() {
+                return false;
+            }
+            let (Some(hi), Some(lo)) = (upper_hex_val(bytes[i + 1]), upper_hex_val(bytes[i + 2]))
+            else {
+                return false;
+            };
+            let decoded = (hi << 4) | lo;
+            if decoded == 0 || is_unreserved(decoded) {
+                return false;
+            }
+            i += 3;
+        } else if is_canonical_literal(b) {
+            if fold_case && b.is_ascii_uppercase() {
+                return false;
+            }
+            i += 1;
+        } else {
+            return false;
+        }
+    }
+    true
+}
+
+fn is_valid_subpath(sub: &str) -> bool {
+    !sub.is_empty()
+        && !sub.contains('\\')
+        && !sub.bytes().any(|b| b < 0x20 || b == 0x7f)
+        && !sub
+            .split('/')
+            .any(|seg| seg.is_empty() || seg == "." || seg == "..")
 }
 
 /// The relative path of `path` under `root` joined with `/`, or `Ok(None)` when
@@ -695,7 +1065,7 @@ mod tests {
     }
 
     #[test]
-    fn normalises_known_forge_remotes_across_schemes_users_case_and_escaping() {
+    fn normalises_known_forge_remotes_and_verified_aliases_against_https() {
         let want = Some("github.com/elva-labs/chord".to_string());
         for raw in [
             "https://github.com/elva-labs/chord.git",
@@ -707,6 +1077,7 @@ mod tests {
             "http://github.com:80/ELVA-LABS/CHORD",
             "ssh://git@github.com/Elva-Labs/Chord.git",
             "ssh://git@github.com:22/elva-labs/chord.git",
+            "ssh://git@ssh.github.com:443/Elva-Labs/Chord.git",
             "git://github.com/elva-labs/chord.git",
             "git://github.com:9418/Elva-Labs/Chord.git",
             "git@github.com:elva-labs/chord.git",
@@ -714,14 +1085,30 @@ mod tests {
             "git@github.com:/Elva-Labs/Chord.git",
             "github.com:elva-labs/chord.git",
         ] {
-            assert_eq!(normalise_remote_url(raw), want, "{raw}");
+            let norm = normalise_remote_url(raw);
+            assert_eq!(norm, want, "{raw}");
+            assert!(
+                ProjectIdentity::new(norm.unwrap(), None).is_some(),
+                "canonical output must validate: {raw}"
+            );
         }
 
-        // All four known forges and their ssh. hosts drop the SSH user and fold path case.
-        for (a, b, expected) in [
+        // Every verified forge alias maps to the same canonical host as HTTPS,
+        // then drops the SSH user, folds ASCII path case, and strips `.git`.
+        for (https, ssh_alias, expected) in [
+            (
+                "https://github.com/Acme/Repo.git",
+                "ssh://git@ssh.github.com:443/Acme/Repo.git",
+                "github.com/acme/repo",
+            ),
             (
                 "https://gitlab.com/Acme/Repo.git",
                 "git@gitlab.com:acme/repo.git",
+                "gitlab.com/acme/repo",
+            ),
+            (
+                "https://gitlab.com/Acme/Repo.git",
+                "ssh://git@altssh.gitlab.com:443/Acme/Repo.git",
                 "gitlab.com/acme/repo",
             ),
             (
@@ -730,33 +1117,62 @@ mod tests {
                 "bitbucket.org/acme/repo",
             ),
             (
+                "https://bitbucket.org/Acme/Repo.git",
+                "git@ssh.bitbucket.org:Acme/Repo.git",
+                "bitbucket.org/acme/repo",
+            ),
+            (
+                "https://bitbucket.org/Acme/Repo.git",
+                "ssh://git@ssh.bitbucket.org:443/Acme/Repo.git",
+                "bitbucket.org/acme/repo",
+            ),
+            (
                 "https://codeberg.org/Acme/Repo.git",
                 "git@codeberg.org:acme/repo.git",
                 "codeberg.org/acme/repo",
             ),
+        ] {
+            assert_eq!(
+                normalise_remote_url(https).as_deref(),
+                Some(expected),
+                "{https}"
+            );
+            assert_eq!(
+                normalise_remote_url(ssh_alias).as_deref(),
+                Some(expected),
+                "{ssh_alias}"
+            );
+        }
+
+        // Unverified aliases, non-default ports, and suffix lookalikes never fold
+        // into a forge identity and keep user, case, port, and `.git`.
+        for (raw, expected) in [
             (
-                "ssh://git@ssh.github.com:443/Acme/Repo.git",
-                "ssh://other@ssh.github.com:443/acme/repo",
-                "ssh.github.com:443/acme/repo",
-            ),
-            (
-                "ssh://git@ssh.gitlab.com:443/Acme/Repo.git",
-                "ssh://someone@ssh.gitlab.com:443/acme/repo.git",
-                "ssh.gitlab.com:443/acme/repo",
-            ),
-            (
-                "ssh://git@ssh.bitbucket.org:443/Acme/Repo.git",
-                "ssh://someone@ssh.bitbucket.org:443/acme/repo.git",
-                "ssh.bitbucket.org:443/acme/repo",
+                "git@ssh.gitlab.com:Acme/Repo.git",
+                "git@ssh.gitlab.com/~/Acme/Repo.git",
             ),
             (
                 "ssh://git@ssh.codeberg.org:443/Acme/Repo.git",
-                "ssh://someone@ssh.codeberg.org:443/acme/repo.git",
-                "ssh.codeberg.org:443/acme/repo",
+                "git@ssh.codeberg.org:443/Acme/Repo.git",
+            ),
+            (
+                "ssh://git@ssh.github.com:2222/Acme/Repo.git",
+                "git@ssh.github.com:2222/Acme/Repo.git",
+            ),
+            (
+                "ssh://git@github.com:2222/Acme/Repo.git",
+                "git@github.com:2222/Acme/Repo.git",
+            ),
+            (
+                "git@github.com.evil:Acme/Repo.git",
+                "git@github.com.evil/~/Acme/Repo.git",
             ),
         ] {
-            assert_eq!(normalise_remote_url(a).as_deref(), Some(expected), "{a}");
-            assert_eq!(normalise_remote_url(b).as_deref(), Some(expected), "{b}");
+            assert_eq!(
+                normalise_remote_url(raw).as_deref(),
+                Some(expected),
+                "{raw}"
+            );
         }
     }
 
@@ -773,7 +1189,7 @@ mod tests {
                     "ssh://alice@build.example/%7E/repo.git",
                     "ssh://alice:secret-pass@build.example:22/~/repo.git",
                 ],
-                "alice@build.example/~/repo",
+                "alice@build.example/~/repo.git",
             ),
             // Absolute SCP and ssh:// spellings match for the same user.
             (
@@ -782,7 +1198,7 @@ mod tests {
                     "ssh://alice@build.example/srv/repo.git",
                     "ssh://alice:secret@build.example:22/srv/repo.git/",
                 ],
-                "alice@build.example/srv/repo",
+                "alice@build.example/srv/repo.git",
             ),
             // Bracket-aware IPv6 in SCP and URL forms (home-relative and absolute).
             (
@@ -791,7 +1207,7 @@ mod tests {
                     "git@[2001:0db8::1]:~/team/repo.git",
                     "ssh://git@[2001:0db8::1]/~/team/repo.git",
                 ],
-                "git@[2001:db8::1]/~/team/repo",
+                "git@[2001:db8::1]/~/team/repo.git",
             ),
             (
                 &[
@@ -799,36 +1215,77 @@ mod tests {
                     "ssh://git@[2001:0db8::1]/team/repo.git",
                     "ssh://git@[2001:db8::1]:22/team/repo.git",
                 ],
-                "git@[2001:db8::1]/team/repo",
+                "git@[2001:db8::1]/team/repo.git",
             ),
-            // Canonical path escaping shared between URL and SCP inputs.
+            // Canonical path escaping on HTTP/HTTPS decodes unreserved bytes.
             (
                 &[
                     "https://git.example.com/team/%72epo.git",
                     "https://git.example.com/team/repo.git",
                 ],
-                "git.example.com/team/repo",
+                "git.example.com/team/repo.git",
+            ),
+            // SSH URL and SCP paths canonicalise from the path bytes Git sends:
+            // reserved characters `@`, `:`, `+`, and escaped `/` match SCP.
+            (
+                &[
+                    "alice@host:/srv/a@b.git",
+                    "ssh://alice@host/srv/a%40b.git",
+                    "ssh://alice@host/srv/a@b.git",
+                ],
+                "alice@host/srv/a@b.git",
+            ),
+            (
+                &[
+                    "alice@host:/srv/a:b.git",
+                    "ssh://alice@host/srv/a%3Ab.git",
+                    "ssh://alice@host/srv/a:b.git",
+                ],
+                "alice@host/srv/a:b.git",
+            ),
+            (
+                &[
+                    "alice@host:/srv/a+b.git",
+                    "ssh://alice@host/srv/a%2Bb.git",
+                    "ssh://alice@host/srv/a+b.git",
+                ],
+                "alice@host/srv/a+b.git",
+            ),
+            (
+                &[
+                    "alice@host:/srv/a/b.git",
+                    "ssh://alice@host/srv/a%2Fb.git",
+                    "ssh://alice@host/srv/a/b.git",
+                ],
+                "alice@host/srv/a/b.git",
+            ),
+            (
+                &[
+                    "alice@host:/srv/a%40b.git",
+                    "ssh://alice@host/srv/a%2540b.git",
+                ],
+                "alice@host/srv/a%2540b.git",
             ),
             (
                 &[
                     "alice@build.example:/team/repo#apps.git",
                     "ssh://alice@build.example/team/repo%23apps.git",
                 ],
-                "alice@build.example/team/repo%23apps",
+                "alice@build.example/team/repo%23apps.git",
             ),
             (
                 &[
                     "alice@build.example:/team/100%.git",
                     "ssh://alice@build.example/team/100%25.git",
                 ],
-                "alice@build.example/team/100%25",
+                "alice@build.example/team/100%25.git",
             ),
             (
                 &[
                     "alice@build.example:/team/100%25.git",
                     "ssh://alice@build.example/team/100%2525.git",
                 ],
-                "alice@build.example/team/100%2525",
+                "alice@build.example/team/100%2525.git",
             ),
             (
                 &[
@@ -836,30 +1293,46 @@ mod tests {
                     "ssh://alice@build.example/team/caf%c3%a9.git",
                     "ssh://alice@build.example/team/caf%C3%A9.git",
                 ],
-                "alice@build.example/team/caf%C3%A9",
+                "alice@build.example/team/caf%C3%A9.git",
             ),
             // Non-default ports preserved.
             (
                 &["ssh://git@Git.Example.COM:2222/Team/MyRepo.git"],
-                "git@git.example.com:2222/Team/MyRepo",
+                "git@git.example.com:2222/Team/MyRepo.git",
             ),
             (
                 &["https://Git.Example.COM:8443/Team/MyRepo.git"],
-                "git.example.com:8443/Team/MyRepo",
+                "git.example.com:8443/Team/MyRepo.git",
             ),
         ];
         for (inputs, expected) in equivalents {
             for raw in *inputs {
-                assert_eq!(
-                    normalise_remote_url(raw).as_deref(),
-                    Some(*expected),
-                    "{raw}"
+                let norm = normalise_remote_url(raw);
+                assert_eq!(norm.as_deref(), Some(*expected), "{raw}");
+                assert!(
+                    ProjectIdentity::new(norm.unwrap(), None).is_some(),
+                    "canonical output must validate: {raw}"
                 );
             }
         }
 
         // Deliberately distinct pairs that must NOT collapse.
         let distinct: &[(&str, &str)] = &[
+            // Non-forge `.git` suffix is preserved: `/srv/repo` and `/srv/repo.git`
+            // are distinct bare directories on general hosts.
+            ("alice@host:/srv/repo", "alice@host:/srv/repo.git"),
+            ("ssh://alice@host/srv/repo", "ssh://alice@host/srv/repo.git"),
+            (
+                "https://git.example.com/team/repo",
+                "https://git.example.com/team/repo.git",
+            ),
+            // Literal `%40` versus literal `@` in SCP stay distinct.
+            ("alice@host:/srv/a%40b.git", "alice@host:/srv/a@b.git"),
+            // HTTP/HTTPS keeps escaped `%2F` distinct from path separator `/`.
+            (
+                "https://git.example.com/group%2Fsub/repo",
+                "https://git.example.com/group/sub/repo",
+            ),
             // Different SSH users on a non-forge host.
             ("alice@build.example:repo.git", "bob@build.example:repo.git"),
             (
@@ -919,6 +1392,7 @@ mod tests {
             r"\\server\share\repo.git",
             "@host:repo.git",
             "[not-ipv6]:repo.git",
+            "ssh://alice@host/srv/a%00b.git",
         ] {
             assert_eq!(normalise_remote_url(local), None, "{local}");
         }
@@ -926,8 +1400,8 @@ mod tests {
 
     #[test]
     fn structured_identity_prevents_hash_and_delimiter_collisions() {
-        // Review M2 colliding pair: subfolder `apps/web` inside `team/repo`
-        // versus a remote whose path literally contains `#apps/web`.
+        // Subfolder `apps/web` inside `team/repo.git` versus a remote whose
+        // path literally contains `#apps/web`.
         let sub_id = ProjectIdentity::new(
             normalise_remote_url("git@host:team/repo.git").unwrap(),
             Some("apps/web".into()),
@@ -940,17 +1414,95 @@ mod tests {
         .unwrap();
         assert_ne!(sub_id, hash_in_remote);
         assert_ne!(sub_id.hash_input(), hash_in_remote.hash_input());
-        assert_eq!(sub_id.display(), "git@host/~/team/repo · apps/web");
-        assert_eq!(hash_in_remote.display(), "git@host/~/team/repo%23apps/web");
+        assert_eq!(sub_id.display(), "git@host/~/team/repo.git · apps/web");
+        assert_eq!(
+            hash_in_remote.display(),
+            "git@host/~/team/repo%23apps/web.git"
+        );
 
-        // Even raw length-delimited encoding separates literal `#`, `%`, and `/`
+        // Length-delimited encoding separates literal `#`, `%`, and `/`
         // boundaries between remote and subpath.
-        let a = ProjectIdentity::new("host/a#b", Some("c%23d".into())).unwrap();
+        let a = ProjectIdentity::new("host/a%23b", Some("c%23d".into())).unwrap();
         let b = ProjectIdentity::new("host/a", Some("b#c%23d".into())).unwrap();
-        let c = ProjectIdentity::new("host/a#b#c%23d", None).unwrap();
+        let c = ProjectIdentity::new("host/a%23b%23c%23d", None).unwrap();
         assert_ne!(a.hash_input(), b.hash_input());
         assert_ne!(a.hash_input(), c.hash_input());
         assert_ne!(b.hash_input(), c.hash_input());
+    }
+
+    #[test]
+    fn rejects_credentials_raw_urls_and_malformed_authorities_at_deserialisation() {
+        // Legitimate canonical identities (including non-forge SSH usernames
+        // and bracketed IPv6) round-trip cleanly.
+        for valid in [
+            serde_json::json!({ "remote": "github.com/elva-labs/chord" }),
+            serde_json::json!({ "remote": "github.com/elva-labs/chord", "subpath": "apps/web" }),
+            serde_json::json!({ "remote": "alice@host/srv/repo.git" }),
+            serde_json::json!({ "remote": "alice@host/~/repo.git" }),
+            serde_json::json!({ "remote": "git@[2001:db8::1]:2222/team/repo.git" }),
+            serde_json::json!({ "remote": "alice@host/srv/a@b.git" }),
+        ] {
+            let parsed: ProjectIdentity = serde_json::from_value(valid.clone())
+                .unwrap_or_else(|e| panic!("expected valid {valid}: {e}"));
+            assert!(parsed.is_valid());
+            assert_eq!(ProjectIdentity::from_value(&valid), Some(parsed));
+        }
+
+        // Credentials, raw scheme URLs, SCP syntax, malformed authorities,
+        // unmapped forge aliases, and un-normalised forge paths are rejected
+        // both by `ProjectIdentity::new` and serde deserialisation.
+        for bad_remote in [
+            "",
+            "   ",
+            "ssh://alice:secret@host/repo",
+            "https://user:token@github.com/acme/repo.git",
+            "https://github.com/acme/repo",
+            "alice:secret@host/repo",
+            "alice@bob@host/repo",
+            "git@github.com:acme/repo.git",
+            "alice@host:/srv/repo",
+            "git@github.com/acme/repo",
+            "ssh.github.com:443/acme/repo",
+            "altssh.gitlab.com:443/acme/repo",
+            "ssh.bitbucket.org/acme/repo",
+            "ssh.bitbucket.org:443/acme/repo",
+            "github.com/Acme/Repo",
+            "github.com/acme/repo.git",
+            "host:/srv/repo",
+            "host:",
+            "host:0/repo",
+            "host:022/repo",
+            "HOST/repo",
+            "[2001:0db8::1]/repo",
+            "[::1]:repo",
+            "host/a#b",
+            "host/a?b",
+            "host/a b",
+            "host/repo/",
+            "host/%41",
+            "host/%2f",
+            "host/%00",
+        ] {
+            assert_eq!(
+                ProjectIdentity::new(bad_remote, None),
+                None,
+                "new() must reject {bad_remote}"
+            );
+            let json = serde_json::json!({ "remote": bad_remote });
+            assert!(
+                serde_json::from_value::<ProjectIdentity>(json.clone()).is_err(),
+                "serde must reject {bad_remote}"
+            );
+            assert_eq!(
+                ProjectIdentity::from_value(&json),
+                None,
+                "from_value must reject {bad_remote}"
+            );
+        }
+
+        // Unknown fields on the wire are rejected as well.
+        let extra = serde_json::json!({ "remote": "github.com/acme/repo", "password": "secret" });
+        assert!(serde_json::from_value::<ProjectIdentity>(extra).is_err());
     }
 
     #[test]

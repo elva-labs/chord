@@ -117,6 +117,27 @@ impl World {
         self.keys.lock().unwrap().clone()
     }
 
+    /// Computes the keyed project record id over an unchecked raw remote string
+    /// (for testing rejection of invalid/credential-bearing incoming records
+    /// whose id still matches the account key's HMAC).
+    pub fn raw_project_id(&self, raw_remote: &str) -> String {
+        use hmac::{Hmac, KeyInit, Mac};
+        use sha2::Sha256;
+
+        let mut prk = [0u8; 32];
+        hkdf::Hkdf::<Sha256>::new(Some(id(1).as_bytes()), &self.key)
+            .expand(b"chord project id v1", &mut prk)
+            .unwrap();
+        let mut hash_input = Vec::with_capacity(5 + raw_remote.len());
+        hash_input.extend_from_slice(&(raw_remote.len() as u32).to_be_bytes());
+        hash_input.extend_from_slice(raw_remote.as_bytes());
+        hash_input.push(0);
+        let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(&prk).unwrap();
+        mac.update(&hash_input);
+        let digest = mac.finalize().into_bytes();
+        digest[..16].iter().map(|b| format!("{b:02x}")).collect()
+    }
+
     /// Gives the account the keys of a new epoch, as a rotation does,
     /// which no machine holds until it [`learns`](Self::learn) them.
     pub fn rotate(&self) {

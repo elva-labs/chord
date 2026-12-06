@@ -155,7 +155,41 @@ fn subfolder_and_remote_with_literal_hash_have_distinct_project_records() {
     let projects = a.engine.projects().unwrap();
     assert_eq!(projects.len(), 1);
     assert_eq!(projects[0].identity, id_sub);
-    assert_eq!(projects[0].display, "git@host/~/team/repo · apps/web");
+    assert_eq!(projects[0].display, "git@host/~/team/repo.git · apps/web");
+}
+
+#[test]
+fn non_forge_git_suffix_repositories_stay_distinct_project_records() {
+    let world = World::new();
+    let a = world.machine(2).started(T0);
+
+    let plain_dir = Scratch::new("project-nonforge-plain");
+    let repo_plain = Repository::init(&plain_dir).unwrap();
+    repo_plain.remote("origin", "alice@host:/srv/repo").unwrap();
+
+    let git_dir = Scratch::new("project-nonforge-dotgit");
+    let repo_git = Repository::init(&git_dir).unwrap();
+    repo_git
+        .remote("origin", "alice@host:/srv/repo.git")
+        .unwrap();
+
+    let id_plain = identify(&plain_dir).unwrap();
+    let id_git = identify(&git_dir).unwrap();
+    assert_ne!(id_plain, id_git);
+    assert_ne!(
+        a.engine.project_id(&id_plain).unwrap(),
+        a.engine.project_id(&id_git).unwrap()
+    );
+
+    // Switching `/srv/repo` on does not switch `/srv/repo.git` on.
+    a.engine
+        .set_project_sync(&id_plain, "repo", true, T0 + 100)
+        .unwrap();
+    a.engine.flush(T0 + 5_000, false).unwrap();
+    let projects = a.engine.projects().unwrap();
+    assert_eq!(projects.len(), 1);
+    assert_eq!(projects[0].identity, id_plain);
+    assert!(projects[0].sync);
 }
 
 #[test]
@@ -336,7 +370,7 @@ fn mismatched_project_body_is_rejected_before_clock_or_merge_on_feed_listing_and
         &[
             (
                 "identity",
-                json!({ "remote": id_b_val.remote }),
+                json!({ "remote": id_b_val.remote() }),
                 stamp(T0 + 50),
             ),
             ("name", json!("evil"), stamp(T0 + 10_000)),
@@ -365,7 +399,7 @@ fn mismatched_project_body_is_rejected_before_clock_or_merge_on_feed_listing_and
         &[
             (
                 "identity",
-                json!({ "remote": id_b_val.remote }),
+                json!({ "remote": id_b_val.remote() }),
                 stamp(T0 + 20_000),
             ),
             ("name", json!("evil"), stamp(T0 + 20_000)),
@@ -428,7 +462,7 @@ fn mismatched_project_body_is_rejected_before_clock_or_merge_on_feed_listing_and
         &[
             (
                 "identity",
-                json!({ "remote": id_b_val.remote }),
+                json!({ "remote": id_b_val.remote() }),
                 stamp(T0 + 50),
             ),
             ("name", json!("evil-2"), stamp(T0 + 30_000)),
@@ -470,16 +504,92 @@ fn projects_without_a_valid_remote_cannot_identify_or_sync() {
         .unwrap();
     assert_eq!(identify(&multi), Err(IdentityWhy::MultipleRemotes));
 
-    // The engine also refuses an invalid empty identity directly.
+    // The IPC/serde boundary refuses empty, credential-bearing, raw-URL, and
+    // malformed identities before they can reach the engine.
+    for bad in [
+        json!({ "remote": "   " }),
+        json!({ "remote": "ssh://alice:secret@host/repo" }),
+        json!({ "remote": "alice:secret@host/repo" }),
+        json!({ "remote": "https://user:token@github.com/acme/repo.git" }),
+        json!({ "remote": "git@github.com:acme/repo.git" }),
+        json!({ "remote": "alice@bob@host/repo" }),
+        json!({ "remote": "ssh.github.com:443/acme/repo" }),
+    ] {
+        assert!(
+            serde_json::from_value::<ProjectIdentity>(bad.clone()).is_err(),
+            "IPC deserialisation must reject {bad}"
+        );
+    }
+}
+
+#[test]
+fn credential_bearing_incoming_project_records_never_enter_mirror_or_pending_writes() {
     let world = World::new();
     let a = world.machine(2).started(T0);
-    let empty = ProjectIdentity {
-        remote: "   ".to_string(),
-        subpath: None,
+
+    // Compute the exact HMAC id a rogue peer with the account key would derive
+    // for a credential-bearing raw URL remote, so only canonical validation can
+    // stop it at the incoming-record boundary.
+    let bad_remote = "ssh://alice:secret@host/repo";
+    let bad_id = world.raw_project_id(bad_remote);
+
+    let seal_bad = |id: &str, version: u64, ts: u64| {
+        world.record(
+            "project",
+            id,
+            version,
+            9,
+            &[
+                ("identity", json!({ "remote": bad_remote }), stamp(ts)),
+                ("name", json!("leaked"), stamp(ts)),
+                ("sync", json!(true), stamp(ts)),
+            ],
+        )
     };
-    assert!(a
-        .engine
-        .set_project_sync(&empty, "scratch", true, T0 + 100)
-        .is_err());
+
+    // 1. Feed path: reject credential-bearing record even with matching id hash.
+    world.server.state().put_raw(seal_bad(&bad_id, 1, T0 + 500));
+    let pulled = a.engine.pull(T0 + 600).unwrap();
+    assert!(!pulled.applied.contains(&"project"));
+    assert_eq!(pulled.skipped.len(), 1);
+    assert_eq!(pulled.skipped[0].why, Why::WrongId);
     assert!(a.engine.projects().unwrap().is_empty());
+    assert!(a.state().mirror("project", &bad_id).is_none());
+
+    // 2. Listing path (fresh machine joining): reject credential-bearing record.
+    let b = world.machine(3).started(T0 + 700);
+    assert!(b.engine.projects().unwrap().is_empty());
+    assert!(b.state().mirror("project", &bad_id).is_none());
+
+    // 3. Conflict path: a legitimate mirror hit with a credential-bearing
+    // conflict keeps its own identity and never stores the credential.
+    let good = pid("github.com/elva-labs/chord");
+    let good_id = a.engine.project_id(&good).unwrap();
+    a.engine
+        .set_project_sync(&good, "chord", true, T0 + 1_000)
+        .unwrap();
+    a.engine.flush(T0 + 5_000, false).unwrap();
+
+    world
+        .server
+        .state()
+        .put_raw(seal_bad(&good_id, 2, T0 + 9_000));
+    a.engine
+        .set_project_sync(&good, "chord", false, T0 + 6_000)
+        .unwrap();
+    a.engine.flush(T0 + 10_000, false).unwrap();
+
+    let state_json = serde_json::to_string(&a.state()).unwrap();
+    assert!(
+        !state_json.contains("secret"),
+        "mirror/pending leaked credential: {state_json}"
+    );
+    assert!(
+        !state_json.contains("ssh://"),
+        "mirror/pending leaked raw scheme: {state_json}"
+    );
+    let projects = a.engine.projects().unwrap();
+    assert_eq!(projects.len(), 1);
+    assert_eq!(projects[0].identity, good);
+    assert!(!projects[0].sync);
 }
