@@ -2931,12 +2931,26 @@ async fn account_continue_cancel(
     Ok(())
 }
 
-/// Says the session `token` continued here has resumed, so its placing is
-/// kept for good.
+/// Claims the home again for the session `token`, whose claim could not
+/// be read.
 #[tauri::command]
-async fn account_continue_resumed(core: State<'_, Arc<Core>>, token: String) -> Result<(), String> {
+async fn account_continue_claim(
+    core: State<'_, Arc<Core>>,
+    token: String,
+) -> Result<chord_core::account_here::ContinueOutcome, String> {
     let core = Arc::clone(&core);
-    blocking(move || core.account()?.continue_resumed(&token)).await
+    blocking(move || core.account()?.continue_claim(&token)).await
+}
+
+/// Undoes what continuing the session `token` did, whose claim could not
+/// be read; answers what could not be undone.
+#[tauri::command]
+async fn account_continue_undo(
+    core: State<'_, Arc<Core>>,
+    token: String,
+) -> Result<Option<String>, String> {
+    let core = Arc::clone(&core);
+    blocking(move || core.account()?.continue_undo(&token)).await
 }
 
 #[tauri::command]
@@ -3751,7 +3765,8 @@ pub fn run() {
             account_continue_checks,
             account_continue,
             account_continue_cancel,
-            account_continue_resumed,
+            account_continue_claim,
+            account_continue_undo,
             account_choose,
             account_approve,
             account_decline,

@@ -43,6 +43,8 @@ pub(crate) struct State {
     pub tamper: Option<Tamper>,
     /// Paths whose next request is applied and its answer lost.
     pub lose: BTreeSet<String>,
+    /// While true, every request is applied and its answer lost.
+    pub offline: bool,
     /// Records by kind and id.
     pub records: BTreeMap<(String, String), Record>,
     /// The change feed, from position 1.
@@ -393,7 +395,7 @@ impl Server {
         let path = path.trim_start_matches("/v1/").to_string();
         state.calls.push((sent.method, path.clone()));
         let answer = state.route(sent, &path, query);
-        if state.lose.remove(&path) {
+        if state.lose.remove(&path) || state.offline {
             return Err(crate::account_signin::http::Failure("answer lost".into()));
         }
         answer

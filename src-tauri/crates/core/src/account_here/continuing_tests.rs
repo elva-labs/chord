@@ -518,12 +518,32 @@ fn checks_refuse_without_the_project_and_send_a_changed_checkout_to_a_worktree()
     let asked = two.checks(Some(Destination::Checkout));
     assert_eq!(asked.into, Some(Destination::Checkout));
     assert!(kinds(&asked).contains(&("keeps-changes", Level::Info)));
-
     let unknown = two
         .here
         .continue_checks(TOKEN, &two.folders(), None, Some("nobody"))
         .unwrap();
     assert!(kinds(&unknown).contains(&("no-account", Level::Refuse)));
+}
+
+#[test]
+fn a_checkout_in_the_middle_of_a_rebase_sends_the_work_to_a_worktree() {
+    let two = Two::new("checks-rebase");
+    two.publish(true);
+    let rebasing = two.repo.join(".git/rebase-merge");
+    fs::create_dir_all(&rebasing).unwrap();
+    let checks = two.checks(None);
+    assert!(checks.can_continue, "{:?}", checks.lines);
+    assert_eq!(checks.into, Some(Destination::Worktree));
+    let checkout = checks
+        .places
+        .iter()
+        .find(|place| place.into == Destination::Checkout)
+        .unwrap();
+    assert!(checkout.busy);
+    let asked = two.checks(Some(Destination::Checkout));
+    assert!(!asked.can_continue);
+    assert!(kinds(&asked).contains(&("busy", Level::Refuse)));
+    fs::remove_dir(&rebasing).unwrap();
 }
 
 #[test]
@@ -611,11 +631,77 @@ fn continuing_lays_the_work_places_the_conversation_and_claims_the_home() {
     assert_eq!(two.home_there(), None);
     assert!(two.a.carrying(TOKEN).unwrap().is_some());
 
-    // Resuming keeps the placing: the receipt is forgotten.
-    let account_dir = two.here.inner().slot().continued[TOKEN].account_dir.clone();
-    fs::create_dir_all(account_dir).unwrap();
-    two.here.continue_resumed(TOKEN).unwrap();
-    assert!(two.here.inner().slot().continued.is_empty());
+    // Nothing is kept to undo it by.
+    assert!(two.here.inner().slot().unsure.is_empty());
+    assert!(two.here.continue_undo(TOKEN).is_err());
+    assert_eq!(two.carrier.unplaced.load(Ordering::SeqCst), 0);
+}
+
+impl Two {
+    /// Continues with every answer of the account lost from the claim on.
+    fn go_with_the_claim_lost(&self) -> ContinueOutcome {
+        let server = self.server.clone();
+        self.here
+            .continue_here(
+                &self.choice(),
+                move |progress| {
+                    if progress.step == Step::Placing && progress.state == StepState::Done {
+                        server.state().offline = true;
+                    }
+                },
+                &Cancel::new(),
+            )
+            .unwrap()
+    }
+}
+
+#[test]
+fn a_claim_whose_outcome_cannot_be_read_keeps_the_work_until_claimed_again() {
+    let two = Two::new("continue-unsure");
+    two.publish(true);
+    let outcome = two.go_with_the_claim_lost();
+    let ContinueOutcome::Unsure { checkout, kept, .. } = outcome else {
+        panic!("not unsure: {outcome:?}");
+    };
+    assert_eq!(
+        dunce::canonicalize(&checkout).unwrap(),
+        dunce::canonicalize(&two.repo).unwrap()
+    );
+    assert_eq!(kept, None);
+    assert_eq!(two.carrier.unplaced.load(Ordering::SeqCst), 0);
+    assert!(two.carrier.placed.exists());
+    assert_eq!(git(&two.repo, &["branch", "--show-current"]), "feature");
+
+    // Still unreadable: it stays unsure, and kept.
+    let again = two.here.continue_claim(TOKEN).unwrap();
+    assert!(matches!(again, ContinueOutcome::Unsure { .. }), "{again:?}");
+
+    two.server.state().offline = false;
+    let claimed = two.here.continue_claim(TOKEN).unwrap();
+    let ContinueOutcome::Continued(continued) = claimed else {
+        panic!("not continued: {claimed:?}");
+    };
+    assert_eq!(continued.branch.as_deref(), Some("feature"));
+    assert_eq!(two.home_there(), None);
+    assert_eq!(two.carrier.unplaced.load(Ordering::SeqCst), 0);
+    assert!(two.here.continue_claim(TOKEN).is_err());
+}
+
+#[test]
+fn a_claim_whose_outcome_cannot_be_read_is_undone_on_the_users_word() {
+    let two = Two::new("continue-unsure-undo");
+    two.publish(true);
+    let outcome = two.go_with_the_claim_lost();
+    assert!(
+        matches!(outcome, ContinueOutcome::Unsure { .. }),
+        "{outcome:?}"
+    );
+    two.server.state().offline = false;
+    assert_eq!(two.here.continue_undo(TOKEN).unwrap(), None);
+    assert_eq!(two.carrier.unplaced.load(Ordering::SeqCst), 1);
+    assert_eq!(git(&two.repo, &["branch", "--show-current"]), "main");
+    assert!(!two.repo.join("src/feature.rs").exists());
+    assert!(two.here.continue_undo(TOKEN).is_err());
 }
 
 #[test]
@@ -821,6 +907,41 @@ fn a_folder_inside_the_checkout_there_is_the_same_folder_here() {
     assert_eq!(folder, clean(here.join("app/src")));
 }
 
+#[cfg(unix)]
+#[test]
+fn a_folder_linked_out_of_the_checkout_is_the_project() {
+    let here = Scratch::new("continue-folder-link");
+    let elsewhere = Scratch::new("continue-folder-elsewhere");
+    std::os::unix::fs::symlink(&elsewhere, here.join("sub")).unwrap();
+    let origin = |root: &str, folder: &str| Origin {
+        project_root: root.into(),
+        folder: folder.into(),
+        home: "/home/sam".into(),
+        platform: Platform::Linux,
+    };
+    let clean = |path: PathBuf| dunce::canonicalize(path).unwrap();
+    let (project, folder) = folder_here(
+        &origin("/u/sam/chord", "/u/sam/chord/sub"),
+        None,
+        &here,
+        &here,
+        &here,
+    );
+    assert_eq!(project, clean(here.to_path_buf()));
+    assert_eq!(folder, clean(here.to_path_buf()));
+
+    // The project's own folder in the repository is checked the same way.
+    let (project, folder) = folder_here(
+        &origin("/u/sam/chord/sub", "/u/sam/chord/sub"),
+        None,
+        &here.join("sub"),
+        &here,
+        &here,
+    );
+    assert_eq!(project, clean(here.to_path_buf()));
+    assert_eq!(folder, clean(here.to_path_buf()));
+}
+
 #[test]
 fn checks_and_outcomes_reach_the_window_in_its_own_names() {
     let line = super::line(
@@ -843,6 +964,15 @@ fn checks_and_outcomes_reach_the_window_in_its_own_names() {
     assert_eq!(
         serde_json::to_value(&moved).unwrap(),
         json!({ "outcome": "moved", "machineId": "m", "machine": null, "left": null })
+    );
+    let unsure = ContinueOutcome::Unsure {
+        reason: "offline".into(),
+        checkout: "/c".into(),
+        kept: None,
+    };
+    assert_eq!(
+        serde_json::to_value(&unsure).unwrap(),
+        json!({ "outcome": "unsure", "reason": "offline", "checkout": "/c", "kept": null })
     );
     let choice: ContinueChoice = serde_json::from_value(
         json!({ "token": TOKEN, "folders": [], "into": "worktree", "account": null }),

@@ -341,6 +341,117 @@ fn a_file_here_the_work_would_overwrite_stops_laying_and_leaves_the_checkout() {
 }
 
 #[test]
+fn undo_leaves_a_file_this_checkout_ignores_though_the_work_does_not() {
+    let two = two("ignored");
+    let work = taken(&two);
+    fs::write(two.here.join(".gitignore"), ".env\n").unwrap();
+    git(&two.here, &["add", ".gitignore"]);
+    git(&two.here, &["commit", "-qm", "ignore env"]);
+    fs::write(two.here.join(".env"), "SECRET=mine\n").unwrap();
+    let plan = plan(
+        &two.here,
+        Destination::Checkout,
+        Some("storage-meter"),
+        work.head.as_deref(),
+        "Mac mini",
+    )
+    .unwrap();
+    assert!(!plan.changes_here);
+    let laid = lay(&two.here, &plan, &work, &no_kept).unwrap();
+    assert!(!two.here.join(".gitignore").exists());
+    assert_eq!(read(&two.here, ".env"), "SECRET=mine\n");
+
+    undo(&laid).unwrap();
+    assert_eq!(read(&two.here, ".env"), "SECRET=mine\n");
+    assert_eq!(read(&two.here, ".gitignore"), ".env\n");
+    assert_eq!(status(&two.here), "");
+}
+
+#[test]
+fn undo_leaves_a_file_changed_since_laying_and_says_so() {
+    let two = two("changed-since");
+    let work = taken(&two);
+    let plan = plan(
+        &two.here,
+        Destination::Checkout,
+        Some("storage-meter"),
+        work.head.as_deref(),
+        "Mac mini",
+    )
+    .unwrap();
+    let laid = lay(&two.here, &plan, &work, &no_kept).unwrap();
+    fs::write(two.here.join("notes.md"), "written after laying\n").unwrap();
+    assert!(undo(&laid).is_err());
+    assert_eq!(read(&two.here, "notes.md"), "written after laying\n");
+}
+
+#[test]
+fn a_checkout_in_the_middle_of_something_is_never_laid_into() {
+    let two = two("under-way");
+    let work = taken(&two);
+    let planned = |two: &Two| {
+        plan(
+            &two.here,
+            Destination::Checkout,
+            Some("storage-meter"),
+            work.head.as_deref(),
+            "Mac mini",
+        )
+        .unwrap()
+    };
+    assert_eq!(planned(&two).under_way, None);
+
+    git(&two.here, &["bisect", "start"]);
+    let plan = planned(&two);
+    assert_eq!(plan.under_way.as_deref(), Some("a bisect"));
+    assert!(matches!(
+        lay(&two.here, &plan, &work, &no_kept),
+        Err(WorkError::Refused(_))
+    ));
+    git(&two.here, &["bisect", "reset"]);
+
+    // A rebase stopped at a break shows no changes in status.
+    fs::create_dir_all(two.here.join(".git/rebase-merge")).unwrap();
+    let plan = planned(&two);
+    assert_eq!(plan.under_way.as_deref(), Some("a rebase"));
+    assert!(!plan.changes_here);
+    assert!(lay(&two.here, &plan, &work, &no_kept).is_err());
+    fs::remove_dir(two.here.join(".git/rebase-merge")).unwrap();
+
+    fs::write(two.here.join(".git/MERGE_HEAD"), "0".repeat(40)).unwrap();
+    assert_eq!(planned(&two).under_way.as_deref(), Some("a merge"));
+    fs::remove_file(two.here.join(".git/MERGE_HEAD")).unwrap();
+
+    assert_eq!(git(&two.here, &["symbolic-ref", "HEAD"]), "refs/heads/main");
+    assert_eq!(read(&two.here, "gone.txt"), "to remove\n");
+    assert!(git(&two.here, &["branch", "--list", "storage-meter"]).is_empty());
+}
+
+#[test]
+fn another_gits_index_lock_stops_laying_and_is_left_alone() {
+    let two = two("locked");
+    let work = taken(&two);
+    let plan = plan(
+        &two.here,
+        Destination::Checkout,
+        Some("storage-meter"),
+        work.head.as_deref(),
+        "Mac mini",
+    )
+    .unwrap();
+    fs::write(two.here.join(".git/index.lock"), "").unwrap();
+    assert!(lay(&two.here, &plan, &work, &no_kept).is_err());
+    assert!(two.here.join(".git/index.lock").exists());
+    fs::remove_file(two.here.join(".git/index.lock")).unwrap();
+
+    let laid = lay(&two.here, &plan, &work, &no_kept).unwrap();
+    assert!(!two.here.join(".git/index.lock").exists());
+    undo(&laid).unwrap();
+    assert!(!two.here.join(".git/index.lock").exists());
+    assert_eq!(status(&two.here), "");
+}
+
+#[test]
 fn a_bundle_built_on_a_commit_not_here_needs_a_fetch_first() {
     let two = two("lacks");
     git(&two.there, &["stash", "-q", "-u"]);

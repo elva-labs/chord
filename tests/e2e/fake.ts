@@ -2983,8 +2983,13 @@ export async function installFakeCore(
             if (continueProgress === handler) continueProgress = null;
           };
         },
-        accountContinueResumed: async (token: string) => {
-          accountCalls.push(["continueResumed", token]);
+        accountContinueClaim: async (token: string) => {
+          accountCalls.push(["continueClaim", token]);
+          return { outcome: "unsure", reason: "offline", checkout: "", kept: null };
+        },
+        accountContinueUndo: async (token: string) => {
+          accountCalls.push(["continueUndo", token]);
+          return null;
         },
         accountProjectSync: async (
           identity: { remote: string; subpath?: string | null },

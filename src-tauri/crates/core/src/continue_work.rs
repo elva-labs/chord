@@ -108,6 +108,9 @@ pub struct Plan {
     /// The checkout has changes of its own, which are kept on a branch
     /// before anything is laid.
     pub changes_here: bool,
+    /// What git is in the middle of in the checkout (a rebase, a merge,
+    /// a cherry-pick, a revert or a bisect), which nothing is laid over.
+    pub under_way: Option<String>,
 }
 
 /// The repository's folder for `dir`, with no hooks and no prompts.
@@ -577,6 +580,28 @@ pub fn has_changes(dir: &Path) -> Result<bool, WorkError> {
     Ok(!listed.is_empty())
 }
 
+/// What git is in the middle of in the checkout at `dir`, if anything.
+pub fn under_way(dir: &Path) -> Result<Option<&'static str>, WorkError> {
+    let git = Git::new()?;
+    under_way_with(&git, dir)
+}
+
+fn under_way_with(git: &Git, dir: &Path) -> Result<Option<&'static str>, WorkError> {
+    for (name, what) in [
+        ("rebase-merge", "a rebase"),
+        ("rebase-apply", "a rebase"),
+        ("MERGE_HEAD", "a merge"),
+        ("CHERRY_PICK_HEAD", "a cherry-pick"),
+        ("REVERT_HEAD", "a revert"),
+        ("BISECT_LOG", "a bisect"),
+    ] {
+        if git_path(git, dir, name)?.exists() {
+            return Ok(Some(what));
+        }
+    }
+    Ok(None)
+}
+
 /// Where the work of a session on `branch` at `head` would go in the
 /// project at `project`, as read now.
 pub fn plan(
@@ -588,8 +613,12 @@ pub fn plan(
 ) -> Result<Plan, WorkError> {
     let git = Git::new()?;
     let repo = crate::git::workdir(project).map_err(WorkError::Git)?;
-    let (dir, changes_here) = match into {
-        Destination::Checkout => (canonical(&repo), has_changes(&repo)?),
+    let (dir, changes_here, under_way) = match into {
+        Destination::Checkout => (
+            canonical(&repo),
+            has_changes(&repo)?,
+            under_way_with(&git, &repo)?.map(str::to_string),
+        ),
         Destination::Worktree => {
             let name = branch
                 .map(plain)
@@ -612,7 +641,7 @@ pub fn plan(
                         "a hundred worktrees are named after {name} already"
                     ))
                 })?;
-            (free, false)
+            (free, false, None)
         }
     };
     let (branch, reuse) = branch_for(&git, &repo, &dir, branch, head, machine);
@@ -622,6 +651,7 @@ pub fn plan(
         branch,
         reuse,
         changes_here,
+        under_way,
     })
 }
 
@@ -637,6 +667,8 @@ pub struct Laid {
     work: Work,
     /// The tree the checkout held, for laying it back.
     from_tree: Option<String>,
+    /// The tree laid over it.
+    to_tree: Option<String>,
     kept_commit: Option<String>,
     head_was: Option<HeadWas>,
     index_was: Option<Option<Vec<u8>>>,
@@ -702,6 +734,7 @@ pub fn lay(
         repo,
         work: work.clone(),
         from_tree: None,
+        to_tree: None,
         kept_commit: None,
         head_was: None,
         index_was: None,
@@ -730,6 +763,55 @@ fn git_path(git: &Git, dir: &Path, name: &str) -> Result<PathBuf, WorkError> {
     } else {
         dir.join(path)
     })
+}
+
+/// The lock on a checkout's index, held as git holds it while writing
+/// one: the file `index.lock`, made only when it is not there.
+struct IndexLock {
+    lock: PathBuf,
+    index: PathBuf,
+    held: bool,
+}
+
+impl IndexLock {
+    fn take(index: &Path) -> Result<Self, WorkError> {
+        let mut lock = index.as_os_str().to_os_string();
+        lock.push(".lock");
+        let lock = PathBuf::from(lock);
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&lock)
+        {
+            Ok(_) => Ok(IndexLock {
+                lock,
+                index: index.to_path_buf(),
+                held: true,
+            }),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(WorkError::Git(
+                "Another git is working in this checkout".into(),
+            )),
+            Err(e) => Err(WorkError::Io(format!("Could not lock the index: {e}"))),
+        }
+    }
+
+    /// Puts the index at `from` in place, through the lock, and lets the
+    /// lock go.
+    fn put(mut self, from: &Path) -> Result<(), WorkError> {
+        std::fs::rename(from, &self.lock)
+            .and_then(|()| std::fs::rename(&self.lock, &self.index))
+            .map_err(|e| WorkError::Io(format!("Could not move the index into place: {e}")))?;
+        self.held = false;
+        Ok(())
+    }
+}
+
+impl Drop for IndexLock {
+    fn drop(&mut self) {
+        if self.held {
+            let _ = std::fs::remove_file(&self.lock);
+        }
+    }
 }
 
 /// A temporary index beside the real one, removed when dropped.
@@ -773,17 +855,18 @@ fn lay_checkout(
     kept: &dyn Fn(Option<&str>) -> String,
 ) -> Result<(), WorkError> {
     let dir = laid.dir.clone();
+    if let Some(what) = under_way_with(git, &dir)? {
+        return Err(WorkError::Refused(format!(
+            "This checkout is in the middle of {what}"
+        )));
+    }
     let index = git_path(git, &dir, "index")?;
+    let lock = IndexLock::take(&index)?;
     let index_was = match std::fs::read(&index) {
         Ok(bytes) => Some(bytes),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(WorkError::Io(format!("Could not read the index: {e}"))),
     };
-    if git_path(git, &dir, "index.lock")?.exists() {
-        return Err(WorkError::Git(
-            "Another git is working in this checkout".into(),
-        ));
-    }
     let head = commit_of(git, &dir, "HEAD");
     let head_ref = git.run(&dir, &["symbolic-ref", "-q", "HEAD"]).ok();
     let head_was = match (&head_ref, &head) {
@@ -795,13 +878,13 @@ fn lay_checkout(
         Some(head) => tree_of(git, &dir, head)?,
         None => empty_tree(git, &dir)?,
     };
-    let staged_tree = git
-        .run(&dir, &["write-tree"])
-        .map_err(|_| WorkError::Git("This checkout is in the middle of a merge".into()))?;
     let copy = TempIndex::beside(&index, "now");
     if let Some(bytes) = &index_was {
         std::fs::write(&copy.0, bytes).map_err(|e| WorkError::Io(format!("{e}")))?;
     }
+    let staged_tree = git
+        .run_with(&dir, Some(&copy.0), &["write-tree"])
+        .map_err(|_| WorkError::Git("This checkout is in the middle of a merge".into()))?;
     git.run_with(&dir, Some(&copy.0), &["add", "-A", "--", "."])?;
     let work_tree = git.run_with(&dir, Some(&copy.0), &["write-tree"])?;
     drop(copy);
@@ -816,6 +899,7 @@ fn lay_checkout(
     laid.index_path = Some(index.clone());
     laid.head_was = Some(head_was.clone());
     laid.from_tree = Some(work_tree.clone());
+    laid.to_tree = Some(target_tree.clone());
 
     if work_tree != head_tree || staged_tree != head_tree {
         let mut staged_args = vec!["commit-tree", staged_tree.as_str()];
@@ -890,9 +974,7 @@ fn lay_checkout(
             ))
         }
     }
-    std::fs::rename(&next.0, &index)
-        .map_err(|e| WorkError::Io(format!("Could not move the index into place: {e}")))?;
-    Ok(())
+    lock.put(&next.0)
 }
 
 /// The paths the work adds over what the checkout holds where a file git
@@ -1039,21 +1121,21 @@ fn undo_with(git: &Git, laid: &Laid) -> Result<(), WorkError> {
     } else if laid.plan.into == Destination::Checkout {
         let dir = &laid.dir;
         let mut tree_back = true;
+        let lock = laid.index_path.as_deref().map(IndexLock::take);
         if laid.files_laid {
-            if let (Some(from), Some(index)) = (&laid.from_tree, &laid.index_path) {
+            if let (Some(from), Some(to), Some(index)) =
+                (&laid.from_tree, &laid.to_tree, &laid.index_path)
+            {
+                // The mirror of laying: only files git laid are touched, and
+                // one changed since is refused rather than overwritten.
                 tree_back = (|| {
+                    if let Some(Err(error)) = &lock {
+                        return Err(error.clone());
+                    }
                     let back = TempIndex::beside(index, "undo");
-                    let current = TempIndex::beside(index, "now");
-                    let _ = std::fs::copy(index, &current.0);
-                    git.run_with(dir, Some(&current.0), &["add", "-A", "--", "."])?;
-                    let current_tree = git.run_with(dir, Some(&current.0), &["write-tree"])?;
-                    git.run_with(dir, Some(&back.0), &["read-tree", &current_tree])?;
+                    git.run_with(dir, Some(&back.0), &["read-tree", to])?;
                     let _ = git.run_with(dir, Some(&back.0), &["update-index", "-q", "--refresh"]);
-                    git.run_with(
-                        dir,
-                        Some(&back.0),
-                        &["read-tree", "-m", "-u", &current_tree, from],
-                    )?;
+                    git.run_with(dir, Some(&back.0), &["read-tree", "-m", "-u", to, from])?;
                     Ok::<(), WorkError>(())
                 })()
                 .map_err(|error| {
@@ -1064,10 +1146,14 @@ fn undo_with(git: &Git, laid: &Laid) -> Result<(), WorkError> {
         }
         if let (Some(Some(bytes)), Some(index)) = (&laid.index_was, &laid.index_path) {
             let back = TempIndex::beside(index, "was");
-            if std::fs::write(&back.0, bytes)
-                .and_then(|()| std::fs::rename(&back.0, index))
-                .is_err()
-            {
+            let put = match lock {
+                Some(Ok(lock)) => std::fs::write(&back.0, bytes)
+                    .map_err(|e| WorkError::Io(format!("{e}")))
+                    .and_then(|()| lock.put(&back.0)),
+                Some(Err(error)) => Err(error),
+                None => Ok(()),
+            };
+            if put.is_err() {
                 left.push("the index".into());
             }
         }

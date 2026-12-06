@@ -738,9 +738,9 @@ struct Slot {
     everywhere_here: bool,
     /// A sign-in made to delete the account.
     fresh: Option<leaving::Fresh>,
-    /// Sessions continued here, by token, whose placing is kept until
-    /// they resume.
-    continued: HashMap<String, continuing::Pending>,
+    /// Runs whose claim of the home could not be read, by token, with
+    /// what they laid and placed.
+    unsure: HashMap<String, continuing::Unsure>,
 }
 
 impl Slot {

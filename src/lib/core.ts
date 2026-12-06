@@ -2597,7 +2597,8 @@ export interface ContinuePlace {
   reuse: ContinueReuse;
   /** The checkout has changes of its own. */
   changesHere: boolean;
-  /** A session here is in a turn in it. */
+  /** A session here is in a turn in it, or git is in the middle of a
+   * rebase, merge, cherry-pick, revert or bisect there. */
   busy: boolean;
 }
 
@@ -2687,7 +2688,11 @@ export type ContinueOutcome =
   | { outcome: "refused"; lines: ContinueCheckLine[] }
   | { outcome: "failed"; step: ContinueStep; reason: string; left: string | null }
   | { outcome: "cancelled"; step: ContinueStep; left: string | null }
-  | { outcome: "moved"; machineId: string; machine: string | null; left: string | null };
+  | { outcome: "moved"; machineId: string; machine: string | null; left: string | null }
+  /** Whether the account took this machine as the home could not be read:
+      the work stays laid in `checkout` and the conversation placed, until
+      `accountContinueClaim` or `accountContinueUndo`. */
+  | { outcome: "unsure"; reason: string; checkout: string; kept: string | null };
 
 /** One session this window holds, as the core is told of it so it can
     write the sessions of projects that sync to the account. */
@@ -3649,9 +3654,12 @@ export interface Core {
   /** Cancels continuing the session `token` before its next step. */
   accountContinueCancel(token: string): Promise<void>;
   onAccountContinueProgress(handler: (progress: ContinueProgress) => void): Promise<() => void>;
-  /** Says the session continued here has resumed, so its placing is kept
-      for good. */
-  accountContinueResumed(token: string): Promise<void>;
+  /** Claims the home again for the session `token`, whose claim could not
+      be read; undoes what continuing did when another machine has it. */
+  accountContinueClaim(token: string): Promise<ContinueOutcome>;
+  /** Undoes what continuing the session `token` did, whose claim could not
+      be read; answers what could not be undone. */
+  accountContinueUndo(token: string): Promise<string | null>;
   /** Answers the joining choice: `side` for the single records, and what
       to keep of each clash, both kept for one left out. */
   accountChoose(side: "account" | "thisMachine", kept: AccountKept[]): Promise<AccountOverview>;
@@ -4348,7 +4356,8 @@ const tauriCore: Core = {
   async onAccountContinueProgress(handler) {
     return listen<ContinueProgress>("account_continue_progress", (event) => handler(event.payload));
   },
-  accountContinueResumed: (token) => invoke<void>("account_continue_resumed", { token }),
+  accountContinueClaim: (token) => invoke<ContinueOutcome>("account_continue_claim", { token }),
+  accountContinueUndo: (token) => invoke<string | null>("account_continue_undo", { token }),
   accountProjectSync: (identity, name, on) =>
     invoke<AccountOverview>("account_project_sync", { identity, name, on }),
   accountProjectNever: (identity, never) =>
@@ -4940,7 +4949,12 @@ const detachedCore: Core = {
   async onAccountContinueProgress() {
     return () => {};
   },
-  async accountContinueResumed() {},
+  async accountContinueClaim() {
+    throw new Error("no core");
+  },
+  async accountContinueUndo() {
+    throw new Error("no core");
+  },
   async accountProjectSync() {
     throw new Error("no core");
   },
