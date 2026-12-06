@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 
 use super::streams::{jittered_ms, rate_limit_wait_ms, BACKOFF_MS};
 use super::streams::{random_id, upload_segment};
-use super::Inner;
+use super::{Inner, Slot};
 use crate::account_api;
 use crate::account_crypto::envelope::SegmentPlace;
 use crate::account_sync::conversations::{Checkpoint, FileCursor};
@@ -20,11 +20,58 @@ const RUNNING_EVERY_MS: u64 = 3 * 60_000;
 const FRAME_BYTES: usize = 8 * 1024 * 1024;
 const MAX_ENTRIES: usize = 10_000;
 
+fn current(slot: &Slot, engine: &Arc<Engine>, generation: u64) -> bool {
+    slot.generation == generation
+        && slot
+            .engine
+            .as_ref()
+            .is_some_and(|held| Arc::ptr_eq(held, engine))
+}
+
+pub(super) struct WorkerGuard {
+    inner: Arc<Inner>,
+    engine: Arc<Engine>,
+    generation: u64,
+    armed: bool,
+}
+impl WorkerGuard {
+    pub(super) fn new(inner: Arc<Inner>, engine: Arc<Engine>, generation: u64) -> Self {
+        Self {
+            inner,
+            engine,
+            generation,
+            armed: true,
+        }
+    }
+}
+impl Drop for WorkerGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            let mut slot = self.inner.slot();
+            if current(&slot, &self.engine, self.generation) {
+                slot.conversations_working = false;
+            }
+            drop(slot);
+            self.inner.poke();
+        }
+    }
+}
+
 impl Inner {
     pub(super) fn upload_conversations(self: &Arc<Self>) {
-        let engine = {
+        let (engine, generation) = {
             let mut slot = self.slot();
-            slot.conversation_rows = Some(slot.held.rows.clone());
+            let mut rows = slot.held.rows.clone();
+            rows.extend(std::mem::take(&mut slot.conversation_ending));
+            if let Some(pending) = slot.conversation_rows.take() {
+                rows.extend(
+                    pending
+                        .into_iter()
+                        .filter(|old| !rows.iter().any(|new| new.token == old.token))
+                        .collect::<Vec<_>>(),
+                );
+            }
+            slot.conversation_rows = Some(rows);
             if slot.conversations_working {
                 return;
             }
@@ -32,30 +79,23 @@ impl Inner {
                 return;
             };
             slot.conversations_working = true;
-            engine
+            (engine, slot.generation)
         };
         let inner = self.clone();
+        let expected = engine.clone();
         let spawned = std::thread::Builder::new()
             .name("account-conversations".into())
             .spawn(move || {
-                struct Working {
-                    inner: Arc<Inner>,
-                    armed: bool,
-                }
-                impl Drop for Working {
-                    fn drop(&mut self) {
-                        if self.armed {
-                            self.inner.slot().conversations_working = false;
-                            self.inner.poke();
-                        }
-                    }
-                }
-                let mut working = Working {
-                    inner: inner.clone(),
-                    armed: true,
-                };
+                let mut working = WorkerGuard::new(inner.clone(), engine.clone(), generation);
                 loop {
-                    let rows = inner.slot().conversation_rows.take().unwrap_or_default();
+                    let rows = {
+                        let mut slot = inner.slot();
+                        if !current(&slot, &engine, generation) {
+                            return;
+                        }
+                        slot.conversation_rows.take().unwrap_or_default()
+                    };
+                    let mut published = false;
                     let tokens: Vec<_> = rows
                         .iter()
                         .filter(|row| {
@@ -72,7 +112,12 @@ impl Inner {
                     let settings = inner.settings.load().settings;
                     for row in rows {
                         // A row may have been archived since the record pass started.
-                        if !inner.slot().held.rows.iter().any(|r| r == &row) {
+                        let active = || {
+                            let slot = inner.slot();
+                            current(&slot, &engine, generation)
+                                && !slot.held.forget.contains(&row.token)
+                        };
+                        if !active() {
                             continue;
                         }
                         let Some(harness) = inner.settings.registry().adapter_for(&row.harness)
@@ -127,10 +172,13 @@ impl Inner {
                         let source = serde_json::to_string(&(
                             session,
                             &row.harness,
-                            &account_dir,
+                            account_dir.to_string_lossy(),
                             row.cwd.as_deref().unwrap_or(&row.project),
                         ))
-                        .unwrap();
+                        .map_err(|_| Failure::Read);
+                        let Ok(source) = source else {
+                            continue;
+                        };
                         let result = (|| {
                             let conversation = carry
                                 .conversation(
@@ -139,23 +187,34 @@ impl Inner {
                                     Path::new(row.cwd.as_deref().unwrap_or(&row.project)),
                                 )
                                 .map_err(|_| Failure::Read)?;
-                            let version = carry.version(&ctx).map_err(|_| Failure::Read)?;
                             let taken = carry
                                 .take_out(&ctx, &conversation)
                                 .map_err(|_| Failure::Read)?;
+                            let idle_partial_only = !row.running
+                                && !ended
+                                && !turn_changed
+                                && checkpoint.checked_at.is_some();
+                            if idle_partial_only
+                                && source == checkpoint.source
+                                && !files_moved(&taken, &checkpoint)?
+                            {
+                                return Ok(false);
+                            }
+                            let version = carry.version(&ctx).map_err(|_| Failure::Read)?;
                             let origin = Origin {
                                 project_root: row.project.clone(),
                                 folder: row.cwd.clone().unwrap_or_else(|| row.project.clone()),
                                 home: inner.home.to_string_lossy().into(),
                                 platform: Platform::current(),
                             };
-                            let (mut candidate, _lease) = transfer(
+                            let (mut candidate, _lease) = transfer_guarded(
                                 &engine,
                                 &row.token,
                                 &project,
                                 &source,
                                 &taken,
                                 &mut checkpoint,
+                                &active,
                             )?;
                             candidate.checked_at = Some(now);
                             candidate.last_turn = row.last_turn;
@@ -163,7 +222,10 @@ impl Inner {
                             candidate.retry_at = 0;
                             candidate.failures = 0;
                             candidate.interrupted = false;
-                            if !engine
+                            if !active() {
+                                return Err(Failure::Read);
+                            }
+                            engine
                                 .publish_conversation(
                                     &row.token,
                                     &project,
@@ -174,12 +236,15 @@ impl Inner {
                                     now,
                                 )
                                 .map_err(|_| Failure::Read)?
-                            {
-                                return Err(Failure::Read);
-                            }
-                            Ok(())
+                                .ok_or(Failure::Read)
                         })();
+                        if let Ok(changed) = result {
+                            published |= changed;
+                        }
                         if let Err(failure) = result {
+                            if !active() {
+                                continue;
+                            }
                             let delay = match failure {
                                 Failure::Api(account_api::Error::RateLimited { retry_after }) => {
                                     rate_limit_wait_ms(retry_after)
@@ -199,11 +264,15 @@ impl Inner {
                             );
                         }
                     }
-                    let runner = { inner.slot().runner.clone() };
-                    if let Some(runner) = runner {
-                        runner.wake();
-                    }
                     let mut slot = inner.slot();
+                    if !current(&slot, &engine, generation) {
+                        return;
+                    }
+                    if published {
+                        if let Some(runner) = slot.runner.as_ref() {
+                            runner.wake();
+                        }
+                    }
                     if slot.conversation_rows.is_none() {
                         slot.conversations_working = false;
                         working.armed = false;
@@ -212,7 +281,10 @@ impl Inner {
                 }
             });
         if spawned.is_err() {
-            self.slot().conversations_working = false;
+            let mut slot = self.slot();
+            if current(&slot, &expected, generation) {
+                slot.conversations_working = false;
+            }
         }
     }
 }
@@ -307,12 +379,72 @@ fn hash_range(reader: &mut dyn ReadSeek, offset: u64, length: u64) -> Result<[u8
     Ok(hash.finalize().into())
 }
 
-struct Planned {
+/// Computes the old prefix and full bound in one pass through the file.
+fn hash_prefix(
+    reader: &mut dyn ReadSeek,
+    length: u64,
+    prefix: Option<u64>,
+) -> Result<([u8; 32], Option<[u8; 32]>), Failure> {
+    reader.seek(SeekFrom::Start(0))?;
+    let mut hash = Sha256::new();
+    let mut prefix_hash = (prefix == Some(0)).then(|| hash.clone().finalize().into());
+    let mut offset = 0;
+    let mut buffer = [0; 65536];
+    while offset < length {
+        let stop = prefix
+            .filter(|at| *at > offset && *at <= length)
+            .unwrap_or(length);
+        let count = (stop - offset).min(buffer.len() as u64) as usize;
+        reader.read_exact(&mut buffer[..count])?;
+        hash.update(&buffer[..count]);
+        offset += count as u64;
+        if prefix == Some(offset) {
+            prefix_hash = Some(hash.clone().finalize().into());
+        }
+    }
+    Ok((hash.finalize().into(), prefix_hash))
+}
+
+/// The idle partial-line retry checks local files without touching the account.
+fn files_moved(taken: &TakenOut, checkpoint: &Checkpoint) -> Result<bool, Failure> {
+    if taken.entries.len() != checkpoint.files.len() {
+        return Ok(true);
+    }
+    for entry in &taken.entries {
+        let Some(old) = checkpoint.files.get(entry.path.as_str()) else {
+            return Ok(true);
+        };
+        let (mut reader, length, stamp) = open(taken, entry)?;
+        if length != old.observed_length || old.growth != entry.growth {
+            return Ok(true);
+        }
+        if !stamp.is_empty() {
+            if stamp != old.signature {
+                return Ok(true);
+            }
+        } else {
+            let bound = if entry.growth == Growth::Append && entry.path.as_str().ends_with(".jsonl")
+            {
+                line_bound(&mut *reader, length)?
+            } else {
+                length
+            };
+            if bound != old.length || hash_range(&mut *reader, 0, bound)? != old.sha256 {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+struct Planned<'a> {
     index: usize,
     cursor: FileCursor,
     offset: u64,
+    reader: Option<Box<dyn ReadSeek + 'a>>,
 }
 
+#[cfg(test)]
 pub(super) fn transfer(
     engine: &Engine,
     token: &str,
@@ -320,6 +452,18 @@ pub(super) fn transfer(
     source: &str,
     taken: &TakenOut,
     previous: &mut Checkpoint,
+) -> Result<(Checkpoint, Option<crate::account_sync::engine::StreamLease>), Failure> {
+    transfer_guarded(engine, token, project, source, taken, previous, &|| true)
+}
+
+fn transfer_guarded(
+    engine: &Engine,
+    token: &str,
+    project: &str,
+    source: &str,
+    taken: &TakenOut,
+    previous: &mut Checkpoint,
+    active: &dyn Fn() -> bool,
 ) -> Result<(Checkpoint, Option<crate::account_sync::engine::StreamLease>), Failure> {
     if taken.entries.is_empty() || taken.entries.len() > MAX_ENTRIES {
         return Err(Failure::Read);
@@ -339,6 +483,8 @@ pub(super) fn transfer(
     let mut paths = BTreeSet::new();
     let mut exact_paths = BTreeSet::new();
     let mut plan = Vec::new();
+    // Bound descriptor use even for exports containing thousands of files.
+    let mut retained = 0;
     for (index, entry) in taken.entries.iter().enumerate() {
         if !paths.insert(entry.path.as_str().to_lowercase()) {
             return Err(Failure::Read);
@@ -349,12 +495,16 @@ pub(super) fn transfer(
             .files
             .get(entry.path.as_str())
             .filter(|_| previous.source == source);
-        if !base && !signature.is_empty() && old.is_some_and(|old| old.signature == signature) {
+        if !base
+            && !signature.is_empty()
+            && old.is_some_and(|old| old.signature == signature && old.growth == entry.growth)
+        {
             let old = old.unwrap();
             plan.push(Planned {
                 index,
                 cursor: old.clone(),
                 offset: old.length,
+                reader: None,
             });
             continue;
         }
@@ -364,7 +514,7 @@ pub(super) fn transfer(
         } else {
             length
         };
-        let hash = hash_range(&mut *reader, 0, length)?;
+        let (hash, prefix_hash) = hash_prefix(&mut *reader, length, old.map(|old| old.length))?;
         let mut offset = 0;
         if let Some(old) = old {
             if old.growth == entry.growth && old.length == length && old.sha256 == hash {
@@ -372,14 +522,12 @@ pub(super) fn transfer(
             } else if entry.growth == Growth::Append
                 && old.growth == Growth::Append
                 && old.length <= length
-                && hash_range(&mut *reader, 0, old.length)? == old.sha256
+                && prefix_hash == Some(old.sha256)
             {
                 offset = old.length;
             } else {
                 base = true;
             }
-        } else if entry.growth == Growth::Replace {
-            base = true;
         }
         plan.push(Planned {
             index,
@@ -391,6 +539,12 @@ pub(super) fn transfer(
                 signature,
             },
             offset,
+            reader: if retained < 32 {
+                retained += 1;
+                Some(reader)
+            } else {
+                None
+            },
         });
     }
     if previous
@@ -415,19 +569,26 @@ pub(super) fn transfer(
             .collect();
         return Ok((candidate, None));
     }
+    // Preflight failures leave append cursors and orphan journals untouched.
+    let keys = engine.epoch_keys().map_err(|_| Failure::Read)?;
+    let account = engine.account_id();
+    let limit = engine
+        .api()
+        .account()
+        .map_err(Failure::Api)?
+        .limits
+        .storage_bytes;
+    if !active() {
+        return Err(Failure::Read);
+    }
     let stream = if base {
         random_id()
     } else {
         previous.stream.ok_or(Failure::Read)?
     };
     let lease = engine.lease_stream(stream).map_err(|_| Failure::Read)?;
-    previous.interrupted = true;
-    if !engine
-        .begin_conversation_upload(token, project, previous, base.then_some(stream))
-        .map_err(|_| Failure::Read)?
-    {
-        return Err(Failure::Read);
-    }
+    let original_interrupted = previous.interrupted;
+    let existing_files: BTreeSet<_> = previous.files.keys().cloned().collect();
     let mut candidate = if base {
         Checkpoint {
             stream: Some(stream),
@@ -437,20 +598,30 @@ pub(super) fn transfer(
     } else {
         previous.clone()
     };
-    let keys = engine.epoch_keys().map_err(|_| Failure::Read)?;
-    let account = engine.account_id();
-    let limit = engine
-        .api()
-        .account()
-        .map_err(Failure::Api)?
-        .limits
-        .storage_bytes;
-    let mut frame = Vec::with_capacity(FRAME_BYTES);
+    let mut frame = Vec::new();
+    let mut started = false;
+    let mut committed_any = false;
     let mut emit = |frame: &mut Vec<u8>, more: bool| -> Result<(), Failure> {
         let compressed = crate::stream_bytes::compress(&mut frame.as_slice(), frame.len() as u64)?;
         // The envelope holds a format byte, epoch, nonce and authentication tag.
         if candidate.bytes.saturating_add(compressed.len() as u64 + 45) > limit {
             return Err(Failure::Read);
+        }
+        if !active() {
+            return Err(Failure::Read);
+        }
+        if !started {
+            let mut attempt = previous.clone();
+            attempt.interrupted = true;
+            if !engine
+                .begin_conversation_upload(token, project, &attempt, base.then_some(stream))
+                .map_err(|_| Failure::Read)?
+            {
+                previous.interrupted = original_interrupted;
+                return Err(Failure::Read);
+            }
+            previous.interrupted = true;
+            started = true;
         }
         let seq = candidate.parts.last().map_or(1, |(seq, _)| seq + 1);
         if !engine
@@ -472,7 +643,17 @@ pub(super) fn transfer(
             base && more,
             &compressed,
         )
-        .map_err(Failure::Api)?;
+        .map_err(|failure| {
+            if !failure.touched_server && !committed_any {
+                previous.interrupted = original_interrupted;
+                let _ = engine.begin_conversation_upload(token, project, previous, None);
+                if base {
+                    let _ = engine.remove_pending_delete_streams(&[stream]);
+                }
+            }
+            Failure::Api(failure.error)
+        })?;
+        committed_any = true;
         engine
             .set_removed_streams(&evicted, &[])
             .map_err(|_| Failure::Read)?;
@@ -481,13 +662,15 @@ pub(super) fn transfer(
         frame.clear();
         Ok(())
     };
-    for p in &plan {
+    for p in &mut plan {
         let entry = &taken.entries[p.index];
-        if !base && p.offset == p.cursor.length && previous.files.contains_key(entry.path.as_str())
-        {
+        if !base && p.offset == p.cursor.length && existing_files.contains(entry.path.as_str()) {
             continue;
         }
-        let (mut reader, _, _) = open(taken, entry)?;
+        let mut reader = match p.reader.take() {
+            Some(reader) => reader,
+            None => open(taken, entry)?.0,
+        };
         let mut offset = if base { 0 } else { p.offset };
         reader.seek(SeekFrom::Start(offset))?;
         loop {
@@ -543,6 +726,42 @@ mod tests {
         assert_eq!(
             hash_range(&mut reader, 0, 9).unwrap(),
             <[u8; 32]>::from(Sha256::digest(b"complete\n"))
+        );
+    }
+}
+
+#[cfg(test)]
+mod review_tests {
+    use super::*;
+    struct Counted {
+        reader: Cursor<Vec<u8>>,
+        read: u64,
+    }
+    impl Read for Counted {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = self.reader.read(buf)?;
+            self.read += n as u64;
+            Ok(n)
+        }
+    }
+    impl Seek for Counted {
+        fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+            self.reader.seek(pos)
+        }
+    }
+    #[test]
+    fn old_prefix_and_full_hash_share_one_streaming_pass() {
+        let bytes = vec![b'x'; 200_000];
+        let mut reader = Counted {
+            reader: Cursor::new(bytes.clone()),
+            read: 0,
+        };
+        let (full, prefix) = hash_prefix(&mut reader, 200_000, Some(170_000)).unwrap();
+        assert_eq!(reader.read, 200_000);
+        assert_eq!(full, <[u8; 32]>::from(Sha256::digest(&bytes)));
+        assert_eq!(
+            prefix,
+            Some(<[u8; 32]>::from(Sha256::digest(&bytes[..170_000])))
         );
     }
 }

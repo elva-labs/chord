@@ -18,6 +18,7 @@ pub struct FileCursor {
     pub length: u64,
     #[serde(default)]
     pub observed_length: u64,
+    #[serde(with = "digest")]
     pub sha256: [u8; 32],
     pub growth: Growth,
     /// A size and modification-time hint; correctness uses the prefix hash.
@@ -30,6 +31,7 @@ pub struct FileCursor {
 pub struct Checkpoint {
     pub source: String,
     pub stream: Option<Id>,
+    #[serde(with = "parts")]
     pub parts: Vec<(u32, [u8; 32])>,
     pub bytes: u64,
     pub files: BTreeMap<String, FileCursor>,
@@ -122,7 +124,9 @@ impl Engine {
     }
 
     /// Publishes the complete head and its cursor together. A concurrent
-    /// archive or project switch cannot resurrect the session.
+    /// archive or project switch cannot resurrect the session. None means the
+    /// session is no longer eligible; Some says whether record fields changed
+    /// and the sync runner needs waking.
     #[allow(clippy::too_many_arguments)]
     pub fn publish_conversation(
         &self,
@@ -133,13 +137,13 @@ impl Engine {
         version: &Version,
         origin: &Origin,
         now: u64,
-    ) -> Result<bool, Error> {
+    ) -> Result<Option<bool>, Error> {
         let ids = self.ids()?;
         let device = self.this_device()?;
         let id = ids.id(&kinds::SESSION, token);
         let mut locked = self.folder.lock()?;
         if !eligible(&locked.state, &id, device, project, &ids) {
-            return Ok(false);
+            return Ok(None);
         }
         let old = locked.state.conversations.get(&id).and_then(|c| c.stream);
         let mut fields = Map::new();
@@ -167,9 +171,100 @@ impl Engine {
                 locked.state.pending_delete_streams.insert(old);
             }
         }
-        stamp(&mut locked.state, &kinds::SESSION, &id, fields, device, now);
+        let changed = stamp(&mut locked.state, &kinds::SESSION, &id, fields, device, now);
         locked.state.conversations.insert(id, checkpoint.clone());
         locked.save()?;
-        Ok(true)
+        Ok(Some(changed))
+    }
+}
+
+mod digest {
+    use serde::{Deserialize, Deserializer, Serializer};
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Stored {
+        Hex(String),
+        Bytes([u8; 32]),
+    }
+    pub fn serialize<S: Serializer>(hash: &[u8; 32], serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&hex(hash))
+    }
+    pub fn hex(hash: &[u8; 32]) -> String {
+        hash.iter().map(|b| format!("{b:02x}")).collect()
+    }
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<[u8; 32], D::Error> {
+        match Stored::deserialize(deserializer)? {
+            Stored::Bytes(hash) => Ok(hash),
+            Stored::Hex(text) => {
+                if text.len() != 64 || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    return Err(serde::de::Error::custom("invalid SHA-256 digest"));
+                }
+                let mut hash = [0; 32];
+                for (i, byte) in hash.iter_mut().enumerate() {
+                    *byte = u8::from_str_radix(&text[i * 2..i * 2 + 2], 16)
+                        .map_err(serde::de::Error::custom)?;
+                }
+                Ok(hash)
+            }
+        }
+    }
+}
+
+mod parts {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+    #[derive(Deserialize)]
+    struct Hash(#[serde(with = "super::digest")] [u8; 32]);
+    pub fn serialize<S: Serializer>(
+        parts: &[(u32, [u8; 32])],
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        parts
+            .iter()
+            .map(|(seq, hash)| (*seq, super::digest::hex(hash)))
+            .collect::<Vec<_>>()
+            .serialize(serializer)
+    }
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Vec<(u32, [u8; 32])>, D::Error> {
+        Ok(Vec::<(u32, Hash)>::deserialize(deserializer)?
+            .into_iter()
+            .map(|(seq, hash)| (seq, hash.0))
+            .collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn checkpoints_write_compact_hashes_and_read_the_previous_arrays() {
+        let mut checkpoint = Checkpoint {
+            parts: vec![(1, [42; 32])],
+            ..Default::default()
+        };
+        checkpoint.files.insert(
+            "chat.jsonl".into(),
+            FileCursor {
+                length: 1,
+                observed_length: 1,
+                sha256: [42; 32],
+                growth: Growth::Append,
+                signature: String::new(),
+            },
+        );
+        let mut value = serde_json::to_value(&checkpoint).unwrap();
+        assert_eq!(value["parts"][0][1].as_str().unwrap().len(), 64);
+        assert_eq!(value["files"]["chat.jsonl"]["sha256"], value["parts"][0][1]);
+        assert_eq!(
+            serde_json::from_value::<Checkpoint>(value.clone()).unwrap(),
+            checkpoint
+        );
+        value["parts"][0][1] = serde_json::json!([42; 32].to_vec());
+        value["files"]["chat.jsonl"]["sha256"] = serde_json::json!([42; 32].to_vec());
+        assert_eq!(
+            serde_json::from_value::<Checkpoint>(value).unwrap(),
+            checkpoint
+        );
     }
 }

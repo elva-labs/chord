@@ -494,21 +494,34 @@ impl Inner {
     /// background thread.
     pub(super) fn run_snapshots_if_due(self: &Arc<Self>) {
         let now = self.time.now();
-        let (engine, runner, limits, since_jobs, pending_deletes, snap_jobs) = {
-            let mut slot = self.slot();
+        let engine = {
+            let slot = self.slot();
             if slot.snapshots.working {
                 return;
             }
             let Some(engine) = slot.engine.clone() else {
                 return;
             };
-            let sessions_on = engine
-                .switched_on(crate::account_sync::kinds::Part::Sessions)
-                .unwrap_or(false);
-            if !sessions_on {
+            engine
+        };
+        let Ok(tasks) = engine.stream_tasks(now) else {
+            return;
+        };
+        if !tasks.sessions_on {
+            return;
+        }
+        let (runner, limits, since_jobs, snap_jobs) = {
+            let mut slot = self.slot();
+            if slot.snapshots.working
+                || !slot
+                    .engine
+                    .as_ref()
+                    .is_some_and(|e| Arc::ptr_eq(e, &engine))
+            {
                 return;
             }
-
+            slot.snapshots.delete_retry_after = tasks.delete_retry.0;
+            slot.snapshots.delete_failures = tasks.delete_retry.1;
             let mut since_jobs: Vec<(PathBuf, String, u64)> = Vec::new();
             let mut snap_jobs: Vec<SnapJob> = Vec::new();
             for (checkout, entry) in slot.snapshots.checkouts.iter_mut() {
@@ -527,32 +540,14 @@ impl Inner {
                     });
                 }
             }
-            if let Ok((after, failures)) = engine.stream_delete_retry() {
-                slot.snapshots.delete_retry_after = after;
-                slot.snapshots.delete_failures = failures;
-            }
-            for id in engine.deleting_work_streams().unwrap_or_default() {
-                let _ = engine.add_pending_delete_stream(id);
-            }
-            let pending_deletes = if slot
-                .snapshots
-                .delete_retry_after
-                .is_none_or(|after| now >= after)
-            {
-                engine.pending_delete_streams().unwrap_or_default()
-            } else {
-                Vec::new()
-            };
-            if since_jobs.is_empty() && pending_deletes.is_empty() && snap_jobs.is_empty() {
+            if since_jobs.is_empty() && tasks.pending_deletes.is_empty() && snap_jobs.is_empty() {
                 return;
             }
             slot.snapshots.working = true;
             (
-                engine,
                 slot.runner.clone(),
                 slot.snapshots.limits,
                 since_jobs,
-                pending_deletes,
                 snap_jobs,
             )
         };
@@ -566,7 +561,7 @@ impl Inner {
                     runner.as_ref(),
                     limits,
                     since_jobs,
-                    pending_deletes,
+                    tasks.pending_deletes,
                     snap_jobs,
                 );
                 inner.slot().snapshots.working = false;
@@ -925,18 +920,20 @@ impl Inner {
                 .pending_delete_streams()
                 .map(|ids| !ids.is_empty())
                 .unwrap_or(false);
-            let mut slot = self.slot();
-            if !remaining {
-                slot.snapshots.delete_failures = 0;
-                slot.snapshots.delete_retry_after = None;
-                let _ = engine.set_stream_delete_retry((None, 0));
-            } else if let Some(err) = first_err {
-                schedule_delete_backoff(&mut slot.snapshots, Some(err), now);
-                let _ = engine.set_stream_delete_retry((
+            let retry = {
+                let mut slot = self.slot();
+                if !remaining {
+                    slot.snapshots.delete_failures = 0;
+                    slot.snapshots.delete_retry_after = None;
+                } else if let Some(err) = first_err {
+                    schedule_delete_backoff(&mut slot.snapshots, Some(err), now);
+                }
+                (
                     slot.snapshots.delete_retry_after,
                     slot.snapshots.delete_failures,
-                ));
-            }
+                )
+            };
+            let _ = engine.set_stream_delete_retry(retry);
         }
 
         // 4. Build and upload each due checkout snapshot.
@@ -1100,16 +1097,25 @@ impl Inner {
                 }
             }
         }
-        if let Some(at) = queued_delete_at {
+        let persist = queued_delete_at.and_then(|at| {
             if slot.snapshots.delete_retry_after.is_none() {
                 schedule_delete_backoff(&mut slot.snapshots, None, at);
-                if let Some(engine) = slot.engine.as_ref() {
-                    let _ = engine.set_stream_delete_retry((
-                        slot.snapshots.delete_retry_after,
-                        slot.snapshots.delete_failures,
-                    ));
-                }
+                slot.engine.clone().map(|engine| {
+                    (
+                        engine,
+                        (
+                            slot.snapshots.delete_retry_after,
+                            slot.snapshots.delete_failures,
+                        ),
+                    )
+                })
+            } else {
+                None
             }
+        });
+        drop(slot);
+        if let Some((engine, retry)) = persist {
+            let _ = engine.set_stream_delete_retry(retry);
         }
     }
 }
@@ -1333,7 +1339,6 @@ fn upload_ready(engine: &Engine, job: &SnapJob, ready: BuiltSnapshot, now: u64) 
                     };
                 }
             };
-            let _ = engine.remove_pending_delete_streams(&[stream]);
             // Delete the superseded stream only after the record points at the
             // new stream; persist it for backoff retry if deletion fails.
             let pending_delete = job.stream.and_then(|old| {

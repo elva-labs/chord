@@ -336,9 +336,12 @@ impl Engine {
     /// Snapshot stream ids belonging to this machine's `work` records that
     /// are marked for deletion, so their server streams can be removed too.
     pub fn deleting_work_streams(&self) -> Result<Vec<Id>, Error> {
+        self.deleting_work_streams_in(&self.folder.peek()?)
+    }
+
+    pub(super) fn deleting_work_streams_in(&self, state: &State) -> Result<Vec<Id>, Error> {
         let device = self.this_device()?.to_string();
         let ids = self.ids()?;
-        let state = self.folder.peek()?;
         let streams = state
             .records
             .get(kinds::WORK.kind)
@@ -805,7 +808,13 @@ fn mark_deleting(state: &mut State, marked: Vec<(&Kind, String)>, now: u64) -> b
             {
                 state.pending_delete_streams.insert(stream);
             }
-            state.conversations.remove(&key);
+            if let Some(stream) = state
+                .conversations
+                .remove(&key)
+                .and_then(|checkpoint| checkpoint.stream)
+            {
+                state.pending_delete_streams.insert(stream);
+            }
         }
         if kind.kind == kinds::WORK.kind {
             if let Some(stream) = mirror

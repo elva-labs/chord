@@ -12,6 +12,7 @@ pub(super) struct UploadedBase {
     pub evicted: Vec<Id>,
 }
 
+#[derive(Debug)]
 pub(super) struct UploadBaseError {
     pub error: account_api::Error,
     pub touched_server: bool,
@@ -42,9 +43,9 @@ pub(super) fn upload_base(
             idx + 1 < compressed_segments.len(),
             compressed,
         )
-        .map_err(|error| UploadBaseError {
-            error,
-            touched_server: true,
+        .map_err(|mut failure| {
+            failure.touched_server |= idx > 0;
+            failure
         })?;
         head_parts.push((seq, sha));
         total_bytes += size;
@@ -67,9 +68,12 @@ pub(super) fn upload_segment(
     place: SegmentPlace<'_>,
     more: bool,
     compressed: &[u8],
-) -> Result<([u8; 32], u64, Vec<Id>), account_api::Error> {
-    let sealed = seal_compressed_segment(keys, &place, compressed)
-        .map_err(|_| account_api::Error::NotSent("could not seal stream segment"))?;
+) -> Result<([u8; 32], u64, Vec<Id>), UploadBaseError> {
+    let sealed =
+        seal_compressed_segment(keys, &place, compressed).map_err(|_| UploadBaseError {
+            error: account_api::Error::NotSent("could not seal stream segment"),
+            touched_server: false,
+        })?;
     let sha = segment_sha256(&sealed);
     let size = sealed.len() as u64;
     let begin = BeginSegment {
@@ -80,9 +84,23 @@ pub(super) fn upload_segment(
         base: place.base,
         more,
     };
-    let upload = api.begin_segment(place.session, &begin)?;
-    api.upload(upload, &sealed)?;
-    let committed = api.commit_segment(place.session, place.seq)?;
+    let upload = api
+        .begin_segment(place.session, &begin)
+        .map_err(|error| UploadBaseError {
+            error,
+            touched_server: false,
+        })?;
+    api.upload(upload, &sealed)
+        .map_err(|error| UploadBaseError {
+            error,
+            touched_server: true,
+        })?;
+    let committed = api
+        .commit_segment(place.session, place.seq)
+        .map_err(|error| UploadBaseError {
+            error,
+            touched_server: true,
+        })?;
     Ok((sha, size, committed.evicted))
 }
 

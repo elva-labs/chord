@@ -301,7 +301,25 @@ impl super::AccountHere {
     /// see the module's documentation.
     pub fn sessions_here(&self, rows: Vec<SessionRow>) -> Result<(), String> {
         let now = self.inner.time.now();
-        if self.inner.slot().held.report(rows, now) {
+        let changed = {
+            let mut slot = self.inner.slot();
+            let ended: Vec<_> = slot
+                .held
+                .rows
+                .iter()
+                .filter(|row| row.running && !rows.iter().any(|next| next.token == row.token))
+                .filter(|row| !slot.held.forget.contains(&row.token))
+                .map(|row| {
+                    let mut row = row.clone();
+                    row.running = false;
+                    row.last_turn = Some(now);
+                    row
+                })
+                .collect();
+            slot.conversation_ending.extend(ended);
+            slot.held.report(rows, now)
+        };
+        if changed {
             self.inner.poke();
         }
         Ok(())
@@ -311,7 +329,12 @@ impl super::AccountHere {
     /// list: their records leave the account on the next pass.
     pub fn sessions_gone(&self, tokens: Vec<String>) -> Result<(), String> {
         let now = self.inner.time.now();
-        self.inner.slot().held.forget(tokens, now);
+        {
+            let mut slot = self.inner.slot();
+            slot.conversation_ending
+                .retain(|row| !tokens.contains(&row.token));
+            slot.held.forget(tokens, now);
+        }
         self.inner.poke();
         Ok(())
     }

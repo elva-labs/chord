@@ -1246,6 +1246,7 @@ fn publish_conversation_test(
             T0,
         )
         .unwrap()
+        .is_some()
 }
 
 fn conversation_archive(
@@ -1354,9 +1355,25 @@ fn conversation_upload_appends_complete_lines_rebases_rewrites_and_deletes_on_ar
         .pending_delete_streams()
         .unwrap()
         .contains(&second.stream.unwrap()));
+    let orphan = id(99);
+    {
+        let mut locked = engine.folder().lock().unwrap();
+        locked
+            .state
+            .conversations
+            .values_mut()
+            .next()
+            .unwrap()
+            .stream = Some(orphan);
+        locked.save().unwrap();
+    }
     engine
         .forget_sessions_here(&["conversation-token".into()], T0 + 1)
         .unwrap();
+    assert!(
+        engine.pending_delete_streams().unwrap().contains(&orphan),
+        "checkpoint-only stream is queued too"
+    );
     assert!(engine
         .pending_delete_streams()
         .unwrap()
@@ -1419,6 +1436,58 @@ fn conversation_upload_interrupted_append_keeps_published_prefix_and_recovers_af
     assert!(persisted.interrupted);
     assert_eq!(persisted.parts, first.parts);
     assert_eq!(conversation_archive(&w, &first, 1)[0].1, b"first\n");
+    engine.flush(T0 + 50_000, true).unwrap();
+    let record = w
+        .server
+        .state()
+        .records
+        .iter()
+        .find(|((kind, _), _)| kind == "session")
+        .unwrap()
+        .1
+        .clone();
+    let body = crate::account_crypto::envelope::open_record(
+        &w.keys,
+        &crate::account_crypto::envelope::RecordPlace {
+            account: &id(1),
+            kind: &record.kind,
+            id: &record.id,
+            version: record.version,
+            schema: record.schema,
+        },
+        &record.body.as_ref().unwrap().0,
+    )
+    .unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let published = &body["fields"]["stream"]["v"];
+    assert_eq!(published["id"], first.stream.unwrap().to_string());
+    assert_eq!(published["seq"], 1);
+    let transcript = engine.api().transcript(&first.stream.unwrap()).unwrap();
+    assert_eq!(
+        transcript.segments.len(),
+        2,
+        "one append committed beyond the published bound"
+    );
+    let parts: Vec<_> = transcript
+        .segments
+        .iter()
+        .map(|segment| (segment.seq, segment.sha256.0.as_slice().try_into().unwrap()))
+        .collect();
+    let bound = published["seq"].as_u64().unwrap() as u32;
+    let head = crate::account_crypto::envelope::transcript_head(
+        &first.stream.unwrap(),
+        parts.iter().copied().filter(|(seq, _)| *seq <= bound),
+    );
+    let hex = |head: [u8; 32]| -> String { head.iter().map(|b| format!("{b:02x}")).collect() };
+    assert_eq!(published["head"], hex(head));
+    assert_ne!(
+        published["head"],
+        hex(crate::account_crypto::envelope::transcript_head(
+            &first.stream.unwrap(),
+            parts
+        ))
+    );
+
     let restarted = w.restart();
     let next_engine = restarted.inner().slot().engine.clone().unwrap();
     let (_, mut persisted) = next_engine
@@ -1527,7 +1596,7 @@ fn conversation_upload_worker_obeys_turns_throttle_switches_and_durable_backoff(
     use crate::adapter::{Description, Harness, LaunchCtx, Surface};
     use crate::carry::*;
     use std::collections::HashMap;
-    struct TestCarrier(Description, PathBuf);
+    struct TestCarrier(Description, PathBuf, Arc<AtomicU64>);
     impl Harness for TestCarrier {
         fn describe(&self) -> &Description {
             &self.0
@@ -1547,6 +1616,7 @@ fn conversation_upload_worker_obeys_turns_throttle_switches_and_durable_backoff(
     }
     impl Carry for TestCarrier {
         fn conversation(&self, _: &CarryCtx, id: &str, _: &Path) -> Result<Conversation, Error> {
+            self.2.fetch_add(1, Ordering::SeqCst);
             Ok(Conversation::new(1, serde_json::json!({"id":id})))
         }
         fn version(&self, _: &CarryCtx) -> Result<Version, Error> {
@@ -1578,8 +1648,13 @@ fn conversation_upload_worker_obeys_turns_throttle_switches_and_durable_backoff(
     let mut description = crate::adapter::CLAUDE_CODE_HARNESS.clone();
     description.id = "test-carrier".into();
     let mut registry = crate::adapter::Registry::default();
+    let exports = Arc::new(AtomicU64::new(0));
     registry
-        .register(Arc::new(TestCarrier(description, files.to_path_buf())))
+        .register(Arc::new(TestCarrier(
+            description,
+            files.to_path_buf(),
+            exports.clone(),
+        )))
         .unwrap();
     let w = SnapWorld::with_registry("conversation-worker", registry);
     let engine = w.here.inner().slot().engine.clone().unwrap();
@@ -1619,6 +1694,21 @@ fn conversation_upload_worker_obeys_turns_throttle_switches_and_durable_backoff(
             !w.here.inner().slot().conversations_working
         });
     };
+    let mut missing = row.clone();
+    missing.harness_account = Some("missing-account".into());
+    run(&missing);
+    assert_eq!(
+        exports.load(Ordering::SeqCst),
+        0,
+        "missing named account never falls back to the default export"
+    );
+    assert!(engine
+        .conversation_checkpoint(&row.token)
+        .unwrap()
+        .unwrap()
+        .1
+        .stream
+        .is_none());
     run(&row);
     let checkpoint = || {
         engine
@@ -1643,7 +1733,7 @@ fn conversation_upload_worker_obeys_turns_throttle_switches_and_durable_backoff(
     w.server.state().rate_limit_segment = Some(30);
     run(&row);
     let failed = checkpoint();
-    assert!(failed.interrupted);
+    assert!(!failed.interrupted);
     assert!(failed.retry_at >= w.clock.now() + 30_000);
     assert_eq!(failed.parts.len(), 3);
     run(&row);
@@ -1656,7 +1746,45 @@ fn conversation_upload_worker_obeys_turns_throttle_switches_and_durable_backoff(
     );
     w.server.state().rate_limit_segment = None;
     run(&row);
-    assert_ne!(checkpoint().stream, failed.stream);
+    assert_eq!(checkpoint().stream, failed.stream);
+    fs::write(&path, b"one\ntwo\nthree\nfour\npartial").unwrap();
+    row.last_turn = Some(w.clock.now());
+    run(&row);
+    let partial = checkpoint();
+    assert!(partial.files["session.jsonl"].observed_length > partial.files["session.jsonl"].length);
+    let requests = || {
+        w.fake
+            .sent()
+            .iter()
+            .filter(|r| r.path().starts_with("/v1/transcripts/") || r.path() == "/v1/account")
+            .count()
+    };
+    let before = requests();
+    w.clock.advance(3 * 60_000);
+    run(&row);
+    assert_eq!(
+        checkpoint(),
+        partial,
+        "idle partial line keeps its checkpoint untouched"
+    );
+    assert_eq!(
+        requests(),
+        before,
+        "idle partial line makes no account request"
+    );
+    // Closing a running row retains a final export without retaining the window.
+    row.running = true;
+    w.here.inner().slot().held.rows = vec![row.clone()];
+    fs::write(&path, b"one\ntwo\nthree\nfour\npartial done\n").unwrap();
+    w.here.window_closed();
+    w.here.inner().upload_conversations();
+    until("closed row exported", || {
+        !w.here.inner().slot().conversations_working
+    });
+    assert_eq!(
+        checkpoint().files["session.jsonl"].length,
+        fs::metadata(&path).unwrap().len()
+    );
     engine
         .switch(
             crate::account_sync::kinds::Part::Sessions,
@@ -1690,6 +1818,8 @@ fn conversation_upload_respects_account_quota_and_project_opt_in() {
     )
     .is_err());
     assert!(w.server.state().objects.is_empty());
+    assert!(engine.folder().peek().unwrap().conversations.is_empty());
+    assert!(engine.pending_delete_streams().unwrap().is_empty());
     assert!(engine
         .conversation_checkpoint("conversation-token")
         .unwrap()
@@ -1709,4 +1839,188 @@ fn conversation_upload_respects_account_quota_and_project_opt_in() {
         &project,
         &Checkpoint::default()
     ));
+}
+
+#[test]
+fn first_snapshot_segment_refusal_leaves_no_phantom_delete_or_backoff() {
+    let w = SnapWorld::new("snapshot-first-refusal");
+    fs::write(w.repo.join("change.txt"), b"work\n").unwrap();
+    w.server.state().rate_limit_segment = Some(30);
+    w.server.state().fail_delete_transcript = true;
+    w.here.sessions_here(vec![w.row(true, Some(T0))]).unwrap();
+    assert!(w.here.sleeping(Duration::from_secs(5)));
+    let engine = w.here.inner().slot().engine.clone().unwrap();
+    assert!(w.server.state().transcripts.is_empty());
+    assert!(engine.pending_delete_streams().unwrap().is_empty());
+    assert_eq!(engine.stream_delete_retry().unwrap(), (None, 0));
+    assert!(!w.fake.sent().iter().any(|request| request.method
+        == crate::account_signin::http::Method::Delete
+        && request.path().starts_with("/v1/transcripts/")));
+}
+
+#[test]
+fn a_new_replace_file_is_appended_without_reuploading_the_conversation() {
+    use super::super::conversations::transfer;
+    use crate::account_sync::conversations::Checkpoint;
+    use crate::carry::{Content, Entry, Growth, RelativePath};
+    let (w, engine, project) = conversation_world("conversation-new-tool-result");
+    fs::write(w._home.join("session.jsonl"), b"one\n").unwrap();
+    let mut taken = taken_file(&w._home);
+    let (first, lease) = transfer(
+        &engine,
+        "conversation-token",
+        &project,
+        "source",
+        &taken,
+        &mut Checkpoint::default(),
+    )
+    .unwrap();
+    assert!(publish_conversation_test(&engine, &project, &first));
+    drop(lease);
+    let (_, mut checkpoint) = engine
+        .conversation_checkpoint("conversation-token")
+        .unwrap()
+        .unwrap();
+    taken.entries.push(Entry {
+        path: RelativePath::new("tool-results/one.txt").unwrap(),
+        growth: Growth::Replace,
+        content: Content::Bytes(b"new result".to_vec()),
+    });
+    let (next, lease) = transfer(
+        &engine,
+        "conversation-token",
+        &project,
+        "source",
+        &taken,
+        &mut checkpoint,
+    )
+    .unwrap();
+    assert_eq!(next.stream, first.stream);
+    let frame = conversation_archive(&w, &next, 2);
+    assert_eq!(frame.len(), 1);
+    assert_eq!(frame[0].0["path"], "tool-results/one.txt");
+    assert_eq!(frame[0].0["offset"], 0);
+    assert_eq!(frame[0].1, b"new result");
+    assert!(!w.server.state().transcripts[&first.stream.unwrap()].segments[&2].base);
+    drop(lease);
+}
+
+#[test]
+fn an_evicted_or_missing_conversation_stream_starts_a_fresh_base() {
+    use super::super::conversations::transfer;
+    use crate::account_sync::conversations::Checkpoint;
+    let (w, engine, project) = conversation_world("conversation-evicted");
+    fs::write(w._home.join("session.jsonl"), b"one\n").unwrap();
+    let taken = taken_file(&w._home);
+    let (first, lease) = transfer(
+        &engine,
+        "conversation-token",
+        &project,
+        "source",
+        &taken,
+        &mut Checkpoint::default(),
+    )
+    .unwrap();
+    assert!(publish_conversation_test(&engine, &project, &first));
+    drop(lease);
+    for missing in [false, true] {
+        let (_, mut checkpoint) = engine
+            .conversation_checkpoint("conversation-token")
+            .unwrap()
+            .unwrap();
+        let old = checkpoint.stream.unwrap();
+        engine.api().delete_transcript(&old).unwrap();
+        if missing {
+            w.server.state().transcripts.remove(&old);
+        }
+        let (next, lease) = transfer(
+            &engine,
+            "conversation-token",
+            &project,
+            "source",
+            &taken,
+            &mut checkpoint,
+        )
+        .unwrap();
+        assert_ne!(next.stream, Some(old));
+        assert_eq!(next.parts.len(), 1);
+        assert_eq!(conversation_archive(&w, &next, 1)[0].1, b"one\n");
+        assert!(publish_conversation_test(&engine, &project, &next));
+        drop(lease);
+    }
+}
+
+#[test]
+fn rewriting_a_transcript_after_planning_keeps_the_published_head_unchanged() {
+    use super::super::conversations::transfer;
+    use crate::account_sync::conversations::Checkpoint;
+    let (w, engine, project) = conversation_world("conversation-live-rewrite");
+    let path = w._home.join("session.jsonl");
+    fs::write(&path, b"one\n").unwrap();
+    let taken = taken_file(&w._home);
+    let (first, lease) = transfer(
+        &engine,
+        "conversation-token",
+        &project,
+        "source",
+        &taken,
+        &mut Checkpoint::default(),
+    )
+    .unwrap();
+    assert!(publish_conversation_test(&engine, &project, &first));
+    drop(lease);
+    let (_, mut checkpoint) = engine
+        .conversation_checkpoint("conversation-token")
+        .unwrap()
+        .unwrap();
+    let before = checkpoint.clone();
+    fs::write(&path, b"one\ntwo\n").unwrap();
+    w.fake.before(move |request| {
+        if request.path() == "/v1/account" {
+            fs::write(&path, b"bad\nbad\n").unwrap();
+        }
+    });
+    assert!(transfer(
+        &engine,
+        "conversation-token",
+        &project,
+        "source",
+        &taken,
+        &mut checkpoint
+    )
+    .is_err());
+    assert_eq!(
+        engine
+            .conversation_checkpoint("conversation-token")
+            .unwrap()
+            .unwrap()
+            .1,
+        before
+    );
+    assert_eq!(w.server.state().transcripts[&first.stream.unwrap()].last, 1);
+}
+
+#[test]
+fn a_stale_conversation_worker_cannot_clear_a_new_accounts_queue_or_busy_flag() {
+    use super::super::conversations::WorkerGuard;
+    let w = SnapWorld::new("conversation-worker-generation");
+    let old = w.here.inner().slot().engine.clone().unwrap();
+    let restarted = w.restart();
+    let next = restarted.inner().slot().engine.clone().unwrap();
+    let generation = w.here.inner().slot().generation;
+    for (replacement, next_generation) in [(old.clone(), generation + 1), (next, generation)] {
+        let guard = WorkerGuard::new(w.here.inner().clone(), old.clone(), generation);
+        let queued = w.row(false, Some(T0));
+        {
+            let mut slot = w.here.inner().slot();
+            slot.engine = Some(replacement);
+            slot.generation = next_generation;
+            slot.conversations_working = true;
+            slot.conversation_rows = Some(vec![queued.clone()]);
+        }
+        drop(guard);
+        let slot = w.here.inner().slot();
+        assert!(slot.conversations_working);
+        assert_eq!(slot.conversation_rows, Some(vec![queued]));
+    }
 }

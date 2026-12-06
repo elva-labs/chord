@@ -474,6 +474,13 @@ pub struct StreamLease {
     _file: std::fs::File,
 }
 
+/// One read of the persistent stream scheduler state.
+pub struct StreamTasks {
+    pub sessions_on: bool,
+    pub delete_retry: (Option<u64>, u32),
+    pub pending_deletes: Vec<Id>,
+}
+
 /// A rewrite part way through the listing.
 struct Rewriting {
     /// The epoch the keychain's mark names.
@@ -1088,15 +1095,52 @@ impl Engine {
     /// Superseded or aborted streams available for deletion. Locked stripes
     /// wait until their uploads have ended, including in another process.
     pub fn pending_delete_streams(&self) -> Result<Vec<Id>, Error> {
-        let state = self.folder.peek()?;
+        self.available_delete_streams(self.folder.peek()?.pending_delete_streams)
+    }
+
+    fn available_delete_streams(
+        &self,
+        ids: impl IntoIterator<Item = Id>,
+    ) -> Result<Vec<Id>, Error> {
         let mut available = Vec::new();
-        for id in state.pending_delete_streams {
+        for id in ids {
             let file = self.stream_lock(id)?;
             if file.try_lock().is_ok() {
                 available.push(id);
             }
         }
         Ok(available)
+    }
+
+    /// Reads the scheduler state once, without the window's state lock.
+    pub fn stream_tasks(&self, now: u64) -> Result<StreamTasks, Error> {
+        let state = self.folder.peek()?;
+        let sessions_on = switched_on(&state, kinds::Part::Sessions);
+        let mut pending = state.pending_delete_streams.clone();
+        let missing: Vec<_> = if sessions_on {
+            self.deleting_work_streams_in(&state)?
+                .into_iter()
+                .filter(|id| pending.insert(*id))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        if !missing.is_empty() {
+            let mut locked = self.folder.lock()?;
+            locked.state.pending_delete_streams.extend(missing);
+            locked.save()?;
+        }
+        let pending_deletes =
+            if sessions_on && state.stream_delete_retry.0.is_none_or(|at| now >= at) {
+                self.available_delete_streams(pending)?
+            } else {
+                Vec::new()
+            };
+        Ok(StreamTasks {
+            sessions_on,
+            delete_retry: state.stream_delete_retry,
+            pending_deletes,
+        })
     }
 
     /// Persists a snapshot stream id to be deleted from the server on retry.

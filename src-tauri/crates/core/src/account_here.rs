@@ -720,6 +720,7 @@ struct Slot {
     snapshots: snapshots::Snapshots,
     conversations_working: bool,
     conversation_rows: Option<Vec<SessionRow>>,
+    conversation_ending: Vec<SessionRow>,
     /// The account's Sessions storage usage, once read.
     storage: Option<snapshots::StorageView>,
     /// The answers given in this run that can be taken back, by digest.
@@ -1395,6 +1396,9 @@ impl Inner {
             slot.this_label = None;
             slot.machines = elsewhere::Machines::default();
             slot.snapshots = snapshots::Snapshots::default();
+            slot.conversations_working = false;
+            slot.conversation_rows = None;
+            slot.conversation_ending.clear();
             slot.storage = None;
             slot.answered.clear();
             slot.not_held = None;
