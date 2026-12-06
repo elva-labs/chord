@@ -2026,6 +2026,21 @@ mod tests {
         check_team(&registry, &writable_reviewer).unwrap();
     }
 
+    /// The shipped teams as the window offers them to add, in its own
+    /// order.
+    const SHIPPED_TEAMS: &str = include_str!("../../../../tests/fixtures/shipped-teams.json");
+
+    #[test]
+    fn the_shipped_teams_are_the_ones_the_window_offers() {
+        let by_name = |teams: Value| -> Vec<Value> {
+            let mut teams = teams.as_array().unwrap().clone();
+            teams.sort_by_key(|team| team["name"].as_str().unwrap_or_default().to_string());
+            teams
+        };
+        let offered = by_name(serde_json::from_str(SHIPPED_TEAMS).unwrap());
+        assert_eq!(by_name(serde_json::to_value(shipped()).unwrap()), offered);
+    }
+
     #[test]
     fn a_problem_about_who_plans_or_builds_names_its_step() {
         let steps = |draft: Value| -> Vec<(Option<FlowStep>, bool)> {
