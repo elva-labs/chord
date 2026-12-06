@@ -236,7 +236,8 @@ struct ForgeEndpoint {
 /// - Verified alternate SSH endpoints:
 ///   - `ssh.github.com:443` -> `github.com`
 ///   - `altssh.gitlab.com:443` -> `gitlab.com`
-///   - `ssh.bitbucket.org` (default/SCP or `:443`) -> `bitbucket.org`
+///   - `ssh.bitbucket.org` (default/SCP port) -> `bitbucket.org`
+///   - `altssh.bitbucket.org:443` -> `bitbucket.org`
 const FORGE_ENDPOINTS: &[ForgeEndpoint] = &[
     ForgeEndpoint {
         host: "github.com",
@@ -281,7 +282,7 @@ const FORGE_ENDPOINTS: &[ForgeEndpoint] = &[
         canonical: "bitbucket.org",
     },
     ForgeEndpoint {
-        host: "ssh.bitbucket.org",
+        host: "altssh.bitbucket.org",
         port: Some(443),
         ssh_only: true,
         canonical: "bitbucket.org",
@@ -329,7 +330,8 @@ fn chosen_remote_url(repo: &Repository) -> Result<String, IdentityWhy> {
 /// - Drops the scheme, default ports, passwords/tokens, trailing slashes, and
 ///   lowercases the host.
 /// - Maps verified forge transport endpoints (`ssh.github.com:443`,
-///   `altssh.gitlab.com:443`, `ssh.bitbucket.org`, and the four plain forge
+///   `altssh.gitlab.com:443`, `ssh.bitbucket.org`, `altssh.bitbucket.org:443`, and
+///   the four plain forge
 ///   hosts) to their canonical forge host, then strips the SSH transport user,
 ///   folds path ASCII case, and strips a trailing `.git` only for those known
 ///   forges.
@@ -395,7 +397,10 @@ fn normalise_scheme_url(trimmed: &str) -> Option<String> {
     };
 
     let path = if is_ssh {
-        let decoded = decode_ssh_url_bytes(parsed.path())?;
+        let decoded = decode_ssh_url_bytes(raw_scheme_url_path(trimmed))?;
+        if !ssh_path_is_representable(raw_scheme_url_path(trimmed)) {
+            return None;
+        }
         let trimmed_bytes = strip_leading_slashes(&decoded);
         finish_remote_path(canonical_bytes_path(trimmed_bytes, is_forge), is_forge)
     } else {
@@ -406,6 +411,35 @@ fn normalise_scheme_url(trimmed: &str) -> Option<String> {
         authority
     } else {
         format!("{authority}/{path}")
+    })
+}
+
+/// The path of a `scheme://authority/path` URL exactly as written, including
+/// any `?` or `#` part. Empty when the authority runs to the end of the input.
+fn raw_scheme_url_path(input: &str) -> &str {
+    let after_scheme = input.find("://").map_or(0, |i| i + 3);
+    let rest = &input[after_scheme..];
+    match rest.find(['/', '?', '#']) {
+        Some(i) => &rest[i..],
+        None => "",
+    }
+}
+
+/// Whether an SSH path can be identified without ambiguity. Git sends the path
+/// to the remote untouched, so a `?` or `#`, a `.` or `..` segment, or any
+/// percent-encoded form of these cannot be told apart from a path that URL
+/// parsing would have rewritten. Such remotes get no identity.
+fn ssh_path_is_representable(raw: &str) -> bool {
+    let Some(decoded) = decode_ssh_url_bytes(raw) else {
+        return false;
+    };
+    [raw.as_bytes(), decoded.as_slice()].iter().all(|bytes| {
+        !bytes
+            .iter()
+            .any(|&b| matches!(b, b'?' | b'#') || b.is_ascii_control())
+            && bytes
+                .split(|&b| b == b'/')
+                .all(|segment| segment != b"." && segment != b"..")
     })
 }
 
@@ -451,7 +485,7 @@ fn normalise_scp_url(trimmed: &str) -> Option<String> {
         }
         (host_str.to_ascii_lowercase(), path_part)
     };
-    if raw_path.as_bytes().contains(&0) {
+    if raw_path.as_bytes().contains(&0) || !ssh_path_is_representable(raw_path) {
         return None;
     }
 
@@ -1123,7 +1157,7 @@ mod tests {
             ),
             (
                 "https://bitbucket.org/Acme/Repo.git",
-                "ssh://git@ssh.bitbucket.org:443/Acme/Repo.git",
+                "ssh://git@altssh.bitbucket.org:443/Acme/Repo.git",
                 "bitbucket.org/acme/repo",
             ),
             (
@@ -1150,6 +1184,18 @@ mod tests {
             (
                 "git@ssh.gitlab.com:Acme/Repo.git",
                 "git@ssh.gitlab.com/~/Acme/Repo.git",
+            ),
+            (
+                "ssh://git@ssh.bitbucket.org:443/Acme/Repo.git",
+                "git@ssh.bitbucket.org:443/Acme/Repo.git",
+            ),
+            (
+                "ssh://git@altssh.bitbucket.org/Acme/Repo.git",
+                "git@altssh.bitbucket.org/Acme/Repo.git",
+            ),
+            (
+                "ssh://git@altssh.bitbucket.org:2222/Acme/Repo.git",
+                "git@altssh.bitbucket.org:2222/Acme/Repo.git",
             ),
             (
                 "ssh://git@ssh.codeberg.org:443/Acme/Repo.git",
@@ -1265,13 +1311,6 @@ mod tests {
                     "ssh://alice@host/srv/a%2540b.git",
                 ],
                 "alice@host/srv/a%2540b.git",
-            ),
-            (
-                &[
-                    "alice@build.example:/team/repo#apps.git",
-                    "ssh://alice@build.example/team/repo%23apps.git",
-                ],
-                "alice@build.example/team/repo%23apps.git",
             ),
             (
                 &[
@@ -1393,6 +1432,31 @@ mod tests {
             "@host:repo.git",
             "[not-ipv6]:repo.git",
             "ssh://alice@host/srv/a%00b.git",
+            // SSH paths Git would send differently from what URL parsing
+            // leaves behind are never identified.
+            "ssh://alice@host/srv/repo#backup.git",
+            "ssh://alice@host/srv/repo?backup.git",
+            "ssh://alice@host/srv/repo%23backup.git",
+            "ssh://alice@host/srv/repo%3Fbackup.git",
+            "ssh://alice@host/srv/repo%3fbackup.git",
+            "ssh://alice@host?x/srv/repo.git",
+            "ssh://alice@host#x/srv/repo.git",
+            "ssh://alice@host/srv/link/../repo.git",
+            "ssh://alice@host/srv/./repo.git",
+            "ssh://alice@host/srv/repo.git/..",
+            "ssh://alice@host/srv/link/%2e%2e/repo.git",
+            "ssh://alice@host/srv/link/%2E%2E/repo.git",
+            "ssh://alice@host/srv/link/.%2e/repo.git",
+            "ssh://alice@host/srv/%2e/repo.git",
+            "ssh://alice@host/srv/link%2F..%2Frepo.git",
+            "ssh://alice@host/srv/link%2f%2e%2e%2frepo.git",
+            "alice@host:/srv/repo#backup.git",
+            "alice@host:/srv/repo?backup.git",
+            "alice@host:/srv/link/../repo.git",
+            "alice@host:/srv/./repo.git",
+            "alice@host:srv/%2e%2e/repo.git",
+            "git@github.com:acme/../repo.git",
+            "ssh://git@github.com/acme/repo.git?x",
         ] {
             assert_eq!(normalise_remote_url(local), None, "{local}");
         }
@@ -1401,14 +1465,14 @@ mod tests {
     #[test]
     fn structured_identity_prevents_hash_and_delimiter_collisions() {
         // Subfolder `apps/web` inside `team/repo.git` versus a remote whose
-        // path literally contains `#apps/web`.
+        // path literally continues with `/apps/web.git`.
         let sub_id = ProjectIdentity::new(
             normalise_remote_url("git@host:team/repo.git").unwrap(),
             Some("apps/web".into()),
         )
         .unwrap();
         let hash_in_remote = ProjectIdentity::new(
-            normalise_remote_url("git@host:team/repo#apps/web.git").unwrap(),
+            normalise_remote_url("git@host:team/repo/apps/web.git").unwrap(),
             None,
         )
         .unwrap();
@@ -1417,7 +1481,7 @@ mod tests {
         assert_eq!(sub_id.display(), "git@host/~/team/repo.git · apps/web");
         assert_eq!(
             hash_in_remote.display(),
-            "git@host/~/team/repo%23apps/web.git"
+            "git@host/~/team/repo/apps/web.git"
         );
 
         // Length-delimited encoding separates literal `#`, `%`, and `/`
@@ -1465,7 +1529,7 @@ mod tests {
             "ssh.github.com:443/acme/repo",
             "altssh.gitlab.com:443/acme/repo",
             "ssh.bitbucket.org/acme/repo",
-            "ssh.bitbucket.org:443/acme/repo",
+            "altssh.bitbucket.org:443/acme/repo",
             "github.com/Acme/Repo",
             "github.com/acme/repo.git",
             "host:/srv/repo",

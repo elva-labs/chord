@@ -124,7 +124,7 @@ fn switching_a_project_on_and_off_syncs_across_two_machines_with_an_opaque_id() 
 }
 
 #[test]
-fn subfolder_and_remote_with_literal_hash_have_distinct_project_records() {
+fn subfolder_and_remote_with_matching_path_have_distinct_project_records() {
     let world = World::new();
     let a = world.machine(2).started(T0);
 
@@ -137,7 +137,7 @@ fn subfolder_and_remote_with_literal_hash_have_distinct_project_records() {
     let hash_root = Scratch::new("project-hash-literal");
     let repo_hash = Repository::init(&hash_root).unwrap();
     repo_hash
-        .remote("origin", "git@host:team/repo#apps/web.git")
+        .remote("origin", "git@host:team/repo/apps/web.git")
         .unwrap();
 
     let id_sub = identify(&sub_dir).unwrap();
