@@ -5,6 +5,7 @@
 use std::fmt;
 
 use hkdf::Hkdf;
+use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
@@ -18,6 +19,7 @@ use super::Error;
 const KEK_INFO: &[u8] = b"chord account v1 kek";
 const SIGNING_INFO: &[u8] = b"chord account v1 signing";
 const SIGNING_ML_DSA_INFO: &[u8] = b"chord account v1 signing ml-dsa-65";
+pub(crate) const PROJECT_ID_INFO: &[u8] = b"chord account v1 project id";
 pub(crate) const WRAP_LATEST_INFO: &[u8] = b"chord account v1 keyring";
 pub(crate) const WRAP_OLDER_INFO: &[u8] = b"chord account v1 keyring older";
 
@@ -118,4 +120,60 @@ pub(crate) fn wrap_key_latest(kek: &Kek, account: &Id) -> Zeroizing<[u8; 32]> {
 /// The wrap key of the keyring's `older` entries, from the newest epoch key.
 pub(crate) fn wrap_key_older(newest: &[u8; 32], account: &Id) -> Zeroizing<[u8; 32]> {
     hkdf32(newest, account.as_bytes(), WRAP_OLDER_INFO)
+}
+
+/// The key that hashes a project's identity into its record id, derived
+/// from the account key for one account so two machines arrive at the same
+/// id without talking and the server never sees the remote.
+#[derive(Clone, Zeroize, ZeroizeOnDrop)]
+pub struct ProjectIdKey([u8; 32]);
+
+impl ProjectIdKey {
+    /// Derives the project id key from `account_key` for `account`.
+    pub fn derive(account_key: &AccountKey, account: &Id) -> Self {
+        ProjectIdKey(*hkdf32(
+            account_key.as_bytes(),
+            account.as_bytes(),
+            PROJECT_ID_INFO,
+        ))
+    }
+
+    /// The 16-byte keyed hash of a length-delimited project identity encoding,
+    /// as 32 lowercase hex digits: the first 16 bytes of HMAC-SHA256 under this
+    /// key.
+    pub fn id(&self, identity: &crate::project::ProjectIdentity) -> String {
+        self.id_bytes(&identity.hash_input())
+    }
+
+    /// The 16-byte keyed hash of raw encoded identity bytes, as 32 lowercase
+    /// hex digits: the first 16 bytes of HMAC-SHA256 under this key.
+    pub fn id_bytes(&self, bytes: &[u8]) -> String {
+        let mac = hmac_sha256(&self.0, bytes);
+        mac[..16].iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+}
+
+impl fmt::Debug for ProjectIdKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ProjectIdKey(..)")
+    }
+}
+
+impl AccountKey {
+    /// The key that hashes project identities for `account`.
+    pub fn project_id_key(&self, account: &Id) -> ProjectIdKey {
+        ProjectIdKey::derive(self, account)
+    }
+
+    /// The `project` record id for `identity` under `account`.
+    pub fn project_id(&self, account: &Id, identity: &crate::project::ProjectIdentity) -> String {
+        self.project_id_key(account).id(identity)
+    }
+}
+
+/// HMAC-SHA256 per RFC 2104 using the `hmac` crate.
+pub(crate) fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
+    let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("HMAC takes keys of any length");
+    mac.update(message);
+    mac.finalize().into_bytes().into()
 }

@@ -1,3 +1,5 @@
+import { hasOpenInfoTip } from "$lib/infoTip";
+
 /**
  * What puts an open popover away, wherever the keyboard and the pointer
  * are: Escape, a press outside the popover and the control that opened
@@ -29,6 +31,7 @@ export function putAway(options: {
 
   const key = (event: KeyboardEvent) => {
     if (event.key !== "Escape" || event.isComposing) return;
+    if (hasOpenInfoTip()) return;
     if (options.takesEscape !== undefined && !options.takesEscape()) return;
     event.preventDefault();
     event.stopImmediatePropagation();

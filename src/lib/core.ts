@@ -1709,6 +1709,16 @@ export interface RemoteClosed {
   reason: string;
 }
 
+/** Why a project has no identity for syncing across machines. */
+export type ProjectIdentityWhy = "noRemote" | "multipleRemotes" | "localRemote" | "unsupportedPath" | "unsupportedRemotePath";
+
+/** A project's structured identity across machines: its normalised git remote
+    and optional POSIX subpath when opened inside a subfolder. */
+export interface ProjectIdentity {
+  remote: string;
+  subpath?: string | null;
+}
+
 export interface ProjectInfo {
   path: string;
   name: string;
@@ -1717,6 +1727,12 @@ export interface ProjectInfo {
   /** The branch checked out, short; null outside a repository and on a
       detached HEAD. */
   branch?: string | null;
+  /** The project's structured identity across machines: its normalised git
+      remote, and the folder's path from the repository root when it is a
+      subfolder. */
+  identity?: ProjectIdentity | null;
+  /** Why `identity` is null when the project cannot sync across machines. */
+  identityWhy?: ProjectIdentityWhy | null;
 }
 
 export interface ChangedFile {
@@ -2379,8 +2395,18 @@ export interface AccountOfferedPlugin {
   reference: string | null;
 }
 
+/** A project known to the account's sync state. */
+export interface AccountSyncedProject {
+  id: string;
+  identity: ProjectIdentity;
+  display?: string;
+  name: string;
+  sync: boolean;
+  never: string[];
+}
+
 /** The parts of what syncs, each with its switch. */
-export type AccountSyncPart = "look" | "agentsAndPreferences";
+export type AccountSyncPart = "look" | "agentsAndPreferences" | "sessions";
 
 /** Where a pairing this machine started stands. `joining` took the code
     and opened the sealed key, and this machine is registering; `failed`
@@ -2500,7 +2526,8 @@ export interface AccountOverview {
   met: AccountMet[];
   kept: AccountKeptCopy[];
   offeredPlugins: AccountOfferedPlugin[];
-  switches: { look: boolean; agentsAndPreferences: boolean };
+  projects: AccountSyncedProject[];
+  switches: { look: boolean; agentsAndPreferences: boolean; sessions: boolean };
   /** The account was signed out everywhere, and from where, while this
       machine has not signed in since. */
   signedOutEverywhere: "thisMachine" | "anotherMachine" | null;
@@ -2538,7 +2565,8 @@ export const SIGNED_OUT: AccountOverview = {
   met: [],
   kept: [],
   offeredPlugins: [],
-  switches: { look: true, agentsAndPreferences: true },
+  projects: [],
+  switches: { look: true, agentsAndPreferences: true, sessions: true },
   signedOutEverywhere: null,
   pages: ACCOUNT_PAGES,
 };
@@ -3272,6 +3300,7 @@ export interface Core {
       machine. */
   accountMachineRemove(id: string): Promise<AccountMachine[]>;
   accountSwitch(part: AccountSyncPart, on: boolean): Promise<AccountOverview>;
+  accountProjectSync(identity: ProjectIdentity, name: string, on: boolean): Promise<AccountOverview>;
   /** Answers the joining choice: `side` for the single records, and what
       to keep of each clash, both kept for one left out. */
   accountChoose(side: "account" | "thisMachine", kept: AccountKept[]): Promise<AccountOverview>;
@@ -3958,6 +3987,8 @@ const tauriCore: Core = {
   accountMachines: () => invoke<AccountMachine[]>("account_machines"),
   accountMachineRemove: (id) => invoke<AccountMachine[]>("account_machine_remove", { id }),
   accountSwitch: (part, on) => invoke<AccountOverview>("account_switch", { part, on }),
+  accountProjectSync: (identity, name, on) =>
+    invoke<AccountOverview>("account_project_sync", { identity, name, on }),
   accountChoose: (side, kept) => invoke<AccountOverview>("account_choose", { side, kept }),
   accountApprove: (kind, id, digest) =>
     invoke<AccountApproved>("account_approve", { kind, id, digest }),
@@ -4524,6 +4555,9 @@ const detachedCore: Core = {
     throw new Error("no core");
   },
   async accountSwitch() {
+    throw new Error("no core");
+  },
+  async accountProjectSync() {
     throw new Error("no core");
   },
   async accountChoose() {

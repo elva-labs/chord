@@ -328,6 +328,16 @@ export async function installFakeCore(
       agent?: string;
       cwd?: string | null;
     }[];
+    /** Project sync identities by path: `{ identity, identityWhy }`. Paths
+        omitted default to `{ remote: "github.com/example/<name>" }`. */
+    projectIdentities?: Record<
+      string,
+      {
+        identity: { remote: string; subpath?: string | null } | null;
+        identityWhy?: "noRemote" | "multipleRemotes" | "localRemote" | "unsupportedPath" | "unsupportedRemotePath" | null;
+        isGit?: boolean;
+      }
+    >;
   } = {},
 ) {
   // Frames' documents, served as the app serves them: from an address of
@@ -366,7 +376,7 @@ export async function installFakeCore(
     `window.__integrated = (${fakeIntegrated.toString()})(${JSON.stringify(integratedOptions)});`,
   );
   await page.addInitScript(
-    ({ open, opened, fixture, settings, settingsFile, styles, stylesFile, sessionStoreFile, transcripts, agents, integrable, active, used, held, buildAndReview, direct, orchestratorFolder, orchestratorTranscripts, chatsFolder, chatsForeign, chatsError, chatTranscripts }) => {
+    ({ open, opened, fixture, settings, settingsFile, styles, stylesFile, sessionStoreFile, transcripts, agents, integrable, active, used, held, buildAndReview, direct, orchestratorFolder, orchestratorTranscripts, chatsFolder, chatsForeign, chatsError, chatTranscripts, projectIdentities }) => {
       const state = { fixture, changed: null as unknown, opened };
       (window as unknown as Record<string, unknown>).__fixture = state;
       const remotes = { reachable: new Set(["lab", "ada@lab"]) };
@@ -948,7 +958,8 @@ export async function installFakeCore(
         met: [],
         kept: [],
         offeredPlugins: [],
-        switches: { look: true, agentsAndPreferences: true },
+        projects: [],
+        switches: { look: true, agentsAndPreferences: true, sessions: true },
         signedOutEverywhere: null,
         pages: "https://chord.elva.land/",
       });
@@ -1165,12 +1176,22 @@ export async function installFakeCore(
         projectInfo: async (path: string) => {
           if (held.includes(path))
             await new Promise<void>((resolve) => answers.set(path, resolve));
+          const name = path.split("/").filter(Boolean).pop() ?? path;
+          const given = projectIdentities[path];
+          const isGit = given?.isGit ?? true;
+          const identity = given !== undefined ? given.identity : { remote: `github.com/example/${name}` };
+          const identityWhy =
+            given !== undefined
+              ? (given.identityWhy ?? (given.identity === null ? "noRemote" : null))
+              : null;
           return {
             path,
-            name: path.split("/").filter(Boolean).pop() ?? path,
-            repository: path,
-            isGit: true,
-            branch: "main",
+            name,
+            repository: isGit ? path : null,
+            isGit,
+            branch: isGit ? "main" : null,
+            identity,
+            identityWhy,
           };
         },
         setWindowTitle: async () => {},
@@ -2838,10 +2859,85 @@ export async function installFakeCore(
           heldAccount.machines = heldAccount.machines.filter((machine) => machine.id !== id);
           return heldAccount.machines;
         },
-        accountSwitch: async (part: "look" | "agentsAndPreferences", on: boolean) => {
+        accountSwitch: async (part: "look" | "agentsAndPreferences" | "sessions", on: boolean) => {
+          accountCalls.push(["switch", part, on]);
           const held = heldAccount;
           held.set({ ...held.overview, switches: { ...(held.overview.switches as object), [part]: on } });
           return held.overview;
+        },
+        accountProjectSync: async (
+          identity: { remote: string; subpath?: string | null },
+          name: string,
+          on: boolean,
+        ) => {
+          accountCalls.push(["projectSync", identity, name, on]);
+          const w = window as unknown as {
+            __projectSyncFails?: string | null;
+            __projectSyncDefer?: boolean;
+            __projectSyncPending?: {
+              identity: { remote: string; subpath?: string | null };
+              name: string;
+              on: boolean;
+              resolve: () => void;
+              reject: (reason: string) => void;
+            }[];
+          };
+          const apply = () => {
+            const fail = w.__projectSyncFails;
+            if (fail !== undefined && fail !== null) throw new Error(fail);
+            const held = heldAccount;
+            type SyncedProj = {
+              id: string;
+              identity: { remote: string; subpath?: string | null };
+              display?: string;
+              name: string;
+              sync: boolean;
+              never: string[];
+            };
+            const sameId = (
+              a: { remote: string; subpath?: string | null },
+              b: { remote: string; subpath?: string | null },
+            ) => a.remote === b.remote && (a.subpath ?? null) === (b.subpath ?? null);
+            const displayOf = (id: { remote: string; subpath?: string | null }) =>
+              id.subpath ? `${id.remote} · ${id.subpath}` : id.remote;
+            const existing = (held.overview.projects as SyncedProj[]) ?? [];
+            const has = existing.some((project) => sameId(project.identity, identity));
+            const next = has
+              ? existing.map((project) => (sameId(project.identity, identity) ? { ...project, sync: on } : project))
+              : on
+                ? [
+                    ...existing,
+                    {
+                      id: `proj-${identity.remote}-${identity.subpath ?? ""}`,
+                      identity,
+                      display: displayOf(identity),
+                      name,
+                      sync: true,
+                      never: [],
+                    },
+                  ]
+                : existing;
+            held.set({ ...held.overview, projects: next });
+            return held.overview;
+          };
+          if (w.__projectSyncDefer) {
+            return new Promise((resolve, reject) => {
+              (w.__projectSyncPending ??= []).push({
+                identity,
+                name,
+                on,
+                resolve: () => {
+                  try {
+                    resolve(apply());
+                  } catch (error) {
+                    reject(error);
+                  }
+                },
+                reject: (reason: string) => reject(new Error(reason)),
+              });
+            });
+          }
+          return apply();
         },
         // The joining choice starts the sync, as the core does.
         accountChoose: async (side: string, kept: unknown[]) => {
@@ -3325,6 +3421,7 @@ export async function installFakeCore(
       chatsForeign: options.chatsForeign ?? [],
       chatsError: options.chatsError ?? null,
       chatTranscripts: options.chatTranscripts ?? [],
+      projectIdentities: options.projectIdentities ?? {},
     },
   );
 }

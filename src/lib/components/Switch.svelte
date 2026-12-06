@@ -10,7 +10,11 @@
     label,
     labelledby,
     describedby,
+    role = "switch",
+    tabindex,
     disabled = false,
+    busy = false,
+    compact = false,
     testid,
   }: {
     on: boolean;
@@ -18,17 +22,25 @@
     label?: string;
     labelledby?: string;
     describedby?: string;
+    role?: "switch" | "menuitemcheckbox";
+    tabindex?: number;
     disabled?: boolean;
+    busy?: boolean;
+    compact?: boolean;
     testid?: string;
   } = $props();
 </script>
 
 <button
   type="button"
-  role="switch"
+  {role}
+  {tabindex}
   class="switch"
   class:on
+  class:compact
+  class:busy
   aria-checked={on}
+  aria-busy={busy ? "true" : undefined}
   aria-label={label}
   aria-labelledby={labelledby}
   aria-describedby={describedby}
@@ -54,6 +66,7 @@
     background: var(--accent);
   }
 
+  .switch.busy,
   .switch:disabled {
     opacity: 0.5;
     cursor: default;
@@ -77,5 +90,24 @@
 
   .switch.on .knob {
     transform: translateX(12px);
+  }
+
+  .switch.compact {
+    width: 26px;
+    height: 15px;
+  }
+
+  .switch.compact .knob {
+    width: 11px;
+    height: 11px;
+  }
+
+  .switch.compact.on .knob {
+    transform: translateX(11px);
+  }
+
+  :global(:root:not([data-look="modern"])) .switch,
+  :global(:root:not([data-look="modern"])) .knob {
+    border-radius: 1px;
   }
 </style>

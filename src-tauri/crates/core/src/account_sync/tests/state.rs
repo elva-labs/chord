@@ -8,6 +8,7 @@ use crate::account_sync::state::{Error, Folder, Setup, State};
 use crate::scratch::Scratch;
 
 const FROZEN: &str = include_str!("../../../fixtures/account-sync/sync-v1.json");
+const FROZEN_PROJECTS: &str = include_str!("../../../fixtures/account-sync/sync-v1-projects.json");
 const NEWER: &str = include_str!("../../../fixtures/account-sync/sync-newer.json");
 
 fn id(n: u8) -> Id {
@@ -42,6 +43,58 @@ fn what_a_newer_build_added_is_read_past_and_kept() {
     let written: Value = serde_json::from_str(&state.text()).unwrap();
     let newer: Value = serde_json::from_str(NEWER).unwrap();
     assert_eq!(written, newer);
+}
+
+#[test]
+fn frozen_sessions_off_and_project_mirror_round_trip_through_current_and_previous_readers() {
+    use serde::{Deserialize, Serialize};
+    use serde_json::Map;
+    use std::collections::BTreeMap;
+
+    // Shape of the previous build's Switches before `sessions` existed:
+    // unknown switches land in `rest` via `#[serde(flatten)]`.
+    #[derive(Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct PreviousSwitches {
+        look: bool,
+        agents_and_preferences: bool,
+        #[serde(flatten)]
+        rest: Map<String, Value>,
+    }
+    #[derive(Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct PreviousState {
+        format: u32,
+        switches: PreviousSwitches,
+        records: BTreeMap<String, BTreeMap<String, Value>>,
+        #[serde(flatten)]
+        rest: Map<String, Value>,
+    }
+
+    // Current reader reads the frozen fixture cleanly and writes it back identically.
+    let current = State::read(FROZEN_PROJECTS).unwrap();
+    assert!(!current.switches.sessions);
+    let mirror = current
+        .mirror("project", "e5d71e283c793e024d82383efb394988")
+        .unwrap();
+    assert_eq!(mirror.version, 2);
+    assert_eq!(
+        mirror.body.fields["identity"].value,
+        json!({ "remote": "github.com/elva-labs/chord" })
+    );
+    assert_eq!(mirror.body.fields["sync"].value, json!(true));
+    let written: Value = serde_json::from_str(&current.text()).unwrap();
+    let frozen: Value = serde_json::from_str(FROZEN_PROJECTS).unwrap();
+    assert_eq!(written, frozen);
+
+    // Previous build's reader preserves `switches.sessions: false` and the
+    // populated `project` mirror verbatim across read -> save -> current read.
+    let older: PreviousState = serde_json::from_str(FROZEN_PROJECTS).unwrap();
+    assert_eq!(older.switches.rest.get("sessions"), Some(&json!(false)));
+    assert!(older.records["project"].contains_key("e5d71e283c793e024d82383efb394988"));
+    let older_saved = serde_json::to_string_pretty(&older).unwrap();
+    let back = State::read(&older_saved).unwrap();
+    assert_eq!(back, current);
 }
 
 #[test]

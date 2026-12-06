@@ -14,6 +14,9 @@ import {
   type AccountOfferedPlugin,
   type AccountSyncPart,
   type AccountWaiting,
+  type ProjectIdentity,
+  type ProjectIdentityWhy,
+  type ProjectInfo,
 } from "$lib/core";
 import { openChordAccount } from "$lib/settings.svelte";
 import { addSource, plugins } from "$lib/plugins.svelte";
@@ -70,7 +73,8 @@ function signedOut(): AccountOverview {
     met: [],
     kept: [],
     offeredPlugins: [],
-    switches: { look: true, agentsAndPreferences: true },
+    projects: [],
+    switches: { look: true, agentsAndPreferences: true, sessions: true },
     signedOutEverywhere: null,
     pages: ACCOUNT_PAGES,
   };
@@ -88,6 +92,18 @@ export const chordAccount = $state({
   /** Why the last answer to a change, or taking one back, did not go
       through, shown on the change's row. */
   rowError: null as { key: string; text: string } | null,
+  /** Why the last change to a project's sync switch did not go through,
+      shown beside that project's switch in the project menu with a retry. */
+  projectSyncError: null as {
+    key: string;
+    identity: ProjectIdentity;
+    name: string;
+    wanted: boolean;
+    text: string;
+  } | null,
+  /** Identity key of a project sync request currently in flight for the
+      active UI attempt, or null. */
+  projectSyncPendingKey: null as string | null,
   /** A sign-in went through in this window and the joining dialog has not
       been offered for it yet. */
   joinAfterSignIn: false,
@@ -240,9 +256,10 @@ export interface WaitingRow {
 /** Where a newer Chord is fetched from. */
 export const UPDATE_URL = "https://github.com/elva-labs/chord/releases/latest";
 
-/** The kinds of record the Look switch carries; every other kind is the
-    Agents and preferences switch's. */
+/** The kinds of record the Look switch carries. */
 const LOOK_KINDS = new Set(["look", "theme", "style"]);
+/** The kinds of record the Sessions switch carries. */
+const SESSIONS_KINDS = new Set(["project", "session", "work", "note"]);
 
 /** The largest style sheet that syncs, in KiB. */
 export const MOST_STYLE_KIB = 96;
@@ -250,7 +267,139 @@ export const MOST_STYLE_KIB = 96;
 export const PART_NAMES: Record<AccountSyncPart, string> = {
   look: "Look",
   agentsAndPreferences: "Agents and preferences",
+  sessions: "Sessions",
 };
+
+export const PROJECT_SYNC_TIP =
+  "Sessions, notes, conversations and work in progress, encrypted. On for this project on every machine.";
+
+export interface ProjectSyncWhyCopy {
+  line: string;
+  tip: string;
+}
+
+/** Unambiguous map key for a structured project identity. */
+export function projectIdentityKey(identity: ProjectIdentity): string {
+  return JSON.stringify([identity.remote, identity.subpath ?? null]);
+}
+
+/** Human-readable display form for a structured project identity in Settings. */
+export function projectIdentityDisplay(identity: ProjectIdentity): string {
+  return identity.subpath !== undefined && identity.subpath !== null && identity.subpath !== ""
+    ? `${identity.remote} · ${identity.subpath}`
+    : identity.remote;
+}
+
+/** Whether two structured project identities refer to the same project. */
+export function sameProjectIdentity(
+  a: ProjectIdentity | null | undefined,
+  b: ProjectIdentity | null | undefined,
+): boolean {
+  if (a === null || a === undefined || b === null || b === undefined) return false;
+  return a.remote === b.remote && (a.subpath ?? null) === (b.subpath ?? null);
+}
+
+/** Why a project without a usable git remote cannot be switched on for sync. */
+export function projectIdentityWhyCopy(why: ProjectIdentityWhy | null | undefined): ProjectSyncWhyCopy {
+  switch (why) {
+    case "multipleRemotes":
+      return {
+        line: "Name one remote origin to sync.",
+        tip: "This project has several git remotes and none named origin, so your machines cannot tell which one to match.",
+      };
+    case "localRemote":
+      return {
+        line: "Point origin at a remote host to sync.",
+        tip: "A remote on a folder of this machine cannot be matched on another machine.",
+      };
+    case "unsupportedRemotePath":
+      return {
+        line: "This remote path can't sync",
+        tip: "Chord can't match this remote path safely across machines. A plain URL for the same repository will sync.",
+      };
+    case "unsupportedPath":
+      return {
+        line: "Rename this folder to sync.",
+        tip: "This folder's path inside the repository cannot be matched across machines.",
+      };
+    default:
+      return {
+        line: "Add a git remote to sync.",
+        tip: "A remote lets your machines match this project.",
+      };
+  }
+}
+
+/** Whether the project with `identity` is switched on for sync. */
+export function isProjectSynced(overview: AccountOverview, identity: ProjectIdentity | null | undefined): boolean {
+  if (identity === null || identity === undefined || identity.remote === "") return false;
+  return overview.projects.some((project) => sameProjectIdentity(project.identity, identity) && project.sync);
+}
+
+/** One row in Settings -> "Projects that sync". */
+export interface AccountProjectRow {
+  key: string;
+  name: string;
+  identity: ProjectIdentity | null;
+  display: string | null;
+  identityWhy: ProjectIdentityWhy | null;
+  sync: boolean;
+  openHere: boolean;
+}
+
+/** Combines open projects on this machine with projects known to the account.
+    Open projects stay in their order (deduplicated by identity), followed by
+    account-only projects from other machines. */
+export function accountProjectRows(
+  open: ProjectInfo[],
+  overview: AccountOverview,
+): AccountProjectRow[] {
+  const byKey = new Map(overview.projects.map((project) => [projectIdentityKey(project.identity), project]));
+  const seen = new Set<string>();
+  const rows: AccountProjectRow[] = [];
+  for (const project of open) {
+    const identity = project.identity ?? null;
+    if (identity !== null) {
+      const idKey = projectIdentityKey(identity);
+      if (seen.has(idKey)) continue;
+      seen.add(idKey);
+      const synced = byKey.get(idKey);
+      rows.push({
+        key: `id:${idKey}`,
+        name: project.name,
+        identity,
+        display: synced?.display ?? projectIdentityDisplay(identity),
+        identityWhy: null,
+        sync: synced?.sync ?? false,
+        openHere: true,
+      });
+    } else {
+      rows.push({
+        key: `path:${project.path}`,
+        name: project.name,
+        identity: null,
+        display: null,
+        identityWhy: project.identityWhy ?? "noRemote",
+        sync: false,
+        openHere: true,
+      });
+    }
+  }
+  for (const project of overview.projects) {
+    const idKey = projectIdentityKey(project.identity);
+    if (seen.has(idKey)) continue;
+    rows.push({
+      key: `id:${idKey}`,
+      name: project.name,
+      identity: project.identity,
+      display: project.display ?? projectIdentityDisplay(project.identity),
+      identityWhy: null,
+      sync: project.sync,
+      openHere: false,
+    });
+  }
+  return rows;
+}
 
 function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -309,6 +458,11 @@ export function adoptOverview(overview: AccountOverview): boolean {
   if (overview.joining?.status === "declined") chordAccount.declined = true;
   chordAccount.overview = overview;
   seeAnswers(overview, Date.now());
+  const accountContext = overview.signedIn ? (overview.login ?? "") : null;
+  if (accountContext !== projectSyncContext) {
+    projectSyncContext = accountContext;
+    clearProjectSyncError();
+  }
   if (!overview.signedIn) {
     chordAccount.machines = null;
     chordAccount.pairingLooked = false;
@@ -435,6 +589,68 @@ export async function setPart(part: AccountSyncPart, on: boolean) {
   }
 }
 
+/** Monotonic token for project sync UI attempts. Bumping it on dismissal or
+    on a newer attempt invalidates error feedback from any earlier in-flight
+    request while still allowing completed writes to update the overview. */
+let projectSyncGeneration = 0;
+
+/** The account the project sync feedback belongs to: the login while signed
+    in, null while signed out. A change of it drops all feedback and pending
+    state, since they describe another account's attempts. */
+let projectSyncContext: string | null = null;
+
+export function clearProjectSyncError() {
+  projectSyncGeneration += 1;
+  if (
+    chordAccount.projectSyncError !== null &&
+    chordAccount.error?.at === "switch" &&
+    chordAccount.error.text === chordAccount.projectSyncError.text
+  ) {
+    chordAccount.error = null;
+  }
+  chordAccount.projectSyncError = null;
+  chordAccount.projectSyncPendingKey = null;
+}
+
+function projectSyncFailedWords(error: unknown): string {
+  const raw = message(error).trim().replace(/\.$/, "");
+  const why = raw === "" ? "Try again." : `${raw[0].toUpperCase()}${raw.slice(1)}.`;
+  return `${FAILED.switch} ${why}`;
+}
+
+export async function setProjectSync(identity: ProjectIdentity, name: string, on: boolean): Promise<boolean> {
+  const generation = ++projectSyncGeneration;
+  const key = projectIdentityKey(identity);
+  chordAccount.error = null;
+  chordAccount.projectSyncError = null;
+  chordAccount.projectSyncPendingKey = key;
+  try {
+    // Always adopt an authoritative overview from a write that completed, even
+    // if the menu was dismissed or another UI attempt started meanwhile.
+    adoptOverview(await core().accountProjectSync(identity, name, on));
+    if (generation === projectSyncGeneration) {
+      chordAccount.projectSyncPendingKey = null;
+      chordAccount.projectSyncError = null;
+    }
+    return true;
+  } catch (error) {
+    if (generation !== projectSyncGeneration) {
+      return false;
+    }
+    chordAccount.projectSyncPendingKey = null;
+    const text = projectSyncFailedWords(error);
+    chordAccount.error = { at: "switch", text };
+    chordAccount.projectSyncError = {
+      key,
+      identity,
+      name,
+      wanted: on,
+      text,
+    };
+    return false;
+  }
+}
+
 /** Opens where a newer Chord is fetched. */
 export function updateChord() {
   void core()
@@ -454,7 +670,8 @@ export function newerParts(overview: AccountOverview): AccountSyncPart[] {
   const parts: AccountSyncPart[] = [];
   const kinds = overview.newerKinds;
   if (kinds.some((kind) => LOOK_KINDS.has(kind))) parts.push("look");
-  if (kinds.some((kind) => !LOOK_KINDS.has(kind))) parts.push("agentsAndPreferences");
+  if (kinds.some((kind) => !LOOK_KINDS.has(kind) && !SESSIONS_KINDS.has(kind))) parts.push("agentsAndPreferences");
+  if (kinds.some((kind) => SESSIONS_KINDS.has(kind))) parts.push("sessions");
   return parts;
 }
 
@@ -1737,6 +1954,10 @@ export function reset() {
   chordAccount.machinesError = null;
   chordAccount.error = null;
   chordAccount.rowError = null;
+  chordAccount.projectSyncError = null;
+  chordAccount.projectSyncPendingKey = null;
+  projectSyncGeneration = 0;
+  projectSyncContext = null;
   chordAccount.joinAfterSignIn = false;
   chordAccount.keyNotKept = false;
   chordAccount.signOutAsked = false;
