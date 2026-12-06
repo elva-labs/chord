@@ -915,6 +915,8 @@ fn agents_lenient(
 fn teams_lenient(
     registry: &crate::adapter::Registry,
     value: &Value,
+    own_agents: &[crate::agents::Agent],
+    carry_over_missing: bool,
     unread: &mut Vec<UnreadEntry>,
 ) -> Vec<crate::team::Team> {
     let Some(list) = value.as_array() else {
@@ -922,7 +924,8 @@ fn teams_lenient(
         unused(unread, "teams", "", "", reason, value);
         return Vec::new();
     };
-    let (teams, aside) = crate::team::read_lenient(registry, list);
+    let (teams, aside) =
+        crate::team::read_lenient_with(registry, list, own_agents, carry_over_missing);
     for entry in aside {
         unread.push(UnreadEntry {
             field: "teams".into(),
@@ -1713,7 +1716,13 @@ fn set_field(
         }
         "teams" => {
             let before = settings.clone();
-            settings.teams = Some(crate::team::read(registry, value)?);
+            let kept = settings.teams_in_use(registry);
+            settings.teams = Some(crate::team::read_with(
+                registry,
+                value,
+                &settings.agents,
+                &kept,
+            )?);
             mend(&before, settings, "teams");
         }
         "pastSessions" => settings.past_sessions = one_of(field, value, PAST_SESSIONS)?,
@@ -1724,13 +1733,16 @@ fn set_field(
     Ok(())
 }
 
-/// A change's fields in the order they are set: the palette last, since
-/// it may name a theme the same change brings.
+/// A change's fields in the order they are set: teams after agents, since
+/// teams check against the user's agents, and the palette last, since it
+/// may name a theme the same change brings.
 fn in_order(fields: &Map<String, Value>) -> impl Iterator<Item = (&String, &Value)> {
+    let teams = fields.iter().filter(|(field, _)| *field == "teams");
     let palette = fields.iter().filter(|(field, _)| *field == "palette");
     fields
         .iter()
-        .filter(|(field, _)| *field != "palette")
+        .filter(|(field, _)| *field != "teams" && *field != "palette")
+        .chain(teams)
         .chain(palette)
 }
 
@@ -1803,6 +1815,14 @@ pub(crate) fn test_parse(text: &str) -> Option<Settings> {
 }
 
 pub fn parse(registry: &crate::adapter::Registry, text: &str) -> Option<Settings> {
+    parse_with(registry, text, true)
+}
+
+fn parse_with(
+    registry: &crate::adapter::Registry,
+    text: &str,
+    carry_over_missing: bool,
+) -> Option<Settings> {
     let fields: Map<String, Value> = serde_json::from_str(text).ok()?;
     let mut settings = Settings::default();
     let mut unread = Vec::new();
@@ -1822,7 +1842,13 @@ pub fn parse(registry: &crate::adapter::Registry, text: &str) -> Option<Settings
         } else if field == "agents" {
             settings.agents = agents_lenient(registry, value, &mut unread);
         } else if field == "teams" {
-            settings.teams = Some(teams_lenient(registry, value, &mut unread));
+            settings.teams = Some(teams_lenient(
+                registry,
+                value,
+                &settings.agents,
+                carry_over_missing,
+                &mut unread,
+            ));
         } else if field == "workflows" {
             if value.is_object() && value.get("list").is_none_or(Value::is_array) {
                 settings.workflows = workflow::read_lenient(registry, value);
@@ -1920,7 +1946,7 @@ fn handed_over(registry: &crate::adapter::Registry, held: &Value) -> Result<Sett
         .ok_or("the settings handed over are an object of settings by name")?
         .clone();
     let unread = fields.remove("unreadEntries");
-    let mut settings = parse(registry, &Value::Object(fields).to_string())
+    let mut settings = parse_with(registry, &Value::Object(fields).to_string(), false)
         .ok_or("the settings handed over are an object of settings by name")?;
     if let Some(Value::Array(entries)) = unread {
         let own = std::mem::take(&mut settings.unread_entries);
@@ -1989,6 +2015,12 @@ fn render(settings: &Settings) -> String {
     let mut value = serde_json::to_value(settings).unwrap_or(Value::Null);
     if let Some(fields) = value.as_object_mut() {
         fields.insert("workflows".into(), workflow::for_file(&settings.workflows));
+        if let Some(teams) = &settings.teams {
+            fields.insert(
+                "teams".into(),
+                Value::Array(teams.iter().map(crate::team::for_file).collect()),
+            );
+        }
         fields.remove("unreadEntries");
         with_earlier_keys(fields, settings);
         // An entry of a list goes back in order, so each lands where it
@@ -4152,6 +4184,7 @@ mod tests {
     fn teams_are_set_by_a_change_whole_and_kept_as_written() {
         let quick = json!({
             "name": "Quick fix",
+            "build": "Developer",
             "members": [{ "agent": "Developer", "count": 2 }, { "agent": "Reviewer" }],
             "gates": [{ "who": "Reviewer", "when": "change", "touches": ["src/**"], "rounds": 4 }],
         });
@@ -4160,6 +4193,20 @@ mod tests {
         let written: Value = serde_json::from_str(&render(&next)).unwrap();
         assert_eq!(written["teams"], json!([quick]));
         assert_eq!(test_parse(&render(&next)).unwrap(), next);
+        // A team with no builder writes startOnly: false for earlier versions
+        // and reads back with no builder even when a member may change files.
+        let solo = json!({
+            "name": "Lead builds",
+            "members": [{ "agent": "Tester" }, { "agent": "Reviewer" }],
+            "gates": [{ "who": "Reviewer", "when": "change" }],
+        });
+        let solo_next =
+            test_apply(&Settings::default(), &json!({ "teams": [solo.clone()] })).unwrap();
+        assert_eq!(solo_next.teams.as_ref().unwrap()[0].build, None);
+        let solo_written: Value = serde_json::from_str(&render(&solo_next)).unwrap();
+        assert_eq!(solo_written["teams"][0]["startOnly"], json!(false));
+        assert!(solo_written["teams"][0].get("build").is_none());
+        assert_eq!(test_parse(&render(&solo_next)).unwrap(), solo_next);
         // A change that will not do is refused whole.
         let mut wrong = quick.clone();
         wrong["gates"][0]["who"] = json!("Tester");
@@ -4176,9 +4223,77 @@ mod tests {
     }
 
     #[test]
+    fn teams_stay_in_use_when_an_agent_they_name_comes_to_only_read() {
+        let teams: Vec<Value> = crate::team::shipped()
+            .iter()
+            .map(crate::team::for_file)
+            .collect();
+        let saved = test_apply(&Settings::default(), &json!({ "teams": teams })).unwrap();
+        let read_only = json!([
+            { "shipped": "Developer", "title": "Developer", "description": "Read only.", "readsOnly": true }
+        ]);
+        // Made read only by a change, then read back from the file.
+        let after = test_apply(&saved, &json!({ "agents": read_only })).unwrap();
+        let reread = test_parse(&render(&after)).unwrap();
+        assert_eq!(
+            team_names(&reread),
+            ["Solo with a review", "Ship with checks", "Quick fix"]
+        );
+        assert!(
+            reread.unread_entries.is_empty(),
+            "{:?}",
+            reread.unread_entries
+        );
+        // Saving the teams as they are still works; changing one that has
+        // the read-only agent build is refused.
+        let same = serde_json::to_value(reread.teams.as_ref().unwrap()).unwrap();
+        test_apply(&reread, &json!({ "teams": same })).unwrap();
+        let mut changed = same.clone();
+        changed[2]["gates"] = json!([]);
+        assert!(test_apply(&reread, &json!({ "teams": changed }))
+            .unwrap_err()
+            .contains("only reads"));
+    }
+
+    #[test]
+    fn earlier_teams_carry_over_on_read_without_writing_the_file() {
+        let home = home("teams-carry-over");
+        std::fs::create_dir_all(settings_path(&home).parent().unwrap()).unwrap();
+        let file = json!({
+            "agents": [
+                { "shipped": "Developer", "title": "Developer", "description": "Read only.", "readsOnly": true }
+            ],
+            "teams": [
+                {
+                    "name": "Delegated",
+                    "members": [{ "agent": "Researcher" }, { "agent": "Developer" }, { "agent": "Tester" }],
+                    "gates": [{ "who": "Researcher", "when": "plan" }]
+                },
+                {
+                    "name": "Lead edits",
+                    "members": [{ "agent": "Tester" }, { "agent": "Reviewer" }],
+                    "gates": [],
+                    "startOnly": false
+                }
+            ]
+        });
+        std::fs::write(settings_path(&home), file.to_string()).unwrap();
+        let store = Store::new(&home, Arc::new(Recorder::default()));
+        let read = store.load().settings;
+        let teams = read.test_teams_in_use();
+        // Developer was changed to readsOnly: true, so Tester carries over as build.
+        assert_eq!(teams[0].build.as_deref(), Some("Tester"));
+        assert_eq!(teams[1].build, None);
+        // Nothing was written to the file on read.
+        let on_disk: Value =
+            serde_json::from_str(&std::fs::read_to_string(settings_path(&home)).unwrap()).unwrap();
+        assert_eq!(on_disk, file);
+    }
+
+    #[test]
     fn a_team_that_does_not_read_is_kept_where_it_stood_until_mended() {
-        let good = serde_json::to_value(&crate::team::shipped()[1]).unwrap();
-        let broken = json!({ "name": "Night", "members": [{ "agent": "Tester" }], "gates": [{ "who": "Nobody", "when": "change" }] });
+        let good = serde_json::to_value(&crate::team::shipped()[2]).unwrap();
+        let broken = json!({ "name": "Night", "build": "Tester", "members": [{ "agent": "Tester" }], "gates": [{ "who": "Nobody", "when": "change" }] });
         let file = json!({ "teams": [broken.clone(), good.clone()] });
         let read = test_parse(&file.to_string()).unwrap();
         assert_eq!(team_names(&read), ["Quick fix"]);

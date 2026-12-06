@@ -73,11 +73,12 @@ export function teamByName(name: string, list: Team[] = teams.inUse): Team | und
   return list.find((team) => team.name.trim().toLowerCase() === wanted);
 }
 
-/** "4 gates · 6 agents". */
+/** "Lead plans · Developer builds · 4 gates". */
 export function teamSummary(team: Team): string {
+  const planner = team.plan?.trim() || "Lead";
+  const builder = team.build?.trim() || "Lead";
   const gates = team.gates.length;
-  const members = team.members.length;
-  return `${gates} ${gates === 1 ? "gate" : "gates"} · ${members} ${members === 1 ? "agent" : "agents"}`;
+  return `${planner} plans · ${builder} builds · ${gates} ${gates === 1 ? "gate" : "gates"}`;
 }
 
 export function newTeam(): Team {

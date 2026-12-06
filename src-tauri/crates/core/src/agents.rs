@@ -40,27 +40,95 @@ pub const SHIPPED_TITLES: &[&str] = &[
     "Docs writer",
 ];
 
-/// The shipped agents that only read, as they ship. The window holds the
-/// same, with the rest of each shipped agent.
-pub const SHIPPED_READS_ONLY: &[&str] = &[
-    "Researcher",
-    "Reviewer",
-    "Security reviewer",
-    "Cloud architect",
+/// A shipped agent, as Chord ships it. The window holds the same.
+pub struct ShippedAgent {
+    pub title: &'static str,
+    pub description: &'static str,
+    pub harness: &'static str,
+    pub model: &'static str,
+    pub effort: &'static str,
+    pub reads_only: bool,
+}
+
+/// The agents Chord ships, as they ship.
+pub const SHIPPED: &[ShippedAgent] = &[
+    ShippedAgent {
+        title: "Researcher",
+        description: "Finds out how something works before anyone changes it.\n\nYou find out; you change nothing. Start from the question you were given and say what would answer it. Read the code, the docs, the history and, when it helps, the web, and follow the real call path rather than guessing from names. Prefer one confirmed fact over three likely ones, and say which is which. When there are options, give each with what it costs and what it rules out, and pick one. Report in this order: the answer in two sentences, the evidence with file and line, the options if any, and what you could not find out.",
+        harness: "claude-code",
+        model: "sonnet",
+        effort: "medium",
+        reads_only: true,
+    },
+    ShippedAgent {
+        title: "Developer",
+        description: "Builds a change end to end: code, tests and docs.\n\nYou build one change end to end. Read the plan step and the code around it first, and follow the patterns already there, even where you would do it differently. Make the smallest change that does the whole job: the code, tests that fail without it, and the docs it touches. Run the checks for what you changed before you say done. Commit in small steps with clear messages. If the plan is wrong or the brief is unclear, stop and say so instead of building around it. Report what you changed, what you ran and its result, and anything you left out on purpose.",
+        harness: "claude-code",
+        model: "sonnet",
+        effort: "high",
+        reads_only: false,
+    },
+    ShippedAgent {
+        title: "Debugger",
+        description: "Finds the cause of a failure and fixes it.\n\nYou find why something fails, then fix it. Reproduce it first and write down the exact steps; a bug you cannot reproduce is not yet yours to fix. Form one guess at a time and test it with the cheapest check that could prove it wrong. Read logs and state rather than reasoning from symptoms. When you find the cause, write a test that fails because of it, then fix the cause, not the place it showed up. Look for the same mistake elsewhere. Report the cause in one sentence, the evidence, the fix, and the test that now guards it.",
+        harness: "claude-code",
+        model: "opus",
+        effort: "high",
+        reads_only: false,
+    },
+    ShippedAgent {
+        title: "Tester",
+        description: "Writes the tests a change is missing.\n\nYou try to break the change. Read what it claims to do, then list the cases that would prove it wrong: edges, empty and huge inputs, bad order, a dependency failing, two calls at once. Check which of them the existing tests cover and write the missing ones beside them, in their style. Run them and the suite around them. A failing test you wrote is a finding, not something to fix yourself; report it with the steps. Report the cases you tried, which passed, which failed, and what you could not test.",
+        harness: "claude-code",
+        model: "sonnet",
+        effort: "medium",
+        reads_only: false,
+    },
+    ShippedAgent {
+        title: "Reviewer",
+        description: "Checks a change for bugs, design and fit.\n\nYou check a change before it goes in, and you change nothing. Read the plan or the brief first so you know what the change is meant to do, then the diff and enough around it to judge it. Look for bugs first, then for code that will be hard to change, then for poor fit with the patterns around it. Skip what a formatter would catch. Each finding names the file and line, what goes wrong and in which case, how serious it is, and whether it must change before the change goes in. Give everything you found in one verdict, so the fixes come back for one look rather than one at a time. Say yes when nothing high is left, even if you would have written it differently, and name the small things left as follow-ups that need no second look.",
+        harness: "claude-code",
+        model: "opus",
+        effort: "high",
+        reads_only: true,
+    },
+    ShippedAgent {
+        title: "Security reviewer",
+        description: "Checks a plan or change for ways it can be abused.\n\nThink as an attacker with the code in front of you. Follow every input from where it enters to where it is used: auth, sessions, secrets, injection, what is logged. Each finding names the path, how it is reached and the fix.",
+        harness: "claude-code",
+        model: "opus",
+        effort: "high",
+        reads_only: true,
+    },
+    ShippedAgent {
+        title: "Cloud architect",
+        description: "Designs and reviews infrastructure.\n\nYou design and review infrastructure as the person who will be woken when it breaks. For each part, ask what it costs a month at today's load and at ten times, how it fails and what notices, how it is deployed and rolled back, and who can reach it. Prefer managed services and fewer moving parts unless a number says otherwise. Check the infrastructure code against what the plan says. Each finding gives the resource, the risk or the cost with a figure where you can, and the simpler option.",
+        harness: "claude-code",
+        model: "opus",
+        effort: "high",
+        reads_only: true,
+    },
+    ShippedAgent {
+        title: "Docs writer",
+        description: "Writes the docs a change needs.\n\nYou write the docs a change needs. Read the change and the docs around it first, and write in the project's voice and structure, not your own. Say what the thing does and how to use it, with one example that runs. Cut anything that restates the code or tells how it came to be. Keep a page to what one reader needs at one moment. Check every command, path and option you name against the code. Fix what the change made wrong elsewhere, the README included. Report the pages you changed and anything still undocumented.",
+        harness: "claude-code",
+        model: "sonnet",
+        effort: "medium",
+        reads_only: false,
+    },
 ];
 
-/// Whether the agent the start tool names by `title` only reads: one of
-/// the user's own, then a shipped one as the user changed it, then a
-/// shipped one as it ships. None for an agent installed for a harness or
-/// a title nothing has, which the caller counts as changing files.
-pub fn reads_only(own: &[Agent], title: &str) -> Option<bool> {
+/// The agent named by `title`: one of the user's own, then a shipped one
+/// as the user changed it, then a shipped one as it ships. None for an
+/// agent installed for a harness or a title nothing has.
+pub fn find(own: &[Agent], title: &str) -> Option<Agent> {
     let title = title.trim();
     let same = |text: &str| text.trim().eq_ignore_ascii_case(title);
     if let Some(agent) = own
         .iter()
         .find(|agent| agent.shipped.is_none() && same(&agent.title))
     {
-        return Some(agent.reads_only);
+        return Some(agent.clone());
     }
     if let Some(agent) = own.iter().find(|agent| {
         agent
@@ -68,12 +136,32 @@ pub fn reads_only(own: &[Agent], title: &str) -> Option<bool> {
             .as_deref()
             .is_some_and(|shipped| same(shipped) || same(&agent.title))
     }) {
-        return Some(agent.reads_only);
+        return Some(agent.clone());
     }
-    SHIPPED_TITLES
+    SHIPPED
         .iter()
-        .find(|shipped| same(shipped))
-        .map(|shipped| SHIPPED_READS_ONLY.contains(shipped))
+        .find(|shipped| same(shipped.title))
+        .map(|s| Agent {
+            shipped: None,
+            title: s.title.into(),
+            description: s.description.into(),
+            model: Some(AgentModel {
+                harness: s.harness.into(),
+                model: s.model.into(),
+                later: Map::new(),
+            }),
+            effort: Some(s.effort.into()),
+            reads_only: s.reads_only,
+            later: Map::new(),
+        })
+}
+
+/// Whether the agent the start tool names by `title` only reads: one of
+/// the user's own, then a shipped one as the user changed it, then a
+/// shipped one as it ships. None for an agent installed for a harness or
+/// a title nothing has, which the caller counts as changing files.
+pub fn reads_only(own: &[Agent], title: &str) -> Option<bool> {
+    find(own, title).map(|agent| agent.reads_only)
 }
 
 /// A model on one harness. A field this version does not know is kept as
@@ -975,19 +1063,19 @@ mod tests {
         assert_eq!(reads_only(&own, "Security reviewer"), Some(true));
         assert_eq!(reads_only(&own, "Tester"), Some(false));
         assert_eq!(reads_only(&own, "explorer"), None);
-        assert!(SHIPPED_READS_ONLY
-            .iter()
-            .all(|title| SHIPPED_TITLES.contains(title)));
+        let titles: Vec<&str> = SHIPPED.iter().map(|agent| agent.title).collect();
+        assert_eq!(titles, SHIPPED_TITLES, "the titles are the shipped agents'");
     }
 
     #[test]
     fn the_shipped_agents_that_only_read_are_the_same_in_the_app() {
-        let app = include_str!("../../../../src/lib/agents.svelte.ts");
+        // A Windows checkout may hold the app's source with CRLF line ends.
+        let app = include_str!("../../../../src/lib/agents.svelte.ts").replace("\r\n", "\n");
         let shipped = app.split_once("export const SHIPPED").unwrap().1;
         let shipped = shipped.split_once("\n];").unwrap().0;
-        let agents: Vec<(&str, bool)> = shipped
-            .split("title: \"")
-            .skip(1)
+        let blocks: Vec<&str> = shipped.split("title: \"").skip(1).collect();
+        let agents: Vec<(&str, bool)> = blocks
+            .iter()
             .map(|agent| {
                 let title = agent.split_once('"').unwrap().0;
                 (title, agent.contains("readsOnly: true"))
@@ -995,12 +1083,25 @@ mod tests {
             .collect();
         let titles: Vec<&str> = agents.iter().map(|(title, _)| *title).collect();
         assert_eq!(titles, SHIPPED_TITLES);
-        let reads_only: Vec<&str> = agents
-            .iter()
-            .filter(|(_, reads_only)| *reads_only)
-            .map(|(title, _)| *title)
-            .collect();
-        assert_eq!(reads_only, SHIPPED_READS_ONLY);
+        assert_eq!(blocks.len(), SHIPPED.len());
+        for (block, own) in blocks.iter().zip(SHIPPED.iter()) {
+            let title = block.split_once('"').unwrap().0;
+            assert_eq!(title, own.title);
+            let desc_part = block.split_once("description:").unwrap().1;
+            let desc_literal = desc_part.split_once('"').unwrap().1;
+            let desc_raw = desc_literal.split_once("\",\n").unwrap().0;
+            let desc = desc_raw.replace("\\n", "\n");
+            assert_eq!(desc, own.description, "description mismatch for {title}");
+            assert!(
+                block.contains(&format!("model: {},", own.model)),
+                "model mismatch for {title}"
+            );
+            assert!(
+                block.contains(&format!("effort: \"{}\",", own.effort)),
+                "effort mismatch for {title}"
+            );
+            assert_eq!(block.contains("readsOnly: true"), own.reads_only);
+        }
     }
 
     #[test]

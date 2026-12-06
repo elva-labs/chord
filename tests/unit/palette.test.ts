@@ -1670,7 +1670,12 @@ describe("the agent a new session works as", () => {
       lock: true,
     });
     expect(items.find((item) => item.label === "Developer")).toMatchObject({ lock: false });
-    expect(items.at(-1)).toMatchObject({ label: "Ship", group: "Teams", detail: "0 gates · 2 agents", icon: "team" });
+    expect(items.at(-1)).toMatchObject({
+      label: "Ship",
+      group: "Teams",
+      detail: "Lead plans · Lead builds · 0 gates",
+      icon: "team",
+    });
     const outcome = choose("Reviewer");
     expect(outcome.type).toBe("close");
     if (outcome.type === "close") outcome.then();

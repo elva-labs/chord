@@ -182,7 +182,13 @@ fn keeping_both_renames_what_names_this_machines_copy() {
         "themes": { "dusk": theme("Evening") },
         "palette": "dusk",
         "agents": [agent("Scout", "Mine.")],
-        "teams": [{ "name": "Crew", "members": [{ "agent": "Scout" }] }],
+        "teams": [{
+            "name": "Crew",
+            "lead": { "agent": "Scout" },
+            "plan": "Scout",
+            "build": "Scout",
+            "members": [{ "agent": "Scout" }]
+        }],
         "workflows": {
             "list": [workflow("Quick", 3)],
             "default": "Quick",
@@ -199,6 +205,12 @@ fn keeping_both_renames_what_names_this_machines_copy() {
     assert_eq!(settings.palette, "dusk-laptop");
     let crew = settings.teams.as_ref().unwrap();
     assert_eq!(crew[0].members[0].agent, "Scout (Laptop)");
+    assert_eq!(
+        crew[0].lead.as_ref().unwrap().agent.as_deref(),
+        Some("Scout (Laptop)")
+    );
+    assert_eq!(crew[0].plan.as_deref(), Some("Scout (Laptop)"));
+    assert_eq!(crew[0].build.as_deref(), Some("Scout (Laptop)"));
     assert_eq!(
         settings.workflows.default.as_deref(),
         Some("Quick (Laptop)")

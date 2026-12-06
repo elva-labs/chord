@@ -6,9 +6,10 @@
 //! agent shows its description only. A workflow shows the model it starts
 //! on, a line per step with its name, models, how many run at once and
 //! where a review sends the work back, and whether it delegates through
-//! the agent's own tools. A team shows a line per member with its models,
-//! a line per gate with who approves, when and what it touches, and
-//! whether the lead may change files. A value is taken as shown only where
+//! the agent's own tools. A team shows its lead's agent and models, who
+//! plans when a member does, who builds, a line per member with its
+//! models, and a line per gate with who approves, when and what it
+//! touches. A value is taken as shown only where
 //! the line names it as it is; anything else, a field the dialog leaves
 //! out among it, is the copy's rest.
 //!
@@ -135,6 +136,23 @@ fn workflow(rest: &mut Map<String, Value>) -> Vec<String> {
 
 fn team(rest: &mut Map<String, Value>) -> Vec<String> {
     let mut lines = Vec::new();
+    if let Some(Value::Object(lead)) = rest.get_mut("lead") {
+        let agent = take_text_unlike(lead, "agent", PLAIN_LEAD);
+        if agent.is_some() || lead.contains_key("models") {
+            let models = models(lead, "models");
+            let agent = agent.unwrap_or_else(|| PLAIN_LEAD.into());
+            lines.push(format!("Lead: {agent} on {models}"));
+        }
+    }
+    drop_emptied(rest, "lead");
+    if let Some(plan) = take_text(rest, "plan") {
+        lines.push(format!("Plans: {plan}"));
+    }
+    if let Some(build) = take_text_unlike(rest, "build", LEAD_BUILDS) {
+        lines.push(format!("Builds: {build}"));
+    } else if start_only_off(rest) {
+        lines.push(format!("Builds: {LEAD_BUILDS}"));
+    }
     if let Some(Value::Array(members)) = rest.get_mut("members") {
         for member in members.iter_mut() {
             let Value::Object(member) = member else {
@@ -173,10 +191,28 @@ fn team(rest: &mut Map<String, Value>) -> Vec<String> {
             lines.push(format!("Gate: {who} approves the {when}{touches}"));
         }
     }
-    if start_only_off(rest) {
-        lines.push("The lead may change files too".into());
-    }
     lines
+}
+
+/// What a team's Lead line names for a lead that is a plain session.
+const PLAIN_LEAD: &str = "a plain session";
+
+/// What a team's Builds line names when the lead builds.
+const LEAD_BUILDS: &str = "the lead";
+
+/// As [`take_text`], leaving the field in `object` when its text reads as
+/// `shown_for_none`, what the line shows with no such field, so the two
+/// never count as shown the same.
+fn take_text_unlike(
+    object: &mut Map<String, Value>,
+    field: &str,
+    shown_for_none: &str,
+) -> Option<String> {
+    let text = object.get(field)?.as_str()?.to_string();
+    if !text.trim().eq_ignore_ascii_case(shown_for_none) {
+        object.remove(field);
+    }
+    Some(text)
 }
 
 /// Takes the text of `field` out of `object` when it is text.
@@ -252,5 +288,40 @@ fn drop_emptied(rest: &mut Map<String, Value>, field: &str) {
         .is_some_and(Map::is_empty)
     {
         rest.remove(field);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn shown(team_value: Value) -> (Vec<String>, Value) {
+        let Value::Object(mut rest) = team_value else {
+            unreachable!()
+        };
+        let lines = team(&mut rest);
+        (lines, Value::Object(rest))
+    }
+
+    #[test]
+    fn an_agent_named_as_a_default_reads_is_left_in_the_rest() {
+        let (lines, rest) = shown(json!({ "lead": { "models": [] }, "startOnly": false }));
+        let (named_lines, named_rest) = shown(json!({
+            "lead": { "agent": "A plain session", "models": [] },
+            "build": "the lead"
+        }));
+        assert_eq!(
+            lines,
+            ["Lead: a plain session on any model", "Builds: the lead"]
+        );
+        assert_eq!(
+            named_lines,
+            ["Lead: A plain session on any model", "Builds: the lead"]
+        );
+        assert_ne!(rest, named_rest);
+        // Any other name is shown and taken out.
+        let (_, rest) = shown(json!({ "lead": { "agent": "Developer" }, "build": "Tester" }));
+        assert_eq!(rest, json!({}));
     }
 }

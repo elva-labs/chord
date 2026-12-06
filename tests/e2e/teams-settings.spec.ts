@@ -21,6 +21,7 @@ async function openAgents(page: Page) {
 
 const SHIP = {
   name: "Ship with checks",
+  build: "Developer",
   members: [{ agent: "Researcher" }, { agent: "Developer" }, { agent: "Reviewer" }],
   gates: [
     { who: "Researcher", when: "plan" },
@@ -40,7 +41,7 @@ test("lists the teams the workflows give, and the first change keeps them all", 
   const row = page.getByTestId("team-row");
   await expect(row).toHaveCount(1);
   await expect(row).toContainText("Ship with checks");
-  await expect(row).toContainText("2 gates · 3 agents");
+  await expect(row).toContainText("Lead plans · Developer builds · 2 gates");
 
   await page.getByTestId("team-new").click();
   await expect(page.getByTestId("team-name")).toBeFocused();
@@ -81,7 +82,7 @@ test("lists the teams the workflows give, and the first change keeps them all", 
   await page.getByTestId("team-save").click();
 
   await expect(row).toHaveCount(2);
-  await expect(page.locator("[data-team='Infra']")).toContainText("1 gate · 2 agents");
+  await expect(page.locator("[data-team='Infra']")).toContainText("Lead plans · Lead builds · 1 gate");
   await expect(page.locator("[data-team='Infra']")).toBeFocused();
   await expect.poll(() => file(page)).toMatchObject({
     workflows,
@@ -121,7 +122,7 @@ test("taking an agent off takes its gates and says so, and a team is removed", a
   await expect(page.getByTestId("team-gate-add")).toBeFocused();
   await page.getByTestId("team-cancel").click();
   await page.getByTestId("team-discard-ask-confirm").click();
-  await expect(page.locator("[data-team='Ship with checks']")).toContainText("2 gates · 3 agents");
+  await expect(page.locator("[data-team='Ship with checks']")).toContainText("Lead plans · Developer builds · 2 gates");
 
   await page.locator("[data-team='Ship with checks']").click();
   await page.getByTestId("team-more").click();
@@ -136,19 +137,21 @@ test("taking an agent off takes its gates and says so, and a team is removed", a
 });
 
 test("Undo keeps the agent taken off with gates, and puts back no gate the team has again", async ({ page }) => {
-  await installFakeCore(page, { settings: { teams: [SHIP] } });
+  const ship = { ...SHIP, members: [...SHIP.members, { agent: "Tester" }] };
+  await installFakeCore(page, { settings: { teams: [ship] } });
   await page.goto("/");
   await openAgents(page);
   await page.locator("[data-team='Ship with checks']").click();
   const remove = (agent: string) =>
     page.locator(`[data-testid='team-member'][data-agent='${agent}']`).getByTestId("team-member-remove").click();
 
-  // An agent with no gates taken off after it leaves the note as it was.
+  // An agent with no gates and no step taken off after it leaves the note
+  // as it was.
   await remove("Reviewer");
-  await remove("Developer");
+  await remove("Tester");
   await expect(page.getByTestId("team-dropped")).toHaveText(/Took Reviewer off, with its 1 gate\.\s*Undo/);
   await page.getByTestId("team-dropped-undo").click();
-  await expect(page.getByTestId("team-member")).toHaveCount(2);
+  await expect(page.getByTestId("team-member")).toHaveCount(3);
   await expect(page.getByTestId("team-gate")).toHaveCount(2);
 
   // Put back by hand with the same gate, Undo adds it no second time.
@@ -159,6 +162,37 @@ test("Undo keeps the agent taken off with gates, and puts back no gate the team 
   await page.getByTestId("team-dropped-undo").click();
   await expect(page.getByTestId("team-gate")).toHaveCount(2);
   await expect(page.locator("[data-testid='team-member'][data-agent='Reviewer']")).toHaveCount(1);
+});
+
+test("taking off the agent that builds leaves building to the lead, Undo gives it back, and the team saves", async ({
+  page,
+}) => {
+  await installFakeCore(page, { settings: { teams: [SHIP] } });
+  await page.goto("/");
+  await openAgents(page);
+  const developer = page
+    .locator("[data-testid='team-member'][data-agent='Developer']")
+    .getByTestId("team-member-remove");
+
+  // Undo gives the agent back its step: the renamed team still has it build.
+  await page.locator("[data-team='Ship with checks']").click();
+  await developer.click();
+  await expect(page.getByTestId("team-dropped")).toHaveText(/Took Developer off; the lead builds now\.\s*Undo/);
+  await page.getByTestId("team-dropped-undo").click();
+  await page.getByTestId("team-name").fill("Ship it");
+  await page.getByTestId("team-save").click();
+  await expect(page.locator("[data-team='Ship it']")).toContainText("Lead plans · Developer builds · 2 gates");
+  await expect.poll(async () => (await file(page))?.teams).toEqual([{ ...SHIP, name: "Ship it" }]);
+
+  // Taken off, the lead builds, and the team saves without it.
+  await page.locator("[data-team='Ship it']").click();
+  await developer.click();
+  await page.getByTestId("team-save").click();
+  await expect(page.getByTestId("team-editor")).toHaveCount(0);
+  await expect(page.locator("[data-team='Ship it']")).toContainText("Lead plans · Lead builds · 2 gates");
+  await expect
+    .poll(async () => (await file(page))?.teams)
+    .toEqual([{ name: "Ship it", members: [{ agent: "Researcher" }, { agent: "Reviewer" }], gates: SHIP.gates }]);
 });
 
 test("asks before an edit is dropped, by Back, Cancel or Escape, and only once something changed", async ({ page }) => {
@@ -234,11 +268,14 @@ test("Enter in the name saves, and the core's problems show together, the weight
   await page.getByTestId("team-gate-more").click();
   await page.getByTestId("team-gate-touches").fill("nowhere/**");
   await page.getByTestId("team-gate-touches").press("Enter");
-  await expect(page.getByTestId("team-hint")).toHaveText("No file in the open projects matches nowhere/** yet.");
+  await expect(page.getByTestId("team-hint")).toHaveText([
+    "The lead builds: no other agent of the team can change files.",
+    "No file in the open projects matches nowhere/** yet.",
+  ]);
   await expect(problems).toHaveCount(0);
   await page.getByTestId("team-name").press("Enter");
   await expect(page.getByTestId("team-editor")).toHaveCount(0);
-  await expect(page.locator("[data-team='Infra']")).toContainText("1 gate · 1 agent");
+  await expect(page.locator("[data-team='Infra']")).toContainText("Lead plans · Lead builds · 1 gate");
 });
 
 test("refuses a seventeenth team", async ({ page }) => {

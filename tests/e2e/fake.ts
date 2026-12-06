@@ -895,10 +895,10 @@ export async function installFakeCore(
         return raw === null ? null : { ...settingsDefaults, ...JSON.parse(raw) };
       };
       // The teams in use: the file's own, else those a test gives. The
-      // integrated fake reads a team's startOnly through `__teamOf`.
-      const teamsInUse = (): { name: string; startOnly?: boolean }[] => {
-        const own = readSettings()?.teams as { name: string }[] | undefined;
-        return own ?? (window as unknown as { __teamsInUse?: { name: string }[] }).__teamsInUse ?? [];
+      // integrated fake reads a team's builder through `__teamOf`.
+      const teamsInUse = (): { name: string; build?: string }[] => {
+        const own = readSettings()?.teams as { name: string; build?: string }[] | undefined;
+        return own ?? (window as unknown as { __teamsInUse?: { name: string; build?: string }[] }).__teamsInUse ?? [];
       };
       (window as unknown as Record<string, unknown>).__teamOf = (name: string) =>
         teamsInUse().find((team) => team.name === name);
@@ -1907,8 +1907,11 @@ export async function installFakeCore(
           _project: string,
           draft: {
             name: string;
+            lead?: { agent?: string; models?: { harness: string; model: string }[] };
+            plan?: string;
+            build?: string;
             members: { agent: string }[];
-            gates: { who: string; touches?: string[] }[];
+            gates: { who: string; when?: "plan" | "change"; touches?: string[] }[];
           },
           editing: string | null,
           folders: string[],
@@ -1929,8 +1932,39 @@ export async function installFakeCore(
           const called = name === "" ? "the team" : name;
           if (draft.members.length === 0)
             refused(`${called[0].toUpperCase()}${called.slice(1)} needs at least one agent.`);
+          const hasMember = (who: string) =>
+            draft.members.some((member) => member.agent.toLowerCase() === who.toLowerCase());
+          const readsOnlyShipped = new Set(["researcher", "reviewer", "security reviewer", "cloud architect"]);
+          const ownAgents = (readSettings()?.agents ?? []) as {
+            shipped?: string;
+            title: string;
+            readsOnly?: boolean;
+          }[];
+          const isReadOnly = (title: string) => {
+            const lower = title.trim().toLowerCase();
+            const own = ownAgents.find((a) => a.shipped === undefined && a.title.trim().toLowerCase() === lower);
+            if (own !== undefined) return own.readsOnly === true;
+            const changed = ownAgents.find(
+              (a) =>
+                a.shipped !== undefined &&
+                (a.shipped.trim().toLowerCase() === lower || a.title.trim().toLowerCase() === lower),
+            );
+            if (changed !== undefined) return changed.readsOnly === true;
+            return readsOnlyShipped.has(lower);
+          };
+          if (draft.plan !== undefined && !hasMember(draft.plan.trim()))
+            refused(`${called[0].toUpperCase()}${called.slice(1)} names "${draft.plan.trim()}" to plan, which is not one of its agents.`);
+          if (draft.build !== undefined) {
+            const build = draft.build.trim();
+            if (!hasMember(build))
+              refused(`${called[0].toUpperCase()}${called.slice(1)} names "${build}" to build, which is not one of its agents.`);
+            else if (isReadOnly(build)) refused(`${build} only reads and cannot build for ${called}.`);
+          } else if (draft.lead?.agent !== undefined && draft.lead.agent.trim() !== "" && isReadOnly(draft.lead.agent)) {
+            const leadAgent = draft.lead.agent.trim();
+            refused(`The lead of ${called} works as ${leadAgent}, which only reads, so ${called} needs another agent to build.`);
+          }
           for (const gate of draft.gates)
-            if (!draft.members.some((member) => member.agent.toLowerCase() === gate.who.toLowerCase()))
+            if (!hasMember(gate.who))
               refused(`A gate of ${called} waits for "${gate.who}", which is not one of its agents.`);
           const fits = (glob: string) =>
             glob.trim() !== "" &&
@@ -1941,6 +1975,22 @@ export async function installFakeCore(
               refused(
                 `The gate of ${gate.who} in ${called} holds for paths in the project, such as infra/**, not "${bad}".`,
               );
+          const leadAgent = draft.lead?.agent?.trim() || undefined;
+          const planner = draft.plan?.trim() || leadAgent;
+          const builder = draft.build?.trim() || leadAgent;
+          for (const gate of draft.gates) {
+            if (!hasMember(gate.who)) continue;
+            if (gate.when === "plan" && planner !== undefined && planner.toLowerCase() === gate.who.trim().toLowerCase())
+              problems.push({ text: `${gate.who.trim()} both plans and approves the plan.`, quiet: true });
+            if (gate.when === "change" && builder !== undefined && builder.toLowerCase() === gate.who.trim().toLowerCase())
+              problems.push({ text: `${gate.who.trim()} both builds and approves the change.`, quiet: true });
+          }
+          if (
+            draft.build === undefined &&
+            draft.members.length > 0 &&
+            draft.members.every((member) => member.agent.trim() === "" || isReadOnly(member.agent))
+          )
+            problems.push({ text: "The lead builds: no other agent of the team can change files.", quiet: true });
           if (folders.length > 0) {
             const files = (window as unknown as { __projectFiles?: string[] }).__projectFiles ?? [
               "src/main.ts",

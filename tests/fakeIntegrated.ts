@@ -1739,11 +1739,29 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
     },
   };
 
-  /** Whether the team of that name starts only, as the page's fake core
-      gives its teams; a team it does not know starts only. */
-  function startsOnly(name: string): boolean {
-    const teamOf = (globalThis as { __teamOf?: (name: string) => { startOnly?: boolean } | undefined }).__teamOf;
-    return teamOf?.(name)?.startOnly ?? true;
+  type FakeTeam = { build?: string; lead?: { models?: { harness: string; model: string }[] } };
+
+  /** The team of that name, as the page's fake core gives its teams. */
+  function teamNamed(name: string): FakeTeam | undefined {
+    return (globalThis as { __teamOf?: (name: string) => FakeTeam | undefined }).__teamOf?.(name);
+  }
+
+  /** The model a lead's first start with its team begins on, as the core
+      gives it: the team's first lead model for the harness, where the
+      start names none or only the one last chosen. */
+  function teamsModel(startOptions: IntegratedStartOptions, harness: string): string | undefined {
+    if (startOptions.team === undefined || startOptions.again === true || startOptions.session !== undefined) return;
+    if (startOptions.model !== undefined && startOptions.lastChosen?.model !== true) return;
+    return teamNamed(startOptions.team)?.lead?.models?.find((model) => model.harness === harness)?.model;
+  }
+
+  /** Whether the team of that name names a builder (so the lead only
+      reads), as the page's fake core gives its teams; a team it does not
+      know reads only. */
+  function leadOnlyReads(name: string): boolean {
+    const team = teamNamed(name);
+    if (team === undefined) return true;
+    return typeof team.build === "string" && team.build.trim() !== "";
   }
 
   /** Makes a session as a start asks, its ready event held for
@@ -1756,7 +1774,10 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
     const sessionId =
       startOptions.session ?? (options.mints || harness.caps.mintsOwnId ? null : `integrated-session-${count}`);
     const settings = {
-      model: startOptions.model ?? (codex ? "gpt-5-codex" : antigravity ? "gemini-4-neon" : RESOLVED),
+      model:
+        teamsModel(startOptions, harness.id) ??
+        startOptions.model ??
+        (codex ? "gpt-5-codex" : antigravity ? "gemini-4-neon" : RESOLVED),
       mode: options.ownMode ?? startOptions.mode ?? options.defaultMode ?? (codex ? "untrusted, workspace-write" : "default"),
       effort: startOptions.effort ?? null,
     };
@@ -1765,9 +1786,9 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
       caps: harness.caps,
       sessionId,
       settings,
-      // A team's lead reads only when the team starts only, as the core
-      // sets it: on unless the team says otherwise.
-      readsOnly: startOptions.readsOnly ?? (startOptions.team !== undefined && startsOnly(startOptions.team)),
+      // A team's lead reads only when the team names a builder, as the core
+      // sets it.
+      readsOnly: startOptions.readsOnly ?? (startOptions.team !== undefined && leadOnlyReads(startOptions.team)),
       efforts: [],
       ready: null,
       heldReady: null,

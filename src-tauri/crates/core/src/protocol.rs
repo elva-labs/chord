@@ -195,6 +195,10 @@ struct IntegratedStartParams {
     /// Whether the lead is started again leading `team`, as its row says.
     #[serde(default)]
     again: bool,
+    /// Which of `model` and `effort` are the user's last choice for the
+    /// agent rather than picked for this session.
+    #[serde(default)]
+    last_chosen: crate::api::LastChosen,
     /// What the session that asked for this one says of it, for a session
     /// the start tool starts.
     #[serde(default)]
@@ -831,6 +835,7 @@ pub fn dispatch(
                 p.plugin_start.as_deref(),
                 p.team.as_deref(),
                 p.again,
+                p.last_chosen,
                 p.joining,
                 p.wrap_up_at,
             )?)

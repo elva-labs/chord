@@ -4291,3 +4291,31 @@ fn a_gate_at_its_limit_whose_waiver_is_for_an_earlier_change_waits_for_the_user(
     let refused = test_keep(home.path(), "lead", 1, None, "x", "A rename.").unwrap_err();
     assert!(refused.contains("waits for the user"), "{refused}");
 }
+
+#[test]
+fn a_run_an_earlier_version_began_reads_its_team_as_it_worked_then() {
+    let (home, _dir) = started("earlier-row", QUICK_FIX, &[]);
+    let runs = Runs::open(home.path()).unwrap();
+    let row = |team: serde_json::Value| {
+        runs.conn
+            .execute(
+                "UPDATE runs SET team = ?1 WHERE lead = 'lead'",
+                params![team.to_string()],
+            )
+            .unwrap();
+        runs.run("lead").unwrap().unwrap().team
+    };
+    // Delegating, as an earlier version wrote it: no startOnly.
+    let delegating = serde_json::json!({
+        "name": QUICK_FIX,
+        "members": [{ "agent": "Developer" }, { "agent": REVIEWER }],
+        "gates": [{ "who": REVIEWER, "when": "change" }]
+    });
+    assert_eq!(row(delegating.clone()).build.as_deref(), Some("Developer"));
+    // The lead changing files too.
+    let mut lead_builds = delegating;
+    lead_builds["startOnly"] = serde_json::json!(false);
+    let team = row(lead_builds);
+    assert_eq!(team.build, None);
+    assert!(!team.later.contains_key("startOnly"));
+}

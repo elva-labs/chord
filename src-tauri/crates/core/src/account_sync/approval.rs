@@ -278,7 +278,7 @@ fn still_waits(
     let winning = if mirror.gone {
         None
     } else {
-        match items::winning(kind, id, &mirror.body, ids) {
+        match items::winning_here(kind, id, &mirror.body, ids, here) {
             Some(item) => Some(item),
             None => return false,
         }
@@ -471,7 +471,7 @@ impl Engine {
                 let winning = if mirror.gone {
                     None
                 } else {
-                    items::winning(kind, id, &mirror.body, &ids)
+                    items::winning_here(kind, id, &mirror.body, &ids, &here)
                 };
                 let items_here = items::items(kind, &here, &ids);
                 let item_here = items::item_of(&items_here, id);

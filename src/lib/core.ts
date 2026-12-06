@@ -440,6 +440,10 @@ export interface IntegratedStartOptions {
       goes on, an ended one holding again, and one no longer kept begins
       with the team as in use. */
   again?: boolean;
+  /** Which of `model` and `effort` are only the user's last choice for
+      the agent: a lead's first start with a team takes the team's
+      instead, where the team gives one. */
+  lastChosen?: { model: boolean; effort: boolean };
   /** For a session another started as one of its agents: the starter's
       token, the agent's title and the prompt it is started with. Where the
       starter is in a team's run, the session joins it, and an agent the
@@ -1958,13 +1962,24 @@ export interface TeamGate {
   touches?: string[];
 }
 
+/** Who leads a team's run: an optional agent by title, and optional models
+    in order of choice. Missing agent is a plain session. */
+export interface TeamLead {
+  agent?: string;
+  models?: TeamModel[];
+}
+
 /** A team a lead may be started with. */
 export interface Team {
   name: string;
+  /** The lead's agent and models, where set. */
+  lead?: TeamLead;
+  /** The member who plans, by title; missing means the lead. */
+  plan?: string;
+  /** The member who builds, by title; missing means the lead. */
+  build?: string;
   members: TeamMember[];
   gates: TeamGate[];
-  /** Whether the lead only reads and calls its members. Missing is on. */
-  startOnly?: boolean;
 }
 
 /** A run as it began, with its lead's token. */
