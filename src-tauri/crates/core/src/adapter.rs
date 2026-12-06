@@ -129,6 +129,10 @@ pub struct Caps {
     /// is told to keep its cache for less long. None where it keeps it as
     /// long as any other.
     pub started_cold_after_minutes: Option<u32>,
+    /// Its conversations can be taken out and placed on another machine to
+    /// continue there. Said in the description because the window decides by
+    /// the description alone; a test holds it to [`Harness::carry`].
+    pub carries: bool,
 }
 
 impl Caps {
@@ -167,6 +171,7 @@ impl Caps {
         asks_before_start: false,
         cold_after_minutes: None,
         started_cold_after_minutes: None,
+        carries: false,
     };
 }
 
@@ -707,6 +712,12 @@ pub trait Harness: Send + Sync {
     /// harness whose limits Chord reads. They are held under the harness's
     /// directory for the account.
     fn limits(&self) -> Option<&dyn crate::limits::Reader> {
+        None
+    }
+
+    /// How a conversation of the harness's is taken out and placed on another
+    /// machine, for a harness that carries conversations across machines.
+    fn carry(&self) -> Option<&dyn crate::carry::Carry> {
         None
     }
 
@@ -1480,6 +1491,7 @@ pub const CLAUDE_CODE_HARNESS: Description = Description {
         // have lapsed a little short of that.
         cold_after_minutes: Some(58),
         started_cold_after_minutes: Some(4),
+        carries: false,
     },
     modes: Cow::Borrowed(CLAUDE_CODE_MODES),
 };
@@ -1728,6 +1740,7 @@ pub const CODEX_HARNESS: Description = Description {
         // hour.
         cold_after_minutes: Some(58),
         started_cold_after_minutes: None,
+        carries: false,
     },
     modes: Cow::Borrowed(CODEX_MODES),
 };
@@ -2111,6 +2124,263 @@ mod tests {
     }
 
     #[test]
+    fn a_harness_providing_carry_round_trips_a_conversation_through_the_contract() {
+        use crate::carry::{
+            read_regular_under, CanPlace, Carried, CarriedFile, Carry, CarryCtx, Content,
+            Conversation, Entry, Error, Growth, Origin, Placed, Platform, Receipt, RelativePath,
+            TakenOut, Target, Version,
+        };
+
+        struct ToyCarry(Version);
+
+        fn valid_id(raw: &str) -> Result<&str, Error> {
+            let ok = !raw.is_empty()
+                && !raw.starts_with('-')
+                && raw.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+            ok.then_some(raw).ok_or_else(|| Error::InvalidPath {
+                path: raw.into(),
+                reason: "invalid conversation id".into(),
+            })
+        }
+
+        impl Carry for ToyCarry {
+            fn conversation(
+                &self,
+                ctx: &CarryCtx,
+                session: &str,
+                _folder: &Path,
+            ) -> Result<Conversation, Error> {
+                let id = valid_id(session)?;
+                if !ctx.account_dir.join(format!("{id}.log")).is_file() {
+                    return Err(Error::NotFound(format!("{id} not found")));
+                }
+                Ok(Conversation::new(1, json!(id)))
+            }
+
+            fn version(&self, _ctx: &CarryCtx) -> Result<Version, Error> {
+                Ok(self.0.clone())
+            }
+
+            fn can_place(&self, from: &Version, here: &Version) -> CanPlace {
+                if from.format != here.format {
+                    CanPlace::No("incompatible format".into())
+                } else {
+                    CanPlace::Yes
+                }
+            }
+
+            fn take_out(&self, ctx: &CarryCtx, conv: &Conversation) -> Result<TakenOut, Error> {
+                let id = valid_id(conv.data().as_str().unwrap_or(""))?;
+                Ok(TakenOut {
+                    root: ctx.account_dir.to_path_buf(),
+                    entries: vec![
+                        Entry {
+                            path: RelativePath::new(format!("{id}.log"))?,
+                            growth: Growth::Append,
+                            content: Content::File,
+                        },
+                        Entry {
+                            path: RelativePath::new(format!("{id}.snap"))?,
+                            growth: Growth::Replace,
+                            content: Content::Bytes(b"snap".to_vec()),
+                        },
+                    ],
+                })
+            }
+
+            fn place(
+                &self,
+                ctx: &CarryCtx,
+                carried: &Carried,
+                _from: &Origin,
+                _to: &Target,
+                record_receipt: &mut dyn FnMut(&Receipt) -> Result<(), Error>,
+            ) -> Result<Placed, Error> {
+                carried.check_unique_paths()?;
+                let id = valid_id(carried.conversation.data().as_str().unwrap_or(""))?;
+                let allowed = [format!("{id}.log"), format!("{id}.snap")];
+                for file in &carried.files {
+                    if !allowed.iter().any(|ok| ok == file.path.as_str()) {
+                        return Err(Error::InvalidPath {
+                            path: file.path.as_str().into(),
+                            reason: "path is outside this conversation".into(),
+                        });
+                    }
+                }
+                let log = &carried.files[0];
+                let dest = log.path.join_under(ctx.account_dir);
+                let previous = if dest.exists() {
+                    let local = read_regular_under(ctx.account_dir, &log.path)?;
+                    if !log.bytes.starts_with(&local) {
+                        return Err(Error::Conflict("local conversation diverged".into()));
+                    }
+                    Some(String::from_utf8_lossy(&local).into_owned())
+                } else {
+                    None
+                };
+                let receipt = Receipt::new(
+                    1,
+                    json!({ "file": log.path.as_str(), "len": log.bytes.len(), "prev": previous }),
+                );
+                record_receipt(&receipt)?;
+                std::fs::write(&dest, &log.bytes).map_err(|e| Error::io("write", e))?;
+                Ok(Placed {
+                    conversation: carried.conversation.clone(),
+                    session: id.into(),
+                    receipt,
+                })
+            }
+
+            fn unplace(&self, ctx: &CarryCtx, receipt: &Receipt) -> Result<(), Error> {
+                let path = receipt.data()["file"].as_str().unwrap_or_default();
+                let expected = receipt.data()["len"].as_u64().unwrap_or(0) as usize;
+                let dest = RelativePath::new(path)?.join_under(ctx.account_dir);
+                if std::fs::read(&dest).is_ok_and(|b| b.len() > expected) {
+                    return Ok(());
+                }
+                match receipt.data()["prev"].as_str() {
+                    Some(old) => std::fs::write(&dest, old).map_err(|e| Error::io("restore", e))?,
+                    None if dest.exists() => {
+                        std::fs::remove_file(&dest).map_err(|e| Error::io("remove", e))?
+                    }
+                    None => {}
+                }
+                Ok(())
+            }
+        }
+
+        struct ToyHarness(Description, ToyCarry);
+        impl Harness for ToyHarness {
+            fn describe(&self) -> &Description {
+                &self.0
+            }
+            fn detect(&self, _: &HashMap<String, String>) -> Option<PathBuf> {
+                None
+            }
+            fn launch(&self, _: &LaunchCtx, _: &str) -> Result<Surface, String> {
+                Err("no terminal".into())
+            }
+            fn resume(&self, ctx: &LaunchCtx, session: &str) -> Result<Surface, String> {
+                self.launch(ctx, session)
+            }
+            fn carry(&self) -> Option<&dyn Carry> {
+                Some(&self.1)
+            }
+        }
+
+        let mut description = MADE_UP_HARNESS.clone();
+        description.id = Cow::Borrowed("carrier");
+        description.caps.carries = true;
+        let mut registry = Registry::default();
+        registry
+            .register(std::sync::Arc::new(ToyHarness(
+                description,
+                ToyCarry(Version::new("2.0.0")),
+            )))
+            .unwrap();
+
+        let harness = registry.adapter_for("carrier").unwrap();
+        assert!(harness.caps().carries);
+        let carry = harness.carry().unwrap();
+
+        let (origin_dir, target_dir) = (Scratch::new("carry-a"), Scratch::new("carry-b"));
+        let vars = HashMap::new();
+        let origin_ctx = CarryCtx {
+            account_dir: origin_dir.path(),
+            vars: &vars,
+        };
+        let target_ctx = CarryCtx {
+            account_dir: target_dir.path(),
+            vars: &vars,
+        };
+
+        std::fs::write(origin_dir.join("conv-1.log"), b"t1\nt2\n").unwrap();
+        let conv = carry
+            .conversation(&origin_ctx, "conv-1", Path::new("/p"))
+            .unwrap();
+        let version = carry.version(&origin_ctx).unwrap();
+        assert_eq!(carry.can_place(&version, &version), CanPlace::Yes);
+
+        let taken = carry.take_out(&origin_ctx, &conv).unwrap();
+        let files = taken
+            .entries
+            .iter()
+            .map(|e| CarriedFile {
+                path: e.path.clone(),
+                bytes: match &e.content {
+                    Content::File => read_regular_under(&taken.root, &e.path).unwrap(),
+                    Content::Bytes(bytes) => bytes.clone(),
+                },
+            })
+            .collect();
+        let carried = Carried {
+            conversation: conv,
+            version,
+            files,
+        };
+        let origin = Origin {
+            project_root: "/Users/sam/chord".into(),
+            folder: "/Users/sam/chord".into(),
+            home: "/Users/sam".into(),
+            platform: Platform::Macos,
+        };
+        let target = Target {
+            project_root: PathBuf::from("/home/alex/chord"),
+            folder: PathBuf::from("/home/alex/chord"),
+            home: PathBuf::from("/home/alex"),
+            platform: Platform::Linux,
+        };
+
+        // Untrusted path outside the allow-list is refused before writing or recording a receipt.
+        let mut bad = carried.clone();
+        bad.files.push(CarriedFile {
+            path: RelativePath::new("settings.json").unwrap(),
+            bytes: b"{}".to_vec(),
+        });
+        assert!(matches!(
+            carry.place(&target_ctx, &bad, &origin, &target, &mut |_| Ok(())),
+            Err(Error::InvalidPath { .. })
+        ));
+        assert!(!target_dir.join("settings.json").exists());
+
+        // Older local prefix is replaced after recording the receipt, and restored by unplace.
+        std::fs::write(target_dir.join("conv-1.log"), b"t1\n").unwrap();
+        let mut receipt_before_write = false;
+        let placed = carry
+            .place(&target_ctx, &carried, &origin, &target, &mut |_| {
+                receipt_before_write =
+                    std::fs::read(target_dir.join("conv-1.log")).unwrap() == b"t1\n";
+                Ok(())
+            })
+            .unwrap();
+        assert!(receipt_before_write);
+        assert_eq!(
+            std::fs::read(target_dir.join("conv-1.log")).unwrap(),
+            b"t1\nt2\n"
+        );
+        carry.unplace(&target_ctx, &placed.receipt).unwrap();
+        assert_eq!(
+            std::fs::read(target_dir.join("conv-1.log")).unwrap(),
+            b"t1\n"
+        );
+
+        // A grown conversation is left untouched by unplace and refused by place as a conflict.
+        let placed = carry
+            .place(&target_ctx, &carried, &origin, &target, &mut |_| Ok(()))
+            .unwrap();
+        std::fs::write(target_dir.join("conv-1.log"), b"t1\nt2\nt3\n").unwrap();
+        carry.unplace(&target_ctx, &placed.receipt).unwrap();
+        assert_eq!(
+            std::fs::read(target_dir.join("conv-1.log")).unwrap(),
+            b"t1\nt2\nt3\n"
+        );
+        assert!(matches!(
+            carry.place(&target_ctx, &carried, &origin, &target, &mut |_| Ok(())),
+            Err(Error::Conflict(_))
+        ));
+    }
+
+    #[test]
     fn the_agents_that_run_integrated_are_the_ones_whose_adapter_drives_them() {
         let registry = crate::adapter::Registry::default();
         assert_eq!(
@@ -2179,6 +2449,12 @@ mod tests {
             assert_eq!(
                 adapter.caps().heard,
                 adapter.installer().is_some() && !unheard_here,
+                "{}",
+                adapter.id()
+            );
+            assert_eq!(
+                adapter.caps().carries,
+                adapter.carry().is_some(),
                 "{}",
                 adapter.id()
             );

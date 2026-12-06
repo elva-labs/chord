@@ -533,6 +533,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
     asksBeforeStart: false,
     coldAfterMinutes: 58,
     startedColdAfterMinutes: 4,
+    carries: false,
   };
   const CODEX_CAPS: HarnessCaps = {
     ...CAPS,
@@ -564,6 +565,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
     asksBeforeStart: true,
     coldAfterMinutes: 58,
     startedColdAfterMinutes: null,
+    carries: false,
   };
   /** Antigravity CLI, which mints its own conversation's id, which Chord's
       hooks tell it in a terminal, and runs as a conversation over ACP. */
@@ -600,6 +602,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
     asksBeforeStart: false,
     coldAfterMinutes: null,
     startedColdAfterMinutes: null,
+    carries: false,
   };
 
   /** A permission mode as the core describes it, kept under its own id. */
