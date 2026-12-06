@@ -38,6 +38,7 @@
   class="switch"
   class:on
   class:compact
+  class:busy
   aria-checked={on}
   aria-busy={busy ? "true" : undefined}
   aria-label={label}
@@ -65,6 +66,7 @@
     background: var(--accent);
   }
 
+  .switch.busy,
   .switch:disabled {
     opacity: 0.5;
     cursor: default;

@@ -486,4 +486,53 @@ test.describe("the project menu sync switch", () => {
     await expect(menu.getByTestId("project-menu-sync-switch")).toHaveAttribute("aria-checked", "true");
     await expect(chordHead.getByTestId("project-synced")).toBeVisible();
   });
+
+  test("dims the project sync switch while a save or retry is in flight", async ({ page }) => {
+    const chord = "/home/ada/chord";
+    await installFakeCore(page, {
+      open: [chord],
+      projectIdentities: { [chord]: { identity: { remote: "github.com/elva-labs/chord" } } },
+    });
+    await page.goto("/");
+    await expect(page.getByTestId("status-bar")).toBeVisible();
+    await setOverview(page, signedIn({ projects: [] }));
+    await page.evaluate(() => {
+      (window as unknown as { __projectSyncDefer?: boolean }).__projectSyncDefer = true;
+    });
+
+    const chordHead = page.locator(`[data-row='project:${chord}']`);
+    await chordHead.hover();
+    await chordHead.getByTestId("project-more").click();
+    const menu = page.getByTestId("project-menu");
+    const toggle = menu.getByTestId("project-menu-sync-switch");
+    const opacity = () => toggle.evaluate((el) => getComputedStyle(el).opacity);
+    await expect.poll(opacity).toBe("1");
+
+    await toggle.click();
+    await expect(toggle).toHaveAttribute("aria-busy", "true");
+    await expect.poll(opacity).toBe("0.5");
+    await expect(toggle).toBeFocused();
+
+    await page.evaluate(() => {
+      (window as unknown as { __projectSyncPending: { reject: (r: string) => void }[] }).__projectSyncPending
+        .shift()!
+        .reject("the sync state could not be saved");
+    });
+    await expect(menu.getByTestId("project-menu-sync-error")).toBeVisible();
+    await expect.poll(opacity).toBe("1");
+
+    await menu.getByTestId("project-menu-sync-retry").click();
+    await expect(toggle).toHaveAttribute("aria-busy", "true");
+    await expect.poll(opacity).toBe("0.5");
+    await expect(toggle).toBeFocused();
+
+    await page.evaluate(() => {
+      (window as unknown as { __projectSyncPending: { resolve: () => void }[] }).__projectSyncPending
+        .shift()!
+        .resolve();
+    });
+    await expect(toggle).toHaveAttribute("aria-checked", "true");
+    await expect.poll(opacity).toBe("1");
+    await expect(toggle).toBeFocused();
+  });
 });

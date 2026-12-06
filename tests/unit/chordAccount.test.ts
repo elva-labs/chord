@@ -1370,6 +1370,50 @@ describe("project sync", () => {
     }
   });
 
+  it("drops a pending request's feedback and pending state when the account changes", async () => {
+    fake.overview = signedIn();
+    adoptOverview(told(fake.overview));
+
+    type Deferred = { resolve: (overview: AccountOverview) => void; reject: (error: Error) => void };
+    const pending: Deferred[] = [];
+    fake.projectSyncHandler = () =>
+      new Promise<AccountOverview>((resolve, reject) => {
+        pending.push({ resolve, reject });
+      });
+
+    try {
+      // Sign-out then a different account signing in, with the request still open.
+      const first = setProjectSync(chordId, "chord", true);
+      expect(chordAccount.projectSyncPendingKey).toBe(projectIdentityKey(chordId));
+      adoptOverview(told({ ...SIGNED_OUT, seq: ++seq }));
+      expect(chordAccount.projectSyncPendingKey).toBeNull();
+      pending.shift()!.reject(new Error("old account save failure"));
+      expect(await first).toBe(false);
+      adoptOverview(told(signedIn({ login: "someone-else" })));
+      expect(chordAccount.projectSyncError).toBeNull();
+      expect(chordAccount.projectSyncPendingKey).toBeNull();
+      expect(chordAccount.error).toBeNull();
+
+      // Switching straight to another account, without a signed-out overview.
+      const second = setProjectSync(chordId, "chord", true);
+      adoptOverview(told(signedIn({ login: "third-account" })));
+      expect(chordAccount.projectSyncPendingKey).toBeNull();
+      pending.shift()!.reject(new Error("second account failure"));
+      expect(await second).toBe(false);
+      expect(chordAccount.projectSyncError).toBeNull();
+      expect(chordAccount.error).toBeNull();
+
+      // A request made under the new account still reports its own failure.
+      const third = setProjectSync(chordId, "chord", true);
+      expect(chordAccount.projectSyncPendingKey).toBe(projectIdentityKey(chordId));
+      pending.shift()!.reject(new Error("current failure"));
+      expect(await third).toBe(false);
+      expect(chordAccount.projectSyncError?.text).toBe("The switch did not change. Current failure.");
+    } finally {
+      fake.projectSyncHandler = null;
+    }
+  });
+
   it("merges open projects with account projects without duplicating shared identities or colliding subpaths", () => {
     const hashRemote = { remote: "git@host/~/team/repo%23apps/web" };
     const subpathProject = { remote: "git@host/~/team/repo", subpath: "apps/web" };

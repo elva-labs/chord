@@ -453,9 +453,13 @@ export function adoptOverview(overview: AccountOverview): boolean {
   if (overview.joining?.status === "declined") chordAccount.declined = true;
   chordAccount.overview = overview;
   seeAnswers(overview, Date.now());
+  const accountContext = overview.signedIn ? (overview.login ?? "") : null;
+  if (accountContext !== projectSyncContext) {
+    projectSyncContext = accountContext;
+    clearProjectSyncError();
+  }
   if (!overview.signedIn) {
     chordAccount.machines = null;
-    chordAccount.projectSyncError = null;
     chordAccount.pairingLooked = false;
     chordAccount.signOutAsked = false;
     chordAccount.joinAfterSignIn = false;
@@ -584,6 +588,11 @@ export async function setPart(part: AccountSyncPart, on: boolean) {
     on a newer attempt invalidates error feedback from any earlier in-flight
     request while still allowing completed writes to update the overview. */
 let projectSyncGeneration = 0;
+
+/** The account the project sync feedback belongs to: the login while signed
+    in, null while signed out. A change of it drops all feedback and pending
+    state, since they describe another account's attempts. */
+let projectSyncContext: string | null = null;
 
 export function clearProjectSyncError() {
   projectSyncGeneration += 1;
@@ -1943,6 +1952,7 @@ export function reset() {
   chordAccount.projectSyncError = null;
   chordAccount.projectSyncPendingKey = null;
   projectSyncGeneration = 0;
+  projectSyncContext = null;
   chordAccount.joinAfterSignIn = false;
   chordAccount.keyNotKept = false;
   chordAccount.signOutAsked = false;
