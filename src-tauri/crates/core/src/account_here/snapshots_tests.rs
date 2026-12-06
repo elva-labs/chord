@@ -1305,6 +1305,8 @@ fn conversation_upload_appends_complete_lines_rebases_rewrites_and_deletes_on_ar
     use super::super::conversations::transfer;
     use crate::account_sync::conversations::Checkpoint;
     let (w, engine, project) = conversation_world("conversation-appends");
+    // The test checks the cleanup queue, so only its own pass may drain it.
+    let held = hold_worker(&w.here);
     fs::write(w._home.join("session.jsonl"), b"first\npartial").unwrap();
     fs::write(w._home.join("credentials.json"), b"never upload").unwrap();
     let taken = taken_file(&w._home);
@@ -1401,6 +1403,7 @@ fn conversation_upload_appends_complete_lines_rebases_rewrites_and_deletes_on_ar
         .unwrap()
         .is_none());
     assert!(!publish_conversation_test(&engine, &project, &third));
+    drop(held);
     w.here.run_snapshots_now();
     until("archived conversation removed", || {
         w.server.state().transcripts[&third.stream.unwrap()]
@@ -1533,6 +1536,8 @@ fn conversation_upload_replace_files_and_removed_entries_require_a_fresh_base() 
     use crate::account_sync::conversations::Checkpoint;
     use crate::carry::{Content, Entry, Growth, RelativePath};
     let (w, engine, project) = conversation_world("conversation-replace");
+    // The test checks the cleanup queue, so only its own pass may drain it.
+    let _held = hold_worker(&w.here);
     fs::write(w._home.join("session.jsonl"), b"first\n").unwrap();
     let mut taken = taken_file(&w._home);
     taken.entries.push(Entry {
