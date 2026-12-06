@@ -70,7 +70,7 @@ const SINGLE_NAMES: Record<string, string> = {
 const FIELD_NAMES: Record<string, Record<string, string>> = {
   agent: { title: "title", description: "description", model: "model", effort: "effort", readsOnly: "files" },
   workflow: { orchestrator: "orchestrator", steps: "steps", startOnly: "delegation" },
-  team: { members: "members", gates: "gates", startOnly: "delegation" },
+  team: { lead: "lead", plan: "planner", build: "builder", startOnly: "builder", members: "members", gates: "gates" },
 };
 
 /** The fields of an agent drawn as facts rather than as text. */
@@ -139,7 +139,7 @@ export function fieldWords(item: AccountWaiting): string | null {
   const names = FIELD_NAMES[item.kind];
   if (names === undefined) return null;
   const known = item.changed.map((field) => names[field]).filter((name): name is string => name !== undefined);
-  return known.length === 0 ? null : listWords(known);
+  return known.length === 0 ? null : listWords([...new Set(known)]);
 }
 
 /** What happened, where and when: the row's second line. */
@@ -333,10 +333,22 @@ export function workflowLines(item: Item | null): string[] {
   return lines;
 }
 
-/** A team as lines: a line per member, then a line per gate. */
+/** A team as lines: its lead, who plans when a member does, who builds,
+    then a line per member and a line per gate. */
 export function teamLines(item: Item | null): string[] {
   if (item === null) return [];
   const lines: string[] = [];
+  const lead = item.lead !== null && typeof item.lead === "object" ? (item.lead as Item) : null;
+  if (lead !== null && (text(lead.agent) !== null || lead.models !== undefined)) {
+    const models = list(lead.models);
+    const agent = text(lead.agent) ?? "a plain session";
+    lines.push(models.length === 0 ? `Lead: ${agent}` : `Lead: ${agent} on ${modelsWords(lead.models)}`);
+  }
+  const plan = text(item.plan);
+  if (plan !== null) lines.push(`Plans: ${plan}`);
+  const build = text(item.build);
+  if (build !== null) lines.push(`Builds: ${build}`);
+  else if (item.startOnly === false) lines.push("Builds: the lead");
   for (const member of list(item.members)) {
     const agent = text(member.agent) ?? "Unnamed";
     const models = list(member.models);
@@ -348,7 +360,6 @@ export function teamLines(item: Item | null): string[] {
     const touches = Array.isArray(gate.touches) && gate.touches.length > 0 ? ` touching ${gate.touches.join(", ")}` : "";
     lines.push(`Gate: ${who} approves ${when}${touches}`);
   }
-  if (item.startOnly === false) lines.push("The lead may change files too");
   return lines;
 }
 

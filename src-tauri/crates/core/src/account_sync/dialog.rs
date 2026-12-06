@@ -6,9 +6,10 @@
 //! agent shows its description only. A workflow shows the model it starts
 //! on, a line per step with its name, models, how many run at once and
 //! where a review sends the work back, and whether it delegates through
-//! the agent's own tools. A team shows a line per member with its models,
-//! a line per gate with who approves, when and what it touches, and
-//! whether the lead may change files. A value is taken as shown only where
+//! the agent's own tools. A team shows its lead's agent and models, who
+//! plans when a member does, who builds, a line per member with its
+//! models, and a line per gate with who approves, when and what it
+//! touches. A value is taken as shown only where
 //! the line names it as it is; anything else, a field the dialog leaves
 //! out among it, is the copy's rest.
 //!
@@ -135,6 +136,23 @@ fn workflow(rest: &mut Map<String, Value>) -> Vec<String> {
 
 fn team(rest: &mut Map<String, Value>) -> Vec<String> {
     let mut lines = Vec::new();
+    if let Some(Value::Object(lead)) = rest.get_mut("lead") {
+        let agent = take_text(lead, "agent");
+        if agent.is_some() || lead.contains_key("models") {
+            let models = models(lead, "models");
+            let agent = agent.unwrap_or_else(|| "a plain session".into());
+            lines.push(format!("Lead: {agent} on {models}"));
+        }
+    }
+    drop_emptied(rest, "lead");
+    if let Some(plan) = take_text(rest, "plan") {
+        lines.push(format!("Plans: {plan}"));
+    }
+    if let Some(build) = take_text(rest, "build") {
+        lines.push(format!("Builds: {build}"));
+    } else if start_only_off(rest) {
+        lines.push("Builds: the lead".into());
+    }
     if let Some(Value::Array(members)) = rest.get_mut("members") {
         for member in members.iter_mut() {
             let Value::Object(member) = member else {
@@ -172,9 +190,6 @@ fn team(rest: &mut Map<String, Value>) -> Vec<String> {
             };
             lines.push(format!("Gate: {who} approves the {when}{touches}"));
         }
-    }
-    if start_only_off(rest) {
-        lines.push("The lead may change files too".into());
     }
     lines
 }

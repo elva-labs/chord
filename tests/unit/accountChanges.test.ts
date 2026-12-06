@@ -179,6 +179,32 @@ describe("what a row opens to", () => {
     ).toEqual(["Member: Reviewer", "Gate: Reviewer approves the plan touching src"]);
   });
 
+  it("names a team's lead, who plans and who builds, and a change of builder alone", () => {
+    expect(
+      teamLines({
+        name: "T",
+        lead: { agent: "Developer", models: [{ harness: "claude-code", model: "opus" }] },
+        plan: "Researcher",
+        build: "Tester",
+        members: [{ agent: "Researcher" }, { agent: "Tester" }],
+        gates: [],
+      }),
+    ).toEqual(["Lead: Developer on Opus", "Plans: Researcher", "Builds: Tester", "Member: Researcher", "Member: Tester"]);
+    // As this version writes a team the lead builds for: startOnly off.
+    expect(teamLines({ name: "T", startOnly: false, members: [{ agent: "Tester" }], gates: [] })).toEqual([
+      "Builds: the lead",
+      "Member: Tester",
+    ]);
+    const moved = waiting({
+      kind: "team",
+      name: "T",
+      incoming: { name: "T", members: [{ agent: "Tester" }], gates: [], startOnly: false },
+      here: { name: "T", build: "Tester", members: [{ agent: "Tester" }], gates: [] },
+      changed: ["build", "startOnly"],
+    });
+    expect(rowLine(moved, NOW)).toBe("Its builder changed on Mac mini, 20 minutes ago");
+  });
+
   it("lists plugins turned on by id with where they come from", () => {
     const plugins = waiting({
       kind: "plugins",
