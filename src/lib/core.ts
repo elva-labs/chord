@@ -1710,7 +1710,7 @@ export interface RemoteClosed {
 }
 
 /** Why a project has no identity for syncing across machines. */
-export type ProjectIdentityWhy = "noRemote" | "multipleRemotes" | "localRemote" | "unsupportedPath";
+export type ProjectIdentityWhy = "noRemote" | "multipleRemotes" | "localRemote" | "unsupportedPath" | "unsupportedRemotePath";
 
 /** A project's structured identity across machines: its normalised git remote
     and optional POSIX subpath when opened inside a subfolder. */

@@ -25,6 +25,7 @@
   } from "$lib/chordAccount.svelte";
   import { refreshProject, workspace } from "$lib/workspace.svelte";
   import { core, type AccountMachine, type AccountSyncPart } from "$lib/core";
+  import Icon from "$lib/components/conversation/Icon.svelte";
   import Switch from "./Switch.svelte";
   import InfoTip from "./InfoTip.svelte";
   import AccountGlyph from "./AccountGlyph.svelte";
@@ -407,11 +408,7 @@
           data-testid="sync-projects-fold"
         >
           <span class="s-name">
-            <span class="s-chev" class:rot={projectsOpen} aria-hidden="true">
-              <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5">
-                <path d="m4.5 2.5 3.5 3.5-3.5 3.5" />
-              </svg>
-            </span>
+            <span class="s-chev" class:rot={projectsOpen} aria-hidden="true"><Icon name="chev" size={12} /></span>
             <span>Projects that sync</span>
           </span>
           <span class="s-ctl">

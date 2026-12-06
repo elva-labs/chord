@@ -355,6 +355,42 @@ test.describe("the Chord account page", () => {
   });
 });
 
+test.describe("a remote path that cannot sync", () => {
+  const WHY = "This remote path can't sync";
+  const TIP = "Chord can't match this remote path safely across machines. A plain URL for the same repository will sync.";
+  const link = "/home/ada/linked";
+
+  test("the project menu and Settings give it its own reason", async ({ page }) => {
+    await installFakeCore(page, {
+      open: [link],
+      projectIdentities: { [link]: { identity: null, identityWhy: "unsupportedRemotePath", isGit: true } },
+    });
+    await page.goto("/");
+    await expect(page.getByTestId("status-bar")).toBeVisible();
+    await setOverview(page, signedIn({ projects: [] }));
+
+    const head = page.locator(`[data-row='project:${link}']`);
+    await head.hover();
+    await head.getByTestId("project-more").click();
+    const menu = page.getByTestId("project-menu");
+    await expect(menu.getByTestId("project-menu-sync-switch")).toBeDisabled();
+    await expect(menu.getByTestId("project-menu-sync-why")).toContainText(WHY);
+    await menu.getByTestId("project-menu-sync-why-info").focus();
+    await expect(page.getByRole("tooltip")).toContainText(TIP);
+    await page.keyboard.press("Escape");
+
+    await setMachines(page);
+    await page.keyboard.press("ControlOrMeta+,");
+    await page.getByTestId("settings-tab-chordAccount").click();
+    await expect(page.getByTestId("settings-chord-account")).toBeVisible();
+    await page.getByTestId("sync-projects-fold").click();
+    const row = page.getByTestId("sync-projects-list").getByTestId("sync-project-row").first();
+    await expect(row.getByTestId("sync-project-sub")).toContainText(WHY);
+    await row.getByTestId("sync-project-why-info").focus();
+    await expect(page.getByRole("tooltip")).toContainText(TIP);
+  });
+});
+
 test.describe("the project menu sync switch", () => {
   test("toggles project sync in place, marks synced projects, and disables projects with no remote", async ({ page }) => {
     const chord = "/home/ada/chord";

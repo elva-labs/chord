@@ -25,6 +25,9 @@ pub enum IdentityWhy {
     /// The folder's path inside the repository cannot be represented as a
     /// portable UTF-8 subpath.
     UnsupportedPath,
+    /// An SSH remote names a host, but its path holds characters or segments
+    /// that cannot be matched safely across machines.
+    UnsupportedRemotePath,
 }
 
 /// A project's validated structured identity across machines: its canonical
@@ -213,7 +216,12 @@ pub fn describe(path: &Path) -> Result<ProjectInfo, String> {
 pub fn identify(path: &Path) -> Result<ProjectIdentity, IdentityWhy> {
     let repo = Repository::discover(path).map_err(|_| IdentityWhy::NoRemote)?;
     let url = chosen_remote_url(&repo)?;
-    let remote = normalise_remote_url(&url).ok_or(IdentityWhy::LocalRemote)?;
+    let refused = std::cell::Cell::new(false);
+    let remote = normalise_remote(&url, &refused).ok_or(if refused.get() {
+        IdentityWhy::UnsupportedRemotePath
+    } else {
+        IdentityWhy::LocalRemote
+    })?;
     let workdir = repo.workdir().ok_or(IdentityWhy::LocalRemote)?;
     let subpath = relative_posix(workdir, path)?;
     ProjectIdentity::new(remote, subpath).ok_or(IdentityWhy::UnsupportedPath)
@@ -346,19 +354,25 @@ fn chosen_remote_url(repo: &Repository) -> Result<String, IdentityWhy> {
 /// - Returns `None` for local paths (`file://`, bare paths, Windows drive
 ///   paths) or malformed remotes.
 pub fn normalise_remote_url(raw: &str) -> Option<String> {
+    normalise_remote(raw, &std::cell::Cell::new(false))
+}
+
+/// [`normalise_remote_url`], setting `refused` when an SSH remote is turned
+/// away because of its path.
+fn normalise_remote(raw: &str, refused: &std::cell::Cell<bool>) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
     }
     let result = if trimmed.contains("://") {
-        normalise_scheme_url(trimmed)?
+        normalise_scheme_url(trimmed, refused)?
     } else {
-        normalise_scp_url(trimmed)?
+        normalise_scp_url(trimmed, refused)?
     };
     is_valid_canonical_remote(&result).then_some(result)
 }
 
-fn normalise_scheme_url(trimmed: &str) -> Option<String> {
+fn normalise_scheme_url(trimmed: &str, refused: &std::cell::Cell<bool>) -> Option<String> {
     let parsed = url::Url::parse(trimmed).ok()?;
     let scheme = parsed.scheme().to_ascii_lowercase();
     if scheme == "file" {
@@ -399,6 +413,7 @@ fn normalise_scheme_url(trimmed: &str) -> Option<String> {
     let path = if is_ssh {
         let decoded = decode_ssh_url_bytes(raw_scheme_url_path(trimmed))?;
         if !ssh_path_is_representable(raw_scheme_url_path(trimmed)) {
+            refused.set(true);
             return None;
         }
         let trimmed_bytes = strip_leading_slashes(&decoded);
@@ -443,7 +458,7 @@ fn ssh_path_is_representable(raw: &str) -> bool {
     })
 }
 
-fn normalise_scp_url(trimmed: &str) -> Option<String> {
+fn normalise_scp_url(trimmed: &str, refused: &std::cell::Cell<bool>) -> Option<String> {
     if trimmed.starts_with('/') || trimmed.starts_with('\\') || trimmed.starts_with('.') {
         return None;
     }
@@ -485,7 +500,11 @@ fn normalise_scp_url(trimmed: &str) -> Option<String> {
         }
         (host_str.to_ascii_lowercase(), path_part)
     };
-    if raw_path.as_bytes().contains(&0) || !ssh_path_is_representable(raw_path) {
+    if raw_path.as_bytes().contains(&0) {
+        return None;
+    }
+    if !ssh_path_is_representable(raw_path) {
+        refused.set(true);
         return None;
     }
 
@@ -1666,5 +1685,21 @@ mod tests {
         let local_repo = Repository::init(&local_dir).unwrap();
         local_repo.remote("origin", "/tmp/bare.git").unwrap();
         assert_eq!(identify(&local_dir), Err(IdentityWhy::LocalRemote));
+
+        // A remote host with a path that cannot be matched safely has its own reason.
+        for (name, url) in [
+            ("dotdot", "ssh://alice@host/srv/link/../repo.git"),
+            ("pct", "ssh://alice@host/srv/repo%23backup.git"),
+            ("scp", "alice@host:srv/repo?x.git"),
+        ] {
+            let dir_x = dir.join(name);
+            let repo_x = Repository::init(&dir_x).unwrap();
+            repo_x.remote("origin", url).unwrap();
+            assert_eq!(
+                identify(&dir_x),
+                Err(IdentityWhy::UnsupportedRemotePath),
+                "{url}"
+            );
+        }
     }
 }

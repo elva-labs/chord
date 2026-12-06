@@ -312,6 +312,11 @@ export function projectIdentityWhyCopy(why: ProjectIdentityWhy | null | undefine
         line: "Point origin at a remote host to sync.",
         tip: "A remote on a folder of this machine cannot be matched on another machine.",
       };
+    case "unsupportedRemotePath":
+      return {
+        line: "This remote path can't sync",
+        tip: "Chord can't match this remote path safely across machines. A plain URL for the same repository will sync.",
+      };
     case "unsupportedPath":
       return {
         line: "Rename this folder to sync.",

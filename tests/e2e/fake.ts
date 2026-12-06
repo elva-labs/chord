@@ -332,7 +332,7 @@ export async function installFakeCore(
       string,
       {
         identity: { remote: string; subpath?: string | null } | null;
-        identityWhy?: "noRemote" | "multipleRemotes" | "localRemote" | "unsupportedPath" | null;
+        identityWhy?: "noRemote" | "multipleRemotes" | "localRemote" | "unsupportedPath" | "unsupportedRemotePath" | null;
         isGit?: boolean;
       }
     >;

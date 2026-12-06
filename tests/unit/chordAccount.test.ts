@@ -1451,6 +1451,10 @@ describe("project sync", () => {
     expect(projectIdentityWhyCopy("noRemote").line).toBe("Add a git remote to sync.");
     expect(projectIdentityWhyCopy("multipleRemotes").line).toBe("Name one remote origin to sync.");
     expect(projectIdentityWhyCopy("localRemote").line).toBe("Point origin at a remote host to sync.");
+    expect(projectIdentityWhyCopy("unsupportedRemotePath")).toEqual({
+      line: "This remote path can't sync",
+      tip: "Chord can't match this remote path safely across machines. A plain URL for the same repository will sync.",
+    });
     expect(projectIdentityWhyCopy("unsupportedPath").line).toBe("Rename this folder to sync.");
   });
 });
