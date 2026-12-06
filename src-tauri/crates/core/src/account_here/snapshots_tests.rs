@@ -376,7 +376,9 @@ fn turn_end_uploads_encrypted_snapshot_and_replaces_earlier_base_and_counts_stor
     // The previous stream is deleted after the new stream committed, so only
     // the latest snapshot is live on the server, and `since` is cleared.
     until("previous stream deleted", || {
-        w.server.state().transcripts[&stream_id].removed_at.is_some()
+        w.server.state().transcripts[&stream_id]
+            .removed_at
+            .is_some()
     });
     let (snap2, since2) = w.work_snapshot();
     assert!(since2.is_none());
