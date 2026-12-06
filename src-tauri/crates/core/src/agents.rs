@@ -1069,7 +1069,8 @@ mod tests {
 
     #[test]
     fn the_shipped_agents_that_only_read_are_the_same_in_the_app() {
-        let app = include_str!("../../../../src/lib/agents.svelte.ts");
+        // A Windows checkout may hold the app's source with CRLF line ends.
+        let app = include_str!("../../../../src/lib/agents.svelte.ts").replace("\r\n", "\n");
         let shipped = app.split_once("export const SHIPPED").unwrap().1;
         let shipped = shipped.split_once("\n];").unwrap().0;
         let blocks: Vec<&str> = shipped.split("title: \"").skip(1).collect();
