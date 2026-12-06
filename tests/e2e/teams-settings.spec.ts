@@ -317,6 +317,44 @@ test("in the narrowest window a long agent name stays inside its column", async 
   expect(who.x + who.width).toBeLessThanOrEqual(more.x);
 });
 
+test("a long lead agent leaves the lead's name whole in Who builds, its words at the end cut short", async ({ page }) => {
+  const long = "Principal infrastructure and cloud platform security reviewer";
+  await installFakeCore(page, {
+    settings: {
+      teams: [
+        {
+          name: "Long lead",
+          lead: { agent: long, models: [{ harness: "claude-code", model: "opus" }] },
+          members: [{ agent: "Developer" }],
+          gates: [],
+        },
+      ],
+    },
+  });
+  await page.goto("/");
+  await openAgents(page);
+  await page.locator("[data-team='Long lead']").click();
+
+  for (const step of ["plan", "build"]) {
+    await page.getByTestId(`team-${step}`).click();
+    const menu = page.getByTestId("team-step-menu");
+    const lead = page.getByTestId("team-step-option").filter({ hasText: "The lead" });
+    await expect(lead.getByTestId("team-step-option-end")).toHaveText(`As ${long}, Opus`);
+    // The name keeps its whole width, and nothing runs past the menu.
+    const name = lead.locator(".nm");
+    expect(await name.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+    const end = await lead.getByTestId("team-step-option-end").evaluate((el) => el.scrollWidth > el.clientWidth);
+    expect(end).toBe(true);
+    const nameBox = (await name.boundingBox())!;
+    const endBox = (await lead.getByTestId("team-step-option-end").boundingBox())!;
+    const menuBox = (await menu.boundingBox())!;
+    expect(nameBox.x + nameBox.width).toBeLessThanOrEqual(endBox.x);
+    expect(endBox.x + endBox.width).toBeLessThanOrEqual(menuBox.x + menuBox.width);
+    expect(await menu.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+    await page.keyboard.press("Escape");
+  }
+});
+
 test("with no teams, the starters are offered to add, then a blank one", async ({ page }) => {
   await installFakeCore(page, { settings: { teams: [] } });
   await page.goto("/");

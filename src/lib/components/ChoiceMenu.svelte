@@ -405,13 +405,19 @@
   }
 
   /* A name with words at its end keeps to one line, the menu widening
-     for it as far as it may and the name cut short past that. */
+     for it as far as it may. Past that the words at the end are cut
+     short, and the name only where it is wider than the row on its own. */
   .menu:has(.nm) {
     width: max-content;
   }
 
+  .name:has(.nm) {
+    overflow: hidden;
+  }
+
   .nm {
-    min-width: 0;
+    flex: none;
+    max-width: 100%;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -419,7 +425,8 @@
 
   .end {
     display: flex;
-    flex: none;
+    flex: 0 1 auto;
+    min-width: 0;
     align-items: center;
     gap: 4px;
     margin-left: auto;
@@ -430,7 +437,10 @@
   }
 
   .end-t {
+    min-width: 0;
     white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .lock {
