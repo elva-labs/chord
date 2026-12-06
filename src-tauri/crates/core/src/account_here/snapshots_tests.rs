@@ -25,6 +25,11 @@ use crate::work_snapshot::LeftOutReason;
 
 const T0: u64 = 1_764_316_800_000;
 
+/// How long sleep and quit are given to finish in these tests. They assert
+/// that the work completes, not how fast; git and the fake server on a loaded
+/// Windows runner can take several seconds.
+const SETTLE: Duration = Duration::from_secs(60);
+
 struct Clock(AtomicU64);
 
 impl Clock {
@@ -400,7 +405,7 @@ fn sleep_bypasses_one_minute_throttle_and_quit_flushes_pending_snapshot() {
 
     // Run a turn and snapshot via sleep immediately (no need to wait 20s).
     w.here.sessions_here(vec![w.row(true, Some(T0))]).unwrap();
-    assert!(w.here.sleeping(Duration::from_secs(5)));
+    assert!(w.here.sleeping(SETTLE));
     let (snap1, _) = w.work_snapshot();
     let snap1 = snap1.expect("sleep should take pending snapshot");
 
@@ -412,7 +417,7 @@ fn sleep_bypasses_one_minute_throttle_and_quit_flushes_pending_snapshot() {
     w.here
         .sessions_here(vec![w.row(false, Some(T0 + 5_000))])
         .unwrap();
-    assert!(w.here.sleeping(Duration::from_secs(5)));
+    assert!(w.here.sleeping(SETTLE));
     let (snap2, _) = w.work_snapshot();
     assert_ne!(snap2.unwrap().head, snap1.head);
 
@@ -436,7 +441,7 @@ fn sleep_bypasses_one_minute_throttle_and_quit_flushes_pending_snapshot() {
     });
     // Simulate window closing before RunEvent::Exit calls ending().
     w.here.window_closed();
-    assert!(w.here.ending(Duration::from_secs(5)));
+    assert!(w.here.ending(SETTLE));
     let snap3 = w.work_snapshot().0.unwrap();
     let stream1: Id = snap1.stream.unwrap().parse().unwrap();
     let stream3: Id = snap3.stream.unwrap().parse().unwrap();
@@ -458,7 +463,7 @@ fn storage_retention_and_eviction_update_server_and_overview() {
     let w = SnapWorld::new("storage");
     fs::write(w.repo.join("work.txt"), "hello storage\n").unwrap();
     w.here.sessions_here(vec![w.row(true, Some(T0))]).unwrap();
-    assert!(w.here.sleeping(Duration::from_secs(5)));
+    assert!(w.here.sleeping(SETTLE));
     w.here.woke();
 
     let view = w.here.storage().unwrap();
@@ -498,7 +503,7 @@ fn too_large_work_records_state_without_uploading_stream() {
     git(&w.repo, &["commit", "-qm", "large unpushed commit"]);
 
     w.here.sessions_here(vec![w.row(true, Some(T0))]).unwrap();
-    assert!(w.here.sleeping(Duration::from_secs(5)));
+    assert!(w.here.sleeping(SETTLE));
 
     let (snap, _) = w.work_snapshot();
     let snap = snap.expect("too_large snapshot state written");
@@ -665,7 +670,7 @@ fn failed_third_segment_deletes_stream_and_retries_cleanly_on_fresh_id() {
     w.server.state().fail_segment_seq = Some(3);
 
     w.here.sessions_here(vec![w.row(true, Some(T0))]).unwrap();
-    assert!(w.here.sleeping(Duration::from_secs(5)));
+    assert!(w.here.sleeping(SETTLE));
     w.here.woke();
 
     // First attempt failed mid-base: the aborted stream must be deleted (removed_at set).
@@ -767,7 +772,7 @@ fn sleep_during_active_upload_waits_without_duplicating_upload() {
 
     // Call sleeping() on another thread while the periodic upload is mid-flight.
     let sleeper = w.here.clone();
-    let handle = std::thread::spawn(move || sleeper.sleeping(Duration::from_secs(5)));
+    let handle = std::thread::spawn(move || sleeper.sleeping(SETTLE));
     std::thread::sleep(Duration::from_millis(50));
     gate.release();
     assert!(handle.join().unwrap());
@@ -789,7 +794,7 @@ fn failed_clean_delete_keeps_record_until_retry_and_uses_fresh_stream_after() {
     let w = SnapWorld::new("failed-delete");
     fs::write(w.repo.join("wip.rs"), "pub fn wip() {}\n").unwrap();
     w.here.sessions_here(vec![w.row(true, Some(T0))]).unwrap();
-    assert!(w.here.sleeping(Duration::from_secs(5)));
+    assert!(w.here.sleeping(SETTLE));
     w.here.woke();
 
     let first_stream: Id = w
@@ -809,7 +814,7 @@ fn failed_clean_delete_keeps_record_until_retry_and_uses_fresh_stream_after() {
     w.here
         .sessions_here(vec![w.row(false, Some(w.clock.now()))])
         .unwrap();
-    assert!(w.here.sleeping(Duration::from_secs(5)));
+    assert!(w.here.sleeping(SETTLE));
     w.here.woke();
 
     // Because DELETE failed, the work record MUST still reference the stream.
@@ -835,7 +840,7 @@ fn failed_clean_delete_keeps_record_until_retry_and_uses_fresh_stream_after() {
     w.here
         .sessions_here(vec![w.row(true, Some(w.clock.now()))])
         .unwrap();
-    assert!(w.here.sleeping(Duration::from_secs(5)));
+    assert!(w.here.sleeping(SETTLE));
     let second_stream: Id = w
         .work_snapshot()
         .0
@@ -854,7 +859,7 @@ fn storage_summary_avoids_transcript_list_until_streams_requested() {
     let w = SnapWorld::new("storage-lazy");
     fs::write(w.repo.join("work.txt"), "hello lazy storage\n").unwrap();
     w.here.sessions_here(vec![w.row(true, Some(T0))]).unwrap();
-    assert!(w.here.sleeping(Duration::from_secs(5)));
+    assert!(w.here.sleeping(SETTLE));
     w.here.woke();
 
     w.server.state().calls.clear();
@@ -889,7 +894,7 @@ fn failed_delete_during_partial_failure_keeps_good_snapshot_and_retries_delete()
     let w = SnapWorld::new("failed-delete-partial");
     fs::write(w.repo.join("good.rs"), "pub fn good() {}\n").unwrap();
     w.here.sessions_here(vec![w.row(true, Some(T0))]).unwrap();
-    assert!(w.here.sleeping(Duration::from_secs(5)));
+    assert!(w.here.sleeping(SETTLE));
     w.here.woke();
 
     let good_snap = w.work_snapshot().0.expect("first snapshot should succeed");
@@ -917,7 +922,7 @@ fn failed_delete_during_partial_failure_keeps_good_snapshot_and_retries_delete()
     w.here
         .sessions_here(vec![w.row(false, Some(w.clock.now()))])
         .unwrap();
-    assert!(w.here.sleeping(Duration::from_secs(5)));
+    assert!(w.here.sleeping(SETTLE));
     w.here.woke();
 
     // The previous good snapshot and work record MUST remain completely intact!
@@ -1011,7 +1016,7 @@ fn restart_with_partial_base_on_recorded_stream_uploads_cleanly_on_fresh_stream(
     let w = SnapWorld::new("restart-partial-base");
     fs::write(w.repo.join("v1.rs"), "pub fn v1() {}\n").unwrap();
     w.here.sessions_here(vec![w.row(true, Some(T0))]).unwrap();
-    assert!(w.here.sleeping(Duration::from_secs(5)));
+    assert!(w.here.sleeping(SETTLE));
     w.here.woke();
 
     let old_stream: Id = w
@@ -1059,7 +1064,7 @@ fn restart_with_partial_base_on_recorded_stream_uploads_cleanly_on_fresh_stream(
     w.here
         .sessions_here(vec![w.row(true, Some(w.clock.now()))])
         .unwrap();
-    assert!(w.here.sleeping(Duration::from_secs(5)));
+    assert!(w.here.sleeping(SETTLE));
 
     let new_stream: Id = w
         .work_snapshot()
@@ -1112,7 +1117,7 @@ fn restart_retries_persisted_pending_delete_stream() {
     let w = SnapWorld::new("restart-pending-delete");
     fs::write(w.repo.join("v1.rs"), "pub fn v1() {}\n").unwrap();
     w.here.sessions_here(vec![w.row(true, Some(T0))]).unwrap();
-    assert!(w.here.sleeping(Duration::from_secs(5)));
+    assert!(w.here.sleeping(SETTLE));
     w.here.woke();
 
     let first_stream: Id = w
@@ -1132,7 +1137,7 @@ fn restart_retries_persisted_pending_delete_stream() {
     w.here
         .sessions_here(vec![w.row(false, Some(w.clock.now()))])
         .unwrap();
-    assert!(w.here.sleeping(Duration::from_secs(5)));
+    assert!(w.here.sleeping(SETTLE));
 
     let second_stream: Id = w
         .work_snapshot()
