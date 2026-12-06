@@ -191,6 +191,7 @@ impl Inner {
                                 .take_out(&ctx, &conversation)
                                 .map_err(|_| Failure::Read)?;
                             let idle_partial_only = !row.running
+                                && !checkpoint.interrupted
                                 && !ended
                                 && !turn_changed
                                 && checkpoint.checked_at.is_some();

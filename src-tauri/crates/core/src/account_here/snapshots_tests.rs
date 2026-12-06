@@ -1591,8 +1591,8 @@ fn conversation_upload_replace_files_and_removed_entries_require_a_fresh_base() 
     );
 }
 
-#[test]
-fn conversation_upload_worker_obeys_turns_throttle_switches_and_durable_backoff() {
+mod conversation_worker_fixture {
+    use super::*;
     use crate::adapter::{Description, Harness, LaunchCtx, Surface};
     use crate::carry::*;
     use std::collections::HashMap;
@@ -1642,51 +1642,63 @@ fn conversation_upload_worker_obeys_turns_throttle_switches_and_durable_backoff(
             Ok(())
         }
     }
+    pub(super) fn registry(files: &Path, exports: Arc<AtomicU64>) -> crate::adapter::Registry {
+        let mut description = crate::adapter::CLAUDE_CODE_HARNESS.clone();
+        description.id = "test-carrier".into();
+        let mut registry = crate::adapter::Registry::default();
+        registry
+            .register(Arc::new(TestCarrier(
+                description,
+                files.to_path_buf(),
+                exports,
+            )))
+            .unwrap();
+        registry
+    }
+    pub(super) fn prepare(w: &SnapWorld, running: bool) -> (Arc<Engine>, SessionRow) {
+        let engine = w.here.inner().slot().engine.clone().unwrap();
+        let mut row = w.row(running, Some(T0));
+        row.harness = "test-carrier".into();
+        // Hold rows without scheduling git work; the worker's input remains the
+        // same input the ordinary session record pass supplies.
+        {
+            let mut slot = w.here.inner().slot();
+            slot.held.rows = vec![row.clone()];
+            slot.held.writing = true;
+        }
+        let project = engine.project_id(&w.identity).unwrap();
+        engine
+            .sessions_here(
+                &[crate::account_sync::sessions::SessionHere {
+                    token: row.token.clone(),
+                    project: project.clone(),
+                    title: None,
+                    harness: row.harness.clone(),
+                    conversation: row.conversation.clone(),
+                    harness_account: None,
+                    started: Some(T0),
+                    last_turn: Some(T0),
+                    running,
+                    work: None,
+                }],
+                &[],
+                &[],
+                T0,
+            )
+            .unwrap();
+        (engine, row)
+    }
+}
+
+#[test]
+fn conversation_upload_worker_obeys_turns_throttle_switches_and_durable_backoff() {
     let files = Scratch::new("conversation-worker-files");
     let path = files.join("session.jsonl");
     fs::write(&path, b"one\n").unwrap();
-    let mut description = crate::adapter::CLAUDE_CODE_HARNESS.clone();
-    description.id = "test-carrier".into();
-    let mut registry = crate::adapter::Registry::default();
     let exports = Arc::new(AtomicU64::new(0));
-    registry
-        .register(Arc::new(TestCarrier(
-            description,
-            files.to_path_buf(),
-            exports.clone(),
-        )))
-        .unwrap();
+    let registry = conversation_worker_fixture::registry(&files, exports.clone());
     let w = SnapWorld::with_registry("conversation-worker", registry);
-    let engine = w.here.inner().slot().engine.clone().unwrap();
-    let mut row = w.row(true, Some(T0));
-    row.harness = "test-carrier".into();
-    // Hold rows without scheduling git work; the worker's input remains the
-    // same input the ordinary session record pass supplies.
-    {
-        let mut slot = w.here.inner().slot();
-        slot.held.rows = vec![row.clone()];
-        slot.held.writing = true;
-    }
-    let project = engine.project_id(&w.identity).unwrap();
-    engine
-        .sessions_here(
-            &[crate::account_sync::sessions::SessionHere {
-                token: row.token.clone(),
-                project: project.clone(),
-                title: None,
-                harness: row.harness.clone(),
-                conversation: row.conversation.clone(),
-                harness_account: None,
-                started: Some(T0),
-                last_turn: Some(T0),
-                running: true,
-                work: None,
-            }],
-            &[],
-            &[],
-            T0,
-        )
-        .unwrap();
+    let (engine, mut row) = conversation_worker_fixture::prepare(&w, true);
     let run = |row: &SessionRow| {
         w.here.inner().slot().held.rows = vec![row.clone()];
         w.here.inner().upload_conversations();
@@ -2023,4 +2035,90 @@ fn a_stale_conversation_worker_cannot_clear_a_new_accounts_queue_or_busy_flag() 
         assert!(slot.conversations_working);
         assert_eq!(slot.conversation_rows, Some(vec![queued]));
     }
+}
+
+#[test]
+fn starting_again_allows_uploads_while_the_old_worker_is_active() {
+    use crate::account_api::fake::server::Gate;
+    let files = Scratch::new("conversation-engine-replacement");
+    fs::write(files.join("session.jsonl"), b"one\n").unwrap();
+    let exports = Arc::new(AtomicU64::new(0));
+    let w = SnapWorld::with_registry(
+        "conversation-engine-replacement",
+        conversation_worker_fixture::registry(&files, exports.clone()),
+    );
+    let (old, row) = conversation_worker_fixture::prepare(&w, true);
+    let gate = Gate::on(&w.server, |request| request.path() == "/v1/account");
+    w.here.inner().upload_conversations();
+    gate.reached();
+    assert!(w.here.inner().slot().conversations_working);
+    w.here.inner().start().unwrap();
+    let next = w.here.inner().slot().engine.clone().unwrap();
+    assert!(!Arc::ptr_eq(&old, &next));
+    assert!(!w.here.inner().slot().conversations_working);
+    w.here.inner().upload_conversations();
+    until("replacement worker publishes", || {
+        !w.here.inner().slot().conversations_working
+            && next
+                .conversation_checkpoint(&row.token)
+                .unwrap()
+                .is_some_and(|(_, checkpoint)| checkpoint.stream.is_some())
+    });
+    assert!(exports.load(Ordering::SeqCst) >= 2);
+    let old_lifetime = Arc::downgrade(&old);
+    drop(old);
+    gate.release();
+    until("old worker and runner exit", || {
+        old_lifetime.upgrade().is_none()
+    });
+    assert!(!w.here.inner().slot().conversations_working);
+}
+
+#[test]
+fn an_idle_interrupted_upload_recovers_even_when_its_files_are_unchanged() {
+    use super::super::conversations::transfer;
+    let files = Scratch::new("conversation-idle-recovery");
+    let mut bytes = vec![b'x'; 9 * 1024 * 1024];
+    bytes.push(b'\n');
+    fs::write(files.join("session.jsonl"), &bytes).unwrap();
+    let w = SnapWorld::with_registry(
+        "conversation-idle-recovery",
+        conversation_worker_fixture::registry(&files, Arc::new(AtomicU64::new(0))),
+    );
+    let (engine, row) = conversation_worker_fixture::prepare(&w, false);
+    w.here.inner().upload_conversations();
+    until("idle conversation uploaded", || {
+        !w.here.inner().slot().conversations_working
+    });
+    let (project, mut checkpoint) = engine.conversation_checkpoint(&row.token).unwrap().unwrap();
+    assert!(!checkpoint.was_running);
+    assert!(checkpoint.checked_at.is_some());
+    let old = checkpoint.stream.unwrap();
+    engine.api().delete_transcript(&old).unwrap();
+    w.server.state().fail_segment_seq = Some(2);
+    let source = checkpoint.source.clone();
+    assert!(transfer(
+        &engine,
+        &row.token,
+        &project,
+        &source,
+        &taken_file(&files),
+        &mut checkpoint
+    )
+    .is_err());
+    let (_, failed) = engine.conversation_checkpoint(&row.token).unwrap().unwrap();
+    assert!(failed.interrupted);
+    assert_eq!(failed.files, checkpoint.files);
+    assert_eq!(failed.last_turn, row.last_turn);
+    w.here.inner().upload_conversations();
+    until("unchanged idle conversation recovered", || {
+        !w.here.inner().slot().conversations_working
+            && engine
+                .conversation_checkpoint(&row.token)
+                .unwrap()
+                .is_some_and(|(_, next)| !next.interrupted && next.stream != Some(old))
+    });
+    let (_, recovered) = engine.conversation_checkpoint(&row.token).unwrap().unwrap();
+    assert_eq!(recovered.files, failed.files);
+    assert_eq!(recovered.parts.len(), 2);
 }

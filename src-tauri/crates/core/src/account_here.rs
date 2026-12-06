@@ -740,6 +740,15 @@ struct Slot {
     fresh: Option<leaving::Fresh>,
 }
 
+impl Slot {
+    /// A replacement engine owns a fresh conversation worker slot. Pending
+    /// rows stay available when sync resumes on the same account.
+    fn set_engine(&mut self, engine: Option<Arc<Engine>>) {
+        self.engine = engine;
+        self.conversations_working = false;
+    }
+}
+
 /// Where the machine stands with the account, as the keychain says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Standing {
@@ -1327,7 +1336,7 @@ impl Inner {
         runner.listen(&self.settings);
         let before = {
             let mut slot = self.slot();
-            slot.engine = Some(engine);
+            slot.set_engine(Some(engine));
             slot.ended = None;
             slot.keys = KeysHere::Held;
             slot.keys_error = None;
@@ -1384,7 +1393,7 @@ impl Inner {
         let before = {
             let mut slot = self.slot();
             slot.generation += 1;
-            slot.engine = None;
+            slot.set_engine(None);
             slot.ended = None;
             slot.keys = KeysHere::Unknown;
             slot.keys_error = None;
@@ -1396,7 +1405,6 @@ impl Inner {
             slot.this_label = None;
             slot.machines = elsewhere::Machines::default();
             slot.snapshots = snapshots::Snapshots::default();
-            slot.conversations_working = false;
             slot.conversation_rows = None;
             slot.conversation_ending.clear();
             slot.storage = None;
@@ -1424,7 +1432,7 @@ impl Inner {
         }
         let runner = {
             let mut slot = self.slot();
-            slot.engine = None;
+            slot.set_engine(None);
             slot.runner.take()
         };
         if let Some(runner) = runner {
@@ -1594,7 +1602,7 @@ impl Inner {
                             .is_some_and(|held| Arc::ptr_eq(held, &runner));
                         if ours {
                             slot.runner = None;
-                            slot.engine = None;
+                            slot.set_engine(None);
                             slot.ended = error.clone();
                         }
                         ours.then_some(slot.generation)

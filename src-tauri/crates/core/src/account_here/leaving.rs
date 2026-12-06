@@ -172,7 +172,7 @@ impl Inner {
     fn stop_runner(&self) {
         let runner = {
             let mut slot = self.slot();
-            slot.engine = None;
+            slot.set_engine(None);
             slot.runner.take()
         };
         if let Some(runner) = runner {
