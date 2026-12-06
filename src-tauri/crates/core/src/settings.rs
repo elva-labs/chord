@@ -1716,7 +1716,13 @@ fn set_field(
         }
         "teams" => {
             let before = settings.clone();
-            settings.teams = Some(crate::team::read_with(registry, value, &settings.agents)?);
+            let kept = settings.teams_in_use(registry);
+            settings.teams = Some(crate::team::read_with(
+                registry,
+                value,
+                &settings.agents,
+                &kept,
+            )?);
             mend(&before, settings, "teams");
         }
         "pastSessions" => settings.past_sessions = one_of(field, value, PAST_SESSIONS)?,
@@ -4214,6 +4220,39 @@ mod tests {
         assert!(read.unread_entries.is_empty());
         let written: Value = serde_json::from_str(&render(&read)).unwrap();
         assert_eq!(written["teams"], json!([later]));
+    }
+
+    #[test]
+    fn teams_stay_in_use_when_an_agent_they_name_comes_to_only_read() {
+        let teams: Vec<Value> = crate::team::shipped()
+            .iter()
+            .map(crate::team::for_file)
+            .collect();
+        let saved = test_apply(&Settings::default(), &json!({ "teams": teams })).unwrap();
+        let read_only = json!([
+            { "shipped": "Developer", "title": "Developer", "description": "Read only.", "readsOnly": true }
+        ]);
+        // Made read only by a change, then read back from the file.
+        let after = test_apply(&saved, &json!({ "agents": read_only })).unwrap();
+        let reread = test_parse(&render(&after)).unwrap();
+        assert_eq!(
+            team_names(&reread),
+            ["Solo with a review", "Ship with checks", "Quick fix"]
+        );
+        assert!(
+            reread.unread_entries.is_empty(),
+            "{:?}",
+            reread.unread_entries
+        );
+        // Saving the teams as they are still works; changing one that has
+        // the read-only agent build is refused.
+        let same = serde_json::to_value(reread.teams.as_ref().unwrap()).unwrap();
+        test_apply(&reread, &json!({ "teams": same })).unwrap();
+        let mut changed = same.clone();
+        changed[2]["gates"] = json!([]);
+        assert!(test_apply(&reread, &json!({ "teams": changed }))
+            .unwrap_err()
+            .contains("only reads"));
     }
 
     #[test]

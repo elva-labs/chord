@@ -303,11 +303,14 @@ fn name_problem(name: &str) -> Option<String> {
 
 /// Every rule a team breaks besides its name, in order: its agents, how
 /// many gates it has, its lead, each agent, who plans and who builds, then
-/// each gate.
+/// each gate. With `own_agents`, the user's own and changed shipped
+/// agents, a builder that only reads is refused, and so is a lead that
+/// works as an agent that only reads with no builder named; without, who
+/// reads only is not asked.
 fn rest_problems(
     registry: &crate::adapter::Registry,
     team: &Team,
-    own_agents: &[Agent],
+    own_agents: Option<&[Agent]>,
 ) -> Vec<String> {
     let mut problems = Vec::new();
     let name = match team.name.trim() {
@@ -389,17 +392,19 @@ fn rest_problems(
             problems.push(format!(
                 "{name} names {build:?} to build, which is not one of its agents"
             ));
-        } else if crate::agents::reads_only(own_agents, build) == Some(true) {
+        } else if own_agents.is_some_and(|own| crate::agents::reads_only(own, build) == Some(true))
+        {
             problems.push(format!("{build} only reads and cannot build for {name}"));
         }
-    } else if let Some(lead_agent) = team
-        .lead
-        .as_ref()
-        .and_then(|lead| lead.agent.as_deref())
-        .map(str::trim)
-        .filter(|agent| !agent.is_empty())
-    {
-        if crate::agents::reads_only(own_agents, lead_agent) == Some(true) {
+    } else if let (Some(own), Some(lead_agent)) = (
+        own_agents,
+        team.lead
+            .as_ref()
+            .and_then(|lead| lead.agent.as_deref())
+            .map(str::trim)
+            .filter(|agent| !agent.is_empty()),
+    ) {
+        if crate::agents::reads_only(own, lead_agent) == Some(true) {
             problems.push(format!(
                 "the lead of {name} works as {lead_agent}, which only reads, so {name} needs another agent to build"
             ));
@@ -438,20 +443,30 @@ fn rest_problems(
 
 /// Whether one team keeps the rules: a name, a lead whose agent and models
 /// will do, members each named once with models that exist, planner and
-/// builder naming members (with a builder that may change files, and no
-/// read-only lead left to build), and gates each naming one of its
-/// members, with paths that will do. Refused, it gives the first rule it
-/// breaks.
+/// builder naming members, and gates each naming one of its members, with
+/// paths that will do. Refused, it gives the first rule it breaks. Whether
+/// an agent only reads is not asked: that is checked when the user saves
+/// the team, against the agents as they are then.
 pub fn check_team(registry: &crate::adapter::Registry, team: &Team) -> Result<(), String> {
-    check_team_with(registry, team, &[])
+    check(registry, team, None)
 }
 
-/// As [`check_team`], checking the user's own and changed shipped agents
-/// in `own_agents` for whether an agent only reads.
+/// As [`check_team`], refusing too a builder that only reads and a lead
+/// working as an agent that only reads with no builder named, asked of the
+/// user's own and changed shipped agents in `own_agents`, then the
+/// shipped ones.
 pub fn check_team_with(
     registry: &crate::adapter::Registry,
     team: &Team,
     own_agents: &[Agent],
+) -> Result<(), String> {
+    check(registry, team, Some(own_agents))
+}
+
+fn check(
+    registry: &crate::adapter::Registry,
+    team: &Team,
+    own_agents: Option<&[Agent]>,
 ) -> Result<(), String> {
     match name_problem(&team.name)
         .into_iter()
@@ -562,7 +577,7 @@ pub fn check_draft(
         )));
     }
     problems.extend(
-        rest_problems(registry, &team, own_agents)
+        rest_problems(registry, &team, Some(own_agents))
             .into_iter()
             .map(refused),
     );
@@ -693,7 +708,7 @@ fn one(
 ) -> Result<Team, String> {
     let mut team: Team = serde_json::from_value(entry.clone()).map_err(|_| ONE_SHAPE)?;
     carry_over(&mut team, own_agents, carry_over_missing);
-    check_team_with(registry, &team, own_agents)?;
+    check_team(registry, &team)?;
     trim_team(&mut team);
     if earlier
         .iter()
@@ -707,14 +722,19 @@ fn one(
 /// The teams a value holds, or the reason one will not do. A change sets
 /// the teams this way, whole or not at all.
 pub fn read(registry: &crate::adapter::Registry, value: &Value) -> Result<Vec<Team>, String> {
-    read_with(registry, value, &[])
+    read_with(registry, value, &[], &[])
 }
 
-/// As [`read`], checking against `own_agents`.
+/// As [`read`], also refusing a team the change makes or alters, one not
+/// in `before` as it is, whose builder only reads or whose lead works as
+/// an agent that only reads with no builder named, asked of `own_agents`.
+/// A team the change leaves as it was is kept even when an agent it names
+/// has come to only read since it was saved.
 pub fn read_with(
     registry: &crate::adapter::Registry,
     value: &Value,
     own_agents: &[Agent],
+    before: &[Team],
 ) -> Result<Vec<Team>, String> {
     let list = value.as_array().ok_or(SHAPE)?;
     if list.len() > MOST_TEAMS {
@@ -723,6 +743,9 @@ pub fn read_with(
     let mut teams: Vec<Team> = Vec::with_capacity(list.len());
     for entry in list {
         let team = one(registry, entry, &teams, own_agents, false)?;
+        if !before.contains(&team) {
+            check_team_with(registry, &team, own_agents)?;
+        }
         teams.push(team);
     }
     Ok(teams)
@@ -739,8 +762,10 @@ pub fn read_lenient(
     read_lenient_with(registry, list, &[], true)
 }
 
-/// As [`read_lenient`], checking against `own_agents` and optionally
-/// carrying over a missing `startOnly` from earlier files.
+/// As [`read_lenient`], carrying over an earlier team's builder from
+/// `own_agents`, a missing `startOnly` among them when
+/// `carry_over_missing`. Whether an agent only reads sets no team aside:
+/// an agent changed to only read leaves the teams that name it in use.
 pub fn read_lenient_with(
     registry: &crate::adapter::Registry,
     list: &[Value],
@@ -1847,6 +1872,38 @@ mod tests {
             Vec::new,
         );
         assert!(lead_self.iter().all(|p| p.quiet) && lead_self.len() == 2);
+    }
+
+    #[test]
+    fn a_team_naming_an_agent_that_came_to_only_read_stays_in_use() {
+        let own = crate::agents::test_read(&json!([
+            { "shipped": "Developer", "title": "Developer", "description": "Read only.", "readsOnly": true }
+        ]))
+        .unwrap();
+        let registry = crate::adapter::Registry::default();
+        let list: Vec<Value> = shipped()
+            .iter()
+            .map(|team| serde_json::to_value(team).unwrap())
+            .collect();
+        // Read from the file: every team is kept.
+        let (teams, aside) = read_lenient_with(&registry, &list, &own, true);
+        assert!(aside.is_empty(), "{aside:?}");
+        assert_eq!(teams, shipped());
+        // A change leaving the teams as they were takes them; one that
+        // changes a team naming the read-only builder is refused.
+        assert_eq!(
+            read_with(&registry, &Value::from(list.clone()), &own, &teams).unwrap(),
+            shipped()
+        );
+        let mut changed = list.clone();
+        changed[2]["gates"] = json!([]);
+        assert!(read_with(&registry, &Value::from(changed), &own, &teams)
+            .unwrap_err()
+            .contains("Developer only reads and cannot build"));
+        // A run's check and a gate added during it do not ask who reads.
+        let mut writable_reviewer = shipped().remove(2);
+        writable_reviewer.build = Some(REVIEWER.into());
+        check_team(&registry, &writable_reviewer).unwrap();
     }
 
     #[test]
