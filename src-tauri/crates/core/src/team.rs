@@ -321,16 +321,71 @@ fn name_problem(name: &str) -> Option<String> {
 /// agents, a builder that only reads is refused, and so is a lead that
 /// works as an agent that only reads with no builder named; without, who
 /// reads only is not asked.
+/// The rules a team's planner and builder break, each with the step it
+/// is about: a planner or builder that is not one of its members, a
+/// builder that only reads, and a lead working as an agent that only
+/// reads with no builder named. Who only reads is asked of `own_agents`
+/// where given.
+fn step_problems(team: &Team, name: &str, own_agents: Option<&[Agent]>) -> Vec<(FlowStep, String)> {
+    let mut problems = Vec::new();
+    if let Some(plan) = &team.plan {
+        let plan = plan.trim();
+        if team.member(plan).is_none() {
+            problems.push((
+                FlowStep::Plan,
+                format!("{name} names {plan:?} to plan, which is not one of its agents"),
+            ));
+        }
+    }
+    if let Some(build) = &team.build {
+        let build = build.trim();
+        if team.member(build).is_none() {
+            problems.push((
+                FlowStep::Build,
+                format!("{name} names {build:?} to build, which is not one of its agents"),
+            ));
+        } else if own_agents.is_some_and(|own| crate::agents::reads_only(own, build) == Some(true))
+        {
+            problems.push((
+                FlowStep::Build,
+                format!("{build} only reads and cannot build for {name}"),
+            ));
+        }
+    } else if let (Some(own), Some(lead_agent)) = (
+        own_agents,
+        team.lead
+            .as_ref()
+            .and_then(|lead| lead.agent.as_deref())
+            .map(str::trim)
+            .filter(|agent| !agent.is_empty()),
+    ) {
+        if crate::agents::reads_only(own, lead_agent) == Some(true) {
+            problems.push((
+                FlowStep::Build,
+                format!(
+                    "the lead of {name} works as {lead_agent}, which only reads, so {name} needs another agent to build"
+                ),
+            ));
+        }
+    }
+    problems
+}
+
+/// A team's name as its problems say it, or "the team" for one with none.
+fn name_or_team(name: &str) -> &str {
+    match name {
+        "" => "the team",
+        name => name,
+    }
+}
+
 fn rest_problems(
     registry: &crate::adapter::Registry,
     team: &Team,
     own_agents: Option<&[Agent]>,
 ) -> Vec<String> {
     let mut problems = Vec::new();
-    let name = match team.name.trim() {
-        "" => "the team",
-        name => name,
-    };
+    let name = name_or_team(team.name.trim());
     if team.members.is_empty() {
         problems.push(format!("{name} needs at least one agent"));
     }
@@ -392,38 +447,11 @@ fn rest_problems(
             }
         }
     }
-    if let Some(plan) = &team.plan {
-        let plan = plan.trim();
-        if team.member(plan).is_none() {
-            problems.push(format!(
-                "{name} names {plan:?} to plan, which is not one of its agents"
-            ));
-        }
-    }
-    if let Some(build) = &team.build {
-        let build = build.trim();
-        if team.member(build).is_none() {
-            problems.push(format!(
-                "{name} names {build:?} to build, which is not one of its agents"
-            ));
-        } else if own_agents.is_some_and(|own| crate::agents::reads_only(own, build) == Some(true))
-        {
-            problems.push(format!("{build} only reads and cannot build for {name}"));
-        }
-    } else if let (Some(own), Some(lead_agent)) = (
-        own_agents,
-        team.lead
-            .as_ref()
-            .and_then(|lead| lead.agent.as_deref())
-            .map(str::trim)
-            .filter(|agent| !agent.is_empty()),
-    ) {
-        if crate::agents::reads_only(own, lead_agent) == Some(true) {
-            problems.push(format!(
-                "the lead of {name} works as {lead_agent}, which only reads, so {name} needs another agent to build"
-            ));
-        }
-    }
+    problems.extend(
+        step_problems(team, name, own_agents)
+            .into_iter()
+            .map(|(_, problem)| problem),
+    );
     for (index, gate) in team.gates.iter().enumerate() {
         let who = gate.who.trim();
         if team.member(who).is_none() {
@@ -492,6 +520,14 @@ fn check(
     }
 }
 
+/// The step of a team's flow a problem is about.
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum FlowStep {
+    Plan,
+    Build,
+}
+
 /// A problem with a team being edited, as a sentence.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -499,6 +535,10 @@ pub struct Problem {
     pub text: String,
     /// A hint that does not keep the team from being saved.
     pub quiet: bool,
+    /// The step it is about, where it is about one: who plans or who
+    /// builds, or an approval of the plan or of the change.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub step: Option<FlowStep>,
 }
 
 /// Quiet hints for gates whose approver is also the planner or builder.
@@ -538,6 +578,7 @@ fn self_approval_hints(team: &Team) -> Vec<Problem> {
                 hints.push(Problem {
                     text: format!("{who} both plans and approves the plan."),
                     quiet: true,
+                    step: Some(FlowStep::Plan),
                 });
             }
             When::Change if builder.is_some_and(|b| b.eq_ignore_ascii_case(who)) => {
@@ -545,6 +586,7 @@ fn self_approval_hints(team: &Team) -> Vec<Problem> {
                 hints.push(Problem {
                     text: format!("{who} both builds and approves the change."),
                     quiet: true,
+                    step: Some(FlowStep::Build),
                 });
             }
             _ => {}
@@ -565,6 +607,7 @@ fn lead_builds_hint(team: &Team, own_agents: &[Agent]) -> Option<Problem> {
     (team.build.is_none() && none_writes).then(|| Problem {
         text: "The lead builds: no other agent of the team can change files.".into(),
         quiet: true,
+        step: Some(FlowStep::Build),
     })
 }
 
@@ -587,6 +630,7 @@ pub fn check_draft(
     let refused = |text: String| Problem {
         text: format!("{}.", crate::run::capitalised(&text)),
         quiet: false,
+        step: None,
     };
     let team: Team = match serde_json::from_value(draft.clone()) {
         Ok(team) => team,
@@ -606,10 +650,20 @@ pub fn check_draft(
             "the settings hold {MOST_TEAMS} teams at most"
         )));
     }
+    let steps = step_problems(&team, name_or_team(name), Some(own_agents));
     problems.extend(
         rest_problems(registry, &team, Some(own_agents))
             .into_iter()
-            .map(refused),
+            .map(|text| {
+                let step = steps
+                    .iter()
+                    .find(|(_, said)| *said == text)
+                    .map(|(step, _)| *step);
+                Problem {
+                    step,
+                    ..refused(text)
+                }
+            }),
     );
     problems.extend(self_approval_hints(&team));
     problems.extend(lead_builds_hint(&team, own_agents));
@@ -636,6 +690,7 @@ pub fn check_draft(
             problems.push(Problem {
                 text: format!("No file in the open projects matches {glob} yet."),
                 quiet: true,
+                step: None,
             });
         }
     }
@@ -1912,10 +1967,12 @@ mod tests {
                 Problem {
                     text: "Researcher both plans and approves the plan.".into(),
                     quiet: true,
+                    step: Some(FlowStep::Plan),
                 },
                 Problem {
                     text: "Developer both builds and approves the change.".into(),
                     quiet: true,
+                    step: Some(FlowStep::Build),
                 },
             ]
         );
@@ -1970,6 +2027,56 @@ mod tests {
     }
 
     #[test]
+    fn a_problem_about_who_plans_or_builds_names_its_step() {
+        let steps = |draft: Value| -> Vec<(Option<FlowStep>, bool)> {
+            test_check_draft(&draft, &[], &[], Vec::new)
+                .into_iter()
+                .map(|problem| (problem.step, problem.quiet))
+                .collect()
+        };
+        // A lead that only reads, leaving the build to itself.
+        assert_eq!(
+            steps(json!({
+                "name": "Readers lead",
+                "lead": { "agent": "Researcher" },
+                "members": [{ "agent": "Developer" }],
+                "gates": []
+            })),
+            vec![(Some(FlowStep::Build), false)]
+        );
+        // A builder that only reads, a planner that is no member, and a
+        // gate whose agent is none: the last is about no step.
+        assert_eq!(
+            steps(json!({
+                "name": "Mixed up",
+                "plan": "Tester",
+                "build": "Reviewer",
+                "members": [{ "agent": "Reviewer" }, { "agent": "Developer" }],
+                "gates": [{ "who": "Nobody", "when": "change" }]
+            })),
+            vec![
+                (Some(FlowStep::Plan), false),
+                (Some(FlowStep::Build), false),
+                (None, false)
+            ]
+        );
+        let said = serde_json::to_value(Problem {
+            text: "x".into(),
+            quiet: true,
+            step: Some(FlowStep::Build),
+        })
+        .unwrap();
+        assert_eq!(said, json!({ "text": "x", "quiet": true, "step": "build" }));
+        let none = serde_json::to_value(Problem {
+            text: "x".into(),
+            quiet: true,
+            step: None,
+        })
+        .unwrap();
+        assert_eq!(none, json!({ "text": "x", "quiet": true }));
+    }
+
+    #[test]
     fn a_team_where_only_the_lead_can_build_gets_a_quiet_hint() {
         let hint = "The lead builds: no other agent of the team can change files.";
         let texts = |draft: Value, own: &[Agent]| -> Vec<Problem> {
@@ -1980,7 +2087,8 @@ mod tests {
             texts(readers.clone(), &[]),
             vec![Problem {
                 text: hint.into(),
-                quiet: true
+                quiet: true,
+                step: Some(FlowStep::Build),
             }]
         );
         // A member that may change files, or a builder, leaves no hint.
