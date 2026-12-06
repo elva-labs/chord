@@ -87,7 +87,13 @@
 
   /** The agent last taken off the team, and the gates that went with it,
       where it stood, for Undo. */
-  let dropped = $state<{ at: number; agent: string; gates: { at: number; gate: TeamGate }[] } | null>(null);
+  let dropped = $state<{
+    at: number;
+    agent: string;
+    gates: { at: number; gate: TeamGate }[];
+    plan: boolean;
+    build: boolean;
+  } | null>(null);
 
   /** How many sessions in the window lead the team: each has a run that
       lasts until its session is closed for good, asleep or not. */
@@ -165,15 +171,29 @@
 
   const gateCount = (count: number) => `${count} ${count === 1 ? "gate" : "gates"}`;
 
+  /** What the lead does now that an agent taken off planned or built. */
+  function droppedRoles(taken: { plan: boolean; build: boolean }): string {
+    if (taken.plan && taken.build) return "; the lead plans and builds now";
+    if (taken.plan) return "; the lead plans now";
+    if (taken.build) return "; the lead builds now";
+    return "";
+  }
+
   function dropMember(at: number) {
     const agent = draft.members[at].agent;
     const title = agent.trim().toLowerCase();
     const gates = draft.gates.flatMap((gate, index) =>
       gate.who.trim().toLowerCase() === title ? [{ at: index, gate: clone($state.snapshot(gate)) }] : [],
     );
+    // Who plans and who builds name a member: one taken off leaves the
+    // step to the lead.
+    const plan = draft.plan?.trim().toLowerCase() === title;
+    const build = draft.build?.trim().toLowerCase() === title;
+    if (plan) delete draft.plan;
+    if (build) delete draft.build;
     draft.members.splice(at, 1);
     draft.gates = draft.gates.filter((gate) => gate.who.trim().toLowerCase() !== title);
-    if (gates.length > 0) dropped = { at, agent, gates };
+    if (gates.length > 0 || plan || build) dropped = { at, agent, gates, plan, build };
     void focusOn("team-member-remove", Math.min(at, draft.members.length - 1));
     if (draft.members.length === 0) void focusOn("team-member-add");
   }
@@ -183,9 +203,11 @@
       same moment, is not added twice. */
   function undoDrop() {
     if (dropped === null) return;
-    const { at, agent, gates } = dropped;
+    const { at, agent, gates, plan, build } = dropped;
     dropped = null;
     if (!hasMember(draft, agent)) draft.members.splice(Math.min(at, draft.members.length), 0, { agent });
+    if (plan && draft.plan === undefined) draft.plan = agent;
+    if (build && draft.build === undefined) draft.build = agent;
     const same = (a: TeamGate, b: TeamGate) =>
       a.who.trim().toLowerCase() === b.who.trim().toLowerCase() && a.when === b.when;
     for (const { at: index, gate } of gates)
@@ -440,7 +462,9 @@
     </div>
     {#if dropped !== null}
       <p class="note" role="status" data-testid="team-dropped">
-        Took {dropped.agent} off, with its {gateCount(dropped.gates.length)}.
+        Took {dropped.agent} off{dropped.gates.length > 0 ? `, with its ${gateCount(dropped.gates.length)}` : ""}{droppedRoles(
+          dropped,
+        )}.
         <button type="button" class="undo" onclick={undoDrop} data-testid="team-dropped-undo">Undo</button>
       </p>
     {/if}
