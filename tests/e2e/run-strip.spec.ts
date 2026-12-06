@@ -98,6 +98,24 @@ async function lead(page: Page, settings: Record<string, unknown> = {}) {
   return (await tokens(page)).at(-1)!;
 }
 
+/** Has the lead start a member, and says the member's token. */
+async function join(page: Page) {
+  await page.evaluate(
+    (project) =>
+      (window as unknown as { __conductRequest: (call: unknown) => void }).__conductRequest({
+        id: "o-1",
+        tool: "start",
+        arguments: { project, prompt: "Read the plan", name: "Security reviewer" },
+        cwd: project,
+        session: "integrated-session-1",
+      }),
+    PROJECT,
+  );
+  await expect(page.getByTestId("started-session")).toBeVisible();
+  await expect.poll(async () => (await tokens(page)).length).toBeGreaterThan(1);
+  return (await tokens(page)).at(-1)!;
+}
+
 const plan = { who: "Security reviewer", when: "plan" } as const;
 const change = { who: "Reviewer", when: "change" } as const;
 
@@ -120,7 +138,7 @@ test("the strip and the lead's row name the step as the run moves", async ({ pag
   const approved = { ...plan, standing: "approved" };
   await tell(page, own, { plan: true, changed: true, gates: [approved, { ...change, atLimit: true, asks: 3 }] });
   await expect(page.getByTestId("gate-line-why")).toHaveText("Reviewer asked for changes 3 times");
-  await expect(row).toContainText("Waits for you");
+  await expect(row).toHaveText("Waits for you");
   await page.getByTestId("run-waive").click();
   await expect(page.getByTestId("gate-waive-why")).toBeFocused();
   await page.keyboard.press("Escape");
@@ -173,25 +191,41 @@ test("a narrow column keeps the sentence whole, and Hand over when done", async 
   await expect(page.getByTestId("run-track").getByText("Build")).toBeHidden();
 });
 
+test("a lead that is not running leaves the steps without a state", async ({ page }) => {
+  const own = await lead(page);
+  const member = await join(page);
+  await tell(page, own, { plan: true, gates: [plan, change], members: [{ token: member, agent: "Security reviewer" }] });
+  // The run is shown in a member's view, as an ended lead's has no strip.
+  await page.evaluate(
+    ([own, member]) => {
+      const w = window as unknown as { __runs: Record<string, unknown> };
+      w.__runs[member] = w.__runs[own];
+    },
+    [own, member] as const,
+  );
+  await page.getByTestId("started-session").click();
+  const strip = page.locator("[data-testid='gate-line']:visible");
+  await strip.getByTestId("gate-line-toggle").click();
+  await expect(strip.getByTestId("run-step-build")).toContainText("after the plan");
+
+  await page.evaluate((own) => {
+    type Started = { method: string; id: string; options?: { token?: string } };
+    const fake = (window as unknown as { __integrated: { calls: Started[]; stop: (id: string) => void } }).__integrated;
+    fake.stop(fake.calls.findLast((call) => call.method === "start" && call.options?.token === own)!.id);
+  }, own);
+  await expect(strip).not.toHaveAttribute("data-step");
+  await expect(strip.getByTestId("run-step-build")).not.toContainText("after the plan");
+  await expect(strip.getByTestId("gate-rows")).not.toContainText("not yet");
+  await strip.evaluate((node) => ((node as HTMLElement).style.maxWidth = "420px"));
+  await expect(strip.getByTestId("run-track").getByText("Hand over")).toBeHidden();
+});
+
 for (const look of ["modern", "terminal"]) {
   for (const appearance of ["light", "dark"]) {
     test(`a member's row says what it is doing, ${look} ${appearance}`, async ({ page }) => {
       await page.setViewportSize({ width: 1280, height: 760 });
       const own = await lead(page, { look, appearance });
-      await page.evaluate(
-        (project) =>
-          (window as unknown as { __conductRequest: (call: unknown) => void }).__conductRequest({
-            id: "o-1",
-            tool: "start",
-            arguments: { project, prompt: "Read the plan", name: "Security reviewer" },
-            cwd: project,
-            session: "integrated-session-1",
-          }),
-        PROJECT,
-      );
-      await expect(page.getByTestId("started-session")).toBeVisible();
-      await expect.poll(async () => (await tokens(page)).length).toBeGreaterThan(1);
-      const member = (await tokens(page)).at(-1)!;
+      const member = await join(page);
       await tell(page, own, {
         plan: true,
         gates: [plan, change],

@@ -388,8 +388,8 @@ reason its stop is held for, so a Codex lead sent back to work is going on
 for the reason the line shows.
 
 In the sessions pane, the lead's row names the step the run is on, with how
-many of that step's approvals stand, and the team, and says when an
-approval waits for the user. A note of the lead's that is unread is shown
+many of that step's approvals stand, and the team. While an approval waits
+for the user the row says that in place of the step and the count. A note of the lead's that is unread is shown
 instead. The row of a member says
 what it is doing in the run, such as reading the plan, builds next or
 approved the change.

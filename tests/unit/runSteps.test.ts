@@ -99,6 +99,11 @@ describe("stepOf", () => {
     expect(stepOf(run({ plan, gates, places: [place(["a.ts"], true)] }), at("lead"))).toBe("done");
   });
 
+  it("hands over while an approver finishes its turn after the last approval", () => {
+    const now = run({ plan, gates: [...passed, approved(3, "Reviewer", "change")], places: [place(["a.ts"])] });
+    expect(stepOf(now, at("Reviewer"))).toBe("handOver");
+  });
+
   it("stays on Plan in a folder that already differed, while a plan is owed", () => {
     expect(stepOf(run({ places: [place(["old.ts"])] }), at())).toBe("plan");
   });

@@ -61,7 +61,7 @@ export function stepOf(run: RunState, working: Working): Step {
 
   if (build !== null && working.member(build)) return "build";
   if (places.length === 0) return "build";
-  if (change.some((gate) => gate.gate.who !== build && working.member(gate.gate.who))) return "changeGates";
+  if (change.some((gate) => holds(gate) && gate.gate.who !== build && working.member(gate.gate.who))) return "changeGates";
   if (build === null && working.lead && (change.length === 0 || change.some(holds))) return "build";
   if (change.some(holds)) return "changeGates";
   return "handOver";

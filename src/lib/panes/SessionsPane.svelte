@@ -2094,7 +2094,7 @@
         <span class="second">
           {#if step !== null}
             <span class="note run-step" class:asking={due} data-testid="session-step"
-              >{due ? "Waits for you" : step.name}{#if step.approvals !== null}{" · "}<Icon name="shield" size={11} />{` ${step.approvals}`}{/if}</span
+              >{due ? "Waits for you" : step.name}{#if !due && step.approvals !== null}{" · "}<Icon name="shield" size={11} />{` ${step.approvals}`}{/if}</span
             >
           {:else if line === null}
             <span class="note"></span>

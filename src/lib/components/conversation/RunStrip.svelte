@@ -443,7 +443,7 @@
         <button type="button" class="wv" onclick={(event) => void askWhy(gate.gate.id, event)} data-testid="gate-waive">Waive</button>
       {/if}
       <span class="gv" class:due={reading(gate)} data-testid="gate-standing">{standing(gate)}</span>
-      {#if standing(gate) === ""}<span class="sr">not yet</span>{/if}
+      {#if step !== null && standing(gate) === ""}<span class="sr">not yet</span>{/if}
       <button
         type="button"
         class="op"
@@ -466,7 +466,7 @@
 {/snippet}
 
 {#snippet stateSaid(state: "done" | "live" | "todo")}
-  {#if state !== "live"}<span class="sr">{state === "done" ? "done" : "not yet"}</span>{/if}
+  {#if step !== null && state !== "live"}<span class="sr">{state === "done" ? "done" : "not yet"}</span>{/if}
 {/snippet}
 
 {#snippet node(state: "done" | "live" | "todo")}
@@ -526,7 +526,7 @@
     {/if}
     {#if open}
       <ol class="flow" aria-label="The run's steps" data-testid="gate-rows">
-        <li class="fr" class:todo={mark("plan") === "todo"} aria-current={mark("plan") === "live" ? "step" : undefined} data-testid="run-step-plan">
+        <li class="fr" class:todo={step !== null && mark("plan") === "todo"} aria-current={mark("plan") === "live" ? "step" : undefined} data-testid="run-step-plan">
           {@render node(mark("plan"))}
           <span class="k">Plan{@render stateSaid(mark("plan"))}</span>
           <span class="w"><b>{planner(run) ?? "Lead"}</b>{#if run.plan?.version}<span>v{run.plan.version}</span>{/if}</span>
@@ -535,14 +535,14 @@
           </span>
         </li>
         {#each run.gates.filter((gate) => gate.gate.when === "plan") as gate (gate.gate.id)}{@render gateRow(gate)}{/each}
-        <li class="fr" class:todo={mark("build") === "todo"} aria-current={mark("build") === "live" ? "step" : undefined} data-testid="run-step-build">
+        <li class="fr" class:todo={step !== null && mark("build") === "todo"} aria-current={mark("build") === "live" ? "step" : undefined} data-testid="run-step-build">
           {@render node(mark("build"))}
           <span class="k">Build{@render stateSaid(mark("build"))}</span>
           <span class="w"><b>{builder(run) ?? "Lead"}</b>{#if buildModel !== null}<span>{buildModel}</span>{/if}</span>
-          <span class="e">{mark("build") === "todo" ? "after the plan" : ""}</span>
+          <span class="e">{step !== null && mark("build") === "todo" ? "after the plan" : ""}</span>
         </li>
         {#each run.gates.filter((gate) => gate.gate.when === "change") as gate (gate.gate.id)}{@render gateRow(gate)}{/each}
-        <li class="fr" class:todo={step !== "done" && mark("handOver") === "todo"} aria-current={step === "handOver" ? "step" : undefined} data-testid="run-step-hand-over">
+        <li class="fr" class:todo={step !== null && step !== "done" && mark("handOver") === "todo"} aria-current={step === "handOver" ? "step" : undefined} data-testid="run-step-hand-over">
           {@render node(step === "done" ? "done" : mark("handOver"))}
           <span class="k">Hand over{@render stateSaid(step === "done" ? "done" : mark("handOver"))}</span>
           <span class="w"></span>
@@ -842,14 +842,14 @@
   }
 
   /* A narrow column keeps the step the run is on and drops the rest of
-     the track; with none marked it keeps the last. */
+     the track; a done run keeps Hand over. */
   @container (max-width: 520px) {
     .trk .s:not(.live),
     .trk .ln {
       display: none;
     }
 
-    .trk:not(:has(.live)) .s.last {
+    .trk:not(:has(.live)) .s.last.done {
       display: inline-flex;
     }
   }
