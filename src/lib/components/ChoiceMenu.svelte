@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, tick, untrack } from "svelte";
+  import { onMount, tick, untrack, type Snippet } from "svelte";
   import type { Choice } from "$lib/settingChoices";
   import Icon from "./conversation/Icon.svelte";
   import Plain from "./conversation/Plain.svelte";
@@ -32,6 +32,10 @@
    * room between what holds it and the window's edge it opens toward; a
    * list longer than that scrolls inside it, with the choice the keyboard
    * is on kept in view.
+   *
+   * With `aside`, a choice can show more of itself beside the menu: the
+   * marked one where it has something to show, else the one in use. Where
+   * there is no room beside the menu, the choice's line says it instead.
    */
   interface Props {
     label: string;
@@ -50,7 +54,8 @@
     end?: boolean;
     /** It opens under what holds it, as in a page that scrolls. */
     below?: boolean;
-    /** What it stays inside when it opens from the right edge. */
+    /** What it stays inside when it opens from the right edge, and what
+        shows beside it must fit inside. */
     within?: HTMLElement | null;
     /** Opened with the pointer: the choice the keyboard is on is marked
         only while the pointer is on it or once a key is pressed, so a
@@ -65,6 +70,10 @@
     most?: number | null;
     /** Actions under a rule after the choices, picked through `onpick`. */
     extra?: Choice[];
+    /** What a choice shows beside the menu, by its value. */
+    aside?: Snippet<[string]>;
+    /** Whether a choice has something to show beside the menu. */
+    asides?: (value: string) => boolean;
     testid: string;
     optionTestid: string;
   }
@@ -85,12 +94,30 @@
     filter = false,
     most = null,
     extra = [],
+    aside,
+    asides = () => false,
     testid,
     optionTestid,
   }: Props = $props();
 
   let menu = $state<HTMLDivElement | null>(null);
   let pointing = $state(untrack(() => pointer));
+
+  /** The choice the keyboard is on, by value, and whether the pointer is
+      on a choice or what shows beside the menu. */
+  let marked = $state<string | null>(null);
+  let hovering = $state(false);
+  /** Whether what a choice shows beside the menu fits there, once measured. */
+  let roomBeside = $state(false);
+  let menuWidth = $state(0);
+  let besideBox = $state<HTMLDivElement | null>(null);
+  /** The choice whose aside shows: the marked one while it is marked where
+      it can be seen, else the one in use. */
+  let beside = $derived.by(() => {
+    if (aside === undefined || !roomBeside) return null;
+    if (marked !== null && (!pointing || hovering)) return asides(marked) ? marked : null;
+    return choices.find((choice) => choice.on && asides(choice.value))?.value ?? null;
+  });
 
   /** What is typed to narrow the choices. */
   let query = $state("");
@@ -144,6 +171,9 @@
     shift = left - holder.left;
   }
 
+  /** The width of what shows beside the menu. */
+  const ASIDE_WIDTH = 292;
+
   /** How tall it may be, once measured. */
   let room = $state<number | null>(null);
 
@@ -152,6 +182,11 @@
   function fit() {
     if (menu === null) return;
     const spare = 8;
+    if (aside !== undefined && at === null && !end && !below) {
+      const holder = menu.parentElement?.getBoundingClientRect();
+      const bound = (within ?? document.documentElement).getBoundingClientRect();
+      roomBeside = holder !== undefined && holder.left + menu.offsetWidth + 6 + ASIDE_WIDTH <= bound.right;
+    }
     if (at !== null) {
       room = window.innerHeight - at.bottom - spare;
       return;
@@ -219,7 +254,18 @@
   function onpointermove(e: PointerEvent) {
     pointing = true;
     const choice = (e.target as Element | null)?.closest<HTMLButtonElement>("[role^='menuitem']");
+    hovering = choice != null;
     if (choice != null && choice !== document.activeElement) choice.focus({ preventScroll: true });
+  }
+
+  /** The pointer leaving for what shows beside the menu keeps the mark. */
+  function onpointerleave(e: PointerEvent) {
+    const next = e.relatedTarget as Node | null;
+    if (next === null || besideBox === null || !besideBox.contains(next)) hovering = false;
+  }
+
+  function onfocusin(e: FocusEvent) {
+    marked = (e.target as HTMLElement | null)?.dataset.value ?? null;
   }
 
   function onfocusout(e: FocusEvent) {
@@ -236,6 +282,7 @@
     aria-disabled={choice.off ? "true" : undefined}
     class:on={choice.on}
     class:off={choice.off}
+    data-value={choice.value}
     onclick={() => {
       if (!choice.off) onpick(choice.value);
     }}
@@ -253,7 +300,7 @@
             >{/if}</span
         >{/if}</span
     >
-    {#if choice.about}<span class="about"><Plain text={choice.about} /></span>{/if}
+    {#if choice.about}<span class="about" class:unseen={roomBeside && asides(choice.value)}><Plain text={choice.about} /></span>{/if}
     {#if choice.on}<span class="tick"><Icon name="check" size={12} /></span>{/if}
   </button>
 {/snippet}
@@ -268,7 +315,10 @@
   class:below
   class:pointing
   {onpointermove}
+  {onpointerleave}
+  {onfocusin}
   {onfocusout}
+  bind:offsetWidth={menuWidth}
   style:left={at !== null ? `${at.left}px` : shift !== null ? `${shift}px` : undefined}
   style:right={shift !== null ? "auto" : undefined}
   style:bottom={at === null ? undefined : `${at.bottom}px`}
@@ -299,6 +349,24 @@
     <p class="menu-note" data-testid="{testid}-note">{note}</p>
   {/if}
 </div>
+{#if aside !== undefined && roomBeside}
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div
+    bind:this={besideBox}
+    class="beside"
+    data-card
+    hidden={beside === null}
+    style:left="{menuWidth + 6}px"
+    style:width="{ASIDE_WIDTH}px"
+    onpointerleave={(e) => {
+      if (!(menu?.contains(e.relatedTarget as Node | null) ?? false)) hovering = false;
+    }}
+    aria-hidden="true"
+    data-testid="{testid}-beside"
+  >
+    {#if beside !== null}{@render aside(beside)}{/if}
+  </div>
+{/if}
 
 <style>
   .menu {
@@ -477,6 +545,36 @@
     letter-spacing: var(--label-track-fine);
     text-transform: var(--label-case);
     color: var(--ink-3);
+  }
+
+  /* Beside the menu, its foot level with the menu's. */
+  .beside {
+    position: absolute;
+    bottom: calc(100% + 6px);
+    z-index: 5;
+    box-sizing: border-box;
+    padding: 10px 12px;
+    border-radius: calc(var(--radius) + 2px);
+    background: var(--paint-surface);
+    box-shadow:
+      0 0 0 1px var(--divider, var(--rule)),
+      0 12px 32px color-mix(in srgb, black 24%, transparent);
+    white-space: normal;
+    text-transform: none;
+    letter-spacing: normal;
+  }
+
+  .beside[hidden] {
+    display: none;
+  }
+
+  /* Said by what shows beside the menu, and still read aloud. */
+  .about.unseen {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
   }
 
   .menu-note {

@@ -19,7 +19,8 @@
     workAs,
   } from "$lib/integrated.svelte";
   import { agentByKey, agents, allAgents, loadInstalled } from "$lib/agents.svelte";
-  import { loadProjectTeams, teams, teamsFor, teamSummary } from "$lib/teams.svelte";
+  import { loadProjectTeams, teamByName, teams, teamsFor, teamSummary } from "$lib/teams.svelte";
+  import TeamFlow from "../TeamFlow.svelte";
   import { switches } from "$lib/switches.svelte";
   import { agentOfRow } from "$lib/sessionAgents.svelte";
   import { openNewAgent } from "$lib/settings.svelte";
@@ -162,7 +163,9 @@
    * harness, its effort and reads only, and its description goes ahead of
    * the next message. Before the first message the list starts with No
    * agent and ends with New agent, which opens the settings on a new one;
-   * after it, only the agents are offered, from the next message. While
+   * after it, only the agents are offered, from the next message. A team
+   * in the list shows its flow beside it while it is marked, or while it
+   * is the one picked and nothing is marked. While
    * the session reads only, the mode chip says so with a lock, and picking
    * a mode ends it.
    */
@@ -1752,7 +1755,14 @@
             most={fresh ? 9 : 8}
             testid="agent-menu"
             optionTestid="agent-option"
-          />
+            within={box}
+            asides={(value) => value.startsWith(TEAM)}
+          >
+            {#snippet aside(value)}
+              {@const team = teamByName(value.slice(TEAM.length), teamsFor(projectPath))}
+              {#if team !== undefined}<TeamFlow {team} testid="team-preview" />{/if}
+            {/snippet}
+          </ChoiceMenu>
         {/if}
       </div>
     {/if}
