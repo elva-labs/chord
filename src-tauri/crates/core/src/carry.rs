@@ -477,6 +477,12 @@ fn single_name(name: &str) -> Result<(), Error> {
     Ok(())
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Makes [`Directory::sync`] fail on this thread, for tests.
+    pub(crate) static FAIL_SYNC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 fn rename_error(target: &str, error: std::io::Error) -> Error {
     if error.kind() == std::io::ErrorKind::AlreadyExists {
@@ -698,6 +704,10 @@ impl Directory {
 
     /// Makes the directory's entries durable where the platform allows it.
     pub(crate) fn sync(&self) -> Result<(), Error> {
+        #[cfg(test)]
+        if FAIL_SYNC.with(|fail| fail.get()) {
+            return Err(Error::Io("sync refused for a test".into()));
+        }
         #[cfg(unix)]
         self.opened
             .file

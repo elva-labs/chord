@@ -211,9 +211,11 @@ pub(crate) fn place(
 
     let mut made = 0;
     let installed = plan.iter().enumerate().try_for_each(|(index, item)| {
-        install(ctx.account_dir, &stage, index, item)?;
+        let moved_into = install(ctx.account_dir, &stage, index, item)?;
+        // A file moved in is made, so undone on failure, even when making
+        // its folder durable then fails.
         made = index + 1;
-        Ok(())
+        moved_into.map_or(Ok(()), |folder| folder.sync())
     });
     if let Err(error) = installed {
         let undone = undo_made(ctx.account_dir, &placing, made);
@@ -351,14 +353,20 @@ fn target_files(
     Ok((conversation, files))
 }
 
-/// Moves one staged file into place without replacing anything, or appends
-/// one tail after checking the file still holds the prefix it extends.
-fn install(root: &Path, stage: &Directory, index: usize, item: &Planned) -> Result<(), Error> {
+/// Moves one staged file into place without replacing anything, answering
+/// the folder it moved into, or appends one tail after checking the file
+/// still holds the prefix it extends.
+fn install(
+    root: &Path,
+    stage: &Directory,
+    index: usize,
+    item: &Planned,
+) -> Result<Option<Directory>, Error> {
     let (parent, name) = parent(root, item.change.path(), true)?;
     match &item.change {
         Change::Created { .. } => {
             parent.rename_new(stage, &index.to_string(), &name)?;
-            parent.sync()
+            Ok(Some(parent))
         }
         Change::Appended { before, .. } => {
             let mut file = parent.file(&name, true)?;
@@ -376,7 +384,7 @@ fn install(root: &Path, stage: &Directory, index: usize, item: &Planned) -> Resu
                 let _ = file.set_len(*before).and_then(|()| file.sync_all());
                 return Err(Error::io("append to the transcript", e));
             }
-            Ok(())
+            Ok(None)
         }
     }
 }
@@ -668,19 +676,50 @@ fn check_other_folders(root: &Path, id: &str, target_folder: &str) -> Result<(),
         let Some(folder) = entry.file_name().to_str().map(str::to_owned) else {
             continue;
         };
-        if folder == target_folder || folder.contains('/') {
+        if same_folder(root, &folder, target_folder) {
             continue;
         }
-        let Ok(path) = RelativePath::new(format!("projects/{folder}/{id}.jsonl")) else {
-            continue;
-        };
-        if open_regular_under(root, &path).is_ok() {
+        // Only looked at, never written, so a linked folder or transcript is
+        // followed: a copy reached through a link is still a copy here.
+        if std::fs::metadata(
+            root.join("projects")
+                .join(&folder)
+                .join(format!("{id}.jsonl")),
+        )
+        .is_ok_and(|meta| meta.is_file())
+        {
             return Err(Error::Conflict(format!(
                 "This conversation is already here in another folder: projects/{folder}"
             )));
         }
     }
     Ok(())
+}
+
+/// Whether two names in `projects` are the same folder. On Unix the folders'
+/// identities are compared, which holds on volumes that fold case and on
+/// those that do not; Windows folds case.
+fn same_folder(root: &Path, name: &str, target: &str) -> bool {
+    if name == target {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let projects = root.join("projects");
+        match (
+            std::fs::metadata(projects.join(name)),
+            std::fs::metadata(projects.join(target)),
+        ) {
+            (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
+            _ => false,
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = root;
+        name.eq_ignore_ascii_case(target)
+    }
 }
 
 /// Refuses when the conversation's auxiliary folder here holds a file the
@@ -1512,5 +1551,61 @@ mod tests {
         ));
         assert_eq!(machine.read(machine.primary()), here(FIRST));
         assert!(machine.journal());
+    }
+
+    #[test]
+    fn a_file_moved_in_before_its_folder_sync_fails_is_undone() {
+        struct Refusing;
+        impl Drop for Refusing {
+            fn drop(&mut self) {
+                crate::carry::FAIL_SYNC.with(|fail| fail.set(false));
+            }
+        }
+        let machine = Machine::new();
+        let _refusing = Refusing;
+        crate::carry::FAIL_SYNC.with(|fail| fail.set(true));
+        let error = machine.place(&carried(FIRST, None)).unwrap_err();
+        assert_eq!(error, Error::Io("sync refused for a test".into()));
+        assert!(!machine.primary().exists());
+        assert!(!machine.stage().exists());
+        assert!(!machine.journal());
+    }
+
+    #[test]
+    fn the_target_folder_named_in_another_case_is_not_another_folder() {
+        let machine = Machine::new();
+        let other_case = machine.account.join("projects/-WORK-REPO");
+        std::fs::create_dir_all(&other_case).unwrap();
+        std::fs::write(other_case.join(format!("{ID}.jsonl")), here(FIRST)).unwrap();
+        let folds_case = machine.folder().exists();
+        let placed = machine.place(&carried(&format!("{FIRST}{SECOND}"), None));
+        if folds_case {
+            placed.unwrap();
+            assert_eq!(
+                std::fs::read_to_string(other_case.join(format!("{ID}.jsonl"))).unwrap(),
+                here(&format!("{FIRST}{SECOND}"))
+            );
+        } else {
+            assert!(
+                matches!(placed, Err(Error::Conflict(ref m)) if m.contains("another folder")),
+                "{placed:?}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_copy_reached_through_a_linked_project_folder_is_seen() {
+        let machine = Machine::new();
+        let outside = Scratch::new("claude-place-linked-project");
+        std::fs::write(outside.join(format!("{ID}.jsonl")), FIRST).unwrap();
+        std::fs::create_dir_all(machine.account.join("projects")).unwrap();
+        std::os::unix::fs::symlink(&outside, machine.account.join("projects/-linked")).unwrap();
+        let error = machine.place(&carried(FIRST, None)).unwrap_err();
+        assert!(
+            matches!(error, Error::Conflict(ref m) if m.contains("projects/-linked")),
+            "{error}"
+        );
+        assert!(!machine.primary().exists());
     }
 }
