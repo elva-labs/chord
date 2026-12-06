@@ -1,7 +1,8 @@
 //! Encrypted transcript stream transport shared by work and conversations.
 use crate::account_api::{self, Api};
 use crate::account_crypto::envelope::{
-    seal_compressed_segment, segment_sha256, transcript_head, SegmentPlace,
+    open_segment, seal_compressed_segment, segment_sha256, transcript_head, transcript_heads,
+    SegmentPlace,
 };
 use crate::account_crypto::wire::{BeginSegment, Bytes, Id};
 use std::time::Duration;
@@ -150,4 +151,101 @@ fn positive_jitter_ms(max_ms: u64) -> u64 {
     let _ = getrandom::fill(&mut raw);
     let unit = u32::from_le_bytes(raw) as f64 / (u32::MAX as f64);
     ((max_ms as f64) * unit).round() as u64
+}
+
+/// Why a stream could not be fetched as its record published it.
+#[derive(Debug)]
+pub(super) enum FetchError {
+    /// The stream is not in the account, or was removed from it.
+    Gone,
+    /// What the account holds does not match the head its record
+    /// published: an older run of it, or one changed.
+    Stale,
+    /// A segment did not open with the account's keys or did not check.
+    Broken(&'static str),
+    Api(account_api::Error),
+    /// Fetching was cancelled between segments.
+    Cancelled,
+}
+
+/// The most segments of one stream looked at for its published head.
+const FETCH_SEGMENTS_MOST: usize = 4096;
+
+/// Fetches the segments of `stream` the head `head_hex` was published
+/// over, the run that starts at one of its bases, checks each against
+/// the listing and the run against the head, and answers each segment's
+/// archive opened, in order. `stop` is asked between segments.
+pub(super) fn fetch_stream(
+    api: &Api,
+    keys: &crate::account_crypto::keyring::EpochKeys,
+    account: &Id,
+    stream: &Id,
+    head_hex: &str,
+    stop: &dyn Fn() -> bool,
+) -> Result<Vec<Vec<u8>>, FetchError> {
+    let listed = match api.transcript(stream) {
+        Ok(listed) => listed,
+        Err(account_api::Error::NotFound) => return Err(FetchError::Gone),
+        Err(error) => return Err(FetchError::Api(error)),
+    };
+    if listed.removed_at.is_some() {
+        return Err(FetchError::Gone);
+    }
+    let mut segments = listed.segments;
+    if segments.len() > FETCH_SEGMENTS_MOST {
+        return Err(FetchError::Broken("too many segments"));
+    }
+    segments.sort_by_key(|segment| segment.seq);
+    let shas: Vec<Option<[u8; 32]>> = segments
+        .iter()
+        .map(|segment| segment.sha256.0.as_slice().try_into().ok())
+        .collect();
+    let mut run = None;
+    'starts: for start in 0..segments.len() {
+        if !segments[start].base {
+            continue;
+        }
+        let mut parts = Vec::new();
+        for at in start..segments.len() {
+            let contiguous = at == start || segments[at].seq == segments[at - 1].seq + 1;
+            match shas[at] {
+                Some(sha) if contiguous => parts.push((segments[at].seq, sha)),
+                _ => break,
+            }
+        }
+        for (count, head) in transcript_heads(stream, parts).iter().enumerate() {
+            let hex: String = head.iter().map(|b| format!("{b:02x}")).collect();
+            if hex == head_hex {
+                run = Some(start..=start + count);
+                break 'starts;
+            }
+        }
+    }
+    let Some(run) = run else {
+        return Err(FetchError::Stale);
+    };
+    let mut archives = Vec::with_capacity(run.clone().count());
+    for at in run {
+        if stop() {
+            return Err(FetchError::Cancelled);
+        }
+        let segment = &segments[at];
+        let download = api.segment(stream, segment.seq).map_err(FetchError::Api)?;
+        let envelope = api
+            .download(download, segment.size)
+            .map_err(FetchError::Api)?;
+        if Some(segment_sha256(&envelope)) != shas[at] {
+            return Err(FetchError::Stale);
+        }
+        let place = SegmentPlace {
+            account,
+            session: stream,
+            seq: segment.seq,
+            base: segment.base,
+        };
+        let archive = open_segment(keys, &place, &envelope)
+            .map_err(|_| FetchError::Broken("a segment did not open"))?;
+        archives.push(archive);
+    }
+    Ok(archives)
 }
