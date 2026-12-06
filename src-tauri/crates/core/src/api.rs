@@ -1660,11 +1660,11 @@ impl Core {
     /// `lead.models` is empty) unless the start already names a model, and
     /// the lead agent's effort unless the start names one. The team's lead
     /// model is only the starting model and is never pinned on a resume or
-    /// later start. Has the lead read and delegate only when the team names
-    /// a builder. A lead started with a team is told the team as it is in
-    /// use; one started again with none, while its run goes on, is told the
-    /// team its run began with, on every start, a resume or a fresh
-    /// conversation alike.
+    /// later start. Has the lead delegate when the team names a builder,
+    /// and read only then or when its agent only reads. A lead started
+    /// with a team is told the team as it is in use; one started again
+    /// with none, while its run goes on, is told the team its run began
+    /// with, on every start, a resume or a fresh conversation alike.
     fn tell_lead(&self, run: &mut Run) -> Result<(), String> {
         if run.instructions.is_some() || run.joining.is_some() {
             return Ok(());
@@ -1689,12 +1689,13 @@ impl Core {
             .as_ref()
             .and_then(|lead| lead.agent.as_deref())
             .and_then(|title| self.lead_agent(title, &own_agents, run));
-        let mut instructions = crate::team::lead_instructions(&team);
+        let lead_reads_only = lead_agent.as_ref().is_some_and(|agent| agent.reads_only);
+        let mut instructions = crate::team::lead_instructions_for(&team, lead_reads_only);
         if let Some(agent) = &lead_agent {
             let description = agent.description.trim();
             if !description.is_empty() {
                 instructions.push_str(&format!(
-                    "\n\nYou work as the agent {}, as described below.\n{description}",
+                    "\n\nYou work as the agent {}, as described below. The rules above come first. Where this description tells you to do work the team gives to another agent, hand it to that agent.\n{description}",
                     crate::team::quoted(&agent.title)
                 ));
             }
@@ -1702,8 +1703,7 @@ impl Core {
         run.instructions = Some(instructions);
         let delegates = team.lead_only_reads();
         run.start_only = delegates;
-        run.reads_only =
-            run.reads_only || delegates || lead_agent.as_ref().is_some_and(|a| a.reads_only);
+        run.reads_only = run.reads_only || delegates || lead_reads_only;
         if fresh {
             let has_model = run.model.as_deref().is_some_and(|m| !m.trim().is_empty());
             if !has_model {

@@ -1102,26 +1102,42 @@ const KEEP_OR_ASK: &str = "Ask the gate's agent to review once the change is who
 /// leads, who builds and who plans, what it does itself, its members and
 /// its gates, numbered.
 pub fn lead_instructions(team: &Team) -> String {
+    lead_instructions_for(team, false)
+}
+
+/// As [`lead_instructions`], for a lead that works as an agent that only
+/// reads when `lead_reads_only`: with no builder named, it is told it
+/// cannot build rather than to build.
+pub fn lead_instructions_for(team: &Team, lead_reads_only: bool) -> String {
     let has_plan_gates = team.gates.iter().any(|gate| gate.when == When::Plan);
     let has_change_gates = team.gates.iter().any(|gate| gate.when == When::Change);
     let build = match &team.build {
         Some(builder) => format!(
-            "You direct this work: do not edit files. Give the change itself, and anything else that edits a checkout such as resolving a conflict, to {} started with Chord's start tool, never to your own subagents. Name one of the team's agents in each start with agent, and its harness and model as listed below. A session that is not one of the team's agents is refused.",
+            "You direct this work: do not edit files. Give the change itself, and anything else that edits a checkout such as resolving a conflict, to a session of {} that you start with Chord's start tool, never to your own subagents. Name one of the team's agents in each start with agent, and its harness and model as listed below. A session that is not one of the team's agents is refused.",
             quoted(builder.trim())
         ),
+        None if lead_reads_only => "You only read, and the team names no agent to build: do not edit files. When the work needs a change, say what to change and leave it to the user. Start the team's other agents with Chord's start tool when you need them, naming one with agent and its harness and model as listed below; a session that is not one of the team's agents is refused.".into(),
         None => "You build the change yourself. Start the team's other agents with Chord's start tool when you need them, naming one with agent and its harness and model as listed below; a session that is not one of the team's agents is refused.".into(),
     };
-    let plan = match (&team.plan, has_plan_gates) {
-        (Some(planner), true) => format!(
-            "Hand the task to {} to draft the plan. Check the plan against what the user asked for first, then record it yourself with the plan tool (what will be built and every path it touches) before the gates.",
-            quoted(planner.trim())
-        ),
-        (Some(planner), false) => format!(
-            "Hand the task to {} to draft the plan. Check the plan against what the user asked for first, then record it yourself with the plan tool before building.",
-            quoted(planner.trim())
-        ),
-        (None, true) => "You plan the work. Check the plan against what the user asked for first, then record it with the plan tool (what you will build and every path it touches) before the gates.".into(),
-        (None, false) => "You plan the work. Check the plan against what the user asked for before building.".into(),
+    let record = if has_plan_gates {
+        "record it yourself with the plan tool (what will be built and every path it touches) before the gates"
+    } else {
+        "record it yourself with the plan tool before building"
+    };
+    let plan = match &team.plan {
+        Some(planner) => {
+            let planner = quoted(planner.trim());
+            let back = if has_plan_gates {
+                format!(" Send a plan gate's findings back to {planner} to revise.")
+            } else {
+                String::new()
+            };
+            format!(
+                "Start a session of {planner} with the user's request in full. Tell it to change no file and to answer with the plan and every path it touches. Check its plan against what the user asked for, then {record}.{back}"
+            )
+        }
+        None if has_plan_gates => "You plan the work. Check the plan against what the user asked for first, then record it with the plan tool (what you will build and every path it touches) before the gates.".into(),
+        None => "You plan the work. Check the plan against what the user asked for before building.".into(),
     };
     let mut lines = vec![
         build,
@@ -1235,7 +1251,7 @@ mod tests {
         assert!(told.starts_with(
             "You lead the Chord team \"Ship with checks\". Work this way:\n1. You direct this work: do not edit files."
         ));
-        assert!(told.contains("Give the change itself, and anything else that edits a checkout such as resolving a conflict, to \"Developer\""));
+        assert!(told.contains("Give the change itself, and anything else that edits a checkout such as resolving a conflict, to a session of \"Developer\" that you start with Chord's start tool"));
         assert!(told.contains("You plan the work. Check the plan against what the user asked for first, then record it with the plan tool"));
         assert!(told.contains("\"Developer\", on claude-code with the model opus; when you have a reason to, on codex with no model instead."));
         assert!(told.contains("\"Tester\", on the model its agent names."));
@@ -1254,7 +1270,23 @@ mod tests {
         let mut member_plans = ship.clone();
         member_plans.plan = Some("Researcher".into());
         let told = lead_instructions(&member_plans);
-        assert!(told.contains("Hand the task to \"Researcher\" to draft the plan. Check the plan against what the user asked for first, then record it yourself with the plan tool"));
+        assert!(told.contains("Start a session of \"Researcher\" with the user's request in full. Tell it to change no file and to answer with the plan and every path it touches. Check its plan against what the user asked for, then record it yourself with the plan tool (what will be built and every path it touches) before the gates. Send a plan gate's findings back to \"Researcher\" to revise."));
+        // With no gate on the plan, nothing is sent back.
+        member_plans.gates.retain(|gate| gate.when == When::Change);
+        let told = lead_instructions(&member_plans);
+        assert!(told.contains("then record it yourself with the plan tool before building."));
+        assert!(!told.contains("to revise"));
+
+        // A lead working as an agent that only reads, with no builder, is
+        // told it cannot build rather than to build.
+        let mut reads = shipped().remove(0);
+        let told = lead_instructions_for(&reads, true);
+        assert!(told
+            .contains("You only read, and the team names no agent to build: do not edit files."));
+        assert!(!told.contains("You build the change yourself."));
+        reads.build = Some(REVIEWER.into());
+        assert!(lead_instructions_for(&reads, true)
+            .contains("You direct this work: do not edit files."));
 
         // When no builder is named, the lead builds itself.
         let mut solo = shipped().remove(0);
