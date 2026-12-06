@@ -1077,3 +1077,84 @@ fn absolute_link_target_recognizes_unix_and_windows_paths() {
     assert!(!is_absolute_link_target("../relative/file.txt"));
     assert!(!is_absolute_link_target("subdir/file.txt"));
 }
+
+#[test]
+fn same_subtree_at_two_paths_checks_path_dependent_rules() {
+    // Case 1: identical subtree under a safe prefix (visited first) and under `.env/`.
+    let (_root, _remote, local) = repo_with_remote("same-subtree-env");
+    fs::create_dir_all(local.join("a_safe")).unwrap();
+    fs::create_dir_all(local.join("z/.env")).unwrap();
+    fs::write(local.join("a_safe/data.txt"), "IDENTICAL_SUBTREE_CONTENT\n").unwrap();
+    fs::write(local.join("z/.env/data.txt"), "IDENTICAL_SUBTREE_CONTENT\n").unwrap();
+    git(&local, &["add", "-A"]);
+    git(&local, &["commit", "-qm", "duplicate subtree under .env"]);
+
+    let repo = Repository::open(&local).unwrap();
+    let head_tree = repo.head().unwrap().peel_to_tree().unwrap();
+    let safe_oid = head_tree.get_path(Path::new("a_safe")).unwrap().id();
+    let env_oid = head_tree.get_path(Path::new("z/.env")).unwrap().id();
+    assert_eq!(safe_oid, env_oid, "subtrees must share identical tree OID");
+
+    let SnapshotOutcome::HeldBack { left_out, .. } =
+        build(&local, &[], SnapshotLimits::default(), None).unwrap()
+    else {
+        panic!("expected HeldBack when duplicate subtree sits under .env/");
+    };
+    assert_eq!(left_out.len(), 1);
+    assert_eq!(left_out[0].path, "z/.env/data.txt");
+    assert_eq!(left_out[0].reason, LeftOutReason::InCommit);
+    assert_eq!(left_out[0].pattern.as_deref(), Some(".env"));
+
+    // Case 2: identical subtree under a safe prefix and under an anchored project pattern.
+    let (_root2, _remote2, local2) = repo_with_remote("same-subtree-proj");
+    fs::create_dir_all(local2.join("a_safe")).unwrap();
+    fs::create_dir_all(local2.join("z_secret")).unwrap();
+    fs::write(
+        local2.join("a_safe/data.txt"),
+        "IDENTICAL_SUBTREE_CONTENT\n",
+    )
+    .unwrap();
+    fs::write(
+        local2.join("z_secret/data.txt"),
+        "IDENTICAL_SUBTREE_CONTENT\n",
+    )
+    .unwrap();
+    git(&local2, &["add", "-A"]);
+    git(
+        &local2,
+        &["commit", "-qm", "duplicate subtree under project never"],
+    );
+
+    let repo2 = Repository::open(&local2).unwrap();
+    let head_tree2 = repo2.head().unwrap().peel_to_tree().unwrap();
+    assert_eq!(
+        head_tree2.get_path(Path::new("a_safe")).unwrap().id(),
+        head_tree2.get_path(Path::new("z_secret")).unwrap().id(),
+        "subtrees must share identical tree OID"
+    );
+
+    let never = vec!["/z_secret/".to_string()];
+    let SnapshotOutcome::HeldBack { left_out, .. } =
+        build(&local2, &never, SnapshotLimits::default(), None).unwrap()
+    else {
+        panic!("expected HeldBack when duplicate subtree matches anchored project pattern");
+    };
+    assert_eq!(left_out.len(), 1);
+    assert_eq!(left_out[0].path, "z_secret/data.txt");
+    assert_eq!(left_out[0].reason, LeftOutReason::InCommit);
+    assert_eq!(left_out[0].pattern.as_deref(), Some("/z_secret/"));
+}
+
+#[cfg(unix)]
+#[test]
+fn temp_git_dir_has_mode_0700_and_is_removed_on_drop() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = TempGit::new().unwrap();
+    let path = temp.path().to_path_buf();
+    let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o700, "snapshot temp dir must be mode 0700");
+
+    drop(temp);
+    assert!(!path.exists(), "snapshot temp dir must be removed on drop");
+}

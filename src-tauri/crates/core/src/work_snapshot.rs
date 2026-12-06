@@ -284,8 +284,17 @@ struct TempGit(PathBuf);
 
 impl TempGit {
     fn new() -> Result<Self, BuildError> {
-        let dir = std::env::temp_dir().join(format!("chord-snap-{}", uuid::Uuid::new_v4()));
-        fs::create_dir_all(&dir).map_err(|e| {
+        let parent = std::env::temp_dir();
+        fs::create_dir_all(&parent)
+            .map_err(|e| BuildError::Transient(format!("could not ensure temp dir exists: {e}")))?;
+        let dir = parent.join(format!("chord-snap-{}", uuid::Uuid::new_v4()));
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.create(&dir).map_err(|e| {
             BuildError::Transient(format!("could not create snapshot temp dir: {e}"))
         })?;
         Ok(Self(dir))
@@ -1289,9 +1298,9 @@ enum UnpushedScan {
 
 /// Scans every commit in `head --not remote_tips` for files matching the fixed
 /// never-carry list or project `never` patterns by walking changed subtrees
-/// deduplicated by `(parent_tree_oid, child_tree_oid)`. Fails closed with
-/// [`UnpushedScan::ExceededLimit`] if more than `max_scan_trees` distinct
-/// subtree transitions would be visited.
+/// deduplicated by `(parent_tree_oid, child_tree_oid, path_prefix)`. Fails
+/// closed with [`UnpushedScan::ExceededLimit`] if more than `max_scan_trees`
+/// distinct subtree transitions would be visited.
 fn scan_unpushed_never(
     repo: &Repository,
     head: Oid,
@@ -1308,7 +1317,7 @@ fn scan_unpushed_never(
         let _ = walk.hide(*tip);
     }
 
-    let mut seen_pairs: HashSet<(Option<Oid>, Oid)> = HashSet::new();
+    let mut seen_pairs: HashSet<(Option<Oid>, Oid, String)> = HashSet::new();
     let mut trees_visited: usize = 0;
     let mut matches: BTreeMap<String, LeftOutFile> = BTreeMap::new();
 
@@ -1373,7 +1382,7 @@ fn scan_tree_pair(
     parent_oid: Option<Oid>,
     child_oid: Oid,
     prefix: &str,
-    seen_pairs: &mut HashSet<(Option<Oid>, Oid)>,
+    seen_pairs: &mut HashSet<(Option<Oid>, Oid, String)>,
     trees_visited: &mut usize,
     max_scan_trees: usize,
     compiled_never: &[ProjectPattern],
@@ -1382,7 +1391,7 @@ fn scan_tree_pair(
     if parent_oid == Some(child_oid) {
         return Ok(true);
     }
-    if !seen_pairs.insert((parent_oid, child_oid)) {
+    if !seen_pairs.insert((parent_oid, child_oid, prefix.to_string())) {
         return Ok(true);
     }
     *trees_visited += 1;
