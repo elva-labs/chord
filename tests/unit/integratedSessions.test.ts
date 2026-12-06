@@ -101,6 +101,7 @@ import {
   toldFor,
 } from "$lib/sessions.svelte";
 import { keepMode, modeOf, resetModes } from "$lib/sessionModes";
+import { ranOn } from "$lib/sessionModels";
 import { adoptLastChosen, anyChosen, chosenFor, lastChosen, resetLastChosen } from "$lib/lastChosen.svelte";
 import { choose } from "$lib/settingChoices";
 import { create as createShell, forOwner, reset as resetShells } from "$lib/terminals.svelte";
@@ -5269,6 +5270,29 @@ describe("a team's lead", () => {
       expect(starts().at(-1)).toMatchObject({ model: "sonnet" });
       expect(starts().at(-1)!.team).toBeUndefined();
       expect(starts().at(-1)!.lastChosen).toBeUndefined();
+    } finally {
+      delete (globalThis as { __teamOf?: unknown }).__teamOf;
+      resetLastChosen();
+    }
+  });
+
+  it("keeps the model the team gave its lead for the conversation taken up again", async () => {
+    adoptLastChosen({ "claude-code": { model: "sonnet", effort: "low" } });
+    const teams: Record<string, unknown> = {
+      Opus: { lead: { models: [{ harness: "claude-code", model: "opus" }] } },
+    };
+    (globalThis as { __teamOf?: (name: string) => unknown }).__teamOf = (name) => teams[name];
+    try {
+      const { key } = await started();
+      lead(key, "Opus");
+      await settled();
+      await vi.waitFor(() => expect(byKey(key)!.model).toBe("opus"));
+      const id = byKey(key)!.id!;
+      expect(ranOn(id, "claude-code")).toEqual({ model: "opus", effort: "low" });
+      fake.end(handleOf(key)!, true);
+      close(key);
+      await started({ resumedFrom: id });
+      expect(starts().at(-1)).toMatchObject({ session: id, model: "opus", effort: "low" });
     } finally {
       delete (globalThis as { __teamOf?: unknown }).__teamOf;
       resetLastChosen();

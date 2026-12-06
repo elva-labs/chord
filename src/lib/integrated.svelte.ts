@@ -549,7 +549,6 @@ function deliver(key: string, link: Link, body: IntegratedEventBody) {
   switch (body.type) {
     case "ready":
       identify(session, body.sessionId);
-      keepRanOn(session, body.sessionId, session.carried?.effort ?? null);
       // This run started on the workflow the row follows now.
       rememberWorkflow(session);
       keepRunMode(session, link);
@@ -572,6 +571,9 @@ function deliver(key: string, link: Link, body: IntegratedEventBody) {
           session.carried = { ...session.carried, model: null, effort: null };
         session.model = body.model;
       }
+      // A run on the team's model keeps the effort it reports: the team
+      // may have given one other than the effort last chosen.
+      keepRanOn(session, body.sessionId, link.onTeamsModel ? body.effort : (session.carried?.effort ?? null));
       link.onTeamsModel = false;
       if (session.modeGiven !== null && session.modeNamed === session.modeGiven && body.mode !== session.modeGiven)
         void fallBack(key, link, session.agent, session.modeGiven, body.mode);
