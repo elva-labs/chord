@@ -458,6 +458,7 @@ fn signed_out_is_all_the_overview_says_with_no_account() {
             "newKeysWanted": null, "keyUnshown": false, "joining": null,
             "pairingBlockedUntil": null, "requests": [], "answers": [],
             "waiting": [], "met": [], "kept": [], "offeredPlugins": [], "projects": [], "elsewhere": [],
+            "storage": null,
             "switches": {"look": true, "agentsAndPreferences": true, "sessions": true},
             "signedOutEverywhere": null, "pages": "https://chord.elva.land/"
         })

@@ -373,8 +373,11 @@ fn turn_end_uploads_encrypted_snapshot_and_replaces_earlier_base_and_counts_stor
             .is_some_and(|s| s.stream != snap1.stream)
     });
 
-    // The previous stream was deleted after the new stream committed, so only
-    // the latest snapshot is live on the server, and `since` is cleared!
+    // The previous stream is deleted after the new stream committed, so only
+    // the latest snapshot is live on the server, and `since` is cleared.
+    until("previous stream deleted", || {
+        w.server.state().transcripts[&stream_id].removed_at.is_some()
+    });
     let (snap2, since2) = w.work_snapshot();
     assert!(since2.is_none());
     let snap2 = snap2.unwrap();
@@ -613,7 +616,7 @@ fn failing_server_backs_off_exponentially_over_simulated_hour() {
     for _ in 0..60 {
         w.clock.advance(60_000);
         w.here.run_snapshots_now();
-        until("worker idle", || !w.here.snapshot_uploading(&w.repo));
+        until("worker idle", || w.here.snapshots_idle());
     }
     let attempts = count_attempts();
     // 1, 2, 4, 8, 15, 15, 15 min with ±20% jitter yields 5..=9 attempts in 60 min (never spinning).

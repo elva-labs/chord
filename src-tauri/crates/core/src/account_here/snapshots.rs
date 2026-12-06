@@ -365,6 +365,14 @@ impl AccountHere {
             .get(&canonical)
             .is_some_and(|e| e.uploading)
     }
+
+    /// No snapshot worker is running and no checkout is being uploaded, so the
+    /// next `run_snapshots_now` is not skipped as already working.
+    #[cfg(test)]
+    pub(crate) fn snapshots_idle(&self) -> bool {
+        let slot = self.inner.slot();
+        !slot.snapshots.working && slot.snapshots.checkouts.values().all(|e| !e.uploading)
+    }
 }
 
 impl Inner {
