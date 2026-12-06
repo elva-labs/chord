@@ -172,18 +172,18 @@ pub(super) struct Snapshots {
 
 /// One resolved checkout handed to the snapshot uploader.
 #[derive(Debug, Clone)]
-struct SnapJob {
-    checkout: PathBuf,
-    project_id: String,
-    work_id: String,
-    worktree: Option<String>,
-    last_key: Option<SnapshotKey>,
+pub(super) struct SnapJob {
+    pub(super) checkout: PathBuf,
+    pub(super) project_id: String,
+    pub(super) work_id: String,
+    pub(super) worktree: Option<String>,
+    pub(super) last_key: Option<SnapshotKey>,
     /// Previous live stream id referenced by the `work` record, if any.
-    stream: Option<Id>,
+    pub(super) stream: Option<Id>,
 }
 
 /// Outcome of running one `SnapJob`, applied back to [`Snapshots`].
-enum JobDone {
+pub(super) enum JobDone {
     Unchanged {
         at: u64,
     },
@@ -1138,7 +1138,12 @@ fn schedule_delete_backoff(snapshots: &mut Snapshots, err: Option<account_api::E
 
 /// Builds and uploads (or clears / marks too-large / held-back) one checkout's
 /// snapshot.
-fn run_one_job(engine: &Engine, job: &SnapJob, limits: SnapshotLimits, now: u64) -> JobDone {
+pub(super) fn run_one_job(
+    engine: &Engine,
+    job: &SnapJob,
+    limits: SnapshotLimits,
+    now: u64,
+) -> JobDone {
     if !engine.project_syncs(&job.project_id).unwrap_or(false) {
         return JobDone::Permanent { at: now };
     }

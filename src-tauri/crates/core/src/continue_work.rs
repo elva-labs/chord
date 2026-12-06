@@ -160,8 +160,7 @@ impl Git {
                 stderr
                     .lines()
                     .map(str::trim)
-                    .filter(|line| !line.is_empty())
-                    .last()
+                    .rfind(|line| !line.is_empty())
                     .unwrap_or("git failed")
                     .to_string(),
             ));
@@ -318,6 +317,18 @@ pub fn bundle_fits(dir: &Path, bundle: &Path) -> Result<bool, WorkError> {
         ));
     }
     Ok(true)
+}
+
+/// The remote a repository pushes to: the one `remote.pushDefault`
+/// names, else `origin`, when the repository has it.
+pub fn remote_name(dir: &Path) -> Option<String> {
+    let repo = git2::Repository::open(dir).ok()?;
+    let name = repo
+        .config()
+        .ok()?
+        .get_string("remote.pushDefault")
+        .unwrap_or_else(|_| "origin".to_string());
+    repo.find_remote(&name).ok().map(|_| name)
 }
 
 /// Fetches from `remote`, with no hooks and no prompt at a terminal; a
@@ -1066,14 +1077,14 @@ fn undo_with(git: &Git, laid: &Laid) -> Result<(), WorkError> {
                     left.push("HEAD".into());
                 }
             }
-            Some(HeadWas::Detached(oid)) => {
+            Some(HeadWas::Detached(oid))
                 if git
                     .run(dir, &["update-ref", "--no-deref", "HEAD", oid])
-                    .is_err()
-                {
-                    left.push("HEAD".into());
-                }
+                    .is_err() =>
+            {
+                left.push("HEAD".into());
             }
+            Some(HeadWas::Detached(_)) => {}
             None => {}
         }
         if tree_back {

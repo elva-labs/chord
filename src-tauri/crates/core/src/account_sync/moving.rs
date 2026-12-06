@@ -113,12 +113,14 @@ impl Engine {
                         .head
                         .bytes()
                         .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+                if !valid {
+                    return None;
+                }
                 Some(StreamHead {
                     id: published.id.parse().ok()?,
                     head: published.head,
                     seq: published.seq,
                 })
-                .filter(|_| valid)
             });
         Ok(Some(Carrying {
             token: token.to_string(),
