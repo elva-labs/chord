@@ -322,7 +322,7 @@ pub fn open_regular_under(root: &Path, path: &RelativePath) -> Result<std::fs::F
 struct Opened {
     file: std::fs::File,
     #[cfg(windows)]
-    parents: Vec<std::fs::File>,
+    parents: Vec<std::sync::Arc<std::fs::File>>,
 }
 
 /// A directory and the handles that keep its traversal inside the carry root.
@@ -418,7 +418,7 @@ fn open_under(root: &Path, path: &RelativePath, directory: bool) -> Result<Opene
             if idx == parts.len() {
                 return Ok(Opened { file, parents });
             }
-            parents.push(file);
+            parents.push(std::sync::Arc::new(file));
             current.push(parts[idx]);
         }
         Err(invalid())
@@ -454,12 +454,16 @@ impl Directory {
             }
             let raw = unsafe { libc::fdopendir(fd) };
             if raw.is_null() {
+                let error = std::io::Error::last_os_error();
                 unsafe {
                     libc::close(fd);
                 }
-                return Err(Error::io("list directory", std::io::Error::last_os_error()));
+                return Err(Error::io("list directory", error));
             }
             let dir = Dir(raw);
+            unsafe {
+                libc::rewinddir(dir.0);
+            }
             loop {
                 // readdir's null result distinguishes end from failure by errno.
                 #[cfg(target_os = "macos")]
@@ -562,7 +566,14 @@ impl Directory {
                 )
             };
             if fd < 0 {
-                return Err(open_error(&path, std::io::Error::last_os_error()));
+                let error = std::io::Error::last_os_error();
+                if matches!(error.raw_os_error(), Some(libc::ELOOP | libc::ENOTDIR)) {
+                    return Err(Error::InvalidPath {
+                        path: path.to_string(),
+                        reason: "linked directory or non-directory entry".into(),
+                    });
+                }
+                return Err(open_error(&path, error));
             }
             Ok(Self {
                 opened: Opened {
@@ -587,19 +598,13 @@ impl Directory {
                     reason: "linked directory".into(),
                 });
             }
-            let mut parents: Vec<_> = self
-                .opened
-                .parents
-                .iter()
-                .map(|f| f.try_clone())
-                .collect::<Result<_, _>>()
-                .map_err(|e| open_error(&path, e))?;
-            parents.push(
+            let mut parents = self.opened.parents.clone();
+            parents.push(std::sync::Arc::new(
                 self.opened
                     .file
                     .try_clone()
                     .map_err(|e| open_error(&path, e))?,
-            );
+            ));
             Ok(Self {
                 opened: Opened { file, parents },
                 path: current,
@@ -1549,10 +1554,30 @@ mod directory_review_tests {
             vec![("nested".into(), true)]
         );
         assert_eq!(
+            directory.entries(10).unwrap(),
+            vec![("nested".into(), true)],
+            "enumeration rewinds the shared directory offset"
+        );
+        assert_eq!(
             directory.child("nested").unwrap().entries(10).unwrap(),
             vec![("kept".into(), false)]
         );
         assert!(open_regular_under(&root, &RelativePath::new("own/secret").unwrap()).is_err());
+    }
+
+    #[test]
+    fn a_child_swapped_for_a_link_is_an_invalid_path() {
+        let root = Scratch::new("carry-child-swap");
+        std::fs::create_dir_all(root.join("own/child")).unwrap();
+        std::fs::create_dir(root.join("outside")).unwrap();
+        let directory = open_directory_under(&root, &RelativePath::new("own").unwrap()).unwrap();
+        assert_eq!(directory.entries(10).unwrap(), vec![("child".into(), true)]);
+        std::fs::rename(root.join("own/child"), root.join("kept")).unwrap();
+        std::os::unix::fs::symlink(root.join("outside"), root.join("own/child")).unwrap();
+        assert!(matches!(
+            directory.child("child"),
+            Err(Error::InvalidPath { .. })
+        ));
     }
 }
 
