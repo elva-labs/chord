@@ -5677,6 +5677,22 @@ mod tests {
         resumed_other.session = Some("conv-1".into());
         core.tell_lead(&mut resumed_other).unwrap();
         assert_eq!(resumed_other.model.as_deref(), Some("haiku"));
+        // Taken up again as the window does it, with its team and again:
+        // the run goes on and the team's model is not given again.
+        for session in [Some("conv-1"), None] {
+            let mut again = make("claude-code", "Solo with lead", None);
+            again.again = true;
+            again.session = session.map(str::to_string);
+            assert_eq!(core.lead_again(&mut again).unwrap(), None);
+            assert_eq!(again.team, None);
+            core.tell_lead(&mut again).unwrap();
+            assert_eq!(again.model, None, "{session:?}");
+            assert_eq!(again.effort, None, "{session:?}");
+            assert!(again
+                .instructions
+                .as_deref()
+                .is_some_and(|text| text.contains("You lead the Chord team \"Solo with lead\"")));
+        }
     }
 
     #[test]
