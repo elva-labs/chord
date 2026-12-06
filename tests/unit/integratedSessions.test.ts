@@ -5225,6 +5225,39 @@ describe("a team's lead", () => {
     expect(starts().at(-1)!.again).toBeUndefined();
   });
 
+  it("starts its team on the model and effort the team gives its lead, not those last chosen", async () => {
+    adoptLastChosen({ "claude-code": { model: "sonnet", effort: "low" } });
+    try {
+      const { key } = await started();
+      expect(starts().at(-1)).toMatchObject({ model: "sonnet", effort: "low" });
+      lead(key, "Quick fix");
+      await settled();
+      expect(starts().at(-1)).toMatchObject({ team: "Quick fix" });
+      expect(starts().at(-1)!.model).toBeUndefined();
+      expect(starts().at(-1)!.effort).toBeUndefined();
+      // The row takes the model the run says it started on.
+      await vi.waitFor(() => expect(byKey(key)!.model).toBe(conversationOf(key).settings.model));
+      expect(byKey(key)!.model).not.toBe("sonnet");
+    } finally {
+      resetLastChosen();
+    }
+  });
+
+  it("keeps a model and an effort picked before the first message when a team is picked after", async () => {
+    adoptLastChosen({ "claude-code": { model: "sonnet" } });
+    try {
+      const { key } = await started();
+      choose(key, conversationOf(key), "model", "haiku");
+      choose(key, conversationOf(key), "effort", "high");
+      await settled();
+      lead(key, "Quick fix");
+      await settled();
+      expect(starts().at(-1)).toMatchObject({ team: "Quick fix", model: "haiku", effort: "high" });
+    } finally {
+      resetLastChosen();
+    }
+  });
+
   it("taken up again with its token, starts again as its team's lead so an ended run holds again", async () => {
     sessions.tokens["lead-conversation"] = { token: "lead-token", project: PROJECT, team: "Quick fix" };
     const { session } = await started({ resumedFrom: "lead-conversation" });
