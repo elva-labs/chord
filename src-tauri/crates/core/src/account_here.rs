@@ -741,6 +741,8 @@ struct Slot {
     /// Runs whose claim of the home could not be read, by token, with
     /// what they laid and placed.
     unsure: HashMap<String, continuing::Unsure>,
+    /// `unsure` was read from the state folder.
+    unsure_read: bool,
 }
 
 impl Slot {

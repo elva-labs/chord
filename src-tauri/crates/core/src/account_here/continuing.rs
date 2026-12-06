@@ -57,7 +57,7 @@ pub enum Level {
 }
 
 /// Why the session's work is not in the account to carry.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum NotCarried {
     /// Its commits not pushed and changed files were too large to carry.
@@ -168,6 +168,22 @@ pub struct ContinueChecks {
     pub can_continue: bool,
     /// A warning stands.
     pub warned: bool,
+    /// A run of continuing it here waits on the user: whether the account
+    /// took this machine as its home could not be read.
+    pub unsure: Option<Waiting>,
+}
+
+/// A run of continuing that waits on the user, as the card shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Waiting {
+    pub reason: String,
+    /// The checkout the work is laid in.
+    pub checkout: String,
+    /// The branch this checkout's own changes were kept on.
+    pub kept: Option<String>,
+    /// Nothing of it is undone yet, so it can still be claimed.
+    pub whole: bool,
 }
 
 /// What the window chose on the card.
@@ -225,7 +241,7 @@ pub struct ContinueProgress {
 }
 
 /// The session continued here: what resuming it needs.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Continued {
     pub token: String,
@@ -305,6 +321,8 @@ pub enum ContinueOutcome {
         reason: String,
         checkout: String,
         kept: Option<String>,
+        /// Nothing of it is undone yet, so it can still be claimed.
+        whole: bool,
     },
 }
 
@@ -346,13 +364,22 @@ impl super::AccountHere {
     pub fn continue_undo(&self, token: &str) -> Result<Option<String>, String> {
         self.inner.continue_undo(token)
     }
+
+    /// Lets go of the run of the session `token` whose claim could not be
+    /// read, keeping the conversation and the work as they are now.
+    pub fn continue_forget(&self, token: &str) -> Result<(), String> {
+        self.inner.continue_forget(token)
+    }
 }
 
 /// A run whose claim of the home could not be read, kept until the user
-/// claims again or its undo finishes.
-#[derive(Debug, Clone)]
+/// claims again, its undo finishes or the user lets it go. It is written
+/// to the state folder, so it outlives a restart.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(super) struct Unsure {
     account_dir: PathBuf,
+    #[serde(with = "id_text")]
     home: Id,
     /// What of the work is still laid; `None` once an undo took it all
     /// out.
@@ -361,14 +388,69 @@ pub(super) struct Unsure {
     placed: Option<(String, Placed)>,
     continued: Box<Continued>,
     /// A claim or undo of it is under way.
+    #[serde(skip)]
     busy: bool,
 }
+
+/// An id, written as its text.
+mod id_text {
+    use super::Id;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(id: &Id, out: S) -> Result<S::Ok, S::Error> {
+        out.serialize_str(&id.to_string())
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<Id, D::Error> {
+        String::deserialize(from)?
+            .parse::<Id>()
+            .map_err(|_| serde::de::Error::custom("not an id"))
+    }
+}
+
+/// The file in the state folder holding the runs that wait on the user.
+const WAITING_FILE: &str = "continuing.json";
 
 impl Unsure {
     /// Whether nothing of it is undone yet, so that it can still be
     /// claimed.
     fn whole(&self) -> bool {
         self.placed.is_some() && self.laid.as_ref().is_some_and(Laid::whole)
+    }
+
+    /// Why it waits, as the card and a second continue say it.
+    fn reason(&self) -> &'static str {
+        if self.busy {
+            "It is being claimed or undone."
+        } else if self.whole() {
+            "It is waiting on its last try: claim it again, or undo it."
+        } else {
+            "Its undo stopped partway: undo it again, or keep it as it is."
+        }
+    }
+
+    fn waiting(&self, reason: String) -> Waiting {
+        Waiting {
+            reason,
+            checkout: self.continued.checkout.clone(),
+            kept: self.continued.kept.clone(),
+            whole: self.whole(),
+        }
+    }
+
+    fn outcome(&self, reason: String) -> ContinueOutcome {
+        let Waiting {
+            reason,
+            checkout,
+            kept,
+            whole,
+        } = self.waiting(reason);
+        ContinueOutcome::Unsure {
+            reason,
+            checkout,
+            kept,
+            whole,
+        }
     }
 }
 
@@ -782,6 +864,7 @@ impl Inner {
             lines,
             can_continue,
             warned,
+            unsure: self.waiting_on(token),
         };
         Ok(Read {
             checks,
@@ -814,19 +897,8 @@ impl Inner {
     ) -> Result<ContinueOutcome, String> {
         // A run left unsure holds the only record of what it changed here;
         // another run would lay and place over it.
-        if let Some(unsure) = self.slot().unsure.get(&choice.token) {
-            let reason = if unsure.busy {
-                "It is being claimed or undone."
-            } else if unsure.whole() {
-                "It is waiting on its last try: claim it again, or undo it."
-            } else {
-                "Its undo stopped partway: undo it again."
-            };
-            return Ok(ContinueOutcome::Unsure {
-                reason: reason.into(),
-                checkout: unsure.continued.checkout.clone(),
-                kept: unsure.continued.kept.clone(),
-            });
+        if let Some(unsure) = self.waiting_slot().unsure.get(&choice.token) {
+            return Ok(unsure.outcome(unsure.reason().into()));
         }
         let read = self.read_checks(
             &choice.token,
@@ -904,11 +976,7 @@ impl Inner {
                 left: undo(unsure),
             },
             Err(reason) => {
-                let outcome = ContinueOutcome::Unsure {
-                    reason,
-                    checkout: unsure.continued.checkout.clone(),
-                    kept: unsure.continued.kept.clone(),
-                };
+                let outcome = unsure.outcome(reason);
                 self.settle_unsure(token, Some(unsure));
                 outcome
             }
@@ -928,10 +996,65 @@ impl Inner {
         Ok(self.settle_left(token, unsure, left))
     }
 
+    /// Lets go of a run whose claim could not be read. The conversation
+    /// and the work stay as they are; a placing still held is kept, as one
+    /// resumed is.
+    pub(super) fn continue_forget(&self, token: &str) -> Result<(), String> {
+        let unsure = self.take_unsure(token)?;
+        if let Some((_, placed)) = &unsure.placed {
+            let ctx = CarryCtx {
+                account_dir: &unsure.account_dir,
+                state_dir: &crate::home::dir(&self.home),
+                vars: &crate::env::environment().vars,
+            };
+            if let Err(error) = ctx.discard_receipt(placed) {
+                self.settle_unsure(token, Some(unsure));
+                return Err(error.to_string());
+            }
+        }
+        self.settle_unsure(token, None);
+        Ok(())
+    }
+
+    /// The slot, with the runs that wait on the user read from the state
+    /// folder the first time.
+    fn waiting_slot(&self) -> std::sync::MutexGuard<'_, super::Slot> {
+        let mut slot = self.slot();
+        if !slot.unsure_read {
+            slot.unsure_read = true;
+            let path = crate::home::dir(&self.home).join(WAITING_FILE);
+            if let Ok(bytes) = std::fs::read(path) {
+                slot.unsure = serde_json::from_slice(&bytes).unwrap_or_default();
+            }
+        }
+        slot
+    }
+
+    /// Writes the runs that wait on the user to the state folder, or
+    /// removes the file when none waits.
+    fn write_waiting(&self, slot: &super::Slot) {
+        let path = crate::home::dir(&self.home).join(WAITING_FILE);
+        if slot.unsure.is_empty() {
+            let _ = std::fs::remove_file(path);
+            return;
+        }
+        if let Ok(text) = serde_json::to_string(&slot.unsure) {
+            let _ = crate::hook::write_whole(&path, &text);
+        }
+    }
+
+    /// The run waiting on `token`, as the card shows it.
+    fn waiting_on(&self, token: &str) -> Option<Waiting> {
+        self.waiting_slot()
+            .unsure
+            .get(token)
+            .map(|unsure| unsure.waiting(unsure.reason().into()))
+    }
+
     /// Marks the run waiting on `token` busy and answers it; refuses when
     /// none waits or another claim or undo of it is under way.
     fn take_unsure(&self, token: &str) -> Result<Unsure, String> {
-        let mut slot = self.slot();
+        let mut slot = self.waiting_slot();
         match slot.unsure.get_mut(token) {
             None => Err("Nothing waits on that session's home".into()),
             Some(unsure) if unsure.busy => {
@@ -947,7 +1070,7 @@ impl Inner {
     /// Ends a claim or undo of the run waiting on `token`: it waits again
     /// as `unsure` says, or is done with when `None`.
     fn settle_unsure(&self, token: &str, unsure: Option<Unsure>) {
-        let mut slot = self.slot();
+        let mut slot = self.waiting_slot();
         match unsure {
             Some(unsure) => {
                 slot.unsure.insert(
@@ -962,6 +1085,7 @@ impl Inner {
                 slot.unsure.remove(token);
             }
         }
+        self.write_waiting(&slot);
     }
 
     /// Ends an undo of the run waiting on `token`: it waits again while
@@ -1110,22 +1234,18 @@ impl Run<'_> {
                 let (Some(laid), Some(placed)) = (self.laid.take(), self.placed.take()) else {
                     return Err("A run with no work laid cannot be unsure of its home".into());
                 };
-                let outcome = ContinueOutcome::Unsure {
-                    reason,
-                    checkout: continued.checkout.clone(),
-                    kept: continued.kept.clone(),
+                let unsure = Unsure {
+                    account_dir: self.account_dir.clone(),
+                    home,
+                    laid: Some(laid),
+                    placed: Some(placed),
+                    continued,
+                    busy: false,
                 };
-                self.inner.slot().unsure.insert(
-                    self.token.clone(),
-                    Unsure {
-                        account_dir: self.account_dir.clone(),
-                        home,
-                        laid: Some(laid),
-                        placed: Some(placed),
-                        continued,
-                        busy: false,
-                    },
-                );
+                let outcome = unsure.outcome(reason);
+                let mut slot = self.inner.waiting_slot();
+                slot.unsure.insert(self.token.clone(), unsure);
+                self.inner.write_waiting(&slot);
                 Ok(outcome)
             }
             Err(stop) => {

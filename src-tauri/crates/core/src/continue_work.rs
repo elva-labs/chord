@@ -60,7 +60,7 @@ impl std::fmt::Display for WorkError {
 }
 
 /// The commits a snapshot holds, taken in.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Work {
     /// The branch tip, none on a branch with no commit.
     pub head: Option<String>,
@@ -81,7 +81,7 @@ pub enum Destination {
 }
 
 /// What becomes of the session's branch here.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", tag = "how")]
 pub enum Reuse {
     /// No branch of that name is here; it is made.
@@ -98,7 +98,7 @@ pub enum Reuse {
 }
 
 /// Where and onto what branch the work would go, as read now.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Plan {
     pub into: Destination,
@@ -797,8 +797,9 @@ pub fn plan(
     })
 }
 
-/// What was done laying work, for undoing it.
-#[derive(Debug, Clone)]
+/// What was done laying work, for undoing it. It is written down while
+/// a run waits on the user, so that undoing it outlives a restart.
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Laid {
     pub plan: Plan,
     /// The folder the work is in.
@@ -813,6 +814,7 @@ pub struct Laid {
     to_tree: Option<String>,
     kept_commit: Option<String>,
     head_was: Option<HeadWas>,
+    #[serde(with = "index_bytes")]
     index_was: Option<Option<Vec<u8>>>,
     index_path: Option<PathBuf>,
     branch_moved: bool,
@@ -829,10 +831,39 @@ impl Laid {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 enum HeadWas {
     Branch(String),
     Detached(String),
+}
+
+/// The index a checkout held, written as base64 text: `null` when there
+/// is nothing to put back, `[null]` when the checkout had no index.
+mod index_bytes {
+    use base64::engine::general_purpose::STANDARD;
+    use base64::Engine as _;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<S: Serializer>(
+        index: &Option<Option<Vec<u8>>>,
+        out: S,
+    ) -> Result<S::Ok, S::Error> {
+        index
+            .as_ref()
+            .map(|held| [held.as_ref().map(|bytes| STANDARD.encode(bytes))])
+            .serialize(out)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        from: D,
+    ) -> Result<Option<Option<Vec<u8>>>, D::Error> {
+        let text = Option::<[Option<String>; 1]>::deserialize(from)?;
+        text.map(|[held]| {
+            held.map(|text| STANDARD.decode(text).map_err(serde::de::Error::custom))
+                .transpose()
+        })
+        .transpose()
+    }
 }
 
 /// The name of a branch keeping a checkout's own changes.

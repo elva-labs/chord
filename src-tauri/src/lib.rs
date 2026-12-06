@@ -2935,6 +2935,14 @@ async fn account_continue_undo(
     blocking(move || core.account()?.continue_undo(&token)).await
 }
 
+/// Lets go of the run of the session `token` whose claim could not be
+/// read, keeping the conversation and the work as they are.
+#[tauri::command]
+async fn account_continue_forget(core: State<'_, Arc<Core>>, token: String) -> Result<(), String> {
+    let core = Arc::clone(&core);
+    blocking(move || core.account()?.continue_forget(&token)).await
+}
+
 #[tauri::command]
 async fn account_choose(
     core: State<'_, Arc<Core>>,
@@ -3748,6 +3756,7 @@ pub fn run() {
             account_continue_cancel,
             account_continue_claim,
             account_continue_undo,
+            account_continue_forget,
             account_choose,
             account_approve,
             account_decline,

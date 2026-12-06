@@ -818,6 +818,75 @@ fn an_undo_that_stops_keeps_the_run_waiting_until_undo_finishes() {
 }
 
 #[test]
+fn a_run_kept_as_it_is_after_its_undo_stopped_lets_continue_run_again() {
+    let two = Two::new("continue-unsure-forget");
+    two.publish(true);
+    let outcome = two.go_with_the_claim_lost();
+    assert!(
+        matches!(outcome, ContinueOutcome::Unsure { whole: true, .. }),
+        "{outcome:?}"
+    );
+    two.server.state().offline = false;
+    std::fs::write(two.repo.join("src/feature.rs"), "edited since\n").unwrap();
+    assert!(two.here.continue_undo(TOKEN).unwrap().is_some());
+    let waiting = two.checks(None).unsure.expect("still waits");
+    assert!(!waiting.whole);
+    assert!(
+        waiting.reason.contains("keep it as it is"),
+        "{}",
+        waiting.reason
+    );
+
+    // The user keeps the laid work: every undo now stops on it.
+    git(&two.repo, &["commit", "-qam", "keep it"]);
+    let kept = git(&two.repo, &["rev-parse", "HEAD"]);
+    assert!(two.here.continue_undo(TOKEN).unwrap().is_some());
+
+    two.here.continue_forget(TOKEN).unwrap();
+    assert!(two.here.inner().slot().unsure.is_empty());
+    assert!(two.checks(None).unsure.is_none());
+    assert_eq!(git(&two.repo, &["rev-parse", "HEAD"]), kept);
+    assert!(two.here.continue_forget(TOKEN).is_err());
+
+    let (again, told) = two.go(None);
+    assert!(matches!(again, ContinueOutcome::Continued(_)), "{again:?}");
+    assert!(!told.is_empty());
+}
+
+#[test]
+fn a_run_left_unsure_outlives_a_restart() {
+    let two = Two::new("continue-unsure-restart");
+    two.publish(true);
+    let outcome = two.go_with_the_claim_lost();
+    assert!(
+        matches!(outcome, ContinueOutcome::Unsure { .. }),
+        "{outcome:?}"
+    );
+    two.server.state().offline = false;
+    {
+        let mut slot = two.here.inner().slot();
+        slot.unsure.clear();
+        slot.unsure_read = false;
+    }
+    let waiting = two.checks(None).unsure.expect("read back");
+    assert!(waiting.whole);
+    assert_eq!(
+        dunce::canonicalize(&waiting.checkout).unwrap(),
+        dunce::canonicalize(&two.repo).unwrap()
+    );
+
+    assert_eq!(two.here.continue_undo(TOKEN).unwrap(), None);
+    assert_eq!(two.carrier.unplaced.load(Ordering::SeqCst), 1);
+    assert_eq!(git(&two.repo, &["branch", "--show-current"]), "main");
+    assert!(!two.repo.join("src/feature.rs").exists());
+    {
+        let mut slot = two.here.inner().slot();
+        slot.unsure_read = false;
+    }
+    assert!(two.checks(None).unsure.is_none());
+}
+
+#[test]
 fn an_unplace_that_fails_keeps_the_run_waiting_with_only_the_conversation() {
     let two = Two::new("continue-unsure-unplace-fails");
     two.publish(true);
@@ -1170,10 +1239,11 @@ fn checks_and_outcomes_reach_the_window_in_its_own_names() {
         reason: "offline".into(),
         checkout: "/c".into(),
         kept: None,
+        whole: true,
     };
     assert_eq!(
         serde_json::to_value(&unsure).unwrap(),
-        json!({ "outcome": "unsure", "reason": "offline", "checkout": "/c", "kept": null })
+        json!({ "outcome": "unsure", "reason": "offline", "checkout": "/c", "kept": null, "whole": true })
     );
     let choice: ContinueChoice = serde_json::from_value(
         json!({ "token": TOKEN, "folders": [], "into": "worktree", "account": null }),

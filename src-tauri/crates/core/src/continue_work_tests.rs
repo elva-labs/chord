@@ -718,3 +718,13 @@ fn names_kept_branches_plainly_and_in_utc() {
     );
     assert_eq!(plain("Studio MacBook"), "studio-macbook");
 }
+
+#[test]
+fn the_index_a_checkout_held_is_written_down_and_read_back_as_it_was() {
+    #[derive(serde::Serialize, serde::Deserialize, PartialEq, Debug)]
+    struct Held(#[serde(with = "super::index_bytes")] Option<Option<Vec<u8>>>);
+    for held in [None, Some(None), Some(Some(vec![0, 1, 2, 255]))] {
+        let text = serde_json::to_string(&Held(held.clone())).unwrap();
+        assert_eq!(serde_json::from_str::<Held>(&text).unwrap(), Held(held));
+    }
+}
