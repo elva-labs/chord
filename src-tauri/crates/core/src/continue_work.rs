@@ -818,6 +818,15 @@ pub struct Laid {
     branch_moved: bool,
     files_laid: bool,
     worktree_made: bool,
+    /// An undo of it has run, whole or in part.
+    undoing: bool,
+}
+
+impl Laid {
+    /// Whether no undo of it has run, so that the work is as laid.
+    pub fn whole(&self) -> bool {
+        !self.undoing
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -889,6 +898,7 @@ pub fn lay(
         branch_moved: false,
         files_laid: false,
         worktree_made: false,
+        undoing: false,
     };
     let done = match plan.into {
         Destination::Checkout => lay_checkout(&git, &mut laid, kept),
@@ -896,7 +906,7 @@ pub fn lay(
     };
     match done {
         Ok(()) => Ok(laid),
-        Err(error) => match undo_with(&git, &laid) {
+        Err(error) => match undo_with(&git, &mut laid) {
             Ok(()) => Err(error),
             Err(left) => Err(WorkError::Git(format!("{error}; and undoing it: {left}"))),
         },
@@ -1262,26 +1272,40 @@ fn lay_worktree(git: &Git, laid: &mut Laid) -> Result<(), WorkError> {
     Ok(())
 }
 
-/// Undoes what [`lay`] did.
-pub fn undo(laid: &Laid) -> Result<(), WorkError> {
+/// Undoes what [`lay`] did. Each step that goes through is cleared from
+/// `laid`, so that when undo stops, `laid` holds only what is still to
+/// undo and trying again does only that.
+pub fn undo(laid: &mut Laid) -> Result<(), WorkError> {
     let git = Git::new()?;
     undo_with(&git, laid)
 }
 
-fn undo_with(git: &Git, laid: &Laid) -> Result<(), WorkError> {
+fn undo_with(git: &Git, laid: &mut Laid) -> Result<(), WorkError> {
+    laid.undoing = true;
     let mut left = Vec::new();
     if laid.worktree_made {
         let path = laid.dir.to_string_lossy().to_string();
-        if let Err(error) = git.run(
+        let removed = git.run(
             &laid.repo,
             &["worktree", "remove", "--force", "--force", "--", &path],
-        ) {
-            left.push(format!("the worktree at {path} ({error})"));
+        );
+        match removed {
+            Ok(_) => laid.worktree_made = false,
+            // Removed by hand since: only git's record of it is left.
+            Err(_) if !laid.dir.exists() => {
+                let _ = git.run(&laid.repo, &["worktree", "prune"]);
+                laid.worktree_made = false;
+            }
+            Err(error) => left.push(format!("the worktree at {path} ({error})")),
         }
     } else if laid.plan.into == Destination::Checkout {
-        let dir = &laid.dir;
+        let dir = laid.dir.clone();
+        let dir = &dir;
         let mut tree_back = true;
-        let lock = laid.index_path.as_deref().map(IndexLock::take);
+        let lock = (laid.files_laid || laid.index_was.is_some())
+            .then_some(laid.index_path.as_deref())
+            .flatten()
+            .map(IndexLock::take);
         if laid.files_laid {
             if let (Some(from), Some(to), Some(index)) =
                 (&laid.from_tree, &laid.to_tree, &laid.index_path)
@@ -1303,6 +1327,7 @@ fn undo_with(git: &Git, laid: &Laid) -> Result<(), WorkError> {
                 })
                 .is_ok();
             }
+            laid.files_laid = !tree_back;
         }
         if !tree_back {
             // With the files where the work put them, the index, HEAD and
@@ -1343,41 +1368,56 @@ fn undo_with(git: &Git, laid: &Laid) -> Result<(), WorkError> {
             };
             if put.is_err() {
                 left.push("the index".into());
+            } else {
+                laid.index_was = None;
             }
+        } else {
+            laid.index_was = None;
         }
-        match &laid.head_was {
-            Some(HeadWas::Branch(name)) => {
-                if git.run(dir, &["symbolic-ref", "HEAD", name]).is_err() {
-                    left.push("HEAD".into());
-                }
-            }
-            Some(HeadWas::Detached(oid))
-                if git
-                    .run(dir, &["update-ref", "--no-deref", "HEAD", oid])
-                    .is_err() =>
-            {
-                left.push("HEAD".into());
-            }
-            Some(HeadWas::Detached(_)) => {}
-            None => {}
+        let head_back = match &laid.head_was {
+            Some(HeadWas::Branch(name)) => git.run(dir, &["symbolic-ref", "HEAD", name]).is_ok(),
+            Some(HeadWas::Detached(oid)) => git
+                .run(dir, &["update-ref", "--no-deref", "HEAD", oid])
+                .is_ok(),
+            None => true,
+        };
+        if head_back {
+            laid.head_was = None;
+        } else {
+            left.push("HEAD".into());
         }
         if let (Some(name), Some(commit)) = (&laid.kept, &laid.kept_commit) {
+            // The checkout's own changes are back in it; a kept branch the
+            // user has moved since is theirs and stays.
             let _ = git.run(
                 dir,
                 &["update-ref", "-d", &format!("refs/heads/{name}"), commit],
             );
+            laid.kept_commit = None;
         }
     }
     if laid.branch_moved {
         if let (Some(branch), Some(head)) = (&laid.plan.branch, &laid.work.head) {
             let full = format!("refs/heads/{branch}");
-            let back = match &laid.plan.reuse {
-                Reuse::Forward { from } => git.run(&laid.repo, &["update-ref", &full, from, head]),
-                _ => git.run(&laid.repo, &["update-ref", "-d", &full, head]),
+            // A session branch gone, or no longer at the head laid, has
+            // been changed by the user since, and is theirs.
+            let back = match commit_of(git, &laid.repo, &full) {
+                Some(at) if &at == head => match &laid.plan.reuse {
+                    Reuse::Forward { from } => {
+                        git.run(&laid.repo, &["update-ref", &full, from, head])
+                    }
+                    _ => git.run(&laid.repo, &["update-ref", "-d", &full, head]),
+                }
+                .is_ok(),
+                _ => true,
             };
-            if back.is_err() {
+            if back {
+                laid.branch_moved = false;
+            } else {
                 left.push(format!("the branch {branch}"));
             }
+        } else {
+            laid.branch_moved = false;
         }
     }
     if left.is_empty() {
@@ -1386,6 +1426,7 @@ fn undo_with(git: &Git, laid: &Laid) -> Result<(), WorkError> {
         let kept = laid
             .kept
             .as_deref()
+            .filter(|_| laid.kept_commit.is_some())
             .map(|name| format!("; this checkout's own changes are on {name}"))
             .unwrap_or_default();
         Err(WorkError::Git(format!(

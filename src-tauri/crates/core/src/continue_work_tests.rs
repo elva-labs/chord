@@ -141,7 +141,7 @@ fn lays_the_work_into_a_clean_checkout_as_it_was_there_and_undoes_it() {
     assert!(!plan.changes_here);
     assert_eq!(plan.branch.as_deref(), Some("storage-meter"));
 
-    let laid = lay(&two.here, &plan, &work, &no_kept).unwrap();
+    let mut laid = lay(&two.here, &plan, &work, &no_kept).unwrap();
     assert!(laid.kept.is_none());
     assert_eq!(
         git(&two.here, &["symbolic-ref", "HEAD"]),
@@ -156,7 +156,7 @@ fn lays_the_work_into_a_clean_checkout_as_it_was_there_and_undoes_it() {
     assert_eq!(read(&two.here, "notes.md"), "new\n");
     assert!(!two.here.join("gone.txt").exists());
 
-    undo(&laid).unwrap();
+    undo(&mut laid).unwrap();
     assert_eq!(git(&two.here, &["symbolic-ref", "HEAD"]), "refs/heads/main");
     assert_eq!(status(&two.here), "");
     assert_eq!(read(&two.here, "gone.txt"), "to remove\n");
@@ -184,7 +184,7 @@ fn keeps_the_checkouts_own_changes_on_a_branch_and_puts_them_back_on_undo() {
     )
     .unwrap();
     assert!(plan.changes_here);
-    let laid = lay(&two.here, &plan, &work, &|branch| {
+    let mut laid = lay(&two.here, &plan, &work, &|branch| {
         kept_name(branch, "Studio MacBook", 1_764_316_800_000)
     })
     .unwrap();
@@ -205,7 +205,7 @@ fn keeps_the_checkouts_own_changes_on_a_branch_and_puts_them_back_on_undo() {
     assert_eq!(read(&two.here, "README.md"), "hello there\n");
     assert!(!two.here.join("local.txt").exists());
 
-    undo(&laid).unwrap();
+    undo(&mut laid).unwrap();
     assert_eq!(status(&two.here), before);
     assert_eq!(git(&two.here, &["diff", "--cached"]), staged_before);
     assert_eq!(read(&two.here, "README.md"), "mine, staged, then more\n");
@@ -226,7 +226,7 @@ fn lays_the_work_into_a_new_worktree_named_for_the_branch() {
     )
     .unwrap();
     assert!(plan.dir.ends_with(".claude/worktrees/storage-meter"));
-    let laid = lay(&two.here, &plan, &work, &no_kept).unwrap();
+    let mut laid = lay(&two.here, &plan, &work, &no_kept).unwrap();
     assert_eq!(status(&laid.dir), status(&two.there));
     assert_eq!(read(&laid.dir, "keep.txt"), "staged then changed\n");
     assert_eq!(
@@ -236,7 +236,7 @@ fn lays_the_work_into_a_new_worktree_named_for_the_branch() {
     assert_eq!(git(&two.here, &["symbolic-ref", "HEAD"]), "refs/heads/main");
     assert_eq!(status(&two.here), "?? .claude/worktrees/storage-meter/");
 
-    undo(&laid).unwrap();
+    undo(&mut laid).unwrap();
     assert!(!laid.dir.exists());
     assert!(git(&two.here, &["branch", "--list", "storage-meter"]).is_empty());
 }
@@ -267,13 +267,13 @@ fn a_branch_here_with_other_commits_is_left_and_the_work_lands_beside_it() {
         }
     );
     assert_eq!(plan.branch.as_deref(), Some("storage-meter-mac-mini"));
-    let laid = lay(&two.here, &plan, &work, &no_kept).unwrap();
+    let mut laid = lay(&two.here, &plan, &work, &no_kept).unwrap();
     assert_eq!(git(&two.here, &["rev-parse", "storage-meter"]), mine);
     assert_eq!(
         git(&two.here, &["symbolic-ref", "HEAD"]),
         "refs/heads/storage-meter-mac-mini"
     );
-    undo(&laid).unwrap();
+    undo(&mut laid).unwrap();
     assert_eq!(git(&two.here, &["rev-parse", "storage-meter"]), mine);
 }
 
@@ -292,12 +292,12 @@ fn a_branch_here_behind_is_moved_forward_and_back_on_undo() {
     )
     .unwrap();
     assert_eq!(plan.reuse, Reuse::Forward { from: main.clone() });
-    let laid = lay(&two.here, &plan, &work, &no_kept).unwrap();
+    let mut laid = lay(&two.here, &plan, &work, &no_kept).unwrap();
     assert_eq!(
         Some(git(&two.here, &["rev-parse", "storage-meter"])),
         work.head
     );
-    undo(&laid).unwrap();
+    undo(&mut laid).unwrap();
     assert_eq!(git(&two.here, &["rev-parse", "storage-meter"]), main);
 }
 
@@ -386,11 +386,11 @@ fn undo_leaves_a_file_this_checkout_ignores_though_the_work_does_not() {
     )
     .unwrap();
     assert!(!plan.changes_here);
-    let laid = lay(&two.here, &plan, &work, &no_kept).unwrap();
+    let mut laid = lay(&two.here, &plan, &work, &no_kept).unwrap();
     assert!(!two.here.join(".gitignore").exists());
     assert_eq!(read(&two.here, ".env"), "SECRET=mine\n");
 
-    undo(&laid).unwrap();
+    undo(&mut laid).unwrap();
     assert_eq!(read(&two.here, ".env"), "SECRET=mine\n");
     assert_eq!(read(&two.here, ".gitignore"), ".env\n");
     assert_eq!(status(&two.here), "");
@@ -408,9 +408,9 @@ fn undo_leaves_a_file_changed_since_laying_and_says_so() {
         "Mac mini",
     )
     .unwrap();
-    let laid = lay(&two.here, &plan, &work, &no_kept).unwrap();
+    let mut laid = lay(&two.here, &plan, &work, &no_kept).unwrap();
     fs::write(two.here.join("notes.md"), "written after laying\n").unwrap();
-    let Err(WorkError::Git(said)) = undo(&laid) else {
+    let Err(WorkError::Git(said)) = undo(&mut laid) else {
         panic!("undo put the files back over a change");
     };
     assert!(said.contains("left laid"), "{said}");
@@ -426,10 +426,85 @@ fn undo_leaves_a_file_changed_since_laying_and_says_so() {
         git(&two.there, &["diff", "--cached"])
     );
     fs::write(two.here.join("notes.md"), "new\n").unwrap();
-    undo(&laid).unwrap();
+    undo(&mut laid).unwrap();
     assert_eq!(git(&two.here, &["symbolic-ref", "HEAD"]), "refs/heads/main");
     assert_eq!(status(&two.here), "");
     assert!(git(&two.here, &["branch", "--list", "storage-meter"]).is_empty());
+}
+
+#[test]
+fn a_retried_undo_does_only_what_is_left_and_leaves_the_users_later_work() {
+    let two = two("undo-retried");
+    let work = taken(&two);
+    let plan = plan(
+        &two.here,
+        Destination::Checkout,
+        Some("storage-meter"),
+        work.head.as_deref(),
+        "Mac mini",
+    )
+    .unwrap();
+    let mut laid = lay(&two.here, &plan, &work, &no_kept).unwrap();
+    // Another git holds the session branch's lock: undo stops at the
+    // branch, with the files, index and HEAD already back.
+    let ref_lock = two.here.join(".git/refs/heads/storage-meter.lock");
+    fs::write(&ref_lock, "").unwrap();
+    let Err(WorkError::Git(said)) = undo(&mut laid) else {
+        panic!("undo went past a locked branch");
+    };
+    assert!(said.contains("the branch storage-meter"), "{said}");
+    assert_eq!(git(&two.here, &["symbolic-ref", "HEAD"]), "refs/heads/main");
+    assert_eq!(status(&two.here), "");
+
+    // The user goes on working before trying again.
+    git(&two.here, &["switch", "-c", "mine"]);
+    fs::write(two.here.join("mine.txt"), "mine\n").unwrap();
+    git(&two.here, &["add", "mine.txt"]);
+    let index = fs::read(two.here.join(".git/index")).unwrap();
+    fs::remove_file(&ref_lock).unwrap();
+
+    undo(&mut laid).unwrap();
+    assert_eq!(git(&two.here, &["symbolic-ref", "HEAD"]), "refs/heads/mine");
+    assert_eq!(fs::read(two.here.join(".git/index")).unwrap(), index);
+    assert_eq!(status(&two.here), "A  mine.txt");
+    assert!(git(&two.here, &["branch", "--list", "storage-meter"]).is_empty());
+}
+
+#[test]
+fn undo_leaves_a_session_branch_the_user_moved_or_removed_since() {
+    for removed in [false, true] {
+        let two = two(if removed {
+            "undo-branch-gone"
+        } else {
+            "undo-branch-moved"
+        });
+        let work = taken(&two);
+        let plan = plan(
+            &two.here,
+            Destination::Worktree,
+            Some("storage-meter"),
+            work.head.as_deref(),
+            "Mac mini",
+        )
+        .unwrap();
+        let mut laid = lay(&two.here, &plan, &work, &no_kept).unwrap();
+        // The worktree goes by hand too, leaving only git's record of it.
+        fs::remove_dir_all(&laid.dir).unwrap();
+        if removed {
+            git(&two.here, &["update-ref", "-d", "refs/heads/storage-meter"]);
+        } else {
+            git(
+                &two.here,
+                &["update-ref", "refs/heads/storage-meter", "main"],
+            );
+        }
+        undo(&mut laid).unwrap();
+        assert!(!git(&two.here, &["worktree", "list"]).contains("storage-meter"));
+        assert_eq!(
+            git(&two.here, &["branch", "--list", "storage-meter"]).is_empty(),
+            removed
+        );
+    }
 }
 
 #[test]
@@ -499,9 +574,9 @@ fn another_gits_index_lock_stops_laying_and_is_left_alone() {
     assert!(two.here.join(".git/index.lock").exists());
     fs::remove_file(two.here.join(".git/index.lock")).unwrap();
 
-    let laid = lay(&two.here, &plan, &work, &no_kept).unwrap();
+    let mut laid = lay(&two.here, &plan, &work, &no_kept).unwrap();
     assert!(!two.here.join(".git/index.lock").exists());
-    undo(&laid).unwrap();
+    undo(&mut laid).unwrap();
     assert!(!two.here.join(".git/index.lock").exists());
     assert_eq!(status(&two.here), "");
 }

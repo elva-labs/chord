@@ -76,6 +76,7 @@ struct Carrier {
     description: Description,
     placed: PathBuf,
     fail: AtomicBool,
+    fail_unplace: AtomicBool,
     unplaced: AtomicU64,
     target: Mutex<Option<Target>>,
 }
@@ -134,6 +135,9 @@ impl Carry for Carrier {
         })
     }
     fn unplace(&self, _: &CarryCtx, _: &Receipt) -> Result<(), CarryError> {
+        if self.fail_unplace.load(Ordering::SeqCst) {
+            return Err(CarryError::Failed("busy".into()));
+        }
         self.unplaced.fetch_add(1, Ordering::SeqCst);
         let _ = fs::remove_dir_all(&self.placed);
         Ok(())
@@ -241,6 +245,7 @@ impl Two {
             },
             placed: home.join("placed"),
             fail: AtomicBool::new(false),
+            fail_unplace: AtomicBool::new(false),
             unplaced: AtomicU64::new(0),
             target: Mutex::new(None),
         });
@@ -809,6 +814,37 @@ fn an_undo_that_stops_keeps_the_run_waiting_until_undo_finishes() {
     assert_eq!(two.carrier.unplaced.load(Ordering::SeqCst), 1);
     assert_eq!(git(&two.repo, &["branch", "--show-current"]), "main");
     assert!(!two.repo.join("src/feature.rs").exists());
+    assert!(two.here.inner().slot().unsure.is_empty());
+}
+
+#[test]
+fn an_unplace_that_fails_keeps_the_run_waiting_with_only_the_conversation() {
+    let two = Two::new("continue-unsure-unplace-fails");
+    two.publish(true);
+    let outcome = two.go_with_the_claim_lost();
+    assert!(
+        matches!(outcome, ContinueOutcome::Unsure { .. }),
+        "{outcome:?}"
+    );
+    two.server.state().offline = false;
+    two.carrier.fail_unplace.store(true, Ordering::SeqCst);
+    let left = two.here.continue_undo(TOKEN).unwrap().expect("undo stops");
+    assert!(left.contains("the conversation"), "{left}");
+    assert!(left.contains("tried again"), "{left}");
+    // The work is back; only the conversation waits.
+    assert_eq!(git(&two.repo, &["branch", "--show-current"]), "main");
+    assert!(!two.repo.join("src/feature.rs").exists());
+    let (second, told) = two.go(None);
+    assert!(
+        matches!(second, ContinueOutcome::Unsure { .. }),
+        "{second:?}"
+    );
+    assert!(told.is_empty(), "{told:?}");
+    assert!(two.here.continue_claim(TOKEN).is_err());
+
+    two.carrier.fail_unplace.store(false, Ordering::SeqCst);
+    assert_eq!(two.here.continue_undo(TOKEN).unwrap(), None);
+    assert_eq!(two.carrier.unplaced.load(Ordering::SeqCst), 1);
     assert!(two.here.inner().slot().unsure.is_empty());
 }
 

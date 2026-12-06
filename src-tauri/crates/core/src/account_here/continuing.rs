@@ -349,17 +349,27 @@ impl super::AccountHere {
 }
 
 /// A run whose claim of the home could not be read, kept until the user
-/// claims again or the undo of its work finishes.
+/// claims again or its undo finishes.
 #[derive(Debug, Clone)]
 pub(super) struct Unsure {
     account_dir: PathBuf,
     home: Id,
-    laid: Laid,
+    /// What of the work is still laid; `None` once an undo took it all
+    /// out.
+    laid: Option<Laid>,
     /// The conversation placed; `None` once an undo took it out.
     placed: Option<(String, Placed)>,
     continued: Box<Continued>,
     /// A claim or undo of it is under way.
     busy: bool,
+}
+
+impl Unsure {
+    /// Whether nothing of it is undone yet, so that it can still be
+    /// claimed.
+    fn whole(&self) -> bool {
+        self.placed.is_some() && self.laid.as_ref().is_some_and(Laid::whole)
+    }
 }
 
 /// What an undo could not take back.
@@ -805,10 +815,12 @@ impl Inner {
         // A run left unsure holds the only record of what it changed here;
         // another run would lay and place over it.
         if let Some(unsure) = self.slot().unsure.get(&choice.token) {
-            let reason = match (unsure.busy, &unsure.placed) {
-                (true, _) => "It is being claimed or undone.",
-                (false, Some(_)) => "It is waiting on its last try: claim it again, or undo it.",
-                (false, None) => "Its undo stopped partway: undo it again.",
+            let reason = if unsure.busy {
+                "It is being claimed or undone."
+            } else if unsure.whole() {
+                "It is waiting on its last try: claim it again, or undo it."
+            } else {
+                "Its undo stopped partway: undo it again."
             };
             return Ok(ContinueOutcome::Unsure {
                 reason: reason.into(),
@@ -858,9 +870,9 @@ impl Inner {
     /// Claims the home again for a run whose claim could not be read.
     pub(super) fn continue_claim(&self, token: &str) -> Result<ContinueOutcome, String> {
         let unsure = self.take_unsure(token)?;
-        let Some(placed) = unsure.placed.clone() else {
+        let (Some(placed), true) = (unsure.placed.clone(), unsure.whole()) else {
             self.settle_unsure(token, Some(unsure));
-            return Err("Its conversation is already taken out: undo it again".into());
+            return Err("Its undo stopped partway: undo it again".into());
         };
         let claim = self.engine_now().and_then(|engine| {
             engine
@@ -871,7 +883,7 @@ impl Inner {
             let left = self.undo_run(
                 &unsure.account_dir,
                 unsure.placed.clone(),
-                Some(unsure.laid.clone()),
+                unsure.laid.clone(),
             );
             self.settle_left(token, unsure, left)
         };
@@ -911,7 +923,7 @@ impl Inner {
         let left = self.undo_run(
             &unsure.account_dir,
             unsure.placed.clone(),
-            Some(unsure.laid.clone()),
+            unsure.laid.clone(),
         );
         Ok(self.settle_left(token, unsure, left))
     }
@@ -955,8 +967,8 @@ impl Inner {
     /// Ends an undo of the run waiting on `token`: it waits again while
     /// its work is still laid, with the conversation as the undo left it.
     fn settle_left(&self, token: &str, unsure: Unsure, left: Left) -> Option<String> {
-        let waits = left.laid.map(|laid| Unsure {
-            laid,
+        let waits = (left.laid.is_some() || left.placed.is_some()).then_some(Unsure {
+            laid: left.laid,
             placed: left.placed,
             ..unsure
         });
@@ -1016,8 +1028,8 @@ impl Inner {
                 }
             }
         }
-        if let Some(laid) = laid {
-            if let Err(error) = continue_work::undo(&laid) {
+        if let Some(mut laid) = laid {
+            if let Err(error) = continue_work::undo(&mut laid) {
                 left.push(error.to_string());
                 laid_left = Some(laid);
             }
@@ -1108,7 +1120,7 @@ impl Run<'_> {
                     Unsure {
                         account_dir: self.account_dir.clone(),
                         home,
-                        laid,
+                        laid: Some(laid),
                         placed: Some(placed),
                         continued,
                         busy: false,
