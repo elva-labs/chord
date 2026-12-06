@@ -147,19 +147,22 @@ pub fn find(own: &[Agent], title: &str) -> Option<Agent> {
     }) {
         return Some(agent.clone());
     }
-    SHIPPED.iter().find(|shipped| same(shipped.title)).map(|s| Agent {
-        shipped: None,
-        title: s.title.into(),
-        description: s.description.into(),
-        model: Some(AgentModel {
-            harness: s.harness.into(),
-            model: s.model.into(),
+    SHIPPED
+        .iter()
+        .find(|shipped| same(shipped.title))
+        .map(|s| Agent {
+            shipped: None,
+            title: s.title.into(),
+            description: s.description.into(),
+            model: Some(AgentModel {
+                harness: s.harness.into(),
+                model: s.model.into(),
+                later: Map::new(),
+            }),
+            effort: Some(s.effort.into()),
+            reads_only: s.reads_only,
             later: Map::new(),
-        }),
-        effort: Some(s.effort.into()),
-        reads_only: s.reads_only,
-        later: Map::new(),
-    })
+        })
 }
 
 /// Whether the agent the start tool names by `title` only reads: one of

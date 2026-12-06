@@ -658,7 +658,8 @@ fn trim_team(team: &mut Team) {
 pub fn read_stored(text: &str, own_agents: impl FnOnce() -> Vec<Agent>) -> Result<Team, String> {
     let mut team: Team =
         serde_json::from_str(text).map_err(|e| format!("the run's team could not be read: {e}"))?;
-    let needs_carry = team.build.is_none() && team.later.get("startOnly") != Some(&Value::Bool(false));
+    let needs_carry =
+        team.build.is_none() && team.later.get("startOnly") != Some(&Value::Bool(false));
     let own = if needs_carry {
         own_agents()
     } else {
@@ -1392,10 +1393,10 @@ mod tests {
         assert!(with(|v| v[2]["lead"] = json!({ "agent": "Researcher" })).is_ok());
         // Lead models follow the same rules as member models.
         assert!(with(|v| v[0]["lead"] = json!({ "agent": " " })).is_err());
-        assert!(with(
-            |v| v[0]["lead"] = json!({ "models": [{ "harness": "gpt", "model": "x" }] })
-        )
-        .is_err());
+        assert!(
+            with(|v| v[0]["lead"] = json!({ "models": [{ "harness": "gpt", "model": "x" }] }))
+                .is_err()
+        );
         assert!(with(|v| v[0]["lead"] = json!({ "models": [
             { "harness": "claude-code", "model": "opus" },
             { "harness": "claude-code", "model": "opus" }
