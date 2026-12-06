@@ -1,8 +1,10 @@
 <script lang="ts">
   /**
    * The Agents tab of the settings. Over the agents, the teams in use, each
-   * with how many gates and agents it has, ending in a row that makes a new
-   * one; a team opens in place of the lists to edit.
+   * with who plans, who builds and how many approve, and the model its lead
+   * starts on where it names one, ending in a row that makes a new one; a
+   * team opens in place of the lists to edit. With no teams in use, the
+   * teams Chord ships are offered to add, then a blank one.
    *
    * The agents Chord ships and the user's
    * own stand in one list, each with its first line and a lock where it
@@ -24,7 +26,10 @@
   import ConfirmStrip from "$lib/components/ConfirmStrip.svelte";
   import UnreadEntries from "$lib/components/UnreadEntries.svelte";
   import TeamEditor from "$lib/components/TeamEditor.svelte";
-  import { loadTeams, teams, teamSummary } from "$lib/teams.svelte";
+  import InfoTip from "$lib/components/InfoTip.svelte";
+  import type { Team } from "$lib/core";
+  import { loadTeams, refuses, saveTeam, teams, teamSummary } from "$lib/teams.svelte";
+  import { STARTERS } from "$lib/teamStarters";
   import {
     type Agent,
     agentByKey,
@@ -149,6 +154,33 @@
   function openTeam(name: string | null) {
     lastTeam = name;
     void show({ kind: "team", editing: name });
+  }
+
+  /** Why the starter last added was not kept, while it matters. */
+  let starterRefused = $state<string | null>(null);
+
+  /** Whether a starter is being added, so a second press waits on it. */
+  let adding = false;
+
+  /** Adds one of the starters as it ships, marked in the list. */
+  async function addStarter(starter: Team) {
+    if (adding) return;
+    adding = true;
+    starterRefused = null;
+    const said = await saveTeam(JSON.parse(JSON.stringify(starter)) as Team, null).finally(() => (adding = false));
+    if (refuses(said)) {
+      starterRefused = said.find((problem) => !problem.quiet)?.text ?? null;
+      return;
+    }
+    lastTeam = starter.name;
+    await tick();
+    section.querySelector<HTMLElement>(`[data-testid="team-row"][data-team="${CSS.escape(starter.name)}"]`)?.focus();
+  }
+
+  /** The model a team starts its lead on, where it names one. */
+  function leadModel(team: Team): string {
+    const first = team.lead?.models?.[0];
+    return first === undefined ? "" : modelLabel(first.harness, first.model);
   }
 
   /** Back from a team to the lists, the team kept marked. */
@@ -302,7 +334,13 @@
 
 <section class="agents" data-testid="settings-agents" bind:this={section}>
   {#if view.kind === "list"}
-    <h3>Teams</h3>
+    <h3>
+      Teams{#if teams.inUse.length === 0}<InfoTip
+          text="A team takes your message through a plan, a build and approvals, so you only answer when one of them needs you."
+          size={13}
+          testid="team-about"
+        />{/if}
+    </h3>
     <div class="alist" data-testid="team-list">
       {#each teams.inUse as team (team.name)}
         <button
@@ -318,19 +356,36 @@
             <b class="t1">{team.name}</b>
             <span class="t2">{teamSummary(team)}</span>
           </span>
-          <span></span>
+          <span class="dfl" data-testid="team-row-model">{leadModel(team)}</span>
         </button>
       {/each}
+      {#if teams.inUse.length === 0}
+        {#each STARTERS as starter (starter.name)}
+          <button
+            type="button"
+            class="arow new"
+            onclick={() => addStarter(starter)}
+            aria-label="Add {starter.name}: {teamSummary(starter)}"
+            data-testid="team-starter"
+            data-team={starter.name}
+          >
+            <span class="av" aria-hidden="true"><Icon name="plus" size={13} /></span>
+            <span class="txt">
+              <b class="t1">{starter.name}</b>
+              <span class="t2">{teamSummary(starter)}</span>
+            </span>
+            <span class="use" aria-hidden="true">Add</span>
+          </button>
+        {/each}
+      {/if}
       <button type="button" class="arow dim" onclick={() => openTeam(null)} data-testid="team-new">
         <span class="av" aria-hidden="true"><Icon name="plus" size={13} /></span>
-        <span class="txt"><b class="t1">New team</b></span>
+        <span class="txt"><b class="t1">{teams.inUse.length === 0 ? "Blank team" : "New team"}</b></span>
         <span></span>
       </button>
     </div>
-    {#if teams.inUse.length === 0}
-      <p class="note teams-none" data-testid="team-none">
-        A team is the agents a lead may call and the gates their work passes.
-      </p>
+    {#if starterRefused !== null}
+      <p class="error" role="alert" data-testid="team-starter-refused">{starterRefused}</p>
     {/if}
     <UnreadEntries field="teams" />
     {#if teams.refused !== null}
@@ -643,7 +698,25 @@
   }
 
   .dfl {
+    font-size: 12px;
     color: var(--ink-3);
+    white-space: nowrap;
+  }
+
+  h3 :global(.info-btn) {
+    margin-left: 6px;
+  }
+
+  .arow.new .av {
+    background: none;
+    box-shadow: inset 0 0 0 1px var(--rule-strong, var(--rule));
+    color: var(--ink-3);
+  }
+
+  .use {
+    font-size: 12px;
+    color: var(--accent);
+    white-space: nowrap;
   }
 
   .lock {
@@ -870,14 +943,6 @@
     font-size: 12.5px;
     line-height: 1.5;
     color: var(--ink-3);
-  }
-
-  /* A note on the section, under its card. */
-  .teams-none {
-    margin: -5px 2px 0;
-    font-size: 12px;
-    line-height: 1.45;
-    color: var(--ground-quiet);
   }
 
   .note code {

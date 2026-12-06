@@ -26,6 +26,9 @@ export interface Choice {
   off?: boolean;
   /** It only reads: a lock stands at the end of its name. */
   lock?: boolean;
+  /** A few words at the end of its name's line, ahead of the lock where
+      there is one. */
+  end?: string;
   /** An icon ahead of its name. */
   icon?: string;
   /** A rule is drawn above it, setting it apart from the choices before. */

@@ -241,11 +241,16 @@
     }}
     data-testid={optionTestid}
   >
-    <span class="name" class:marked={choice.icon !== undefined || choice.lock}
-      >{#if choice.icon !== undefined}<Icon name={choice.icon} size={13} />{/if}<Plain text={choice.name} />{#if choice.lock}<span
-          class="lock"
-          title="Reads only"
-          data-testid="{optionTestid}-lock"><Icon name="lock" size={11} /></span
+    <span class="name" class:marked={choice.icon !== undefined || choice.lock || choice.end !== undefined}
+      >{#if choice.icon !== undefined}<Icon name={choice.icon} size={13} />{/if}{#if choice.end !== undefined}<span class="nm"><Plain text={choice.name} /></span>{:else}<Plain
+          text={choice.name}
+        />{/if}{#if choice.end !== undefined || choice.lock}<span
+          class="end"
+          >{#if choice.end !== undefined}<span class="end-t" data-testid="{optionTestid}-end">{choice.end}</span>{/if}{#if choice.lock}<span
+              class="lock"
+              title="Reads only"
+              data-testid="{optionTestid}-lock"><Icon name="lock" size={11} /></span
+            >{/if}</span
         >{/if}</span
     >
     {#if choice.about}<span class="about"><Plain text={choice.about} /></span>{/if}
@@ -291,7 +296,7 @@
     {/each}
   {/if}
   {#if note !== null}
-    <p class="menu-note">{note}</p>
+    <p class="menu-note" data-testid="{testid}-note">{note}</p>
   {/if}
 </div>
 
@@ -399,10 +404,48 @@
     gap: 6px;
   }
 
+  /* A name with words at its end keeps to one line, the menu widening
+     for it as far as it may. Past that the name is cut short, and the
+     words at the end too where they take more than 60% of the row. */
+  .menu:has(.nm) {
+    width: max-content;
+  }
+
+  .name:has(.nm) {
+    overflow: hidden;
+  }
+
+  .nm {
+    flex: 0 1 auto;
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .end {
+    display: flex;
+    flex: none;
+    max-width: 60%;
+    align-items: center;
+    gap: 4px;
+    margin-left: auto;
+    padding-left: 10px;
+    font-size: calc(var(--meta-size) - 0.5px);
+    font-weight: 400;
+    color: var(--ink-3);
+  }
+
+  .end-t {
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
   .lock {
     display: flex;
-    margin-left: auto;
-    color: var(--ink-3);
+    flex: none;
   }
 
   .menu:focus {
