@@ -1,8 +1,9 @@
 <script lang="ts">
-  import { onDestroy } from "svelte";
+  import { onDestroy, untrack } from "svelte";
   import {
     MOST_STYLE_KIB,
     PART_NAMES,
+    accountProjectRows,
     cancelSignIn,
     cardLine,
     chordAccount,
@@ -13,15 +14,20 @@
     newerParts,
     openJoining,
     openSetUp,
+    projectIdentityWhyCopy,
     removeMachine,
     said,
     setPart,
+    setProjectSync,
     signIn,
     signOut,
     updateChord,
   } from "$lib/chordAccount.svelte";
+  import { refreshProject, workspace } from "$lib/workspace.svelte";
   import { core, type AccountMachine, type AccountSyncPart } from "$lib/core";
+  import Icon from "$lib/components/conversation/Icon.svelte";
   import Switch from "./Switch.svelte";
+  import InfoTip from "./InfoTip.svelte";
   import AccountGlyph from "./AccountGlyph.svelte";
   import AccountPicture from "./AccountPicture.svelte";
   import AccountWaitingList from "./AccountWaitingList.svelte";
@@ -51,11 +57,15 @@
    * that fails says so beside what started it.
    */
 
-  const PARTS: { part: AccountSyncPart; line: string }[] = [
-    { part: "look", line: "Theme, palette, fonts and background" },
+  const PARTS: { part: AccountSyncPart; tip: string }[] = [
+    { part: "look", tip: "Theme, palette, fonts and background" },
     {
       part: "agentsAndPreferences",
-      line: "Agents, teams, workflows and settings. What changes an agent waits for your yes on each machine.",
+      tip: "Agents, teams, workflows and settings. What changes an agent waits for your yes on each machine.",
+    },
+    {
+      part: "sessions",
+      tip: "Sessions, notes, conversations and work in progress for projects that sync. One switch for this machine.",
     },
   ];
 
@@ -70,8 +80,21 @@
   let newer = $derived(newerParts(overview));
   /** The machine whose removal is being asked about. */
   let removing = $state<string | null>(null);
+  /** Whether the "Projects that sync" fold is expanded. */
+  let projectsOpen = $state(false);
 
   let signedIn = $derived(overview.signedIn);
+  let keysHeld = $derived(overview.keys === "held");
+  let projectRows = $derived(accountProjectRows(workspace.open, overview));
+  let syncedProjectCount = $derived(projectRows.filter((row) => row.sync).length);
+  let sessionsReadOnly = $derived(newer.includes("sessions"));
+  let projectsDisabledReason = $derived(
+    sessionsReadOnly
+      ? "Update Chord to change which projects sync."
+      : !overview.switches.sessions
+        ? "Turn Sessions on above to change which projects sync."
+        : null,
+  );
   /** The parts a newer Chord saved are said on their rows, with the
       update, so the card does not say it again. */
   let saidOnRows = $derived(told.state === "update" && newer.length > 0 && overview.keys === "held");
@@ -84,6 +107,12 @@
   // The machines are read whenever the page shows a signed-in account.
   $effect(() => {
     if (signedIn) void loadMachines();
+  });
+  // Refresh open projects' git remote identities once when viewing sync settings.
+  $effect(() => {
+    if (!signedIn || !keysHeld) return;
+    const paths = untrack(() => workspace.open.map((project) => project.path));
+    for (const path of paths) void refreshProject(path);
   });
 
   // A question left open goes with the page.
@@ -319,20 +348,30 @@
   {#if overview.signedIn && overview.keys === "held"}
     <div class="s-grp" data-testid="chord-account-syncs">
       <div class="s-head">
-        <h3 class="s-title">What syncs</h3>
+        <span class="title-with-tip">
+          <h3 class="s-title">What syncs</h3>
+          <InfoTip
+            text="All of it is encrypted here before it leaves. Chord's server cannot read it."
+            label="About encryption"
+            testid="chord-account-locked-info"
+          />
+        </span>
         <span class="s-hint">To your other machines</span>
       </div>
       <div class="s-card">
-        {#each PARTS as { part, line } (part)}
+        {#each PARTS as { part, tip } (part)}
           {@const readOnly = newer.includes(part)}
           <div class="s-row top" data-testid="sync-part" data-part={part} data-read-only={readOnly ? "true" : null}>
             <span class="s-name">
               <span class="part" id="sync-part-{part}"
-                >{PART_NAMES[part]}{#if readOnly}<span class="tag" data-testid="sync-part-read-only"
+                >{PART_NAMES[part]}<InfoTip
+                  text={tip}
+                  label="About syncing {PART_NAMES[part]}"
+                  testid="sync-part-info-{part}"
+                />{#if readOnly}<span class="tag" data-testid="sync-part-read-only"
                     ><AccountGlyph name="lock" size={11} />Read only</span
                   >{/if}</span
               >
-              <small>{line}</small>
               {#if readOnly}
                 <small class="warn" data-testid="sync-part-newer"
                   >Saved by a newer Chord on another machine. Update this machine to change {part === "look"
@@ -361,13 +400,93 @@
             </div>
           </div>
         {/each}
+        <button
+          type="button"
+          class="s-row s-fold"
+          aria-expanded={projectsOpen}
+          onclick={() => (projectsOpen = !projectsOpen)}
+          data-testid="sync-projects-fold"
+        >
+          <span class="s-name">
+            <span class="s-chev" class:rot={projectsOpen} aria-hidden="true"><Icon name="chev" size={12} /></span>
+            <span>Projects that sync</span>
+          </span>
+          <span class="s-ctl">
+            <span class="s-value" data-testid="sync-projects-count"
+              >{projectRows.length === 0 ? "None" : `${syncedProjectCount} of ${projectRows.length}`}</span
+            >
+          </span>
+        </button>
+        {#if projectsOpen}
+          <div class="s-subs" data-testid="sync-projects-list">
+            {#if projectRows.length === 0}
+              <div class="s-row muted-row" data-testid="sync-projects-empty">
+                <span class="s-name"><small>Open a project with a git remote to sync it.</small></span>
+              </div>
+            {:else}
+              {#if projectsDisabledReason !== null}
+                <div class="s-row muted-row" data-testid="sync-projects-disabled-reason">
+                  <span class="s-name"
+                    ><small
+                      id="sync-projects-disabled-reason"
+                      class:warn={sessionsReadOnly}>{projectsDisabledReason}</small
+                    ></span
+                  >
+                </div>
+              {/if}
+              {#each projectRows as row, index (row.key)}
+                {@const hasRemote = row.identity !== null}
+                {@const disabled = !hasRemote || !overview.switches.sessions || sessionsReadOnly}
+                {@const whyCopy = hasRemote ? null : projectIdentityWhyCopy(row.identityWhy)}
+                {@const describedby = !hasRemote
+                  ? `sync-project-why-${index}`
+                  : projectsDisabledReason !== null
+                    ? "sync-projects-disabled-reason"
+                    : undefined}
+                <div
+                  class="s-row"
+                  data-testid="sync-project-row"
+                  data-project={row.display ?? row.name}
+                  data-synced={row.sync ? "true" : "false"}
+                  data-no-remote={hasRemote ? null : "true"}
+                >
+                  <span class="s-name proj" class:muted={!hasRemote}>
+                    <span id="sync-project-{index}">{row.name}</span>
+                    {#if row.sync && row.display !== null}
+                      <small data-testid="sync-project-sub">{row.display}</small>
+                    {:else if hasRemote}
+                      <small data-testid="sync-project-sub">Off</small>
+                    {:else if whyCopy !== null}
+                      <small id="sync-project-why-{index}" class="why-inline" data-testid="sync-project-sub"
+                        ><span>{whyCopy.line.replace(/\.$/, "")}</span><InfoTip
+                          text={whyCopy.tip}
+                          label="Why {row.name} cannot sync"
+                          size={13}
+                          testid="sync-project-why-info"
+                        /></small
+                      >
+                    {/if}
+                  </span>
+                  <div class="s-ctl">
+                    <Switch
+                      on={row.sync}
+                      onchange={(on) => {
+                        if (row.identity !== null) void setProjectSync(row.identity, row.name, on);
+                      }}
+                      {disabled}
+                      labelledby="sync-project-{index}"
+                      {describedby}
+                      testid="sync-project-switch"
+                    />
+                  </div>
+                </div>
+              {/each}
+            {/if}
+          </div>
+        {/if}
       </div>
       {#if switchError !== null}
         <p class="s-after bad" role="alert" data-testid="chord-account-switch-error">{switchError}</p>
-      {:else}
-        <p class="s-after" data-testid="chord-account-locked">
-          All of it is locked on this machine before it leaves. Chord's server cannot read it.
-        </p>
       {/if}
     </div>
   {/if}
@@ -695,7 +814,31 @@
   .machine-name {
     display: inline-flex;
     align-items: center;
-    gap: 8px;
+    gap: 5px;
+  }
+
+  .title-with-tip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .proj > span:first-child {
+    font-weight: 500;
+  }
+
+  .proj.muted > span:first-child {
+    color: var(--ink-3);
+  }
+
+  .why-inline {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .muted-row {
+    min-height: 36px;
   }
 
   .tag {

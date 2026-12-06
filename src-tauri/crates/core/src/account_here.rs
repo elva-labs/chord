@@ -336,12 +336,25 @@ pub struct OfferedPlugin {
     pub reference: Option<String>,
 }
 
+/// One project known to the account's sync state.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncedProjectView {
+    pub id: String,
+    pub identity: crate::project::ProjectIdentity,
+    pub display: String,
+    pub name: String,
+    pub sync: bool,
+    pub never: Vec<String>,
+}
+
 /// The machine's sync switches.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Switches {
     pub look: bool,
     pub agents_and_preferences: bool,
+    pub sessions: bool,
 }
 
 impl Default for Switches {
@@ -349,6 +362,7 @@ impl Default for Switches {
         Switches {
             look: true,
             agents_and_preferences: true,
+            sessions: true,
         }
     }
 }
@@ -414,6 +428,7 @@ pub struct Overview {
     /// Things kept here whose records are gone from the account.
     pub kept: Vec<KeptView>,
     pub offered_plugins: Vec<OfferedPlugin>,
+    pub projects: Vec<SyncedProjectView>,
     pub switches: Switches,
     /// The account was signed out everywhere, and who did it, while the
     /// machine has not signed in since.
@@ -461,6 +476,7 @@ impl Overview {
             met: Vec::new(),
             kept: Vec::new(),
             offered_plugins: Vec::new(),
+            projects: Vec::new(),
             switches: Switches::default(),
             signed_out_everywhere: None,
             pages: signin::configured_issuer(),
@@ -517,6 +533,7 @@ pub enum SignOut {
 pub enum SyncPart {
     Look,
     AgentsAndPreferences,
+    Sessions,
 }
 
 impl From<SyncPart> for Part {
@@ -524,6 +541,7 @@ impl From<SyncPart> for Part {
         match part {
             SyncPart::Look => Part::Look,
             SyncPart::AgentsAndPreferences => Part::AgentsAndPreferences,
+            SyncPart::Sessions => Part::Sessions,
         }
     }
 }
@@ -849,6 +867,17 @@ impl AccountHere {
     pub fn switch(&self, part: SyncPart, on: bool) -> Result<Overview, String> {
         self.inner
             .with_engine(|engine, now| engine.switch(part.into(), on, now).map(|_| ()))
+    }
+
+    /// Turns syncing on or off for the project identified by `identity`.
+    pub fn set_project_sync(
+        &self,
+        identity: &crate::project::ProjectIdentity,
+        name: &str,
+        on: bool,
+    ) -> Result<Overview, String> {
+        self.inner
+            .with_engine(|engine, now| engine.set_project_sync(identity, name, on, now).map(|_| ()))
     }
 
     /// Answers the joining choice: `side` for the single records, and
@@ -1686,6 +1715,7 @@ impl Inner {
             .map_or_else(Switches::default, |state| Switches {
                 look: state.switches.look,
                 agents_and_preferences: state.switches.agents_and_preferences,
+                sessions: state.switches.sessions,
             });
         let style_too_large = state.as_ref().is_some_and(|state| {
             state
@@ -1722,6 +1752,7 @@ impl Inner {
             met: Vec::new(),
             kept: Vec::new(),
             offered_plugins: Vec::new(),
+            projects: Vec::new(),
             switches,
             signed_out_everywhere,
             pages: signin::configured_issuer(),
@@ -1779,6 +1810,19 @@ impl Inner {
                     id: plugin.id,
                     location: plugin.location,
                     reference: plugin.reference,
+                })
+                .collect();
+            overview.projects = engine
+                .projects()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|project| SyncedProjectView {
+                    id: project.id,
+                    identity: project.identity,
+                    display: project.display,
+                    name: project.name,
+                    sync: project.sync,
+                    never: project.never,
                 })
                 .collect();
         }

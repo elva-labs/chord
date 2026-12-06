@@ -124,6 +124,40 @@ export function isOpen(path: string): boolean {
   return workspace.open.some((project) => project.path === path);
 }
 
+function sameIdentity(
+  a: ProjectInfo["identity"],
+  b: ProjectInfo["identity"],
+): boolean {
+  if (a == null && b == null) return true;
+  if (a == null || b == null) return false;
+  return a.remote === b.remote && (a.subpath ?? null) === (b.subpath ?? null);
+}
+
+/** Re-reads a project's metadata (including its git remote identity) from the
+    core and updates it in place when it is open and anything changed. */
+export async function refreshProject(path: string): Promise<void> {
+  if (!isOpen(path)) return;
+  try {
+    const info = await core().projectInfo(path);
+    const at = workspace.open.findIndex((project) => project.path === path);
+    if (at < 0) return;
+    const prev = workspace.open[at];
+    if (
+      prev.name === info.name &&
+      prev.repository === info.repository &&
+      prev.isGit === info.isGit &&
+      prev.branch === info.branch &&
+      sameIdentity(prev.identity, info.identity) &&
+      prev.identityWhy === info.identityWhy
+    ) {
+      return;
+    }
+    workspace.open[at] = info;
+  } catch {
+    // Non-fatal: keep the last known info.
+  }
+}
+
 /**
  * Opens a folder, or brings it forward if it is already open.
  *

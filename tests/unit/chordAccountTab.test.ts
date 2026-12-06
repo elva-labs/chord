@@ -6,7 +6,7 @@ import { SIGNED_OUT, type AccountMachine, type AccountOverview } from "$lib/core
 import { adoptOverview, askSignOut, chordAccount, reset, UPDATE_URL } from "$lib/chordAccount.svelte";
 import { closeSettings, settings } from "$lib/settings.svelte";
 import { reset as resetHook } from "$lib/hook.svelte";
-import { reset as resetWorkspace } from "$lib/workspace.svelte";
+import { reset as resetWorkspace, workspace } from "$lib/workspace.svelte";
 
 vi.mock("$lib/platform", () => ({ isMac: () => true, isWindows: () => false }));
 vi.mock("$lib/persist", () => ({ persist: () => {} }));
@@ -49,10 +49,39 @@ vi.mock("$lib/core", async (original) => ({
       fake.machines = fake.machines.filter((machine) => machine.id !== id);
       return fake.machines;
     },
-    accountSwitch: async (part: "look" | "agentsAndPreferences", on: boolean) => {
+    accountSwitch: async (part: "look" | "agentsAndPreferences" | "sessions", on: boolean) => {
       fake.calls.push(["switch", part, on]);
       return told({ ...chordAccount.overview, switches: { ...chordAccount.overview.switches, [part]: on } });
     },
+    accountProjectSync: async (
+      identity: { remote: string; subpath?: string | null },
+      name: string,
+      on: boolean,
+    ) => {
+      fake.calls.push(["projectSync", identity, name, on]);
+      const sameId = (
+        a: { remote: string; subpath?: string | null },
+        b: { remote: string; subpath?: string | null },
+      ) => a.remote === b.remote && (a.subpath ?? null) === (b.subpath ?? null);
+      const display = identity.subpath ? `${identity.remote} · ${identity.subpath}` : identity.remote;
+      const existing = chordAccount.overview.projects;
+      const has = existing.some((project) => sameId(project.identity, identity));
+      const next = has
+        ? existing.map((project) => (sameId(project.identity, identity) ? { ...project, sync: on } : project))
+        : on
+          ? [...existing, { id: `proj-${identity.remote}-${identity.subpath ?? ""}`, identity, display, name, sync: true, never: [] }]
+          : existing;
+      return told({ ...chordAccount.overview, projects: next });
+    },
+    projectInfo: async (path: string) =>
+      workspace.open.find((project) => project.path === path) ?? {
+        path,
+        name: path,
+        repository: path,
+        isGit: true,
+        identity: null,
+        identityWhy: "noRemote" as const,
+      },
     openUrl: async (url: string) => {
       fake.calls.push(["openUrl", url]);
     },
@@ -223,15 +252,22 @@ describe("the account card", () => {
 describe("what syncs", () => {
   const part = (name: string) => screen.getByTestId("chord-account-syncs").querySelector(`[data-part="${name}"]`)!;
 
-  it("has a switch for the look and for agents and preferences, and the word on encryption", async () => {
+  it("has switches for look, agents and preferences, and sessions, with info tips", async () => {
     adoptOverview(signedIn());
     render(ChordAccountTab);
     expect(screen.getAllByTestId("sync-part").map((row) => row.getAttribute("data-part"))).toEqual([
       "look",
       "agentsAndPreferences",
+      "sessions",
     ]);
-    expect(part("look")).toHaveTextContent("Theme, palette, fonts and background");
-    expect(screen.getByTestId("chord-account-locked")).toHaveTextContent("Chord's server cannot read it.");
+    await fireEvent.focus(screen.getByTestId("chord-account-locked-info"));
+    expect(screen.getByRole("tooltip")).toHaveTextContent("Chord's server cannot read it.");
+    await fireEvent.blur(screen.getByTestId("chord-account-locked-info"));
+
+    await fireEvent.focus(screen.getByTestId("sync-part-info-look"));
+    expect(screen.getByRole("tooltip")).toHaveTextContent("Theme, palette, fonts and background");
+    await fireEvent.blur(screen.getByTestId("sync-part-info-look"));
+
     await fireEvent.click(within(part("look") as HTMLElement).getByTestId("sync-part-switch"));
     expect(fake.calls).toEqual([["switch", "look", false]]);
     await waitFor(() =>
@@ -240,6 +276,141 @@ describe("what syncs", () => {
         "false",
       ),
     );
+  });
+
+  it("folds Projects that sync, toggles a project switch, and disables projects with no remote", async () => {
+    const chordId = { remote: "github.com/elva-labs/chord" };
+    const taxId = { remote: "github.com/acme/tax-returns" };
+    const portalId = { remote: "github.com/acme/client-portal", subpath: "apps/web" };
+    workspace.open = [
+      {
+        path: "/code/chord",
+        name: "chord",
+        repository: "/code/chord",
+        isGit: true,
+        identity: chordId,
+        identityWhy: null,
+      },
+      {
+        path: "/code/tax-returns",
+        name: "tax-returns",
+        repository: "/code/tax-returns",
+        isGit: true,
+        identity: taxId,
+        identityWhy: null,
+      },
+      {
+        path: "/code/scratch",
+        name: "scratch",
+        repository: null,
+        isGit: false,
+        identity: null,
+        identityWhy: "noRemote",
+      },
+    ];
+    adoptOverview(
+      signedIn({
+        projects: [
+          { id: "id-chord", identity: chordId, display: "github.com/elva-labs/chord", name: "chord", sync: true, never: [] },
+          { id: "id-portal", identity: portalId, display: "github.com/acme/client-portal · apps/web", name: "client-portal", sync: true, never: [] },
+        ],
+      }),
+    );
+    render(ChordAccountTab);
+    expect(screen.getByTestId("sync-projects-count")).toHaveTextContent("2 of 4");
+    expect(screen.queryByTestId("sync-projects-list")).toBeNull();
+
+    await fireEvent.click(screen.getByTestId("sync-projects-fold"));
+    expect(screen.queryByTestId("sync-projects-disabled-reason")).toBeNull();
+    const rows = screen.getAllByTestId("sync-project-row");
+    expect(rows).toHaveLength(4);
+    expect(rows[0]).toHaveTextContent("chord");
+    expect(rows[0]).toHaveTextContent("github.com/elva-labs/chord");
+    expect(within(rows[0]).getByTestId("sync-project-switch")).toHaveAttribute("aria-checked", "true");
+
+    expect(rows[1]).toHaveTextContent("tax-returns");
+    expect(rows[1]).toHaveTextContent("Off");
+    expect(within(rows[1]).getByTestId("sync-project-switch")).toHaveAttribute("aria-checked", "false");
+
+    expect(rows[2]).toHaveTextContent("scratch");
+    expect(rows[2]).toHaveTextContent("Add a git remote to sync");
+    const scratchSwitch = within(rows[2]).getByTestId("sync-project-switch");
+    expect(scratchSwitch).toBeDisabled();
+    const scratchDescribedBy = scratchSwitch.getAttribute("aria-describedby");
+    expect(scratchDescribedBy).toBeTruthy();
+    expect(document.getElementById(scratchDescribedBy!)).toHaveTextContent("Add a git remote to sync");
+    const whyInfo = within(rows[2]).getByTestId("sync-project-why-info");
+    await fireEvent.focus(whyInfo);
+    expect(screen.getByRole("tooltip")).toHaveTextContent("A remote lets your machines match this project.");
+    await fireEvent.blur(whyInfo);
+
+    // Account-only subfolder project from another machine shows its display form.
+    expect(rows[3]).toHaveTextContent("client-portal");
+    expect(rows[3]).toHaveTextContent("github.com/acme/client-portal · apps/web");
+
+    // Switching tax-returns on calls accountProjectSync and updates the count.
+    await fireEvent.click(within(rows[1]).getByTestId("sync-project-switch"));
+    expect(fake.calls).toEqual([["projectSync", taxId, "tax-returns", true]]);
+    await waitFor(() => expect(screen.getByTestId("sync-projects-count")).toHaveTextContent("3 of 4"));
+  });
+
+  it("explains why project switches are disabled when Sessions is off or read-only, linked by aria-describedby", async () => {
+    const chordId = { remote: "github.com/elva-labs/chord" };
+    workspace.open = [
+      {
+        path: "/code/chord",
+        name: "chord",
+        repository: "/code/chord",
+        isGit: true,
+        identity: chordId,
+        identityWhy: null,
+      },
+      {
+        path: "/code/scratch",
+        name: "scratch",
+        repository: null,
+        isGit: false,
+        identity: null,
+        identityWhy: "noRemote",
+      },
+    ];
+    adoptOverview(
+      signedIn({
+        switches: { look: true, agentsAndPreferences: true, sessions: false },
+        projects: [{ id: "id-chord", identity: chordId, display: "github.com/elva-labs/chord", name: "chord", sync: true, never: [] }],
+      }),
+    );
+    const view = render(ChordAccountTab);
+    await fireEvent.click(screen.getByTestId("sync-projects-fold"));
+    const offReason = screen.getByTestId("sync-projects-disabled-reason");
+    expect(offReason).toHaveTextContent("Turn Sessions on above to change which projects sync.");
+    const rows = screen.getAllByTestId("sync-project-row");
+    const chordSwitch = within(rows[0]).getByTestId("sync-project-switch");
+    expect(chordSwitch).toBeDisabled();
+    expect(chordSwitch).toHaveAttribute("aria-describedby", "sync-projects-disabled-reason");
+    expect(document.getElementById("sync-projects-disabled-reason")).toHaveTextContent(
+      "Turn Sessions on above to change which projects sync.",
+    );
+    // The no-remote row still points at its own no-remote explanation.
+    const scratchSwitch = within(rows[1]).getByTestId("sync-project-switch");
+    expect(scratchSwitch).toBeDisabled();
+    expect(scratchSwitch.getAttribute("aria-describedby")).not.toBe("sync-projects-disabled-reason");
+
+    // Newer Sessions schema: shows the update explanation and associates it.
+    view.unmount();
+    adoptOverview(
+      signedIn({
+        newerKinds: ["project"],
+        projects: [{ id: "id-chord", identity: chordId, display: "github.com/elva-labs/chord", name: "chord", sync: true, never: [] }],
+      }),
+    );
+    render(ChordAccountTab);
+    await fireEvent.click(screen.getByTestId("sync-projects-fold"));
+    const updateReason = screen.getByTestId("sync-projects-disabled-reason");
+    expect(updateReason).toHaveTextContent("Update Chord to change which projects sync.");
+    const updatedSwitch = within(screen.getAllByTestId("sync-project-row")[0]).getByTestId("sync-project-switch");
+    expect(updatedSwitch).toBeDisabled();
+    expect(updatedSwitch).toHaveAttribute("aria-describedby", "sync-projects-disabled-reason");
   });
 
   it("reads a part a newer Chord saved only, and offers the update", async () => {

@@ -40,8 +40,11 @@ use sha2::{Digest, Sha256};
 
 use super::body::Body;
 use super::kinds::{Kind, Shape, MAIN};
+use crate::account_crypto::key::AccountKey;
 use crate::account_crypto::keyring::EpochKeys;
 use crate::account_crypto::wire::Id;
+use crate::account_crypto::ProjectIdKey;
+use crate::project::ProjectIdentity;
 use crate::settings::{self, Settings};
 
 /// A record's fields as this machine holds them.
@@ -81,24 +84,64 @@ pub struct Here {
     pub plugins: Option<Vec<Plugin>>,
 }
 
+/// A synced project record, read from its mirror.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectRecord {
+    /// The record id, a keyed hash of `identity`.
+    pub id: String,
+    /// The structured normalised remote and optional subfolder path.
+    pub identity: ProjectIdentity,
+    /// The human-readable display form shown in Settings.
+    pub display: String,
+    /// The project name shown when the project was switched on.
+    pub name: String,
+    /// Whether the project syncs across machines.
+    pub sync: bool,
+    /// Name patterns this project never carries in its work snapshot.
+    pub never: Vec<String>,
+}
+
 /// Draws named records' ids.
 pub struct Ids {
     key: [u8; 32],
+    project: Option<ProjectIdKey>,
 }
 
 impl Ids {
-    /// None when `keys` do not hold epoch 1, which every id is drawn from.
+    /// None when `keys` do not hold epoch 1, which every settings-named id is
+    /// drawn from.
     pub fn new(keys: &EpochKeys, account: &Id) -> Option<Self> {
         let first = keys.iter().find(|key| key.epoch() == 1)?;
         let mut key = [0u8; 32];
         Hkdf::<Sha256>::new(Some(account.as_bytes()), first.as_bytes())
             .expand(ID_INFO, &mut key)
             .expect("32 bytes is a valid HKDF-SHA256 length");
-        Some(Ids { key })
+        Some(Ids { key, project: None })
+    }
+
+    /// Named ids together with the project id key derived from `account_key`.
+    pub fn with_account_key(
+        keys: &EpochKeys,
+        account_key: &AccountKey,
+        account: &Id,
+    ) -> Option<Self> {
+        let mut ids = Self::new(keys, account)?;
+        ids.project = Some(account_key.project_id_key(account));
+        Some(ids)
+    }
+
+    /// The `project` record id for a structured project identity, derived from
+    /// the account key over a length-delimited encoding of its parts.
+    pub fn project_id(&self, identity: &ProjectIdentity) -> String {
+        self.project
+            .as_ref()
+            .expect("project ids require the account key")
+            .id(identity)
     }
 
     /// The record id of the thing of `kind` called `name`.
     pub fn id(&self, kind: &Kind, name: &str) -> String {
+        debug_assert_ne!(kind.shape, Shape::Project);
         let name = same_name(kind, name);
         let mut info = Vec::with_capacity(ID_INFO.len() + kind.kind.len() + name.len() + 8);
         info.extend_from_slice(ID_INFO);
@@ -125,7 +168,7 @@ impl Drop for Ids {
 /// settings tell apart draw two ids.
 pub fn same_name(kind: &Kind, name: &str) -> String {
     match kind.shape {
-        Shape::Theme => name.to_string(),
+        Shape::Theme | Shape::Project => name.to_string(),
         _ => name.trim().to_ascii_lowercase(),
     }
 }
@@ -135,6 +178,7 @@ pub fn name_field(kind: &Kind) -> Option<&'static str> {
     match kind.shape {
         Shape::Theme | Shape::Style | Shape::Team | Shape::Workflow => Some("name"),
         Shape::Agent => Some("title"),
+        Shape::Project => Some("identity"),
         _ => None,
     }
 }
@@ -150,6 +194,7 @@ pub fn owns(kind: &Kind, field: &str) -> bool {
         Shape::Agent => field != "shipped",
         Shape::Team => true,
         Shape::Workflow => matches!(field, "name" | "orchestrator" | "steps" | "startOnly"),
+        Shape::Project => matches!(field, "identity" | "name" | "sync" | "never"),
     }
 }
 
@@ -233,8 +278,53 @@ pub fn items(kind: &Kind, here: &Here, ids: &Ids) -> Option<BTreeMap<String, Fie
                 named(keys_of(serde_json::to_value(workflow).unwrap_or_default()));
             }
         }
+        Shape::Project => return None,
     }
     Some(items)
+}
+
+/// Whether a `project` record body carries a valid structured identity whose
+/// keyed hash matches `id`.
+pub fn valid_project_body(id: &str, body: &Body, ids: &Ids) -> bool {
+    let Some(entry) = body.fields.get("identity") else {
+        return false;
+    };
+    let Some(identity) = ProjectIdentity::from_value(&entry.value) else {
+        return false;
+    };
+    ids.project_id(&identity) == id
+}
+
+/// Reads a [`ProjectRecord`] from the winning fields of a `project` record.
+pub fn project_record(id: &str, item: &Fields) -> Option<ProjectRecord> {
+    let identity = ProjectIdentity::from_value(item.get("identity")?)?;
+    let display = identity.display();
+    let name = item
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| identity.default_name());
+    let sync = item.get("sync").and_then(Value::as_bool).unwrap_or(false);
+    let never = item
+        .get("never")
+        .and_then(Value::as_array)
+        .map(|list| {
+            list.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    Some(ProjectRecord {
+        id: id.to_string(),
+        identity,
+        display,
+        name,
+        sync,
+        never,
+    })
 }
 
 /// A plugin's value in the `plugins` record.
@@ -260,6 +350,12 @@ pub fn winning(kind: &Kind, id: &str, body: &Body, ids: &Ids) -> Option<Fields> 
         .filter(|(field, entry)| owns(kind, field) && !entry.value.is_null())
         .map(|(field, entry)| (field.clone(), entry.value.clone()))
         .collect();
+    if kind.shape == Shape::Project {
+        if !valid_project_body(id, body, ids) {
+            return None;
+        }
+        return Some(item);
+    }
     if kind.named() {
         let name = name_of(kind, &item)?;
         if ids.id(kind, &name) != id {
@@ -357,7 +453,7 @@ pub fn lay_checked(
         Ok(Some(Lay::Settings(change)))
     };
     match kind.shape {
-        Shape::Fields(_) => Ok(None),
+        Shape::Fields(_) | Shape::Project => Ok(None),
         Shape::Hooks => {
             let Some(everywhere) = item.and_then(|item| item.get("everywhere")) else {
                 return Ok(None);

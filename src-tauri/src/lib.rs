@@ -2683,6 +2683,17 @@ async fn account_switch(
 }
 
 #[tauri::command]
+async fn account_project_sync(
+    core: State<'_, Arc<Core>>,
+    identity: chord_core::project::ProjectIdentity,
+    name: String,
+    on: bool,
+) -> Result<Value, String> {
+    let core = Arc::clone(&core);
+    blocking(move || value(core.account()?.set_project_sync(&identity, &name, on)?)).await
+}
+
+#[tauri::command]
 async fn account_choose(
     core: State<'_, Arc<Core>>,
     side: chord_core::account_here::Side,
@@ -3471,6 +3482,7 @@ pub fn run() {
             account_machines,
             account_machine_remove,
             account_switch,
+            account_project_sync,
             account_choose,
             account_approve,
             account_decline,

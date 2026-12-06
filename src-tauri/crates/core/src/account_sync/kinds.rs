@@ -30,6 +30,9 @@ pub enum Part {
     /// `prefs`, `key-chords`, `plugins`, `hooks`, `project-hooks`, `agent`,
     /// `team` and `workflow`.
     AgentsAndPreferences,
+    /// `project` records and, for projects switched on, sessions, notes and
+    /// work in progress.
+    Sessions,
 }
 
 /// What a kind's records hold of the machine.
@@ -51,6 +54,8 @@ pub enum Shape {
     Team,
     /// A record per workflow.
     Workflow,
+    /// A record per synced project, keyed by its normalised remote identity.
+    Project,
 }
 
 /// A kind of record.
@@ -69,7 +74,12 @@ impl Kind {
     pub fn named(&self) -> bool {
         matches!(
             self.shape,
-            Shape::Theme | Shape::Style | Shape::Agent | Shape::Team | Shape::Workflow
+            Shape::Theme
+                | Shape::Style
+                | Shape::Agent
+                | Shape::Team
+                | Shape::Workflow
+                | Shape::Project
         )
     }
 
@@ -180,10 +190,17 @@ pub const WORKFLOW: Kind = Kind {
     approval: true,
 };
 
+pub const PROJECT: Kind = Kind {
+    kind: "project",
+    part: Part::Sessions,
+    shape: Shape::Project,
+    approval: false,
+};
+
 /// Every kind this build syncs. Themes come before the look, so a palette
 /// that names a theme finds it, and agents before teams and workflows.
-pub const KINDS: [Kind; 10] = [
-    THEME, STYLE, LOOK, KEY_CHORDS, PREFS, PLUGINS, HOOKS, AGENT, TEAM, WORKFLOW,
+pub const KINDS: [Kind; 11] = [
+    THEME, STYLE, LOOK, KEY_CHORDS, PREFS, PLUGINS, HOOKS, AGENT, TEAM, WORKFLOW, PROJECT,
 ];
 
 /// The kind called `kind`, when this build knows it.

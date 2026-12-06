@@ -478,6 +478,7 @@ impl Engine {
             match part {
                 Part::Look => state.switches.look = on,
                 Part::AgentsAndPreferences => state.switches.agents_and_preferences = on,
+                Part::Sessions => state.switches.sessions = on,
             }
             locked.save()?;
             if was == on || !on {

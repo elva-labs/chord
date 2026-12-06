@@ -102,6 +102,8 @@ pub struct Switches {
     pub look: bool,
     #[serde(default = "on")]
     pub agents_and_preferences: bool,
+    #[serde(default = "on", skip_serializing_if = "is_true")]
+    pub sessions: bool,
     #[serde(flatten)]
     pub rest: Map<String, Value>,
 }
@@ -111,6 +113,7 @@ impl Default for Switches {
         Switches {
             look: true,
             agents_and_preferences: true,
+            sessions: true,
             rest: Map::new(),
         }
     }
@@ -118,6 +121,10 @@ impl Default for Switches {
 
 fn on() -> bool {
     true
+}
+
+fn is_true(flag: &bool) -> bool {
+    *flag
 }
 
 fn is_zero(number: &u32) -> bool {

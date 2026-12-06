@@ -105,7 +105,7 @@ use serde_json::{Map, Value};
 use super::approval::{self, Gate};
 use super::body::{Body, Entry, Stamp};
 use super::clock::Clock;
-use super::items::{self, Fields, Here, Ids, Lay, Plugin};
+use super::items::{self, Fields, Here, Ids, Lay, Plugin, ProjectRecord};
 use super::kinds::{self, Kind, Part, Shape, KINDS, MAIN, SCHEMA};
 use super::run::stops;
 use super::state::{self, Folder, Mirror, Setup, State};
@@ -114,11 +114,13 @@ use crate::account_crypto;
 use crate::account_crypto::envelope::{
     open_record, open_tombstone, seal_record, seal_tombstone, RecordPlace,
 };
+use crate::account_crypto::key::AccountKey;
 use crate::account_crypto::keyring::EpochKeys;
 use crate::account_crypto::wire::{
     is_valid_record_id, Change, Id, PutRecord, Record, TOMBSTONE_BYTES,
 };
 use crate::account_store::{self, AccountStore};
+use crate::project::ProjectIdentity;
 use crate::settings::{self, Settings};
 
 /// How long after the last change to a record it is written.
@@ -485,6 +487,7 @@ pub(crate) fn switched_on(state: &State, part: Part) -> bool {
     match part {
         Part::Look => state.switches.look,
         Part::AgentsAndPreferences => state.switches.agents_and_preferences,
+        Part::Sessions => state.switches.sessions,
     }
 }
 
@@ -1069,18 +1072,23 @@ impl Engine {
         &self.store
     }
 
-    /// This machine's device id and the account's epoch keys, from the
-    /// keychain.
-    fn keys(&self) -> Result<(Id, EpochKeys), Error> {
+    /// This machine's device id, the account key and the account's epoch keys,
+    /// from the keychain.
+    fn credentials(&self) -> Result<(Id, AccountKey, EpochKeys), Error> {
         let record = self
             .store
             .account(&self.account)?
             .ok_or(Error::KeysNotHeld)?;
-        if record.key().is_none() {
-            return Err(Error::KeysNotHeld);
-        }
+        let account_key = record.key().ok_or(Error::KeysNotHeld)?.clone();
         let device = *record.device().ok_or(Error::KeysNotHeld)?;
         let keys = record.epoch_keys().ok_or(Error::KeysNotHeld)?.clone();
+        Ok((device, account_key, keys))
+    }
+
+    /// This machine's device id and the account's epoch keys, from the
+    /// keychain.
+    fn keys(&self) -> Result<(Id, EpochKeys), Error> {
+        let (device, _, keys) = self.credentials()?;
         Ok((device, keys))
     }
 
@@ -1090,8 +1098,174 @@ impl Engine {
 
     /// What named records' ids are drawn with.
     pub(super) fn ids(&self) -> Result<Ids, Error> {
-        let (_, keys) = self.keys()?;
-        Ids::new(&keys, &self.account).ok_or(Error::NoFirstKey)
+        let (_, account_key, keys) = self.credentials()?;
+        Ids::with_account_key(&keys, &account_key, &self.account).ok_or(Error::NoFirstKey)
+    }
+
+    /// The `project` record id for `identity`, derived from the account key.
+    pub fn project_id(&self, identity: &ProjectIdentity) -> Result<String, Error> {
+        Ok(self.ids()?.project_id(identity))
+    }
+
+    /// The live `project` records mirrored on this machine, sorted by name
+    /// then identity. Records whose identity does not hash to their id are
+    /// ignored.
+    pub fn projects(&self) -> Result<Vec<ProjectRecord>, Error> {
+        let state = self.folder.peek()?;
+        let ids = self.ids()?;
+        let mut projects: Vec<ProjectRecord> = state
+            .records
+            .get(kinds::PROJECT.kind)
+            .into_iter()
+            .flatten()
+            .filter(|(_, mirror)| !mirror.gone && !mirror.deleting && !mirror.held_newer())
+            .filter_map(|(id, mirror)| {
+                let item = items::winning(&kinds::PROJECT, id, &mirror.body, &ids)?;
+                items::project_record(id, &item)
+            })
+            .collect();
+        projects.sort_by(|a, b| {
+            a.name
+                .to_ascii_lowercase()
+                .cmp(&b.name.to_ascii_lowercase())
+                .then_with(|| a.identity.cmp(&b.identity))
+        });
+        Ok(projects)
+    }
+
+    /// Turns syncing on or off for the project identified by `identity`.
+    /// A record is created only once a project is switched on; turning off a
+    /// project that has no record does nothing and returns `Ok(None)`.
+    pub fn set_project_sync(
+        &self,
+        identity: &ProjectIdentity,
+        name: &str,
+        sync: bool,
+        now: u64,
+    ) -> Result<Option<ProjectRecord>, Error> {
+        if !identity.is_valid() {
+            return Err(Error::Settings("the project has no remote identity".into()));
+        }
+        let device = self.this_device()?;
+        let ids = self.ids()?;
+        let id = ids.project_id(identity);
+        let mut locked = self.folder.lock()?;
+        if held_newer(&locked.state, kinds::PROJECT.kind) {
+            return Err(Error::SchemaNewer(kinds::PROJECT.kind));
+        }
+        let has_live = locked
+            .state
+            .mirror(kinds::PROJECT.kind, &id)
+            .is_some_and(|mirror| !mirror.gone || !mirror.pending.is_empty());
+        if !sync && !has_live {
+            return Ok(None);
+        }
+        let display_name = {
+            let trimmed = name.trim();
+            if trimmed.is_empty() {
+                identity.default_name()
+            } else {
+                trimmed.to_string()
+            }
+        };
+        let identity_value = serde_json::to_value(identity).expect("ProjectIdentity serializes");
+        let State { clock, records, .. } = &mut locked.state;
+        let mirror = records
+            .entry(kinds::PROJECT.kind.to_string())
+            .or_default()
+            .entry(id.clone())
+            .or_default();
+        let need_identity =
+            mirror.body.fields.get("identity").map(|e| &e.value) != Some(&identity_value);
+        let need_name = !mirror.body.fields.contains_key("name");
+        let need_never = !mirror.body.fields.contains_key("never");
+        let need_sync = mirror.gone
+            || mirror
+                .body
+                .fields
+                .get("sync")
+                .and_then(|e| e.value.as_bool())
+                != Some(sync);
+        let mut stamped = false;
+        let mut stamp_field = |field: &str, value: Value| {
+            let stamp = clock.stamp_over(mirror.body.fields.get(field), now);
+            mirror.body.set(field, Entry::new(value, stamp, device));
+            mirror.pending.insert(field.to_string());
+            stamped = true;
+        };
+        if need_identity {
+            stamp_field("identity", identity_value);
+        }
+        if need_name {
+            stamp_field("name", Value::String(display_name));
+        }
+        if need_never {
+            stamp_field("never", Value::Array(Vec::new()));
+        }
+        if need_sync {
+            stamp_field("sync", Value::Bool(sync));
+        }
+        if stamped {
+            mirror.gone = false;
+            mirror.deleting = false;
+            mirror.too_large = false;
+            mirror.changed_at = now;
+            locked.save()?;
+        }
+        let record = locked
+            .state
+            .mirror(kinds::PROJECT.kind, &id)
+            .and_then(|mirror| items::winning(&kinds::PROJECT, &id, &mirror.body, &ids))
+            .and_then(|item| items::project_record(&id, &item));
+        Ok(record)
+    }
+
+    /// Updates the `never` patterns for an existing `project` record.
+    /// Returns `Ok(None)` when the project has no record yet.
+    pub fn set_project_never(
+        &self,
+        identity: &ProjectIdentity,
+        never: &[String],
+        now: u64,
+    ) -> Result<Option<ProjectRecord>, Error> {
+        if !identity.is_valid() {
+            return Ok(None);
+        }
+        let device = self.this_device()?;
+        let ids = self.ids()?;
+        let id = ids.project_id(identity);
+        let mut locked = self.folder.lock()?;
+        if held_newer(&locked.state, kinds::PROJECT.kind) {
+            return Err(Error::SchemaNewer(kinds::PROJECT.kind));
+        }
+        let has_live = locked
+            .state
+            .mirror(kinds::PROJECT.kind, &id)
+            .is_some_and(|mirror| !mirror.gone);
+        if !has_live {
+            return Ok(None);
+        }
+        let wanted = Value::Array(never.iter().map(|p| Value::String(p.clone())).collect());
+        let State { clock, records, .. } = &mut locked.state;
+        let mirror = records
+            .entry(kinds::PROJECT.kind.to_string())
+            .or_default()
+            .entry(id.clone())
+            .or_default();
+        if mirror.body.fields.get("never").map(|e| &e.value) != Some(&wanted) {
+            let stamp = clock.stamp_over(mirror.body.fields.get("never"), now);
+            mirror.body.set("never", Entry::new(wanted, stamp, device));
+            mirror.pending.insert("never".to_string());
+            mirror.too_large = false;
+            mirror.changed_at = now;
+            locked.save()?;
+        }
+        let record = locked
+            .state
+            .mirror(kinds::PROJECT.kind, &id)
+            .and_then(|mirror| items::winning(&kinds::PROJECT, &id, &mirror.body, &ids))
+            .and_then(|item| items::project_record(&id, &item));
+        Ok(record)
     }
 
     /// The record id of the thing of `kind` called `name`.
@@ -1714,6 +1888,28 @@ impl Engine {
         let Ok(body) = Body::read(&json) else {
             return skipped(Why::NotABody);
         };
+        if kind.shape == Shape::Project {
+            let ids = self.ids()?;
+            if !items::valid_project_body(&record.id, &body, &ids) {
+                if current {
+                    // Keep transport-version bookkeeping separate from
+                    // accepted content so a valid local write can advance past
+                    // a rejected server version without observing clocks or
+                    // merging any field.
+                    let mut locked = self.folder.lock()?;
+                    if let Some(mirror) = locked
+                        .state
+                        .records
+                        .get_mut(kind.kind)
+                        .and_then(|mirrors| mirrors.get_mut(&record.id))
+                    {
+                        mirror.version = record.version;
+                        locked.save()?;
+                    }
+                }
+                return skipped(Why::WrongId);
+            }
+        }
         match self.apply(kind, &record.id, at, Incoming::Body(&body), true, now)? {
             Some(applied) => Ok(Taken::Applied(applied)),
             None => skipped(Why::Older),
@@ -1840,6 +2036,25 @@ impl Engine {
         };
         let device = self.this_device()?;
         let ids = self.ids()?;
+        if kind.shape == Shape::Project {
+            if matches!(at, At::Kept) {
+                return Ok(Some(false));
+            }
+            let (saved, laid) = merge_project(
+                &mut locked.state,
+                kind,
+                id,
+                at,
+                version,
+                incoming,
+                &ids,
+                now,
+            );
+            if saved {
+                locked.save()?;
+            }
+            return Ok(Some(laid));
+        }
         let base = locked.state.clone();
         let stamp_first = stamp && base.setup == Setup::Done;
         let style = self.local.style().ok();
@@ -2136,10 +2351,16 @@ impl Engine {
             }
             Err(_) => return Ok(Opened::Skip(Why::DoesNotOpen)),
         };
-        Ok(match Body::read(&json) {
-            Ok(body) => Opened::Live(body),
-            Err(_) => Opened::Skip(Why::NotABody),
-        })
+        let Ok(body) = Body::read(&json) else {
+            return Ok(Opened::Skip(Why::NotABody));
+        };
+        if kind.shape == Shape::Project {
+            let ids = self.ids()?;
+            if !items::valid_project_body(&record.id, &body, &ids) {
+                return Ok(Opened::Skip(Why::WrongId));
+            }
+        }
+        Ok(Opened::Live(body))
     }
 
     /// Lists the records of `parts` again and merges each in by time.
@@ -2501,7 +2722,7 @@ pub fn trusted_location(id: &str, location: &str) -> bool {
 
 /// The parts whose switch is on.
 pub(super) fn parts_on(state: &State) -> Vec<Part> {
-    [Part::Look, Part::AgentsAndPreferences]
+    [Part::Look, Part::AgentsAndPreferences, Part::Sessions]
         .into_iter()
         .filter(|part| switched_on(state, *part))
         .collect()
@@ -2512,6 +2733,96 @@ enum Opened {
     Live(Body),
     Deleted(Deletion),
     Skip(Why),
+}
+
+/// Merges an incoming `project` record into the mirror in `state`, without
+/// touching `settings.json`. Validates the incoming body's identity against
+/// `id` before observing any clocks or merging any fields. Answers
+/// `(state_changed, effective_project_changed)`.
+#[allow(clippy::too_many_arguments)]
+fn merge_project(
+    state: &mut State,
+    kind: &'static Kind,
+    id: &str,
+    at: At,
+    version: u64,
+    incoming: Incoming<'_>,
+    ids: &Ids,
+    now: u64,
+) -> (bool, bool) {
+    match incoming {
+        Incoming::Body(body) => {
+            if !items::valid_project_body(id, body, ids) {
+                if matches!(at, At::Current(_)) {
+                    if let Some(mirror) = state
+                        .records
+                        .get_mut(kind.kind)
+                        .and_then(|mirrors| mirrors.get_mut(id))
+                    {
+                        mirror.version = version;
+                        return (true, false);
+                    }
+                }
+                return (false, false);
+            }
+            for entry in body.fields.values() {
+                state.clock.observe(entry.stamp, now);
+            }
+            let mirror = state.mirror_mut(kind.kind, id);
+            let before = items::winning(kind, id, &mirror.body, ids);
+            let was_gone = mirror.gone;
+            mirror.body.merge(body);
+            mirror.version = version;
+            mirror.gone = false;
+            mirror.kept = false;
+            let kept = &mirror.body;
+            mirror.pending.retain(|field| {
+                let sent = body.fields.get(field);
+                !sent.is_some_and(|sent| {
+                    kept.fields
+                        .get(field)
+                        .is_some_and(|kept| kept.same_write(sent))
+                })
+            });
+            let after = items::winning(kind, id, &mirror.body, ids);
+            (true, after.is_some() && (before != after || was_gone))
+        }
+        Incoming::Deleted(t) => {
+            let mirror = state.mirror_mut(kind.kind, id);
+            if !later_than_held(mirror, t) {
+                return merge_project(state, kind, id, at, version, Incoming::Unsealed, ids, now);
+            }
+            let local_wins = !mirror.pending.is_empty() || mirror.deleting;
+            let had = !mirror.gone && items::winning(kind, id, &mirror.body, ids).is_some();
+            mirror.deleted_at = Some(mirror.deleted_at.map_or(t, |held| held.max(t)));
+            mirror.version = version;
+            mirror.gone = true;
+            mirror.kept = false;
+            if !local_wins {
+                mirror.body = Body::default();
+            }
+            state.clock.observe(t, now);
+            (true, !local_wins && had)
+        }
+        Incoming::Gone => {
+            let mirror = state.mirror_mut(kind.kind, id);
+            let local_wins = !mirror.pending.is_empty() || mirror.deleting;
+            let had = !mirror.gone && items::winning(kind, id, &mirror.body, ids).is_some();
+            mirror.version = version;
+            mirror.gone = true;
+            if !local_wins {
+                mirror.body = Body::default();
+            }
+            (true, !local_wins && had)
+        }
+        Incoming::Unsealed => {
+            let mirror = state.mirror_mut(kind.kind, id);
+            mirror.version = version;
+            mirror.gone = true;
+            mirror.kept = !mirror.deleting;
+            (true, false)
+        }
+    }
 }
 
 /// The account's records of some kinds, with their bodies.

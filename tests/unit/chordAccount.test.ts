@@ -10,11 +10,18 @@ import {
   initials,
   loadMachines,
   machineLine,
+  accountProjectRows,
+  clearProjectSyncError,
+  isProjectSynced,
   newerParts,
+  projectIdentityDisplay,
+  projectIdentityKey,
+  projectIdentityWhyCopy,
   removeMachine,
   reset,
   said,
   setPart,
+  setProjectSync,
   signIn,
   signOut,
   waitingCount,
@@ -99,6 +106,10 @@ const fake = {
   said: null as { words: string; error: boolean } | null,
   /** Who listens for what the system says. */
   hearing: null as ((told: { words: string; error: boolean }) => void) | null,
+  /** Optional deferred handler for `accountProjectSync`. */
+  projectSyncHandler: null as
+    | ((identity: { remote: string; subpath?: string | null }, name: string, on: boolean) => Promise<AccountOverview>)
+    | null,
 };
 
 /** As the core: no password where one is needed, or the wrong one. */
@@ -139,6 +150,40 @@ vi.mock("$lib/core", async (original) => ({
     accountSwitch: async (part: string, on: boolean) => {
       fake.calls.push(["switch", part, on]);
       return told({ ...fake.overview, switches: { ...fake.overview.switches, [part]: on } });
+    },
+    accountProjectSync: async (
+      identity: { remote: string; subpath?: string | null },
+      name: string,
+      on: boolean,
+    ) => {
+      fake.calls.push(["projectSync", identity, name, on]);
+      if (fake.projectSyncHandler !== null) {
+        return fake.projectSyncHandler(identity, name, on);
+      }
+      if (fake.failing) throw new Error("the sync state could not be saved");
+      const sameId = (
+        a: { remote: string; subpath?: string | null },
+        b: { remote: string; subpath?: string | null },
+      ) => a.remote === b.remote && (a.subpath ?? null) === (b.subpath ?? null);
+      const existing = fake.overview.projects;
+      const has = existing.some((project) => sameId(project.identity, identity));
+      const next = has
+        ? existing.map((project) => (sameId(project.identity, identity) ? { ...project, sync: on } : project))
+        : on
+          ? [
+              ...existing,
+              {
+                id: `proj-${identity.remote}-${identity.subpath ?? ""}`,
+                identity,
+                display: projectIdentityDisplay(identity),
+                name,
+                sync: true,
+                never: [],
+              },
+            ]
+          : existing;
+      fake.overview = { ...fake.overview, projects: next };
+      return told(fake.overview);
     },
     accountChoose: async (side: string, kept: unknown[]) => {
       fake.calls.push(["choose", side, kept]);
@@ -425,6 +470,7 @@ describe("what the mark and the pages say", () => {
       action: "update",
     });
     expect(newerParts(signedIn({ newerKinds: ["style"] }))).toEqual(["look"]);
+    expect(newerParts(signedIn({ newerKinds: ["project"] }))).toEqual(["sessions"]);
     expect(said(signedIn({ newerKinds: ["theme"] }), NOW).line).toBe("Look is paused");
   });
 
@@ -1191,5 +1237,224 @@ describe("the words of setting up", () => {
     expect(leftOutWords("removed")).toBe('Removed with "Remove"');
     expect(addedWords(new Date(2026, 2, 2).getTime() / 1000, NOW)).toMatch(/^Added /);
     expect(addedWords(new Date(2024, 2, 2).getTime() / 1000, NOW)).toContain("2024");
+  });
+});
+
+describe("project sync", () => {
+  const chordId = { remote: "github.com/elva-labs/chord" };
+  const webSubId = { remote: "github.com/elva-labs/chord", subpath: "apps/web" };
+
+  it("switches a project on and off and reflects it in overview", async () => {
+    fake.overview = signedIn();
+    adoptOverview(told(fake.overview));
+    expect(isProjectSynced(chordAccount.overview, chordId)).toBe(false);
+
+    expect(await setProjectSync(chordId, "chord", true)).toBe(true);
+    expect(fake.calls).toEqual([["projectSync", chordId, "chord", true]]);
+    expect(isProjectSynced(chordAccount.overview, chordId)).toBe(true);
+    expect(isProjectSynced(chordAccount.overview, webSubId)).toBe(false);
+
+    expect(await setProjectSync(chordId, "chord", false)).toBe(true);
+    expect(isProjectSynced(chordAccount.overview, chordId)).toBe(false);
+  });
+
+  it("records a project-specific error on failure and clears it on retry or dismissal", async () => {
+    fake.overview = signedIn();
+    adoptOverview(told(fake.overview));
+    fake.failing = true;
+    expect(await setProjectSync(chordId, "chord", true)).toBe(false);
+    expect(chordAccount.projectSyncError).toEqual({
+      key: projectIdentityKey(chordId),
+      identity: chordId,
+      name: "chord",
+      wanted: true,
+      text: "The switch did not change. The sync state could not be saved.",
+    });
+    expect(chordAccount.error).toEqual({
+      at: "switch",
+      text: "The switch did not change. The sync state could not be saved.",
+    });
+
+    clearProjectSyncError();
+    expect(chordAccount.projectSyncError).toBeNull();
+
+    // Failing again and retrying once recovered clears the error.
+    expect(await setProjectSync(chordId, "chord", true)).toBe(false);
+    expect(chordAccount.projectSyncError).not.toBeNull();
+    fake.failing = false;
+    expect(await setProjectSync(chordId, "chord", true)).toBe(true);
+    expect(chordAccount.projectSyncError).toBeNull();
+    expect(isProjectSynced(chordAccount.overview, chordId)).toBe(true);
+  });
+
+  it("ignores stale failures after dismissal or a newer attempt while still adopting completed writes", async () => {
+    fake.overview = signedIn();
+    adoptOverview(told(fake.overview));
+
+    type Deferred = {
+      resolve: (overview: AccountOverview) => void;
+      reject: (error: Error) => void;
+    };
+    const pending: Deferred[] = [];
+    fake.projectSyncHandler = () =>
+      new Promise<AccountOverview>((resolve, reject) => {
+        pending.push({ resolve, reject });
+      });
+
+    try {
+      // 1. Deferred failure rejected after dismissal never resurfaces.
+      const first = setProjectSync(chordId, "chord", true);
+      expect(chordAccount.projectSyncPendingKey).toBe(projectIdentityKey(chordId));
+      clearProjectSyncError();
+      expect(chordAccount.projectSyncPendingKey).toBeNull();
+      pending.shift()!.reject(new Error("stale failure after close"));
+      expect(await first).toBe(false);
+      expect(chordAccount.projectSyncError).toBeNull();
+      expect(chordAccount.error).toBeNull();
+
+      // 2. A write that actually completes after dismissal still updates overview.
+      const completedAfterClose = setProjectSync(chordId, "chord", true);
+      clearProjectSyncError();
+      pending.shift()!.resolve(
+        told(
+          signedIn({
+            projects: [
+              { id: "p-1", identity: chordId, display: "github.com/elva-labs/chord", name: "chord", sync: true, never: [] },
+            ],
+          }),
+        ),
+      );
+      expect(await completedAfterClose).toBe(true);
+      expect(isProjectSynced(chordAccount.overview, chordId)).toBe(true);
+      expect(chordAccount.projectSyncError).toBeNull();
+
+      // 3. Out-of-order pair: older request rejecting after a newer attempt
+      // never overwrites the newer attempt's error or success.
+      const older = setProjectSync(chordId, "chord", false);
+      const newer = setProjectSync(chordId, "chord", true);
+      const olderDeferred = pending.shift()!;
+      const newerDeferred = pending.shift()!;
+
+      newerDeferred.reject(new Error("newer failure"));
+      expect(await newer).toBe(false);
+      expect(chordAccount.projectSyncError?.text).toBe("The switch did not change. Newer failure.");
+
+      olderDeferred.reject(new Error("older stale failure"));
+      expect(await older).toBe(false);
+      expect(chordAccount.projectSyncError?.text).toBe("The switch did not change. Newer failure.");
+
+      // And an older rejection never clobbers a newer success either.
+      const older2 = setProjectSync(chordId, "chord", false);
+      const newer2 = setProjectSync(chordId, "chord", true);
+      const older2Deferred = pending.shift()!;
+      const newer2Deferred = pending.shift()!;
+
+      newer2Deferred.resolve(
+        told(
+          signedIn({
+            projects: [
+              { id: "p-1", identity: chordId, display: "github.com/elva-labs/chord", name: "chord", sync: true, never: [] },
+            ],
+          }),
+        ),
+      );
+      expect(await newer2).toBe(true);
+      expect(chordAccount.projectSyncError).toBeNull();
+
+      older2Deferred.reject(new Error("stale rejection after success"));
+      expect(await older2).toBe(false);
+      expect(chordAccount.projectSyncError).toBeNull();
+      expect(chordAccount.error).toBeNull();
+    } finally {
+      fake.projectSyncHandler = null;
+    }
+  });
+
+  it("drops a pending request's feedback and pending state when the account changes", async () => {
+    fake.overview = signedIn();
+    adoptOverview(told(fake.overview));
+
+    type Deferred = { resolve: (overview: AccountOverview) => void; reject: (error: Error) => void };
+    const pending: Deferred[] = [];
+    fake.projectSyncHandler = () =>
+      new Promise<AccountOverview>((resolve, reject) => {
+        pending.push({ resolve, reject });
+      });
+
+    try {
+      // Sign-out then a different account signing in, with the request still open.
+      const first = setProjectSync(chordId, "chord", true);
+      expect(chordAccount.projectSyncPendingKey).toBe(projectIdentityKey(chordId));
+      adoptOverview(told({ ...SIGNED_OUT, seq: ++seq }));
+      expect(chordAccount.projectSyncPendingKey).toBeNull();
+      pending.shift()!.reject(new Error("old account save failure"));
+      expect(await first).toBe(false);
+      adoptOverview(told(signedIn({ login: "someone-else" })));
+      expect(chordAccount.projectSyncError).toBeNull();
+      expect(chordAccount.projectSyncPendingKey).toBeNull();
+      expect(chordAccount.error).toBeNull();
+
+      // Switching straight to another account, without a signed-out overview.
+      const second = setProjectSync(chordId, "chord", true);
+      adoptOverview(told(signedIn({ login: "third-account" })));
+      expect(chordAccount.projectSyncPendingKey).toBeNull();
+      pending.shift()!.reject(new Error("second account failure"));
+      expect(await second).toBe(false);
+      expect(chordAccount.projectSyncError).toBeNull();
+      expect(chordAccount.error).toBeNull();
+
+      // A request made under the new account still reports its own failure.
+      const third = setProjectSync(chordId, "chord", true);
+      expect(chordAccount.projectSyncPendingKey).toBe(projectIdentityKey(chordId));
+      pending.shift()!.reject(new Error("current failure"));
+      expect(await third).toBe(false);
+      expect(chordAccount.projectSyncError?.text).toBe("The switch did not change. Current failure.");
+    } finally {
+      fake.projectSyncHandler = null;
+    }
+  });
+
+  it("merges open projects with account projects without duplicating shared identities or colliding subpaths", () => {
+    const hashRemote = { remote: "git@host/~/team/repo%23apps/web" };
+    const subpathProject = { remote: "git@host/~/team/repo", subpath: "apps/web" };
+    const awayId = { remote: "github.com/acme/away" };
+    const overview = signedIn({
+      projects: [
+        { id: "1", identity: chordId, display: "github.com/elva-labs/chord", name: "chord", sync: true, never: [] },
+        { id: "2", identity: awayId, display: "github.com/acme/away", name: "away", sync: true, never: [] },
+        {
+          id: "3",
+          identity: subpathProject,
+          display: "git@host/~/team/repo · apps/web",
+          name: "web",
+          sync: true,
+          never: [],
+        },
+      ],
+    });
+    const rows = accountProjectRows(
+      [
+        { path: "/a/chord", name: "chord", repository: "/a/chord", isGit: true, identity: chordId, identityWhy: null },
+        { path: "/b/chord-wt", name: "chord-wt", repository: "/b/chord-wt", isGit: true, identity: chordId, identityWhy: null },
+        { path: "/a/repo-hash", name: "repo-hash", repository: "/a/repo-hash", isGit: true, identity: hashRemote, identityWhy: null },
+        { path: "/a/scratch", name: "scratch", repository: null, isGit: false, identity: null, identityWhy: "noRemote" },
+      ],
+      overview,
+    );
+    expect(rows.map((row) => [row.name, row.display, row.sync, row.openHere])).toEqual([
+      ["chord", "github.com/elva-labs/chord", true, true],
+      ["repo-hash", "git@host/~/team/repo%23apps/web", false, true],
+      ["scratch", null, false, true],
+      ["away", "github.com/acme/away", true, false],
+      ["web", "git@host/~/team/repo · apps/web", true, false],
+    ]);
+    expect(projectIdentityWhyCopy("noRemote").line).toBe("Add a git remote to sync.");
+    expect(projectIdentityWhyCopy("multipleRemotes").line).toBe("Name one remote origin to sync.");
+    expect(projectIdentityWhyCopy("localRemote").line).toBe("Point origin at a remote host to sync.");
+    expect(projectIdentityWhyCopy("unsupportedRemotePath")).toEqual({
+      line: "This remote path can't sync",
+      tip: "Chord can't match this remote path safely across machines. A plain URL for the same repository will sync.",
+    });
+    expect(projectIdentityWhyCopy("unsupportedPath").line).toBe("Rename this folder to sync.");
   });
 });
