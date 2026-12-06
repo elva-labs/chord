@@ -40,15 +40,6 @@ pub const SHIPPED_TITLES: &[&str] = &[
     "Docs writer",
 ];
 
-/// The shipped agents that only read, as they ship. The window holds the
-/// same, with the rest of each shipped agent.
-pub const SHIPPED_READS_ONLY: &[&str] = &[
-    "Researcher",
-    "Reviewer",
-    "Security reviewer",
-    "Cloud architect",
-];
-
 /// A shipped agent, as Chord ships it. The window holds the same.
 pub struct ShippedAgent {
     pub title: &'static str,
@@ -1072,9 +1063,8 @@ mod tests {
         assert_eq!(reads_only(&own, "Security reviewer"), Some(true));
         assert_eq!(reads_only(&own, "Tester"), Some(false));
         assert_eq!(reads_only(&own, "explorer"), None);
-        assert!(SHIPPED_READS_ONLY
-            .iter()
-            .all(|title| SHIPPED_TITLES.contains(title)));
+        let titles: Vec<&str> = SHIPPED.iter().map(|agent| agent.title).collect();
+        assert_eq!(titles, SHIPPED_TITLES, "the titles are the shipped agents'");
     }
 
     #[test]
@@ -1092,12 +1082,6 @@ mod tests {
             .collect();
         let titles: Vec<&str> = agents.iter().map(|(title, _)| *title).collect();
         assert_eq!(titles, SHIPPED_TITLES);
-        let reads_only: Vec<&str> = agents
-            .iter()
-            .filter(|(_, reads_only)| *reads_only)
-            .map(|(title, _)| *title)
-            .collect();
-        assert_eq!(reads_only, SHIPPED_READS_ONLY);
         assert_eq!(blocks.len(), SHIPPED.len());
         for (block, own) in blocks.iter().zip(SHIPPED.iter()) {
             let title = block.split_once('"').unwrap().0;
