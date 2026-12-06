@@ -429,6 +429,8 @@ pub struct Overview {
     pub kept: Vec<KeptView>,
     pub offered_plugins: Vec<OfferedPlugin>,
     pub projects: Vec<SyncedProjectView>,
+    /// The sessions of the user's other machines in projects that sync.
+    pub elsewhere: Vec<elsewhere::ElsewhereView>,
     pub switches: Switches,
     /// The account was signed out everywhere, and who did it, while the
     /// machine has not signed in since.
@@ -477,6 +479,7 @@ impl Overview {
             kept: Vec::new(),
             offered_plugins: Vec::new(),
             projects: Vec::new(),
+            elsewhere: Vec::new(),
             switches: Switches::default(),
             signed_out_everywhere: None,
             pages: signin::configured_issuer(),
@@ -687,6 +690,10 @@ struct Slot {
     labels: HashMap<Id, String>,
     /// This machine's name in the account, from the last listing.
     this_label: Option<String>,
+    /// When the machines were last listed and when each was last seen.
+    machines: elsewhere::Machines,
+    /// The sessions the window holds, and when they are written.
+    held: elsewhere::Held,
     /// The answers given in this run that can be taken back, by digest.
     answered: HashMap<String, Answered>,
     /// Look again at once.
@@ -1363,6 +1370,7 @@ impl Inner {
             slot.asked_after = None;
             slot.labels.clear();
             slot.this_label = None;
+            slot.machines = elsewhere::Machines::default();
             slot.answered.clear();
             slot.not_held = None;
             slot.pairs = setup::Pairs::default();
@@ -1454,6 +1462,18 @@ impl Inner {
             .iter()
             .find(|machine| machine.current)
             .and_then(|machine| machine.label.clone());
+        let now = self.time.now();
+        slot.machines.at = Some(now);
+        slot.machines.clock = listed
+            .devices
+            .iter()
+            .find(|machine| machine.current)
+            .map(|machine| (machine.last_seen.saturating_mul(1000), now));
+        slot.machines.seen = listed
+            .devices
+            .iter()
+            .map(|machine| (machine.id, machine.last_seen))
+            .collect();
         slot.poked = true;
         drop(slot);
         self.poked.notify_all();
@@ -1510,6 +1530,8 @@ impl Inner {
             .spawn(move || {
                 while let Some(inner) = weak.upgrade() {
                     inner.look();
+                    inner.list_machines_if_wanted();
+                    inner.write_sessions_if_due();
                     let slot = inner.slot();
                     if slot.poked {
                         continue;
@@ -1527,7 +1549,7 @@ impl Inner {
             let mut slot = self.slot();
             (slot.runner.clone(), std::mem::take(&mut slot.poked))
         };
-        let mut changed = poked;
+        let mut changed = poked || self.turn_due();
         if let Some(runner) = runner {
             let status = runner.status();
             let passes = runner.passes();
@@ -1753,6 +1775,7 @@ impl Inner {
             kept: Vec::new(),
             offered_plugins: Vec::new(),
             projects: Vec::new(),
+            elsewhere: Vec::new(),
             switches,
             signed_out_everywhere,
             pages: signin::configured_issuer(),
@@ -1812,6 +1835,7 @@ impl Inner {
                     reference: plugin.reference,
                 })
                 .collect();
+            overview.elsewhere = self.elsewhere();
             overview.projects = engine
                 .projects()
                 .unwrap_or_default()
@@ -1948,6 +1972,8 @@ fn read_host_name() -> String {
         .unwrap_or_else(|| "This machine".into())
 }
 
+#[path = "account_here/elsewhere.rs"]
+mod elsewhere;
 #[path = "account_here/export.rs"]
 mod export;
 #[path = "account_here/leaving.rs"]
@@ -1955,6 +1981,7 @@ mod leaving;
 #[path = "account_here/setup.rs"]
 mod setup;
 
+pub use elsewhere::{ElsewhereView, SessionRow, TurnThere};
 pub use export::{ExportProgress, ExportStage, Exported};
 pub use leaving::{Deleted, Everywhere, FRESH_FOR_MS};
 pub use setup::{

@@ -637,7 +637,7 @@ function pruneDormant(project: string | null = null) {
     const transcript = (sessions.history[session.project] ?? []).find(
       (entry) => entry.id === session.id,
     );
-    if (transcript !== undefined && aged(transcript)) close(session.key);
+    if (transcript !== undefined && aged(transcript)) close(session.key, false, true);
   }
 }
 
@@ -1159,6 +1159,10 @@ function pruneKept(project: string) {
   const callers = [
     ...new Set(ids.flatMap((id) => [sessions.tokens[id]?.token ?? id, id])),
   ].filter((caller) => !held.has(caller));
+  const leaving = [
+    ...new Set(tokens.map((id) => sessions.tokens[id]?.token).filter((token) => token !== undefined)),
+  ].filter((token) => !held.has(token));
+  if (leaving.length > 0) sessionsGone(leaving);
   for (const id of workflows) delete sessions.workflows[id];
   for (const id of tokens) {
     delete sessions.tokens[id];
@@ -3214,8 +3218,10 @@ export function ended(event: SessionEnded): boolean {
 
 /** Closes a row for good, stopping it first if it is still going. */
 /** Takes a session out of ours: from then on it is listed with the ones
-    from outside, behind the fold, still there to resume. */
-export function disown(project: string, id: string) {
+    from outside, behind the fold, still there to resume. Archived, it
+    leaves the account; with `archived` false, as for a session the
+    workbench put away, it stays there. */
+export function disown(project: string, id: string, archived = true) {
   if (!isMine(project, id)) return;
   sessions.mine[project] = (sessions.mine[project] ?? []).filter(
     (mine) => mine !== id,
@@ -3223,6 +3229,17 @@ export function disown(project: string, id: string) {
   scheduleSessionStoreMirror(["mine"]);
   if (sessions.tokens[id] === undefined) lift(id);
   persistSessionStoreChange(project, { op: "disown", project, id });
+  const token = sessions.tokens[id]?.token;
+  if (archived && token !== undefined && !sessions.all.some((row) => row.token === token)) sessionsGone([token]);
+}
+
+/** Tells the account the sessions `tokens`, archived or pruned off the
+    list, are gone, so their records leave it. A core that cannot be told keeps
+    them until their project stops syncing. */
+function sessionsGone(tokens: string[]) {
+  core()
+    .accountSessionsGone(tokens)
+    .catch(() => {});
 }
 
 /** Who hears that a session, or a project with `project:` before its
@@ -3537,8 +3554,10 @@ async function letGoOf(project: string, request: string) {
 }
 
 /** Closes a row. Its shells go with it, unless they are kept for the row
-    that takes its place: see `handOver`. */
-export function close(key: string, keepShells = false) {
+    that takes its place: see `handOver`. A row closed stays on the account
+    as ended, since it can be resumed from Earlier; one `pruned` off the
+    list leaves it. */
+export function close(key: string, keepShells = false, pruned = false) {
   const session = byKey(key);
   if (session === null) return;
   runUp(key);
@@ -3587,6 +3606,7 @@ export function close(key: string, keepShells = false) {
   // history beside one that stopped does: that run goes on there. A
   // failure leaves the run as it was, for the user to end.
   const heldElsewhere = sessions.all.some((row) => row.key !== key && row.token === session.token);
+  if (pruned && !heldElsewhere && session.token !== "") sessionsGone([session.token]);
   if (!keepShells && !heldElsewhere && session.kind === "integrated" && session.token !== "")
     void stopping
       .then(() => core().runEnd(session.project, session.token))

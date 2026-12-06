@@ -1,0 +1,648 @@
+//! The `session`, `note` and `work` record kinds: written only for projects
+//! that sync, read back on another machine with their work and notes, and
+//! never read back on the machine they live on.
+
+use serde_json::json;
+
+use super::world::{stamp, value_of, Machine, World, T0};
+use crate::account_api::fake::machine::id;
+use crate::account_sync::kinds::{self, Part};
+use crate::account_sync::sessions::{
+    BriefLine, ItemLine, NoteLine, NotesHere, SessionHere, WorkHere,
+};
+use crate::project::ProjectIdentity;
+use crate::work_state::{Changed, ChangedPath, Mark, WorkState};
+
+const TOKEN: &str = "6f1c2a9e-1b7d-4f0e-9a51-0c3d2e4f5a6b";
+
+fn two(world: &World) -> (Machine, Machine) {
+    let a = world.machine(2).started(T0);
+    let b = world.machine(3).started(T0 + 1);
+    (a, b)
+}
+
+fn chord() -> ProjectIdentity {
+    ProjectIdentity::new("github.com/elva-labs/chord", None).unwrap()
+}
+
+fn session(project: &str, work: &str, running: bool) -> SessionHere {
+    SessionHere {
+        token: TOKEN.into(),
+        project: project.into(),
+        title: Some("Storage meter in Settings".into()),
+        harness: "claude".into(),
+        conversation: Some("c0ffee".into()),
+        harness_account: Some("personal".into()),
+        started: Some(T0),
+        last_turn: Some(T0 + 10),
+        running,
+        work: Some(work.into()),
+    }
+}
+
+fn work(id: &str, project: &str) -> WorkHere {
+    WorkHere {
+        id: id.into(),
+        project: project.into(),
+        worktree: None,
+        state: WorkState {
+            branch: Some("storage-meter".into()),
+            head: Some("4c1e9a2".into()),
+            upstream: None,
+            remote: true,
+            fetched: true,
+            unavailable: false,
+            unpushed: 2,
+            changed: Changed {
+                count: 3,
+                files: vec![ChangedPath {
+                    path: "StorageGroup.svelte".into(),
+                    mark: Mark::Changed,
+                }],
+            },
+        },
+    }
+}
+
+fn notes() -> NotesHere {
+    NotesHere {
+        brief: Some(BriefLine {
+            text: "The storage meter".into(),
+            at: 1,
+        }),
+        notes: vec![NoteLine {
+            id: 1,
+            title: "Meter drawn and tested".into(),
+            summary: "The meter reads the size from the sync status.".into(),
+            at: 2,
+        }],
+        items: vec![ItemLine {
+            id: 1,
+            text: "Full state and text".into(),
+            at: 3,
+        }],
+    }
+}
+
+#[test]
+fn nothing_of_a_project_that_does_not_sync_leaves_the_machine() {
+    let world = World::new();
+    let (a, _) = two(&world);
+    let project = a.engine.project_id(&chord()).unwrap();
+    let work_id = a.engine.work_id("/Users/sam/code/chord").unwrap();
+    let stamped = a
+        .engine
+        .sessions_here(
+            &[session(&project, &work_id, false)],
+            &[(TOKEN.into(), notes())],
+            &[work(&work_id, &project)],
+            T0 + 100,
+        )
+        .unwrap();
+    assert!(!stamped);
+    assert!(a.engine.flush(T0 + 5_000, false).unwrap().is_empty());
+    assert!(world.live("session").is_empty());
+    assert!(world.live("work").is_empty());
+}
+
+#[test]
+fn a_session_its_notes_and_its_work_reach_the_other_machine_and_not_its_own() {
+    let world = World::new();
+    let (a, b) = two(&world);
+    a.engine
+        .set_project_sync(&chord(), "chord", true, T0 + 50)
+        .unwrap();
+    let project = a.engine.project_id(&chord()).unwrap();
+    let work_id = a.engine.work_id("/Users/sam/code/chord").unwrap();
+    assert_eq!(work_id.len(), 32);
+    assert!(!work_id.contains("chord"));
+    assert!(a
+        .engine
+        .sessions_here(
+            &[session(&project, &work_id, true)],
+            &[(TOKEN.into(), notes())],
+            &[work(&work_id, &project)],
+            T0 + 100,
+        )
+        .unwrap());
+    let mut written = a.engine.flush(T0 + 5_000, false).unwrap();
+    written.sort();
+    assert_eq!(written, vec!["note", "project", "session", "work"]);
+    let session_id = a.engine.ids().unwrap().id(&kinds::SESSION, TOKEN);
+    assert_eq!(world.live("session"), vec![session_id.clone()]);
+    assert!(!world.live("note").contains(&TOKEN.to_string()));
+    let held = world.held_named("session", &session_id).unwrap();
+    assert_eq!(value_of(&held, "token"), json!(TOKEN));
+    assert_eq!(value_of(&held, "title"), json!("Storage meter in Settings"));
+    assert_eq!(value_of(&held, "state")["state"], json!("running"));
+
+    // The machine it lives on does not list it as elsewhere.
+    assert!(a.engine.elsewhere().unwrap().is_empty());
+
+    b.engine.pull(T0 + 6_000).unwrap();
+    let found = b.engine.elsewhere().unwrap();
+    assert_eq!(found.len(), 1);
+    let one = &found[0];
+    assert_eq!(one.token, TOKEN);
+    assert_eq!(one.project, project);
+    assert_eq!(one.title.as_deref(), Some("Storage meter in Settings"));
+    assert_eq!(one.harness.as_deref(), Some("claude"));
+    assert_eq!(one.harness_account.as_deref(), Some("personal"));
+    assert!(one.running);
+    assert_eq!(one.state_at, Some(T0 + 100));
+    assert_eq!(one.work, Some(work(&work_id, &project).state));
+    assert_eq!(one.notes, notes());
+    assert_eq!(
+        one.home.to_string(),
+        a.engine.this_device().unwrap().to_string()
+    );
+}
+
+#[test]
+fn a_pass_over_sessions_that_did_not_change_writes_nothing() {
+    let world = World::new();
+    let (a, _) = two(&world);
+    a.engine
+        .set_project_sync(&chord(), "chord", true, T0 + 50)
+        .unwrap();
+    let project = a.engine.project_id(&chord()).unwrap();
+    let work_id = a.engine.work_id("/w").unwrap();
+    let pass = |at: u64| {
+        a.engine
+            .sessions_here(
+                &[session(&project, &work_id, false)],
+                &[(TOKEN.into(), notes())],
+                &[work(&work_id, &project)],
+                at,
+            )
+            .unwrap()
+    };
+    assert!(pass(T0 + 100));
+    a.engine.flush(T0 + 5_000, false).unwrap();
+    let puts = world.puts();
+    assert!(!pass(T0 + 6_000));
+    assert!(a.engine.flush(T0 + 12_000, false).unwrap().is_empty());
+    assert_eq!(world.puts(), puts);
+}
+
+#[test]
+fn a_project_switched_off_hides_its_sessions_and_on_again_shows_them() {
+    let world = World::new();
+    let (a, b) = two(&world);
+    a.engine
+        .set_project_sync(&chord(), "chord", true, T0 + 50)
+        .unwrap();
+    let project = a.engine.project_id(&chord()).unwrap();
+    let work_id = a.engine.work_id("/w").unwrap();
+    a.engine
+        .sessions_here(&[session(&project, &work_id, false)], &[], &[], T0 + 100)
+        .unwrap();
+    a.engine.flush(T0 + 5_000, false).unwrap();
+    b.engine.pull(T0 + 6_000).unwrap();
+    assert_eq!(b.engine.elsewhere().unwrap().len(), 1);
+
+    b.engine
+        .set_project_sync(&chord(), "chord", false, T0 + 7_000)
+        .unwrap();
+    assert!(b.engine.elsewhere().unwrap().is_empty());
+    b.engine
+        .set_project_sync(&chord(), "chord", true, T0 + 8_000)
+        .unwrap();
+    assert_eq!(b.engine.elsewhere().unwrap().len(), 1);
+}
+
+#[test]
+fn the_sessions_switch_off_sends_nothing_and_lists_nothing() {
+    let world = World::new();
+    let (a, b) = two(&world);
+    a.engine
+        .set_project_sync(&chord(), "chord", true, T0 + 50)
+        .unwrap();
+    let project = a.engine.project_id(&chord()).unwrap();
+    let work_id = a.engine.work_id("/w").unwrap();
+    a.engine
+        .sessions_here(&[session(&project, &work_id, false)], &[], &[], T0 + 100)
+        .unwrap();
+    a.engine.flush(T0 + 5_000, false).unwrap();
+    b.engine.pull(T0 + 6_000).unwrap();
+    b.engine.switch(Part::Sessions, false, T0 + 7_000).unwrap();
+    assert!(b.engine.elsewhere().unwrap().is_empty());
+
+    a.engine.switch(Part::Sessions, false, T0 + 7_000).unwrap();
+    assert!(!a
+        .engine
+        .sessions_here(&[session(&project, &work_id, true)], &[], &[], T0 + 8_000)
+        .unwrap());
+}
+
+/// Puts a `session` record of machine 2 in project `project` on the
+/// server as it would write it, with `fields` laid over.
+fn forged(world: &World, b: &Machine, project: &str, fields: &[(&str, serde_json::Value)]) {
+    let ids = b.engine.ids().unwrap();
+    let home = id(2).to_string();
+    let mut all = vec![
+        ("token", json!(TOKEN)),
+        ("project", json!(project)),
+        ("title", json!("Forged")),
+        ("home", json!(home)),
+        (
+            "state",
+            json!({ "state": "running", "device": home, "at": T0 }),
+        ),
+    ];
+    for (field, value) in fields {
+        all.retain(|(held, _)| held != field);
+        all.push((field, value.clone()));
+    }
+    let stamped: Vec<_> = all
+        .into_iter()
+        .map(|(field, value)| (field, value, stamp(T0 + 10)))
+        .collect();
+    let record = world.record("session", &ids.id(&kinds::SESSION, TOKEN), 1, 2, &stamped);
+    world.server.state().put_raw(record);
+}
+
+fn synced_b(world: &World) -> (Machine, String) {
+    let (_, b) = two(world);
+    b.engine
+        .set_project_sync(&chord(), "chord", true, T0 + 50)
+        .unwrap();
+    let project = b.engine.project_id(&chord()).unwrap();
+    (b, project)
+}
+
+#[test]
+fn a_well_formed_forged_session_is_read_so_the_checks_below_are_what_skip() {
+    let world = World::new();
+    let (b, project) = synced_b(&world);
+    forged(&world, &b, &project, &[]);
+    b.engine.pull(T0 + 6_000).unwrap();
+    assert_eq!(b.engine.elsewhere().unwrap().len(), 1);
+}
+
+#[test]
+fn a_session_record_naming_no_project_is_skipped() {
+    let world = World::new();
+    let (b, project) = synced_b(&world);
+    forged(&world, &b, &project, &[("project", json!(null))]);
+    b.engine.pull(T0 + 6_000).unwrap();
+    assert!(b.engine.elsewhere().unwrap().is_empty());
+}
+
+#[test]
+fn a_session_whose_id_is_not_drawn_from_its_token_is_skipped() {
+    let world = World::new();
+    let (b, project) = synced_b(&world);
+    forged(
+        &world,
+        &b,
+        &project,
+        &[("token", json!("7a1c2a9e-1b7d-4f0e-9a51-0c3d2e4f5a6b"))],
+    );
+    b.engine.pull(T0 + 6_000).unwrap();
+    assert!(b.engine.elsewhere().unwrap().is_empty());
+}
+
+#[test]
+fn a_session_whose_state_names_another_machine_is_skipped() {
+    let world = World::new();
+    let (b, project) = synced_b(&world);
+    let other = id(4).to_string();
+    forged(
+        &world,
+        &b,
+        &project,
+        &[(
+            "state",
+            json!({ "state": "running", "device": other, "at": T0 }),
+        )],
+    );
+    b.engine.pull(T0 + 6_000).unwrap();
+    assert!(b.engine.elsewhere().unwrap().is_empty());
+}
+
+#[test]
+fn a_session_with_a_field_of_the_wrong_shape_is_skipped() {
+    let world = World::new();
+    let (b, project) = synced_b(&world);
+    forged(&world, &b, &project, &[("title", json!(["not", "text"]))]);
+    b.engine.pull(T0 + 6_000).unwrap();
+    assert!(b.engine.elsewhere().unwrap().is_empty());
+}
+
+#[test]
+fn work_of_another_project_or_machine_and_notes_of_the_wrong_shape_are_left_off() {
+    let world = World::new();
+    let (b, project) = synced_b(&world);
+    let ids = b.engine.ids().unwrap();
+    let work_id = ids.id(&kinds::WORK, "elsewhere");
+    forged(&world, &b, &project, &[("work", json!(work_id))]);
+    let work = world.record(
+        "work",
+        &work_id,
+        1,
+        2,
+        &[
+            ("device", json!(id(4).to_string()), stamp(T0 + 10)),
+            ("project", json!(project), stamp(T0 + 10)),
+            ("branch", json!("main"), stamp(T0 + 10)),
+        ],
+    );
+    world.server.state().put_raw(work);
+    let note = world.record(
+        "note",
+        &ids.id(&kinds::NOTE, TOKEN),
+        1,
+        2,
+        &[
+            ("project", json!(project), stamp(T0 + 10)),
+            ("notes", json!("not a list"), stamp(T0 + 10)),
+        ],
+    );
+    world.server.state().put_raw(note);
+    b.engine.pull(T0 + 6_000).unwrap();
+    let found = b.engine.elsewhere().unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].work, None);
+    assert!(found[0].notes.is_empty());
+}
+
+#[test]
+fn long_titles_and_lists_are_held_to_their_caps() {
+    use crate::account_sync::sessions::{ITEMS_MOST, NOTES_MOST, TITLE_MOST};
+    let world = World::new();
+    let (b, project) = synced_b(&world);
+    forged(
+        &world,
+        &b,
+        &project,
+        &[("title", json!("x".repeat(TITLE_MOST + 50)))],
+    );
+    let many_notes: Vec<_> = (0..NOTES_MOST as i64 + 20)
+        .map(|n| json!({ "id": n, "title": "t", "summary": "s", "at": n }))
+        .collect();
+    let many_items: Vec<_> = (0..ITEMS_MOST as i64 + 20)
+        .map(|n| json!({ "id": n, "text": "t", "at": n }))
+        .collect();
+    let note = world.record(
+        "note",
+        &b.engine.ids().unwrap().id(&kinds::NOTE, TOKEN),
+        1,
+        2,
+        &[
+            ("project", json!(project), stamp(T0 + 10)),
+            ("notes", json!(many_notes), stamp(T0 + 10)),
+            ("items", json!(many_items), stamp(T0 + 10)),
+        ],
+    );
+    world.server.state().put_raw(note);
+    b.engine.pull(T0 + 6_000).unwrap();
+    let one = &b.engine.elsewhere().unwrap()[0];
+    assert_eq!(one.title.as_ref().unwrap().chars().count(), TITLE_MOST);
+    assert_eq!(one.notes.notes.len(), NOTES_MOST);
+    assert_eq!(one.notes.notes[0].id, 20);
+    assert_eq!(one.notes.items.len(), ITEMS_MOST);
+}
+
+#[test]
+fn switching_a_project_off_deletes_this_machines_records_of_it() {
+    let world = World::new();
+    let (a, b) = two(&world);
+    a.engine
+        .set_project_sync(&chord(), "chord", true, T0 + 50)
+        .unwrap();
+    let project = a.engine.project_id(&chord()).unwrap();
+    let work_id = a.engine.work_id("/w").unwrap();
+    a.engine
+        .sessions_here(
+            &[session(&project, &work_id, true)],
+            &[(TOKEN.into(), notes())],
+            &[work(&work_id, &project)],
+            T0 + 100,
+        )
+        .unwrap();
+    a.engine.flush(T0 + 5_000, false).unwrap();
+    assert_eq!(world.live("session").len(), 1);
+
+    a.engine
+        .set_project_sync(&chord(), "chord", false, T0 + 6_000)
+        .unwrap();
+    a.engine.flush(T0 + 11_000, false).unwrap();
+    assert!(world.live("session").is_empty());
+    assert!(world.live("note").is_empty());
+    assert!(world.live("work").is_empty());
+
+    // The running session is not listed as running anywhere once the
+    // project is switched on again.
+    b.engine
+        .set_project_sync(&chord(), "chord", true, T0 + 12_000)
+        .unwrap();
+    b.engine.pull(T0 + 13_000).unwrap();
+    assert!(b.engine.elsewhere().unwrap().is_empty());
+}
+
+#[test]
+fn no_field_written_holds_an_absolute_path() {
+    let world = World::new();
+    let (a, _) = two(&world);
+    a.engine
+        .set_project_sync(&chord(), "chord", true, T0 + 50)
+        .unwrap();
+    let project = a.engine.project_id(&chord()).unwrap();
+    let work_id = a.engine.work_id("/Users/sam/code/chord").unwrap();
+    a.engine
+        .sessions_here(
+            &[session(&project, &work_id, false)],
+            &[(TOKEN.into(), notes())],
+            &[work(&work_id, &project)],
+            T0 + 100,
+        )
+        .unwrap();
+    a.engine.flush(T0 + 5_000, false).unwrap();
+    for kind in ["session", "note", "work"] {
+        for record in world.live(kind) {
+            let body = world.held_named(kind, &record).unwrap();
+            let text = serde_json::to_string(&body).unwrap();
+            assert!(!text.contains("\"/Users"), "{kind} holds a path: {text}");
+            assert!(!text.contains("/Users/sam"), "{kind} holds a path: {text}");
+        }
+    }
+}
+
+/// Machine a with a running session, its notes and work in the project,
+/// written to the account.
+fn written(world: &World) -> (Machine, Machine, String, String) {
+    let (a, b) = two(world);
+    a.engine
+        .set_project_sync(&chord(), "chord", true, T0 + 50)
+        .unwrap();
+    let project = a.engine.project_id(&chord()).unwrap();
+    let work_id = a.engine.work_id("/w").unwrap();
+    a.engine
+        .sessions_here(
+            &[session(&project, &work_id, true)],
+            &[(TOKEN.into(), notes())],
+            &[work(&work_id, &project)],
+            T0 + 100,
+        )
+        .unwrap();
+    a.engine.flush(T0 + 5_000, false).unwrap();
+    b.engine.pull(T0 + 6_000).unwrap();
+    (a, b, project, work_id)
+}
+
+#[test]
+fn a_project_switched_off_on_another_machine_deletes_this_machines_records_of_it() {
+    let world = World::new();
+    let (a, b, _, _) = written(&world);
+    assert_eq!(world.live("session").len(), 1);
+
+    // b switches the project off; a sees it on its next pull.
+    b.engine
+        .set_project_sync(&chord(), "chord", false, T0 + 7_000)
+        .unwrap();
+    b.engine.flush(T0 + 12_000, false).unwrap();
+    a.engine.pull(T0 + 13_000).unwrap();
+    a.engine.flush(T0 + 19_000, false).unwrap();
+    assert!(world.live("session").is_empty());
+    assert!(world.live("note").is_empty());
+    assert!(world.live("work").is_empty());
+}
+
+#[test]
+fn a_session_that_left_mid_turn_is_written_as_ended() {
+    let world = World::new();
+    let (a, b, _, _) = written(&world);
+    assert!(b.engine.elsewhere().unwrap()[0].running);
+    assert!(a
+        .engine
+        .end_turns_here(Some(&[TOKEN.to_string()]), T0 + 7_000)
+        .unwrap());
+    // Ending again writes nothing.
+    assert!(!a
+        .engine
+        .end_turns_here(Some(&[TOKEN.to_string()]), T0 + 7_500)
+        .unwrap());
+    a.engine.flush(T0 + 12_000, false).unwrap();
+    b.engine.pull(T0 + 13_000).unwrap();
+    assert!(!b.engine.elsewhere().unwrap()[0].running);
+}
+
+#[test]
+fn switching_sessions_off_mid_turn_writes_the_turn_as_ended_first() {
+    let world = World::new();
+    let (a, b, _, _) = written(&world);
+    a.engine.switch(Part::Sessions, false, T0 + 7_000).unwrap();
+    b.engine.pull(T0 + 8_000).unwrap();
+    let found = b.engine.elsewhere().unwrap();
+    assert_eq!(found.len(), 1);
+    assert!(!found[0].running);
+}
+
+#[test]
+fn switching_back_on_before_the_deletion_is_written_keeps_the_records() {
+    let world = World::new();
+    let (a, _, project, work_id) = written(&world);
+    a.engine
+        .set_project_sync(&chord(), "chord", false, T0 + 6_000)
+        .unwrap();
+    a.engine
+        .set_project_sync(&chord(), "chord", true, T0 + 6_500)
+        .unwrap();
+    assert!(a
+        .engine
+        .sessions_here(
+            &[session(&project, &work_id, true)],
+            &[(TOKEN.into(), notes())],
+            &[work(&work_id, &project)],
+            T0 + 7_000,
+        )
+        .unwrap());
+    a.engine.flush(T0 + 12_000, false).unwrap();
+    assert_eq!(world.live("session").len(), 1);
+    assert_eq!(world.live("note").len(), 1);
+    assert_eq!(world.live("work").len(), 1);
+}
+
+#[test]
+fn switching_back_on_after_the_deletion_was_written_writes_them_again() {
+    let world = World::new();
+    let (a, _, project, work_id) = written(&world);
+    a.engine
+        .set_project_sync(&chord(), "chord", false, T0 + 6_000)
+        .unwrap();
+    a.engine.flush(T0 + 11_000, false).unwrap();
+    assert!(world.live("session").is_empty());
+    a.engine
+        .set_project_sync(&chord(), "chord", true, T0 + 12_000)
+        .unwrap();
+    assert!(a
+        .engine
+        .sessions_here(
+            &[session(&project, &work_id, true)],
+            &[(TOKEN.into(), notes())],
+            &[work(&work_id, &project)],
+            T0 + 13_000,
+        )
+        .unwrap());
+    a.engine.flush(T0 + 18_000, false).unwrap();
+    assert_eq!(world.live("session").len(), 1);
+    assert_eq!(world.live("note").len(), 1);
+    assert_eq!(world.live("work").len(), 1);
+}
+
+#[test]
+fn a_session_archived_or_pruned_off_the_list_takes_its_records_and_the_work_only_it_named() {
+    let world = World::new();
+    let (a, b) = two(&world);
+    a.engine
+        .set_project_sync(&chord(), "chord", true, T0 + 50)
+        .unwrap();
+    let project = a.engine.project_id(&chord()).unwrap();
+    let shared = a.engine.work_id("/w").unwrap();
+    let own = a.engine.work_id("/x").unwrap();
+    let second = "0b9d4e7a-2c1f-4a3b-8d5e-6f7a8b9c0d1e";
+    let third = "1c2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f";
+    let with_token = |token: &str, work: &str| SessionHere {
+        token: token.into(),
+        ..session(&project, work, false)
+    };
+    a.engine
+        .sessions_here(
+            &[
+                with_token(TOKEN, &shared),
+                with_token(second, &shared),
+                with_token(third, &own),
+            ],
+            &[
+                (TOKEN.into(), notes()),
+                (second.into(), notes()),
+                (third.into(), notes()),
+            ],
+            &[work(&shared, &project), work(&own, &project)],
+            T0 + 100,
+        )
+        .unwrap();
+    a.engine.flush(T0 + 5_000, false).unwrap();
+    assert_eq!(world.live("session").len(), 3);
+    assert_eq!(world.live("work").len(), 2);
+
+    assert!(a
+        .engine
+        .forget_sessions_here(&[TOKEN.to_string(), third.to_string()], T0 + 6_000)
+        .unwrap());
+    // Forgetting again marks nothing.
+    assert!(!a
+        .engine
+        .forget_sessions_here(&[TOKEN.to_string()], T0 + 6_500)
+        .unwrap());
+    a.engine.flush(T0 + 12_000, false).unwrap();
+    assert_eq!(world.live("session").len(), 1);
+    assert_eq!(world.live("note").len(), 1);
+    // The checkout the remaining session still names stays.
+    assert_eq!(world.live("work"), vec![shared.clone()]);
+    b.engine.pull(T0 + 13_000).unwrap();
+    let found = b.engine.elsewhere().unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].token, second);
+}

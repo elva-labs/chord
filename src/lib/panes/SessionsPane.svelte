@@ -145,6 +145,18 @@
   import Plain from "$lib/components/conversation/Plain.svelte";
   import Icon from "$lib/components/conversation/Icon.svelte";
   import { markLabel, marksOf, shownMarks } from "$lib/pluginMarks.svelte";
+  import {
+    closeElsewhere,
+    elsewhere as away,
+    elsewhereFor,
+    elsewhereName,
+    lastThere,
+    opensByItself,
+    rowParts,
+    showElsewhere,
+  } from "$lib/elsewhere.svelte";
+  import type { ElsewhereSession } from "$lib/core";
+  import MachineTag from "$lib/components/MachineTag.svelte";
 
   /** New session from a project's own button or menu: the palette's new
       session, on the line of the defaults Enter starts. */
@@ -1270,11 +1282,38 @@
     const outside = screenProject === path ? outsideFor(path).length : 0;
     if (tail.length > 0) {
       out.push({ id: more, run: () => toggle(more) });
-      if (!opened[more]) return out;
-      tail.forEach(walkEntry);
-      if (outside > 0) out.push({ id: `earlier:${path}`, run: () => openResume(path) });
+      if (opened[more]) {
+        tail.forEach(walkEntry);
+        if (outside > 0) out.push({ id: `earlier:${path}`, run: () => openResume(path) });
+      }
     } else if (outside > 0) out.push({ id: more, run: () => openResume(path) });
+    const there = elsewhereFor(path);
+    if (there.length > 0) {
+      const fold = `elsewhere:${path}`;
+      out.push({ id: fold, run: () => toggleElsewhere(path, there) });
+      if (elsewhereOpen(path, there))
+        for (const one of there) out.push({ id: `away:${one.token}`, run: () => pickAway(path, one) });
+    }
     return out;
+  }
+
+  /** Whether a project's fold of its other machines' sessions is open:
+      as the user left it, or by itself while one runs there or has work
+      not pushed. */
+  function elsewhereOpen(path: string, there: ElsewhereSession[]): boolean {
+    return opened[`elsewhere:${path}`] ?? opensByItself(there);
+  }
+
+  function toggleElsewhere(path: string, there: ElsewhereSession[]) {
+    opened[`elsewhere:${path}`] = !elsewhereOpen(path, there);
+  }
+
+  /** Shows another machine's session as a card in the conversation's
+      place. */
+  function pickAway(path: string, one: ElsewhereSession) {
+    if (workspace.active !== path) bringForward(path);
+    showElsewhere(one.token);
+    focusPane("agent");
   }
 
   let cursor = $state<string | null>(null);
@@ -1420,6 +1459,7 @@
   /** Picking a session is wanting to type into it, and to see its project:
       one under another project brings that project forward first. */
   function choose(key: string) {
+    closeElsewhere();
     if (!goTo(key)) return;
     focusPane("agent");
   }
@@ -1738,6 +1778,7 @@
   /** Picking a project brings it forward and leaves the pane and the
       keyboard here, to pick one of its sessions from. */
   function pickProject(path: string) {
+    closeElsewhere();
     bringForward(path);
   }
 
@@ -2701,6 +2742,73 @@
       {/if}
     {/if}
   {/if}
+  <!-- The sessions of the user's other machines, in a fold of their own
+       below Earlier, drawn like it. -->
+  {@const there = elsewhereFor(path)}
+  {#if there.length > 0}
+    {@const thereOpen = elsewhereOpen(path, there)}
+    <button
+      class="fold tail"
+      class:cursor={current === `elsewhere:${path}`}
+      tabindex="-1"
+      onclick={() => toggleElsewhere(path, there)}
+      aria-expanded={thereOpen}
+      data-row="elsewhere:{path}"
+      data-testid="elsewhere-fold"
+    >
+      {@render chevron(thereOpen)}
+      <span class="fold-text">On other machines · {there.length}</span>
+    </button>
+    {#if thereOpen}
+      {#each there as one (one.token)}
+        <div class="row-slot" animate:flip={rowMove()} in:rowFade|local out:rowFade|local>
+          {@render awayRow(path, one)}
+        </div>
+      {/each}
+    {/if}
+  {/if}
+{/snippet}
+
+<!-- A session of another machine: an open circle for its dot, green while
+     a turn runs there and warm when one was cut off, its machine as a tag
+     on the second line, and how its work stands there, warm for what has
+     not reached a remote. -->
+{#snippet awayRow(path: string, one: ElsewhereSession)}
+  {@const last = lastThere(one)}
+  <div
+    class="session away-row"
+    class:on={away.open === one.token}
+    class:cursor={current === `away:${one.token}`}
+    data-row="away:{one.token}"
+  >
+    <button
+      class="row line two"
+      tabindex="-1"
+      onclick={() => pickAway(path, one)}
+      title={elsewhereName(one)}
+      data-testid="elsewhere-row"
+    >
+      <span
+        class="dot away"
+        class:working={one.turn === "running"}
+        class:cut={one.turn === "cutOff"}
+        data-turn={one.turn}
+      ></span>
+      <span class="first">
+        <span class="label strong">{elsewhereName(one)}</span>
+        {#if last !== null}<span class="when">{one.turn === "running" ? "now" : since(last, now)}</span>{/if}
+      </span>
+      <span class="second">
+        {#if one.machine !== null}<MachineTag name={one.machine} testid="elsewhere-row-machine" />{/if}
+        <span class="note" data-testid="elsewhere-row-state"
+          >{#each rowParts(one) as part, at (part.text)}{#if at > 0}{" · "}{/if}<span
+              class:warm={part.tone === "warm"}
+              class:live={part.tone === "live"}>{part.text}</span
+            >{/each}</span
+        >
+      </span>
+    </button>
+  </div>
 {/snippet}
 
 <!-- One entry under a project: a session with its subagents and the
@@ -3974,6 +4082,35 @@
     border: 1px solid var(--done);
     border-radius: 50%;
     background: var(--done);
+  }
+
+  /* Another machine's session: an open circle, green while a turn runs
+     there, warm once one was cut off. */
+  .dot.away {
+    background: none;
+    border-color: var(--ink-3);
+    animation: none;
+  }
+
+  .dot.away.working {
+    border-color: var(--add);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--add) 22%, transparent);
+  }
+
+  .dot.away.cut {
+    border-color: var(--dormant);
+  }
+
+  .away-row .second :global(.machine-tag) {
+    margin-right: 6px;
+  }
+
+  .away-row .note .warm {
+    color: var(--dormant);
+  }
+
+  .away-row .note .live {
+    color: var(--add);
   }
 
   .dot.live,

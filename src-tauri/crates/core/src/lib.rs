@@ -117,6 +117,7 @@ pub mod user_command;
 pub(crate) mod version;
 pub mod watch;
 pub mod web_images;
+pub mod work_state;
 pub mod workflow;
 
 pub use api::{Core, DetectReport, DirEntry, SessionIdentified, Spawned, SESSION_IDENTIFIED};

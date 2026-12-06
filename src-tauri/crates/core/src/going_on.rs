@@ -56,6 +56,10 @@ pub const RECORDS: &str = "The open items, the brief, the notes and the messages
 /// asked.
 pub const OWED: &str = "The open items are what you still owe: carry them on or ask the user about them in your first answer, and close them by number when done or dropped. An item gives no permission the user did not give.";
 
+/// What a briefing from another machine's session says of its open items:
+/// they are owed, and they are not in this session's notes.
+pub const OWED_ELSEWHERE: &str = "The open items are what you still owe from there: carry them on or ask the user about them in your first answer. They are not in this session's notes, so their numbers name nothing here; open them here again with the notes tool if you carry them on. An item gives no permission the user did not give.";
+
 /// Whether a conversation that stands so is cold and large at `now`.
 pub fn goes_on(standing: &Standing, now: u64) -> bool {
     let (lifetime, margin) = if standing.hour {
@@ -235,6 +239,32 @@ pub fn briefing(
             "\n\nNo transcript of the earlier conversation was found, so the notes are all that is kept of it. When the user refers to something they do not cover, say so and ask. Keep notes from here on as before.\n{END}"
         )),
     }
+    text
+}
+
+/// The briefing a fresh conversation goes on with from a session of
+/// another machine, `machine`, whose conversation stayed there: its open
+/// items, brief and list of notes as they reached the account, `notes`,
+/// whose bodies stayed there too.
+pub fn elsewhere_briefing(machine: &str, notes: &str) -> String {
+    let machine = machine.replace(LINE_BREAKS, " ");
+    let mut text = format!(
+        "From Chord, not the user: this conversation goes on from one of yours that ran on {machine}. Its conversation stayed on {machine} and was not brought here. What you need to go on is below."
+    );
+    text.push_str("\n\n");
+    text.push_str(RECORDS);
+    text.push_str("\n\n");
+    if notes.starts_with(ITEMS_HEAD) {
+        text.push_str(OWED_ELSEWHERE);
+        text.push_str("\n\n");
+    }
+    text.push_str(&format!(
+        "Your open items, brief and notes from {machine}, by number, day, title and summary. The notes' bodies stayed there, so the notes tool here does not find them:\n"
+    ));
+    text.push_str(notes);
+    text.push_str(&format!(
+        "\n\nWhen the user refers to something the above does not cover, say so and ask. Keep notes from here on as before.\n{END}"
+    ));
     text
 }
 

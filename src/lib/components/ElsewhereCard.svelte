@@ -1,0 +1,396 @@
+<script lang="ts">
+  /**
+   * A session of another of the user's machines, in the conversation's
+   * place: where it is and how its turn stands there, its notes and open
+   * items as they reached the account, and how its work stands there. It
+   * is read only here; going on from its notes starts a fresh session of
+   * the same harness, briefed with them, and asks first while the session
+   * still runs there. With no notes that way is off and says why. The
+   * composer under it is off. Its heading takes the focus as it opens.
+   */
+  import { tick } from "svelte";
+  import InfoTip from "$lib/components/InfoTip.svelte";
+  import type { ElsewhereSession } from "$lib/core";
+  import {
+    clock,
+    composerWords,
+    elsewhere,
+    elsewhereName,
+    goOnFromNotes,
+    goOnOff,
+    kicker,
+    stillRunningWords,
+    workLines,
+  } from "$lib/elsewhere.svelte";
+  import { focusPane } from "$lib/layout.svelte";
+
+  let { session, project }: { session: ElsewhereSession; project: string } = $props();
+
+  let lines = $derived(session.work === null ? [] : workLines(session.work));
+  let notes = $derived(session.notes);
+  let hasNotes = $derived(notes.notes.length > 0 || notes.items.length > 0);
+  let going = $derived(elsewhere.going === session.token);
+  let failed = $derived(elsewhere.failed[session.token] ?? null);
+  let off = $derived(goOnOff(session));
+  let asking = $derived(elsewhere.asking === session.token);
+  let heading = $state<HTMLHeadingElement>();
+  let startButton = $state<HTMLButtonElement>();
+  let goOnButton = $state<HTMLButtonElement>();
+
+  let askRow = $state<HTMLDivElement>();
+
+  // The ask is about a turn running there; once it is not, it goes, and
+  // the focus it held moves to the way on.
+  $effect(() => {
+    if (session.turn === "running" || elsewhere.asking !== session.token) return;
+    const held = askRow?.contains(document.activeElement) ?? false;
+    elsewhere.asking = null;
+    if (held) void tick().then(() => goOnButton?.focus());
+  });
+
+  /** Takes the ask back and puts the focus where it came from. */
+  function cancelAsk() {
+    elsewhere.asking = null;
+    void tick().then(() => goOnButton?.focus());
+  }
+
+  // The heading takes the focus as a session's card opens, so the first
+  // Tab reaches its way on; a fresh overview of the same session leaves
+  // the focus where it is.
+  let token = $derived(session.token);
+  $effect(() => {
+    void token;
+    void tick().then(() => heading?.focus({ preventScroll: true }));
+  });
+
+  function askOrGoOn() {
+    if (session.turn === "running") {
+      elsewhere.asking = session.token;
+      void tick().then(() => startButton?.focus());
+      return;
+    }
+    void goOn();
+  }
+
+  async function goOn() {
+    const started = await goOnFromNotes(session.token, project);
+    if (started !== null) focusPane("agent");
+  }
+</script>
+
+<div class="card-layer" data-testid="elsewhere-card">
+  <div class="body">
+    <div class="resume">
+      <div class="kicker" data-testid="elsewhere-kicker">
+        <span>{kicker(session, elsewhere.now)}</span>{#if session.harnessAccount !== null}<span>·</span><span
+            class="tag account"
+            data-testid="elsewhere-account">{session.harnessAccount}</span
+          >{/if}
+      </div>
+      <h3 tabindex="-1" bind:this={heading} data-testid="elsewhere-title">{elsewhereName(session)}</h3>
+
+      {#if hasNotes}
+        <div class="lbl">Its notes</div>
+        <div class="notebox" data-testid="elsewhere-notes">
+          <ul>
+            {#each notes.notes as note (note.id)}
+              <li data-testid="elsewhere-note">
+                {note.title}{#if note.summary.trim() !== ""}<InfoTip
+                    text={note.summary}
+                    label="About {note.title}"
+                    size={13}
+                  />{/if}
+              </li>
+            {/each}
+            {#each notes.items as item (item.id)}
+              <li class="open" data-testid="elsewhere-item">Open: {item.text}</li>
+            {/each}
+          </ul>
+        </div>
+      {/if}
+
+      {#if lines.length > 0}
+        <div class="lbl">
+          Its work{#if session.workAt !== null}, as of {clock(session.workAt)}{/if}
+        </div>
+        <div class="checks" data-testid="elsewhere-work">
+          {#each lines as line (line.text)}
+            <div class="ck" data-testid="elsewhere-work-line">
+              {#if line.icon === "branch"}
+                <svg class="ic acc" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"
+                  ><circle cx="4.5" cy="4" r="1.6" /><circle cx="4.5" cy="12" r="1.6" /><circle cx="11.5" cy="6" r="1.6" /><path
+                    d="M4.5 5.6v4.8M11.5 7.6c0 2-2 2.6-5.4 3.4"
+                  /></svg
+                >
+              {:else if line.icon === "files"}
+                <svg class="ic acc" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"
+                  ><path d="M4 2.5h5l3 3v8H4z" /><path d="M9 2.5v3h3" /></svg
+                >
+              {:else}
+                <svg class="ic ok" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"
+                  ><path d="m3.5 8.5 3 3 6-7" /></svg
+                >
+              {/if}
+              <div class="tx"><b>{line.text}</b><InfoTip text={line.tip} label="About {line.text}" size={13} /></div>
+            </div>
+          {/each}
+        </div>
+      {/if}
+
+      {#if asking}
+        <div class="ask" bind:this={askRow} role="group" aria-label="Start here while it runs there" data-testid="elsewhere-ask">
+          <span>{stillRunningWords(session)}</span>
+          <button class="btn pri" bind:this={startButton} onclick={() => void goOn()} disabled={going} data-testid="elsewhere-ask-start"
+            >Start</button
+          >
+          <button class="btn" onclick={cancelAsk} data-testid="elsewhere-ask-cancel">Cancel</button>
+        </div>
+      {:else}
+        <div class="ways">
+          <button
+            class="btn pri"
+            bind:this={goOnButton}
+            onclick={askOrGoOn}
+            disabled={going || off !== null}
+            aria-describedby={off !== null ? "elsewhere-go-on-off" : undefined}
+            data-testid="elsewhere-go-on">Go on from its notes</button
+          >
+          {#if off !== null}
+            <span class="why" id="elsewhere-go-on-off" data-testid="elsewhere-go-on-off">{off}</span>
+          {/if}
+        </div>
+      {/if}
+      {#if failed !== null}
+        <p class="failed" role="alert" data-testid="elsewhere-failed">{failed}</p>
+      {/if}
+    </div>
+  </div>
+  <div class="foot">
+    <div class="compose off" aria-disabled="true" data-testid="elsewhere-composer">{composerWords(session)}</div>
+  </div>
+</div>
+
+<style>
+  .card-layer {
+    position: absolute;
+    inset: 0;
+    z-index: 2;
+    display: flex;
+    flex-direction: column;
+    background: var(--surface);
+    font-family: var(--chrome);
+    color: var(--ink);
+  }
+  :global(:root[data-cards]) .card-layer {
+    background: var(--paint-surface);
+  }
+  .body {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    padding: 22px 28px;
+  }
+  .foot {
+    flex: none;
+    padding: 10px 14px 14px;
+  }
+  .resume {
+    max-width: 620px;
+    margin: 0 auto;
+  }
+  .kicker {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    margin-bottom: 4px;
+    font-size: 12px;
+    color: var(--ink-3);
+  }
+  .tag {
+    flex: none;
+    align-self: center;
+    padding: 0 4px;
+    border: 1px solid var(--rule-strong);
+    border-radius: var(--radius-tag, 6px);
+    font-size: 9.5px;
+    line-height: 1.4;
+    letter-spacing: var(--label-track-tight);
+    text-transform: var(--label-case);
+    white-space: nowrap;
+    color: var(--ink-3);
+  }
+  .tag.account {
+    border-color: var(--accent-soft);
+    color: var(--accent);
+  }
+  h3 {
+    outline: none;
+    margin: 0 0 14px;
+    font: 600 18px/1.3 var(--chrome);
+    letter-spacing: -0.01em;
+  }
+  :global(:root:not([data-look="modern"])) h3 {
+    font-size: 15px;
+    letter-spacing: 0;
+  }
+  .lbl {
+    margin: 0 0 6px 2px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--ink);
+  }
+  :global(:root:not([data-look="modern"])) .lbl {
+    text-transform: var(--label-case);
+    letter-spacing: var(--label-track-tight);
+  }
+  .notebox {
+    margin: 0 0 14px;
+    padding: 9px 14px;
+    border-radius: var(--card-radius, 10px);
+    background: var(--surface-2);
+    font-size: 12.5px;
+    color: var(--ink-2);
+  }
+  :global(:root:not([data-look="modern"])) .notebox {
+    background: none;
+    box-shadow: inset 0 0 0 1px var(--rule);
+  }
+  .notebox ul {
+    margin: 0;
+    padding-left: 16px;
+  }
+  .notebox li {
+    margin: 2px 0;
+  }
+  .notebox li :global(button) {
+    margin-left: 6px;
+    vertical-align: middle;
+  }
+  .notebox li.open::marker {
+    color: var(--dormant);
+  }
+  .checks {
+    margin: 0 0 14px;
+    border-radius: var(--card-radius, 10px);
+    box-shadow: inset 0 0 0 1px var(--rule);
+  }
+  .ck {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 9px 14px;
+    font-size: 12.5px;
+  }
+  .ck + .ck {
+    border-top: 1px solid var(--rule);
+  }
+  .ck .ic {
+    flex: none;
+    margin-top: 3px;
+    color: var(--ink-3);
+  }
+  .ck .ic.ok {
+    color: var(--add);
+  }
+  .ck .ic.acc {
+    color: var(--accent);
+  }
+  .ck .tx {
+    flex: 1;
+    min-width: 0;
+    color: var(--ink-2);
+  }
+  .ck .tx b {
+    font-weight: 500;
+    color: var(--ink);
+  }
+  .ck .tx :global(button) {
+    margin-left: 6px;
+    vertical-align: middle;
+  }
+  .ways {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    height: 30px;
+    padding: 0 13px;
+    border: 0;
+    border-radius: var(--radius);
+    background: var(--surface);
+    box-shadow: inset 0 0 0 1px var(--rule-strong);
+    font: 500 12.5px var(--chrome);
+    letter-spacing: var(--label-track-tight);
+    text-transform: var(--label-case);
+    white-space: nowrap;
+    color: var(--ink);
+    cursor: pointer;
+  }
+  .btn:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--ink) 6%, transparent);
+  }
+  .btn.pri {
+    box-shadow: none;
+    background: var(--accent);
+    color: var(--on-accent, var(--surface));
+  }
+  .btn.pri:hover:not(:disabled) {
+    background: var(--accent);
+    filter: brightness(1.06);
+  }
+  .why {
+    font-size: 12px;
+    color: var(--ink-3);
+  }
+  .ask {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    font-size: 12.5px;
+    color: var(--ink);
+  }
+  .ask span {
+    margin-right: 4px;
+  }
+  .btn:disabled {
+    cursor: default;
+  }
+  /* Off, a button drops its fill for an outline, as the system's do. */
+  .btn.pri:disabled {
+    background: none;
+    box-shadow: inset 0 0 0 1px var(--rule-strong);
+    color: var(--ink-3);
+    filter: none;
+  }
+  .btn:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+  .failed {
+    margin: 10px 2px 0;
+    font-size: 12px;
+    color: var(--del);
+  }
+  .compose {
+    height: 64px;
+    padding: 10px 12px;
+    border-radius: var(--radius);
+    background: var(--surface-2);
+    font-size: 13px;
+    color: var(--ink-3);
+  }
+  .compose.off {
+    opacity: 0.55;
+  }
+  :global(:root:not([data-look="modern"])) .compose {
+    background: none;
+    box-shadow: inset 0 0 0 1px var(--rule);
+  }
+</style>

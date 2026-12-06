@@ -125,6 +125,7 @@
   import { putAway } from "$lib/popover";
   import { isOrchestratorFolder } from "$lib/orchestratorFolder.svelte";
   import { isChatsFolder } from "$lib/chats.svelte";
+  import { awayWords, openElsewhere } from "$lib/elsewhere.svelte";
   import {
     DEFAULT,
     MIN,
@@ -1088,6 +1089,10 @@
       if (count > before.count) lendStarted();
     });
   });
+
+  /** Another machine's session on screen, whose work this pane does not
+      show. */
+  let away = $derived(openElsewhere());
 </script>
 
 {#snippet tabs()}
@@ -1127,7 +1132,7 @@
   head={titleWidth === null ? undefined : tabs}
   cellEnd={titleWidth !== null && editTreeVisible() ? makers : undefined}
 >
-  {#if !editing}
+  {#if !editing && away === null}
     {@render fieldRow()}
   {/if}
 
@@ -1174,7 +1179,11 @@
           {/if}
         {/if}
         <div class="tree-slot">
-          {#if searchingLines()}
+          {#if away !== null && !editing}
+            <!-- Another machine's session is on screen: this machine's
+                 changes are not its work, which its card tells. -->
+            <p class="away-empty" data-testid="changes-elsewhere">{awayWords(away.session)}</p>
+          {:else if searchingLines()}
             <SearchResults onOpen={openHit} />
           {:else}
             <FileTree
@@ -2732,5 +2741,14 @@
   /* A page that asked for the whole pane: the viewer is the only column. */
   .split.full {
     grid-template-columns: 1fr;
+  }
+
+  .away-empty {
+    margin: 0;
+    padding: 18px 16px;
+    font-family: var(--chrome);
+    font-size: 12.5px;
+    line-height: 1.5;
+    color: var(--ink-3);
   }
 </style>
