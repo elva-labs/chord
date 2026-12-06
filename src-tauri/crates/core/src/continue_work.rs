@@ -6,7 +6,9 @@
 //! A bundle is taken only when it holds what a snapshot holds and nothing
 //! else: the working tree commit and the staged commit, each on top of the
 //! branch tip when there is one, and the tip itself. Its trees may hold no
-//! `.git` entry under any spelling a file system folds to one. Its objects
+//! `.git` entry under the spellings case folding, trailing dots and spaces,
+//! and short names make of it; NTFS stream names are left to git's own
+//! `core.protectNTFS`, which refuses them when the tree is read. Its objects
 //! are taken in with `git bundle unbundle`, which writes objects and no
 //! ref.
 //!
@@ -323,29 +325,93 @@ pub fn bundle_fits(dir: &Path, bundle: &Path) -> Result<bool, WorkError> {
 }
 
 /// The remote a repository pushes to: the one `remote.pushDefault`
-/// names, else `origin`, when the repository has it.
+/// names, else `origin`, else its only remote.
 pub fn remote_name(dir: &Path) -> Option<String> {
     let repo = git2::Repository::open(dir).ok()?;
-    let name = repo
+    let named = repo
         .config()
-        .ok()?
-        .get_string("remote.pushDefault")
-        .unwrap_or_else(|_| "origin".to_string());
-    repo.find_remote(&name).ok().map(|_| name)
+        .ok()
+        .and_then(|config| config.get_string("remote.pushDefault").ok());
+    if let Some(name) = named.or_else(|| Some("origin".into())) {
+        if repo.find_remote(&name).is_ok() {
+            return Some(name);
+        }
+    }
+    let remotes = repo.remotes().ok()?;
+    match remotes.len() {
+        1 => remotes
+            .iter()
+            .flatten()
+            .flatten()
+            .next()
+            .map(str::to_string),
+        _ => None,
+    }
 }
 
+/// How long a fetch may take before it is stopped.
+const FETCH_LIMIT: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+
 /// Fetches from `remote`, with no hooks and no prompt at a terminal; a
-/// key or credential helper may still ask.
-pub fn fetch(dir: &Path, remote: &str) -> Result<(), WorkError> {
+/// key or credential helper may still ask. The fetch is stopped once
+/// `cancelled` answers true, or after [`FETCH_LIMIT`].
+pub fn fetch(dir: &Path, remote: &str, cancelled: &dyn Fn() -> bool) -> Result<(), WorkError> {
     if remote.is_empty() || remote.starts_with('-') {
         return Err(WorkError::Git("No remote to fetch from".into()));
     }
     let git = Git::new()?;
-    git.run(
-        dir,
-        &["fetch", "--quiet", "--no-tags", "--end-of-options", remote],
-    )
-    .map(|_| ())
+    let mut command = git.command(dir);
+    command
+        .args(["fetch", "--quiet", "--no-tags", "--end-of-options", remote])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped());
+    let mut child = command.spawn().map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => WorkError::Git("git is not installed".into()),
+        _ => WorkError::Git(format!("could not run git: {e}")),
+    })?;
+    // Read on a thread of its own, so a full pipe never holds git up.
+    let stderr = child.stderr.take().map(|mut pipe| {
+        std::thread::spawn(move || {
+            let mut text = String::new();
+            let _ = std::io::Read::read_to_string(&mut pipe, &mut text);
+            text
+        })
+    });
+    let started = std::time::Instant::now();
+    let status = loop {
+        if let Some(status) = child
+            .try_wait()
+            .map_err(|e| WorkError::Git(format!("could not wait on git: {e}")))?
+        {
+            break status;
+        }
+        let stop = if cancelled() {
+            Some("Cancelled")
+        } else if started.elapsed() > FETCH_LIMIT {
+            Some("The fetch took too long")
+        } else {
+            None
+        };
+        if let Some(why) = stop {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(WorkError::Git(why.into()));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    };
+    if status.success() {
+        return Ok(());
+    }
+    let text = stderr
+        .and_then(|reader| reader.join().ok())
+        .unwrap_or_default();
+    Err(WorkError::Git(
+        text.lines()
+            .map(str::trim)
+            .rfind(|line| !line.is_empty())
+            .unwrap_or("git fetch failed")
+            .to_string(),
+    ))
 }
 
 /// Takes the bundle's objects into the repository at `dir`, writing no
@@ -686,12 +752,17 @@ enum HeadWas {
 
 /// The name of a branch keeping a checkout's own changes.
 pub fn kept_name(branch: Option<&str>, machine: &str, at_ms: u64) -> String {
+    format!("{}{}", kept_prefix(branch, machine), stamp(at_ms))
+}
+
+/// The start of [`kept_name`], before the time it was kept.
+pub fn kept_prefix(branch: Option<&str>, machine: &str) -> String {
     let branch = branch.unwrap_or("detached");
     let machine = match plain(machine) {
         empty if empty.is_empty() => "here".to_string(),
         named => named,
     };
-    format!("chord/kept/{branch}-{machine}-{}", stamp(at_ms))
+    format!("chord/kept/{branch}-{machine}-")
 }
 
 /// `yyyymmdd-hhmm` in UTC.

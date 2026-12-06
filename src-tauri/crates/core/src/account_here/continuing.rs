@@ -42,7 +42,7 @@ use crate::account_sync::moving::{Carrying, Claim};
 use crate::account_sync::Engine;
 use crate::carry::{CanPlace, Carried, CarryCtx, Origin, Placed, Platform, Target};
 use crate::continue_work::{self, Destination, Laid, Plan, Reuse};
-use crate::work_snapshot::LeftOutFile;
+use crate::work_snapshot::{LeftOutFile, DEFAULT_MAX_SNAPSHOT_BYTES};
 
 /// How much a check weighs on continuing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -647,10 +647,14 @@ impl Inner {
                         text,
                     ));
                     if planned.changes_here {
+                        let prefix = continue_work::kept_prefix(
+                            crate::git::branch(&planned.dir).as_deref(),
+                            &self.this_name(),
+                        );
                         lines.push(line(
                             Check::KeepsChanges,
                             Level::Info,
-                            "This checkout has changes of its own. They are kept on a branch first.",
+                            format!("This checkout has changes of its own. They move to the branch {prefix}… before the work is laid, untracked files included."),
                         ));
                     }
                     if busy {
@@ -923,6 +927,9 @@ impl Inner {
     }
 }
 
+/// The most bytes of a conversation fetched, opened.
+const CONVERSATION_MOST: u64 = 1024 * 1024 * 1024;
+
 /// How long to wait before each try of claiming the home.
 #[cfg(not(test))]
 const CLAIM_WAITS: [std::time::Duration; 3] = [
@@ -1034,14 +1041,23 @@ impl Run<'_> {
         }
     }
 
-    fn fetch(&self, stream: &Id, head: &str) -> Result<Vec<Vec<u8>>, Stop> {
+    fn fetch(&self, stream: &Id, head: &str, most: u64) -> Result<Vec<Vec<u8>>, Stop> {
         let keys = self
             .engine
             .epoch_keys()
             .map_err(|e| Stop::Failed(e.to_string()))?;
         let account = self.engine.account_id();
         let stop = || self.cancel.is_cancelled();
-        fetch_stream(self.engine.api(), &keys, &account, stream, head, &stop).map_err(|e| match e {
+        let fetched = fetch_stream(
+            self.engine.api(),
+            &keys,
+            &account,
+            stream,
+            head,
+            most,
+            &stop,
+        );
+        fetched.map_err(|e| match e {
             FetchError::Cancelled => Stop::Cancelled,
             FetchError::Gone => Stop::Failed("It is no longer in the account.".into()),
             FetchError::Stale => Stop::Failed(
@@ -1076,7 +1092,7 @@ impl Run<'_> {
         *step = Step::Conversation;
         self.stop_if_cancelled()?;
         self.tell(Step::Conversation, StepState::Started, None, None);
-        let archives = self.fetch(&stream.id, &stream.head)?;
+        let archives = self.fetch(&stream.id, &stream.head, CONVERSATION_MOST)?;
         let files = unpack(&archives).map_err(Stop::Failed)?;
         drop(archives);
         let carried = Carried {
@@ -1107,7 +1123,7 @@ impl Run<'_> {
             });
         let (work, not_carried) = match snapshot {
             Some((snap_stream, head)) => {
-                let archives = self.fetch(&snap_stream, &head)?;
+                let archives = self.fetch(&snap_stream, &head, DEFAULT_MAX_SNAPSHOT_BYTES)?;
                 let folder = TempFolder::new().map_err(Stop::Failed)?;
                 let bundle = folder.0.join("work.bundle");
                 {
@@ -1309,8 +1325,13 @@ impl Run<'_> {
             None,
             Some(remote.clone()),
         );
-        continue_work::fetch(repo, &remote)
-            .map_err(|e| Stop::Failed(format!("Could not fetch from {remote}: {e}")))
+        continue_work::fetch(repo, &remote, &|| self.cancel.is_cancelled()).map_err(|e| {
+            if self.cancel.is_cancelled() {
+                Stop::Cancelled
+            } else {
+                Stop::Failed(format!("Could not fetch from {remote}: {e}"))
+            }
+        })
     }
 
     /// Undoes what this run did, in reverse; answers what could not be.

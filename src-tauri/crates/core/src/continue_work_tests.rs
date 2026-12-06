@@ -466,7 +466,7 @@ fn a_bundle_built_on_a_commit_not_here_needs_a_fetch_first() {
     let heads = bundle_heads(&two.here, &bundle).unwrap();
     assert!(!bundle_fits(&two.here, &bundle).unwrap());
     assert_eq!(take_in(&two.here, &bundle, &heads), Err(WorkError::Lacks));
-    fetch(&two.here, "origin").unwrap();
+    fetch(&two.here, "origin", &|| false).unwrap();
     let work = take_in(&two.here, &bundle, &heads).unwrap();
     assert_eq!(heads.head, None);
     assert_eq!(
@@ -474,6 +474,35 @@ fn a_bundle_built_on_a_commit_not_here_needs_a_fetch_first() {
         Some(git(&two.there, &["rev-parse", "HEAD"]).as_str())
     );
     let _ = &two.remote;
+}
+
+#[test]
+fn a_fetch_that_waits_on_its_remote_stops_when_cancelled() {
+    let two = two("fetch-cancel");
+    git(
+        &two.here,
+        &["remote", "add", "slow", "ssh://chord.invalid/slow.git"],
+    );
+    git(&two.here, &["config", "core.sshCommand", "sleep 60; true"]);
+    let started = std::time::Instant::now();
+    let asked = std::time::Instant::now();
+    let stopped = fetch(&two.here, "slow", &|| {
+        asked.elapsed() > std::time::Duration::from_millis(300)
+    });
+    assert_eq!(stopped, Err(WorkError::Git("Cancelled".into())));
+    assert!(started.elapsed() < std::time::Duration::from_secs(20));
+}
+
+#[test]
+fn the_remote_fetched_from_is_origin_or_else_the_only_one() {
+    let two = two("remote-name");
+    assert_eq!(remote_name(&two.here).as_deref(), Some("origin"));
+    git(&two.here, &["remote", "rename", "origin", "upstream"]);
+    assert_eq!(remote_name(&two.here).as_deref(), Some("upstream"));
+    git(&two.here, &["remote", "add", "fork", "/nowhere"]);
+    assert_eq!(remote_name(&two.here), None);
+    git(&two.here, &["config", "remote.pushDefault", "fork"]);
+    assert_eq!(remote_name(&two.here).as_deref(), Some("fork"));
 }
 
 #[test]

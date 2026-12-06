@@ -518,6 +518,18 @@ fn checks_refuse_without_the_project_and_send_a_changed_checkout_to_a_worktree()
     let asked = two.checks(Some(Destination::Checkout));
     assert_eq!(asked.into, Some(Destination::Checkout));
     assert!(kinds(&asked).contains(&("keeps-changes", Level::Info)));
+    let keeps = asked
+        .lines
+        .iter()
+        .find(|l| l.check == Check::KeepsChanges)
+        .unwrap();
+    assert!(keeps.text.contains("chord/kept/main-"), "{}", keeps.text);
+    assert!(
+        keeps.text.contains("untracked files included"),
+        "{}",
+        keeps.text
+    );
+
     let unknown = two
         .here
         .continue_checks(TOKEN, &two.folders(), None, Some("nobody"))
@@ -814,9 +826,40 @@ fn a_stream_is_fetched_over_the_head_its_record_published_and_no_other() {
     let keys = engine.epoch_keys().unwrap();
     let account = engine.account_id();
     let fetch = |head: &str, stop: &dyn Fn() -> bool| {
-        fetch_stream(engine.api(), &keys, &account, &stream.id, head, stop)
+        fetch_stream(
+            engine.api(),
+            &keys,
+            &account,
+            &stream.id,
+            head,
+            u64::MAX,
+            stop,
+        )
     };
     let archives = fetch(&stream.head, &|| false).unwrap();
+    let opened: u64 = archives.iter().map(|a| a.len() as u64).sum();
+    assert!(matches!(
+        fetch_stream(
+            engine.api(),
+            &keys,
+            &account,
+            &stream.id,
+            &stream.head,
+            opened - 1,
+            &|| false
+        ),
+        Err(FetchError::Broken("too large"))
+    ));
+    fetch_stream(
+        engine.api(),
+        &keys,
+        &account,
+        &stream.id,
+        &stream.head,
+        opened,
+        &|| false,
+    )
+    .unwrap();
     let files = unpack(&archives).unwrap();
     assert_eq!(files.len(), 1);
     assert_eq!(files[0].bytes, b"{\"turn\":1}\n{\"turn\":2}\n");
