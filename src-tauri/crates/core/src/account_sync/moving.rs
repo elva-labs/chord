@@ -1,0 +1,241 @@
+//! A session of another machine moving to this one: what its `session`
+//! record carries for continuing it here, and the write that makes this
+//! machine its home.
+//!
+//! The home is taken over only on the version of the record read with the
+//! old home still in it. A write refused because the record moved is read
+//! again: when another machine became the home meanwhile, the claim gives
+//! way and says which; any other change is merged and the claim tried
+//! again. The claim writes `home`, a `state` of idle naming this machine
+//! (a record whose state names another machine than its home does not
+//! read), and `moved`, saying when and from which machine.
+
+use serde::Deserialize;
+use serde_json::{Map, Value};
+
+use super::engine::{held_newer, switched_on, Engine, Error, ATTEMPTS};
+use super::items;
+use super::kinds::{self, SCHEMA};
+use super::sessions::project_syncs;
+use crate::account_api;
+use crate::account_crypto::envelope::{seal_record, RecordPlace};
+use crate::account_crypto::wire::{is_valid_record_id, Id, PutRecord};
+use crate::carry::{Conversation, Origin, Version};
+
+/// A conversation stream as a `session` record publishes it: the stream,
+/// the head over its segments from its base to `seq`, and that last
+/// segment's number.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StreamHead {
+    pub id: Id,
+    pub head: String,
+    pub seq: u32,
+}
+
+/// What a session of another machine carries for continuing it here.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Carrying {
+    pub token: String,
+    /// The `project` record id.
+    pub project: String,
+    pub harness: Option<String>,
+    pub harness_account: Option<String>,
+    /// The harness's own handle on the conversation, when its home
+    /// published one.
+    pub conversation: Option<Conversation>,
+    /// The harness's version the conversation was last written under.
+    pub version: Option<Version>,
+    pub origin: Option<Origin>,
+    pub stream: Option<StreamHead>,
+    pub home: Id,
+}
+
+/// How claiming a session's home ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Claim {
+    /// This machine is its home now.
+    Claimed,
+    /// Another machine than the one it was continued from became its home
+    /// first.
+    Moved(Id),
+    /// The session is not in the account any more, or does not sync.
+    Gone,
+}
+
+#[derive(Deserialize)]
+struct PublishedStream {
+    id: String,
+    head: String,
+    seq: u32,
+}
+
+impl Engine {
+    /// What the session `token` carries for continuing it here, from the
+    /// mirror, when it is another machine's session of a project that
+    /// syncs.
+    pub fn carrying(&self, token: &str) -> Result<Option<Carrying>, Error> {
+        if !is_valid_record_id(token) {
+            return Ok(None);
+        }
+        let ids = self.ids()?;
+        let device = self.this_device()?;
+        let state = self.folder.peek()?;
+        if !switched_on(&state, kinds::SESSION.part) {
+            return Ok(None);
+        }
+        let id = ids.id(&kinds::SESSION, token);
+        let Some(item) = state
+            .mirror(kinds::SESSION.kind, &id)
+            .filter(|mirror| !mirror.gone && !mirror.deleting && !mirror.held_newer())
+            .and_then(|mirror| items::winning(&kinds::SESSION, &id, &mirror.body, &ids))
+        else {
+            return Ok(None);
+        };
+        let text = |field: &str| item.get(field).and_then(Value::as_str).map(str::to_string);
+        if text("token").as_deref() != Some(token) {
+            return Ok(None);
+        }
+        let Some(project) = text("project") else {
+            return Ok(None);
+        };
+        let Some(home) = text("home").and_then(|home| home.parse::<Id>().ok()) else {
+            return Ok(None);
+        };
+        if home == device || !project_syncs(&state, &ids, &project) {
+            return Ok(None);
+        }
+        let read = |field: &str| item.get(field).filter(|value| !value.is_null()).cloned();
+        let stream = read("stream")
+            .and_then(|value| serde_json::from_value::<PublishedStream>(value).ok())
+            .and_then(|published| {
+                let valid = published.head.len() == 64
+                    && published
+                        .head
+                        .bytes()
+                        .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+                Some(StreamHead {
+                    id: published.id.parse().ok()?,
+                    head: published.head,
+                    seq: published.seq,
+                })
+                .filter(|_| valid)
+            });
+        Ok(Some(Carrying {
+            token: token.to_string(),
+            project,
+            harness: text("harness"),
+            harness_account: text("harness_account"),
+            conversation: read("conversation").and_then(|v| serde_json::from_value(v).ok()),
+            version: read("harness_version").and_then(|v| serde_json::from_value(v).ok()),
+            origin: read("origin").and_then(|v| serde_json::from_value(v).ok()),
+            stream,
+            home,
+        }))
+    }
+
+    /// Makes this machine the home of the session `token`, on the version
+    /// of its record whose home is still `from`, and writes it to the
+    /// account at once.
+    pub fn claim_home(&self, token: &str, from: Id, now: u64) -> Result<Claim, Error> {
+        if !is_valid_record_id(token) {
+            return Ok(Claim::Gone);
+        }
+        let ids = self.ids()?;
+        let device = self.this_device()?;
+        let id = ids.id(&kinds::SESSION, token);
+        let kind = &kinds::SESSION;
+        for _ in 0..ATTEMPTS {
+            self.go_on()?;
+            match self.api().record(kind.kind, &id) {
+                Ok(record) => self.take_in_current(record, now)?,
+                Err(account_api::Error::NotFound) => return Ok(Claim::Gone),
+                Err(error) => return Err(error.into()),
+            }
+            let (version, body) = {
+                let mut locked = self.folder.lock()?;
+                if !switched_on(&locked.state, kind.part) {
+                    return Ok(Claim::Gone);
+                }
+                if held_newer(&locked.state, kind.kind) {
+                    return Err(Error::SchemaNewer(kind.kind));
+                }
+                let Some(mirror) = locked.state.mirror(kind.kind, &id) else {
+                    return Ok(Claim::Gone);
+                };
+                if mirror.gone || mirror.deleting {
+                    return Ok(Claim::Gone);
+                }
+                let Some(item) = items::winning(kind, &id, &mirror.body, &ids) else {
+                    return Ok(Claim::Gone);
+                };
+                let project = item.get("project").and_then(Value::as_str).unwrap_or("");
+                if !project_syncs(&locked.state, &ids, project) {
+                    return Ok(Claim::Gone);
+                }
+                let home = item
+                    .get("home")
+                    .and_then(Value::as_str)
+                    .and_then(|home| home.parse::<Id>().ok());
+                match home {
+                    Some(home) if home == device => return Ok(Claim::Claimed),
+                    Some(home) if home == from => {}
+                    Some(home) => return Ok(Claim::Moved(home)),
+                    None => return Ok(Claim::Gone),
+                }
+                let version = mirror.version;
+                let mut body = mirror.body.clone();
+                let mut fields = Map::new();
+                fields.insert("home".into(), Value::String(device.to_string()));
+                fields.insert(
+                    "state".into(),
+                    serde_json::json!({ "state": "idle", "device": device.to_string(), "at": now }),
+                );
+                fields.insert(
+                    "moved".into(),
+                    serde_json::json!({ "at": now, "from": from.to_string(), "to": device.to_string() }),
+                );
+                for (field, value) in fields {
+                    let stamp = locked.state.clock.stamp_over(body.fields.get(&field), now);
+                    body.set(&field, super::body::Entry::new(value, stamp, device));
+                }
+                locked.save()?;
+                (version, body)
+            };
+            let Some(next) = version.checked_add(1) else {
+                return Err(Error::KeepsChanging(kind.kind));
+            };
+            let keys = self.keys_for_writing()?;
+            let account = self.account_id();
+            let place = RecordPlace {
+                account: &account,
+                kind: kind.kind,
+                id: &id,
+                version: next,
+                schema: SCHEMA,
+            };
+            let sealed = seal_record(&keys, &place, &body.to_json())
+                .map_err(|error| Error::Seal(error.to_string()))?;
+            let put = PutRecord {
+                if_version: version,
+                schema: SCHEMA,
+                body: sealed.into(),
+                deleted: false,
+            };
+            match self.api().put_record(kind.kind, &id, &put) {
+                Ok(_) => {
+                    let mut locked = self.folder.lock()?;
+                    let mirror = locked.state.mirror_mut(kind.kind, &id);
+                    mirror.body.merge(&body);
+                    mirror.version = mirror.version.max(next);
+                    mirror.gone = false;
+                    locked.save()?;
+                    return Ok(Claim::Claimed);
+                }
+                Err(account_api::Error::Conflict { .. }) => continue,
+                Err(account_api::Error::NotFound) => return Ok(Claim::Gone),
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Err(Error::KeepsChanging(kind.kind))
+    }
+}

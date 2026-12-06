@@ -6,6 +6,8 @@ mod body;
 mod incoming;
 #[path = "tests/join.rs"]
 mod join;
+#[path = "tests/moving.rs"]
+mod moving;
 #[path = "tests/named.rs"]
 mod named;
 #[path = "tests/outgoing.rs"]

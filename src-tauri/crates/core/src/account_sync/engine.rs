@@ -1256,7 +1256,7 @@ impl Engine {
         self.halted.store(false, Ordering::SeqCst);
     }
 
-    fn go_on(&self) -> Result<(), Error> {
+    pub(super) fn go_on(&self) -> Result<(), Error> {
         if self.halted.load(Ordering::SeqCst) {
             Err(Error::Halted)
         } else {
@@ -1774,7 +1774,7 @@ impl Engine {
 
     /// The epoch keys, unless the feed announced an epoch they do not
     /// hold yet.
-    fn keys_for_writing(&self) -> Result<EpochKeys, Error> {
+    pub(super) fn keys_for_writing(&self) -> Result<EpochKeys, Error> {
         let wanted = self.folder.peek()?.epoch_wanted;
         let (_, keys) = self.keys()?;
         if wanted > keys.latest().epoch() {
@@ -2042,6 +2042,19 @@ impl Engine {
             }
         }
         Ok(())
+    }
+
+    /// Merges in the account's current record, read after this machine
+    /// asked for it; one at a newer schema than this build writes is an
+    /// error.
+    pub(super) fn take_in_current(&self, record: Record, now: u64) -> Result<(), Error> {
+        let kind = record.kind.clone();
+        match self.take_in(record, true, now)? {
+            Taken::Skipped(skipped) if skipped.why == Why::NewerSchema => Err(Error::SchemaNewer(
+                kinds::find(&kind).map_or("record", |kind| kind.kind),
+            )),
+            _ => Ok(()),
+        }
     }
 
     /// Opens a record read from the account and merges it in: from the
