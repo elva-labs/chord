@@ -1491,7 +1491,7 @@ pub const CLAUDE_CODE_HARNESS: Description = Description {
         // have lapsed a little short of that.
         cold_after_minutes: Some(58),
         started_cold_after_minutes: Some(4),
-        carries: false,
+        carries: true,
     },
     modes: Cow::Borrowed(CLAUDE_CODE_MODES),
 };
@@ -1540,6 +1540,10 @@ pub(crate) fn name_session(command: &mut CommandBuilder, ctx: &LaunchCtx) {
 }
 
 impl Harness for ClaudeCode {
+    fn carry(&self) -> Option<&dyn crate::carry::Carry> {
+        Some(self)
+    }
+
     fn describe(&self) -> &Description {
         &CLAUDE_CODE_HARNESS
     }

@@ -20,7 +20,7 @@
 //! jitter). Permanent skips (not a git checkout, project stopped syncing) are
 //! not retried until something changes.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -30,12 +30,12 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
+use super::streams::{
+    jittered_ms, random_id, rate_limit_wait_ms, upload_base, UploadBaseError, BACKOFF_MS,
+};
 use super::{AccountHere, Inner};
 use crate::account_api::{self, Api};
-use crate::account_crypto::envelope::{
-    seal_compressed_segment, segment_sha256, transcript_head, SegmentPlace,
-};
-use crate::account_crypto::wire::{AccountSettings, BeginSegment, Bytes, EvictTranscripts, Id};
+use crate::account_crypto::wire::{AccountSettings, EvictTranscripts, Id};
 use crate::account_sync::Engine;
 use crate::work_snapshot::{
     self, BuildError, BuiltSnapshot, SnapshotKey, SnapshotLimits, SnapshotOutcome, WorkSnapshot,
@@ -50,13 +50,6 @@ pub const FILES_QUIET_MS: u64 = 2 * 60_000;
 /// Minimum interval between snapshots of one checkout (except before sleep),
 /// in milliseconds.
 pub const MIN_INTERVAL_MS: u64 = 60_000;
-
-/// Exponential backoff ladder for transient snapshot and delete failures, in
-/// milliseconds: 1, 2, 4, 8, then 15 minutes.
-const BACKOFF_MS: &[u64] = &[60_000, 120_000, 240_000, 480_000, 900_000];
-
-/// Default backoff after a `429 RateLimited` without `retry_after`, in ms.
-const RATE_LIMIT_DEFAULT_MS: u64 = 60_000;
 
 /// Minimum interval between background storage summary refreshes, in ms.
 const STORAGE_REFRESH_MIN_MS: u64 = 60_000;
@@ -501,21 +494,34 @@ impl Inner {
     /// background thread.
     pub(super) fn run_snapshots_if_due(self: &Arc<Self>) {
         let now = self.time.now();
-        let (engine, runner, limits, since_jobs, pending_deletes, snap_jobs) = {
-            let mut slot = self.slot();
+        let engine = {
+            let slot = self.slot();
             if slot.snapshots.working {
                 return;
             }
             let Some(engine) = slot.engine.clone() else {
                 return;
             };
-            let sessions_on = engine
-                .switched_on(crate::account_sync::kinds::Part::Sessions)
-                .unwrap_or(false);
-            if !sessions_on {
+            engine
+        };
+        let Ok(tasks) = engine.stream_tasks(now) else {
+            return;
+        };
+        if !tasks.sessions_on {
+            return;
+        }
+        let (runner, limits, since_jobs, snap_jobs) = {
+            let mut slot = self.slot();
+            if slot.snapshots.working
+                || !slot
+                    .engine
+                    .as_ref()
+                    .is_some_and(|e| Arc::ptr_eq(e, &engine))
+            {
                 return;
             }
-
+            slot.snapshots.delete_retry_after = tasks.delete_retry.0;
+            slot.snapshots.delete_failures = tasks.delete_retry.1;
             let mut since_jobs: Vec<(PathBuf, String, u64)> = Vec::new();
             let mut snap_jobs: Vec<SnapJob> = Vec::new();
             for (checkout, entry) in slot.snapshots.checkouts.iter_mut() {
@@ -534,30 +540,14 @@ impl Inner {
                     });
                 }
             }
-            let pending_deletes = if slot
-                .snapshots
-                .delete_retry_after
-                .is_none_or(|after| now >= after)
-            {
-                engine.pending_delete_streams().unwrap_or_default()
-            } else {
-                Vec::new()
-            };
-            let deleting = engine.deleting_work_streams().unwrap_or_default();
-            if since_jobs.is_empty()
-                && pending_deletes.is_empty()
-                && snap_jobs.is_empty()
-                && deleting.is_empty()
-            {
+            if since_jobs.is_empty() && tasks.pending_deletes.is_empty() && snap_jobs.is_empty() {
                 return;
             }
             slot.snapshots.working = true;
             (
-                engine,
                 slot.runner.clone(),
                 slot.snapshots.limits,
                 since_jobs,
-                pending_deletes,
                 snap_jobs,
             )
         };
@@ -571,7 +561,7 @@ impl Inner {
                     runner.as_ref(),
                     limits,
                     since_jobs,
-                    pending_deletes,
+                    tasks.pending_deletes,
                     snap_jobs,
                 );
                 inner.slot().snapshots.working = false;
@@ -905,27 +895,21 @@ impl Inner {
             }
         }
 
-        // 2. Clean up snapshot streams belonging to forgotten `work` records.
-        if let Ok(streams) = engine.deleting_work_streams() {
-            let mut deleted_ids = BTreeSet::new();
-            for stream in streams {
-                if deleted_ids.insert(stream)
-                    && delete_stream_checked(engine.api(), &stream).is_ok()
-                {
-                    uploaded_any = true;
-                }
-            }
-        }
-
-        // 3. Retry persisted pending deletes of superseded or aborted streams.
+        // 3. Retry persisted pending deletes of superseded or aborted streams,
+        // each only while its upload stripe is held and it is still journaled.
         if !pending_deletes.is_empty() {
             let now = self.time.now();
-            let mut removed_ids = Vec::new();
+            let before = engine.stream_delete_retry().unwrap_or((None, 0));
+            let mut attempted = false;
             let mut first_err: Option<account_api::Error> = None;
             for id in pending_deletes {
+                let Ok(Some(_lease)) = engine.claim_pending_stream_delete(id, now) else {
+                    continue;
+                };
+                attempted = true;
                 match delete_stream_checked(engine.api(), &id) {
                     Ok(()) => {
-                        removed_ids.push(id);
+                        let _ = engine.remove_pending_delete_streams(&[id]);
                         uploaded_any = true;
                     }
                     Err(err) => {
@@ -935,19 +919,20 @@ impl Inner {
                     }
                 }
             }
-            if !removed_ids.is_empty() {
-                let _ = engine.remove_pending_delete_streams(&removed_ids);
-            }
-            let remaining = engine
-                .pending_delete_streams()
-                .map(|ids| !ids.is_empty())
-                .unwrap_or(false);
-            let mut slot = self.slot();
-            if !remaining {
-                slot.snapshots.delete_failures = 0;
-                slot.snapshots.delete_retry_after = None;
-            } else if let Some(err) = first_err {
-                schedule_delete_backoff(&mut slot.snapshots, Some(err), now);
+            if attempted {
+                let failed_retry = first_err.map(|err| {
+                    let mut scheduling = Snapshots {
+                        delete_failures: before.1,
+                        ..Snapshots::default()
+                    };
+                    schedule_delete_backoff(&mut scheduling, Some(err), now);
+                    (scheduling.delete_retry_after, scheduling.delete_failures)
+                });
+                if let Ok(retry) = engine.finish_stream_deletes(before, failed_retry) {
+                    let mut slot = self.slot();
+                    slot.snapshots.delete_retry_after = retry.0;
+                    slot.snapshots.delete_failures = retry.1;
+                }
             }
         }
 
@@ -1112,9 +1097,28 @@ impl Inner {
                 }
             }
         }
-        if let Some(at) = queued_delete_at {
+        let persist = queued_delete_at.and_then(|at| {
             if slot.snapshots.delete_retry_after.is_none() {
                 schedule_delete_backoff(&mut slot.snapshots, None, at);
+                slot.engine.clone().map(|engine| {
+                    (
+                        engine,
+                        (
+                            slot.snapshots.delete_retry_after,
+                            slot.snapshots.delete_failures,
+                        ),
+                    )
+                })
+            } else {
+                None
+            }
+        });
+        drop(slot);
+        if let Some((engine, retry)) = persist {
+            if let Ok(persisted) = engine.start_stream_delete_backoff(retry) {
+                let mut slot = self.slot();
+                slot.snapshots.delete_retry_after = persisted.0;
+                slot.snapshots.delete_failures = persisted.1;
             }
         }
     }
@@ -1253,7 +1257,7 @@ fn run_one_job(engine: &Engine, job: &SnapJob, limits: SnapshotLimits, now: u64)
     }
 }
 
-fn delete_stream_checked(api: &Api, stream: &Id) -> Result<(), account_api::Error> {
+pub(super) fn delete_stream_checked(api: &Api, stream: &Id) -> Result<(), account_api::Error> {
     match api.delete_transcript(stream) {
         Ok(()) | Err(account_api::Error::NotFound) => Ok(()),
         Err(other) => Err(other),
@@ -1277,41 +1281,6 @@ fn error_to_job_done(err: account_api::Error, now: u64, pending_delete: Option<I
     }
 }
 
-fn rate_limit_wait_ms(retry_after: Option<Duration>) -> u64 {
-    match retry_after {
-        Some(d) => {
-            let base = u64::try_from(d.as_millis()).unwrap_or(RATE_LIMIT_DEFAULT_MS);
-            // Honour at least the server's `retry_after` plus a small positive
-            // jitter (0..10%) so multiple machines do not retry in lockstep.
-            base.saturating_add(positive_jitter_ms(base / 10))
-        }
-        None => jittered_ms(RATE_LIMIT_DEFAULT_MS),
-    }
-}
-
-/// Applies symmetric `±20%` jitter around `base_ms` so multiple machines do not
-/// retry together.
-fn jittered_ms(base_ms: u64) -> u64 {
-    if base_ms == 0 {
-        return 0;
-    }
-    let mut raw = [0u8; 4];
-    let _ = getrandom::fill(&mut raw);
-    let unit = u32::from_le_bytes(raw) as f64 / (u32::MAX as f64);
-    let factor = 0.8 + unit * 0.4;
-    ((base_ms as f64) * factor).round().max(1.0) as u64
-}
-
-fn positive_jitter_ms(max_ms: u64) -> u64 {
-    if max_ms == 0 {
-        return 0;
-    }
-    let mut raw = [0u8; 4];
-    let _ = getrandom::fill(&mut raw);
-    let unit = u32::from_le_bytes(raw) as f64 / (u32::MAX as f64);
-    ((max_ms as f64) * unit).round() as u64
-}
-
 fn upload_ready(engine: &Engine, job: &SnapJob, ready: BuiltSnapshot, now: u64) -> JobDone {
     let Ok(epoch_keys) = engine.epoch_keys() else {
         return JobDone::Transient {
@@ -1323,6 +1292,18 @@ fn upload_ready(engine: &Engine, job: &SnapJob, ready: BuiltSnapshot, now: u64) 
     // crash leaves the previous good snapshot untouched and never appends to a
     // partial base on restart.
     let stream = random_id();
+    let Ok(_lease) = engine.lease_stream(stream) else {
+        return JobDone::Transient {
+            at: now,
+            pending_delete: None,
+        };
+    };
+    if engine.add_pending_delete_stream(stream).is_err() {
+        return JobDone::Transient {
+            at: now,
+            pending_delete: None,
+        };
+    }
     let api = engine.api();
     let account = engine.account_id();
 
@@ -1349,7 +1330,8 @@ fn upload_ready(engine: &Engine, job: &SnapJob, ready: BuiltSnapshot, now: u64) 
                 true,
                 now,
             ) {
-                Ok(stamped) => stamped,
+                Ok(true) => true,
+                Ok(false) => return JobDone::Permanent { at: now },
                 Err(_) => {
                     let pending_delete = delete_stream_checked(api, &stream).err().map(|_| stream);
                     if let Some(id) = pending_delete {
@@ -1373,6 +1355,11 @@ fn upload_ready(engine: &Engine, job: &SnapJob, ready: BuiltSnapshot, now: u64) 
             if let Some(id) = pending_delete {
                 let _ = engine.add_pending_delete_stream(id);
             }
+            if pending_delete.is_none() {
+                if let Some(old) = job.stream {
+                    let _ = engine.remove_pending_delete_streams(&[old]);
+                }
+            }
             JobDone::Uploaded {
                 at: now,
                 key: ready.key,
@@ -1395,98 +1382,12 @@ fn upload_ready(engine: &Engine, job: &SnapJob, ready: BuiltSnapshot, now: u64) 
             if let Some(id) = pending_delete {
                 let _ = engine.add_pending_delete_stream(id);
             }
+            if pending_delete.is_none() {
+                let _ = engine.remove_pending_delete_streams(&[stream]);
+            }
             error_to_job_done(error, now, pending_delete)
         }
     }
-}
-
-struct UploadedBase {
-    head_hex: String,
-    ciphertext_bytes: u64,
-    evicted: Vec<Id>,
-}
-
-struct UploadBaseError {
-    error: account_api::Error,
-    touched_server: bool,
-}
-
-fn upload_base(
-    api: &Api,
-    epoch_keys: &crate::account_crypto::keyring::EpochKeys,
-    account: &Id,
-    stream: &Id,
-    start_seq: u32,
-    compressed_segments: &[Vec<u8>],
-) -> Result<UploadedBase, UploadBaseError> {
-    let epoch = epoch_keys.latest().epoch();
-    let count = compressed_segments.len();
-    let mut head_parts: Vec<(u32, [u8; 32])> = Vec::with_capacity(count);
-    let mut total_bytes = 0u64;
-    let mut evicted = Vec::new();
-    let mut touched_server = false;
-
-    for (idx, compressed) in compressed_segments.iter().enumerate() {
-        let seq = start_seq + idx as u32;
-        let more = idx + 1 < count;
-        let place = SegmentPlace {
-            account,
-            session: stream,
-            seq,
-            base: true,
-        };
-        let sealed = seal_compressed_segment(epoch_keys, &place, compressed).map_err(|_| {
-            UploadBaseError {
-                error: account_api::Error::NotSent("could not seal snapshot segment"),
-                touched_server,
-            }
-        })?;
-        let sha = segment_sha256(&sealed);
-        let size = sealed.len() as u64;
-        let begin = BeginSegment {
-            seq,
-            size,
-            sha256: Bytes(sha.to_vec()),
-            epoch,
-            base: true,
-            more,
-        };
-        let upload = api
-            .begin_segment(stream, &begin)
-            .map_err(|error| UploadBaseError {
-                error,
-                touched_server,
-            })?;
-        touched_server = true;
-        api.upload(upload, &sealed)
-            .map_err(|error| UploadBaseError {
-                error,
-                touched_server,
-            })?;
-        let committed = api
-            .commit_segment(stream, seq)
-            .map_err(|error| UploadBaseError {
-                error,
-                touched_server,
-            })?;
-        evicted.extend(committed.evicted);
-        head_parts.push((seq, sha));
-        total_bytes = total_bytes.saturating_add(size);
-    }
-
-    let head = transcript_head(stream, head_parts);
-    let head_hex: String = head.iter().map(|b| format!("{b:02x}")).collect();
-    Ok(UploadedBase {
-        head_hex,
-        ciphertext_bytes: total_bytes,
-        evicted,
-    })
-}
-
-fn random_id() -> Id {
-    let mut bytes = [0u8; 16];
-    getrandom::fill(&mut bytes).expect("OS randomness");
-    Id::from(bytes)
 }
 
 /// Computes the snapshot budget out of a sleep or quit deadline `within`,

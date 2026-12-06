@@ -469,6 +469,18 @@ pub struct Engine {
     rewriting: Mutex<Option<Rewriting>>,
 }
 
+/// A file lock protecting an upload from cleanup in any local process.
+pub struct StreamLease {
+    _file: std::fs::File,
+}
+
+/// One read of the persistent stream scheduler state.
+pub struct StreamTasks {
+    pub sessions_on: bool,
+    pub delete_retry: (Option<u64>, u32),
+    pub pending_deletes: Vec<Id>,
+}
+
 /// A rewrite part way through the listing.
 struct Rewriting {
     /// The epoch the keychain's mark names.
@@ -1061,16 +1073,151 @@ impl Engine {
         Ok(())
     }
 
-    /// Superseded or aborted snapshot stream ids persisted for deletion retry.
+    /// Pins a stream against orphan cleanup in every engine and process on
+    /// this machine. A fixed set of stripes bounds the number of lock files.
+    pub fn lease_stream(&self, id: Id) -> Result<StreamLease, Error> {
+        let file = self.stream_lock(id)?;
+        file.lock().map_err(|e| state::Error::Io(e.to_string()))?;
+        Ok(StreamLease { _file: file })
+    }
+
+    fn stream_lock(&self, id: Id) -> Result<std::fs::File, Error> {
+        let directory = self.folder.path().join("stream-locks");
+        std::fs::create_dir_all(&directory).map_err(|e| state::Error::Io(e.to_string()))?;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(directory.join(format!("{:02x}", id.as_bytes()[0] % 64)))
+            .map_err(|e| state::Error::Io(e.to_string()).into())
+    }
+
+    /// Superseded or aborted streams available for deletion. Locked stripes
+    /// wait until their uploads have ended, including in another process.
     pub fn pending_delete_streams(&self) -> Result<Vec<Id>, Error> {
+        self.available_delete_streams(self.folder.peek()?.pending_delete_streams)
+    }
+
+    fn available_delete_streams(
+        &self,
+        ids: impl IntoIterator<Item = Id>,
+    ) -> Result<Vec<Id>, Error> {
+        let mut available = Vec::new();
+        for id in ids {
+            let file = self.stream_lock(id)?;
+            if file.try_lock().is_ok() {
+                available.push(id);
+            }
+        }
+        Ok(available)
+    }
+
+    /// Claims cleanup ownership before checking the live journal. A candidate
+    /// read before an uploader adopted its stream cannot authorize deletion.
+    pub(crate) fn claim_pending_stream_delete(
+        &self,
+        id: Id,
+        now: u64,
+    ) -> Result<Option<StreamLease>, Error> {
+        let file = self.stream_lock(id)?;
+        if file.try_lock().is_err() {
+            return Ok(None);
+        }
         let state = self.folder.peek()?;
-        Ok(state.pending_delete_streams.iter().copied().collect())
+        if !state.pending_delete_streams.contains(&id)
+            || state.stream_delete_retry.0.is_some_and(|at| now < at)
+        {
+            return Ok(None);
+        }
+        Ok(Some(StreamLease { _file: file }))
+    }
+
+    /// Completes one cleanup pass without overwriting a newer pass's backoff.
+    /// Locked pending streams still count as work waiting for cleanup.
+    pub(crate) fn finish_stream_deletes(
+        &self,
+        expected: (Option<u64>, u32),
+        failed_retry: Option<(Option<u64>, u32)>,
+    ) -> Result<(Option<u64>, u32), Error> {
+        let mut locked = self.folder.lock()?;
+        if locked.state.stream_delete_retry == expected {
+            let next = if locked.state.pending_delete_streams.is_empty() {
+                (None, 0)
+            } else {
+                failed_retry.unwrap_or(expected)
+            };
+            if next != expected {
+                locked.state.stream_delete_retry = next;
+                locked.save()?;
+            }
+        }
+        Ok(locked.state.stream_delete_retry)
+    }
+
+    /// Starts the deletion backoff unless one is already running, so a
+    /// backoff persisted by another cleanup pass is kept.
+    pub(crate) fn start_stream_delete_backoff(
+        &self,
+        retry: (Option<u64>, u32),
+    ) -> Result<(Option<u64>, u32), Error> {
+        let mut locked = self.folder.lock()?;
+        if locked.state.stream_delete_retry.0.is_none() && locked.state.stream_delete_retry != retry
+        {
+            locked.state.stream_delete_retry = retry;
+            locked.save()?;
+        }
+        Ok(locked.state.stream_delete_retry)
+    }
+
+    /// Reads the scheduler state once, without the window's state lock.
+    pub fn stream_tasks(&self, now: u64) -> Result<StreamTasks, Error> {
+        let state = self.folder.peek()?;
+        let sessions_on = switched_on(&state, kinds::Part::Sessions);
+        let mut pending = state.pending_delete_streams.clone();
+        let missing: Vec<_> = if sessions_on {
+            self.deleting_work_streams_in(&state)?
+                .into_iter()
+                .filter(|id| pending.insert(*id))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        if !missing.is_empty() {
+            let mut locked = self.folder.lock()?;
+            locked.state.pending_delete_streams.extend(missing);
+            locked.save()?;
+        }
+        let pending_deletes =
+            if sessions_on && state.stream_delete_retry.0.is_none_or(|at| now >= at) {
+                self.available_delete_streams(pending)?
+            } else {
+                Vec::new()
+            };
+        Ok(StreamTasks {
+            sessions_on,
+            delete_retry: state.stream_delete_retry,
+            pending_deletes,
+        })
     }
 
     /// Persists a snapshot stream id to be deleted from the server on retry.
     pub fn add_pending_delete_stream(&self, id: Id) -> Result<(), Error> {
         let mut locked = self.folder.lock()?;
         if locked.state.pending_delete_streams.insert(id) {
+            locked.save()?;
+        }
+        Ok(())
+    }
+
+    /// The shared deletion backoff, persisted so restarting does not retry early.
+    pub fn stream_delete_retry(&self) -> Result<(Option<u64>, u32), Error> {
+        Ok(self.folder.peek()?.stream_delete_retry)
+    }
+
+    pub fn set_stream_delete_retry(&self, retry: (Option<u64>, u32)) -> Result<(), Error> {
+        let mut locked = self.folder.lock()?;
+        if locked.state.stream_delete_retry != retry {
+            locked.state.stream_delete_retry = retry;
             locked.save()?;
         }
         Ok(())

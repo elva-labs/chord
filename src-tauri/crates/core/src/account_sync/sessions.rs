@@ -238,6 +238,22 @@ impl Engine {
         {
             return Ok(false);
         }
+        if let Some(stream) = snapshot
+            .and_then(|snap| snap.stream.as_deref())
+            .and_then(|s| s.parse::<Id>().ok())
+        {
+            let old = locked
+                .state
+                .mirror(kinds::WORK.kind, work_id)
+                .and_then(|m| m.body.fields.get("snapshot"))
+                .and_then(|e| e.value.get("stream"))
+                .and_then(Value::as_str)
+                .and_then(|s| s.parse::<Id>().ok());
+            locked.state.pending_delete_streams.remove(&stream);
+            if let Some(old) = old.filter(|old| *old != stream) {
+                locked.state.pending_delete_streams.insert(old);
+            }
+        }
         let mut fields = Map::new();
         fields.insert("device".into(), Value::String(device.to_string()));
         fields.insert("project".into(), Value::String(project.to_string()));
@@ -320,9 +336,12 @@ impl Engine {
     /// Snapshot stream ids belonging to this machine's `work` records that
     /// are marked for deletion, so their server streams can be removed too.
     pub fn deleting_work_streams(&self) -> Result<Vec<Id>, Error> {
+        self.deleting_work_streams_in(&self.folder.peek()?)
+    }
+
+    pub(super) fn deleting_work_streams_in(&self, state: &State) -> Result<Vec<Id>, Error> {
         let device = self.this_device()?.to_string();
         let ids = self.ids()?;
-        let state = self.folder.peek()?;
         let streams = state
             .records
             .get(kinds::WORK.kind)
@@ -374,7 +393,14 @@ impl Engine {
             fields.insert("project".into(), Value::String(session.project.clone()));
             fields.insert("title".into(), opt_str(&title));
             fields.insert("harness".into(), Value::String(session.harness.clone()));
-            fields.insert("conversation".into(), opt_str(&session.conversation));
+            let has_handle = locked
+                .state
+                .mirror(kinds::SESSION.kind, &id)
+                .and_then(|m| m.body.fields.get("conversation"))
+                .is_some_and(|e| e.value.is_object());
+            if !has_handle {
+                fields.insert("conversation".into(), opt_str(&session.conversation));
+            }
             fields.insert("harness_account".into(), opt_str(&session.harness_account));
             fields.insert("started".into(), opt_u64(session.started));
             fields.insert("last_turn".into(), opt_u64(session.last_turn));
@@ -770,6 +796,38 @@ fn mark_deleting(state: &mut State, marked: Vec<(&Kind, String)>, now: u64) -> b
         if mirror.gone || mirror.deleting {
             continue;
         }
+        // Queue before the record tombstone can be sent and its body lost.
+        if kind.kind == kinds::SESSION.kind {
+            if let Some(stream) = mirror
+                .body
+                .fields
+                .get("stream")
+                .and_then(|entry| entry.value.get("id"))
+                .and_then(Value::as_str)
+                .and_then(|s| s.parse::<Id>().ok())
+            {
+                state.pending_delete_streams.insert(stream);
+            }
+            if let Some(stream) = state
+                .conversations
+                .remove(&key)
+                .and_then(|checkpoint| checkpoint.stream)
+            {
+                state.pending_delete_streams.insert(stream);
+            }
+        }
+        if kind.kind == kinds::WORK.kind {
+            if let Some(stream) = mirror
+                .body
+                .fields
+                .get("snapshot")
+                .and_then(|entry| entry.value.get("stream"))
+                .and_then(Value::as_str)
+                .and_then(|s| s.parse::<Id>().ok())
+            {
+                state.pending_delete_streams.insert(stream);
+            }
+        }
         mirror.pending.clear();
         mirror.deleting = true;
         mirror.too_large = false;
@@ -798,7 +856,7 @@ fn project_off(state: &State, ids: &Ids, id: &str) -> bool {
 }
 
 /// Whether the project `id` has a `project` record with `sync` on.
-fn project_syncs(state: &State, ids: &Ids, id: &str) -> bool {
+pub(super) fn project_syncs(state: &State, ids: &Ids, id: &str) -> bool {
     if !items::is_project_id(id) {
         return false;
     }
@@ -812,7 +870,7 @@ fn project_syncs(state: &State, ids: &Ids, id: &str) -> bool {
 
 /// Stamps each of `fields` whose value differs from the one the record
 /// holds. Answers whether any was.
-fn stamp(
+pub(super) fn stamp(
     state: &mut State,
     kind: &Kind,
     id: &str,

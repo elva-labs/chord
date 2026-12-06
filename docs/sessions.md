@@ -87,3 +87,7 @@ A Claude Code, Codex or Antigravity CLI conversation that is large and has gone 
 ## Dropping files
 
 A file dropped on a terminal types its path there. Dropped on a session in Chord, an image goes with the next message and any other file is its path. See [dropping files](reference/sessions.md#dropping-files).
+
+For projects switched on for sync, the machine's Sessions switch also
+uploads Claude Code conversations, encrypted, alongside work snapshots.
+See [conversations in the account](reference/sessions.md#conversations-in-the-account).
