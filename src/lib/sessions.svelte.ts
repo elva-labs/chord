@@ -316,6 +316,10 @@ const NAMES_KEY = "chord.names";
 const OWN_NAMES_KEY = "chord.ownNames";
 const PLACEHOLDERS_KEY = "chord.placeholderNames";
 const TOKENS_KEY = "chord.tokens";
+/** Ids held in quarantine, kept beside the tokens so a resume made before
+    the core's store is read still takes none of their tokens. The core's
+    store replaces it once read. */
+const QUARANTINED_KEY = "chord.quarantined";
 const PREFERRED_KEY = "chord.harnesses";
 /** Where the version before keeps the same. It is read when the new key
     is missing and written beside it, so that version still finds it. */
@@ -415,6 +419,9 @@ export const sessions = $state({
       resumed is named as it was and still owns what was kept under its
       token. Never the id itself. */
   tokens: {} as Record<string, KeptToken>,
+  /** Ids the core holds in quarantine, found for two sessions at once: no
+      token kept for one is taken up by a resume of it. */
+  quarantined: [] as string[],
   /** What is kept of the workflow each session follows, by session id. A
       session that follows none is not here. */
   workflows: {} as Record<string, KeptWorkflow>,
@@ -435,6 +442,7 @@ export {
 function snapshotSessionStore(): SessionStoreData {
   return {
     version: 1,
+    quarantined: [...sessions.quarantined],
     mine: Object.fromEntries(
       Object.entries(sessions.mine).map(([project, ids]) => [project, [...ids]]),
     ),
@@ -452,7 +460,7 @@ function snapshotSessionStore(): SessionStoreData {
   };
 }
 
-type MirrorKey = "mine" | "names" | "own" | "placeholders" | "tokens";
+type MirrorKey = "mine" | "names" | "own" | "placeholders" | "tokens" | "quarantined";
 const dirtyMirror = new Set<MirrorKey>();
 let mirrorFlushScheduled = false;
 
@@ -481,6 +489,9 @@ function flushSessionStoreMirror() {
           break;
         case "tokens":
           localStorage.setItem(TOKENS_KEY, JSON.stringify(sessions.tokens));
+          break;
+        case "quarantined":
+          localStorage.setItem(QUARANTINED_KEY, JSON.stringify(sessions.quarantined));
           break;
       }
     } catch {
@@ -520,6 +531,11 @@ configureSessionStore({
   },
   apply(next) {
     const changed: MirrorKey[] = [];
+    const nextQuarantined = [...(next.quarantined ?? [])];
+    if (JSON.stringify(sessions.quarantined) !== JSON.stringify(nextQuarantined)) {
+      sessions.quarantined = nextQuarantined;
+      changed.push("quarantined");
+    }
     const nextMine = Object.fromEntries(
       Object.entries(next.mine).map(([project, ids]) => [project, [...ids]]),
     );
@@ -963,6 +979,14 @@ export function loadRemembered() {
   } catch {
     // No token is kept, then: a session resumed is given a new one.
   }
+  try {
+    const stored: unknown = JSON.parse(localStorage.getItem(QUARANTINED_KEY) ?? "[]");
+    if (Array.isArray(stored)) {
+      sessions.quarantined = stored.filter((id): id is string => typeof id === "string");
+    }
+  } catch {
+    // None is held, then, until the core's store is read.
+  }
   seedFallback(snapshotSessionStore(), presence);
   inheritNames(false, false);
   loadWaiting();
@@ -1136,7 +1160,10 @@ function pruneKept(project: string) {
     ...new Set(ids.flatMap((id) => [sessions.tokens[id]?.token ?? id, id])),
   ].filter((caller) => !held.has(caller));
   for (const id of workflows) delete sessions.workflows[id];
-  for (const id of tokens) delete sessions.tokens[id];
+  for (const id of tokens) {
+    delete sessions.tokens[id];
+    lift(id);
+  }
   if (workflows.length > 0) saveKept();
   if (tokens.length > 0) {
     saveTokens();
@@ -1191,6 +1218,18 @@ function tokenFor(resumedFrom: string | null, project: string): string {
   // A run named by the id still runs: what is kept under the id is that
   // run's until it stops, and moves at its own next start.
   if (heldLive(resumedFrom)) return crypto.randomUUID();
+  // An id found for two sessions at once takes neither one's token: the
+  // resume is given a new one, which replaces what is kept and ends the
+  // quarantine once the core sees it still at the version observed here.
+  if (sessions.quarantined.includes(resumedFrom)) {
+    const token = crypto.randomUUID();
+    sessions.tokens[resumedFrom] = { token, project };
+    lift(resumedFrom);
+    saveTokens();
+    persistSessionStoreChange(project, { op: "rebind", id: resumedFrom, token, project });
+    moving(resumedFrom, token);
+    return token;
+  }
   const kept = keptToken(resumedFrom);
   if (kept !== null) {
     if (heldLive(kept) || quarantined(resumedFrom, kept)) return crypto.randomUUID();
@@ -1227,14 +1266,20 @@ function quarantined(id: string, token: string): boolean {
   return ambiguous.get(id)?.has(token) ?? false;
 }
 
-/** Drops the token kept for `id`. The core applies it only at the token
-    version the window last saw, so a newer binding made elsewhere stands. */
-function clearToken(id: string) {
-  const kept = sessions.tokens[id];
-  if (kept === undefined) return;
-  delete sessions.tokens[id];
-  saveTokens();
-  persistSessionStoreChange(kept.project, { op: "removeTokens", ids: [id] });
+/** Quarantines an ambiguous id in the core, which applies it whatever has
+    become of the binding kept for it meanwhile. */
+function quarantineToken(id: string, project: string) {
+  if (sessions.quarantined.includes(id)) return;
+  sessions.quarantined = [...sessions.quarantined, id];
+  scheduleSessionStoreMirror(["quarantined"]);
+  persistSessionStoreChange(project, { op: "quarantine", id });
+}
+
+/** Lifts the quarantine on `id` here, as the change sent for it does in the core. */
+function lift(id: string) {
+  if (!sessions.quarantined.includes(id)) return;
+  sessions.quarantined = sessions.quarantined.filter((held) => held !== id);
+  scheduleSessionStoreMirror(["quarantined"]);
 }
 
 /** Whether a live row other than this one answers to this token. */
@@ -1262,12 +1307,9 @@ export function renewToken(session: Session) {
  *
  * An id that a live row has already is found for two sessions at once, as
  * two Codex sessions started in one folder close together can be, whose id
- * the window finds by folder and time. The id is quarantined: what is kept
- * for it is dropped, neither row's token is kept for it later, and a resume
- * of it is given a fresh token, so the resumed session owns nothing either
- * of them started. A drop refused by the core because the binding changed
- * elsewhere leaves that binding kept, but the quarantine still keeps a
- * resume off either row's token.
+ * the window finds by folder and time. The core quarantines the id so no
+ * resume reuses its kept token. A fresh resume resolves it through a guarded
+ * rebind. The two ambiguous rows keep private tokens for their lifetimes.
  */
 export function keepToken(session: Session) {
   const id = session.id;
@@ -1279,10 +1321,10 @@ export function keepToken(session: Session) {
     const tokens = ambiguous.get(id) ?? new Set<string>();
     for (const row of [session, ...twins]) tokens.add(row.token);
     ambiguous.set(id, tokens);
-    clearToken(id);
+    quarantineToken(id, session.project);
     return;
   }
-  if (quarantined(id, session.token)) return;
+  if (quarantined(id, session.token) || sessions.quarantined.includes(id)) return;
   const before = sessions.tokens[id];
   if (before?.token === session.token) {
     if ((before.team ?? null) === session.team) return;
@@ -2530,6 +2572,7 @@ export function leaveRun(session: Session) {
   if (id === null) return;
   if (sessions.tokens[id] !== undefined) {
     delete sessions.tokens[id];
+    lift(id);
     saveTokens();
     persistSessionStoreChange(session.project, { op: "removeTokens", ids: [id] });
   }
@@ -3178,6 +3221,7 @@ export function disown(project: string, id: string) {
     (mine) => mine !== id,
   );
   scheduleSessionStoreMirror(["mine"]);
+  if (sessions.tokens[id] === undefined) lift(id);
   persistSessionStoreChange(project, { op: "disown", project, id });
 }
 
@@ -4552,6 +4596,7 @@ export function reset() {
   sessions.own = {};
   sessions.placeholders = {};
   sessions.tokens = {};
+  sessions.quarantined = [];
   sessions.workflows = {};
   pending.clear();
   sessions.preferred = {};

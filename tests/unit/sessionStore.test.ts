@@ -38,6 +38,8 @@ const state = {
   handOverFailAfterCommit: false,
   updateFails: false,
   updateFailAfterCommit: false,
+  /** A core that ignores `guarded`, as one built before it was checked. */
+  ignoresGuarded: false,
   handOvers: [] as { project: string; held: SessionStoreData }[],
   handOverAttempts: 0,
   updates: [] as {
@@ -111,7 +113,7 @@ function fromRawData(host: string | null, stored: MockStored): SessionStoreData 
 
 function toRawChange(host: string | null, change: SessionStoreChange): SessionStoreChange {
   if (host === null) return structuredClone(change);
-  if (change.op === "adopt" || change.op === "disown" || change.op === "setToken") {
+  if (change.op === "adopt" || change.op === "disown" || change.op === "setToken" || change.op === "rebind") {
     return { ...change, project: stripHostPrefix(host, change.project) };
   }
   return structuredClone(change);
@@ -137,6 +139,7 @@ function entryOf(
     id,
     version: stored.versions[id] ?? 0,
     tokenVersion: stored.tokenVersions?.[id] ?? 0,
+    quarantined: (stored.quarantined ?? []).includes(id),
     projects,
     tombstonedIn,
     ...(id in stored.names ? { name: stored.names[id] } : {}),
@@ -172,9 +175,14 @@ function applyOnHost(
     tokenVersionOf(change.id) !== baseVersion;
   const conflicted =
     change.op === "setToken"
-      ? (current.tokens[change.id] !== undefined &&
+      ? (current.quarantined ?? []).includes(change.id) ||
+        (current.tokens[change.id] !== undefined &&
           current.tokens[change.id].token !== change.token) ||
-        (change.guarded === true && staleToken)
+        (change.guarded === true && !state.ignoresGuarded && staleToken)
+      : change.op === "quarantine" ? false
+      : change.op === "rebind"
+        ? !(current.quarantined ?? []).includes(change.id) ||
+          baseVersion !== tokenVersionOf(change.id)
       : baseVersion !== undefined &&
         targets.some(
           (id) =>
@@ -226,6 +234,12 @@ function applyOnHost(
       changed = true;
     }
   } else if (rawChange.op === "disown") {
+    const lifted = (next.quarantined ?? []).filter((id) => id !== rawChange.id);
+    if (next.tokens[rawChange.id] === undefined && lifted.length !== (next.quarantined ?? []).length) {
+      next.quarantined = lifted;
+      tokenVersions[rawChange.id] = (tokenVersions[rawChange.id] ?? 0) + 1;
+      changed = true;
+    }
     const list = next.mine[rawChange.project] ?? [];
     const filtered = list.filter((id) => id !== rawChange.id);
     const tombstoned = next.tombstones[rawChange.project]?.[rawChange.id] !== undefined;
@@ -247,6 +261,7 @@ function applyOnHost(
       ownNames: next.ownNames,
       placeholderNames: next.placeholderNames,
       tokens: next.tokens,
+      quarantined: next.quarantined,
     });
     const applied = applySessionStoreChange(next, rawChange);
     const afterJson = JSON.stringify({
@@ -255,6 +270,7 @@ function applyOnHost(
       ownNames: applied.ownNames,
       placeholderNames: applied.placeholderNames,
       tokens: applied.tokens,
+      quarantined: applied.quarantined,
     });
     if (beforeJson !== afterJson) {
       next.mine = applied.mine;
@@ -262,8 +278,9 @@ function applyOnHost(
       next.ownNames = applied.ownNames;
       next.placeholderNames = applied.placeholderNames;
       next.tokens = applied.tokens;
+      next.quarantined = applied.quarantined;
       const versions =
-        rawChange.op === "setToken" || rawChange.op === "removeTokens" ? tokenVersions : next.versions;
+        ["setToken", "removeTokens", "quarantine", "rebind"].includes(rawChange.op) ? tokenVersions : next.versions;
       for (const id of targets) {
         if (id !== "") versions[id] = (versions[id] ?? 0) + 1;
       }
@@ -475,6 +492,7 @@ beforeEach(() => {
   state.handOverFailAfterCommit = false;
   state.updateFails = false;
   state.updateFailAfterCommit = false;
+  state.ignoresGuarded = false;
   state.handOvers = [];
   state.handOverAttempts = 0;
   state.updates = [];
@@ -1467,8 +1485,82 @@ describe("core-backed session store", () => {
     expect(state.byHost.get(null)?.tokens["s"]).toBeUndefined();
     expect(state.byHost.get(null)?.tokenVersions?.["s"]).toBe(2);
     expect(sessions.tokens["s"]).toBeUndefined();
-    expect(state.updates.filter((u) => u.change.op === "setToken" && !u.conflict)).toEqual([]);
+    expect(state.updates.filter((u) => u.change.op === "setToken")).toEqual([]);
     expect(flash.text).toBeNull();
+    stop2();
+  });
+
+  it("R7-S2: edits rebuilt from an earlier window's seed replay only at the seed's version", async () => {
+    // An earlier window saved a seed with s and no token, then kept "old" for s
+    // in its mirror; its handover never completed. The core has since removed
+    // a binding for s (token v2).
+    const seed = { ...empty(), mine: { [LOCAL]: ["s"] } };
+    const prior = () => {
+      localStorage.setItem("chord.sessionStoreSeed", JSON.stringify({ local: seed }));
+      localStorage.setItem("chord.mine", JSON.stringify(seed.mine));
+      localStorage.setItem("chord.names", JSON.stringify({ s: "Renamed" }));
+      localStorage.setItem("chord.tokens", JSON.stringify({ s: { token: "old", project: LOCAL } }));
+    };
+    prior();
+    state.byHost.set(null, { ...empty(), revision: 2, tokenVersions: { s: 2 } });
+    loadRemembered();
+    const stop = await followSessionStore();
+    await flushSessionStore();
+    expect(state.byHost.get(null)?.tokens.s).toBeUndefined();
+    expect(state.byHost.get(null)?.tokenVersions?.s).toBe(2);
+    expect(sessions.tokens.s).toBeUndefined();
+    expect(state.updates.filter((u) => u.change.op === "setToken")).toEqual([]);
+    stop();
+
+    // With no core store yet, the same edits apply on top of the handed-over seed.
+    reset();
+    localStorage.clear();
+    prior();
+    state.byHost.delete(null);
+    state.updates = [];
+    loadRemembered();
+    const stop2 = await followSessionStore();
+    await flushSessionStore();
+    expect(state.updates.find((u) => u.change.op === "setToken")).toMatchObject({
+      baseVersion: 0,
+      change: { guarded: true },
+      conflict: false,
+    });
+    expect(state.updates.find((u) => u.change.op === "setName")).toMatchObject({
+      baseVersion: 1,
+      conflict: false,
+    });
+    expect(state.byHost.get(null)?.tokens.s?.token).toBe("old");
+    expect(state.byHost.get(null)?.names.s).toBe("Renamed");
+    stop2();
+  });
+
+  it("R7-N1: a stale startup recovery is retired before sending, even to a core ignoring guarded", async () => {
+    localStorage.setItem("chord.mine", JSON.stringify({ [LOCAL]: ["s"] }));
+    loadRemembered();
+    const stop = await followSessionStore();
+    await flushSessionStore();
+
+    const row = create(LOCAL, null, "claude-code", null, null, null, null, null, "integrated");
+    row.id = "s";
+    state.updateFailAfterCommit = true;
+    keepToken(row);
+    await flushSessionStore();
+    stop();
+    reset();
+
+    // The binding was committed at token v1 with its reply lost, so the window
+    // replays it from v0; another installation then removes it at v1 (now v2).
+    applyOnHost(null, "", { op: "removeTokens", ids: ["s"] }, 1);
+    state.updates = [];
+    state.ignoresGuarded = true;
+    loadRemembered();
+    const stop2 = await followSessionStore();
+    await flushSessionStore();
+
+    expect(state.updates.filter((u) => u.change.op === "setToken")).toEqual([]);
+    expect(state.byHost.get(null)?.tokens["s"]).toBeUndefined();
+    expect(sessions.tokens["s"]).toBeUndefined();
     stop2();
   });
 
@@ -1501,7 +1593,7 @@ describe("core-backed session store", () => {
     stop();
   });
 
-  it("R6-S2: an id found for two live rows is quarantined and a resume takes neither row's token", async () => {
+  it("R7-S1: persisted quarantine resolves to a reusable token across resumes and reload", async () => {
     localStorage.setItem("chord.mine", JSON.stringify({ [LOCAL]: ["s", "u"] }));
     loadRemembered();
     const stop = await followSessionStore();
@@ -1524,12 +1616,11 @@ describe("core-backed session store", () => {
     await flushSessionStore();
 
     expect(state.updates.at(-1)).toMatchObject({
-      change: { op: "removeTokens", ids: ["s"] },
+      change: { op: "quarantine", id: "s" },
       baseVersion: 1,
       conflict: false,
     });
-    expect(state.byHost.get(null)?.tokens["s"]).toBeUndefined();
-    expect(sessions.tokens["s"]).toBeUndefined();
+    expect(state.byHost.get(null)?.quarantined).toContain("s");
 
     // Once the second row stops, the first row's token is still not kept for s.
     second.status = "exited";
@@ -1542,8 +1633,7 @@ describe("core-backed session store", () => {
     const resumed = create(LOCAL, "s", "codex");
     expect([first.token, second.token]).not.toContain(resumed.token);
 
-    // u: another writer changes u's binding first, so the guarded clear is refused
-    // and its binding comes back, but a resume still takes neither row's token.
+    // A concurrent metadata change cannot prevent u from being quarantined.
     const third = live("u");
     keepToken(third);
     await flushSessionStore();
@@ -1553,17 +1643,143 @@ describe("core-backed session store", () => {
     keepToken(fourth);
     await flushSessionStore();
 
+    expect(state.byHost.get(null)?.tokens["u"]?.team).toBe("x");
     expect(state.updates.at(-1)).toMatchObject({
-      change: { op: "removeTokens", ids: ["u"] },
-      baseVersion: 1,
-      conflict: true,
+      change: { op: "quarantine", id: "u" },
+      conflict: false,
     });
-    expect(sessions.tokens["u"]?.token).toBe(third.token);
+    expect(state.byHost.get(null)?.quarantined).toContain("u");
+    expect(state.byHost.get(null)?.tokens["u"]?.token).toBe(third.token);
     third.status = "exited";
     fourth.status = "exited";
+    // Reload with every ambiguous row closed: persisted quarantine still isolates.
+    stop();
+    reset();
+    loadRemembered();
+    const stop2 = await followSessionStore();
+    expect(sessions.quarantined).toContain("u");
     const resumedU = create(LOCAL, "u", "codex");
     expect([third.token, fourth.token]).not.toContain(resumedU.token);
+    resumedU.id = "u";
+    keepToken(resumedU);
+    await flushSessionStore();
+    expect(state.byHost.get(null)?.tokens["u"]?.token).toBe(resumedU.token);
+    expect(state.byHost.get(null)?.quarantined).not.toContain("u");
+    resumedU.status = "exited";
+    const again = create(LOCAL, "u", "codex");
+    expect(again.token).toBe(resumedU.token);
+    stop2();
+    reset();
+    loadRemembered();
+    const stop3 = await followSessionStore();
+    expect(sessions.quarantined).not.toContain("u");
+    expect(create(LOCAL, "u", "codex").token).toBe(resumedU.token);
+    stop3();
     expect(flash.text).toBeNull();
+  });
+  /** Two live rows found for `id`, so it is quarantined in the core with the
+      first row's token still kept; both rows then stop. */
+  async function quarantinedId(id: string) {
+    localStorage.setItem("chord.mine", JSON.stringify({ [LOCAL]: [id] }));
+    loadRemembered();
+    const stop = await followSessionStore();
+    await flushSessionStore();
+    const live = () => {
+      const made = create(LOCAL, null, "codex", null, null, null, null, null, "integrated");
+      const row = sessions.all.find((r) => r.key === made.key) ?? made;
+      row.id = id;
+      return row;
+    };
+    const one = live();
+    keepToken(one);
+    await flushSessionStore();
+    const two = live();
+    keepToken(two);
+    await flushSessionStore();
+    expect(state.byHost.get(null)?.quarantined).toContain(id);
+    expect(state.byHost.get(null)?.tokens[id]?.token).toBe(one.token);
+    one.status = "exited";
+    two.status = "exited";
+    return { stop, tokens: [one.token, two.token] };
+  }
+
+  it("R7-S1: a reload keeps an unresolved quarantine for a resume made before the core is read", async () => {
+    const { stop, tokens } = await quarantinedId("q");
+    stop();
+    reset();
+    expect(JSON.parse(localStorage.getItem("chord.quarantined") ?? "[]")).toContain("q");
+
+    state.holdGet = true;
+    loadRemembered();
+    expect(sessions.quarantined).toContain("q");
+    const following = followSessionStore();
+    await vi.waitFor(() => expect(state.releaseGet).not.toBeNull());
+    const back = create(LOCAL, "q", "codex");
+    expect(tokens).not.toContain(back.token);
+    state.releaseGet?.();
+    const stop2 = await following;
+    await flushSessionStore();
+
+    expect(state.updates.at(-1)).toMatchObject({ change: { op: "rebind", id: "q" }, conflict: false });
+    expect(state.byHost.get(null)?.tokens.q?.token).toBe(back.token);
+    expect(state.byHost.get(null)?.quarantined ?? []).not.toContain("q");
+    expect(sessions.quarantined).not.toContain("q");
+    expect(JSON.parse(localStorage.getItem("chord.quarantined") ?? "[]")).not.toContain("q");
+    stop2();
+  });
+
+  it("R7-S1: a rebind refused on a stale base leaves the quarantine, and the next resume rebinds", async () => {
+    const { stop, tokens } = await quarantinedId("q");
+    // Something else moves the token version on before the rebind lands.
+    state.beforeUpdate = (change) => {
+      if (change.op !== "rebind") return;
+      state.beforeUpdate = null;
+      const stored = state.byHost.get(null)!;
+      stored.tokenVersions = { ...stored.tokenVersions, q: (stored.tokenVersions?.q ?? 0) + 1 };
+    };
+    const back = create(LOCAL, "q", "codex");
+    await flushSessionStore();
+    expect(state.updates.at(-1)).toMatchObject({ change: { op: "rebind" }, conflict: true });
+    expect(state.byHost.get(null)?.tokens.q?.token).toBe(tokens[0]);
+    expect(sessions.quarantined).toContain("q");
+
+    const sent = state.updates.length;
+    back.id = "q";
+    keepToken(back);
+    await flushSessionStore();
+    expect(state.updates.length).toBe(sent);
+
+    back.status = "exited";
+    const again = create(LOCAL, "q", "codex");
+    expect([...tokens, back.token]).not.toContain(again.token);
+    await flushSessionStore();
+    expect(state.updates.at(-1)).toMatchObject({ change: { op: "rebind" }, conflict: false });
+    expect(state.byHost.get(null)?.tokens.q?.token).toBe(again.token);
+    stop();
+  });
+
+  it("R7-S1: a rebind beaten by another window's leaves this run's token unsaved, and the other wins", async () => {
+    const { stop, tokens } = await quarantinedId("q");
+    state.beforeUpdate = (change, base) => {
+      if (change.op !== "rebind") return;
+      state.beforeUpdate = null;
+      applyOnHost(null, "", { op: "rebind", id: "q", token: "theirs", project: LOCAL }, base);
+    };
+    const back = create(LOCAL, "q", "codex");
+    expect(tokens).not.toContain(back.token);
+    await flushSessionStore();
+    expect(state.updates.at(-1)).toMatchObject({ change: { op: "rebind" }, conflict: true });
+    expect(state.byHost.get(null)?.tokens.q?.token).toBe("theirs");
+    expect(state.byHost.get(null)?.quarantined ?? []).not.toContain("q");
+    expect(sessions.tokens.q?.token).toBe("theirs");
+
+    // keepToken cannot save this run's token over the other binding.
+    back.id = "q";
+    keepToken(back);
+    await flushSessionStore();
+    expect(state.byHost.get(null)?.tokens.q?.token).toBe("theirs");
+    back.status = "exited";
+    expect(create(LOCAL, "q", "codex").token).toBe("theirs");
     stop();
   });
 });

@@ -791,6 +791,17 @@ run of it named by its id still runs gets a token of its own, and nothing
 moves until that run stops: what is kept under the id is the run's, and
 two rows never share a token.
 
+Two Codex sessions started in one folder close together can both be found
+to have the same id, since Chord finds a Codex id by folder and time. The
+id is then held in quarantine, kept with the session's other stored state
+so it lasts across restarts. Neither session's token is kept for the id
+from then on, and a session resumed by it is given a new token, so it owns
+nothing either of them started. That new token is kept for the id, and the
+quarantine ends, only if nothing else has changed the id's token since the
+window last read it. If another window resumed it first, that window's
+token is kept and the new one is not. The quarantine also ends when the
+token kept for the id is dropped.
+
 A session it starts is asked, at the end of its prompt, to leave a line on
 its row when it is done or stuck, so the pane, the board and the wait tool
 all say how it went, and to end with a short report that someone with none

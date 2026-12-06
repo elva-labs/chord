@@ -782,6 +782,7 @@ export async function installFakeCore(
         tokens: {} as Record<string, { token: string; project: string; team?: string }>,
         versions: {} as Record<string, number>,
         tokenVersions: {} as Record<string, number>,
+        quarantined: [] as string[],
         tombstones: {} as Record<string, Record<string, number>>,
       });
       const versionOf = (data: ReturnType<typeof emptySessions>, id: string) =>
@@ -800,6 +801,7 @@ export async function installFakeCore(
         id,
         version: versionOf(data, id),
         tokenVersion: tokenVersionOf(data, id),
+        quarantined: data.quarantined.includes(id),
         projects: Object.entries(data.mine)
           .filter(([, ids]) => ids.includes(id))
           .map(([p]) => p),
@@ -3159,9 +3161,14 @@ export async function installFakeCore(
             tokenVersionOf(data, change.id as string) !== baseVersion;
           const conflicted =
             change.op === "setToken"
-              ? (data.tokens[change.id as string] !== undefined &&
+              ? data.quarantined.includes(change.id as string) ||
+                (data.tokens[change.id as string] !== undefined &&
                   data.tokens[change.id as string].token !== change.token) ||
                 (change.guarded === true && staleToken)
+              : change.op === "quarantine" ? false
+              : change.op === "rebind"
+                ? !data.quarantined.includes(change.id as string) ||
+                  baseVersion !== tokenVersionOf(data, change.id as string)
               : baseVersion !== undefined &&
                 targets.some(
                   (id) =>
@@ -3201,6 +3208,11 @@ export async function installFakeCore(
           } else if (change.op === "disown") {
             const p = change.project as string;
             const id = change.id as string;
+            if (!(id in data.tokens) && data.quarantined.includes(id)) {
+              data.quarantined = data.quarantined.filter((item) => item !== id);
+              bumpTokenVersion(data, id);
+              changed = true;
+            }
             const before = data.mine[p] ?? [];
             const next = before.filter((x) => x !== id);
             const removed = next.length !== before.length;
@@ -3236,7 +3248,14 @@ export async function installFakeCore(
               bumpVersion(data, id);
               changed = true;
             }
-          } else if (change.op === "setToken") {
+          } else if (change.op === "quarantine") {
+            const id = change.id as string;
+            if (id !== "" && !data.quarantined.includes(id)) {
+              data.quarantined.push(id);
+              bumpTokenVersion(data, id);
+              changed = true;
+            }
+          } else if (change.op === "setToken" || change.op === "rebind") {
             const id = change.id as string;
             const team = typeof change.team === "string" ? change.team : undefined;
             const next =
@@ -3244,9 +3263,12 @@ export async function installFakeCore(
                 ? { token: change.token as string, project: change.project as string }
                 : { token: change.token as string, project: change.project as string, team };
             const prev = data.tokens[id];
+            const resolved = change.op === "rebind" && data.quarantined.includes(id);
+            if (resolved) data.quarantined = data.quarantined.filter((item) => item !== id);
             if (prev !== undefined && staleToken) {
               // The same token on a stale version: acknowledged, metadata unchanged.
             } else if (
+              resolved ||
               prev === undefined ||
               prev.token !== next.token ||
               prev.project !== next.project ||
@@ -3258,8 +3280,10 @@ export async function installFakeCore(
             }
           } else if (change.op === "removeTokens") {
             for (const id of change.ids as string[]) {
-              if (id in data.tokens) {
+              const quarantined = data.quarantined.includes(id);
+              if (id in data.tokens || quarantined) {
                 delete data.tokens[id];
+                data.quarantined = data.quarantined.filter((item) => item !== id);
                 bumpTokenVersion(data, id);
                 changed = true;
               }

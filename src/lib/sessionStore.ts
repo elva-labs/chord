@@ -56,10 +56,12 @@ type ChangeDomain = "row" | "token";
 interface PendingOp {
   target: string;
   change: SessionStoreChange;
-  /** Conversation version captured on first send (or from `chord.sessionStoreAcked`
-      for startup recovery ops), kept unchanged across retries. `null` until sent. */
+  /** Conversation version captured on first send (or, for startup recovery ops,
+      from `chord.sessionStoreAcked` or the saved handover seed), kept unchanged
+      across retries. `null` until sent. */
   baseVersion: number | null;
-  /** True for startup recovery/downgrade ops computed from `chord.sessionStoreAcked`. */
+  /** True for ops rebuilt at startup from an earlier window's saved seed or
+      `chord.sessionStoreAcked`. */
   recovery: boolean;
   /** True once a write failure for this operation has been shown to the user. */
   surfacedError: boolean;
@@ -127,6 +129,7 @@ function cloneData(data: SessionStoreData): SessionStoreData {
       ]),
     ),
   };
+  if (data.quarantined !== undefined) cloned.quarantined = [...data.quarantined];
   if (data.revision !== undefined) cloned.revision = data.revision;
   if (data.versions !== undefined && Object.keys(data.versions).length > 0) {
     cloned.versions = { ...data.versions };
@@ -152,7 +155,7 @@ function forBaseline(data: SessionStoreData): SessionStoreData {
 }
 
 function domainOf(change: SessionStoreChange): ChangeDomain {
-  return change.op === "setToken" || change.op === "removeTokens" ? "token" : "row";
+  return ["setToken", "removeTokens", "quarantine", "rebind"].includes(change.op) ? "token" : "row";
 }
 
 function targetIdOf(change: SessionStoreChange): string | null {
@@ -161,6 +164,8 @@ function targetIdOf(change: SessionStoreChange): string | null {
     case "disown":
     case "setName":
     case "setToken":
+    case "quarantine":
+    case "rebind":
       return change.id === "" ? null : change.id;
     case "removeTokens":
       return change.ids.length === 1 && change.ids[0] !== "" ? change.ids[0] : null;
@@ -181,6 +186,9 @@ export function applySessionStoreChange(
       return next;
     }
     case "disown": {
+      if (next.tokens[change.id] === undefined) {
+        next.quarantined = (next.quarantined ?? []).filter((id) => id !== change.id);
+      }
       const list = next.mine[change.project];
       if (list === undefined || !list.includes(change.id)) return next;
       const filtered = list.filter((id) => id !== change.id);
@@ -207,8 +215,18 @@ export function applySessionStoreChange(
       }
       return next;
     }
+    case "quarantine": {
+      if (change.id !== "" && !(next.quarantined ?? []).includes(change.id)) {
+        next.quarantined = [...(next.quarantined ?? []), change.id];
+      }
+      return next;
+    }
+    case "rebind":
     case "setToken": {
       if (change.id === "" || change.token === "" || change.project === "") return next;
+      if (change.op === "rebind") {
+        next.quarantined = (next.quarantined ?? []).filter((id) => id !== change.id);
+      }
       next.tokens[change.id] =
         change.team === undefined
           ? { token: change.token, project: change.project }
@@ -217,6 +235,7 @@ export function applySessionStoreChange(
     }
     case "removeTokens": {
       for (const id of change.ids) delete next.tokens[id];
+      next.quarantined = (next.quarantined ?? []).filter((id) => !change.ids.includes(id));
       return next;
     }
   }
@@ -387,6 +406,7 @@ export function partitionForHost(
     names,
     ownNames,
     placeholderNames,
+    quarantined: (all.quarantined ?? []).filter(includeId),
     tokens,
   };
 }
@@ -496,6 +516,7 @@ export function mergeHostInto(
   for (const id of incoming.placeholderNames) nextHostIds.add(id);
   for (const id of Object.keys(incoming.versions ?? {})) nextHostIds.add(id);
   for (const id of Object.keys(incoming.tokenVersions ?? {})) nextHostIds.add(id);
+  for (const id of incoming.quarantined ?? []) nextHostIds.add(id);
 
   const next: SessionStoreData = {
     version: incoming.version ?? current.version ?? 1,
@@ -503,6 +524,10 @@ export function mergeHostInto(
     names,
     ownNames: [...ownSet],
     placeholderNames: [...placeholderSet],
+    quarantined: [
+      ...(current.quarantined ?? []).filter((id) => !belongsToHost(id)),
+      ...(incoming.quarantined ?? []),
+    ],
     tokens,
   };
   if (Object.keys(versions).length > 0) next.versions = versions;
@@ -553,6 +578,8 @@ function applyEntryInto(
   }
 
   if (applyToken) {
+    next.quarantined = (next.quarantined ?? []).filter((id) => id !== entry.id);
+    if (entry.quarantined) next.quarantined.push(entry.id);
     const tokenVer = entry.tokenVersion ?? 0;
     if (entry.token === undefined) {
       if (next.tokens[entry.id] !== undefined && hostOf(next.tokens[entry.id].project) === host) {
@@ -644,10 +671,15 @@ function preserveUnackedBaselineKeys(
         preserveRowVersion(change.id);
         break;
       }
+      case "quarantine":
+      case "rebind":
       case "setToken": {
         const before = prev.tokens[change.id];
         if (before === undefined) delete preserved.tokens[change.id];
         else preserved.tokens[change.id] = { ...before };
+        preserved.quarantined = restoreFlag(
+          preserved.quarantined ?? [], change.id, (prev.quarantined ?? []).includes(change.id),
+        );
         preserveTokenVersion(change.id);
         break;
       }
@@ -1102,6 +1134,10 @@ export function seedFallback(mirror: SessionStoreData, presence: LegacyPresence)
     if (existing === undefined) {
       seeds[key] = putSeedIfAbsent(key, slice);
     } else {
+      // A seed already saved was captured by an earlier window, so what the
+      // mirror holds beyond it is that window's unsent intent: replayed as
+      // recovery against the version the seed's state takes at handover.
+      const seededKeys = new Set<string>();
       const extraEdits = diffDowngradeEdits(
         existing,
         slice,
@@ -1109,7 +1145,17 @@ export function seedFallback(mirror: SessionStoreData, presence: LegacyPresence)
         new Set([key]),
       );
       for (const { project, change } of extraEdits) {
-        enqueueStreamOp(host, host === null ? "" : project, change, null, false);
+        const id = targetIdOf(change);
+        const domain = domainOf(change);
+        const dedupKey = id === null ? null : `${domain}:${id}`;
+        let base: number | null = null;
+        if (dedupKey !== null && !seededKeys.has(dedupKey)) {
+          seededKeys.add(dedupKey);
+          base = seedVersionOf(existing, domain, id!);
+        }
+        const replay: SessionStoreChange =
+          change.op === "setToken" ? { ...change, guarded: true } : change;
+        enqueueStreamOp(host, host === null ? "" : project, replay, base, true);
       }
     }
   }
@@ -1145,6 +1191,21 @@ export function seedFallback(mirror: SessionStoreData, presence: LegacyPresence)
   fallbackSnapshot = cloneData(mirror);
 }
 
+/** The version a conversation's row or token has in the core once `seed` is
+    handed over to an empty store: 1 where the seed holds it, else 0. A core
+    that already moved past it has a newer state that a replay must not undo.
+    A core that already held the id at version 1 from another client takes
+    the replay too, which the rule that unsent edits may be lost allows. */
+function seedVersionOf(seed: SessionStoreData, domain: ChangeDomain, id: string): number {
+  if (domain === "token") return id in seed.tokens ? 1 : 0;
+  const inRow =
+    Object.values(seed.mine).some((ids) => ids.includes(id)) ||
+    id in seed.names ||
+    seed.ownNames.includes(id) ||
+    seed.placeholderNames.includes(id);
+  return inRow ? 1 : 0;
+}
+
 function getOrCreateSeed(host: string | null): SessionStoreData {
   const key = hostKey(host);
   const cached = seedCache[key] ?? readSeeds()[key];
@@ -1161,10 +1222,16 @@ function getOrCreateSeed(host: string | null): SessionStoreData {
 /** Filters out stale already-sent/recovery ops superseded by a newer version
     in `incoming`, leaving unsent live user ops (`baseVersion === null`) intact.
     A live `setToken` is never stale: the core accepts it whenever no other
-    token is kept, whatever its base. A recovery `setToken` is a replay of an
+    token is kept, whatever its base. Nor is a live `quarantine`, which applies
+    at any base. A recovery `setToken` is a replay of an
     earlier write and is stale like any other recovery op, so a newer binding
-    or removal in the core stands. */
-function unackedPendingFor(host: string | null, incoming: SessionStoreData): PendingOp[] {
+    or removal in the core stands. With `recoveryOnly`, only recovery ops are
+    checked and every other op is kept. */
+function unackedPendingFor(
+  host: string | null,
+  incoming: SessionStoreData,
+  recoveryOnly = false,
+): PendingOp[] {
   const stream = streams.get(host);
   if (stream === undefined || stream.pending.length === 0) return [];
   const staleRecovery = new Set<string>();
@@ -1174,7 +1241,12 @@ function unackedPendingFor(host: string | null, incoming: SessionStoreData): Pen
     const domain = domainOf(item.change);
     const key = id === null ? null : `${domain}:${id}`;
     if (item.recovery && key !== null && staleRecovery.has(key)) continue;
-    if (item.baseVersion !== null && (item.recovery || item.change.op !== "setToken")) {
+    if (recoveryOnly && !item.recovery) {
+      kept.push(item);
+      continue;
+    }
+    const neverStale = item.change.op === "setToken" || item.change.op === "quarantine";
+    if (item.baseVersion !== null && (item.recovery || !neverStale)) {
       const currentVer = incomingVersionForChange(incoming, item.change);
       if (currentVer > item.baseVersion) {
         if (item.recovery && key !== null) staleRecovery.add(key);
@@ -1250,6 +1322,8 @@ function guardNewerPartialVersions(
       } else {
         delete guarded.tokens[id];
       }
+      guarded.quarantined = (guarded.quarantined ?? []).filter((item) => item !== id);
+      if ((current.quarantined ?? []).includes(id)) guarded.quarantined.push(id);
       guarded.tokenVersions = { ...(guarded.tokenVersions ?? {}), [id]: knownVer };
     }
   }
@@ -1529,6 +1603,17 @@ function pumpStream(
           return;
         }
       }
+
+      // Recovery ops whose saved base the newest observed version has passed
+      // are retired here, before any is sent. This covers the initial load,
+      // when a snapshot only filters them from the view. A recovery that goes
+      // stale between this check and its send is refused only by the core's
+      // own base check; the connection's version check refuses a core of a
+      // different release, not another build of the same one.
+      const observed = emptySessionStore();
+      observed.versions = Object.fromEntries(rowVersionMap(host));
+      observed.tokenVersions = Object.fromEntries(tokenVersionMap(host));
+      stream.pending = unackedPendingFor(host, observed, true);
 
       // Drain strictly one operation at a time. Each op takes its base version
       // on first send from the newest observed version and keeps it unchanged

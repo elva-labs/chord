@@ -2651,6 +2651,7 @@ export interface SessionStoreData {
   tokens: Record<string, SessionStoreToken>;
   versions?: Record<string, number>;
   tokenVersions?: Record<string, number>;
+  quarantined?: string[];
   tombstones?: Record<string, Record<string, number>>;
 }
 
@@ -2665,6 +2666,7 @@ export interface SessionStoreConversationEntry {
   own: boolean;
   placeholder: boolean;
   token?: SessionStoreToken;
+  quarantined?: boolean;
 }
 
 /** Answer to `sessionStoreUpdate`. */
@@ -2703,6 +2705,8 @@ export type SessionStoreChange =
       /** A startup replay, applied only at the token version it was based on. */
       guarded?: boolean;
     }
+  | { op: "quarantine"; id: string }
+  | { op: "rebind"; id: string; token: string; project: string; team?: string }
   | { op: "removeTokens"; ids: string[] };
 
 /** Words the system said while it checked a password Chord asked for. */

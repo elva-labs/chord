@@ -1383,14 +1383,24 @@ describe("the token a session's tools name it by", () => {
     identified("pty-1", "cx-same", null);
     expect(sessions.tokens["cx-same"]?.token).toBe(one.token);
     identified("pty-2", "cx-same", null);
-    const kept = sessions.tokens["cx-same"]?.token;
-    expect(kept).not.toBe(one.token);
-    expect(kept).not.toBe(two.token);
+    // The id is quarantined: what is kept for it is neither row's to take up.
+    expect(sessions.quarantined).toContain("cx-same");
     close(one.key);
     close(two.key);
+    // A resume is given a fresh token, which is kept for the id through a
+    // rebind that ends the quarantine.
     const back = create(A, "cx-same", "codex");
-    expect(back.token).toBe(kept);
     expect([one.token, two.token]).not.toContain(back.token);
+    expect(sessions.quarantined).not.toContain("cx-same");
+    expect(sessions.tokens["cx-same"]?.token).toBe(back.token);
+    started(back.key, "pty-3", "cx-same");
+    expect(sessions.tokens["cx-same"]?.token).toBe(back.token);
+    // Resumed again, and after a reload too, it has the same one.
+    close(back.key);
+    expect(create(A, "cx-same", "codex").token).toBe(back.token);
+    reset();
+    loadRemembered();
+    expect(create(A, "cx-same", "codex").token).toBe(back.token);
   });
 
   it("is never one that a live row holds already", () => {

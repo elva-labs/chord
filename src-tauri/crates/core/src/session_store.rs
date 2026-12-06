@@ -17,6 +17,10 @@
 //! kept, and conflicts when a different token is already bound. A same-token
 //! write on a stale token version leaves the binding's metadata as it is, and
 //! a guarded write (a startup replay) conflicts on any stale token version.
+//! An id found for two live sessions at once is quarantined: the mark is kept
+//! with the conversation and bumps its token version, whatever binding is
+//! kept. While it stands every `SetToken` for the id conflicts, and only a
+//! `Rebind` at the current token version replaces the kept token and lifts it.
 //! `RemoveTokens` checks the token version. The first disown of a
 //! conversation in a project records a tombstone and bumps the row version
 //! even when the row is already absent.
@@ -99,6 +103,9 @@ pub struct SessionData {
     /// conversation's token binding. Missing entries read as 0.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub token_versions: BTreeMap<String, u64>,
+    /// Ambiguous ids whose kept token cannot be reused until a guarded rebind.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub quarantined: BTreeSet<String>,
     /// Disown tombstones per project (`project -> id -> version_at_disown`) so
     /// handover or stale retries cannot resurrect an archived row.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -120,6 +127,7 @@ impl Default for SessionData {
             tokens: BTreeMap::new(),
             versions: BTreeMap::new(),
             token_versions: BTreeMap::new(),
+            quarantined: BTreeSet::new(),
             tombstones: BTreeMap::new(),
             extra: BTreeMap::new(),
         }
@@ -147,6 +155,8 @@ pub struct ConversationEntry {
     pub placeholder: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token: Option<KeptToken>,
+    #[serde(default)]
+    pub quarantined: bool,
 }
 
 /// Answer to `session_store_update`.
@@ -233,6 +243,7 @@ impl SessionData {
             own: self.own_names.contains(id),
             placeholder: self.placeholder_names.contains(id),
             token: self.tokens.get(id).cloned(),
+            quarantined: self.quarantined.contains(id),
         }
     }
 
@@ -283,6 +294,7 @@ impl SessionData {
         }
         self.mine = cleaned_mine;
 
+        self.quarantined.retain(|id| !id.is_empty());
         self.names.retain(|id, _| !id.is_empty());
         self.own_names.retain(|id| !id.is_empty());
         self.placeholder_names.retain(|id| !id.is_empty());
@@ -452,6 +464,11 @@ impl SessionData {
                 } else {
                     false
                 };
+                // A quarantine with no token kept guards nothing once the row
+                // is gone; one with a token kept still keeps a resume off it.
+                if !self.tokens.contains_key(id) && self.quarantined.remove(id) {
+                    self.bump_token_version(id);
+                }
                 if !removed && self.is_tombstoned(project, id) {
                     return false;
                 }
@@ -509,6 +526,12 @@ impl SessionData {
                 project,
                 team,
                 ..
+            }
+            | Change::Rebind {
+                id,
+                token,
+                project,
+                team,
             } => {
                 if id.is_empty() || token.is_empty() || project.is_empty() {
                     return false;
@@ -524,17 +547,28 @@ impl SessionData {
                     team: team.clone(),
                     extra,
                 };
-                if self.tokens.get(id) == Some(&next) {
+                let resolved =
+                    matches!(change, Change::Rebind { .. }) && self.quarantined.remove(id);
+                if self.tokens.get(id) == Some(&next) && !resolved {
                     return false;
                 }
                 self.tokens.insert(id.clone(), next);
                 self.bump_token_version(id);
                 true
             }
+            Change::Quarantine { id } => {
+                if id.is_empty() || !self.quarantined.insert(id.clone()) {
+                    return false;
+                }
+                self.bump_token_version(id);
+                true
+            }
             Change::RemoveTokens { ids } => {
                 let mut changed = false;
                 for id in ids {
-                    if self.tokens.remove(id).is_some() {
+                    let removed = self.tokens.remove(id).is_some();
+                    let lifted = self.quarantined.remove(id);
+                    if removed || lifted {
                         self.bump_token_version(id);
                         changed = true;
                     }
@@ -575,6 +609,16 @@ pub enum Change {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         guarded: bool,
     },
+    /// Marks an ambiguous id independently of concurrent token metadata edits.
+    Quarantine { id: String },
+    /// Replaces a quarantined binding at exactly the observed token version.
+    Rebind {
+        id: String,
+        token: String,
+        project: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        team: Option<String>,
+    },
     /// Drops kept token mappings for the given conversation ids.
     RemoveTokens { ids: Vec<String> },
 }
@@ -586,7 +630,9 @@ impl Change {
             Change::Adopt { id, .. }
             | Change::Disown { id, .. }
             | Change::SetName { id, .. }
-            | Change::SetToken { id, .. } => vec![id.as_str()],
+            | Change::SetToken { id, .. }
+            | Change::Rebind { id, .. }
+            | Change::Quarantine { id } => vec![id.as_str()],
             Change::RemoveTokens { ids } => ids.iter().map(String::as_str).collect(),
         }
     }
@@ -843,6 +889,7 @@ impl SessionStore {
         held.sanitize();
         held.versions.clear();
         held.token_versions.clear();
+        held.quarantined.clear();
         held.tombstones.clear();
         held.revision = 0;
 
@@ -899,7 +946,11 @@ impl SessionStore {
     ///   token kept it succeeds whatever its base. With the same token kept and
     ///   a stale base it is acknowledged with the current binding unchanged, so
     ///   team or project metadata changes need the current `token_versions[id]`.
-    ///   A guarded `SetToken` also conflicts on any stale base.
+    ///   A guarded `SetToken` also conflicts on any stale base, and every
+    ///   `SetToken` conflicts while the id is quarantined.
+    /// - `Quarantine` applies at any base.
+    /// - `Rebind` applies only while the id is quarantined and at exactly the
+    ///   current `token_versions[id]`.
     /// - `RemoveTokens` checks `token_versions[id]`.
     pub fn update(
         &self,
@@ -942,7 +993,10 @@ impl SessionStore {
             } => {
                 let kept = data.tokens.get(id);
                 let stale = base_version.is_some_and(|base| data.token_version_of(id) != base);
-                if kept.is_some_and(|existing| existing.token != *token) || (*guarded && stale) {
+                if data.quarantined.contains(id)
+                    || kept.is_some_and(|existing| existing.token != *token)
+                    || (*guarded && stale)
+                {
                     return Ok(conflict_outcome(&data, &targets));
                 }
                 if kept.is_some() && stale {
@@ -954,6 +1008,14 @@ impl SessionStore {
                         entry: None,
                         entries: Vec::new(),
                     });
+                }
+            }
+            Change::Quarantine { .. } => {}
+            Change::Rebind { id, .. } => {
+                // Another writer bound the id first and wins; the resumed run's token stays unsaved.
+                if !data.quarantined.contains(id) || base_version != Some(data.token_version_of(id))
+                {
+                    return Ok(conflict_outcome(&data, &targets));
                 }
             }
             Change::RemoveTokens { .. } => {
@@ -1359,6 +1421,129 @@ mod tests {
             team: team.map(Into::into),
             guarded,
         }
+    }
+
+    #[test]
+    fn quarantine_survives_reload_and_only_current_rebind_resolves_it() {
+        let (_home, _sink, store) = make_store();
+        store.hand_over(SessionData::default()).unwrap();
+        store
+            .update(&bind("c1", "old", None, false), Some(0))
+            .unwrap();
+        store
+            .update(&bind("c1", "old", Some("new-team"), false), Some(1))
+            .unwrap();
+        assert!(
+            store
+                .update(
+                    &Change::RemoveTokens {
+                        ids: vec!["c1".into()]
+                    },
+                    Some(1)
+                )
+                .unwrap()
+                .conflict
+        );
+
+        // Quarantine is independent of the outdated removal base.
+        store
+            .update(&Change::Quarantine { id: "c1".into() }, Some(1))
+            .unwrap();
+        let data = store.get().unwrap().data;
+        assert!(data.quarantined.contains("c1"));
+        assert_eq!(data.tokens["c1"].token, "old");
+        assert_eq!(data.token_version_of("c1"), 3);
+        assert!(
+            store
+                .update(&bind("c1", "old", None, false), Some(3))
+                .unwrap()
+                .conflict
+        );
+        let fresh = Change::Rebind {
+            id: "c1".into(),
+            token: "fresh".into(),
+            project: "/repo".into(),
+            team: None,
+        };
+        let disk = std::fs::read(&store.path).unwrap();
+        for base in [None, Some(2)] {
+            let refused = store.update(&fresh, base).unwrap();
+            assert!(refused.conflict);
+            assert!(refused.entry.unwrap().quarantined);
+            assert_eq!(std::fs::read(&store.path).unwrap(), disk);
+        }
+        let resolved = store.update(&fresh, Some(3)).unwrap().data.unwrap();
+        assert!(!resolved.quarantined.contains("c1"));
+        assert_eq!(resolved.token_version_of("c1"), 4);
+        assert_eq!(resolved.tokens["c1"].token, "fresh");
+        assert!(
+            !store
+                .update(&bind("c1", "fresh", None, false), Some(4))
+                .unwrap()
+                .conflict
+        );
+        // A later rebind cannot replace the resolved identity, even with a current base.
+        assert!(store.update(&fresh, Some(4)).unwrap().conflict);
+        let reloaded = store.get().unwrap().data;
+        assert!(!reloaded.quarantined.contains("c1"));
+        assert_eq!(reloaded.tokens["c1"].token, "fresh");
+    }
+
+    #[test]
+    fn rebind_binds_a_quarantined_id_with_no_kept_token() {
+        let (_home, _sink, store) = make_store();
+        store.hand_over(SessionData::default()).unwrap();
+        store
+            .update(&Change::Quarantine { id: "c1".into() }, None)
+            .unwrap();
+        let fresh = Change::Rebind {
+            id: "c1".into(),
+            token: "fresh".into(),
+            project: "/repo".into(),
+            team: None,
+        };
+        let data = store.update(&fresh, Some(1)).unwrap().data.unwrap();
+        assert_eq!(data.tokens["c1"].token, "fresh");
+        assert!(!data.quarantined.contains("c1"));
+        assert_eq!(data.token_version_of("c1"), 2);
+    }
+
+    #[test]
+    fn removing_tokens_lifts_a_quarantine_and_disown_lifts_one_with_no_token() {
+        let (_home, _sink, store) = make_store();
+        store.hand_over(SessionData::default()).unwrap();
+        store
+            .update(&bind("c1", "old", None, false), Some(0))
+            .unwrap();
+        store
+            .update(&Change::Quarantine { id: "c1".into() }, None)
+            .unwrap();
+        let disown = |id: &str| Change::Disown {
+            project: "/repo".into(),
+            id: id.into(),
+        };
+        // A token is still kept, so the quarantine stays through a disown.
+        let data = store.update(&disown("c1"), None).unwrap().data.unwrap();
+        assert!(data.quarantined.contains("c1"));
+        let data = store
+            .update(
+                &Change::RemoveTokens {
+                    ids: vec!["c1".into()],
+                },
+                Some(2),
+            )
+            .unwrap()
+            .data
+            .unwrap();
+        assert!(!data.quarantined.contains("c1"));
+        assert_eq!(data.token_version_of("c1"), 3);
+
+        store
+            .update(&Change::Quarantine { id: "c2".into() }, None)
+            .unwrap();
+        let data = store.update(&disown("c2"), None).unwrap().data.unwrap();
+        assert!(!data.quarantined.contains("c2"));
+        assert_eq!(data.token_version_of("c2"), 2);
     }
 
     #[test]
