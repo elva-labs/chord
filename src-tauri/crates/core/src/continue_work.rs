@@ -349,6 +349,30 @@ pub fn remote_name(dir: &Path) -> Option<String> {
     }
 }
 
+/// Stops a git: asked to end first, so that it takes its ref locks away,
+/// and killed when it has not ended after a short wait.
+fn end(child: &mut std::process::Child) {
+    #[cfg(unix)]
+    {
+        if let Ok(pid) = libc::pid_t::try_from(child.id()) {
+            // SAFETY: kill with a pid of a child not yet waited on, which
+            // is still this process's to signal.
+            unsafe {
+                libc::kill(pid, libc::SIGTERM);
+            }
+            let asked = std::time::Instant::now();
+            while asked.elapsed() < std::time::Duration::from_secs(2) {
+                if let Ok(Some(_)) = child.try_wait() {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 /// How long a fetch may take before it is stopped.
 const FETCH_LIMIT: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 
@@ -393,8 +417,7 @@ pub fn fetch(dir: &Path, remote: &str, cancelled: &dyn Fn() -> bool) -> Result<(
             None
         };
         if let Some(why) = stop {
-            let _ = child.kill();
-            let _ = child.wait();
+            end(&mut child);
             return Err(WorkError::Git(why.into()));
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
@@ -541,17 +564,49 @@ fn checked_out(git: &Git, dir: &Path) -> Vec<(PathBuf, String)> {
         return Vec::new();
     };
     let mut found = Vec::new();
-    let mut path = None;
+    let mut paths = Vec::new();
     for line in listed.lines() {
         if let Some(at) = line.strip_prefix("worktree ") {
-            path = Some(canonical(Path::new(at)));
+            paths.push(canonical(Path::new(at)));
         } else if let Some(branch) = line.strip_prefix("branch ") {
-            if let Some(path) = &path {
+            if let Some(path) = paths.last() {
                 found.push((path.clone(), branch.to_string()));
             }
         }
     }
+    // A worktree in the middle of a rebase or a bisect lists itself as
+    // detached, but its branch is still its own: git moves it at the end.
+    for path in paths {
+        for branch in branch_under_way(git, &path) {
+            found.push((path.clone(), branch));
+        }
+    }
     found
+}
+
+/// The branches a rebase or a bisect in the worktree at `dir` holds, as
+/// full ref names.
+fn branch_under_way(git: &Git, dir: &Path) -> Vec<String> {
+    let mut held = Vec::new();
+    for name in [
+        "rebase-merge/head-name",
+        "rebase-apply/head-name",
+        "BISECT_START",
+    ] {
+        let Ok(path) = git_path(git, dir, name) else {
+            continue;
+        };
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let text = text.trim();
+        if text.starts_with("refs/heads/") {
+            held.push(text.to_string());
+        } else if !text.is_empty() && !is_oid(text) {
+            held.push(format!("refs/heads/{text}"));
+        }
+    }
+    held
 }
 
 fn canonical(path: &Path) -> PathBuf {
@@ -659,6 +714,7 @@ fn under_way_with(git: &Git, dir: &Path) -> Result<Option<&'static str>, WorkErr
         ("MERGE_HEAD", "a merge"),
         ("CHERRY_PICK_HEAD", "a cherry-pick"),
         ("REVERT_HEAD", "a revert"),
+        ("sequencer", "a cherry-pick or a revert"),
         ("BISECT_LOG", "a bisect"),
     ] {
         if git_path(git, dir, name)?.exists() {
@@ -836,6 +892,10 @@ fn git_path(git: &Git, dir: &Path, name: &str) -> Result<PathBuf, WorkError> {
     })
 }
 
+/// How many times, and how far apart, taking the index's lock is tried.
+const LOCK_TRIES: u32 = 20;
+const LOCK_WAIT: std::time::Duration = std::time::Duration::from_millis(50);
+
 /// The lock on a checkout's index, held as git holds it while writing
 /// one: the file `index.lock`, made only when it is not there.
 struct IndexLock {
@@ -845,25 +905,34 @@ struct IndexLock {
 }
 
 impl IndexLock {
+    /// Takes the lock, waiting about a second for one held a moment, as
+    /// an editor's git holds it.
     fn take(index: &Path) -> Result<Self, WorkError> {
         let mut lock = index.as_os_str().to_os_string();
         lock.push(".lock");
         let lock = PathBuf::from(lock);
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&lock)
-        {
-            Ok(_) => Ok(IndexLock {
-                lock,
-                index: index.to_path_buf(),
-                held: true,
-            }),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(WorkError::Git(
-                "Another git is working in this checkout".into(),
-            )),
-            Err(e) => Err(WorkError::Io(format!("Could not lock the index: {e}"))),
+        for _ in 0..LOCK_TRIES {
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&lock)
+            {
+                Ok(_) => {
+                    return Ok(IndexLock {
+                        lock,
+                        index: index.to_path_buf(),
+                        held: true,
+                    })
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    std::thread::sleep(LOCK_WAIT);
+                }
+                Err(e) => return Err(WorkError::Io(format!("Could not lock the index: {e}"))),
+            }
         }
+        Err(WorkError::Git(
+            "Another git is working in this checkout".into(),
+        ))
     }
 
     /// Puts the index at `from` in place, through the lock, and lets the
@@ -1021,12 +1090,12 @@ fn lay_checkout(
     let next = TempIndex::beside(&index, "lay");
     git.run_with(&dir, Some(&next.0), &["read-tree", &work_tree])?;
     let _ = git.run_with(&dir, Some(&next.0), &["update-index", "-q", "--refresh"]);
-    laid.files_laid = true;
     git.run_with(
         &dir,
         Some(&next.0),
         &["read-tree", "-m", "-u", &work_tree, &target_tree],
     )?;
+    laid.files_laid = true;
     git.run_with(&dir, Some(&next.0), &["read-tree", "-m", &target_staged])?;
     move_branch(git, laid)?;
     match (&laid.plan.branch, &laid.work.head) {
@@ -1215,6 +1284,26 @@ fn undo_with(git: &Git, laid: &Laid) -> Result<(), WorkError> {
                 .is_ok();
             }
         }
+        if !tree_back {
+            // With the files where the work put them, the index, HEAD and
+            // the session's branch stay as laid too, so that the checkout
+            // is still the session's, and undo can be tried again or
+            // finished by hand.
+            let on = match (&laid.plan.branch, &laid.work.head) {
+                (Some(branch), _) => format!("on the branch {branch}"),
+                (None, Some(head)) => format!("at {head}"),
+                (None, None) => "where it was laid".into(),
+            };
+            let kept = laid
+                .kept
+                .as_deref()
+                .map(|name| format!("; this checkout's own changes are on {name}"))
+                .unwrap_or_default();
+            return Err(WorkError::Git(format!(
+                "Could not put back {}. The work is left laid, {on}{kept}",
+                left.join(", ")
+            )));
+        }
         if let (Some(Some(bytes)), Some(index)) = (&laid.index_was, &laid.index_path) {
             let back = TempIndex::beside(index, "was");
             let put = match lock {
@@ -1244,13 +1333,11 @@ fn undo_with(git: &Git, laid: &Laid) -> Result<(), WorkError> {
             Some(HeadWas::Detached(_)) => {}
             None => {}
         }
-        if tree_back {
-            if let (Some(name), Some(commit)) = (&laid.kept, &laid.kept_commit) {
-                let _ = git.run(
-                    dir,
-                    &["update-ref", "-d", &format!("refs/heads/{name}"), commit],
-                );
-            }
+        if let (Some(name), Some(commit)) = (&laid.kept, &laid.kept_commit) {
+            let _ = git.run(
+                dir,
+                &["update-ref", "-d", &format!("refs/heads/{name}"), commit],
+            );
         }
     }
     if laid.branch_moved {

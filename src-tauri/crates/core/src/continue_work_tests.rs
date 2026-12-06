@@ -318,6 +318,35 @@ fn a_branch_out_in_another_checkout_is_never_moved() {
 }
 
 #[test]
+fn a_branch_being_rebased_or_bisected_elsewhere_is_never_moved() {
+    let two = two("rebased-elsewhere");
+    let work = taken(&two);
+    git(&two.here, &["switch", "-q", "-c", "storage-meter"]);
+    git(&two.here, &["switch", "-q", "--detach"]);
+    let planned = || {
+        plan(
+            &two.here,
+            Destination::Worktree,
+            Some("storage-meter"),
+            work.head.as_deref(),
+            "Mac mini",
+        )
+        .unwrap()
+    };
+    assert!(matches!(planned().reuse, Reuse::Forward { .. }));
+
+    let rebasing = two.here.join(".git/rebase-merge");
+    fs::create_dir_all(&rebasing).unwrap();
+    fs::write(rebasing.join("head-name"), "refs/heads/storage-meter\n").unwrap();
+    assert!(matches!(planned().reuse, Reuse::Beside { .. }));
+    fs::remove_dir_all(&rebasing).unwrap();
+
+    fs::write(two.here.join(".git/BISECT_START"), "storage-meter\n").unwrap();
+    assert!(matches!(planned().reuse, Reuse::Beside { .. }));
+    fs::remove_file(two.here.join(".git/BISECT_START")).unwrap();
+}
+
+#[test]
 fn a_file_here_the_work_would_overwrite_stops_laying_and_leaves_the_checkout() {
     let two = two("overwrite");
     let work = taken(&two);
@@ -381,8 +410,26 @@ fn undo_leaves_a_file_changed_since_laying_and_says_so() {
     .unwrap();
     let laid = lay(&two.here, &plan, &work, &no_kept).unwrap();
     fs::write(two.here.join("notes.md"), "written after laying\n").unwrap();
-    assert!(undo(&laid).is_err());
+    let Err(WorkError::Git(said)) = undo(&laid) else {
+        panic!("undo put the files back over a change");
+    };
+    assert!(said.contains("left laid"), "{said}");
     assert_eq!(read(&two.here, "notes.md"), "written after laying\n");
+    // The checkout is still the session's: HEAD, its branch and the index
+    // as laid, so undo can be tried again once the file is put right.
+    assert_eq!(
+        git(&two.here, &["symbolic-ref", "HEAD"]),
+        "refs/heads/storage-meter"
+    );
+    assert_eq!(
+        git(&two.here, &["diff", "--cached"]),
+        git(&two.there, &["diff", "--cached"])
+    );
+    fs::write(two.here.join("notes.md"), "new\n").unwrap();
+    undo(&laid).unwrap();
+    assert_eq!(git(&two.here, &["symbolic-ref", "HEAD"]), "refs/heads/main");
+    assert_eq!(status(&two.here), "");
+    assert!(git(&two.here, &["branch", "--list", "storage-meter"]).is_empty());
 }
 
 #[test]
@@ -417,6 +464,14 @@ fn a_checkout_in_the_middle_of_something_is_never_laid_into() {
     assert!(!plan.changes_here);
     assert!(lay(&two.here, &plan, &work, &no_kept).is_err());
     fs::remove_dir(two.here.join(".git/rebase-merge")).unwrap();
+
+    // A multi-commit cherry-pick stopped between commits.
+    fs::create_dir_all(two.here.join(".git/sequencer")).unwrap();
+    assert_eq!(
+        planned(&two).under_way.as_deref(),
+        Some("a cherry-pick or a revert")
+    );
+    fs::remove_dir(two.here.join(".git/sequencer")).unwrap();
 
     fs::write(two.here.join(".git/MERGE_HEAD"), "0".repeat(40)).unwrap();
     assert_eq!(planned(&two).under_way.as_deref(), Some("a merge"));

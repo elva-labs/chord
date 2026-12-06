@@ -792,6 +792,15 @@ impl Inner {
         progress: &dyn Fn(ContinueProgress),
         cancel: &Cancel,
     ) -> Result<ContinueOutcome, String> {
+        // A run left unsure holds the only record of what it changed here;
+        // another run would lay and place over it.
+        if let Some(unsure) = self.slot().unsure.get(&choice.token) {
+            return Ok(ContinueOutcome::Unsure {
+                reason: "It is waiting on its last try: claim it again, or undo it.".into(),
+                checkout: unsure.continued.checkout.clone(),
+                kept: unsure.continued.kept.clone(),
+            });
+        }
         let read = self.read_checks(
             &choice.token,
             &choice.folders,

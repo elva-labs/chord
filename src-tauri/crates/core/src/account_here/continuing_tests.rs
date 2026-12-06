@@ -144,8 +144,6 @@ impl Carry for Carrier {
 /// with a commit not pushed and a file not committed; this machine,
 /// device 2, has the project open on `main`.
 struct Two {
-    _home: Scratch,
-    _a_home: Scratch,
     server: Server,
     fake: Arc<Fake>,
     key: [u8; 16],
@@ -157,6 +155,39 @@ struct Two {
     repo: PathBuf,
     remote: PathBuf,
     project: String,
+    // Last, so that the folders go once nothing writes to them.
+    _home: HomeAfter,
+    _a_home: Scratch,
+}
+
+/// The home of `here`, removed only once every thread of its account has
+/// let go of it: the watcher may be in the middle of a pass when `here`
+/// is dropped.
+struct HomeAfter {
+    inner: std::sync::Weak<super::super::Inner>,
+    _home: Scratch,
+}
+
+impl Drop for HomeAfter {
+    fn drop(&mut self) {
+        for _ in 0..1_000 {
+            if self.inner.upgrade().is_none() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+
+impl Drop for Two {
+    fn drop(&mut self) {
+        // The runner writes to the home on a thread of its own; it is
+        // stopped before the home is removed.
+        let runner = self.here.inner().slot().runner.take();
+        if let Some(runner) = runner {
+            let _ = super::super::stop_apart(runner).join();
+        }
+    }
 }
 
 fn store_for(home: &Path, key: &[u8; 16], keys: &EpochKeys, device: u8) -> AccountStore {
@@ -293,7 +324,10 @@ impl Two {
         git(&repo, &["remote", "set-url", "origin", URL]);
 
         Two {
-            _home: home,
+            _home: HomeAfter {
+                inner: Arc::downgrade(here.inner()),
+                _home: home,
+            },
             _a_home: a_home,
             server,
             fake,
@@ -355,7 +389,7 @@ impl Two {
                 content: Content::File,
             }],
         };
-        let (checkpoint, _lease) = super::super::conversations::transfer(
+        let (checkpoint, lease) = super::super::conversations::transfer(
             &self.a,
             TOKEN,
             &self.project,
@@ -382,6 +416,9 @@ impl Two {
                 T0 + 200,
             )
             .unwrap();
+        // The lease ends with the publishing, as the worker's does: the
+        // snapshot's stream may fall on the same lock stripe.
+        drop(lease);
 
         if snapshot {
             let job = SnapJob {
@@ -685,6 +722,23 @@ fn a_claim_whose_outcome_cannot_be_read_keeps_the_work_until_claimed_again() {
     assert_eq!(git(&two.repo, &["branch", "--show-current"]), "feature");
 
     // Still unreadable: it stays unsure, and kept.
+    let again = two.here.continue_claim(TOKEN).unwrap();
+    assert!(matches!(again, ContinueOutcome::Unsure { .. }), "{again:?}");
+
+    // Continuing again lays and places nothing over it, even with the
+    // account reachable and the session still elsewhere.
+    two.server.state().offline = false;
+    let head = git(&two.repo, &["rev-parse", "HEAD"]);
+    let (second, told) = two.go(None);
+    assert!(
+        matches!(second, ContinueOutcome::Unsure { .. }),
+        "{second:?}"
+    );
+    assert!(told.is_empty(), "{told:?}");
+    assert_eq!(git(&two.repo, &["rev-parse", "HEAD"]), head);
+    assert_eq!(two.carrier.unplaced.load(Ordering::SeqCst), 0);
+    assert_eq!(two.here.inner().slot().unsure.len(), 1);
+    two.server.state().offline = true;
     let again = two.here.continue_claim(TOKEN).unwrap();
     assert!(matches!(again, ContinueOutcome::Unsure { .. }), "{again:?}");
 
