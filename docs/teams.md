@@ -1,17 +1,25 @@
 # Teams
 
-A team is the agents a lead may call and the gates their work passes. The
-lead is the session the user starts with the team. It has no agent of its
-own and, unless the team says otherwise, only reads and hands every piece
-of work on the code to a session of its own, as an orchestrator under a
-workflow does (see [orchestrator](orchestrator.md)). It is told to do the
-small steps that change no file itself, such as checking CI, asking a
-member a question, or marking a pull request ready and commenting on it, and
-to ask the user rather than start a session when its sandbox refuses one.
+A team names who leads, who plans, who builds, the other agents the lead
+may call and the gates their work passes. The lead is the session the user
+starts with the team. A team may name an agent and models for the lead;
+otherwise the lead starts as a plain session on the model chosen at start.
+When a team names a builder, the lead only reads and gives the change to
+the builder through a session of its own, as an orchestrator under a
+workflow does (see [orchestrator](orchestrator.md)). When no builder is
+named, the lead builds the change itself. When a member is named to plan,
+the lead hands it the task and records the plan itself with the `plan`
+tool. Whoever drafted the plan, the lead first checks it against what the
+user asked for before the gates. The lead is told to do the small steps
+that change no file itself, such as checking CI, asking a member a
+question, or marking a pull request ready and commenting on it, and to ask
+the user rather than start a session when its sandbox refuses one.
 
 ## What a team holds
 
-A team has a name, its members and its gates.
+A team has a name, optionally a lead (an agent by title and models in order
+of choice), optionally a planner and a builder (each one of its members by
+title; missing means the lead), its members and its gates.
 
 A member is an [agent](settings.md#agents) by its title, with the models it
 may run on, any where it lists none. Three sessions of a member may run at
@@ -30,13 +38,16 @@ for changes three times on the plan, and three times on the change in
 each folder, and then waits for the user there; the team does not set it
 either.
 
-Chord ships two teams:
+Chord ships three teams:
 
-- **Ship with checks**: a Researcher, Developers, a Tester, a Security
-  reviewer, a Reviewer and a Cloud architect. The Security reviewer
-  approves the plan and the change, the Cloud architect approves a plan
-  that touches `infra/**`, and the Reviewer approves the change.
-- **Quick fix**: Developers and a Reviewer, who approves the change.
+- **Solo with a review**: the lead plans and builds, and a Reviewer
+  approves the change.
+- **Ship with checks**: the lead plans, a Developer builds, a Researcher
+  and a Tester may also be called, the Security reviewer approves the plan
+  and the change, the Cloud architect approves a plan that touches
+  `infra/**`, and a Reviewer approves the change.
+- **Quick fix**: the lead plans, a Developer builds, and a Reviewer
+  approves the change.
 
 How the settings file keeps them, how they are made and changed on the
 Agents tab, and how a file from before teams is given its own, is in

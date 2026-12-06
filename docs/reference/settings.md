@@ -679,24 +679,39 @@ A project's choices are kept with the settings, by project path.
 
 ## Teams
 
-A team is the agents a lead may call and the gates their work passes, as
-[teams](../teams.md) describes. The settings file keeps them in `teams`, a
-list in the order the user keeps them, beside `workflows`.
+A team names who leads, who plans, who builds, the other agents the lead
+may call and the gates their work passes, as [teams](../teams.md)
+describes. The settings file keeps them in `teams`, a list in the order the
+user keeps them, beside `workflows`.
 
 A team is a name, a few words of 40 characters at most with no quotation
-marks and nothing unprintable, and unique among the teams ignoring case,
-of which there are 16 at most; `members`, from 1
-to 16, each an agent's title once, with `models`, each a harness and a
-model's name, 16 at most; and `gates`, 16 at most, each naming one of its
-members in `who`, `plan` or `change` in `when`, and optionally `touches`,
-from 1 to 16 globs relative to the project of 200 characters at most,
-with no part that is empty, `.` or `..`, and no backtick or unprintable
-character. One
-member approves the plan or the change once at most. `startOnly` is
-written only when the lead may change files itself. A team sets neither
-how many sessions of a member run at once nor how many times a gate asks
-for changes: Chord runs three at once and lets a gate ask three times. A
-`count`, `rounds` or `lead` in the file is kept as written and not used.
+marks and nothing unprintable, and unique among the teams ignoring case, of
+which there are 16 at most; optionally `lead`, with `agent` (an agent's
+title, optional) and `models` (each a harness and a model's name, 16 at
+most, optional); optionally `plan` and `build`, each naming one of its
+members by title, where leaving either out means the lead does that step;
+`members`, from 1 to 16, each an agent's title once, with `models`, each a
+harness and a model's name, 16 at most; and `gates`, 16 at most, each
+naming one of its members in `who`, `plan` or `change` in `when`, and
+optionally `touches`, from 1 to 16 globs relative to the project of 200
+characters at most, with no part that is empty, `.` or `..`, and no
+backtick or unprintable character. One member approves the plan or the
+change once at most. Neither `build` nor a lead with no `build` may name
+an agent that only reads. Starting a lead with the team applies
+`lead.agent` (its description, effort and reading-only rule) and the first
+model in `lead.models` for the session's harness (or the lead agent's model
+when `lead.models` is empty), unless the start names a model. A team sets
+neither how many sessions of a member run at once nor how many times a gate
+asks for changes: Chord runs three at once and lets a gate ask three times.
+A `count` or `rounds` in the file, and any unknown field inside `lead` such
+as an earlier single harness and model, is kept as written and not used.
+
+A team written before `plan` and `build` existed is carried over on read,
+with nothing written to the file until the first save: `startOnly` missing
+or true sets `build` to the first member whose agent may change files (if
+any), and `startOnly: false` leaves `build` to the lead. When written to
+the file, a team with no `build` carries `startOnly: false` beside its
+fields so an earlier version of Chord lets the lead change files too.
 
 The [agents](#agents) tab lists the teams in use above the agents, with
 New team at the foot. A team opens on one screen: its name, its agents
@@ -711,27 +726,28 @@ discard the changes, when there are any.
 
 Chord checks the team as it is edited and the editor shows every rule it
 breaks at once, the name's first, and Save keeps nothing until none is
-left. A glob that no file in the open projects matches yet gets a quiet
-note and does not stop the save. A team that a session in a run leads can
-be changed: the change applies to runs begun after it, and a run in
-progress keeps the team as it began. The first change writes every team in
-use to the file as `teams`, and leaves its workflows as they were.
+left. An approver who also plans or builds is allowed and gets a quiet
+note, and so does a glob that no file in the open projects matches yet;
+neither stops the save. A team that a session in a run leads can be
+changed: the change applies to runs begun after it, and a run in progress
+keeps the team as it began. The first change writes every team in use to
+the file as `teams`, and leaves its workflows as they were.
 
-A fresh install has the two shipped teams. A file with no `teams` is given
-its teams each time it is read, and nothing of them is written to it: a
-team for each workflow that reads, in order, then each shipped team whose
-name is free, while there is room. A workflow equal, as it reads, to one
-Chord ships is given none, since the shipped teams stand for it, so a file
-whose workflows were never changed has only the shipped teams. Of a
-workflow:
+A fresh install has the three shipped teams: Solo with a review, Ship with
+checks and Quick fix. A file with no `teams` is given its teams each time
+it is read, and nothing of them is written to it: a team for each workflow
+that reads, in order, then each shipped team whose name is free, while
+there is room. A workflow equal, as it reads, to one Chord ships is given
+none, since the shipped teams stand for it, so a file whose workflows were
+never changed has only the shipped teams. Of a workflow:
 
 - the work steps become one Developer, on every model they list, or any
   where one lists none;
 - the review steps become one Reviewer, on the models they list in the
   same way, and a gate on the change;
 - a workflow with no review has no gate;
-- whether the orchestrator hands out work only as sessions the user can
-  see carries over;
+- a workflow whose orchestrator delegates only sets `build` to Developer,
+  and one with `startOnly: false` leaves `build` to the lead;
 - the orchestrator's model, how many times a review sent the work back and
   how many sessions a step ran at once are not carried over, since the
   lead is the session the user starts and a team uses Chord's own counts;
@@ -747,8 +763,8 @@ never given them again.
 
 A team in the file that does not read or keep the rules is not used, and
 is kept as written in its place in the list until a team of its name
-replaces it. A field of a team, a member, a gate or a model that this
-version does not know is kept as written.
+replaces it. A field of a team, its lead, a member, a gate or a model that
+this version does not know is kept as written.
 
 ## Setup
 
