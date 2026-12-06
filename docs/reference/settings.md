@@ -697,12 +697,19 @@ optionally `touches`, from 1 to 16 globs relative to the project of 200
 characters at most, with no part that is empty, `.` or `..`, and no
 backtick or unprintable character. One member approves the plan or the
 change once at most. Neither `build` nor a lead with no `build` may name
-an agent that only reads. Starting a fresh lead with the team applies `lead.agent` (its description,
-effort and reading-only rule) and the first model in `lead.models` for the
-session's harness (or the lead agent's model when `lead.models` is empty)
-as the starting model, unless the start names a model. The lead's model is
-only a starting choice: the user may change it afterwards, and resuming the
-lead does not reset it. A team sets
+an agent that only reads; this is checked when the team is saved, against
+the agents as they are then, so a team whose agent later comes to only
+read stays in use until it is next changed. Starting a fresh lead with the
+team applies `lead.agent` (its description, effort and reading-only rule)
+and the first model in `lead.models` for the session's harness (or the
+lead agent's model when `lead.models` is empty) as the starting model,
+unless the start names a model. A new session the user starts in the
+window and gives a team before its first message starts on the team's
+model and effort rather than those last chosen, unless the user picked a
+model or an effort for that session. The lead's model is only a starting
+choice: the user may change it afterwards, and resuming the lead does not
+reset it. A lead whose agent only reads, on a team that names no builder,
+stays reading only and is told to leave the change to the user. A team sets
 neither how many sessions of a member run at once nor how many times a gate
 asks for changes: Chord runs three at once and lets a gate ask three times.
 A `count` or `rounds` in the file, and any unknown field inside `lead` such
@@ -713,7 +720,10 @@ with nothing written to the file until the first save: `startOnly` missing
 or true sets `build` to the first member whose agent may change files (if
 any), and `startOnly: false` leaves `build` to the lead. When written to
 the file, a team with no `build` carries `startOnly: false` beside its
-fields so an earlier version of Chord lets the lead change files too.
+fields so an earlier version of Chord lets the lead change files too. A
+team synced through the Chord account is read and written the same way,
+so a team no one changed reads the same on machines running either
+version and is not sent again after an upgrade.
 
 The [agents](#agents) tab lists the teams in use above the agents, with
 New team at the foot. A team opens on one screen: its name, its agents
@@ -729,8 +739,10 @@ discard the changes, when there are any.
 Chord checks the team as it is edited and the editor shows every rule it
 breaks at once, the name's first, and Save keeps nothing until none is
 left. An approver who also plans or builds is allowed and gets a quiet
-note, and so does a glob that no file in the open projects matches yet;
-neither stops the save. A team that a session in a run leads can be
+note, and so do a team where no agent but the lead can change files, so
+the lead builds, and a glob that no file in the open projects matches yet;
+none of them stops the save. Taking the agent that plans or builds off the
+team leaves that step to the lead. A team that a session in a run leads can be
 changed: the change applies to runs begun after it, and a run in progress
 keeps the team as it began. The first change writes every team in use to
 the file as `teams`, and leaves its workflows as they were.
@@ -820,7 +832,7 @@ Your data, the tab's last group, exports and deletes the account. Export my data
 
 A change made on another machine to an agent, a team, a workflow, the hooks or the plugins waits for a yes before it is used here. Each waits as a row that Look opens to the change itself, with the answer to use it here and the answer to keep this machine's. An answered row says what was kept and offers Undo, which puts the change back to wait, until Settings closes. Once per new change, an offer over the session says what waits and from which machine. A theme, style sheet, agent, team or workflow that is gone from the account without a deletion this machine can check stays here and joins the same list, with Remove here too and Write it back. Remove here too asks in the row before removing the copy from this machine.
 
-Signing in on a machine that has settings of its own, when the account has others, opens a dialog once: which settings go on, the account's or this machine's, and for each name both sides use for different things, which to keep, or both, with this machine's copy renamed after the machine. Each copy of an agent, team or workflow shows as a few lines: an agent's description, a workflow's starting model and steps, a team's members and gates. When those lines show every way the two copies differ, keeping the account's copy, or both, counts as approving the account's copy, so it is not asked about again until it changes. When a copy runs past the lines shown, or differs in something they leave out, such as an agent's model or whether it only reads, the account's copy waits for your approval with the other changes. So does the account's copy when keeping both could not rename this machine's.
+Signing in on a machine that has settings of its own, when the account has others, opens a dialog once: which settings go on, the account's or this machine's, and for each name both sides use for different things, which to keep, or both, with this machine's copy renamed after the machine. Each copy of an agent, team or workflow shows as a few lines: an agent's description, a workflow's starting model and steps, a team's lead, who plans and who builds, its members and its gates. When those lines show every way the two copies differ, keeping the account's copy, or both, counts as approving the account's copy, so it is not asked about again until it changes. When a copy runs past the lines shown, or differs in something they leave out, such as an agent's model or whether it only reads, the account's copy waits for your approval with the other changes. So does the account's copy when keeping both could not rename this machine's.
 
 The mark at the right end of the status bar is a person in outline signed out, the account's picture signed in, greyed while offline, and a plain disc until the app has read the keychain. It has words beside it only while sync is not happening or something waits: Offline, Sign in again, a count of changes to approve, Update to sync, Choose to sync, Not set up, Save your key, A machine asks to join. The count stays beside any other words until nothing waits. A turning ring shows while it syncs. Its popover names the account and where the sync stands, with the way out of a state that has one, and leads to the Chord account tab.
 
