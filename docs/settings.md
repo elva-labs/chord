@@ -61,7 +61,7 @@ A workflow names the model a session starts on, and the models it may hand work 
 
 ## Teams
 
-A team names the agents a lead may call and the gates their work passes: which agent approves the plan before building, or the change before handing over, and on which paths. You make and change them on the Agents tab, and start a session as a team's lead from the composer. Chord ships Ship with checks and Quick fix, and a settings file from before teams gets a team for each of its workflows, except those equal to one Chord ships, and its workflows stay as they were. See [teams](teams.md) and [teams in the settings file](reference/settings.md#teams).
+A team names who leads, who plans, who builds, the agents a lead may call and the gates their work passes: which agent approves the plan before building, or the change before handing over, and on which paths. You make and change them on the Agents tab, where a team reads as its flow from Lead to Hand over, and start a session as a team's lead from the composer. Chord ships Solo with a review, Ship with checks and Quick fix, and a settings file from before teams gets a team for each of its workflows, except those equal to one Chord ships, and its workflows stay as they were. See [teams](teams.md) and [teams in the settings file](reference/settings.md#teams).
 
 ## Setup
 

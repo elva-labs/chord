@@ -2159,6 +2159,9 @@ export interface RunState {
 export interface TeamProblem {
   text: string;
   quiet: boolean;
+  /** The step it is about, where it is about one: who plans or who
+      builds, or an approval of the plan or of the change. */
+  step?: "plan" | "build";
 }
 
 /** The user's preferences, one set per machine, kept by the core. */

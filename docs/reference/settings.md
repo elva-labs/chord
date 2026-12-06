@@ -727,24 +727,41 @@ team synced through the Chord account is read and written the same way,
 so a team no one changed reads the same on machines running either
 version and is not sent again after an upgrade.
 
-The [agents](#agents) tab lists the teams in use above the agents, with
-New team at the foot. A team opens on one screen: its name, its agents
-with Add at their end, and its gates, each a sentence saying who approves
-and when, with its menu holding the paths it waits on and Remove gate. Add
-a gate asks who approves, the agents that only read listed first, and puts
-the agent picked on the team. Taking an agent off the team takes its gates
-with it, and the editor says so, with Undo. Save, or Enter in the name,
-keeps the team, Cancel leaves it as it was, and Remove team is in the menu
-by a kept team's name. Back, Cancel or Escape asks first whether to
-discard the changes, when there are any.
+The [agents](#agents) tab lists the teams in use above the agents, each
+as one line, such as "Lead plans · Developer builds · 4 gates", with the
+model its lead starts on where it names one, and New team at the foot.
+With no teams in use, the list offers the shipped teams to add, smallest
+first, then Blank team, which opens an empty team. A team opens on one
+screen: its name, then its flow top to bottom, Lead, Plan, Build and Hand
+over, then the agents it can also call. Lead picks the agent the lead runs
+as, or No agent for a plain session, and its starting model. Plan and
+Build each pick the lead or one agent, with that agent's model, and an
+agent picked joins the team; Build lists the agents that only read but
+they cannot be picked. Picking a model sets that one model in place of
+the list. Each approval stands under the step whose result it approves:
+under Plan the approvals of the plan, under Build those of the change,
+each added there and naming who approves, with its menu holding the paths
+it waits on and Remove approval. Picking who approves lists the agents
+that only read first, and puts the agent picked on the team. The team's
+agents that neither plan, build nor approve are under Can also call, with
+Add at their end, and taken off the team there. An agent whose step goes
+back to the lead, or whose approvals are removed, stays on the team under
+Can also call. Save, or Enter in the name, keeps the team, Cancel leaves
+it as it was, and Remove team is in the menu by a kept team's name. Back,
+Cancel or Escape asks first whether to discard the changes, when there
+are any.
 
-Chord checks the team as it is edited and the editor shows every rule it
-breaks at once, the name's first, and Save keeps nothing until none is
-left. An approver who also plans or builds is allowed and gets a quiet
-note, and so do a team where no agent but the lead can change files, so
-the lead builds, and a glob that no file in the open projects matches yet;
-none of them stops the save. Taking the agent that plans or builds off the
-team leaves that step to the lead. A team that a session in a run leads can be
+Chord checks the team as it is edited. What it finds about who plans or
+who builds shows under that step at once, such as a lead working as an
+agent that only reads with Build left to the lead; the editor shows the
+other rules the team breaks together, the name's first, from the first
+Save on, and Save keeps nothing until none is left. An approver who also
+plans or builds is allowed and gets a quiet note under that step, and so
+does a team where no agent but the lead can change files, so the lead
+builds; a glob that no file in the open projects matches yet gets one
+under the team. None of them stops the save. Taking the agent that plans
+or builds off the team, as a settings file or another tool may, leaves
+that step to the lead. A team that a session in a run leads can be
 changed: the change applies to runs begun after it, and a run in progress
 keeps the team as it began. The first change writes every team in use to
 the file as `teams`, and leaves its workflows as they were.

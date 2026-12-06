@@ -1916,8 +1916,9 @@ export async function installFakeCore(
           editing: string | null,
           folders: string[],
         ) => {
-          const problems: { text: string; quiet: boolean }[] = [];
-          const refused = (text: string) => problems.push({ text, quiet: false });
+          const problems: { text: string; quiet: boolean; step?: "plan" | "build" }[] = [];
+          const refused = (text: string, step?: "plan" | "build") =>
+            problems.push(step === undefined ? { text, quiet: false } : { text, quiet: false, step });
           const name = draft.name.trim();
           if (name === "") refused("A team needs a name.");
           else if ([...name].length > 40) refused("A team's name is 40 characters at most.");
@@ -1953,15 +1954,24 @@ export async function installFakeCore(
             return readsOnlyShipped.has(lower);
           };
           if (draft.plan !== undefined && !hasMember(draft.plan.trim()))
-            refused(`${called[0].toUpperCase()}${called.slice(1)} names "${draft.plan.trim()}" to plan, which is not one of its agents.`);
+            refused(
+              `${called[0].toUpperCase()}${called.slice(1)} names "${draft.plan.trim()}" to plan, which is not one of its agents.`,
+              "plan",
+            );
           if (draft.build !== undefined) {
             const build = draft.build.trim();
             if (!hasMember(build))
-              refused(`${called[0].toUpperCase()}${called.slice(1)} names "${build}" to build, which is not one of its agents.`);
-            else if (isReadOnly(build)) refused(`${build} only reads and cannot build for ${called}.`);
+              refused(
+                `${called[0].toUpperCase()}${called.slice(1)} names "${build}" to build, which is not one of its agents.`,
+                "build",
+              );
+            else if (isReadOnly(build)) refused(`${build} only reads and cannot build for ${called}.`, "build");
           } else if (draft.lead?.agent !== undefined && draft.lead.agent.trim() !== "" && isReadOnly(draft.lead.agent)) {
             const leadAgent = draft.lead.agent.trim();
-            refused(`The lead of ${called} works as ${leadAgent}, which only reads, so ${called} needs another agent to build.`);
+            refused(
+              `The lead of ${called} works as ${leadAgent}, which only reads, so ${called} needs another agent to build.`,
+              "build",
+            );
           }
           for (const gate of draft.gates)
             if (!hasMember(gate.who))
@@ -1981,16 +1991,20 @@ export async function installFakeCore(
           for (const gate of draft.gates) {
             if (!hasMember(gate.who)) continue;
             if (gate.when === "plan" && planner !== undefined && planner.toLowerCase() === gate.who.trim().toLowerCase())
-              problems.push({ text: `${gate.who.trim()} both plans and approves the plan.`, quiet: true });
+              problems.push({ text: `${gate.who.trim()} both plans and approves the plan.`, quiet: true, step: "plan" });
             if (gate.when === "change" && builder !== undefined && builder.toLowerCase() === gate.who.trim().toLowerCase())
-              problems.push({ text: `${gate.who.trim()} both builds and approves the change.`, quiet: true });
+              problems.push({ text: `${gate.who.trim()} both builds and approves the change.`, quiet: true, step: "build" });
           }
           if (
             draft.build === undefined &&
             draft.members.length > 0 &&
             draft.members.every((member) => member.agent.trim() === "" || isReadOnly(member.agent))
           )
-            problems.push({ text: "The lead builds: no other agent of the team can change files.", quiet: true });
+            problems.push({
+              text: "The lead builds: no other agent of the team can change files.",
+              quiet: true,
+              step: "build",
+            });
           if (folders.length > 0) {
             const files = (window as unknown as { __projectFiles?: string[] }).__projectFiles ?? [
               "src/main.ts",

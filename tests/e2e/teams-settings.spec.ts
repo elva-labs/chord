@@ -3,8 +3,9 @@ import { PROJECT, SETTINGS_FILE, installFakeCore } from "./fake";
 
 /**
  * The teams on the Agents settings page: those in use are listed over the
- * agents, and a team is made, changed and removed there, the first change
- * writing the whole list as the file's own and leaving its workflows be.
+ * agents, and a team is made, changed and removed there as its flow, Lead,
+ * Plan, Build and Hand over, the first change writing the whole list as
+ * the file's own and leaving its workflows be.
  */
 
 const AGENT = "section[data-pane='agent']";
@@ -49,20 +50,28 @@ test("lists the teams the workflows give, and the first change keeps them all", 
   await expect(page.getByTestId("team-problem")).toHaveText("A team needs a name.");
   await page.getByTestId("team-name").fill("Infra");
 
-  // Add a gate opens on who approves, those that only read first, and
-  // puts the one picked on the team.
-  await page.getByTestId("team-gate-add").click();
+  // An approval of the plan is added under Plan: it opens on who
+  // approves, those that only read first, and puts the one picked on the
+  // team.
+  await page.locator("[data-testid='team-gate-add'][data-when='plan']").click();
   const who = page.getByTestId("team-who-option");
   await expect(who.first()).toContainText("Researcher");
   await expect(who.nth(4)).toContainText("Developer");
   await page.getByTestId("team-who-option").filter({ hasText: "Cloud architect" }).click();
-  await expect(page.getByTestId("team-member")).toHaveCount(1);
-  await expect(page.getByTestId("team-member")).toHaveAttribute("data-agent", "Cloud architect");
-  await expect(page.getByTestId("team-gate-when")).toHaveText("before handing over");
-  await expect(page.getByTestId("team-gate-who")).toBeFocused();
+  const gate = page.getByTestId("team-gate");
+  await expect(gate).toHaveCount(1);
+  await expect(gate).toHaveAttribute("data-when", "plan");
+  await expect(gate.getByTestId("team-gate-who")).toHaveText("Cloud architect");
+  await expect(gate.getByTestId("team-gate-who")).toBeFocused();
+  // An agent that approves has a step, so it is not among those the lead
+  // can also call.
+  await expect(page.getByTestId("team-member")).toHaveCount(0);
+  const plan = await page.locator("[data-testid='team-step'][data-step='plan']").boundingBox();
+  const build = await page.locator("[data-testid='team-step'][data-step='build']").boundingBox();
+  const approval = await gate.boundingBox();
+  expect(approval!.y).toBeGreaterThan(plan!.y);
+  expect(approval!.y).toBeLessThan(build!.y);
 
-  await page.getByTestId("team-gate-when").click();
-  await page.getByTestId("team-when-option").filter({ hasText: "Before building" }).click();
   await page.getByTestId("team-gate-more").click();
   // The core says what will not do, a path outside the project too.
   await page.getByTestId("team-gate-touches").fill("infra/**, /etc");
@@ -74,11 +83,12 @@ test("lists the teams the workflows give, and the first change keeps them all", 
   await page.getByTestId("team-gate-more").click();
   await page.getByTestId("team-gate-touches").fill("infra/**, deploy/*.yml");
   await page.getByTestId("team-gate-touches").press("Enter");
-  await expect(page.getByTestId("team-gate-cond")).toHaveText("only when it touches infra/** or deploy/*.yml");
+  await expect(page.getByTestId("team-gate-cond")).toHaveText("only infra/** or deploy/*.yml");
   await expect(page.getByTestId("team-problem")).toHaveCount(0);
 
   await page.getByTestId("team-member-add").click();
   await page.getByTestId("team-member-option").filter({ hasText: "Developer" }).click();
+  await expect(page.getByTestId("team-member")).toHaveAttribute("data-agent", "Developer");
   await page.getByTestId("team-save").click();
 
   await expect(row).toHaveCount(2);
@@ -97,102 +107,163 @@ test("lists the teams the workflows give, and the first change keeps them all", 
   });
 });
 
-test("taking an agent off takes its gates and says so, and a team is removed", async ({ page }) => {
+test("an agent left with no step is one the lead can also call, taken off there, and a team is removed", async ({
+  page,
+}) => {
   await installFakeCore(page, { settings: { teams: [SHIP] } });
   await page.goto("/");
   await openAgents(page);
 
   await page.locator("[data-team='Ship with checks']").click();
-  const reviewer = page.locator("[data-testid='team-member'][data-agent='Reviewer']").getByTestId("team-member-remove");
-  await expect(reviewer).toHaveAttribute("aria-label", "Take Reviewer off the team, with its 1 gate");
-  await reviewer.click();
-  await expect(page.getByTestId("team-gate")).toHaveCount(1);
-  await expect(page.getByTestId("team-dropped")).toHaveText(/Took Reviewer off, with its 1 gate\.\s*Undo/);
-  // Undo puts the agent and its gate back where they were.
-  await page.getByTestId("team-dropped-undo").click();
-  await expect(page.getByTestId("team-dropped")).toHaveCount(0);
-  await expect(page.getByTestId("team-member")).toHaveCount(3);
-  await expect(page.getByTestId("team-member").nth(2)).toHaveAttribute("data-agent", "Reviewer");
-  await expect(page.getByTestId("team-gate")).toHaveCount(2);
+  // Every agent plans, builds or approves.
+  await expect(page.getByTestId("team-member")).toHaveCount(0);
+  await expect(page.getByTestId("team-build")).toHaveText("Developer");
 
-  await reviewer.click();
-  await page.getByTestId("team-gate-more").click();
+  // Building left to the lead keeps Developer on the team, to call.
+  await page.getByTestId("team-build").click();
+  await page.getByTestId("team-step-option").filter({ hasText: "The lead" }).click();
+  await expect(page.getByTestId("team-build")).toHaveText("The lead");
+  await expect(page.getByTestId("team-build")).toBeFocused();
+  await expect(page.getByTestId("team-build-model")).toHaveCount(0);
+  await expect(page.getByTestId("team-member")).toHaveAttribute("data-agent", "Developer");
+
+  // An approval removed leaves its agent on the team too.
+  const change = page.locator("[data-testid='team-gate'][data-when='change']");
+  await change.getByTestId("team-gate-more").click();
   await page.getByTestId("team-gate-remove").click();
-  await expect(page.getByTestId("team-gate")).toHaveCount(0);
-  await expect(page.getByTestId("team-gate-add")).toBeFocused();
-  await page.getByTestId("team-cancel").click();
-  await page.getByTestId("team-discard-ask-confirm").click();
-  await expect(page.locator("[data-team='Ship with checks']")).toContainText("Lead plans · Developer builds · 2 gates");
+  await expect(change).toHaveCount(0);
+  await expect(page.locator("[data-testid='team-gate-add'][data-when='change']")).toBeFocused();
+  await expect(page.getByTestId("team-member")).toHaveCount(2);
+  const reviewer = page.locator("[data-testid='team-member'][data-agent='Reviewer']").getByTestId("team-member-remove");
+  await expect(reviewer).toHaveAttribute("aria-label", "Take Reviewer off the team");
+  await reviewer.click();
+  await expect(page.getByTestId("team-member")).toHaveCount(1);
+
+  await page.getByTestId("team-save").click();
+  await expect(page.locator("[data-team='Ship with checks']")).toContainText("Lead plans · Lead builds · 1 gate");
+  await expect
+    .poll(async () => (await file(page))?.teams)
+    .toEqual([
+      {
+        name: "Ship with checks",
+        members: [{ agent: "Researcher" }, { agent: "Developer" }],
+        gates: [{ who: "Researcher", when: "plan" }],
+      },
+    ]);
 
   await page.locator("[data-team='Ship with checks']").click();
   await page.getByTestId("team-more").click();
   await page.getByTestId("team-more-option").click();
   await page.getByTestId("team-remove-ask-confirm").click();
   await expect(page.getByTestId("team-row")).toHaveCount(0);
-  await expect(page.getByTestId("team-new")).toBeVisible();
-  await expect(page.getByTestId("team-none")).toHaveText(
-    "A team is the agents a lead may call and the gates their work passes.",
-  );
+  await expect(page.getByTestId("team-new")).toHaveText("Blank team");
   await expect.poll(async () => (await file(page))?.teams).toEqual([]);
 });
 
-test("Undo keeps the agent taken off with gates, and puts back no gate the team has again", async ({ page }) => {
-  const ship = { ...SHIP, members: [...SHIP.members, { agent: "Tester" }] };
-  await installFakeCore(page, { settings: { teams: [ship] } });
-  await page.goto("/");
-  await openAgents(page);
-  await page.locator("[data-team='Ship with checks']").click();
-  const remove = (agent: string) =>
-    page.locator(`[data-testid='team-member'][data-agent='${agent}']`).getByTestId("team-member-remove").click();
-
-  // An agent with no gates and no step taken off after it leaves the note
-  // as it was.
-  await remove("Reviewer");
-  await remove("Tester");
-  await expect(page.getByTestId("team-dropped")).toHaveText(/Took Reviewer off, with its 1 gate\.\s*Undo/);
-  await page.getByTestId("team-dropped-undo").click();
-  await expect(page.getByTestId("team-member")).toHaveCount(3);
-  await expect(page.getByTestId("team-gate")).toHaveCount(2);
-
-  // Put back by hand with the same gate, Undo adds it no second time.
-  await remove("Reviewer");
-  await page.getByTestId("team-gate-add").click();
-  await page.getByTestId("team-who-option").filter({ hasText: /^Reviewer/ }).click();
-  await expect(page.getByTestId("team-gate")).toHaveCount(2);
-  await page.getByTestId("team-dropped-undo").click();
-  await expect(page.getByTestId("team-gate")).toHaveCount(2);
-  await expect(page.locator("[data-testid='team-member'][data-agent='Reviewer']")).toHaveCount(1);
-});
-
-test("taking off the agent that builds leaves building to the lead, Undo gives it back, and the team saves", async ({
+test("the lead, who plans and who builds are picked with their models, and a lead that only reads may not build", async ({
   page,
 }) => {
   await installFakeCore(page, { settings: { teams: [SHIP] } });
   await page.goto("/");
   await openAgents(page);
-  const developer = page
-    .locator("[data-testid='team-member'][data-agent='Developer']")
-    .getByTestId("team-member-remove");
-
-  // Undo gives the agent back its step: the renamed team still has it build.
   await page.locator("[data-team='Ship with checks']").click();
-  await developer.click();
-  await expect(page.getByTestId("team-dropped")).toHaveText(/Took Developer off; the lead builds now\.\s*Undo/);
-  await page.getByTestId("team-dropped-undo").click();
-  await page.getByTestId("team-name").fill("Ship it");
-  await page.getByTestId("team-save").click();
-  await expect(page.locator("[data-team='Ship it']")).toContainText("Lead plans · Developer builds · 2 gates");
-  await expect.poll(async () => (await file(page))?.teams).toEqual([{ ...SHIP, name: "Ship it" }]);
 
-  // Taken off, the lead builds, and the team saves without it.
-  await page.locator("[data-team='Ship it']").click();
-  await developer.click();
+  // The lead runs as an agent that only reads, and Build is left to it:
+  // the core's reason stands under Build at once, and Save keeps nothing.
+  await page.getByTestId("team-lead").click();
+  await page.getByTestId("team-step-option").filter({ hasText: "Researcher" }).click();
+  await expect(page.getByTestId("team-lead")).toHaveText("Researcher");
+  await page.getByTestId("team-build").click();
+  // Build offers the agents that only read last, and they cannot be picked.
+  const reads = page.getByTestId("team-step-option").filter({ hasText: /^Reviewer/ });
+  await expect(reads).toHaveAttribute("aria-disabled", "true");
+  await page.getByTestId("team-step-option").filter({ hasText: "The lead" }).click();
+  const why = page.locator("[data-testid='team-problem'][data-step='build']");
+  await expect(why).toHaveText(
+    "The lead of Ship with checks works as Researcher, which only reads, so Ship with checks needs another agent to build.",
+  );
+  const build = await page.locator("[data-testid='team-step'][data-step='build']").boundingBox();
+  const firstChange = await page.locator("[data-testid='team-gate'][data-when='change']").boundingBox();
+  const said = await why.boundingBox();
+  expect(said!.y).toBeGreaterThan(build!.y);
+  expect(said!.y).toBeLessThan(firstChange!.y);
+  await page.getByTestId("team-save").click();
+  await expect(page.getByTestId("team-editor")).toBeVisible();
+
+  // Developer builds again, on Sonnet; Tester plans and joins the team.
+  await page.getByTestId("team-build").click();
+  await page.getByTestId("team-step-option").filter({ hasText: "Developer" }).click();
+  await expect(why).toHaveCount(0);
+  await page.getByTestId("team-build-model").click();
+  await page.getByTestId("team-model-option").filter({ hasText: /^Sonnet/ }).click();
+  await expect(page.getByTestId("team-build-model")).toHaveText("Sonnet");
+  await page.getByTestId("team-plan").click();
+  await page.getByTestId("team-step-option").filter({ hasText: "Tester" }).click();
+  await expect(page.getByTestId("team-plan")).toHaveText("Tester");
+  await expect(page.getByTestId("team-member")).toHaveCount(0);
+  await page.getByTestId("team-lead-model").click();
+  await page.getByTestId("team-model-option").filter({ hasText: /^Opus/ }).click();
+  await expect(page.getByTestId("team-lead-model")).toHaveText("Opus");
+
+  // An approver who also plans is allowed, with a quiet hint under Plan.
+  await page.locator("[data-testid='team-gate-add'][data-when='plan']").click();
+  await page.getByTestId("team-who-option").filter({ hasText: "Tester" }).click();
+  await expect(page.locator("[data-testid='team-hint'][data-step='plan']")).toHaveText(
+    "Tester both plans and approves the plan.",
+  );
+
   await page.getByTestId("team-save").click();
   await expect(page.getByTestId("team-editor")).toHaveCount(0);
-  await expect(page.locator("[data-team='Ship it']")).toContainText("Lead plans · Lead builds · 2 gates");
+  await expect(page.locator("[data-team='Ship with checks']")).toContainText("Tester plans · Developer builds · 3 gates");
+  await expect(page.locator("[data-team='Ship with checks']").getByTestId("team-row-model")).toHaveText("Opus");
   await expect
     .poll(async () => (await file(page))?.teams)
-    .toEqual([{ name: "Ship it", members: [{ agent: "Researcher" }, { agent: "Reviewer" }], gates: SHIP.gates }]);
+    .toEqual([
+      {
+        ...SHIP,
+        lead: { agent: "Researcher", models: [{ harness: "claude-code", model: "opus" }] },
+        plan: "Tester",
+        members: [
+          { agent: "Researcher" },
+          { agent: "Developer", models: [{ harness: "claude-code", model: "sonnet" }] },
+          { agent: "Reviewer" },
+          { agent: "Tester" },
+        ],
+        gates: [...SHIP.gates, { who: "Tester", when: "plan" }],
+      },
+    ]);
+});
+
+test("with no teams, the starters are offered to add, then a blank one", async ({ page }) => {
+  await installFakeCore(page, { settings: { teams: [] } });
+  await page.goto("/");
+  await openAgents(page);
+
+  const starters = page.getByTestId("team-starter");
+  await expect(starters).toHaveCount(3);
+  await expect(starters.nth(0)).toContainText("Solo with a review");
+  await expect(starters.nth(0)).toContainText("Lead plans · Lead builds · 1 gate");
+  await expect(starters.nth(1)).toContainText("Quick fix");
+  await expect(starters.nth(2)).toContainText("Ship with checks");
+  await expect(starters.nth(2)).toContainText("Lead plans · Developer builds · 4 gates");
+  await expect(page.getByTestId("team-new")).toHaveText("Blank team");
+  await expect(page.getByTestId("team-about")).toBeVisible();
+
+  await starters.nth(0).click();
+  const solo = page.locator("[data-testid='team-row'][data-team='Solo with a review']");
+  await expect(solo).toBeFocused();
+  await expect(starters).toHaveCount(0);
+  await expect(page.getByTestId("team-new")).toHaveText("New team");
+  await expect
+    .poll(async () => (await file(page))?.teams)
+    .toEqual([{ name: "Solo with a review", members: [{ agent: "Reviewer" }], gates: [{ who: "Reviewer", when: "change" }] }]);
+
+  // A blank team opens the editor on an empty flow.
+  await page.getByTestId("team-new").click();
+  await expect(page.getByTestId("team-name")).toBeFocused();
+  await expect(page.getByTestId("team-lead")).toHaveText("No agent");
+  await expect(page.getByTestId("team-plan")).toHaveText("The lead");
+  await expect(page.getByTestId("team-build")).toHaveText("The lead");
 });
 
 test("asks before an edit is dropped, by Back, Cancel or Escape, and only once something changed", async ({ page }) => {
@@ -263,7 +334,7 @@ test("Enter in the name saves, and the core's problems show together, the weight
 
   // A path no file matches yet is only a hint, and the team saves.
   await page.getByTestId("team-name").fill("Infra");
-  await page.getByTestId("team-gate-add").click();
+  await page.locator("[data-testid='team-gate-add'][data-when='change']").click();
   await page.getByTestId("team-who-option").filter({ hasText: "Cloud architect" }).click();
   await page.getByTestId("team-gate-more").click();
   await page.getByTestId("team-gate-touches").fill("nowhere/**");

@@ -85,8 +85,8 @@ export function newTeam(): Team {
   return { name: "", members: [], gates: [] };
 }
 
-export function newGate(who: string): TeamGate {
-  return { who, when: "change" };
+export function newGate(who: string, when: GateWhen = "change"): TeamGate {
+  return { who, when };
 }
 
 /** Whether the draft has an agent of this title, in any case. */
@@ -94,11 +94,6 @@ export function hasMember(team: Team, title: string): boolean {
   const wanted = title.trim().toLowerCase();
   return team.members.some((member) => member.agent.trim().toLowerCase() === wanted);
 }
-
-export const WHEN: Record<GateWhen, { name: string; about: string }> = {
-  plan: { name: "before building", about: "Approves the plan" },
-  change: { name: "before handing over", about: "Approves the change" },
-};
 
 /** The globs a "touches" field holds, split on commas and spaces. */
 export function globsOf(text: string): string[] {
