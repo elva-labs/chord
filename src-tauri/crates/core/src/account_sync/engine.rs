@@ -2790,7 +2790,7 @@ fn merge_project(
         Incoming::Deleted(t) => {
             let mirror = state.mirror_mut(kind.kind, id);
             if !later_than_held(mirror, t) {
-                return merge_project(state, kind, id, version, Incoming::Unsealed, ids, now);
+                return merge_project(state, kind, id, at, version, Incoming::Unsealed, ids, now);
             }
             let local_wins = !mirror.pending.is_empty() || mirror.deleting;
             let had = !mirror.gone && items::winning(kind, id, &mirror.body, ids).is_some();
@@ -2802,7 +2802,7 @@ fn merge_project(
                 mirror.body = Body::default();
             }
             state.clock.observe(t, now);
-            !local_wins && had
+            (true, !local_wins && had)
         }
         Incoming::Gone => {
             let mirror = state.mirror_mut(kind.kind, id);
@@ -2820,7 +2820,7 @@ fn merge_project(
             mirror.version = version;
             mirror.gone = true;
             mirror.kept = !mirror.deleting;
-            false
+            (true, false)
         }
     }
 }
