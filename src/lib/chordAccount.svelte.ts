@@ -75,6 +75,7 @@ function signedOut(): AccountOverview {
     offeredPlugins: [],
     projects: [],
     elsewhere: [],
+    storage: null,
     switches: { look: true, agentsAndPreferences: true, sessions: true },
     signedOutEverywhere: null,
     pages: ACCOUNT_PAGES,

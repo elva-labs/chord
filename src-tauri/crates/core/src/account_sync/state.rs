@@ -251,6 +251,13 @@ pub struct State {
     /// were looked at once: those whose things are still here are kept.
     #[serde(default, skip_serializing_if = "is_false")]
     pub deletions_checked: bool,
+    /// Transcript or work-snapshot stream ids reported removed from the account.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub removed_streams: BTreeSet<Id>,
+    /// Superseded or aborted snapshot stream ids waiting to be deleted from
+    /// the account, retried with backoff across restarts.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub pending_delete_streams: BTreeSet<Id>,
     #[serde(flatten)]
     pub rest: Map<String, Value>,
 }
@@ -290,6 +297,8 @@ impl Default for State {
             met: Vec::new(),
             kept: Vec::new(),
             deletions_checked: false,
+            removed_streams: BTreeSet::new(),
+            pending_delete_streams: BTreeSet::new(),
             rest: Map::new(),
         }
     }

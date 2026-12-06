@@ -2960,6 +2960,92 @@ export async function installFakeCore(
           }
           return apply();
         },
+        accountProjectNever: async (
+          identity: { remote: string; subpath?: string | null },
+          never: string[],
+        ) => {
+          accountCalls.push(["projectNever", identity, never]);
+          type SyncedProj = {
+            id: string;
+            identity: { remote: string; subpath?: string | null };
+            display?: string;
+            name: string;
+            sync: boolean;
+            never: string[];
+          };
+          const sameId = (
+            a: { remote: string; subpath?: string | null },
+            b: { remote: string; subpath?: string | null },
+          ) => a.remote === b.remote && (a.subpath ?? null) === (b.subpath ?? null);
+          const existing = (heldAccount.overview.projects as SyncedProj[]) ?? [];
+          const next = existing.map((project) =>
+            sameId(project.identity, identity) ? { ...project, never } : project,
+          );
+          heldAccount.set({ ...heldAccount.overview, projects: next });
+          return heldAccount.overview;
+        },
+        accountStorage: async (_includeStreams?: boolean) => {
+          const current = heldAccount.overview.storage as
+            | {
+                usedBytes: number;
+                limitBytes: number;
+                retentionDays: number | null;
+                streams: { id: string; bytes: number; lastUpload: number; removedAt: number | null }[];
+              }
+            | null
+            | undefined;
+          const view = current ?? {
+            usedBytes: 0,
+            limitBytes: 1024 * 1024 * 1024,
+            retentionDays: null,
+            streams: [],
+          };
+          heldAccount.set({ ...heldAccount.overview, storage: view });
+          return view;
+        },
+        accountStorageRetention: async (days: number | null) => {
+          accountCalls.push(["storageRetention", days]);
+          const current = (heldAccount.overview.storage as {
+            usedBytes: number;
+            limitBytes: number;
+            retentionDays: number | null;
+            streams: { id: string; bytes: number; lastUpload: number; removedAt: number | null }[];
+          } | null) ?? {
+            usedBytes: 0,
+            limitBytes: 1024 * 1024 * 1024,
+            retentionDays: null,
+            streams: [],
+          };
+          const view = { ...current, retentionDays: days };
+          heldAccount.set({ ...heldAccount.overview, storage: view });
+          return view;
+        },
+        accountStorageEvict: async (olderThan: number) => {
+          accountCalls.push(["storageEvict", olderThan]);
+          const current = (heldAccount.overview.storage as {
+            usedBytes: number;
+            limitBytes: number;
+            retentionDays: number | null;
+            streams: { id: string; bytes: number; lastUpload: number; removedAt: number | null }[];
+          } | null) ?? {
+            usedBytes: 0,
+            limitBytes: 1024 * 1024 * 1024,
+            retentionDays: null,
+            streams: [],
+          };
+          const nowSec = Math.floor(Date.now() / 1000);
+          let usedBytes = 0;
+          const streams = current.streams.map((stream) => {
+            if (stream.removedAt === null && stream.lastUpload < olderThan) {
+              return { ...stream, bytes: 0, removedAt: nowSec };
+            }
+            if (stream.removedAt === null) usedBytes += stream.bytes;
+            return stream;
+          });
+          const view = { ...current, usedBytes, streams };
+          heldAccount.set({ ...heldAccount.overview, storage: view });
+          return view;
+        },
         // The joining choice starts the sync, as the core does.
         accountChoose: async (side: string, kept: unknown[]) => {
           accountCalls.push(["choose", side, kept]);

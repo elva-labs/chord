@@ -17,10 +17,12 @@ import {
   isProjectSynced,
   sameProjectIdentity,
 } from "$lib/chordAccount.svelte";
+import { formatBytes } from "$lib/accountStorage.svelte";
 import {
   core,
   type ElsewhereNotes,
   type ElsewhereSession,
+  type LeftOutFile,
   type ProjectInfo,
   type SessionHereRow,
   type WorkState,
@@ -129,7 +131,7 @@ function commitsWord(count: number): string {
     before the user opens or closes it: while one of them runs there or
     has work not pushed. */
 export function opensByItself(list: ElsewhereSession[]): boolean {
-  return list.some((one) => one.turn === "running" || unpushedThere(one));
+  return list.some((one) => one.turn === "running" || unpushedThere(one) || (one.workSince ?? null) !== null);
 }
 
 /** The machine a session is on, by its name, or a stand-in until the
@@ -168,9 +170,17 @@ export function rowParts(one: ElsewhereSession): RowPart[] {
   if (one.turn === "cutOff") parts.push({ text: "Cut off mid-turn", tone: "warm" });
   const work = one.work;
   if (work !== null && work.unavailable) return [...parts, { text: "Work state unavailable", tone: null }].slice(0, 2);
+  if (one.snapshot?.tooLarge === true) parts.push({ text: "Too large to carry", tone: "warm" });
+  if (
+    one.snapshot?.leftOut?.some(
+      (f) => f.reason === "inCommit" || f.reason === "scanLimit",
+    )
+  )
+    parts.push({ text: "Nothing in account", tone: "warm" });
   if (work !== null && work.changed.count > 0) parts.push({ text: `${work.changed.count} not committed`, tone: "warm" });
   if (work !== null && work.unpushed > 0)
     parts.push({ text: `${commitsWord(work.unpushed)} not pushed`, tone: "warm" });
+  if ((one.workSince ?? null) !== null) parts.push({ text: "Newer work there", tone: "warm" });
   if (parts.length === 0)
     parts.push({
       text: work === null ? "No work state yet" : !work.remote ? "No remote" : !work.fetched ? "Not fetched" : "All pushed",
@@ -179,11 +189,21 @@ export function rowParts(one: ElsewhereSession): RowPart[] {
   return parts.slice(0, 2);
 }
 
-/** A line of the card's work: its words, the more it says, and its mark. */
+/** A line of the card's work: its words, optional monospace path, trailing
+    quiet hint, tooltip text, and mark. */
 export interface WorkLine {
-  icon: "branch" | "files" | "ok";
+  icon: "branch" | "files" | "ok" | "warn" | "info";
   text: string;
+  /** Optional text before `code` (e.g. `"Left out: "`). */
+  prefix?: string;
+  /** Optional monospace path rendered in `<code>`. */
+  code?: string;
+  /** Optional text after `code` (e.g. `", 48 MB"`). */
+  suffix?: string;
+  /** Optional trailing quiet label at the line's end. */
+  action?: string;
   tip: string;
+  testid?: string;
 }
 
 /** Names the first changed files by their paths and counts the rest, as
@@ -243,6 +263,199 @@ export function workLines(work: WorkState): WorkLine[] {
   if (work.changed.count > 0)
     return [{ icon: "files", text: `${branch}, ${files} not committed`, tip: `Everything is pushed but these: ${fileNames(work)}` }];
   return [{ icon: "ok", text: `${branch}, all pushed`, tip: `${at} Nothing is left to commit.` }];
+}
+
+/** When the work shown on the card was captured: the snapshot's time when
+    a copy is in the account, otherwise when git status was last read. */
+export function workAsOf(one: ElsewhereSession): number | null {
+  const snap = one.snapshot ?? null;
+  if (snap !== null && !snap.tooLarge && snap.stream != null && one.snapshotRemoved !== true) return snap.at;
+  return one.workAt;
+}
+
+/** Tooltip for the "Newer work is still on <machine>" warning strip. */
+export function newerWorkTip(one: ElsewhereSession): string {
+  const since = one.workSince;
+  const copyAt = workAsOf(one);
+  const lead = one.turn === "cutOff" ? "It slept or quit during a turn. " : "";
+  const changes =
+    since !== null && since !== undefined
+      ? `Changes from ${clock(since)} have not reached the account.`
+      : "Newer changes have not reached the account.";
+  const copy = copyAt !== null ? ` This copy is from ${clock(copyAt)}.` : "";
+  return `${lead}${changes}${copy}`;
+}
+
+function leftOutTip(file: LeftOutFile, machine: string): string {
+  switch (file.reason) {
+    case "tooLarge":
+      return `Larger than the 10 MB a file can be. It stays on ${machine}.`;
+    case "snapshotLimit":
+      return `Left out to stay under the 64 MB snapshot limit. It stays on ${machine}.`;
+    case "neverCarry":
+      return `Matched ${file.pattern ?? "Chord's never-carry list"} on Chord's never-carry list. It stays on ${machine}.`;
+    case "projectNever":
+      return `Matched ${file.pattern ?? "a project pattern"} on this project's never-carry list. It stays on ${machine}.`;
+    case "inCommit":
+      return `Matched ${file.pattern ?? "a never-carry pattern"} in an unpushed commit, so nothing from this checkout was carried. Chord checks file names against the never-carry list and this project's patterns, not file contents. Remove or rewrite it on ${machine}.`;
+    case "ignored":
+      return `Ignored by git and force-staged. Git-ignored files never travel and stay on ${machine}.`;
+    case "lfs":
+      return `Git LFS object not pushed to the LFS server; only its pointer is in the account. It stays on ${machine}.`;
+    case "unreadable":
+      return `Git could not add this file, or it is an absolute symlink. It stays on ${machine}.`;
+    case "nestedRepo":
+      return `Nested git repository. It stays on ${machine}.`;
+    case "scanLimit":
+      return file.pattern === "noRemote"
+        ? `This checkout has no remote to compare with, so its commits could not be checked against the never-carry list and nothing from it was carried. Add and fetch a remote on ${machine}.`
+        : `There were too many unpushed commits to check against the never-carry list, so nothing from this checkout was carried. Push the commits from ${machine} so the rest can be checked.`;
+  }
+}
+
+function inCommitLine(file: LeftOutFile, machine: string): WorkLine {
+  return {
+    icon: "warn",
+    text: `Nothing from this checkout is in the account: ${file.path} is in its unpushed commits.`,
+    prefix: "Nothing from this checkout is in the account: ",
+    code: file.path,
+    suffix: " is in its unpushed commits.",
+    tip: leftOutTip(file, machine),
+    testid: "elsewhere-snapshot-line",
+  };
+}
+
+function leftOutLine(file: LeftOutFile, machine: string): WorkLine {
+  const suffix = file.size !== null && file.size !== undefined ? `, ${formatBytes(file.size)}` : "";
+  return {
+    icon: "warn",
+    text: `Left out: ${file.path}${suffix}`,
+    prefix: "Left out: ",
+    code: file.path,
+    suffix,
+    tip: leftOutTip(file, machine),
+    testid: "elsewhere-left-out-line",
+  };
+}
+
+/** The card's lines describing what work snapshot is in the account and
+    which files were held back from it. */
+export function snapshotLines(one: ElsewhereSession): WorkLine[] {
+  const machine = machineName(one);
+  const snap = one.snapshot ?? null;
+  if (snap !== null && snap.tooLarge) {
+    return [
+      {
+        icon: "warn",
+        text: `Too large to carry · ${formatBytes(snap.size)}`,
+        action: "Push the commits",
+        tip: `Commits not pushed and changed tracked files are over the 64 MB snapshot limit. Push the commits from ${machine} so the rest fits (this hint is read-only here).`,
+        testid: "elsewhere-snapshot-line",
+      },
+    ];
+  }
+  if (snap !== null) {
+    const scanLimit = (snap.leftOut ?? []).find((file) => file.reason === "scanLimit");
+    if (scanLimit !== undefined && snap.stream == null) {
+      const noRemote = scanLimit.pattern === "noRemote" || one.work?.remote === false;
+      const tipFile = noRemote ? { ...scanLimit, pattern: "noRemote" } : scanLimit;
+      return [
+        {
+          icon: "warn",
+          text: noRemote
+            ? "No remote to compare with, so its commits can't be checked."
+            : "Too many commits not pushed to check. Push them.",
+          tip: leftOutTip(tipFile, machine),
+          testid: "elsewhere-snapshot-line",
+        },
+      ];
+    }
+    const inCommit = (snap.leftOut ?? []).filter((file) => file.reason === "inCommit");
+    if (inCommit.length > 0 && snap.stream == null) {
+      const more = snap.leftOutMore ?? 0;
+      const lines: WorkLine[] = [];
+      if (inCommit.length <= 3 && more === 0) {
+        for (const file of inCommit) lines.push(inCommitLine(file, machine));
+      } else {
+        for (const file of inCommit.slice(0, 2)) lines.push(inCommitLine(file, machine));
+        const rest = inCommit.slice(2);
+        const restCount = rest.length + more;
+        const sample = rest
+          .slice(0, 4)
+          .map((file) => file.path)
+          .join(", ");
+        lines.push({
+          icon: "warn",
+          text: `Nothing from this checkout is in the account: ${plural(restCount, "more file", "more files")} matched in its unpushed commits.`,
+          tip:
+            sample !== ""
+              ? `Also matched in unpushed commits on ${machine}: ${sample}. Chord checks file names against the never-carry list and project patterns, not file contents.`
+              : `Additional files matched in unpushed commits on ${machine}. Chord checks file names, not file contents.`,
+          testid: "elsewhere-left-out-line",
+        });
+      }
+      return lines;
+    }
+  }
+  if (snap !== null && one.snapshotRemoved === true) {
+    return [
+      {
+        icon: "warn",
+        text: "Its work is no longer in the account",
+        tip: `The copy from ${clock(snap.at)} was removed to make room in storage. What is pushed to the remote stays there.`,
+        testid: "elsewhere-snapshot-line",
+      },
+    ];
+  }
+  if (snap !== null) {
+    const lines: WorkLine[] = [
+      {
+        icon: "ok",
+        text: `In your account · ${formatBytes(snap.size)}`,
+        tip: `Encrypted copy from ${clock(snap.at)} holding unpushed commits, staged files and the working tree. Filtered by file name against the never-carry list and git ignores; file contents are not scanned.`,
+        testid: "elsewhere-snapshot-line",
+      },
+    ];
+    const items = snap.leftOut ?? [];
+    const more = snap.leftOutMore ?? 0;
+    if (items.length <= 3 && more === 0) {
+      for (const file of items) lines.push(leftOutLine(file, machine));
+    } else if (items.length > 0 || more > 0) {
+      for (const file of items.slice(0, 2)) lines.push(leftOutLine(file, machine));
+      const rest = items.slice(2);
+      const restCount = rest.length + more;
+      const sample = rest
+        .slice(0, 4)
+        .map((file) => file.path)
+        .join(", ");
+      const moreWords =
+        rest.length > 4 || more > 0
+          ? `${sample}${sample ? " and more" : ""}`
+          : sample;
+      lines.push({
+        icon: "warn",
+        text: `Left out: ${plural(restCount, "more file", "more files")}`,
+        tip:
+          moreWords !== ""
+            ? `Also stayed on ${machine}: ${moreWords}.`
+            : `Additional files stayed on ${machine}.`,
+        testid: "elsewhere-left-out-line",
+      });
+    }
+    return lines;
+  }
+  const work = one.work;
+  if (work !== null && !work.unavailable && (work.unpushed > 0 || work.changed.count > 0)) {
+    return [
+      {
+        icon: "info",
+        text: "Not in the account yet",
+        tip: `No copy of this work has reached your account yet from ${machine}.`,
+        testid: "elsewhere-snapshot-line",
+      },
+    ];
+  }
+  return [];
 }
 
 /** The time of day a moment fell at, as the card says it. */

@@ -2428,6 +2428,61 @@ export interface ElsewhereNotes {
   items: { id: number; text: string; at: number }[];
 }
 
+/** Why a file was held back from a work snapshot. */
+export type LeftOutReason =
+  | "neverCarry"
+  | "projectNever"
+  | "inCommit"
+  | "ignored"
+  | "tooLarge"
+  | "snapshotLimit"
+  | "lfs"
+  | "unreadable"
+  | "nestedRepo"
+  | "scanLimit";
+
+/** One file held back from a work snapshot. */
+export interface LeftOutFile {
+  path: string;
+  reason: LeftOutReason;
+  size?: number | null;
+  pattern?: string | null;
+}
+
+/** What the account holds for a checkout's work snapshot. */
+export interface WorkSnapshot {
+  stream?: string | null;
+  head?: string | null;
+  /** When the snapshot was taken, in milliseconds. */
+  at: number;
+  /** Ciphertext size in bytes, or compressed bundle size when `tooLarge`. */
+  size: number;
+  /** True when unpushed commits and changed tracked files alone exceeded 64 MiB. */
+  tooLarge: boolean;
+  /** Named files held back from the snapshot. */
+  leftOut: LeftOutFile[];
+  /** Count of additional held-back files beyond `leftOut`. */
+  leftOutMore: number;
+}
+
+/** One cloud copy (conversation or work snapshot) counted toward storage. */
+export interface StoredStream {
+  id: string;
+  bytes: number;
+  /** Seconds since the Unix epoch when it was last uploaded. */
+  lastUpload: number;
+  /** Seconds since the Unix epoch when it was removed, or null while held. */
+  removedAt: number | null;
+}
+
+/** The account's Sessions storage usage, limits, retention and stream list. */
+export interface AccountStorage {
+  usedBytes: number;
+  limitBytes: number;
+  retentionDays: number | null;
+  streams: StoredStream[];
+}
+
 /** A session of another of the user's machines, in a project that syncs. */
 export interface ElsewhereSession {
   token: string;
@@ -2455,6 +2510,13 @@ export interface ElsewhereSession {
   /** The worktree's path from the project root; null for the project
       folder. */
   worktree: string | null;
+  /** What the account holds for this checkout's work snapshot, if any. */
+  snapshot?: WorkSnapshot | null;
+  /** True when the snapshot's stream was removed from the account. */
+  snapshotRemoved?: boolean;
+  /** When the home machine first saw file changes after the snapshot was
+      taken, in milliseconds. */
+  workSince?: number | null;
   notes: ElsewhereNotes;
 }
 
@@ -2607,6 +2669,8 @@ export interface AccountOverview {
   projects: AccountSyncedProject[];
   /** The sessions of the user's other machines in projects that sync. */
   elsewhere: ElsewhereSession[];
+  /** The account's Sessions storage usage, once read. */
+  storage?: AccountStorage | null;
   switches: { look: boolean; agentsAndPreferences: boolean; sessions: boolean };
   /** The account was signed out everywhere, and from where, while this
       machine has not signed in since. */
@@ -2647,6 +2711,7 @@ export const SIGNED_OUT: AccountOverview = {
   offeredPlugins: [],
   projects: [],
   elsewhere: [],
+  storage: null,
   switches: { look: true, agentsAndPreferences: true, sessions: true },
   signedOutEverywhere: null,
   pages: ACCOUNT_PAGES,
@@ -3382,6 +3447,14 @@ export interface Core {
   accountMachineRemove(id: string): Promise<AccountMachine[]>;
   accountSwitch(part: AccountSyncPart, on: boolean): Promise<AccountOverview>;
   accountProjectSync(identity: ProjectIdentity, name: string, on: boolean): Promise<AccountOverview>;
+  accountProjectNever?(identity: ProjectIdentity, never: string[]): Promise<AccountOverview>;
+  /** Reads the account's Sessions storage usage, limits, retention and (when
+      `includeStreams` is true) the full stream list. */
+  accountStorage?(includeStreams?: boolean): Promise<AccountStorage>;
+  /** Sets how many days cloud copies are kept, or null for until space runs out. */
+  accountStorageRetention?(days: number | null): Promise<AccountStorage>;
+  /** Removes cloud copies last uploaded before `olderThan` (seconds since epoch). */
+  accountStorageEvict?(olderThan: number): Promise<AccountStorage>;
   /** Tells the core the sessions this window holds; it writes those of
       projects that sync, with their notes and work, to the account. */
   accountSessionsHere(rows: SessionHereRow[]): Promise<void>;
@@ -4082,6 +4155,12 @@ const tauriCore: Core = {
   accountElsewhereBriefing: (token) => invoke<string>("account_elsewhere_briefing", { token }),
   accountProjectSync: (identity, name, on) =>
     invoke<AccountOverview>("account_project_sync", { identity, name, on }),
+  accountProjectNever: (identity, never) =>
+    invoke<AccountOverview>("account_project_never", { identity, never }),
+  accountStorage: (includeStreams = false) =>
+    invoke<AccountStorage>("account_storage", { includeStreams }),
+  accountStorageRetention: (days) => invoke<AccountStorage>("account_storage_retention", { days }),
+  accountStorageEvict: (olderThan) => invoke<AccountStorage>("account_storage_evict", { olderThan }),
   accountChoose: (side, kept) => invoke<AccountOverview>("account_choose", { side, kept }),
   accountApprove: (kind, id, digest) =>
     invoke<AccountApproved>("account_approve", { kind, id, digest }),
@@ -4656,6 +4735,18 @@ const detachedCore: Core = {
     throw new Error("no core");
   },
   async accountProjectSync() {
+    throw new Error("no core");
+  },
+  async accountProjectNever() {
+    throw new Error("no core");
+  },
+  async accountStorage() {
+    throw new Error("no core");
+  },
+  async accountStorageRetention() {
+    throw new Error("no core");
+  },
+  async accountStorageEvict() {
     throw new Error("no core");
   },
   async accountChoose() {

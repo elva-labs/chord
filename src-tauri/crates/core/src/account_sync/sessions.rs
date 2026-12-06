@@ -34,6 +34,7 @@ use super::items::{self, Fields, Ids};
 use super::kinds::{self, Kind};
 use super::state::State;
 use crate::account_crypto::wire::{is_valid_record_id, Id};
+use crate::work_snapshot::{WorkSnapshot, LEFT_OUT_MOST};
 use crate::work_state::{WorkState, NAMED_MOST};
 
 /// How long since a machine was last seen by the account that a turn it
@@ -154,6 +155,15 @@ pub struct Elsewhere {
     /// The worktree's path from the project root, none for the project
     /// folder.
     pub worktree: Option<String>,
+    /// What the account holds for this checkout's work snapshot, when one
+    /// has been taken or marked too large to carry.
+    pub snapshot: Option<WorkSnapshot>,
+    /// True when the snapshot's stream was removed from the account (for
+    /// example evicted at the storage limit).
+    pub snapshot_removed: bool,
+    /// When the home machine first saw a file change after the snapshot was
+    /// taken, in milliseconds.
+    pub work_since: Option<u64>,
     pub notes: NotesHere,
 }
 
@@ -168,6 +178,165 @@ impl Engine {
     pub fn project_syncs(&self, id: &str) -> Result<bool, Error> {
         let ids = self.ids()?;
         Ok(project_syncs(&self.folder.peek()?, &ids, id))
+    }
+
+    /// The `never` patterns of the synced project `id`, empty when none.
+    pub fn project_never(&self, id: &str) -> Result<Vec<String>, Error> {
+        let ids = self.ids()?;
+        let state = self.folder.peek()?;
+        if !items::is_project_id(id) {
+            return Ok(Vec::new());
+        }
+        Ok(state
+            .mirror(kinds::PROJECT.kind, id)
+            .filter(|mirror| !mirror.gone && !mirror.held_newer())
+            .and_then(|mirror| items::winning(&kinds::PROJECT, id, &mirror.body, &ids))
+            .and_then(|item| items::project_record(id, &item))
+            .map(|project| project.never)
+            .unwrap_or_default())
+    }
+
+    /// Reads the `snapshot` and `since` fields currently mirrored for `work_id`.
+    pub fn work_snapshot_state(
+        &self,
+        work_id: &str,
+    ) -> Result<(Option<WorkSnapshot>, Option<u64>), Error> {
+        let ids = self.ids()?;
+        let state = self.folder.peek()?;
+        let Some(mirror) = state
+            .mirror(kinds::WORK.kind, work_id)
+            .filter(|mirror| !mirror.gone && !mirror.deleting && !mirror.held_newer())
+        else {
+            return Ok((None, None));
+        };
+        let Some(item) = items::winning(&kinds::WORK, work_id, &mirror.body, &ids) else {
+            return Ok((None, None));
+        };
+        let snapshot = snapshot_of(&item);
+        let since = item.get("since").and_then(Value::as_u64);
+        Ok((snapshot, since))
+    }
+
+    /// Stamps the `snapshot` field (and clears `since` when `clear_since`)
+    /// onto this machine's `work` record `work_id` when its project syncs and
+    /// the Sessions switch is on. Answers whether any field was stamped.
+    pub fn set_work_snapshot(
+        &self,
+        work_id: &str,
+        project: &str,
+        worktree: Option<&str>,
+        snapshot: Option<&WorkSnapshot>,
+        clear_since: bool,
+        now: u64,
+    ) -> Result<bool, Error> {
+        let device = self.this_device()?;
+        let ids = self.ids()?;
+        let mut locked = self.folder.lock()?;
+        if !switched_on(&locked.state, kinds::WORK.part)
+            || !is_valid_record_id(work_id)
+            || !project_syncs(&locked.state, &ids, project)
+        {
+            return Ok(false);
+        }
+        let mut fields = Map::new();
+        fields.insert("device".into(), Value::String(device.to_string()));
+        fields.insert("project".into(), Value::String(project.to_string()));
+        if let Some(worktree) = worktree {
+            fields.insert("worktree".into(), Value::String(worktree.to_string()));
+        }
+        fields.insert(
+            "snapshot".into(),
+            match snapshot {
+                Some(snap) => serde_json::to_value(snap).unwrap_or(Value::Null),
+                None => Value::Null,
+            },
+        );
+        if clear_since {
+            fields.insert("since".into(), Value::Null);
+        }
+        let stamped = stamp(
+            &mut locked.state,
+            &kinds::WORK,
+            work_id,
+            fields,
+            device,
+            now,
+        );
+        if stamped {
+            locked.save()?;
+        }
+        Ok(stamped)
+    }
+
+    /// Stamps `since` onto this machine's `work` record `work_id` once after
+    /// a snapshot was taken: writes nothing if `since` is already set or no
+    /// snapshot exists on the record.
+    pub fn set_work_since(&self, work_id: &str, since: u64, now: u64) -> Result<bool, Error> {
+        let device = self.this_device()?;
+        let ids = self.ids()?;
+        let mut locked = self.folder.lock()?;
+        if !switched_on(&locked.state, kinds::WORK.part) || !is_valid_record_id(work_id) {
+            return Ok(false);
+        }
+        let Some(mirror) = locked
+            .state
+            .mirror(kinds::WORK.kind, work_id)
+            .filter(|mirror| !mirror.gone && !mirror.deleting && !mirror.held_newer())
+        else {
+            return Ok(false);
+        };
+        let Some(item) = items::winning(&kinds::WORK, work_id, &mirror.body, &ids) else {
+            return Ok(false);
+        };
+        let project = match text(&item, "project") {
+            Some(project) if project_syncs(&locked.state, &ids, &project) => project,
+            _ => return Ok(false),
+        };
+        let _ = project;
+        if item.get("since").and_then(Value::as_u64).is_some() {
+            return Ok(false);
+        }
+        let has_snap =
+            snapshot_of(&item).is_some_and(|snap| !snap.too_large && snap.stream.is_some());
+        if !has_snap {
+            return Ok(false);
+        }
+        let mut fields = Map::new();
+        fields.insert("since".into(), Value::from(since));
+        let stamped = stamp(
+            &mut locked.state,
+            &kinds::WORK,
+            work_id,
+            fields,
+            device,
+            now,
+        );
+        if stamped {
+            locked.save()?;
+        }
+        Ok(stamped)
+    }
+
+    /// Snapshot stream ids belonging to this machine's `work` records that
+    /// are marked for deletion, so their server streams can be removed too.
+    pub fn deleting_work_streams(&self) -> Result<Vec<Id>, Error> {
+        let device = self.this_device()?.to_string();
+        let ids = self.ids()?;
+        let state = self.folder.peek()?;
+        let streams = state
+            .records
+            .get(kinds::WORK.kind)
+            .into_iter()
+            .flatten()
+            .filter(|(_, mirror)| mirror.deleting && !mirror.gone)
+            .filter_map(|(key, mirror)| {
+                let item = items::winning(&kinds::WORK, key, &mirror.body, &ids)?;
+                (text(&item, "device").as_deref() == Some(device.as_str()))
+                    .then(|| snapshot_of(&item)?.stream?.parse::<Id>().ok())
+                    .flatten()
+            })
+            .collect();
+        Ok(streams)
     }
 
     /// Writes this machine's sessions, their notes and the work of their
@@ -506,6 +675,9 @@ fn session_of(item: &Fields, id: &str, ids: &Ids) -> Option<(Elsewhere, Option<S
         work: None,
         work_at: None,
         worktree: None,
+        snapshot: None,
+        snapshot_removed: false,
+        work_since: None,
         notes: NotesHere::default(),
     };
     Some((one, work))
@@ -537,6 +709,14 @@ impl Elsewhere {
                 self.worktree = text(&item, "worktree");
                 self.work = Some(work);
                 self.work_at = at;
+                self.snapshot = snapshot_of(&item);
+                self.snapshot_removed = self
+                    .snapshot
+                    .as_ref()
+                    .and_then(|snap| snap.stream.as_deref())
+                    .and_then(|stream| stream.parse::<Id>().ok())
+                    .is_some_and(|id| state.removed_streams.contains(&id));
+                self.work_since = item.get("since").and_then(Value::as_u64);
             }
         }
         let note_id = ids.id(&kinds::NOTE, &self.token);
@@ -716,6 +896,43 @@ fn work_of(item: &Fields) -> Option<WorkState> {
         },
         changed,
     })
+}
+
+/// Reads and bounds a `work` record's `snapshot` field.
+fn snapshot_of(item: &Fields) -> Option<WorkSnapshot> {
+    let raw = item.get("snapshot")?;
+    if raw.is_null() {
+        return None;
+    }
+    let mut snapshot: WorkSnapshot = serde_json::from_value(raw.clone()).ok()?;
+    if let Some(stream) = &snapshot.stream {
+        if stream.parse::<Id>().is_err() {
+            return None;
+        }
+    }
+    if let Some(head) = &snapshot.head {
+        let valid_hex =
+            head.len() == 64 && head.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+        if !valid_hex {
+            return None;
+        }
+    }
+    let held_back = snapshot.left_out.iter().any(|file| {
+        matches!(
+            file.reason,
+            crate::work_snapshot::LeftOutReason::InCommit
+                | crate::work_snapshot::LeftOutReason::ScanLimit
+        )
+    });
+    if !snapshot.too_large && !held_back && (snapshot.stream.is_none() || snapshot.head.is_none()) {
+        return None;
+    }
+    if snapshot.left_out.len() > LEFT_OUT_MOST {
+        let extra = (snapshot.left_out.len() - LEFT_OUT_MOST) as u64;
+        snapshot.left_out.truncate(LEFT_OUT_MOST);
+        snapshot.left_out_more = snapshot.left_out_more.saturating_add(extra);
+    }
+    Some(snapshot)
 }
 
 /// A session's notes from its `note` record, when its fields have their
