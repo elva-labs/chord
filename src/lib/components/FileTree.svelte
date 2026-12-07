@@ -786,9 +786,12 @@
     box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 75%, transparent);
   }
 
-  /* The row a menu is open for. */
+  /* The row a menu is open for, ringed dashed so it stays apart from the
+     cursor's ring. */
   .row.marked {
-    box-shadow: inset 0 0 0 1px var(--accent);
+    box-shadow: none;
+    outline: 1px dashed var(--accent);
+    outline-offset: -1px;
   }
 
   /* The chevron, turned down while its folder is open. It turns at once
