@@ -18,16 +18,16 @@
 //! named on its command line, nothing is removed or trusted for it, and no
 //! event in the session log is read as its own.
 //!
-//! The writing itself lives beside the other hook files' handling, which
-//! reads and writes defensively: a file that cannot be read is left alone,
-//! never replaced. The implementations here only hand it what it writes
-//! where.
+//! The writing itself lives beside the other hook files' handling, or in
+//! the harness's own module, and reads and writes defensively: a file that
+//! cannot be read is left alone, never replaced. The implementations here
+//! only hand it what it writes where.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use crate::account::{self, Dirs};
-use crate::adapter::{CLAUDE_CODE_HARNESS, CODEX_HARNESS};
+use crate::adapter::CODEX_HARNESS;
 use crate::hook;
 
 /// What an install, a status or a share is made with, for one call.
@@ -72,6 +72,24 @@ pub trait Installer: Send + Sync {
     fn own_folders(&self) -> &'static [&'static str] {
         &[]
     }
+
+    /// The files at the top of a folder the harness reads its instructions
+    /// or its servers from.
+    fn instruction_files(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    /// The files the harness reads its instructions from in every folder
+    /// above the one it runs in.
+    fn instructions_above(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    /// Takes out of `held`, what the harness's file `file` in a folder says
+    /// read as JSON, what the harness itself writes there in the ordinary
+    /// course of a session, so that what is left is compared with what the
+    /// hooks write. Nothing, by default.
+    fn tidy_before_compare(&self, _file: &str, _held: &mut serde_json::Value) {}
 
     /// Daemon subcommands run by the harness's hooks.
     fn hook_commands(&self) -> &'static [HookCommand] {
@@ -288,139 +306,6 @@ impl LogKind {
         }
     }
 }
-
-/// Claude Code's install: the hooks in the folder's local settings, the
-/// untracked one, and the server in each account's state, filed under the
-/// folder's resolved path.
-pub struct ClaudeCodeInstaller;
-
-pub static CLAUDE_CODE_INSTALLER: ClaudeCodeInstaller = ClaudeCodeInstaller;
-
-impl Installer for ClaudeCodeInstaller {
-    fn files(&self) -> &'static [&'static str] {
-        &[hook::CLAUDE_LOCAL]
-    }
-
-    fn settings(&self, folder: &Path) -> PathBuf {
-        hook::settings_path(folder)
-    }
-
-    /// With the failed-turn hook only where the Claude Code the environment
-    /// finds knows it.
-    fn add_hooks(&self, ctx: &InstallCtx, folder: &Path, leave: &[&str]) -> Result<(), String> {
-        hook::add_claude_hooks(ctx.home, ctx.env, folder, leave)
-    }
-
-    fn has_hooks(&self, home: &Path, folder: &Path) -> bool {
-        hook::claude_has_hooks(home, folder)
-    }
-
-    fn status(&self, ctx: &InstallCtx, projects: &[PathBuf]) -> Vec<Part> {
-        hook::claude_status(ctx, projects)
-    }
-
-    fn hears_turns(&self, home: &Path, folder: &Path) -> bool {
-        hook::hears_stop_in(home, &hook::settings_path(folder))
-    }
-
-    /// Each account's state is read and written once, however many
-    /// folders there are, and one that is not there is made only to add
-    /// to.
-    fn point_accounts(
-        &self,
-        ctx: &InstallCtx,
-        add: &[PathBuf],
-        drop: &dyn Fn(&str) -> bool,
-    ) -> Result<(), String> {
-        hook::claude_servers(ctx.home, ctx.accounts, ctx.env, add, drop)
-    }
-
-    /// Read from the state of the account named, or of the one the
-    /// environment names, or beside `.claude` under the home.
-    fn points_at(
-        &self,
-        home: &Path,
-        env: &HashMap<String, String>,
-        dir: &Path,
-        config_dir: Option<&str>,
-        command: &str,
-    ) -> bool {
-        hook::claude_points_at(home, env, dir, config_dir, command)
-    }
-
-    /// The failed-turn hook among them, wherever the Claude Code here is
-    /// of a version that knows it or not.
-    fn remove_hooks(&self, home: &Path, folder: &Path, leave: &[&str]) -> Result<(), String> {
-        hook::remove_claude_hooks(home, folder, leave)
-    }
-
-    /// In each account's state, where the answer is filed under the
-    /// folder's resolved path.
-    fn trust_like(&self, ctx: &InstallCtx, from: &str, to: &str) -> Result<(), String> {
-        hook::claude_trust_like(ctx, from, to)
-    }
-
-    /// The local settings, and the two files a project shares with its
-    /// team, which Chord writes nothing else into.
-    fn renamed_in_project(&self) -> &'static [(&'static str, Edit)] {
-        &[
-            (hook::CLAUDE_LOCAL, Edit::Json),
-            (CLAUDE_SHARED, Edit::Text),
-            (MCP_SHARED, Edit::Text),
-        ]
-    }
-
-    fn account_states(&self, ctx: &InstallCtx) -> Vec<(PathBuf, Edit)> {
-        account::claude_jsons(ctx.home, ctx.accounts, ctx.env)
-            .into_iter()
-            .map(|state| (state, Edit::Json))
-            .collect()
-    }
-
-    /// Each account's shared and local settings.
-    fn account_settings(&self, ctx: &InstallCtx) -> Vec<(PathBuf, Edit)> {
-        account::harness_dirs(&CLAUDE_CODE_HARNESS, ctx.home, ctx.accounts, ctx.env)
-            .iter()
-            .flat_map(|dir| {
-                ["settings.json", "settings.local.json"].map(|file| (dir.join(file), Edit::Json))
-            })
-            .collect()
-    }
-
-    /// Its transcripts, a folder for each folder it ran in under each
-    /// account's `projects`.
-    fn records(&self, ctx: &InstallCtx, from: &Path, to: &Path) -> Vec<(PathBuf, String, String)> {
-        let (from, to) = (
-            crate::transcripts::mangle(from),
-            crate::transcripts::mangle(to),
-        );
-        account::harness_dirs(&CLAUDE_CODE_HARNESS, ctx.home, ctx.accounts, ctx.env)
-            .into_iter()
-            .map(|dir| (dir.join("projects"), from.clone(), to.clone()))
-            .collect()
-    }
-
-    /// A notification is a permission prompt or the agent waiting for the
-    /// user, by its type; one of another type has no kind.
-    fn log_kind(&self, event: &str, line: &serde_json::Value) -> Option<LogKind> {
-        match event {
-            "UserPromptSubmit" => Some(LogKind::Prompt),
-            "Stop" => Some(LogKind::Stop),
-            hook::FAILED_TURN_EVENT => Some(LogKind::Failed),
-            "Notification" => match line.get("notification_type").and_then(|v| v.as_str()) {
-                Some("permission_prompt") => Some(LogKind::Permission),
-                Some("idle_prompt") => Some(LogKind::Idle),
-                _ => None,
-            },
-            _ => None,
-        }
-    }
-}
-
-/// The files a project shares with its team that Claude Code reads, as
-/// paths inside it.
-const CLAUDE_SHARED: &str = ".claude/settings.json";
-const MCP_SHARED: &str = ".mcp.json";
 
 /// Codex's install: the hooks in the folder's hooks file, and the server
 /// in the folder's own config beside it.

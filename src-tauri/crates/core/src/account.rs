@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::adapter::{Description, CLAUDE_CODE_HARNESS, CLAUDE_CONFIG_VAR};
+use crate::adapter::Description;
 
 /// The directories of one account, by harness id, each as the window gives
 /// it. A harness with no entry runs on its own directory.
@@ -101,7 +101,7 @@ fn same_name(a: &std::ffi::OsStr, b: &std::ffi::OsStr) -> bool {
 /// reads or writes an agent's own state asks here, so the app's environment,
 /// which differs from a login shell's when it is launched from the Dock, is
 /// never the one consulted.
-fn launch_dir(home: &Path, env: &HashMap<String, String>, var: &str) -> Option<PathBuf> {
+pub(crate) fn launch_dir(home: &Path, env: &HashMap<String, String>, var: &str) -> Option<PathBuf> {
     env.get(var)
         .map(|dir| expand(home, dir))
         .filter(|dir| dir.is_absolute())
@@ -128,36 +128,6 @@ pub fn harness_dir(
     }
 }
 
-/// Claude Code's file of per-project state, where the trust it was given
-/// and the servers it was pointed at are kept: `.claude.json` inside a
-/// configuration directory, and beside `.claude` under the home when there
-/// is none.
-pub fn claude_json(home: &Path, dir: Option<&str>, env: &HashMap<String, String>) -> PathBuf {
-    match dir.filter(|dir| !dir.trim().is_empty()) {
-        Some(dir) => expand(home, dir).join(CLAUDE_STATE),
-        None => match launch_dir(home, env, CLAUDE_CONFIG_VAR) {
-            Some(dir) => dir.join(CLAUDE_STATE),
-            None => home.join(CLAUDE_STATE),
-        },
-    }
-}
-
-const CLAUDE_STATE: &str = ".claude.json";
-
-/// Claude Code's state file for its own account and for each account
-/// given, each once. What is written for a project goes into every one, so
-/// a session under any account finds it.
-pub fn claude_jsons(home: &Path, accounts: &[Dirs], env: &HashMap<String, String>) -> Vec<PathBuf> {
-    let mut paths = vec![claude_json(home, None, env)];
-    for account in accounts {
-        let path = claude_json(home, account.of(&CLAUDE_CODE_HARNESS.id), env);
-        if !paths.contains(&path) {
-            paths.push(path);
-        }
-    }
-    paths
-}
-
 /// A harness's directory for its own account and for each account given,
 /// each once.
 pub fn harness_dirs(
@@ -179,7 +149,8 @@ pub fn harness_dirs(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::adapter::{CODEX_HARNESS, CODEX_HOME_VAR};
+    use crate::adapter::{CLAUDE_CODE_HARNESS, CLAUDE_CONFIG_VAR, CODEX_HARNESS, CODEX_HOME_VAR};
+    use crate::claude_install::{claude_json, claude_jsons};
 
     fn claude_dir(home: &Path, dir: Option<&str>, env: &HashMap<String, String>) -> PathBuf {
         harness_dir(&CLAUDE_CODE_HARNESS, home, dir, env)

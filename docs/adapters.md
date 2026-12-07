@@ -183,9 +183,14 @@ there, names the files the move from Chord's earlier name edits and how,
 and says which of its hooks' events is a prompt, a stop, a failed turn, a
 permission request or a wait in the session log. It supplies the daemon
 commands its hooks run and the project folders its harness reads
-customizations from, including folders Chord writes nothing in. The daemon
-dispatches those commands through the registered installers, and the chats
-folder checks those folders for files that affect a conversation. The
+customizations from, including folders Chord writes nothing in, and the
+instruction files its harness reads in the folder it runs in and in every
+folder above it. The daemon dispatches those commands through the
+registered installers, and the chats folder checks those folders and files
+for anything that affects a conversation. Before the chats folder compares
+one of an installer's files with what Chord writes, the installer takes out
+what its harness writes there itself, such as the rules Claude Code keeps
+when the user allows a tool at its own prompt. The
 [hooks](hooks.md#what-is-installed) say what each of the two writes. A
 harness whose adapter gives no installer, or an id no adapter has, has
 nothing installed for it: its turns in a terminal are not heard to end, a

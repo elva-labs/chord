@@ -10,8 +10,8 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::hook::{installers, CLAUDE_LOCAL};
-use crate::installer::InstallCtx;
+use crate::hook::installers;
+use crate::installer::{InstallCtx, Installer};
 
 /// The chats folder, and the files in it that the workbench did not write
 /// and that can change what an agent does there.
@@ -27,28 +27,44 @@ pub fn path(home: &Path) -> PathBuf {
     crate::home::dir(home).join("chats")
 }
 
-/// The files an agent reads its instructions or its servers from, at the
-/// top of the folder it runs in: Claude Code's, Codex's and Antigravity
+/// The files an agent reads its instructions from, at the top of the
+/// folder it runs in, that no installer names: Codex's and Antigravity
 /// CLI's.
-const INSTRUCTIONS: [&str; 6] = [
-    "CLAUDE.md",
-    "CLAUDE.local.md",
-    "AGENTS.md",
-    "AGENTS.override.md",
-    "GEMINI.md",
-    ".mcp.json",
-];
+const INSTRUCTIONS: [&str; 3] = ["AGENTS.md", "AGENTS.override.md", "GEMINI.md"];
 
-/// The files Claude Code reads its instructions from in every folder above
-/// the one it runs in.
-const ABOVE: [&str; 2] = ["CLAUDE.md", "CLAUDE.local.md"];
+/// The files an agent reads its instructions or its servers from, at the
+/// top of the folder it runs in, each once: the ones no installer names
+/// and each installer's.
+fn instruction_files(registry: &crate::adapter::Registry) -> Vec<&'static str> {
+    let mut files = INSTRUCTIONS.to_vec();
+    for file in installers(registry).flat_map(|installer| installer.instruction_files()) {
+        if !files.contains(file) {
+            files.push(file);
+        }
+    }
+    files
+}
+
+/// The files the harnesses read their instructions from in every folder
+/// above the one they run in, each once, in the order the harnesses are
+/// offered.
+fn instructions_above(registry: &crate::adapter::Registry) -> Vec<&'static str> {
+    let mut files = Vec::new();
+    for file in installers(registry).flat_map(|installer| installer.instructions_above()) {
+        if !files.contains(file) {
+            files.push(file);
+        }
+    }
+    files
+}
 
 /// The folders the harnesses read settings, hooks, servers, skills, rules
-/// or agents from, in the folder they run in, each once: Claude Code's,
-/// Codex's, Antigravity CLI's project folders, whose `.agents` Codex reads
-/// skills from too, and each folder an installer writes a file in.
+/// or agents from, in the folder they run in, each once: Codex's, each
+/// folder an installer names as its own, among them Antigravity CLI's
+/// project folders, whose `.agents` Codex reads skills from too, and each
+/// folder an installer writes a file in.
 fn read_folders(registry: &crate::adapter::Registry) -> Vec<&'static str> {
-    let mut folders = vec![".claude", ".codex"];
+    let mut folders = vec![".codex"];
     for folder in installers(registry).flat_map(|installer| installer.own_folders()) {
         if !folders.contains(folder) {
             folders.push(folder);
@@ -151,7 +167,7 @@ pub fn own(
 /// other than the files the hooks write, a folder of those that cannot be
 /// read, and those files where they are not what the hooks write, as
 /// [`ours`] says; above it, up to the home and named from it, the
-/// instructions Claude Code reads from every folder above, and a git
+/// instructions the harnesses read from every folder above, and a git
 /// checkout the folder is inside, since Codex and Antigravity CLI read a
 /// checkout's folders above the one they run in as they read that one.
 #[cfg(test)]
@@ -165,7 +181,7 @@ pub fn foreign(
     dir: &Path,
     env: &HashMap<String, String>,
 ) -> Vec<String> {
-    let mut found: Vec<String> = INSTRUCTIONS
+    let mut found: Vec<String> = instruction_files(registry)
         .iter()
         .filter(|name| present(&dir.join(name)))
         .map(|name| name.to_string())
@@ -195,15 +211,15 @@ pub fn foreign(
             if is_written(&name) {
                 continue;
             }
-            match written.iter().find(|(own, _)| *own == file) {
-                Some((_, text)) if ours(&file, &entry.path(), text) => {}
+            match written.iter().find(|(_, own, _)| *own == file) {
+                Some((installer, _, text)) if ours(*installer, &file, &entry.path(), text) => {}
                 _ => found.push(file),
             }
         }
     }
     found.sort();
     found.dedup();
-    found.extend(above(home, dir));
+    found.extend(above(&instructions_above(registry), home, dir));
     found
 }
 
@@ -214,8 +230,9 @@ fn present(path: &Path) -> bool {
 }
 
 /// What is foreign above the folder, up to the home: the instructions
-/// Claude Code reads, and a git checkout's mark, each named from the home.
-fn above(home: &Path, dir: &Path) -> Vec<String> {
+/// `instructions` the harnesses read there, and a git checkout's mark, each
+/// named from the home.
+fn above(instructions: &[&str], home: &Path, dir: &Path) -> Vec<String> {
     let mut found = Vec::new();
     let Ok(inside) = dir.strip_prefix(home) else {
         return found;
@@ -228,7 +245,7 @@ fn above(home: &Path, dir: &Path) -> Vec<String> {
             at.push(name.to_string());
             at.join("/")
         };
-        for name in ABOVE {
+        for name in instructions {
             if present(&folder.join(name)) {
                 found.push(named(name));
             }
@@ -243,11 +260,11 @@ fn above(home: &Path, dir: &Path) -> Vec<String> {
 /// The files the hooks write in a folder, each with the text they write
 /// into it where it is not there: every harness's hooks and its server,
 /// written into a folder of their own that goes once read.
-fn written(
-    registry: &crate::adapter::Registry,
+fn written<'a>(
+    registry: &'a crate::adapter::Registry,
     home: &Path,
     env: &HashMap<String, String>,
-) -> Vec<(&'static str, String)> {
+) -> Vec<(&'a dyn Installer, &'static str, String)> {
     let scratch =
         std::env::temp_dir().join(format!("chord-chats-{}", uuid::Uuid::new_v4().simple()));
     let ctx = InstallCtx {
@@ -262,7 +279,7 @@ fn written(
             let _ = installer.point_folder(&ctx, &scratch, &[]);
             for file in installer.files() {
                 if let Ok(text) = std::fs::read_to_string(scratch.join(file)) {
-                    files.push((*file, text));
+                    files.push((installer, *file, text));
                 }
             }
         }
@@ -276,10 +293,9 @@ fn written(
 /// reads as part of it. JSON and TOML are read as what they say, so the
 /// way they are laid out does not count, but every setting, hook, server
 /// and value must be one the hooks write, and no hook entry may differ
-/// from one of theirs in any way. In Claude Code's local settings the
-/// rules it keeps there when the user allows a tool at its own prompt are
-/// not counted.
-fn ours(file: &str, path: &Path, written: &str) -> bool {
+/// from one of theirs in any way. What the harness the hooks write it for
+/// writes there itself, as its installer tidies it away, is not counted.
+fn ours(installer: &dyn Installer, file: &str, path: &Path, written: &str) -> bool {
     if !std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file()) {
         return false;
     }
@@ -303,9 +319,7 @@ fn ours(file: &str, path: &Path, written: &str) -> bool {
     let (Some(mut held), Some(written)) = (read(&text), read(written)) else {
         return false;
     };
-    if file == CLAUDE_LOCAL {
-        drop_prompt_rules(&mut held);
-    }
+    installer.tidy_before_compare(file, &mut held);
     within(&held, &written)
 }
 
@@ -324,56 +338,6 @@ fn within(held: &Value, ours: &Value) -> bool {
         }
         _ => held == ours,
     }
-}
-
-/// Takes out of Claude Code's local settings the `allow` rules of the
-/// shapes its own prompt writes when the user says yes and not to ask
-/// again: a tool with what it is allowed for, one server's tool, and a web
-/// search. A `permissions` left with nothing goes. Any other rule, and any
-/// other permission setting, stays to be counted.
-fn drop_prompt_rules(settings: &mut Value) {
-    let Some(permissions) = settings
-        .get_mut("permissions")
-        .and_then(Value::as_object_mut)
-    else {
-        return;
-    };
-    if let Some(allow) = permissions.get_mut("allow").and_then(Value::as_array_mut) {
-        allow.retain(|rule| !rule.as_str().is_some_and(is_prompt_rule));
-        if allow.is_empty() {
-            permissions.remove("allow");
-        }
-    }
-    if permissions.is_empty() {
-        if let Some(settings) = settings.as_object_mut() {
-            settings.remove("permissions");
-        }
-    }
-}
-
-/// Whether a rule is of a shape Claude Code's prompt writes: `Tool(what)`
-/// for something narrower than everything, `mcp__server__tool`, or
-/// `WebSearch`.
-fn is_prompt_rule(rule: &str) -> bool {
-    if rule == "WebSearch" {
-        return true;
-    }
-    if let Some(rest) = rule.strip_prefix("mcp__") {
-        return rest.split_once("__").is_some_and(|(server, tool)| {
-            !server.is_empty() && !tool.is_empty() && !tool.contains('*')
-        });
-    }
-    let Some((tool, what)) = rule.split_once('(') else {
-        return false;
-    };
-    let Some(what) = what.strip_suffix(')') else {
-        return false;
-    };
-    let what = what.trim();
-    !tool.is_empty()
-        && tool.chars().all(|c| c.is_ascii_alphanumeric())
-        && !what.is_empty()
-        && !matches!(what, "*" | ":*" | "**" | "//**" | "/**" | "~/**")
 }
 
 /// A TOML item as the JSON value of what it says.
@@ -429,7 +393,8 @@ fn is_written(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::hook::{CLAUDE_LOCAL, CODEX_CONFIG, CODEX_HOOKS};
+    use crate::claude_install::CLAUDE_LOCAL;
+    use crate::hook::{CODEX_CONFIG, CODEX_HOOKS};
     use crate::scratch::Scratch;
 
     fn none() -> HashMap<String, String> {
