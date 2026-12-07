@@ -317,6 +317,10 @@ pub const ANTIGRAVITY_HARNESS: Description = Description {
         setup_command: Cow::Borrowed("agy"),
         setup_hint: Cow::Borrowed("Run it once in a terminal and sign in."),
     },
+    models: Cow::Borrowed(&[]),
+    efforts: Cow::Borrowed(&[]),
+    model_list_complete: false,
+    model_prefix: Cow::Borrowed(""),
     caps: Caps {
         mints_own_id: true,
         resumable: true,
@@ -584,6 +588,10 @@ impl Harness for Antigravity {
 
     fn installer(&self) -> Option<&dyn crate::installer::Installer> {
         Some(&ANTIGRAVITY_INSTALLER)
+    }
+
+    fn models(&self) -> Option<&dyn crate::models::Models> {
+        Some(&crate::antigravity_models::AntigravityModels)
     }
 
     fn integrated(&self) -> Option<&dyn crate::integrated::Protocol> {

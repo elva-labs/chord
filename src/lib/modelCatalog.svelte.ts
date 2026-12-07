@@ -1,5 +1,5 @@
 import { core, type HarnessId } from "$lib/core";
-import { capsOf } from "$lib/harness.svelte";
+import { capsOf, harnessDescriptor } from "$lib/harness.svelte";
 import { accountOf, dirFor } from "$lib/accounts.svelte";
 
 /**
@@ -135,18 +135,6 @@ export function catalogName(
   return named(catalogOf(agent, host, account)) ?? named(catalogsOf(agent)) ?? model;
 }
 
-/** The read of the models a harness offers an account, by the harness's
-    id, for a harness the core reads them for. `whole` is whether a list a
-    session gives stands for it: Codex's sessions list every model with its
-    efforts, and a conversation of Antigravity CLI gives efforts only for
-    the model it is on, so its own list is read even after one is heard. */
-const readers: Record<string, { read: (project: string, account: string | null) => Promise<CatalogModel[]>; whole: boolean }> = {
-  codex: {
-    read: async (project, account) => (await core().codexModels(project, dirFor(account, "codex"))).models,
-    whole: true,
-  },
-  antigravity: { read: async (project) => (await core().antigravityModels(project)).models, whole: false },
-};
 /** The accounts whose list could not be read, or was read empty. */
 const unread = new Set<string>();
 
@@ -159,15 +147,14 @@ const unread = new Set<string>();
     names an effort does not read it again. `host` is the project's
     machine, null for this one. */
 export async function askCatalog(agent: HarnessId, project: string, host: string | null, again = false) {
-  const reader = Object.hasOwn(readers, agent) ? readers[agent] : undefined;
-  if (reader === undefined) return;
+  if (!capsOf(agent).listsModels) return;
   const account = accountOf(project);
   const key = keyOf(agent, host, account);
   if (again && unread.delete(key)) asking.delete(key);
-  if ((reader.whole && catalogs.byKey[key] !== undefined) || asking.has(key)) return;
+  if ((harnessDescriptor(agent)?.modelListComplete && catalogs.byKey[key] !== undefined) || asking.has(key)) return;
   asking.add(key);
   try {
-    const models = await reader.read(project, account);
+    const { models } = await core().harnessModels(agent, project, dirFor(account, agent));
     heardCatalog(agent, host, account, models);
     if (models.length === 0) unread.add(key);
   } catch {

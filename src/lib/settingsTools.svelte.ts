@@ -37,7 +37,7 @@ import {
   type Background,
 } from "$lib/background";
 import { coloursOf } from "$lib/paletteColours";
-import { core, type SettingsRequest, type UnreadWorkflow } from "$lib/core";
+import { core, type HarnessId, type SettingsRequest, type UnreadWorkflow } from "$lib/core";
 import {
   COLOUR_TOKENS,
   DEFAULTS,
@@ -65,7 +65,7 @@ import {
 } from "$lib/keys.svelte";
 import { runningByToken, toldName } from "$lib/sessions.svelte";
 import { HARNESS_DEFAULT, modelsOf, offeredModels } from "$lib/models";
-import { heardHarnesses } from "$lib/harness.svelte";
+import { capsOf, harnessName, heardHarnesses } from "$lib/harness.svelte";
 import {
   changed,
   describeWorkflow,
@@ -373,8 +373,17 @@ function describeWorkflows(): string[] {
       ? "New sessions start with no workflow."
       : `New sessions start with the workflow ${held.default}.`,
     ...setAside(held.unread ?? []),
-    `Change one with settings_change's workflow argument, a whole workflow that replaces the one of its name or adds one: {"name", "orchestrator": {"agent", "model"}, "steps": [...]}. startOnly, true when left out, takes away the orchestrator's own ways of handing work to agents the user cannot see, so it hands out work only through start; false leaves it its subagents. New sessions follow a workflow only once one is the default or a project's choice${picked}. A step is {"kind": "work", "name", "models", "parallel"} or {"kind": "review", "name", "models", "reviewerApproves", "orchestratorAgrees", "backTo", "limit"}. models is a list of {"agent", "model"}, each model one word and listed once, and empty means any model; the first is used unless there is a reason to pick another. parallel is how many sessions run at once, 1 to ${MOST_PARALLEL}. A review passes when the reviewer approves, the orchestrator agrees, or both, so one is true; backTo names an earlier work step and limit, 1 to ${MOST_ROUNDS}, is how many times it goes back before the user is asked. Names are unique, a workflow has 1 to ${MOST_STEPS} steps and the first does work. The harnesses, named by agent, are ${heardHarnesses().join(" and ")}: claude-code takes the models ${modelsOf("claude-code").map((option) => option.model).join(", ")}, and codex takes ${HARNESS_DEFAULT}, its own default${codexListed()}. deleteWorkflow takes a workflow's name away and defaultWorkflow names the one new sessions start with, or null for none. Which workflow a project follows is kept in the settings file as it is and is not changed here; ${howPicked}`,
+    `Change one with settings_change's workflow argument, a whole workflow that replaces the one of its name or adds one: {"name", "orchestrator": {"agent", "model"}, "steps": [...]}. startOnly, true when left out, takes away the orchestrator's own ways of handing work to agents the user cannot see, so it hands out work only through start; false leaves it its subagents. New sessions follow a workflow only once one is the default or a project's choice${picked}. A step is {"kind": "work", "name", "models", "parallel"} or {"kind": "review", "name", "models", "reviewerApproves", "orchestratorAgrees", "backTo", "limit"}. models is a list of {"agent", "model"}, each model one word and listed once, and empty means any model; the first is used unless there is a reason to pick another. parallel is how many sessions run at once, 1 to ${MOST_PARALLEL}. A review passes when the reviewer approves, the orchestrator agrees, or both, so one is true; backTo names an earlier work step and limit, 1 to ${MOST_ROUNDS}, is how many times it goes back before the user is asked. Names are unique, a workflow has 1 to ${MOST_STEPS} steps and the first does work. The harnesses, named by agent, are ${heardHarnesses().join(" and ")}: ${workflowModels()}. deleteWorkflow takes a workflow's name away and defaultWorkflow names the one new sessions start with, or null for none. Which workflow a project follows is kept in the settings file as it is and is not changed here; ${howPicked}`,
   ];
+}
+
+/** The model names the described harnesses offer a workflow. */
+function workflowModels(): string {
+  return heardHarnesses().filter((agent) => modelsOf(agent).length > 0).map((agent) =>
+    capsOf(agent).defaultModelOnly
+      ? `${agent} takes ${HARNESS_DEFAULT}, its own default${listedModels(agent)}`
+      : `${agent} takes the models ${modelsOf(agent).map((option) => option.model).join(", ")}`,
+  ).join(", and ");
 }
 
 /** The longest name of a model the settings text gives an agent. */
@@ -389,8 +398,8 @@ const FOLDED = /[\s\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu;
     Only an id a step can name is said, one word of LONGEST_NAME characters
     at most, and a name is said on one line and cut to LONGEST_MODEL_NAME
     characters. Nothing is said where no account's Codex has listed any. */
-function codexListed(): string {
-  const listed = offeredModels("codex").filter(
+function listedModels(agent: HarnessId): string {
+  const listed = offeredModels(agent).filter(
     (option) =>
       option.model !== HARNESS_DEFAULT &&
       [...option.model].length <= LONGEST_NAME &&
@@ -402,7 +411,7 @@ function codexListed(): string {
     const cut = name.length > LONGEST_MODEL_NAME ? `${name.slice(0, LONGEST_MODEL_NAME - 1).join("")}…` : name.join("");
     return cut === "" || cut === option.model ? option.model : `${option.model} (${cut})`;
   });
-  return `, or the id of a model Codex lists, and it listed these for some account, not always the project's: ${said.join(", ")}`;
+  return `, or the id of a model ${harnessName(agent)} lists, and it listed these for some account, not always the project's: ${said.join(", ")}`;
 }
 
 /** The workflows the settings file holds but cannot use, each with why and

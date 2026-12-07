@@ -124,7 +124,38 @@
       "command": "curl -fsSL https://claude.ai/install.sh | bash",
       "link": "https://code.claude.com/docs/en/setup",
       "oldest": null
-    }
+    },
+    "models": [
+      {
+        "id": "fable",
+        "label": "Fable",
+        "tier": 0
+      },
+      {
+        "id": "opus",
+        "label": "Opus",
+        "tier": 1
+      },
+      {
+        "id": "sonnet",
+        "label": "Sonnet",
+        "tier": 2
+      },
+      {
+        "id": "haiku",
+        "label": "Haiku",
+        "tier": 3
+      }
+    ],
+    "efforts": [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ],
+    "modelListComplete": false,
+    "modelPrefix": "claude-"
   },
   {
     "id": "codex",
@@ -233,7 +264,23 @@
       "command": "npm install -g @openai/codex",
       "link": "https://developers.openai.com/codex/cli",
       "oldest": null
-    }
+    },
+    "models": [
+      {
+        "id": "default",
+        "label": "Codex",
+        "tier": null
+      }
+    ],
+    "efforts": [
+      "minimal",
+      "low",
+      "medium",
+      "high",
+      "xhigh"
+    ],
+    "modelListComplete": true,
+    "modelPrefix": ""
   },
   {
     "id": "antigravity",
@@ -338,6 +385,10 @@
         5,
         20
       ]
-    }
+    },
+    "models": [],
+    "efforts": [],
+    "modelListComplete": false,
+    "modelPrefix": ""
   }
 ]

@@ -1824,7 +1824,10 @@ fn parse_with(
     carry_over_missing: bool,
 ) -> Option<Settings> {
     let fields: Map<String, Value> = serde_json::from_str(text).ok()?;
-    let mut settings = Settings::default();
+    let mut settings = Settings {
+        workflows: Workflows::for_registry(registry),
+        ..Settings::default()
+    };
     let mut unread = Vec::new();
     for (field, value) in in_order(&fields) {
         if field == "keys" {
@@ -1906,9 +1909,13 @@ pub fn apply(
 /// The settings with each shipped workflow named added at the end of the
 /// list, unless a workflow of that name is there, used or set aside, or
 /// the list is full.
-fn with_shipped(settings: &Settings, names: &[&str]) -> Settings {
+fn with_shipped(
+    registry: &crate::adapter::Registry,
+    settings: &Settings,
+    names: &[&str],
+) -> Settings {
     let mut next = settings.clone();
-    let shipped = Workflows::default();
+    let shipped = Workflows::for_registry(registry);
     for name in names {
         let workflows = &mut next.workflows;
         let taken = workflows
@@ -2460,7 +2467,7 @@ impl Store {
         let (found, seen) = self.look_settled(&mut || std::thread::sleep(BETWEEN_LOOKS));
         match found {
             Found::Whole(settings) => {
-                let next = with_shipped(&settings, &due);
+                let next = with_shipped(&self.registry, &settings, &due);
                 if next != *settings
                     && !matches!(self.put_in_place(&next, &seen, &mut || {}), Ok(true))
                 {

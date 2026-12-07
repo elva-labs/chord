@@ -494,7 +494,7 @@
               disabled: !isReady(),
               run: async () => {
                 const account = accountToStart(path);
-                const profile = capsOf(agent).hasProfiles ? await profileToStartHeard(path, account) : null;
+                const profile = capsOf(agent).hasProfiles ? await profileToStartHeard(path, account, agent) : null;
                 startSession(path, agent, account, null, other, profile);
                 void reveal(path);
               },

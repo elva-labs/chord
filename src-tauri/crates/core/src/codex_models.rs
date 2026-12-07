@@ -13,7 +13,6 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::time::Instant;
 
-use serde::Serialize;
 use serde_json::json;
 
 use crate::codex_app_server::{listed_models, next_models_cursor, MODEL_PAGES};
@@ -21,10 +20,19 @@ use crate::codex_history::{Answer, AppServer, Ask};
 use crate::integrated::ModelInfo;
 use crate::limits::READ_WAIT;
 
-/// The models Codex offers, in the order it lists them.
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct ModelCatalog {
-    pub models: Vec<ModelInfo>,
+pub use crate::models::ModelCatalog;
+
+pub struct CodexModels;
+
+impl crate::models::Models for CodexModels {
+    fn read(&self, ctx: &crate::models::ModelsCtx<'_>) -> Result<ModelCatalog, String> {
+        let home = ctx.home.ok_or("there is no home folder")?;
+        let config_dir = ctx
+            .config_dir
+            .filter(|dir| !dir.trim().is_empty())
+            .map(|dir| crate::account::expand(home, dir));
+        read(ctx.env, config_dir.as_deref(), ctx.project)
+    }
 }
 
 /// Codex's models for the account whose home is `config_dir`, or Codex's

@@ -222,6 +222,14 @@ pub struct Description {
     /// Sign-in commands, restrictions and words shown by the window.
     pub sign_in: SignIn,
     pub caps: Caps,
+    /// The models it always takes, in menu order, with capability tiers.
+    pub models: Cow<'static, [crate::models::ModelEntry]>,
+    /// Fixed effort choices, least to most; empty when models list their own.
+    pub efforts: Cow<'static, [Cow<'static, str>]>,
+    /// Whether a session's model list includes every model's efforts.
+    pub model_list_complete: bool,
+    /// The prefix preceding a model family in a reported model name.
+    pub model_prefix: Cow<'static, str>,
     /// Its permission modes, in the order its menus offer them.
     pub modes: Cow<'static, [PermissionMode]>,
 }
@@ -779,6 +787,14 @@ pub trait Harness: Send + Sync {
     /// sessions, their titles and what was said in them, for a harness
     /// whose records Chord reads.
     fn records(&self) -> Option<&dyn crate::records::Records> {
+        None
+    }
+
+    fn models(&self) -> Option<&dyn crate::models::Models> {
+        None
+    }
+
+    fn profiles(&self) -> Option<&dyn crate::profiles::Profiles> {
         None
     }
 
@@ -1558,6 +1574,37 @@ pub const CLAUDE_CODE_HARNESS: Description = Description {
         setup_command: Cow::Borrowed("claude"),
         setup_hint: Cow::Borrowed("Run it once in a terminal and sign in."),
     },
+    models: Cow::Borrowed(&[
+        crate::models::ModelEntry {
+            id: Cow::Borrowed("fable"),
+            label: Cow::Borrowed("Fable"),
+            tier: Some(0),
+        },
+        crate::models::ModelEntry {
+            id: Cow::Borrowed("opus"),
+            label: Cow::Borrowed("Opus"),
+            tier: Some(1),
+        },
+        crate::models::ModelEntry {
+            id: Cow::Borrowed("sonnet"),
+            label: Cow::Borrowed("Sonnet"),
+            tier: Some(2),
+        },
+        crate::models::ModelEntry {
+            id: Cow::Borrowed("haiku"),
+            label: Cow::Borrowed("Haiku"),
+            tier: Some(3),
+        },
+    ]),
+    efforts: Cow::Borrowed(&[
+        Cow::Borrowed("low"),
+        Cow::Borrowed("medium"),
+        Cow::Borrowed("high"),
+        Cow::Borrowed("xhigh"),
+        Cow::Borrowed("max"),
+    ]),
+    model_list_complete: false,
+    model_prefix: Cow::Borrowed("claude-"),
     caps: Caps {
         resumable: true,
         titles: true,
@@ -1829,6 +1876,20 @@ pub const CODEX_HARNESS: Description = Description {
         setup_command: Cow::Borrowed("codex"),
         setup_hint: Cow::Borrowed("Run it once in a terminal and sign in."),
     },
+    models: Cow::Borrowed(&[crate::models::ModelEntry {
+        id: Cow::Borrowed("default"),
+        label: Cow::Borrowed("Codex"),
+        tier: None,
+    }]),
+    efforts: Cow::Borrowed(&[
+        Cow::Borrowed("minimal"),
+        Cow::Borrowed("low"),
+        Cow::Borrowed("medium"),
+        Cow::Borrowed("high"),
+        Cow::Borrowed("xhigh"),
+    ]),
+    model_list_complete: true,
+    model_prefix: Cow::Borrowed(""),
     caps: Caps {
         resumable: true,
         titles: true,
@@ -1969,6 +2030,14 @@ impl Harness for Codex {
         Some(&crate::records::CODEX_RECORDS)
     }
 
+    fn models(&self) -> Option<&dyn crate::models::Models> {
+        Some(&crate::codex_models::CodexModels)
+    }
+
+    fn profiles(&self) -> Option<&dyn crate::profiles::Profiles> {
+        Some(&crate::codex_profiles::CodexProfiles)
+    }
+
     fn agents(&self) -> Option<&dyn crate::agents::Agents> {
         Some(&crate::agents::CODEX_AGENTS)
     }
@@ -2033,6 +2102,10 @@ pub(crate) const MADE_UP_HARNESS: Description = Description {
         terminal: Cow::Borrowed("gemini"),
         ..crate::adapter::SignIn::GENERIC
     },
+    models: Cow::Borrowed(&[]),
+    efforts: Cow::Borrowed(&[]),
+    model_list_complete: false,
+    model_prefix: Cow::Borrowed(""),
     caps: Caps {
         resumable: true,
         acp: true,
@@ -2341,6 +2414,69 @@ mod tests {
             )
             .unwrap_err();
         assert_eq!(error, crate::limits::Unread::failed("owned limits"));
+    }
+
+    #[test]
+    fn workflow_presets_follow_the_first_heard_harness_and_its_tiers() {
+        struct Described(Description);
+        impl Harness for Described {
+            fn describe(&self) -> &Description {
+                &self.0
+            }
+            fn detect(&self, _: &HashMap<String, String>) -> Option<PathBuf> {
+                None
+            }
+            fn launch(&self, _: &LaunchCtx, _: &str) -> Result<Surface, String> {
+                Err("unused".into())
+            }
+            fn resume(&self, ctx: &LaunchCtx, id: &str) -> Result<Surface, String> {
+                self.launch(ctx, id)
+            }
+        }
+        let mut description = MADE_UP_HARNESS.clone();
+        description.caps.heard = true;
+        description.models = vec![
+            crate::models::ModelEntry {
+                id: "big".into(),
+                label: "Big".into(),
+                tier: Some(0),
+            },
+            crate::models::ModelEntry {
+                id: "review".into(),
+                label: "Review".into(),
+                tier: Some(1),
+            },
+            crate::models::ModelEntry {
+                id: "work".into(),
+                label: "Work".into(),
+                tier: Some(2),
+            },
+        ]
+        .into();
+        let mut quiet = MADE_UP_HARNESS.clone();
+        quiet.id = "quiet".into();
+        let registry = Registry {
+            harnesses: vec![
+                std::sync::Arc::new(Described(quiet)),
+                std::sync::Arc::new(Described(description)),
+            ],
+        };
+        let defaults = crate::workflow::Workflows::for_registry(&registry);
+        assert_eq!(defaults.list[0].orchestrator.agent, "gemini");
+        assert_eq!(defaults.list[0].orchestrator.model, "big");
+        assert_eq!(defaults.list[0].steps[0].models()[0].model, "work");
+        assert_eq!(defaults.list[0].steps[1].models()[0].model, "review");
+        let agent = crate::agents::find(&registry, &[], "Reviewer").unwrap();
+        assert_eq!(agent.model.unwrap().model, "review");
+        let codex = Registry {
+            harnesses: vec![std::sync::Arc::new(Codex)],
+        };
+        assert_eq!(
+            crate::workflow::Workflows::for_registry(&codex).list[0]
+                .orchestrator
+                .model,
+            "default"
+        );
     }
 
     #[test]
@@ -2698,6 +2834,8 @@ mod tests {
         assert_eq!(described, fixed);
         for adapter in registry.adapters() {
             assert_eq!(adapter.id(), adapter.describe().id);
+            assert_eq!(adapter.caps().lists_models, adapter.models().is_some());
+            assert_eq!(adapter.caps().has_profiles, adapter.profiles().is_some());
             assert_eq!(
                 registry.adapter_for(adapter.id()).unwrap().id(),
                 adapter.id()

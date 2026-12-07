@@ -5357,6 +5357,10 @@ mod tests {
             integrated: false,
             ..crate::adapter::Caps::NONE
         },
+        models: std::borrow::Cow::Borrowed(&[]),
+        efforts: std::borrow::Cow::Borrowed(&[]),
+        model_list_complete: false,
+        model_prefix: std::borrow::Cow::Borrowed(""),
     };
     static STAGED: Staged = Staged;
     const STAGED_HOOKS: &str = ".staged/hooks";
@@ -5551,6 +5555,10 @@ mod tests {
             integrated: false,
             ..crate::adapter::Caps::NONE
         },
+        models: std::borrow::Cow::Borrowed(&[]),
+        efforts: std::borrow::Cow::Borrowed(&[]),
+        model_list_complete: false,
+        model_prefix: std::borrow::Cow::Borrowed(""),
     };
 
     impl crate::adapter::Harness for Bare {
@@ -5602,6 +5610,10 @@ mod tests {
             integrated: false,
             ..crate::adapter::Caps::NONE
         },
+        models: std::borrow::Cow::Borrowed(&[]),
+        efforts: std::borrow::Cow::Borrowed(&[]),
+        model_list_complete: false,
+        model_prefix: std::borrow::Cow::Borrowed(""),
     };
     static SHORT: Short = Short;
 

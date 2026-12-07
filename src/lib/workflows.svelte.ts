@@ -7,7 +7,7 @@ import type {
   WorkflowModel,
   WorkflowStep,
 } from "$lib/core";
-import { modelLabel, mostCapable, sameModel } from "$lib/models";
+import { modelLabel, modelAtTier, sameModel } from "$lib/models";
 import { capsOf, harnessLabel, heardHarnesses, isHarness, unheardReason } from "$lib/harness.svelte";
 import { core } from "$lib/core";
 import { persist, recovering } from "$lib/persist";
@@ -35,6 +35,11 @@ export const LONGEST_NAME = 40;
 export const MOST_PARALLEL = 8;
 export const MOST_ROUNDS = 10;
 
+function presetModel(tier: number): WorkflowModel {
+  const { agent, model } = modelAtTier(tier);
+  return { agent, model };
+}
+
 /** The workflow a fresh install has first, and the shape a new one takes:
     the orchestrator on Claude's most capable model, work on Sonnet, and a
     review on Opus that sends the work back up to three times and then
@@ -42,18 +47,18 @@ export const MOST_ROUNDS = 10;
 export function defaultWorkflow(): Workflow {
   return {
     name: "Build and review",
-    orchestrator: { agent: "claude-code", model: mostCapable().model },
+    orchestrator: presetModel(0),
     steps: [
       {
         kind: "work",
         name: "Work",
-        models: [{ agent: "claude-code", model: "sonnet" }],
+        models: [presetModel(2)],
         parallel: 1,
       },
       {
         kind: "review",
         name: "Review",
-        models: [{ agent: "claude-code", model: "opus" }],
+        models: [presetModel(1)],
         reviewerApproves: true,
         orchestratorAgrees: true,
         backTo: "Work",
@@ -72,7 +77,7 @@ export const DIRECT = "Direct";
 export function directWorkflow(): Workflow {
   return {
     name: DIRECT,
-    orchestrator: { agent: "claude-code", model: mostCapable().model },
+    orchestrator: presetModel(0),
     steps: [{ kind: "work", name: "Work", models: [], parallel: MOST_PARALLEL }],
   };
 }

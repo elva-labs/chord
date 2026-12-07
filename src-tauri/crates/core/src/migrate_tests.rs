@@ -422,6 +422,10 @@ const MOVED_HARNESS: crate::adapter::Description = crate::adapter::Description {
         integrated: false,
         ..crate::adapter::Caps::NONE
     },
+    models: std::borrow::Cow::Borrowed(&[]),
+    efforts: std::borrow::Cow::Borrowed(&[]),
+    model_list_complete: false,
+    model_prefix: std::borrow::Cow::Borrowed(""),
 };
 static MOVED: Moved = Moved;
 const MOVED_SETTINGS: &str = ".moved/settings.json";
@@ -582,6 +586,10 @@ const TWIN_HARNESS: crate::adapter::Description = crate::adapter::Description {
         integrated: false,
         ..crate::adapter::Caps::NONE
     },
+    models: std::borrow::Cow::Borrowed(&[]),
+    efforts: std::borrow::Cow::Borrowed(&[]),
+    model_list_complete: false,
+    model_prefix: std::borrow::Cow::Borrowed(""),
 };
 static TWIN: Twin = Twin;
 

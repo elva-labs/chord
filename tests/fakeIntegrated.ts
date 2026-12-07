@@ -656,6 +656,10 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
         setupCommand: "claude",
         setupHint: "Run it once in a terminal and sign in."
       },
+      models: [{"id": "fable", "label": "Fable", "tier": 0}, {"id": "opus", "label": "Opus", "tier": 1}, {"id": "sonnet", "label": "Sonnet", "tier": 2}, {"id": "haiku", "label": "Haiku", "tier": 3}],
+      efforts: ["low", "medium", "high", "xhigh", "max"],
+      modelListComplete: false,
+      modelPrefix: "claude-",
       caps: CLAUDE_CODE_CAPS,
       modes: [
         described("default", "Default", 1, { asksFirst: true }),
@@ -694,6 +698,10 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
         setupCommand: "codex",
         setupHint: "Run it once in a terminal and sign in."
       },
+      models: [{"id": "default", "label": "Codex", "tier": null}],
+      efforts: ["minimal", "low", "medium", "high", "xhigh"],
+      modelListComplete: true,
+      modelPrefix: "",
       caps: CODEX_CAPS,
       modes: [
         described("read-only", "Read only", 1, {
@@ -737,6 +745,10 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
         setupCommand: "agy",
         setupHint: "Run it once in a terminal and sign in."
       },
+      models: [],
+      efforts: [],
+      modelListComplete: false,
+      modelPrefix: "",
       caps: ANTIGRAVITY_CAPS,
       modes: [
         described("default", "Default", 1, { asksFirst: true }),

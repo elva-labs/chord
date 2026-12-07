@@ -51,6 +51,7 @@ import {
   OWN_LABEL,
 } from "$lib/accounts.svelte";
 import {
+  harnessDescriptor,
   HARNESSES,
   capsOf,
   harnessLabel,
@@ -60,7 +61,7 @@ import {
   isStoredHarness,
   unheardReason,
 } from "$lib/harness.svelte";
-import { offeredHarnesses } from "$lib/models";
+import { modelTier, offeredHarnesses } from "$lib/models";
 import { untrack } from "svelte";
 import { SvelteMap, SvelteSet } from "svelte/reactivity";
 import { keepMode } from "$lib/sessionModes";
@@ -3187,17 +3188,6 @@ async function undoStart(key: string, project: string, tree: string | null) {
   treeRemoved(project, tree);
 }
 
-/** Claude's models, most capable first, by the family a model's name
-    begins with, and the alias the next one down is started by. */
-const TIERS = ["fable", "opus", "sonnet", "haiku"];
-
-/** The family of a Claude model's name, `claude-opus-5-5[1m]` or `opus`
-    alike, or null for a name of none of them. */
-function familyOf(model: string): string | null {
-  const family = model.toLowerCase().replace(/^claude-/, "").replace(/\[.*\]$/, "").split("-")[0];
-  return TIERS.includes(family) ? family : null;
-}
-
 /** The profile a started session runs under: its starter's, where both
     run the same harness, one with profiles, under the same account on the
     same machine, so the same file is found by the same name. None otherwise; the start tool names
@@ -3228,12 +3218,13 @@ function profileHandedOn(
  */
 function modelBelow(starter: Session | null, agent: HarnessId, account: string | null): string | null {
   if (starter === null || starter.kind !== "integrated" || starter.model === null) return null;
-  if (starter.agent !== "claude-code" || agent !== "claude-code") return null;
-  const at = TIERS.indexOf(familyOf(starter.model) ?? "");
-  if (at < 0 || at >= TIERS.indexOf("sonnet")) return null;
+  if (starter.agent !== agent) return null;
+  const at = modelTier(agent, starter.model);
+  if (at === null || at >= 2) return null;
   const fallback = defaultModelOf(agent, account);
-  const floor = fallback === null ? -1 : TIERS.indexOf(familyOf(fallback) ?? "");
-  return floor > at + 1 ? null : TIERS[at + 1];
+  const floor = fallback === null ? null : modelTier(agent, fallback);
+  return floor !== null && floor > at + 1 ? null :
+    harnessDescriptor(agent)?.models.find((model) => model.tier === at + 1)?.id ?? null;
 }
 
 /**

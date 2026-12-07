@@ -1,5 +1,5 @@
 import type { HarnessId } from "$lib/core";
-import { HARNESSES, capsOf, isHarness } from "$lib/harness.svelte";
+import { HARNESSES, capsOf, isHarness, heardHarnesses, harnessDescriptor } from "$lib/harness.svelte";
 import { catalogName, catalogsOf } from "$lib/modelCatalog.svelte";
 
 /**
@@ -25,20 +25,10 @@ export interface ModelOption {
     a session on it named so names no model. */
 export const HARNESS_DEFAULT = "default";
 
-const MODELS: Record<HarnessId, ModelOption[]> = {
-  "claude-code": [
-    { agent: "claude-code", model: "fable", label: "Fable" },
-    { agent: "claude-code", model: "opus", label: "Opus" },
-    { agent: "claude-code", model: "sonnet", label: "Sonnet" },
-    { agent: "claude-code", model: "haiku", label: "Haiku" },
-  ],
-  codex: [{ agent: "codex", model: HARNESS_DEFAULT, label: "Codex" }],
-};
-
 /** The names an agent always takes, most capable first: none for a
     harness the window lists no models of. */
 export function modelsOf(agent: HarnessId): ModelOption[] {
-  return Object.hasOwn(MODELS, agent) ? MODELS[agent] : [];
+  return (harnessDescriptor(agent)?.models ?? []).map(({ id, label }) => ({ agent, model: id, label }));
 }
 
 /** What a picker offers for an agent: the names it always takes, then the
@@ -61,13 +51,13 @@ export function offeredModels(agent: HarnessId): ModelOption[] {
     recommended model. */
 export function commandModel(agent: HarnessId, model: string | null): string | null {
   if (model !== HARNESS_DEFAULT) return model;
-  return capsOf(agent).defaultModelOnly || !Object.hasOwn(MODELS, agent) ? null : model;
+  return capsOf(agent).defaultModelOnly || modelsOf(agent).length === 0 ? null : model;
 }
 
 /** The model a workflow's orchestrator starts on when nothing says
     otherwise: Claude's most capable. */
 export function mostCapable(): ModelOption {
-  return MODELS["claude-code"][0];
+  return modelAtTier(0);
 }
 
 /** What a model is called where its name is shown: as the list here
@@ -80,7 +70,7 @@ export function modelLabel(
   host: string | null = null,
 ): string {
   return (
-    (Object.hasOwn(MODELS, agent) ? MODELS[agent] : undefined)?.find((option) => option.model === model)?.label ??
+    modelsOf(agent).find((option) => option.model === model)?.label ??
     catalogName(agent, model, account, host) ??
     model
   );
@@ -112,4 +102,22 @@ export function modelFromKey(key: string): { agent: HarnessId; model: string } |
   const agent = key.slice(0, at);
   if (!isHarness(agent)) return null;
   return { agent, model: key.slice(at + 1) };
+}
+
+/** A preset's model on the first heard harness, using its capability tiers. */
+export function modelAtTier(tier: number): ModelOption {
+  const agent = heardHarnesses()[0] ?? HARNESSES[0] ?? "";
+  const models = harnessDescriptor(agent)?.models ?? [];
+  const model = models.find((model) => model.tier === tier) ?? models[0];
+  return { agent, model: model?.id ?? HARNESS_DEFAULT, label: model?.label ?? agent };
+}
+
+/** A reported model's tier, or null when its family is not described. */
+export function modelTier(agent: HarnessId, model: string): number | null {
+  const description = harnessDescriptor(agent);
+  let family = model.toLowerCase();
+  const prefix = description?.modelPrefix ?? "";
+  if (prefix !== "" && family.startsWith(prefix)) family = family.slice(prefix.length);
+  family = family.replace(/\[.*\]$/, "").split("-")[0];
+  return description?.models.find((entry) => entry.id === family)?.tier ?? null;
 }

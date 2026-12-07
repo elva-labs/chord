@@ -73,7 +73,7 @@ vi.mock("$lib/core", () => ({
     kill: async () => {},
     setBadge: async () => {},
     setWindowTitle: async () => {},
-    codexProfiles: async () => listed.profiles,
+    harnessProfiles: async () => listed.profiles,
     pluginPalettePick: async (request: unknown) => {
       picks.made.push(request);
       if (picks.refuse !== null) throw picks.refuse;
@@ -1472,7 +1472,7 @@ describe("a Codex session's profile", () => {
     heardOffers(custom, null, ["custom-big"], "custom-big");
     chooseLast(custom, "effort", "high");
     try {
-      await readProfiles(A, null);
+      await readProfiles(A, null, custom);
       beginNew(A);
       choose("Change");
       expect(nextStep(palette.steps)).toBe("profile");
@@ -1817,7 +1817,7 @@ describe("a harness the window knows by its description alone", () => {
     const profiled = describeMadeUp("profiled", { hasProfiles: true });
     harnesses.installed = ["claude-code", "codex", plain, profiled];
     listed.profiles = [{ name: "fast", model: "gpt-6.1-terra", effort: "low", provider: null }];
-    await readProfiles(A, null);
+    await readProfiles(A, null, profiled);
     const project = { kind: "project", path: A } as const;
     const personal = { kind: "account", account: null } as const;
     expect(nextStep([project, personal, { kind: "agent", agent: plain }])).toBeNull();

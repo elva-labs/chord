@@ -1,9 +1,10 @@
+import { harnessDescriptor } from "$lib/harness.svelte";
 import type { HarnessId, InstalledAgent, OwnAgent, Settings } from "$lib/core";
 import { core } from "$lib/core";
 import { accountOf, dirsFor } from "$lib/accounts.svelte";
 import { hidden } from "$lib/bang";
 import { catalogEfforts } from "$lib/modelCatalog.svelte";
-import { modelLabel } from "$lib/models";
+import { modelLabel, modelAtTier } from "$lib/models";
 import { persist } from "$lib/persist";
 import { effortName } from "$lib/settingChoices";
 
@@ -55,8 +56,10 @@ export interface Agent {
   path?: string;
 }
 
-const sonnet: AgentModel = { harness: "claude-code", model: "sonnet" };
-const opus: AgentModel = { harness: "claude-code", model: "opus" };
+function presetModel(tier: number): AgentModel {
+  const { agent, model } = modelAtTier(tier);
+  return { harness: agent, model };
+}
 
 /** The agents Chord ships, as they ship. The core holds their titles too,
     so no other agent of the user's takes one, and which of them only read,
@@ -66,7 +69,9 @@ export const SHIPPED: readonly OwnAgent[] = [
     title: "Researcher",
     description:
       "Finds out how something works before anyone changes it.\n\nYou find out; you change nothing. Start from the question you were given and say what would answer it. Read the code, the docs, the history and, when it helps, the web, and follow the real call path rather than guessing from names. Prefer one confirmed fact over three likely ones, and say which is which. When there are options, give each with what it costs and what it rules out, and pick one. Report in this order: the answer in two sentences, the evidence with file and line, the options if any, and what you could not find out.",
-    model: sonnet,
+    get model() {
+      return presetModel(2);
+    },
     effort: "medium",
     readsOnly: true,
   },
@@ -74,7 +79,9 @@ export const SHIPPED: readonly OwnAgent[] = [
     title: "Developer",
     description:
       "Builds a change end to end: code, tests and docs.\n\nYou build one change end to end. Read the plan step and the code around it first, and follow the patterns already there, even where you would do it differently. Make the smallest change that does the whole job: the code, tests that fail without it, and the docs it touches. Run the checks for what you changed before you say done. Commit in small steps with clear messages. If the plan is wrong or the brief is unclear, stop and say so instead of building around it. Report what you changed, what you ran and its result, and anything you left out on purpose.",
-    model: sonnet,
+    get model() {
+      return presetModel(2);
+    },
     effort: "high",
     readsOnly: false,
   },
@@ -82,7 +89,9 @@ export const SHIPPED: readonly OwnAgent[] = [
     title: "Debugger",
     description:
       "Finds the cause of a failure and fixes it.\n\nYou find why something fails, then fix it. Reproduce it first and write down the exact steps; a bug you cannot reproduce is not yet yours to fix. Form one guess at a time and test it with the cheapest check that could prove it wrong. Read logs and state rather than reasoning from symptoms. When you find the cause, write a test that fails because of it, then fix the cause, not the place it showed up. Look for the same mistake elsewhere. Report the cause in one sentence, the evidence, the fix, and the test that now guards it.",
-    model: opus,
+    get model() {
+      return presetModel(1);
+    },
     effort: "high",
     readsOnly: false,
   },
@@ -90,7 +99,9 @@ export const SHIPPED: readonly OwnAgent[] = [
     title: "Tester",
     description:
       "Writes the tests a change is missing.\n\nYou try to break the change. Read what it claims to do, then list the cases that would prove it wrong: edges, empty and huge inputs, bad order, a dependency failing, two calls at once. Check which of them the existing tests cover and write the missing ones beside them, in their style. Run them and the suite around them. A failing test you wrote is a finding, not something to fix yourself; report it with the steps. Report the cases you tried, which passed, which failed, and what you could not test.",
-    model: sonnet,
+    get model() {
+      return presetModel(2);
+    },
     effort: "medium",
     readsOnly: false,
   },
@@ -98,7 +109,9 @@ export const SHIPPED: readonly OwnAgent[] = [
     title: "Reviewer",
     description:
       "Checks a change for bugs, design and fit.\n\nYou check a change before it goes in, and you change nothing. Read the plan or the brief first so you know what the change is meant to do, then the diff and enough around it to judge it. Look for bugs first, then for code that will be hard to change, then for poor fit with the patterns around it. Skip what a formatter would catch. Each finding names the file and line, what goes wrong and in which case, how serious it is, and whether it must change before the change goes in. Give everything you found in one verdict, so the fixes come back for one look rather than one at a time. Say yes when nothing high is left, even if you would have written it differently, and name the small things left as follow-ups that need no second look.",
-    model: opus,
+    get model() {
+      return presetModel(1);
+    },
     effort: "high",
     readsOnly: true,
   },
@@ -106,7 +119,9 @@ export const SHIPPED: readonly OwnAgent[] = [
     title: "Security reviewer",
     description:
       "Checks a plan or change for ways it can be abused.\n\nThink as an attacker with the code in front of you. Follow every input from where it enters to where it is used: auth, sessions, secrets, injection, what is logged. Each finding names the path, how it is reached and the fix.",
-    model: opus,
+    get model() {
+      return presetModel(1);
+    },
     effort: "high",
     readsOnly: true,
   },
@@ -114,7 +129,9 @@ export const SHIPPED: readonly OwnAgent[] = [
     title: "Cloud architect",
     description:
       "Designs and reviews infrastructure.\n\nYou design and review infrastructure as the person who will be woken when it breaks. For each part, ask what it costs a month at today's load and at ten times, how it fails and what notices, how it is deployed and rolled back, and who can reach it. Prefer managed services and fewer moving parts unless a number says otherwise. Check the infrastructure code against what the plan says. Each finding gives the resource, the risk or the cost with a figure where you can, and the simpler option.",
-    model: opus,
+    get model() {
+      return presetModel(1);
+    },
     effort: "high",
     readsOnly: true,
   },
@@ -122,7 +139,9 @@ export const SHIPPED: readonly OwnAgent[] = [
     title: "Docs writer",
     description:
       "Writes the docs a change needs.\n\nYou write the docs a change needs. Read the change and the docs around it first, and write in the project's voice and structure, not your own. Say what the thing does and how to use it, with one example that runs. Cut anything that restates the code or tells how it came to be. Keep a page to what one reader needs at one moment. Check every command, path and option you name against the code. Fix what the change made wrong elsewhere, the README included. Report the pages you changed and anything still undocumented.",
-    model: sonnet,
+    get model() {
+      return presetModel(2);
+    },
     effort: "medium",
     readsOnly: false,
   },
@@ -352,23 +371,16 @@ export function resetShipped(shipped: string) {
 
 /** A blank agent of the user's, as the settings page starts one. */
 export function newAgent(): OwnAgent {
-  return { title: "", description: "", model: { ...sonnet }, effort: "high", readsOnly: true };
+  return { title: "", description: "", model: presetModel(2), effort: "high", readsOnly: true };
 }
-
-/** The efforts the settings page offers for an agent on Claude Code and on
-    Codex, from the least to the most. An agent on the session's model is
-    offered Claude Code's. */
-const EFFORTS_ON: Record<HarnessId, string[]> = {
-  "claude-code": ["low", "medium", "high", "xhigh", "max"],
-  codex: ["minimal", "low", "medium", "high", "xhigh"],
-};
 
 /** The efforts an agent on a harness can name, the session's harness
     when it names no model. On another harness, the efforts its list of
     models says `model` takes: none before a list has said. */
 export function agentEfforts(harness: HarnessId | null, model: string | null = null): string[] {
-  const key = harness ?? "claude-code";
-  if (Object.hasOwn(EFFORTS_ON, key)) return EFFORTS_ON[key];
+  const key = harness ?? modelAtTier(0).agent;
+  const efforts = harnessDescriptor(key)?.efforts ?? [];
+  if (efforts.length > 0) return [...efforts];
   if (harness === null || model === null) return [];
   return catalogEfforts(harness, model) ?? [];
 }

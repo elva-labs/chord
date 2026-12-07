@@ -703,7 +703,7 @@ export function nextStep(steps: Step[]): StepKind | null {
     !has("profile") &&
     !has("workflow") &&
     capsOf(harnessOfSteps(steps, project)).hasProfiles &&
-    profilesOf(project, accountOfSteps(steps, project)).length > 0
+    profilesOf(project, accountOfSteps(steps, project), harnessOfSteps(steps, project)).length > 0
   )
     return "profile";
   if (project !== null && !has("as") && asksAs(steps, project)) return "as";
@@ -909,8 +909,8 @@ function profileChoices(project: string, agent: HarnessId, account: string | nul
   const host = hostOf(project);
   const named = (model: string | null) =>
     model === null ? null : (catalogName(agent, model, account, host) ?? model);
-  const start = profileToStart(project, account);
-  const last = (name: string | null) => (pickedBefore(project) && name === start ? "last used here" : null);
+  const start = profileToStart(project, account, agent);
+  const last = (name: string | null) => (pickedBefore(project, agent) && name === start ? "last used here" : null);
   const end = (parts: (string | null)[]) => parts.filter((part) => part !== null && part !== "").join(" · ");
   const none = modelToStart(agent, account) ?? defaultModelOf(agent, account);
   return [
@@ -923,7 +923,7 @@ function profileChoices(project: string, agent: HarnessId, account: string | nul
       detail: "config.toml",
       end: end([named(none), chosenFor(agent).effort ?? null, last(null)]),
     },
-    ...profilesOf(project, account).map(
+    ...profilesOf(project, account, agent).map(
       (profile): PaletteItem => ({
         kind: "choice",
         id: `profile:${profile.name}`,
@@ -996,7 +996,7 @@ export function defaultsFor(path: string): Step[] {
   const steps: Step[] = [{ kind: "project", path }];
   for (let kind = nextStep(steps); kind !== null && kind !== "project"; kind = nextStep(steps)) {
     if (kind === "account") steps.push({ kind, account: accountToStart(path) });
-    else if (kind === "profile") steps.push({ kind, profile: profileToStart(path, accountOfSteps(steps, path)) });
+    else if (kind === "profile") steps.push({ kind, profile: profileToStart(path, accountOfSteps(steps, path), harnessOfSteps(steps, path)) });
     else if (kind === "as") steps.push({ kind, agent: rememberedAgent(path), team: null });
     else {
       const own = workflowOf(path);
@@ -1190,7 +1190,7 @@ export function startingId(): string | null {
     return own === null ? `agent:${defaultAgent(project)}` : `workflow:${own.name}`;
   }
   if (asking === "profile")
-    return `profile:${profileToStart(project, accountOfSteps(palette.steps, project)) ?? ""}`;
+    return `profile:${profileToStart(project, accountOfSteps(palette.steps, project), harnessOfSteps(palette.steps, project)) ?? ""}`;
   if (asking === "as") return asStart(project);
   return null;
 }
@@ -1216,7 +1216,7 @@ function startOn(steps: Step[], picked: (step: Step) => boolean) {
   const account = steps.find((step) => step.kind === "account");
   if (account !== undefined && picked(account)) pickAccount(path, account.account);
   const profile = steps.find((step) => step.kind === "profile");
-  if (profile !== undefined && picked(profile)) pickProfile(path, profile.profile);
+  if (profile !== undefined && picked(profile)) pickProfile(path, profile.profile, harnessOfSteps(steps, path));
   const as = steps.find((step) => step.kind === "as");
   if (as !== undefined && as.team === null && picked(as)) pickAgentIn(path, as.agent);
   const agent = steps.find((step) => step.kind === "agent");
@@ -1227,7 +1227,7 @@ function startOn(steps: Step[], picked: (step: Step) => boolean) {
     account === undefined ? undefined : account.account,
     workflow === undefined ? undefined : (workflowNamed(workflow.workflow) ?? undefined),
     undefined,
-    profile === undefined ? profileToStart(path, accountOfSteps(steps, path)) : profile.profile,
+    profile === undefined ? profileToStart(path, accountOfSteps(steps, path), harnessOfSteps(steps, path)) : profile.profile,
   );
   if (live === null || as === undefined || live.kind !== "integrated" || !asksAs(steps, path)) return;
   if (as.team !== null) {
@@ -1260,7 +1260,7 @@ function onceProfilesHeard(steps: Step[], again: () => Outcome): Outcome | null 
   if (steps.some((step) => step.kind === "profile" || step.kind === "workflow")) return null;
   if (!capsOf(harnessOfSteps(steps, project)).hasProfiles) return null;
   const account = accountOfSteps(steps, project);
-  if (profilesKnown(project, account)) return null;
+  if (profilesKnown(project, account, harnessOfSteps(steps, project))) return null;
   const hold = ++holds;
   const { opened, mode, steps: at, ready, query } = palette;
   const still = () =>
@@ -1271,7 +1271,7 @@ function onceProfilesHeard(steps: Step[], again: () => Outcome): Outcome | null 
     palette.steps === at &&
     palette.ready === ready &&
     palette.query === query;
-  void readProfiles(project, account).then(() => {
+  void readProfiles(project, account, harnessOfSteps(steps, project)).then(() => {
     if (!still()) return;
     const outcome = again();
     if (outcome.type !== "close") return;
@@ -1287,7 +1287,7 @@ function onceProfilesHeard(steps: Step[], again: () => Outcome): Outcome | null 
 function answer(steps: Step[]): Outcome {
   const project = projectOfSteps(steps);
   if (project !== null && startable(project) && installed().some((id) => capsOf(id).hasProfiles))
-    void readProfiles(project, accountOfSteps(steps, project));
+    void readProfiles(project, accountOfSteps(steps, project), harnessOfSteps(steps, project));
   if (project !== null && startable(project)) readAgents(project);
   return goOn(steps);
 }
@@ -1497,7 +1497,7 @@ export function pickItem(item: PaletteItem, alone = false): Outcome {
           return {
             type: "close",
             then: async () => {
-              const profile = capsOf(agent).hasProfiles ? await profileToStartHeard(here, account) : null;
+              const profile = capsOf(agent).hasProfiles ? await profileToStartHeard(here, account, agent) : null;
               startSession(here, agent, account, null, kind, profile);
             },
           };

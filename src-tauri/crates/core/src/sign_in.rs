@@ -492,6 +492,10 @@ mod tests {
         },
         caps: crate::adapter::Caps::NONE,
         modes: Cow::Borrowed(&[]),
+        models: Cow::Borrowed(&[]),
+        efforts: Cow::Borrowed(&[]),
+        model_list_complete: false,
+        model_prefix: Cow::Borrowed(""),
     };
 
     /// The same, with no sign-in command.

@@ -684,12 +684,12 @@ async fn refresh_limits(
     .await
 }
 
-/// The models Codex offers the account whose configuration directory is
-/// given, read on the machine the project is on.
+/// The models a harness offers the account, read on the project's machine.
 #[tauri::command]
-async fn codex_models(
+async fn harness_models(
     core: State<'_, Arc<Core>>,
     remotes: State<'_, Arc<Remotes>>,
+    agent: String,
     project: String,
     config_dir: Option<String>,
 ) -> Result<Value, String> {
@@ -697,52 +697,34 @@ async fn codex_models(
     let remotes = Arc::clone(&remotes);
     blocking(move || match route(&project) {
         Route::Local(project) => {
-            value(core.codex_models(Path::new(&project), config_dir.as_deref())?)
+            value(core.harness_models(&agent, Path::new(&project), config_dir.as_deref())?)
         }
         Route::Remote { host, rest } => remotes.connection(&host)?.call(
-            "codex_models",
-            json!({ "project": rest, "configDir": config_dir }),
+            "harness_models",
+            json!({ "agent": agent, "project": rest, "configDir": config_dir }),
         ),
     })
     .await
 }
 
-/// The models Antigravity CLI offers the user's own login, read on the
-/// machine the project is on.
+/// The profiles a harness offers the account, read on the project's machine.
 #[tauri::command]
-async fn antigravity_models(
+async fn harness_profiles(
     core: State<'_, Arc<Core>>,
     remotes: State<'_, Arc<Remotes>>,
-    project: String,
-) -> Result<Value, String> {
-    let core = Arc::clone(&core);
-    let remotes = Arc::clone(&remotes);
-    blocking(move || match route(&project) {
-        Route::Local(project) => value(core.antigravity_models(Path::new(&project))?),
-        Route::Remote { host, rest } => remotes
-            .connection(&host)?
-            .call("antigravity_models", json!({ "project": rest })),
-    })
-    .await
-}
-
-/// The Codex profiles of the account whose configuration directory is
-/// given, read on the machine the project is on.
-#[tauri::command]
-async fn codex_profiles(
-    core: State<'_, Arc<Core>>,
-    remotes: State<'_, Arc<Remotes>>,
+    agent: String,
     project: String,
     config_dir: Option<String>,
 ) -> Result<Value, String> {
     let for_remote = config_dir.clone();
+    let remote_agent = agent.clone();
     routed(
         Arc::clone(&core),
         Arc::clone(&remotes),
         route(&project),
-        "codex_profiles",
-        move |_| json!({ "configDir": for_remote }),
-        move |core, _| Ok(core.codex_profiles(config_dir.as_deref())),
+        "harness_profiles",
+        move |_| json!({ "agent": remote_agent, "configDir": for_remote }),
+        move |core, _| Ok(core.harness_profiles(&agent, config_dir.as_deref())),
     )
     .await
 }
@@ -3727,9 +3709,8 @@ pub fn run() {
             integrated_configure,
             integrated_snapshot,
             integrated_history,
-            codex_models,
-            antigravity_models,
-            codex_profiles,
+            harness_models,
+            harness_profiles,
             account_limits,
             refresh_limits,
             integrated_rewind_points,

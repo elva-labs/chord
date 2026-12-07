@@ -1137,7 +1137,7 @@
   let profile = $derived(byKey(sessionKey)?.profile ?? null);
   let profileModel = $derived.by(() => {
     const session = byKey(sessionKey);
-    return session === null || profile === null ? null : (profileOf(session.project, session.account, profile)?.model ?? null);
+    return session === null || profile === null ? null : (profileOf(session.project, session.account, profile, session.agent)?.model ?? null);
   });
   /** The entry that stands for the model the profile's file sets. */
   const PROFILE_DEFAULT = "profile-default";

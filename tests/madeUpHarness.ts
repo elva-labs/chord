@@ -62,6 +62,10 @@ export function madeUp(id: string, caps: Partial<HarnessCaps> = {}): HarnessDesc
       setupHint: "Run it once in a terminal and sign in.",
     },
     caps: { ...NO_CAPS, ...caps },
+    models: [],
+    efforts: [],
+    modelListComplete: false,
+    modelPrefix: "",
     modes: [],
   };
 }

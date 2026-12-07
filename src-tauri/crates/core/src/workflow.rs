@@ -16,6 +16,11 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+fn preset_model(registry: &crate::adapter::Registry, tier: u8) -> Model {
+    let (agent, model) = crate::models::preset(registry, tier);
+    Model { agent, model }
+}
+
 /// Refuses a model of `owner`'s that names a harness other than one of
 /// `harnesses`, saying which there are, or for a harness Chord drives whose
 /// turns it cannot hear, saying why that one is not among them.
@@ -58,9 +63,8 @@ pub fn check_harness(
     ))
 }
 
-/// The name that means whatever model Codex runs by default. A Codex step
-/// names it, or a model by the id Codex lists it under at run time.
-pub const CODEX_DEFAULT: &str = "default";
+/// The name for a harness's own configured default model.
+pub const HARNESS_DEFAULT: &str = "default";
 
 /// How many workflows the settings may hold, how many steps one may have,
 /// how many models a step may list, and how long a name may be.
@@ -191,13 +195,6 @@ pub const DEFAULT_NAME: &str = "Build and review";
 /// does it, on any model, as many sessions at once as a session may run.
 pub const DIRECT_NAME: &str = "Direct";
 
-fn claude(model: &str) -> Model {
-    Model {
-        agent: crate::adapter::CLAUDE_CODE_HARNESS.id.into(),
-        model: model.into(),
-    }
-}
-
 impl Default for Workflows {
     /// The workflows on a fresh install. Build and review: the orchestrator
     /// on Claude's most capable model, work on Sonnet, and a review on Opus
@@ -206,20 +203,26 @@ impl Default for Workflows {
     /// session of its own on any model. New sessions follow none until the
     /// user turns one on.
     fn default() -> Self {
+        Self::for_registry(&crate::adapter::Registry::default())
+    }
+}
+
+impl Workflows {
+    pub fn for_registry(registry: &crate::adapter::Registry) -> Self {
         Self {
             list: vec![
                 Workflow {
                     name: DEFAULT_NAME.into(),
-                    orchestrator: claude("fable"),
+                    orchestrator: preset_model(registry, 0),
                     steps: vec![
                         Step::Work {
                             name: "Work".into(),
-                            models: vec![claude("sonnet")],
+                            models: vec![preset_model(registry, 2)],
                             parallel: 1,
                         },
                         Step::Review {
                             name: "Review".into(),
-                            models: vec![claude("opus")],
+                            models: vec![preset_model(registry, 1)],
                             reviewer_approves: true,
                             orchestrator_agrees: true,
                             back_to: "Work".into(),
@@ -230,7 +233,7 @@ impl Default for Workflows {
                 },
                 Workflow {
                     name: DIRECT_NAME.into(),
-                    orchestrator: claude("fable"),
+                    orchestrator: preset_model(registry, 0),
                     steps: vec![Step::Work {
                         name: "Work".into(),
                         models: Vec::new(),
@@ -450,7 +453,7 @@ pub(crate) fn test_read_lenient(value: &Value) -> Workflows {
 
 pub fn read_lenient(registry: &crate::adapter::Registry, value: &Value) -> Workflows {
     let Some(fields) = value.as_object() else {
-        return Workflows::default();
+        return Workflows::for_registry(registry);
     };
     let mut list: Vec<Workflow> = Vec::new();
     let mut unread: Vec<Unread> = Vec::new();
@@ -649,22 +652,34 @@ mod tests {
         assert_eq!(defaults.list[0].name, DEFAULT_NAME);
         assert_eq!(defaults.default, None, "new sessions follow none");
         let workflow = &defaults.list[0];
-        assert_eq!(workflow.orchestrator, claude("fable"));
+        assert_eq!(
+            workflow.orchestrator,
+            Model {
+                agent: "claude-code".into(),
+                model: "fable".into()
+            }
+        );
         assert_eq!(workflow.steps.len(), 2);
         assert!(matches!(
             &workflow.steps[0],
-            Step::Work { models, parallel: 1, .. } if models == &[claude("sonnet")]
+            Step::Work { models, parallel: 1, .. } if models == &[Model { agent: "claude-code".into(), model: "sonnet".into() }]
         ));
         assert!(matches!(
             &workflow.steps[1],
             Step::Review { models, limit: 3, back_to, .. }
-                if models == &[claude("opus")] && back_to == "Work"
+                if models == &[Model { agent: "claude-code".into(), model: "opus".into() }] && back_to == "Work"
         ));
         // Direct hands each piece to a session of its own, on any model,
         // and as many at once as a session may run, which is the cap.
         let direct = &defaults.list[1];
         assert_eq!(direct.name, DIRECT_NAME);
-        assert_eq!(direct.orchestrator, claude("fable"));
+        assert_eq!(
+            direct.orchestrator,
+            Model {
+                agent: "claude-code".into(),
+                model: "fable".into()
+            }
+        );
         assert!(direct.start_only);
         assert_eq!(direct.steps.len(), 1);
         assert!(matches!(
@@ -903,7 +918,7 @@ mod tests {
         assert!(with(|v| {
             v["list"][0]["steps"][0]["models"] = json!([
                 { "agent": "claude-code", "model": "sonnet" },
-                { "agent": "codex", "model": CODEX_DEFAULT }
+                { "agent": "codex", "model": HARNESS_DEFAULT }
             ]);
         })
         .is_ok());

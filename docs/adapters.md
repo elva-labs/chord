@@ -101,8 +101,32 @@ A few details stay with the one harness they belong to: Claude Code's model
 families when one session starts another, the Ctrl-C that quits its
 terminal, its compaction figure and the bullet that marks its turns, a
 message answering its questions, and that Codex asks before a session
-starts another in each of its modes but full access. The core reads profiles
-for Codex alone, so the window asks those of Codex by name.
+starts another in each of its modes but full access. Models and named profiles are optional parts of the harness contract. The
+window asks for them by harness id on the project's machine. Codex offers
+profiles; Claude Code and Antigravity CLI offer none.
+
+## Models, efforts and profiles
+
+A description lists the model names a harness always takes, their labels
+and their capability tiers, and its fixed effort choices from least to
+most. Claude Code lists Fable, Opus, Sonnet and Haiku in that order. Codex
+lists its own default, followed in pickers by the models its account lists
+at run time. Antigravity CLI lists its models at run time, with each
+model's efforts. The model reader is given the project, the captured
+environment and the account directory. The profile reader is given the
+harness's directory for the account.
+
+A description says whether a conversation's model list includes every
+model's efforts. Codex's does, so a separate read is unnecessary once a
+session has listed them. Antigravity CLI's gives efforts for the current
+model alone, so its reader is asked even after a conversation's list is
+heard. The window keeps each list by harness, machine and account.
+
+Presets use the first harness whose turns Chord hears and its described
+tiers. With the built-in order, the workflow's orchestrator runs Fable,
+work runs Sonnet and review runs Opus. A team model named `default` goes
+to the start tool as no model when the harness says it uses its own
+default.
 
 ## Past sessions and history
 

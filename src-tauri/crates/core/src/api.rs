@@ -1708,7 +1708,8 @@ impl Core {
             .and_then(|lead| lead.agent.as_deref())
             .and_then(|title| self.lead_agent(title, &own_agents, run));
         let lead_reads_only = lead_agent.as_ref().is_some_and(|agent| agent.reads_only);
-        let mut instructions = crate::team::lead_instructions_for(&team, lead_reads_only);
+        let mut instructions =
+            crate::team::lead_instructions_for(&self.registry, &team, lead_reads_only);
         if let Some(agent) = &lead_agent {
             let description = agent.description.trim();
             if !description.is_empty() {
@@ -1733,15 +1734,21 @@ impl Core {
                     .unwrap_or(&[]);
                 if !lead_models.is_empty() {
                     if let Some(model) = lead_models.iter().find(|m| m.harness == run.agent) {
-                        run.model = (run.agent != "codex"
-                            || model.model != crate::workflow::CODEX_DEFAULT)
+                        run.model = (!self
+                            .registry
+                            .adapter_for(&run.agent)
+                            .is_some_and(|harness| harness.caps().default_model_only)
+                            || model.model != crate::workflow::HARNESS_DEFAULT)
                             .then(|| model.model.clone());
                     }
                 } else if let Some(agent_model) = lead_agent.as_ref().and_then(|a| a.model.as_ref())
                 {
                     if agent_model.harness == run.agent {
-                        run.model = (run.agent != "codex"
-                            || agent_model.model != crate::workflow::CODEX_DEFAULT)
+                        run.model = (!self
+                            .registry
+                            .adapter_for(&run.agent)
+                            .is_some_and(|harness| harness.caps().default_model_only)
+                            || agent_model.model != crate::workflow::HARNESS_DEFAULT)
                             .then(|| agent_model.model.clone());
                     }
                 }
@@ -1818,7 +1825,7 @@ impl Core {
         own_agents: &[crate::agents::Agent],
         run: &Run,
     ) -> Option<crate::agents::Agent> {
-        if let Some(agent) = crate::agents::find(own_agents, title) {
+        if let Some(agent) = crate::agents::find(&self.registry, own_agents, title) {
             return Some(agent);
         }
         let project = run.cwd.as_deref().unwrap_or(&run.project);
@@ -2263,46 +2270,45 @@ impl Core {
         Ok(snapshot)
     }
 
-    /// The models Codex offers the account whose configuration directory
-    /// is given, or Codex's own home, read by a Codex of its own in the
-    /// project, for a window that has heard no session list them.
-    pub fn codex_models(
+    /// The models a harness offers the account, read on the project's machine.
+    pub fn harness_models(
         &self,
+        agent: &str,
         project: &Path,
         config_dir: Option<&str>,
-    ) -> Result<crate::codex_models::ModelCatalog, String> {
-        let home = self.home.as_ref().ok_or("there is no home folder")?;
+    ) -> Result<crate::models::ModelCatalog, String> {
+        let models = self
+            .registry
+            .adapter_for(agent)
+            .and_then(|harness| harness.models())
+            .ok_or_else(|| format!("no models are read for {agent}"))?;
         let environment = env::environment();
-        let config_dir = config_dir
-            .filter(|dir| !dir.trim().is_empty())
-            .map(|dir| account::expand(home, dir));
-        crate::codex_models::read(&environment.vars, config_dir.as_deref(), project)
-    }
-
-    /// The models Antigravity CLI offers the user's own login, read by an
-    /// `agy` of its own in the project, for a window that has heard no
-    /// conversation list them.
-    pub fn antigravity_models(
-        &self,
-        project: &Path,
-    ) -> Result<crate::codex_models::ModelCatalog, String> {
-        let environment = env::environment();
-        crate::antigravity_models::read(
-            &environment.vars,
+        models.read(&crate::models::ModelsCtx {
+            env: &environment.vars,
+            home: self.home.as_deref(),
+            config_dir,
             project,
-            std::time::Instant::now() + crate::limits::READ_WAIT,
-        )
+        })
     }
 
-    /// The Codex profiles of the account whose configuration directory is
-    /// given, or of Codex's own home.
-    pub fn codex_profiles(&self, config_dir: Option<&str>) -> Vec<crate::codex_profiles::Profile> {
+    /// The profiles a harness offers under the account's directory.
+    pub fn harness_profiles(
+        &self,
+        agent: &str,
+        config_dir: Option<&str>,
+    ) -> Vec<crate::profiles::Profile> {
         let Some(home) = self.home.as_deref() else {
             return vec![];
         };
+        let Some(harness) = self.registry.adapter_for(agent) else {
+            return vec![];
+        };
+        let Some(profiles) = harness.profiles() else {
+            return vec![];
+        };
         let vars = &env::environment().vars;
-        crate::codex_profiles::list(&account::harness_dir(
-            &adapter::CODEX_HARNESS,
+        profiles.list(&account::harness_dir(
+            harness.describe(),
             home,
             config_dir,
             vars,
@@ -5178,7 +5184,10 @@ mod tests {
                 "{refused}"
             );
         }
-        assert_eq!(core.codex_profiles(Some(&config))[0].name, "fast");
+        assert_eq!(
+            core.harness_profiles("codex", Some(&config))[0].name,
+            "fast"
+        );
     }
 
     /// A conversation started again goes on from the entry asked for, or,
@@ -6410,6 +6419,10 @@ mod tests {
             integrated: false,
             ..adapter::Caps::NONE
         },
+        models: std::borrow::Cow::Borrowed(&[]),
+        efforts: std::borrow::Cow::Borrowed(&[]),
+        model_list_complete: false,
+        model_prefix: std::borrow::Cow::Borrowed(""),
     };
     static FIXED: Fixed = Fixed;
 
