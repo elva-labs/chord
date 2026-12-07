@@ -18,7 +18,7 @@ use crate::transcripts::{epoch_seconds, last_in_tail, tidy, Transcript};
 
 /// The newest state database by schema number: Codex bumps the number when
 /// the schema moves, and leaves the old file behind.
-fn state_db(codex_home: &Path) -> Option<PathBuf> {
+pub(crate) fn state_db(codex_home: &Path) -> Option<PathBuf> {
     let entries = std::fs::read_dir(codex_home).ok()?;
     entries
         .filter_map(Result::ok)

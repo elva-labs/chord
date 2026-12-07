@@ -62,8 +62,9 @@ pub(crate) trait Layout {
     ) -> Result<Option<RelativePath>, Error>;
 
     /// The folder the staging folder is made in, inside the harness's own
-    /// folders, and the staging folder's name.
-    fn stage(conversation: &Conversation) -> Result<(RelativePath, String), Error>;
+    /// folders (None for the account's folder itself), and the staging
+    /// folder's name.
+    fn stage(conversation: &Conversation) -> Result<(Option<RelativePath>, String), Error>;
 
     /// Whether a receipt for the conversation may name `path`.
     fn owns(conversation: &Conversation, path: &RelativePath) -> bool;
@@ -580,6 +581,9 @@ fn stage_parent<L: Layout>(
     create: bool,
 ) -> Result<(Directory, String), Error> {
     let (folder, name) = L::stage(conversation)?;
+    let Some(folder) = folder else {
+        return Ok((Directory::root(root)?, name));
+    };
     let (parent, last) = parent(root, &folder, create)?;
     let directory = if create {
         parent.ensure_child(&last)?
@@ -689,6 +693,16 @@ impl Step {
     pub(crate) fn is(&self, name: &str) -> bool {
         matches!(self, Step::Key(key) if key == name)
     }
+}
+
+/// Whether `steps` are the keys given, with `[]` standing for any array
+/// index.
+pub(crate) fn at(steps: &[Step], keys: &[&str]) -> bool {
+    steps.len() == keys.len()
+        && steps.iter().zip(keys).all(|(step, key)| match *key {
+            "[]" => matches!(step, Step::Index(_)),
+            key => step.is(key),
+        })
 }
 
 /// Rewrites, in each JSON line, the paths in the string values `eligible`

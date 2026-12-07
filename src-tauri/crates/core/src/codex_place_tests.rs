@@ -1,0 +1,688 @@
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Mutex;
+
+use super::*;
+use crate::codex_carry::tests::{first, name, BASE, ID, OTHER, REVISION};
+use crate::scratch::Scratch;
+
+const DAY: &str = "sessions/2026/12/01";
+
+/// The lines of a thread run in `/Users/a/repo`, with each kind of path
+/// Codex restores and some it only shows, and text that names the folder.
+fn lines(from: &str) -> String {
+    let rest = [
+        json!({"type": "event_msg", "payload": {"type": "thread_settings_applied", "thread_id": ID,
+            "thread_settings": {"cwd": from, "runtime_workspace_roots": [from],
+                "permission_profile": {"type": "managed", "file_system": {"type": "restricted", "entries": [
+                    {"path": {"type": "special", "value": {"kind": "root"}}, "access": "read"},
+                    {"path": {"type": "path", "path": format!("{from}/.git")}, "access": "read"}]}}}}}),
+        json!({"type": "world_state", "payload": {"full": true, "state": {"environments": {"environments": {"local": {"cwd": from}}}}}}),
+        json!({"type": "turn_context", "payload": {"turn_id": "t1", "cwd": from,
+            "sandbox_policy": {"type": "workspace-write", "writable_roots": [format!("{from}/out")]},
+            "file_system_sandbox_policy": {"kind": "restricted", "entries": [{"path": {"type": "path", "path": from}, "access": "write"}]},
+            "permission_profile": {"type": "managed", "file_system": {"type": "restricted", "entries": [{"path": {"type": "path", "path": from}, "access": "write"}]}}}}),
+        json!({"type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": from}]}}),
+        json!({"type": "event_msg", "payload": {"type": "item_completed", "item": {"type": "CommandExecution", "cwd": from, "aggregated_output": from}}}),
+        json!({"type": "event_msg", "payload": {"type": "item_completed", "item": {"type": "ImageView", "path": format!("{from}/shot.png")}}}),
+        json!({"type": "response_item", "payload": {"type": "local_shell_call", "action": {"type": "exec", "working_directory": format!("{from}/src")}}}),
+    ];
+    rest.iter().map(|line| format!("{line}\n")).collect()
+}
+
+fn leaf_text(from: &str) -> String {
+    first(ID, from, None, "paginated") + &lines(from)
+}
+
+/// A rollout from machine a as it is once placed on machine b.
+fn on_b(text: &str) -> String {
+    String::from_utf8(rewrite(
+        text.as_bytes(),
+        &PathMap::new(&origin(), &target()),
+    ))
+    .unwrap()
+}
+
+/// Codex's index as the fake keeps it: a thread and the rollout it names.
+fn indexed(root: &Path) -> Vec<(String, String)> {
+    let Ok(db) = rusqlite::Connection::open(root.join("state_5.sqlite")) else {
+        return Vec::new();
+    };
+    let Ok(mut rows) = db.prepare("SELECT id, rollout_path FROM threads ORDER BY id") else {
+        return Vec::new();
+    };
+    rows.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+/// Stands in for Codex's app-server: reading a thread enters its newest
+/// rollout in the index, deleting it drops the entry.
+#[derive(Default)]
+struct Fake {
+    calls: Mutex<Vec<(String, String, Option<PathBuf>)>>,
+    fail: bool,
+}
+
+impl Register for Fake {
+    fn register(&self, ctx: &CarryCtx, thread: &str, folder: &Path) -> Result<(), Error> {
+        self.calls
+            .lock()
+            .unwrap()
+            .push(("read".into(), thread.into(), Some(folder.to_path_buf())));
+        let found = rollouts_of(ctx.account_dir, &HashSet::from([thread])).unwrap();
+        let newest = found
+            .iter()
+            .max_by(|a, b| {
+                rollout_at(a)
+                    .unwrap()
+                    .order()
+                    .cmp(&rollout_at(b).unwrap().order())
+            })
+            .unwrap();
+        let db = rusqlite::Connection::open(ctx.account_dir.join("state_5.sqlite")).unwrap();
+        db.execute_batch(
+            "CREATE TABLE IF NOT EXISTS threads (id TEXT PRIMARY KEY, rollout_path TEXT)",
+        )
+        .unwrap();
+        db.execute(
+            "INSERT OR REPLACE INTO threads VALUES (?1, ?2)",
+            [
+                thread,
+                &newest.join_under(ctx.account_dir).to_string_lossy(),
+            ],
+        )
+        .unwrap();
+        if self.fail {
+            return Err(Error::Failed(
+                "Codex did not take the conversation in".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn forget(&self, ctx: &CarryCtx, thread: &str) -> Result<(), Error> {
+        self.calls
+            .lock()
+            .unwrap()
+            .push(("delete".into(), thread.into(), None));
+        let db = rusqlite::Connection::open(ctx.account_dir.join("state_5.sqlite")).unwrap();
+        db.execute("DELETE FROM threads WHERE id = ?1", [thread])
+            .unwrap();
+        Ok(())
+    }
+}
+
+impl Fake {
+    fn asked(&self) -> Vec<String> {
+        self.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(what, _, _)| what.clone())
+            .collect()
+    }
+}
+
+struct Machine {
+    home: Scratch,
+    state: Scratch,
+    vars: HashMap<String, String>,
+    codex: Fake,
+}
+
+impl Machine {
+    fn new() -> Self {
+        Self {
+            home: Scratch::new("codex-place-home"),
+            state: Scratch::new("codex-place-state"),
+            vars: HashMap::new(),
+            codex: Fake::default(),
+        }
+    }
+
+    fn ctx(&self) -> CarryCtx<'_> {
+        CarryCtx {
+            account_dir: &self.home,
+            state_dir: &self.state,
+            vars: &self.vars,
+        }
+    }
+
+    fn place_from(&self, carried: &Carried, from: &Origin, to: &Target) -> Result<Placed, Error> {
+        let mut recorded = Vec::new();
+        let placed = place(
+            &self.ctx(),
+            carried,
+            from,
+            to,
+            &mut |r| {
+                recorded.push(r.clone());
+                Ok(())
+            },
+            &self.codex,
+        );
+        if let Ok(placed) = &placed {
+            assert_eq!(recorded, std::slice::from_ref(&placed.receipt));
+        }
+        placed
+    }
+
+    fn place(&self, carried: &Carried) -> Result<Placed, Error> {
+        self.place_from(carried, &origin(), &target())
+    }
+
+    fn unplace(&self, placed: &Placed) -> Result<(), Error> {
+        unplace(&self.ctx(), &placed.receipt, &self.codex)
+    }
+
+    fn read(&self, relative: &str) -> String {
+        std::fs::read_to_string(self.home.join(relative)).unwrap()
+    }
+
+    fn write(&self, relative: &str, text: &str) {
+        let path = self.home.join(relative);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    fn rollouts(&self) -> Vec<RelativePath> {
+        rollouts_of(&self.home, &HashSet::from([ID, BASE, OTHER])).unwrap()
+    }
+
+    fn journal(&self) -> bool {
+        self.state
+            .join("carry")
+            .read_dir()
+            .is_ok_and(|mut d| d.next().is_some())
+    }
+
+    fn stage(&self) -> PathBuf {
+        self.home.join(format!(".chord-place-{ID}"))
+    }
+}
+
+fn origin() -> Origin {
+    Origin {
+        project_root: "/Users/a/repo".into(),
+        folder: "/Users/a/repo".into(),
+        home: "/Users/a".into(),
+        platform: Platform::Macos,
+    }
+}
+
+fn target() -> Target {
+    Target {
+        project_root: "/work/repo".into(),
+        folder: "/work/repo".into(),
+        home: "/home/b".into(),
+        platform: Platform::Linux,
+    }
+}
+
+fn file(path: &str, text: &str) -> CarriedFile {
+    CarriedFile {
+        path: RelativePath::new(path).unwrap(),
+        bytes: text.into(),
+    }
+}
+
+fn carried(files: Vec<CarriedFile>) -> Carried {
+    Carried {
+        conversation: conversation_of(ID).unwrap(),
+        version: Version::new("0.174.0"),
+        files,
+    }
+}
+
+fn leaf_path() -> String {
+    format!("{DAY}/{}", name(ID, "10-00-00", None))
+}
+
+fn one(text: &str) -> Carried {
+    carried(vec![file(&leaf_path(), text)])
+}
+
+fn value(line: &str) -> Value {
+    serde_json::from_str(line).unwrap()
+}
+
+#[test]
+fn a_new_thread_is_placed_with_its_paths_rewritten_registered_and_unplaced() {
+    let machine = Machine::new();
+    let text = leaf_text("/Users/a/repo");
+    let placed = machine.place(&one(&text)).unwrap();
+    assert_eq!(placed.session, ID);
+    assert_eq!(placed.conversation, conversation_of(ID).unwrap());
+
+    let here = machine.read(&leaf_path());
+    // Only the paths changed: every other byte is as Codex wrote it.
+    assert_eq!(here.replace("/work/repo", "/Users/a/repo"), text);
+    let lines: Vec<Value> = here.lines().map(value).collect();
+    assert_eq!(lines[0]["payload"]["cwd"], "/work/repo");
+    assert_eq!(
+        lines[0]["payload"]["runtime_workspace_roots"][0],
+        "/work/repo"
+    );
+    assert_eq!(
+        lines[0]["payload"]["base_instructions"]["text"],
+        "You run in /Users/a/repo"
+    );
+    let settings = &lines[1]["payload"]["thread_settings"];
+    assert_eq!(settings["cwd"], "/work/repo");
+    assert_eq!(settings["runtime_workspace_roots"][0], "/work/repo");
+    assert_eq!(
+        settings["permission_profile"]["file_system"]["entries"][1]["path"]["path"],
+        "/work/repo/.git"
+    );
+    // The world as the model last saw it stays, for Codex to compare.
+    assert_eq!(
+        lines[2]["payload"]["state"]["environments"]["environments"]["local"]["cwd"],
+        "/Users/a/repo"
+    );
+    let turn = &lines[3]["payload"];
+    assert_eq!(turn["cwd"], "/work/repo");
+    assert_eq!(
+        turn["sandbox_policy"]["writable_roots"][0],
+        "/work/repo/out"
+    );
+    assert_eq!(
+        turn["file_system_sandbox_policy"]["entries"][0]["path"]["path"],
+        "/work/repo"
+    );
+    assert_eq!(
+        turn["permission_profile"]["file_system"]["entries"][0]["path"]["path"],
+        "/work/repo"
+    );
+    assert_eq!(lines[4]["payload"]["content"][0]["text"], "/Users/a/repo");
+    assert_eq!(lines[5]["payload"]["item"]["cwd"], "/work/repo");
+    assert_eq!(
+        lines[5]["payload"]["item"]["aggregated_output"],
+        "/Users/a/repo"
+    );
+    assert_eq!(lines[6]["payload"]["item"]["path"], "/work/repo/shot.png");
+    assert_eq!(
+        lines[7]["payload"]["action"]["working_directory"],
+        "/work/repo/src"
+    );
+
+    // Codex was asked to read it in, in the folder it resumes in.
+    assert_eq!(
+        machine.codex.calls.lock().unwrap()[..],
+        [(
+            "read".to_string(),
+            ID.to_string(),
+            Some(PathBuf::from("/work/repo"))
+        )]
+    );
+    assert_eq!(indexed(&machine.home).len(), 1);
+    assert!(machine.journal());
+    assert!(!machine.stage().exists());
+
+    machine.unplace(&placed).unwrap();
+    assert!(machine.rollouts().is_empty());
+    assert!(indexed(&machine.home).is_empty());
+    assert_eq!(machine.codex.asked(), ["read", "delete"]);
+    assert!(!machine.journal());
+    // Undoing again finds nothing to undo and asks Codex nothing.
+    machine.unplace(&placed).unwrap();
+    assert_eq!(machine.codex.asked(), ["read", "delete"]);
+}
+
+#[test]
+fn the_rollouts_its_history_starts_from_are_placed_byte_for_byte() {
+    let machine = Machine::new();
+    let leaf = format!("{DAY}/{}", name(ID, "11-00-00", Some(REVISION)));
+    let earlier = format!("{DAY}/{}", name(ID, "10-00-00", None));
+    let base = format!("archived_sessions/{}", name(BASE, "09-00-00", None));
+    let earlier_text =
+        first(ID, "/Users/a/repo", Some(BASE), "paginated") + &lines("/Users/a/repo");
+    let base_text = first(BASE, "/Users/a/repo", None, "paginated");
+    let leaf_text = first(ID, "/Users/a/repo", Some(ID), "paginated") + &lines("/Users/a/repo");
+    let placed = machine
+        .place(&carried(vec![
+            file(&earlier, &earlier_text),
+            file(&base, &base_text),
+            file(&leaf, &leaf_text),
+        ]))
+        .unwrap();
+    assert_eq!(machine.read(&earlier), earlier_text);
+    // An archived rollout goes where Codex keeps rollouts.
+    assert_eq!(
+        machine.read(&format!("{DAY}/{}", name(BASE, "09-00-00", None))),
+        base_text
+    );
+    assert!(!machine.home.join("archived_sessions").exists());
+    assert!(machine.read(&leaf).contains("\"cwd\":\"/work/repo\""));
+    // The newest rollout went in last, and is the one Codex indexed.
+    assert_eq!(
+        indexed(&machine.home)[0].1,
+        RelativePath::new(&leaf)
+            .unwrap()
+            .join_under(&machine.home)
+            .to_string_lossy()
+    );
+    let receipt = carry_files::checked::<Codex>(&placed.receipt).unwrap();
+    assert_eq!(receipt.files.last().unwrap().path().as_str(), leaf);
+    machine.unplace(&placed).unwrap();
+    assert!(machine.rollouts().is_empty());
+}
+
+#[test]
+fn carried_there_and_back_it_extends_the_rollout_it_came_from() {
+    // Machine a placed nothing: its rollout is its own. The conversation
+    // went to b, ran a turn there and came back.
+    let machine = Machine::new();
+    let prefix = leaf_text("/Users/a/repo");
+    machine.write(&leaf_path(), &prefix);
+    machine
+        .codex
+        .register(&machine.ctx(), ID, Path::new("/Users/a/repo"))
+        .unwrap();
+    let there =
+        on_b(&prefix) + "{\"type\":\"turn_context\",\"payload\":{\"cwd\":\"/work/repo\"}}\n";
+    let back = Origin {
+        project_root: "/work/repo".into(),
+        folder: "/work/repo".into(),
+        home: "/home/b".into(),
+        platform: Platform::Linux,
+    };
+    let home = Target {
+        project_root: "/Users/a/repo".into(),
+        folder: "/Users/a/repo".into(),
+        home: "/Users/a".into(),
+        platform: Platform::Macos,
+    };
+    let placed = machine.place_from(&one(&there), &back, &home).unwrap();
+    assert_eq!(
+        machine.read(&leaf_path()),
+        prefix.clone() + "{\"type\":\"turn_context\",\"payload\":{\"cwd\":\"/Users/a/repo\"}}\n"
+    );
+    assert!(matches!(
+        carry_files::checked::<Codex>(&placed.receipt)
+            .unwrap()
+            .files[..],
+        [Change::Appended { .. }]
+    ));
+    // Undone, the tail goes and the thread, which was here before, stays
+    // known to Codex.
+    machine.unplace(&placed).unwrap();
+    assert_eq!(machine.read(&leaf_path()), prefix);
+    assert_eq!(indexed(&machine.home).len(), 1);
+    assert_eq!(machine.codex.asked(), ["read", "read"]);
+}
+
+#[test]
+fn an_equal_newer_or_diverged_copy_here_is_refused_untouched() {
+    let machine = Machine::new();
+    let text = leaf_text("/Users/a/repo");
+    let here = on_b(&text);
+    machine.write(&leaf_path(), &here);
+    assert!(matches!(
+        machine.place(&one(&text)),
+        Err(Error::Conflict(_))
+    ));
+    machine.write(&leaf_path(), &(here.clone() + "{}\n"));
+    assert!(matches!(
+        machine.place(&one(&text)),
+        Err(Error::Conflict(_))
+    ));
+    machine.write(&leaf_path(), &here.replace("input_text", "other_text"));
+    assert!(matches!(
+        machine.place(&one(&text)),
+        Err(Error::Conflict(_))
+    ));
+    assert!(machine.codex.asked().is_empty());
+    assert!(!machine.journal());
+}
+
+#[test]
+fn a_part_here_it_lacks_an_archived_part_or_an_index_naming_another_file_is_refused() {
+    let text = leaf_text("/Users/a/repo");
+    // A revision of the thread made here.
+    let machine = Machine::new();
+    let revision = format!("{DAY}/{}", name(ID, "12-00-00", Some(REVISION)));
+    machine.write(&revision, &first(ID, "/work/repo", Some(ID), "paginated"));
+    let refused = machine.place(&one(&text)).unwrap_err();
+    assert!(refused.to_string().contains("lacks"), "{refused}");
+    assert!(!machine.home.join(leaf_path()).exists());
+
+    // The same rollout archived here.
+    let machine = Machine::new();
+    machine.write(
+        &format!("archived_sessions/{}", name(ID, "10-00-00", None)),
+        &text,
+    );
+    let refused = machine.place(&one(&text)).unwrap_err();
+    assert!(refused.to_string().contains("archived"), "{refused}");
+
+    // Codex's index keeps the thread in a file that is gone.
+    let machine = Machine::new();
+    let db = rusqlite::Connection::open(machine.home.join("state_5.sqlite")).unwrap();
+    db.execute_batch("CREATE TABLE threads (id TEXT, rollout_path TEXT)")
+        .unwrap();
+    db.execute(
+        "INSERT INTO threads VALUES (?1, '/gone/rollout.jsonl')",
+        [ID],
+    )
+    .unwrap();
+    drop(db);
+    let refused = machine.place(&one(&text)).unwrap_err();
+    assert!(refused.to_string().contains("another file"), "{refused}");
+    assert!(machine.rollouts().is_empty());
+    assert!(machine.codex.asked().is_empty());
+}
+
+#[test]
+fn a_history_codex_does_not_know_or_that_did_not_all_come_is_refused_before_writing() {
+    let machine = Machine::new();
+    let unknown = first(ID, "/Users/a/repo", None, "segmented");
+    assert!(matches!(
+        machine.place(&one(&unknown)),
+        Err(Error::Incompatible(_))
+    ));
+    let forked = first(ID, "/Users/a/repo", Some(BASE), "paginated");
+    assert!(matches!(
+        machine.place(&one(&forked)),
+        Err(Error::Incompatible(_))
+    ));
+    assert!(matches!(
+        machine.place(&one("not a rollout\n")),
+        Err(Error::Incompatible(_))
+    ));
+    assert!(!machine.home.join("sessions").exists());
+    assert!(!machine.journal());
+}
+
+#[test]
+fn paths_and_threads_that_are_not_the_conversation_s_are_refused() {
+    let machine = Machine::new();
+    let text = leaf_text("/Users/a/repo");
+    for files in [
+        vec![file(&leaf_path(), &text), file("auth.json", "{}")],
+        vec![file(&leaf_path(), &text), file("state_5.sqlite", "")],
+        vec![
+            file(&leaf_path(), &text),
+            file(
+                &format!("{DAY}/{}", name(OTHER, "10-00-00", None)),
+                &first(OTHER, "/Users/a/repo", None, "legacy"),
+            ),
+        ],
+        // A rollout under another date's folder.
+        vec![file(
+            &format!("sessions/2026/11/30/{}", name(ID, "10-00-00", None)),
+            &text,
+        )],
+        // A rollout named for the thread that says it is another.
+        vec![file(&leaf_path(), &first(OTHER, "/a", None, "legacy"))],
+        // The same rollout archived and not.
+        vec![
+            file(&leaf_path(), &text),
+            file(
+                &format!("archived_sessions/{}", name(ID, "10-00-00", None)),
+                &text,
+            ),
+        ],
+        // No rollout of the thread.
+        vec![file(
+            &format!("{DAY}/{}", name(BASE, "10-00-00", None)),
+            &first(BASE, "/a", None, "legacy"),
+        )],
+    ] {
+        assert!(machine.place(&carried(files)).is_err());
+    }
+    assert!(!machine.home.join("sessions").exists());
+    assert!(machine.codex.asked().is_empty());
+    let forged = Receipt::new(
+        1,
+        json!({
+            "conversation": {"version": 1, "data": {"id": ID}},
+            "files": [{"kind": "created", "path": "auth.json", "size": 1, "sha256": "0".repeat(64)}],
+        }),
+    );
+    assert!(unplace(&machine.ctx(), &forged, &machine.codex).is_err());
+}
+
+#[test]
+fn a_thread_codex_would_not_take_in_is_undone_whole() {
+    let mut machine = Machine::new();
+    machine.codex.fail = true;
+    let refused = machine
+        .place(&one(&leaf_text("/Users/a/repo")))
+        .unwrap_err();
+    assert!(refused.to_string().contains("did not take"), "{refused}");
+    assert!(machine.rollouts().is_empty());
+    assert!(indexed(&machine.home).is_empty());
+    assert_eq!(machine.codex.asked(), ["read", "delete"]);
+    assert!(!machine.journal());
+    assert!(!machine.stage().exists());
+}
+
+#[test]
+fn a_failed_record_leaves_nothing_behind() {
+    let machine = Machine::new();
+    let refused = place(
+        &machine.ctx(),
+        &one(&leaf_text("/Users/a/repo")),
+        &origin(),
+        &target(),
+        &mut |_| Err(Error::Io("disk full".into())),
+        &machine.codex,
+    );
+    assert!(refused.is_err());
+    assert!(machine.rollouts().is_empty());
+    assert!(!machine.journal());
+    assert!(!machine.stage().exists());
+    assert!(machine.codex.asked().is_empty());
+}
+
+#[test]
+fn a_resumed_thread_is_never_unplaced_or_forgotten() {
+    let machine = Machine::new();
+    let placed = machine.place(&one(&leaf_text("/Users/a/repo"))).unwrap();
+    machine.ctx().discard_receipt(&placed).unwrap();
+    machine.unplace(&placed).unwrap();
+    assert_eq!(machine.rollouts().len(), 1);
+    assert_eq!(indexed(&machine.home).len(), 1);
+    assert_eq!(machine.codex.asked(), ["read"]);
+}
+
+#[test]
+fn a_rollout_that_moved_on_since_placing_is_left_and_stays_known() {
+    let machine = Machine::new();
+    let placed = machine.place(&one(&leaf_text("/Users/a/repo"))).unwrap();
+    let mut grown = machine.read(&leaf_path());
+    grown.push_str("{}\n");
+    machine.write(&leaf_path(), &grown);
+    assert!(matches!(machine.unplace(&placed), Err(Error::Conflict(_))));
+    assert_eq!(machine.read(&leaf_path()), grown);
+    assert_eq!(indexed(&machine.home).len(), 1);
+    assert_eq!(machine.codex.asked(), ["read"]);
+}
+
+#[test]
+fn windows_paths_are_rewritten_with_this_machine_s_separators() {
+    let machine = Machine::new();
+    let from = Origin {
+        project_root: r"C:\Users\a\repo".into(),
+        folder: r"C:\Users\a\repo".into(),
+        home: r"C:\Users\a".into(),
+        platform: Platform::Windows,
+    };
+    let text = leaf_text(r"C:\Users\a\repo");
+    machine.place_from(&one(&text), &from, &target()).unwrap();
+    let lines: Vec<Value> = machine.read(&leaf_path()).lines().map(value).collect();
+    assert_eq!(lines[0]["payload"]["cwd"], "/work/repo");
+    assert_eq!(
+        lines[1]["payload"]["thread_settings"]["permission_profile"]["file_system"]["entries"][1]
+            ["path"]["path"],
+        "/work/repo/.git"
+    );
+    assert_eq!(
+        lines[7]["payload"]["action"]["working_directory"],
+        "/work/repo/src"
+    );
+
+    // And the other way, onto Windows.
+    let machine = Machine::new();
+    let onto = Target {
+        project_root: PathBuf::from(r"D:\work\repo"),
+        folder: PathBuf::from(r"D:\work\repo"),
+        home: PathBuf::from(r"D:\Users\b"),
+        platform: Platform::Windows,
+    };
+    machine
+        .place_from(&one(&leaf_text("/Users/a/repo")), &origin(), &onto)
+        .unwrap();
+    let lines: Vec<Value> = machine.read(&leaf_path()).lines().map(value).collect();
+    assert_eq!(lines[0]["payload"]["cwd"], r"D:\work\repo");
+    assert_eq!(
+        lines[3]["payload"]["sandbox_policy"]["writable_roots"][0],
+        r"D:\work\repo\out"
+    );
+}
+
+/// Answers each request with what it is given.
+struct Answers(Vec<(String, Value)>, Vec<Answer>);
+
+impl Ask for Answers {
+    fn ask(&mut self, method: &str, params: Value) -> Answer {
+        self.0.push((method.into(), params));
+        self.1.remove(0)
+    }
+}
+
+#[test]
+fn codex_is_asked_to_read_the_thread_without_its_turns_and_to_delete_it() {
+    let mut server = Answers(
+        Vec::new(),
+        vec![
+            Answer::Result(json!({"thread": {"id": ID}})),
+            Answer::Result(json!({"thread": {"id": OTHER}})),
+            Answer::Refused("no rollout found for thread id".into()),
+            Answer::Result(json!({})),
+            Answer::Gone("Codex ended before it answered".into()),
+        ],
+    );
+    read_in(&mut server, ID).unwrap();
+    assert!(read_in(&mut server, ID).is_err());
+    let refused = read_in(&mut server, ID).unwrap_err();
+    assert!(
+        refused.to_string().contains("no rollout found"),
+        "{refused}"
+    );
+    delete_in(&mut server, ID).unwrap();
+    assert!(delete_in(&mut server, ID).is_err());
+    assert_eq!(
+        server.0[0],
+        (
+            "thread/read".to_string(),
+            json!({"threadId": ID, "includeTurns": false})
+        )
+    );
+    assert_eq!(
+        server.0[3],
+        ("thread/delete".to_string(), json!({"threadId": ID}))
+    );
+}

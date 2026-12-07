@@ -38,10 +38,10 @@ impl Layout for Claude {
         Ok(Some(handle(conversation)?.2))
     }
 
-    fn stage(conversation: &Conversation) -> Result<(RelativePath, String), Error> {
+    fn stage(conversation: &Conversation) -> Result<(Option<RelativePath>, String), Error> {
         let (id, folder, _) = handle(conversation)?;
         Ok((
-            RelativePath::new(format!("projects/{folder}"))?,
+            Some(RelativePath::new(format!("projects/{folder}"))?),
             format!(".chord-place-{id}"),
         ))
     }

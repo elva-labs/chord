@@ -129,7 +129,7 @@ struct CachedVersion {
     version: Option<Version>,
 }
 
-fn cached_version(binary: &Path, ctx: &CarryCtx) -> Option<Version> {
+pub(crate) fn cached_version(binary: &Path, ctx: &CarryCtx) -> Option<Version> {
     use std::collections::BTreeMap;
     use std::sync::{Mutex, OnceLock};
     use std::time::{Duration, Instant};
