@@ -107,7 +107,7 @@ describe("the card's checks", () => {
     const shown = checkLines(
       checks(
         [
-          { kind: "runningThere", since: null, level: "warn", text: "Running on Mac mini now." },
+          { kind: "runningThere", since: null, level: "warn", text: "Running on Mac mini now.", id: "x" },
           {
             kind: "workGoes",
             into: "worktree",
@@ -116,10 +116,11 @@ describe("the card's checks", () => {
             reuse: { how: "create" },
             level: "warn",
             text: "Into a new worktree.",
+            id: "x",
           },
-          { kind: "noHarness", harness: "claude", level: "refuse", text: "Claude Code is not installed here." },
-          { kind: "noAccount", account: "work", level: "refuse", text: "The account work is not here." },
-          { kind: "leftOut", files: [], more: 0, level: "warn", text: "Left out." },
+          { kind: "noHarness", harness: "claude", level: "refuse", text: "Claude Code is not installed here.", id: "x" },
+          { kind: "noAccount", account: "work", level: "refuse", text: "The account work is not here.", id: "x" },
+          { kind: "leftOut", files: [], more: 0, level: "warn", text: "Left out.", id: "x" },
         ],
         {
           places: [
@@ -156,6 +157,7 @@ describe("the card's checks", () => {
           reuse: { how: "create" },
           level: "info",
           text: "Into this checkout.",
+          id: "x",
         },
       ]),
       "/u/sam/chord",
@@ -169,8 +171,8 @@ describe("the card's checks", () => {
     const at = (h: number, m: number) => new Date(2026, 11, 7, h, m).getTime();
     const strip = stripOf(
       checks([
-        { kind: "newerThere", since: at(14, 20), workAt: at(14, 12), level: "warn", text: "Newer." },
-        { kind: "runningThere", since: at(14, 31), level: "warn", text: "Running." },
+        { kind: "newerThere", since: at(14, 20), workAt: at(14, 12), level: "warn", text: "Newer.", id: "x" },
+        { kind: "runningThere", since: at(14, 31), level: "warn", text: "Running.", id: "x" },
       ]),
       "Mac mini",
       at(14, 12),
@@ -187,7 +189,7 @@ describe("the card's checks", () => {
   it("says a machine cut off mid-turn from the times the checks give", () => {
     const at = (h: number, m: number) => new Date(2026, 11, 7, h, m).getTime();
     const strip = stripOf(
-      checks([{ kind: "cutOff", at: at(14, 20), workAt: at(14, 12), level: "warn", text: "Cut off." }]),
+      checks([{ kind: "cutOff", at: at(14, 20), workAt: at(14, 12), level: "warn", text: "Cut off.", id: "x" }]),
       "Mac mini",
     );
     expect(strip).toEqual({
@@ -199,7 +201,7 @@ describe("the card's checks", () => {
 
   it("names the branch this checkout's changes go to on its line", () => {
     const shown = checkLines(
-      checks([{ kind: "keepsChanges", name: "chord/kept/main-studio-20261207-1412", level: "info", text: "Kept." }]),
+      checks([{ kind: "keepsChanges", name: "chord/kept/main-studio-20261207-1412", level: "info", text: "Kept.", id: "x" }]),
       "/u/sam/chord",
       false,
     );

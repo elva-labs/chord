@@ -18,8 +18,10 @@
  * restarts and lists it by itself, so the card shows it again whatever
  * the account says of the session now, or with no account at all.
  *
- * A warning on the card can be followed: the user is told when the turn
- * there stops, or when the newer work there reaches the account.
+ * A warning on the card can be followed: the user is told when the account
+ * says the turn there is over, or when it holds a snapshot of the work
+ * there newer than the one the warning was about. A session the account
+ * stops listing for a while keeps its watch.
  */
 import { untrack } from "svelte";
 import { formatBytes } from "$lib/accountStorage.svelte";
@@ -38,7 +40,7 @@ import {
   type ContinueWaitingRun,
   type ElsewhereSession,
 } from "$lib/core";
-import { agoWords, clock, closeElsewhere, showElsewhere, workAsOf } from "$lib/elsewhere.svelte";
+import { agoWords, carriedAt, clock, closeElsewhere, showElsewhere } from "$lib/elsewhere.svelte";
 import { harnessName } from "$lib/harness.svelte";
 import { CONTINUED_HEAD } from "$lib/instructions";
 import { tell } from "$lib/notify.svelte";
@@ -74,7 +76,8 @@ export type Run =
 
 /** A warning the user asked to be told the end of: the turn there
     stopping, or the newer work there reaching the account, which counts
-    once the work in the account is newer than `from`. */
+    once the account holds a snapshot newer than `from`, the snapshot it
+    held when the watch began. */
 export interface Watch {
   kind: "stops" | "arrives";
   from: number | null;
@@ -100,9 +103,10 @@ export const continuing = $state({
 /** The number of the latest read of the checks, by token. */
 const reads: Record<string, number> = {};
 
-/** Runs whose request has gone to the core, by token: a cancel before it
-    goes stops the run in the window alone. */
-const invoked = new Set<string>();
+/** The attempt of each run whose request has gone to the core, by token: a
+    cancel names it, and a cancel before it goes stops the run in the
+    window alone. */
+const invoked = new Map<string, string>();
 
 /** The number of the latest listing of the waiting runs; an action on one
     moves it, so a listing read before the action does not count. */
@@ -197,14 +201,17 @@ export async function continueHere(token: string, project: string, title: string
       void readChecks(token);
       return null;
     }
-    invoked.add(token);
-    const outcome = await core().accountContinue({
-      token,
-      folders: folders(),
-      into,
-      account: null,
-      warned: checks.warned,
-    });
+    invoked.set(token, crypto.randomUUID());
+    const outcome = await core().accountContinue(
+      {
+        token,
+        folders: folders(),
+        into,
+        account: null,
+        warnings: checks.lines.filter((line) => line.level === "warn").map((line) => line.id),
+      },
+      invoked.get(token)!,
+    );
     return settle(token, project, title, outcome, { backOn, into });
   } catch (error) {
     continuing.runs[token] = { phase: "ended", title: "It could not continue here.", detail: words(error) };
@@ -222,7 +229,8 @@ export function cancelContinuing(token: string) {
   const run = continuing.runs[token];
   if (run?.phase !== "running" || run.cancelling) return;
   run.cancelling = true;
-  if (invoked.has(token)) void core().accountContinueCancel(token);
+  const attempt = invoked.get(token);
+  if (attempt !== undefined) void core().accountContinueCancel(attempt);
 }
 
 /** What became of what a run did, as the card says it. */
@@ -257,6 +265,7 @@ function settle(
       delete continuing.runs[token];
       delete continuing.checks[token];
       delete continuing.into[token];
+      delete continuing.watching[token];
       closeElsewhere();
       return session;
     }
@@ -329,7 +338,7 @@ function resume(project: string, title: string | null, continued: Continued): Se
 /** Claims the home again for the run of `token` that waits. */
 export async function claimAgain(token: string, project: string, title: string | null): Promise<Session | null> {
   const run = continuing.runs[token];
-  if (run?.phase !== "unsure" || run.acting !== null || !run.whole) return null;
+  if (run?.phase !== "unsure" || run.acting !== null || !run.whole || run.onlyForget) return null;
   run.acting = "claim";
   listing += 1;
   const at = atOf(run);
@@ -428,17 +437,22 @@ export async function refreshWaiting(): Promise<void> {
     the ask back. */
 export function toggleWatch(one: ElsewhereSession, kind: Watch["kind"]) {
   if (continuing.watching[one.token]?.kind === kind) delete continuing.watching[one.token];
-  else continuing.watching[one.token] = { kind, from: workAsOf(one) };
+  else continuing.watching[one.token] = { kind, from: carriedAt(one) };
 }
 
 /** Whether what a watch waits for has come, for the session as the account
-    lists it now, or gone from the list. */
+    lists it now. One the account does not list now has not: the watch
+    waits for it to be listed again. A turn has stopped once the account
+    says it is idle; a turn cut off has not. Newer work has reached the
+    account once it holds a snapshot newer than the watched one, taken no
+    earlier than the first change it knows of there. */
 export function watchEnded(watch: Watch, now: ElsewhereSession | undefined): boolean {
-  if (now === undefined) return true;
-  if (watch.kind === "stops") return now.turn !== "running";
-  const at = workAsOf(now);
-  const newer = at !== null && (watch.from === null || at > watch.from);
-  return newer || ((now.workSince ?? null) === null && now.turn !== "cutOff");
+  if (now === undefined) return false;
+  if (watch.kind === "stops") return now.turn === "idle";
+  const at = carriedAt(now);
+  if (at === null || (watch.from !== null && at <= watch.from)) return false;
+  const since = now.workSince ?? null;
+  return since === null || at >= since;
 }
 
 /** What the user is told when a watch ends. */
@@ -464,10 +478,9 @@ export function followContinuing(): () => void {
       const listed = chordAccount.overview.elsewhere ?? [];
       for (const [token, watch] of Object.entries(continuing.watching)) {
         const now = listed.find((one) => one.token === token);
-        if (!watchEnded(watch, now)) continue;
+        if (now === undefined || !watchEnded(watch, now)) continue;
         untrack(() => {
           delete continuing.watching[token];
-          if (now === undefined) return;
           const said = watchWords(watch, now);
           tell(JSON.stringify(["continue-watch", token]), said.title, said.body, () => showElsewhere(token));
         });

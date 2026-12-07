@@ -2598,6 +2598,9 @@ export type ContinueNotCarried = "tooLarge" | "heldBack" | "removed" | "none";
 export type ContinueCheckLine = ContinueCheck & {
   level: "info" | "warn" | "refuse";
   text: string;
+  /** The check and what it says, as one identity: a warning that changes
+      has another. */
+  id: string;
 };
 
 /** One place the work can go, as read now. */
@@ -2689,9 +2692,9 @@ export interface ContinueChoice {
   /** Another harness account to continue under, by the name the user
       gave it. */
   account: string | null;
-  /** The card showed a warning and the user went on anyway; a warning not
-      shown refuses. */
-  warned: boolean;
+  /** The ids of the warnings the card showed and the user went on past;
+      a warning standing now that is not among them refuses. */
+  warnings: string[];
 }
 
 export type ContinueStep = "conversation" | "commits" | "files" | "placing" | "home";
@@ -3699,10 +3702,12 @@ export interface Core {
   ): Promise<ContinueChecks>;
   /** Continues another machine's session here, telling each step on
       `onAccountContinueProgress`. A step that fails or is cancelled
-      undoes what it did. */
-  accountContinue(choice: ContinueChoice): Promise<ContinueOutcome>;
-  /** Cancels continuing the session `token` before its next step. */
-  accountContinueCancel(token: string): Promise<void>;
+      undoes what it did. `attempt` names this press of Continue, and a
+      cancel names it back. */
+  accountContinue(choice: ContinueChoice, attempt: string): Promise<ContinueOutcome>;
+  /** Cancels the run of continuing `attempt` names before its next step,
+      or before it begins when its request has not reached the core. */
+  accountContinueCancel(attempt: string): Promise<void>;
   onAccountContinueProgress(handler: (progress: ContinueProgress) => void): Promise<() => void>;
   /** Claims the home again for the session `token`, whose claim could not
       be read; undoes what continuing did when another machine has it. */
@@ -4405,8 +4410,8 @@ const tauriCore: Core = {
   accountElsewhereBriefing: (token) => invoke<string>("account_elsewhere_briefing", { token }),
   accountContinueChecks: (token, folders, into, account) =>
     invoke<ContinueChecks>("account_continue_checks", { token, folders, into, account }),
-  accountContinue: (choice) => invoke<ContinueOutcome>("account_continue", { choice }),
-  accountContinueCancel: (token) => invoke<void>("account_continue_cancel", { token }),
+  accountContinue: (choice, attempt) => invoke<ContinueOutcome>("account_continue", { choice, attempt }),
+  accountContinueCancel: (attempt) => invoke<void>("account_continue_cancel", { attempt }),
   async onAccountContinueProgress(handler) {
     return listen<ContinueProgress>("account_continue_progress", (event) => handler(event.payload));
   },

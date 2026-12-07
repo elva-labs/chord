@@ -1,3 +1,4 @@
+import { flushSync } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   ContinueChecks,
@@ -14,15 +15,26 @@ import {
   checksReady,
   continueHere,
   continuing,
+  keepAsItIs,
   readChecks,
   refreshWaiting,
   switchPlace,
   undoContinuing,
+  followContinuing,
+  toggleWatch,
+  watchEnded,
+  type Watch,
 } from "$lib/continuing.svelte";
+import { chordAccount } from "$lib/chordAccount.svelte";
+import type { ElsewhereSession } from "$lib/core";
 import { lineFor, rereadLines } from "$lib/continuedLines";
 import { reset as resetSessions } from "$lib/sessions.svelte";
 
 vi.mock("$lib/persist", () => ({ persist: () => {} }));
+const told = vi.hoisted(() => [] as { title: string; body: string }[]);
+vi.mock("$lib/notify.svelte", () => ({
+  tell: (_name: string, title: string, body: string) => told.push({ title, body }),
+}));
 
 const PROJECT = "/u/sam/chord";
 
@@ -46,9 +58,10 @@ function deferred<T>(): Deferred<T> {
 const fake = {
   checks: [] as { into: string | null; answer: Deferred<ContinueChecks> }[],
   listens: [] as Deferred<() => void>[],
-  runs: [] as { choice: ContinueChoice; answer: Deferred<ContinueOutcome> }[],
+  runs: [] as { choice: ContinueChoice; attempt: string; answer: Deferred<ContinueOutcome> }[],
   cancels: [] as string[],
   undos: [] as Deferred<ContinueUndone>[],
+  forgets: [] as string[],
   listings: [] as Deferred<ContinueWaitingRun[]>[],
   progress: null as ((progress: ContinueProgress) => void) | null,
 };
@@ -137,6 +150,7 @@ beforeEach(() => {
   fake.runs = [];
   fake.cancels = [];
   fake.undos = [];
+  fake.forgets = [];
   fake.listings = [];
   fake.progress = null;
   for (const key of Object.keys(continuing.runs)) delete continuing.runs[key];
@@ -160,13 +174,16 @@ beforeEach(() => {
       fake.listens.push(answer);
       return answer.promise;
     },
-    accountContinue: (choice: ContinueChoice) => {
+    accountContinue: (choice: ContinueChoice, attempt: string) => {
       const answer = deferred<ContinueOutcome>();
-      fake.runs.push({ choice, answer });
+      fake.runs.push({ choice, attempt, answer });
       return answer.promise;
     },
-    accountContinueCancel: async (token: string) => {
-      fake.cancels.push(token);
+    accountContinueCancel: async (attempt: string) => {
+      fake.cancels.push(attempt);
+    },
+    accountContinueForget: async (token: string) => {
+      fake.forgets.push(token);
     },
     accountContinueUndo: () => {
       const answer = deferred<ContinueUndone>();
@@ -231,15 +248,23 @@ describe("reading the checks", () => {
 });
 
 describe("a run of continuing", () => {
-  it("sends where the shown checks put the work and whether their warning was seen", async () => {
-    await shown({ into: "worktree", warned: true });
+  it("sends where the shown checks put the work and the warnings it showed", async () => {
+    await shown({
+      into: "worktree",
+      warned: true,
+      lines: [
+        { kind: "version", from: "1.0.0", here: "1.1.0", level: "warn", text: "It ran on 1.0.0.", id: "version:1.0.0" },
+        { kind: "runningThere", since: 5, level: "warn", text: "A turn is running there.", id: "runningThere:5" },
+        { kind: "noProject", level: "info", text: "Info.", id: "info" } as never,
+      ],
+    });
     continuing.into.t1 = "worktree";
     const going = continueHere("t1", PROJECT, null);
     fake.listens[0].resolve(() => {});
     await flush();
     expect(fake.runs[0].choice).toMatchObject({
       into: "worktree",
-      warned: true,
+      warnings: ["version:1.0.0", "runningThere:5"],
       account: null,
     });
     fake.runs[0].answer.resolve({
@@ -271,7 +296,7 @@ describe("a run of continuing", () => {
     fake.listens[0].resolve(() => {});
     await flush();
     cancelContinuing("t1");
-    expect(fake.cancels).toEqual(["t1"]);
+    expect(fake.cancels).toEqual([fake.runs[0].attempt]);
     fake.runs[0].answer.resolve({
       outcome: "cancelled",
       step: "commits",
@@ -282,6 +307,25 @@ describe("a run of continuing", () => {
       phase: "ended",
       title: "Cancelled.",
     });
+  });
+
+  it("cancels only its own attempt, and a later run goes under a new one", async () => {
+    await shown();
+    const first = continueHere("t1", PROJECT, null);
+    fake.listens[0].resolve(() => {});
+    await flush();
+    cancelContinuing("t1");
+    fake.runs[0].answer.resolve({ outcome: "cancelled", step: "commits", left: null });
+    await first;
+    await shown();
+    const second = continueHere("t1", PROJECT, null);
+    fake.listens[1].resolve(() => {});
+    await flush();
+    expect(fake.runs[1].attempt).not.toBe(fake.runs[0].attempt);
+    cancelContinuing("t1");
+    expect(fake.cancels).toEqual([fake.runs[0].attempt, fake.runs[1].attempt]);
+    fake.runs[1].answer.resolve({ outcome: "cancelled", step: "commits", left: null });
+    await second;
   });
 
   it("ends without running when its progress cannot be heard", async () => {
@@ -432,6 +476,29 @@ describe("a run that waits on the user", () => {
     });
   });
 
+  it("offers only letting go once the core refused an undo before it changed anything", async () => {
+    const seed = refreshWaiting();
+    fake.listings[0].resolve([waitingRun()]);
+    await seed;
+    const undoing = undoContinuing("t1");
+    const refused = "The checkout has staged changes since; look it over, then let it go.";
+    fake.undos[0].resolve({ left: refused, worktree: false, backOn: "main" });
+    await undoing;
+    // The core lists it as only to be let go, and that is what shows.
+    fake.listings[1].resolve([
+      { ...waitingRun(), waiting: { ...WAITING, whole: false, onlyForget: true, reason: refused } },
+    ]);
+    await flush();
+    expect(continuing.runs.t1).toMatchObject({ phase: "unsure", onlyForget: true, whole: false, reason: refused });
+    // Undo is not offered; letting go is, and clears it.
+    await undoContinuing("t1");
+    expect(fake.undos).toHaveLength(1);
+    const letting = keepAsItIs("t1");
+    await letting;
+    expect(fake.forgets).toEqual(["t1"]);
+    expect(continuing.runs.t1).toMatchObject({ phase: "ended", title: "Kept as it is." });
+  });
+
   it("refuses to continue again while a run waits", async () => {
     const seed = refreshWaiting();
     fake.listings[0].resolve([waitingRun()]);
@@ -439,5 +506,71 @@ describe("a run that waits on the user", () => {
     await shown();
     expect(await continueHere("t1", PROJECT, null)).toBeNull();
     expect(fake.listens).toHaveLength(0);
+  });
+});
+
+describe("a watch on a warning", () => {
+  const one = (fields: Partial<ElsewhereSession> = {}): ElsewhereSession =>
+    ({
+      token: "t1",
+      project: "p",
+      title: "Storage meter",
+      machineId: "d2",
+      machine: "Mac mini",
+      turn: "running",
+      turnAt: 1,
+      workAt: 100,
+      workSince: 150,
+      snapshot: { stream: "s", at: 120, size: 1, tooLarge: false },
+      ...fields,
+    }) as unknown as ElsewhereSession;
+
+  it("ends for a turn once the account says it is idle, not once it is cut off", () => {
+    const watch: Watch = { kind: "stops", from: null };
+    expect(watchEnded(watch, one({ turn: "running" }))).toBe(false);
+    expect(watchEnded(watch, one({ turn: "cutOff" }))).toBe(false);
+    expect(watchEnded(watch, one({ turn: "idle" }))).toBe(true);
+  });
+
+  it("ends for newer work only on a snapshot newer than the watched one that covers the changes", () => {
+    const watch: Watch = { kind: "arrives", from: 120 };
+    // Newer status with no newer snapshot that carries does not count.
+    expect(watchEnded(watch, one({ workAt: 400, workSince: null }))).toBe(false);
+    expect(watchEnded(watch, one({ workSince: null, snapshot: { stream: null, at: 400, size: 1, tooLarge: false } as never }))).toBe(false);
+    expect(watchEnded(watch, one({ workSince: null, snapshot: { stream: "s", at: 400, size: 1, tooLarge: true } as never }))).toBe(false);
+    expect(watchEnded(watch, one({ workSince: null, snapshot: { stream: "s", at: 400, size: 1, tooLarge: false } as never, snapshotRemoved: true }))).toBe(false);
+    // A newer snapshot from before the first change still pending does not.
+    expect(watchEnded(watch, one({ workSince: 500, snapshot: { stream: "s", at: 400, size: 1, tooLarge: false } as never }))).toBe(false);
+    expect(watchEnded(watch, one({ workSince: 300, snapshot: { stream: "s", at: 400, size: 1, tooLarge: false } as never }))).toBe(true);
+    expect(watchEnded(watch, one({ workSince: null, snapshot: { stream: "s", at: 400, size: 1, tooLarge: false } as never }))).toBe(true);
+  });
+
+  it("tells the user once for each watch that ends, and nothing while the session is cut off or unlisted", () => {
+    for (const key of Object.keys(continuing.watching)) delete continuing.watching[key];
+    told.length = 0;
+    const listed = (...elsewhere: ElsewhereSession[]) => {
+      chordAccount.overview = { ...chordAccount.overview, elsewhere };
+      flushSync();
+    };
+    listed(one(), one({ token: "t2", title: "Meter tests" }));
+    const stop = followContinuing();
+    toggleWatch(one(), "stops");
+    toggleWatch(one({ token: "t2", title: "Meter tests" }), "arrives");
+    flushSync();
+    listed(one({ turn: "cutOff" }), one({ token: "t2", title: "Meter tests", workAt: 900, workSince: null }));
+    listed();
+    expect(told).toEqual([]);
+    listed(one({ turn: "idle" }), one({ token: "t2", title: "Meter tests" }));
+    expect(told).toEqual([{ title: "Storage meter", body: "Its turn on Mac mini stopped. It can be continued here." }]);
+    listed(one({ turn: "idle" }), one({ token: "t2", title: "Meter tests", workSince: null, snapshot: { stream: "s", at: 400, size: 1, tooLarge: false } as never }));
+    expect(told.at(-1)).toEqual({ title: "Meter tests", body: "Its newer work from Mac mini reached the account." });
+    expect(told).toHaveLength(2);
+    expect(continuing.watching).toEqual({});
+    stop();
+  });
+
+  it("waits through a gap in the listing", () => {
+    expect(watchEnded({ kind: "stops", from: null }, undefined)).toBe(false);
+    expect(watchEnded({ kind: "arrives", from: null }, undefined)).toBe(false);
   });
 });

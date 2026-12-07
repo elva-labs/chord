@@ -127,9 +127,9 @@
   });
 
   // What the checks are read from: the session as the account lists it,
-  // the harnesses and accounts here, and the projects open with their
-  // branches. They are read again as any of it changes, while no run is
-  // under way or waiting.
+  // the harnesses here, the accounts with their directories, and the
+  // projects open with their branches. They are read again as any of it
+  // changes, while no run is under way or waiting.
   let inputs = $derived(
     JSON.stringify([
       token,
@@ -141,7 +141,7 @@
       session.snapshot?.stream ?? null,
       session.snapshotRemoved ?? false,
       installed(),
-      Object.keys(accounts.list),
+      Object.entries(accounts.list),
       workspace.open.map((one) => [one.path, one.branch ?? null]),
     ]),
   );

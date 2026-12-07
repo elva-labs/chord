@@ -1089,7 +1089,7 @@ export async function installFakeCore(
       (window as unknown as Record<string, unknown>).__finishDelete = () => finishDelete?.();
       let exportProgress: ((progress: unknown) => void) | null = null;
       let continueProgress: ((progress: unknown) => void) | null = null;
-      // Tokens cancelled before their run was asked for.
+      // Attempts cancelled before their run was asked for.
       const continueCancelledAhead = new Set<string>();
       // The runs that wait on the user, kept in the session's storage so a
       // reload reads them back as the core reads its state folder.
@@ -2989,15 +2989,15 @@ export async function installFakeCore(
           if (!checks) throw new Error("That session is not on another machine");
           return checks;
         },
-        accountContinue: async (choice: { token: string }) => {
-          accountCalls.push(["continue", choice]);
+        accountContinue: async (choice: { token: string }, attempt: string) => {
+          accountCalls.push(["continue", choice, attempt]);
           const w = window as unknown as {
             __continueOutcome?: Record<string, unknown>;
             __continueProgress?: Array<Record<string, unknown>>;
           };
           // A cancel that came before the run is honoured at once, as the
           // app holds it.
-          if (continueCancelledAhead.delete(choice.token))
+          if (continueCancelledAhead.delete(attempt))
             return { outcome: "cancelled", step: "conversation", left: null };
           for (const progress of w.__continueProgress ?? []) continueProgress?.({ token: choice.token, ...progress });
           // A test holds the run here to see it under way, and lets it go.
@@ -3016,10 +3016,10 @@ export async function installFakeCore(
           }
           return outcome;
         },
-        accountContinueCancel: async (token: string) => {
-          accountCalls.push(["continueCancel", token]);
-          if (!accountCalls.some((call) => call[0] === "continue" && (call[1] as { token: string }).token === token))
-            continueCancelledAhead.add(token);
+        accountContinueCancel: async (attempt: string) => {
+          accountCalls.push(["continueCancel", attempt]);
+          if (!accountCalls.some((call) => call[0] === "continue" && call[2] === attempt))
+            continueCancelledAhead.add(attempt);
         },
         onAccountContinueProgress: async (handler: (progress: unknown) => void) => {
           // A test holds the listening in `__continueListenHold`, or has it
@@ -3052,7 +3052,13 @@ export async function installFakeCore(
         },
         accountContinueUndo: async (token: string) => {
           accountCalls.push(["continueUndo", token]);
-          const w = window as unknown as { __continueUndo?: Record<string, Record<string, unknown>> };
+          // An undo that stops leaves the run waiting as
+          // `__continueUndoWaiting` says, by token: a partial undo by
+          // default, or one the core refused before it changed anything.
+          const w = window as unknown as {
+            __continueUndo?: Record<string, Record<string, unknown>>;
+            __continueUndoWaiting?: Record<string, Record<string, unknown>>;
+          };
           const was = continueWaiting().find((one) => one.token === token)?.waiting as
             | { worktree?: boolean; backOn?: string | null }
             | undefined;
@@ -3065,7 +3071,9 @@ export async function installFakeCore(
           else
             setContinueWaiting(
               continueWaiting().map((one) =>
-                one.token === token ? { ...one, waiting: { ...(one.waiting as object), whole: false } } : one,
+                one.token === token
+                  ? { ...one, waiting: { ...(one.waiting as object), whole: false, ...w.__continueUndoWaiting?.[token] } }
+                  : one,
               ),
             );
           return undone;

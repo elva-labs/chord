@@ -87,14 +87,37 @@ export function elsewhereFor(path: string): ElsewhereSession[] {
       ? []
       : (overview.elsewhere ?? []).filter((one) => one.project === record.id && !here.has(one.token));
   const waiting = continuing.waiting
-    .filter((run) => run.project !== null && samePath(run.project, path) && !listed.some((one) => one.token === run.token))
+    .filter((run) => waitsUnder(run) === path && !listed.some((one) => one.token === run.token))
     .map((run) => waitingRow(run, record?.id ?? ""));
   return [...listed, ...waiting];
 }
 
+/** The open project a run that waits is shown under: its own project, or
+    for one whose project could not be read the project its checkout is
+    in. A run that only asks to be let go and has no such project is shown
+    under the first open project, so it is always within reach. */
+function waitsUnder(run: ContinueWaitingRun): string | null {
+  const open = workspace.open.map((project) => project.path);
+  if (run.project !== null) {
+    const own = open.find((path) => samePath(run.project!, path));
+    if (own !== undefined || !run.waiting.onlyForget) return own ?? null;
+  }
+  const checkout = run.waiting.checkout;
+  const holds = checkout === "" ? undefined : open.find((path) => samePath(checkout, path) || within(checkout, path));
+  if (holds !== undefined) return holds;
+  return run.waiting.onlyForget ? (open[0] ?? null) : null;
+}
+
+const bare = (path: string) => path.replace(/[\\/]+$/, "");
+
 function samePath(a: string, b: string): boolean {
-  const bare = (path: string) => path.replace(/[\\/]+$/, "");
   return bare(a) === bare(b);
+}
+
+/** Whether `path` lies inside the folder `folder`. */
+function within(path: string, folder: string): boolean {
+  const base = bare(folder);
+  return path.startsWith(`${base}/`) || path.startsWith(`${base}\\`);
 }
 
 /** A run of continuing that waits on the user, as a row of the session it
@@ -317,9 +340,14 @@ export function workLines(work: WorkState): WorkLine[] {
 /** When the work shown on the card was captured: the snapshot's time when
     a copy is in the account, otherwise when git status was last read. */
 export function workAsOf(one: ElsewhereSession): number | null {
+  return carriedAt(one) ?? one.workAt;
+}
+
+/** When the work snapshot the account holds for `one` was taken, when it
+    holds one that carries. */
+export function carriedAt(one: ElsewhereSession): number | null {
   const snap = one.snapshot ?? null;
-  if (snap !== null && !snap.tooLarge && snap.stream != null && one.snapshotRemoved !== true) return snap.at;
-  return one.workAt;
+  return snap !== null && !snap.tooLarge && snap.stream != null && one.snapshotRemoved !== true ? snap.at : null;
 }
 
 /** Tooltip for the "Newer work is still on <machine>" warning strip. */

@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { installFakeCore } from "./fake";
+import { installFakeCore, SETTINGS_FILE } from "./fake";
 
 // Continuing another machine's session here, from its card: the checks as
 // lines with their ways out, Continue here running its steps in the
@@ -181,7 +181,7 @@ test("the checks show as lines, and the switch sends the work to a new worktree"
   await card.getByTestId("continue-here").click();
   await expect
     .poll(async () => (await accountCalls(page)).find((call) => call[0] === "continue")?.[1])
-    .toMatchObject({ token: "away-1", into: "worktree", warned: false });
+    .toMatchObject({ token: "away-1", into: "worktree", warnings: [] });
 });
 
 test("a warning reads Continue anyway, and a refusal turns the button off with its way out", async ({ page }) => {
@@ -191,17 +191,30 @@ test("a warning reads Continue anyway, and a refusal turns the button off with i
         warned: true,
         lines: [
           ...checks().lines,
-          { kind: "version", from: "1.0.0-beta.17", here: "1.0.0-beta.18", level: "warn", text: "It ran on another version." },
+          {
+            kind: "version",
+            from: "1.0.0-beta.17",
+            here: "1.0.0-beta.18",
+            level: "warn",
+            text: "It ran on another version.",
+            id: "version:1.0.0-beta.17",
+          },
         ],
       }),
     },
+    __continueOutcome: { "away-1": { outcome: "cancelled", step: "conversation", left: null } },
   });
   const card = page.getByTestId("elsewhere-card");
   await expect(card.getByTestId("continue-here")).toHaveText("Continue anyway");
   await expect(card.locator("[data-testid='continue-check'][data-level='warn']")).toContainText(
     "It ran on version 1.0.0-beta.17",
   );
-
+  // Going on sends the warnings the card showed, so one that comes up
+  // after refuses.
+  await card.getByTestId("continue-here").click();
+  await expect
+    .poll(async () => (await accountCalls(page)).find((call) => call[0] === "continue")?.[1])
+    .toMatchObject({ warnings: ["version:1.0.0-beta.17"] });
 });
 
 test("a refusal turns the button off and offers its way out", async ({ page }) => {
@@ -247,7 +260,10 @@ test("continuing shows its steps with Cancel, and a cancel says what was undone"
   );
   await expect(card.locator("[data-testid='continue-step'][data-step='commits']")).toContainText("Fetching from origin");
   await card.getByTestId("continue-cancel").click();
-  await expect.poll(() => accountCalls(page)).toContainEqual(["continueCancel", "away-1"]);
+  // The cancel names the attempt it stops.
+  const attempt = (await accountCalls(page)).find((call) => call[0] === "continue")?.[2];
+  expect(typeof attempt).toBe("string");
+  await expect.poll(() => accountCalls(page)).toContainEqual(["continueCancel", attempt]);
   await page.evaluate(() => (window as unknown as { __continueLetGo: () => void }).__continueLetGo());
 
   await expect(card.getByTestId("continue-steps")).toHaveCount(0);
@@ -339,6 +355,31 @@ test("unsure, an undo that stops partway offers to undo again or keep it as it i
   await expect(card.getByTestId("continue-ended")).toContainText("chord-kept-1");
 });
 
+test("unsure, an undo the core refuses before it changed anything offers only to let it go", async ({ page }) => {
+  const refused = "The checkout has staged changes since continuing laid the work. Look it over, then let it go.";
+  await open(page, {
+    __continueOutcome: {
+      "away-1": { outcome: "unsure", reason: "offline", checkout: CHORD, kept: null, whole: true, onlyForget: false, worktree: false, backOn: "main" },
+    },
+    __continueUndo: { "away-1": { left: refused, worktree: false, backOn: "main" } },
+    __continueUndoWaiting: { "away-1": { onlyForget: true, reason: refused } },
+  });
+  const card = page.getByTestId("elsewhere-card");
+  await card.getByTestId("continue-here").click();
+  await card.getByTestId("continue-undo").click();
+  await expect(card.getByTestId("continue-unsure-text")).toContainText(refused);
+  await expect(card.getByTestId("continue-claim")).toHaveCount(0);
+  await expect(card.getByTestId("continue-undo")).toHaveCount(0);
+  await expect(card.getByTestId("continue-keep")).toHaveText("Let it go");
+
+  await card.getByTestId("continue-keep").click();
+  await expect.poll(() => accountCalls(page)).toContainEqual(["continueForget", "away-1"]);
+  await expect(card.getByTestId("continue-ended")).toContainText("Kept as it is.");
+  await expect
+    .poll(() => page.evaluate(() => JSON.parse(sessionStorage.getItem("fake.continueWaiting") ?? "[]").length))
+    .toBe(0);
+});
+
 test("a run left unsure waits on its row after a restart, with no account", async ({ page }) => {
   await open(page, {
     __continueOutcome: {
@@ -392,6 +433,52 @@ test("a run whose record could not be read back offers only to let it go", async
   await expect.poll(() => accountCalls(page)).toContainEqual(["continueForget", "away-1"]);
 });
 
+test("a record with no readable project still has a row, with no account, to let it go from", async ({ page }) => {
+  await installFakeCore(page, {
+    open: [CHORD],
+    settings: { integrated: ["claude-code"] },
+    projectIdentities: { [CHORD]: { identity: IDENTITY } },
+  });
+  await page.goto("/");
+  await expect(page.getByTestId("status-bar")).toBeVisible();
+  await page.evaluate(() =>
+    sessionStorage.setItem(
+      "fake.continueWaiting",
+      JSON.stringify([
+        {
+          token: "broken-1",
+          project: null,
+          title: null,
+          harness: null,
+          harnessAccount: null,
+          machineId: null,
+          machine: null,
+          waiting: {
+            reason: "What continuing it here did could not be read back from the state folder (missing field `project`). Undo is off: look over /elsewhere/checkout by hand, then let it go.",
+            checkout: "/elsewhere/checkout",
+            kept: null,
+            whole: false,
+            onlyForget: true,
+            worktree: false,
+            backOn: null,
+          },
+        },
+      ]),
+    ),
+  );
+  await page.reload();
+  await expect(page.getByTestId("status-bar")).toBeVisible();
+  const row = page.getByTestId("elsewhere-row");
+  await expect(row).toHaveCount(1);
+  await expect(row).toContainText("Continuing waits on you");
+  await row.click();
+  const card = page.getByTestId("elsewhere-card");
+  await expect(card.getByTestId("continue-unsure-text")).toContainText("/elsewhere/checkout");
+  await expect(card.getByTestId("continue-keep")).toHaveText("Let it go");
+  await card.getByTestId("continue-keep").click();
+  await expect.poll(() => accountCalls(page)).toContainEqual(["continueForget", "broken-1"]);
+});
+
 test("a cancel before the run went stops it in the window, and nothing runs", async ({ page }) => {
   await open(page, { __continueOutcome: { "away-1": continued } });
   await page.evaluate(() => {
@@ -433,4 +520,27 @@ test("a turn running there offers to tell when it stops", async ({ page }) => {
   await expect(watch).toHaveAttribute("aria-pressed", "true");
   await watch.click();
   await expect(watch).toHaveAttribute("aria-pressed", "false");
+});
+
+test("an account repaired under the same name reads the checks again", async ({ page }) => {
+  await open(page);
+  const reads = async () => (await accountCalls(page)).filter((call) => call[0] === "continueChecks").length;
+  await expect(page.getByTestId("elsewhere-card").getByTestId("continue-here")).toBeEnabled();
+  const before = await reads();
+  const repair = (dir: string) =>
+    page.evaluate(
+      ({ key, dir }) => {
+        const next = JSON.parse(localStorage.getItem(key) ?? "{}");
+        next.accounts = { list: { work: { directories: { "claude-code": dir } } }, everywhere: null, overrides: {} };
+        localStorage.setItem(key, JSON.stringify(next));
+        (window as unknown as { __settingsChanged: (settings: unknown) => void }).__settingsChanged(next);
+      },
+      { key: SETTINGS_FILE, dir },
+    );
+  await repair("/home/ada/.claude-work-old");
+  await expect.poll(reads).toBeGreaterThan(before);
+  const named = await reads();
+  // The same name with its directory put right is read again.
+  await repair("/home/ada/.claude-work");
+  await expect.poll(reads).toBeGreaterThan(named);
 });
