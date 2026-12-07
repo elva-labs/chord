@@ -33,17 +33,7 @@ const gemini = {
   dirVar: "GEMINI_CLI_HOME",
   defaultDir: ".gemini",
   setup: { command: null, link: "https://example.test/install", oldest: null },
-  signIn: {
-    terminal: "gemini",
-    browser: [],
-    status: [],
-    oneAtATime: false,
-    hint: "{product} is not signed in on this account.",
-    noPlan: "This account has no plan limits to show. A login with an API key or a cloud provider has none, nor has {product} with no login; sign in with /login to see a plan's.",
-    page: "a sign-in page",
-    setupCommand: "gemini",
-    setupHint: "Run it once in a terminal and sign in.",
-  },
+  signIn: { ...madeUp("gemini").signIn },
   caps: { ...NO_CAPS, resumable: true, acp: true },
   modes: [
     mode("default", "Default", 1, { kept: true, asksFirst: true }),

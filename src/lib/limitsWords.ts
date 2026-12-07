@@ -103,7 +103,7 @@ export function failureShort(names: Names, failure: LimitsFailure): string {
 export function noPlanWords(names: Names, agent?: HarnessId): string {
   return signInWords(
     (agent === undefined ? undefined : harnessDescriptor(agent)?.signIn.noPlan) ??
-      "This account has no plan limits to show. A login with an API key or a cloud provider has none, nor has {product} with no login; sign in with /login to see a plan's.",
+      "This account has no plan limits to show. A login with an API key or a cloud provider has none.",
     names,
   );
 }

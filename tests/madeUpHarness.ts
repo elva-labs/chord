@@ -56,7 +56,7 @@ export function madeUp(id: string, caps: Partial<HarnessCaps> = {}): HarnessDesc
       status: [],
       oneAtATime: false,
       hint: "{product} is not signed in on this account.",
-      noPlan: "This account has no plan limits to show. A login with an API key or a cloud provider has none, nor has {product} with no login; sign in with /login to see a plan's.",
+      noPlan: "This account has no plan limits to show. A login with an API key or a cloud provider has none.",
       page: "a sign-in page",
       setupCommand: id,
       setupHint: "Run it once in a terminal and sign in.",

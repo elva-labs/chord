@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { madeUp } from "../madeUpHarness";
 import { describeHarnesses } from "$lib/harness.svelte";
 import type { HarnessId, LimitsFailure, LimitsState } from "$lib/core";
-import { failureShort, failureWords, nextWords, said, waitWords, type Names } from "$lib/limitsWords";
+import { failureShort, failureWords, nextWords, noPlanWords, said, waitWords, type Names } from "$lib/limitsWords";
 
 const NOW = new Date(2026, 10, 17, 14, 20, 0).getTime();
 const SECONDS = Math.floor(NOW / 1000);
@@ -176,4 +176,13 @@ it("takes sign-in words from a description without knowing its id", () => {
   expect(failureWords(harness.id, names, failed("signedOut"), null)).toBe("Sign in to Displayed product using displayed-cli.");
   expect(failureWords(harness.id, names, failed("noPlan"), null)).toBe("Displayed product has no plan. Use displayed-cli.");
   expect(waitWords(harness.id)).toContain("opens the account's sign-in page.");
+});
+
+it("gives generic no-plan guidance without assuming a harness command", () => {
+  const harness = madeUp("generic-plan-words");
+  describeHarnesses([harness]);
+  const expected = "This account has no plan limits to show. A login with an API key or a cloud provider has none.";
+  expect(noPlanWords(CLAUDE)).toBe(expected);
+  expect(noPlanWords(CLAUDE, "undescribed-plan-words")).toBe(expected);
+  expect(noPlanWords(CLAUDE, harness.id)).toBe(expected);
 });

@@ -217,7 +217,9 @@ pub struct Description {
     /// Its configuration directory when that variable is not set, under the
     /// home.
     pub default_dir: Cow<'static, str>,
+    /// Installation guidance and the minimum version for conversations.
     pub setup: Setup,
+    /// Sign-in commands, restrictions and words shown by the window.
     pub sign_in: SignIn,
     pub caps: Caps,
     /// Its permission modes, in the order its menus offer them.
@@ -228,8 +230,13 @@ pub struct Description {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Setup {
+    /// The install command for this platform, or None where the window
+    /// offers only the guide.
     pub command: Option<Cow<'static, str>>,
+    /// The installation guide, offered with or without a command.
     pub link: Cow<'static, str>,
+    /// The oldest version Chord's conversations need, or None where setup
+    /// imposes no minimum version.
     pub oldest: Option<(u64, u64, u64)>,
 }
 
@@ -247,23 +254,55 @@ pub struct SignIn {
     pub status: Cow<'static, [Cow<'static, str>]>,
     /// Sign-ins for different accounts cannot overlap.
     pub one_at_a_time: bool,
+    /// What a failed usage read says about signing in.
     pub hint: Cow<'static, str>,
+    /// Why an account has no plan limits to show.
     pub no_plan: Cow<'static, str>,
+    /// The page a usage read without a sign-in may open.
     pub page: Cow<'static, str>,
-    /// The command and instruction shown for a found, signed-out harness.
+    /// The command setup offers for a found, signed-out harness.
+    /// Empty to use the binary when the registry builds the description.
     pub setup_command: Cow<'static, str>,
+    /// The instruction setup shows above that command.
     pub setup_hint: Cow<'static, str>,
+}
+
+impl SignIn {
+    /// Generic commands and words for a harness that supplies only what differs.
+    /// The registry fills an empty setup command from the described binary.
+    pub const GENERIC: Self = Self {
+        terminal: Cow::Borrowed(""),
+        browser: Cow::Borrowed(&[]),
+        status: Cow::Borrowed(&[]),
+        one_at_a_time: false,
+        hint: Cow::Borrowed("{product} is not signed in on this account."),
+        no_plan: Cow::Borrowed("This account has no plan limits to show. A login with an API key or a cloud provider has none."),
+        page: Cow::Borrowed("a sign-in page"),
+        setup_command: Cow::Borrowed(""),
+        setup_hint: Cow::Borrowed("Run it once in a terminal and sign in."),
+    };
 }
 
 /// The account and environment whose locally held credentials are checked.
 /// The keychain callback checks presence only, never reads a secret.
 pub struct AccountCtx<'a> {
+    /// The home under which the harness keeps its own account.
     pub home: &'a Path,
+    /// The login shell's captured environment, including directory overrides.
     pub vars: &'a HashMap<String, String>,
+    /// Whether a keychain service holds credentials, without reading them.
     pub keychain: &'a (dyn Fn(&str) -> bool + Sync),
 }
 
 impl Description {
+    /// Fills omitted sign-in data from this description's binary.
+    pub fn with_sign_in_defaults(mut self) -> Self {
+        if self.sign_in.setup_command.is_empty() {
+            self.sign_in.setup_command = self.binary.clone();
+        }
+        self
+    }
+
     /// Whether an account can name a directory of its own for it: whether a
     /// variable moves its directory.
     pub fn takes_account_dir(&self) -> bool {
@@ -1992,14 +2031,7 @@ pub(crate) const MADE_UP_HARNESS: Description = Description {
     },
     sign_in: crate::adapter::SignIn {
         terminal: Cow::Borrowed("gemini"),
-        browser: Cow::Borrowed(&[]),
-        status: Cow::Borrowed(&[]),
-        one_at_a_time: false,
-        hint: Cow::Borrowed("{product} is not signed in on this account."),
-        no_plan: Cow::Borrowed("This account has no plan limits to show. A login with an API key or a cloud provider has none, nor has {product} with no login; sign in with /login to see a plan's."),
-        page: Cow::Borrowed("a sign-in page"),
-        setup_command: Cow::Borrowed("gemini"),
-        setup_hint: Cow::Borrowed("Run it once in a terminal and sign in."),
+        ..crate::adapter::SignIn::GENERIC
     },
     caps: Caps {
         resumable: true,
@@ -2074,7 +2106,7 @@ impl Registry {
     /// offered. What the window learns them from.
     pub fn harnesses(&self) -> Vec<Description> {
         self.adapters()
-            .map(|adapter| adapter.describe().clone())
+            .map(|adapter| adapter.describe().clone().with_sign_in_defaults())
             .collect()
     }
 
@@ -2083,7 +2115,7 @@ impl Registry {
     /// settings, as its harness describes it.
     pub fn harnesses_at(&self, home: Option<&Path>) -> Vec<Description> {
         self.adapters()
-            .map(|harness| harness.describe_at(home))
+            .map(|harness| harness.describe_at(home).with_sign_in_defaults())
             .collect()
     }
 
@@ -2266,6 +2298,11 @@ mod tests {
         let owned = |product: &str| {
             let mut description = CODEX_HARNESS.clone();
             description.id = Cow::Owned(String::from("owned"));
+            description.binary = Cow::Owned(String::from("owned-cli"));
+            description.sign_in = SignIn {
+                terminal: "owned-cli login".into(),
+                ..SignIn::GENERIC
+            };
             description.product = Cow::Owned(product.to_string());
             description.modes = Cow::Owned(description.modes.to_vec());
             description.modes.to_mut()[0].label = Cow::Owned(String::from("Owned mode"));
@@ -2282,6 +2319,14 @@ mod tests {
             .register(std::sync::Arc::new(owned("Duplicate")))
             .unwrap_err();
         assert!(error.contains("owned"), "{error}");
+        for descriptions in [registry.harnesses(), registry.harnesses_at(None)] {
+            let description = descriptions
+                .iter()
+                .find(|description| description.id == "owned")
+                .unwrap();
+            assert_eq!(description.sign_in.setup_command, "owned-cli");
+            assert_eq!(description.sign_in.hint, SignIn::GENERIC.hint);
+        }
         let harness = registry.adapter_for("owned").unwrap();
         assert_eq!(harness.describe().product, "Owned CLI");
         assert_eq!(harness.describe().modes[0].label, "Owned mode");
@@ -2600,6 +2645,35 @@ mod tests {
     /// The harnesses as the core describes them, which the window's fake
     /// core is held to as well.
     const DESCRIBED: &str = include_str!("../../../../tests/fixtures/harnesses.json");
+
+    #[test]
+    fn generic_sign_in_defaults_to_the_described_binary_without_a_slash_command() {
+        let description = Description {
+            binary: Cow::Owned("custom-cli".to_string()),
+            sign_in: SignIn::GENERIC,
+            ..MADE_UP_HARNESS
+        }
+        .with_sign_in_defaults();
+        let sign_in = description.sign_in;
+        assert_eq!(sign_in.setup_command, "custom-cli");
+        let explicit = Description {
+            sign_in: SignIn {
+                setup_command: "custom-cli setup".into(),
+                ..SignIn::GENERIC
+            },
+            ..MADE_UP_HARNESS
+        }
+        .with_sign_in_defaults();
+        assert_eq!(explicit.sign_in.setup_command, "custom-cli setup");
+        assert_eq!(sign_in.hint, SignIn::GENERIC.hint);
+        assert_eq!(sign_in.page, SignIn::GENERIC.page);
+        assert_eq!(sign_in.setup_hint, SignIn::GENERIC.setup_hint);
+        assert_eq!(sign_in.no_plan, "This account has no plan limits to show. A login with an API key or a cloud provider has none.");
+        assert!(sign_in.terminal.is_empty());
+        assert!(sign_in.browser.is_empty());
+        assert!(sign_in.status.is_empty());
+        assert!(!sign_in.one_at_a_time);
+    }
 
     #[test]
     fn each_harness_is_described_by_its_adapter() {

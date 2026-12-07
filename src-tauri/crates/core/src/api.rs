@@ -6400,14 +6400,7 @@ mod tests {
         },
         sign_in: crate::adapter::SignIn {
             terminal: Cow::Borrowed("fixed"),
-            browser: Cow::Borrowed(&[]),
-            status: Cow::Borrowed(&[]),
-            one_at_a_time: false,
-            hint: Cow::Borrowed("{product} is not signed in on this account."),
-            no_plan: Cow::Borrowed("This account has no plan limits to show. A login with an API key or a cloud provider has none, nor has {product} with no login; sign in with /login to see a plan's."),
-            page: Cow::Borrowed("a sign-in page"),
-            setup_command: Cow::Borrowed("fixed"),
-            setup_hint: Cow::Borrowed("Run it once in a terminal and sign in."),
+            ..crate::adapter::SignIn::GENERIC
         },
         modes: Cow::Borrowed(&[]),
         caps: adapter::Caps {
