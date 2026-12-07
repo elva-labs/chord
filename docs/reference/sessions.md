@@ -2202,9 +2202,16 @@ a restart:
 
 The session's row stays where it was, its name in the quieter hand and
 the other machine as a dashed tag beside how its work here stands.
-Selected, it does not start, and a run of it still up here takes no keys
-and no plugin's messages once its turn is over: its conversation reads as
-it was when it left, under a strip that says where and when it went on, with the kept
-branch in its tip. The composer is off. Bring it back here opens its card
-to continue it here like any session of another machine; once it has, the
-session takes its old row's place.
+Selected, it does not start. Once its turn here is over it takes no keys
+and no messages, whether a plugin, another session or the board sends
+them, and nothing starts or wakes it here; a session that tries is told
+it continues on the other machine. Its conversation reads as it was when
+it left, under a strip that says where and when it went on, with the kept
+branch in its tip, or both when its commits and a file saved after them
+were kept apart. The composer is off. Bring it back here opens its card
+to continue it here like any session of another machine; once it has,
+the session takes its old row's place.
+
+If Chord stops while it lays the newer work in, the session offers
+taking it again, and its tip names the branch the laying kept, when it
+made one.
