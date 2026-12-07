@@ -1519,6 +1519,49 @@ fn tree_of_index(git: &Git, dir: &Path, index: &Path, bytes: &[u8]) -> Result<St
     git.run_with(dir, Some(&copy.0), &["write-tree"])
 }
 
+/// Whether the folder `laid` names is still a worktree of its repository,
+/// at its own top.
+fn same_worktree(git: &Git, laid: &Laid) -> bool {
+    let at = |dir: &Path, what: &str| {
+        git.run(dir, &["rev-parse", "--path-format=absolute", what])
+            .ok()
+            .and_then(|path| dunce::canonicalize(path).ok())
+    };
+    let top = at(&laid.dir, "--show-toplevel");
+    let common = at(&laid.dir, "--git-common-dir");
+    top.is_some()
+        && top == dunce::canonicalize(&laid.dir).ok()
+        && common.is_some()
+        && common == at(&laid.repo, "--git-common-dir")
+}
+
+/// The first file or folder ignored by git in the worktree at `dir` that
+/// the tree `files` it was laid from does not hold, if any.
+fn ignored_not_laid(git: &Git, dir: &Path, files: &str) -> Result<Option<String>, WorkError> {
+    let ignored = git.run(
+        dir,
+        &[
+            "ls-files",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+            "--directory",
+            "-z",
+        ],
+    )?;
+    let laid = git.run(dir, &["ls-tree", "-r", "--name-only", "-z", files])?;
+    let laid: Vec<&str> = laid.split('\0').filter(|p| !p.is_empty()).collect();
+    Ok(ignored
+        .split('\0')
+        .filter(|p| !p.is_empty())
+        .find(|path| match path.strip_suffix('/') {
+            // A folder is the run's only when everything under it is.
+            Some(_) => true,
+            None => !laid.contains(path),
+        })
+        .map(str::to_string))
+}
+
 fn reconcile_with(git: &Git, laid: &mut Laid) -> Result<(), WorkError> {
     let head_laid = match (&laid.plan.branch, &laid.work.head) {
         (Some(branch), _) => Some(HeadWas::Branch(format!("refs/heads/{branch}"))),
@@ -1531,8 +1574,18 @@ fn reconcile_with(git: &Git, laid: &mut Laid) -> Result<(), WorkError> {
         if !laid.dir.exists() {
             return Ok(());
         }
+        if !same_worktree(git, laid) {
+            return Err(WorkError::Refused(format!(
+                "{shown} is no longer the worktree the work was laid in, so undo leaves it. Remove it by hand, or keep it as it is"
+            )));
+        }
         let index = git_path(git, &laid.dir, "index")?;
         let files = tree_of(git, &laid.repo, &laid.work.worktree)?;
+        if let Some(path) = ignored_not_laid(git, &laid.dir, &files)? {
+            return Err(WorkError::Refused(format!(
+                "The worktree at {shown} holds {path}, which the work did not bring, so undo leaves it. Remove it by hand, or keep it as it is"
+            )));
+        }
         let as_laid = head_now(git, &laid.dir) == head_laid
             && tree_now(git, &laid.dir, &index, false)? == staged
             && tree_now(git, &laid.dir, &index, true)? == files;

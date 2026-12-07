@@ -2852,49 +2852,107 @@ async fn account_continue_checks(
 /// The event continuing tells its progress by.
 const ACCOUNT_CONTINUE_PROGRESS: &str = "account_continue_progress";
 
-/// The cancel of each session being continued here, by its token, and
-/// whether its run has begun. A cancel that comes before its run begins is
-/// held a while, so a run asked for just before it is cancelled at once.
+/// The cancel of each attempt at continuing a session here, by the id the
+/// window gave the attempt, and whether its run has begun. A cancel that
+/// comes before its run begins is held a while, so that run is cancelled
+/// at once; one that comes after its run ended is held for an attempt that
+/// never comes, and touches no other.
 #[derive(Default)]
-struct Continuing(std::sync::Mutex<std::collections::HashMap<String, Held>>);
+struct Continuing(std::sync::Mutex<Attempts>);
 
-/// A cancel held for a session being continued, or about to be.
+/// The attempts at continuing, by id.
+#[derive(Default)]
+struct Attempts(std::collections::HashMap<String, Held>);
+
+/// A cancel held for an attempt at continuing, under way or about to be.
 struct Held {
     cancel: chord_core::account_signin::Cancel,
-    running: bool,
+    /// The session its run continues, once it has begun.
+    running: Option<String>,
     at: std::time::Instant,
 }
 
 /// How long a cancel that came before its run is held.
 const CANCEL_AHEAD_FOR: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// Continues another machine's session here as `choice` says, telling
-/// each step on `account_continue_progress`. Answers how it ended.
+impl Attempts {
+    /// Begins the run of `attempt` continuing the session `token`,
+    /// answering its cancel: already cancelled when a cancel of it came
+    /// first. Refuses while another run continues that session.
+    fn begin(
+        &mut self,
+        attempt: &str,
+        token: &str,
+        now: std::time::Instant,
+    ) -> Result<chord_core::account_signin::Cancel, String> {
+        self.0.retain(|_, one| {
+            one.running.is_some() || now.duration_since(one.at) < CANCEL_AHEAD_FOR
+        });
+        if self
+            .0
+            .values()
+            .any(|one| one.running.as_deref() == Some(token))
+        {
+            return Err("that session is being continued".into());
+        }
+        if self.0.get(attempt).is_some_and(|one| one.running.is_some()) {
+            return Err("that attempt is under way".into());
+        }
+        let cancel = self
+            .0
+            .remove(attempt)
+            .map(|one| one.cancel)
+            .unwrap_or_default();
+        self.0.insert(
+            attempt.to_string(),
+            Held {
+                cancel: cancel.clone(),
+                running: Some(token.to_string()),
+                at: now,
+            },
+        );
+        Ok(cancel)
+    }
+
+    /// Ends the run of `attempt`.
+    fn end(&mut self, attempt: &str) {
+        self.0.remove(attempt);
+    }
+
+    /// Cancels `attempt`: its run stops before its next step, or, not
+    /// begun yet, stops before its first.
+    fn cancel(&mut self, attempt: &str, now: std::time::Instant) {
+        self.0.retain(|_, one| {
+            one.running.is_some() || now.duration_since(one.at) < CANCEL_AHEAD_FOR
+        });
+        self.0
+            .entry(attempt.to_string())
+            .or_insert_with(|| Held {
+                cancel: chord_core::account_signin::Cancel::new(),
+                running: None,
+                at: now,
+            })
+            .cancel
+            .cancel();
+    }
+}
+
+/// Continues another machine's session here as `choice` says, as the
+/// window's `attempt`, telling each step on `account_continue_progress`.
+/// Answers how it ended.
 #[tauri::command]
 async fn account_continue(
     app: AppHandle,
     core: State<'_, Arc<Core>>,
     continuing: State<'_, Arc<Continuing>>,
     choice: chord_core::account_here::ContinueChoice,
+    attempt: String,
 ) -> Result<Value, String> {
-    let cancel = {
-        let mut held = continuing.0.lock().map_err(|error| error.to_string())?;
-        let ahead = match held.get(&choice.token) {
-            Some(one) if one.running => return Err("that session is being continued".into()),
-            Some(one) if one.at.elapsed() < CANCEL_AHEAD_FOR => Some(one.cancel.clone()),
-            _ => None,
-        };
-        let cancel = ahead.unwrap_or_else(chord_core::account_signin::Cancel::new);
-        held.insert(
-            choice.token.clone(),
-            Held {
-                cancel: cancel.clone(),
-                running: true,
-                at: std::time::Instant::now(),
-            },
-        );
-        cancel
-    };
+    let cancel = continuing
+        .0
+        .lock()
+        .map_err(|error| error.to_string())?
+        .begin(&attempt, &choice.token, std::time::Instant::now())?;
     let continuing = Arc::clone(&continuing);
     let core = Arc::clone(&core);
     blocking(move || {
@@ -2908,29 +2966,26 @@ async fn account_continue(
             )
         });
         if let Ok(mut held) = continuing.0.lock() {
-            held.remove(&choice.token);
+            held.end(&attempt);
         }
         value(outcome?)
     })
     .await
 }
 
-/// Cancels continuing the session `token`; it stops before its next step
-/// and undoes what it did, unless its home is already being written. A
-/// run asked for a moment later stops before its first step.
+/// Cancels the window's `attempt` at continuing a session; it stops before
+/// its next step and undoes what it did, unless its home is already being
+/// written. An attempt not begun yet stops before its first step.
 #[tauri::command]
 async fn account_continue_cancel(
     continuing: State<'_, Arc<Continuing>>,
-    token: String,
+    attempt: String,
 ) -> Result<(), String> {
-    let mut held = continuing.0.lock().map_err(|error| error.to_string())?;
-    held.retain(|_, one| one.running || one.at.elapsed() < CANCEL_AHEAD_FOR);
-    let one = held.entry(token).or_insert_with(|| Held {
-        cancel: chord_core::account_signin::Cancel::new(),
-        running: false,
-        at: std::time::Instant::now(),
-    });
-    one.cancel.cancel();
+    continuing
+        .0
+        .lock()
+        .map_err(|error| error.to_string())?
+        .cancel(&attempt, std::time::Instant::now());
     Ok(())
 }
 
@@ -3878,6 +3933,37 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_cancel_reaches_only_its_own_attempt() {
+        let t0 = std::time::Instant::now();
+        let mut attempts = super::Attempts::default();
+
+        // Cancelled before it begins: it begins cancelled.
+        attempts.cancel("a", t0);
+        assert!(attempts.begin("a", "s", t0).unwrap().is_cancelled());
+        attempts.end("a");
+
+        // A cancel that comes after its run ended is not the next one's.
+        let b = attempts.begin("b", "s", t0).unwrap();
+        assert!(!b.is_cancelled());
+        attempts.end("b");
+        attempts.cancel("b", t0);
+        let c = attempts.begin("c", "s", t0).unwrap();
+        assert!(!c.is_cancelled());
+
+        // While one runs, the session is not continued again, and a
+        // cancel of the running attempt reaches it.
+        assert!(attempts.begin("d", "s", t0).is_err());
+        attempts.cancel("c", t0);
+        assert!(c.is_cancelled());
+        attempts.end("c");
+
+        // A cancel held past its time is dropped.
+        attempts.cancel("e", t0);
+        let later = t0 + super::CANCEL_AHEAD_FOR + std::time::Duration::from_secs(1);
+        assert!(!attempts.begin("e", "s", later).unwrap().is_cancelled());
+    }
     use super::*;
 
     fn text(items: &[&str]) -> Vec<String> {

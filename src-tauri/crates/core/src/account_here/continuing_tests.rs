@@ -101,6 +101,10 @@ impl Harness for Carrier {
 
 impl Carry for Carrier {
     fn conversation(&self, _: &CarryCtx, id: &str, _: &Path) -> Result<Conversation, CarryError> {
+        // A conversation unplaced since is no longer here.
+        if self.unplaced.load(Ordering::SeqCst) > 0 && !self.placed.exists() {
+            return Err(CarryError::NotFound(id.into()));
+        }
         Ok(Conversation::new(1, json!({ "id": id })))
     }
     fn version(&self, _: &CarryCtx) -> Result<Version, CarryError> {
@@ -460,8 +464,23 @@ impl Two {
             folders: self.folders(),
             into: None,
             account: None,
-            warned: true,
+            warnings: self.shown_warnings(),
         }
+    }
+
+    /// The ids of the warnings the card shows now.
+    fn shown_warnings(&self) -> Vec<String> {
+        self.here
+            .continue_checks(TOKEN, &self.folders(), None, None)
+            .map(|checks| {
+                checks
+                    .lines
+                    .into_iter()
+                    .filter(|l| l.level == Level::Warn)
+                    .map(|l| l.id)
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     fn checks(&self, into: Option<Destination>) -> ContinueChecks {
@@ -1106,60 +1125,105 @@ fn a_run_that_cannot_be_saved_says_so_and_is_kept_until_quit() {
         .contains("kept only until Chord quits"));
     two.server.state().offline = false;
 
-    // Its undo is done, but the record cannot be taken out: it stays
-    // listed, done with, and only letting it go is offered.
-    let undone = two.here.continue_undo(TOKEN).unwrap();
-    let left = undone.left.expect("says the record stays");
-    assert!(left.contains("could not be removed"), "{left}");
-    assert_eq!(git(&two.repo, &["branch", "--show-current"]), "main");
-    let runs = two.here.continue_waiting();
-    assert!(runs[0].waiting.only_forget, "{:?}", runs[0].waiting);
-    assert!(!runs[0].waiting.whole);
+    // Claiming, undoing or letting it go first writes down that it
+    // begins; while that cannot be written, each does nothing.
+    let refused = two.here.continue_claim(TOKEN).unwrap_err();
+    assert!(refused.contains("nothing was done"), "{refused}");
     assert!(two.here.continue_undo(TOKEN).is_err());
-    assert!(two.here.continue_claim(TOKEN).is_err());
-    let (again, told) = two.go(None);
-    assert!(matches!(again, ContinueOutcome::Unsure { .. }), "{again:?}");
-    assert!(told.is_empty());
     assert!(two.here.continue_forget(TOKEN).is_err());
-    assert_eq!(listed(&two.here), vec![TOKEN.to_string()]);
+    assert_eq!(git(&two.repo, &["branch", "--show-current"]), "feature");
+    assert_eq!(two.carrier.unplaced.load(Ordering::SeqCst), 0);
+    let runs = two.here.continue_waiting();
+    assert!(runs[0].waiting.whole, "{:?}", runs[0].waiting);
 
-    // Once the folder can be written, letting it go takes it out.
+    // Once the folder can be written, undo takes it all out.
     fs::remove_dir_all(two.waiting_file()).unwrap();
-    two.here.continue_forget(TOKEN).unwrap();
+    assert_eq!(two.here.continue_undo(TOKEN).unwrap().left, None);
+    assert_eq!(git(&two.repo, &["branch", "--show-current"]), "main");
     assert!(listed(&two.here).is_empty());
 }
 
 #[test]
-fn a_record_whose_end_cannot_be_written_comes_back_only_as_it_was_saved() {
-    let two = Two::new("continue-waiting-unremoved");
-    two.publish(true);
-    let outcome = two.go_with_the_claim_lost();
-    assert!(
-        matches!(outcome, ContinueOutcome::Unsure { .. }),
-        "{outcome:?}"
-    );
-    two.server.state().offline = false;
-    let saved = fs::read(two.waiting_file()).unwrap();
-    fs::remove_file(two.waiting_file()).unwrap();
-    fs::create_dir_all(two.waiting_file().join("held")).unwrap();
+fn a_run_whose_end_cannot_be_written_comes_back_only_to_be_let_go() {
+    for end in ["claim", "undo", "keep"] {
+        let two = Two::new(&format!("continue-unremoved-{end}"));
+        two.publish(true);
+        let outcome = two.go_with_the_claim_lost();
+        assert!(
+            matches!(outcome, ContinueOutcome::Unsure { .. }),
+            "{outcome:?}"
+        );
+        two.server.state().offline = false;
 
-    let claimed = two.here.continue_claim(TOKEN).unwrap();
-    assert!(
-        matches!(claimed, ContinueOutcome::Continued(_)),
-        "{claimed:?}"
-    );
-    let runs = two.here.continue_waiting();
-    assert_eq!(runs.len(), 1);
-    assert!(runs[0].waiting.only_forget);
-    assert!(
-        runs[0].waiting.reason.contains("come back after a restart"),
-        "{}",
-        runs[0].waiting.reason
-    );
-    fs::remove_dir_all(two.waiting_file()).unwrap();
-    two.here.continue_forget(TOKEN).unwrap();
-    assert!(!two.waiting_file().exists());
-    drop(saved);
+        super::REMOVAL_FAILS.with(|fails| fails.set(true));
+        match end {
+            "claim" => {
+                let claimed = two.here.continue_claim(TOKEN).unwrap();
+                assert!(
+                    matches!(claimed, ContinueOutcome::Continued(_)),
+                    "{claimed:?}"
+                );
+            }
+            "undo" => {
+                let left = two.here.continue_undo(TOKEN).unwrap().left;
+                assert!(left.unwrap().contains("could not be removed"));
+            }
+            _ => assert!(two.here.continue_forget(TOKEN).is_err()),
+        }
+        super::REMOVAL_FAILS.with(|fails| fails.set(false));
+        let branch = git(&two.repo, &["branch", "--show-current"]);
+        let unplaced = two.carrier.unplaced.load(Ordering::SeqCst);
+        let runs = two.here.continue_waiting();
+        assert!(runs[0].waiting.only_forget, "{end}: {:?}", runs[0].waiting);
+        assert!(
+            runs[0].waiting.reason.contains("come back after a restart"),
+            "{}",
+            runs[0].waiting.reason
+        );
+
+        // After a restart, with the record as it was left, it is known
+        // only to have been ending: claim and undo are off.
+        let after = two.restarted();
+        let runs = after.continue_waiting();
+        assert_eq!(runs.len(), 1, "{end}");
+        assert!(runs[0].waiting.only_forget, "{end}: {:?}", runs[0].waiting);
+        assert!(!runs[0].waiting.whole);
+        assert!(
+            runs[0].waiting.reason.contains("Chord stopped"),
+            "{}",
+            runs[0].waiting.reason
+        );
+        assert!(after.continue_claim(TOKEN).is_err(), "{end}");
+        assert!(after.continue_undo(TOKEN).is_err(), "{end}");
+        let (again, told) = {
+            let told = Mutex::new(Vec::new());
+            let again = after
+                .continue_here(
+                    &two.choice(),
+                    |p| told.lock().unwrap().push(p.step),
+                    &Cancel::new(),
+                )
+                .unwrap();
+            (again, told.into_inner().unwrap())
+        };
+        assert!(
+            matches!(
+                again,
+                ContinueOutcome::Unsure {
+                    only_forget: true,
+                    ..
+                }
+            ),
+            "{again:?}"
+        );
+        assert!(told.is_empty());
+        assert_eq!(git(&two.repo, &["branch", "--show-current"]), branch);
+        assert_eq!(two.carrier.unplaced.load(Ordering::SeqCst), unplaced);
+
+        after.continue_forget(TOKEN).unwrap();
+        assert!(listed(&after).is_empty());
+        assert!(!two.waiting_file().exists());
+    }
 }
 
 #[test]
@@ -1174,7 +1238,8 @@ fn a_stale_receipt_leaves_work_done_since_in_the_checkout() {
     two.server.state().offline = false;
     let saved = fs::read(two.waiting_file()).unwrap();
 
-    // Staged on the session's branch since: the index is the user's.
+    // Staged on the session's branch since: the index is the user's. Undo
+    // leaves it, and only keeping it as it is stays offered.
     fs::write(two.repo.join("staged.txt"), "mine\n").unwrap();
     git(&two.repo, &["add", "staged.txt"]);
     let left = two
@@ -1186,24 +1251,46 @@ fn a_stale_receipt_leaves_work_done_since_in_the_checkout() {
     assert!(left.contains("index"), "{left}");
     assert_eq!(git(&two.repo, &["branch", "--show-current"]), "feature");
     assert!(git(&two.repo, &["diff", "--cached", "--name-only"]).contains("staged.txt"));
+    let waiting = two.here.continue_waiting().remove(0).waiting;
+    assert!(waiting.only_forget && !waiting.whole, "{waiting:?}");
+    assert!(two.here.continue_undo(TOKEN).is_err());
+    assert!(two.here.continue_claim(TOKEN).is_err());
+    // It stays so after a restart.
+    let after = two.restarted();
+    assert!(after.continue_waiting()[0].waiting.only_forget);
+    after.continue_forget(TOKEN).unwrap();
+    assert!(listed(&after).is_empty());
+    assert_eq!(two.carrier.unplaced.load(Ordering::SeqCst), 0);
+    assert_eq!(git(&two.repo, &["branch", "--show-current"]), "feature");
     git(&two.repo, &["rm", "-q", "--cached", "staged.txt"]);
     fs::remove_file(two.repo.join("staged.txt")).unwrap();
 
     // The undo ran whole, but stopped before its end was written: the
     // record read back after a restart still says all of it is laid.
-    assert_eq!(two.here.continue_undo(TOKEN).unwrap().left, None);
+    fs::write(two.waiting_file(), &saved).unwrap();
+    let after = two.restarted();
+    assert_eq!(after.continue_undo(TOKEN).unwrap().left, None);
     assert_eq!(git(&two.repo, &["branch", "--show-current"]), "main");
     fs::write(two.waiting_file(), &saved).unwrap();
 
-    // Undone again with nothing done since, it finds every step done
-    // and touches nothing.
+    // Claimed again from it, it finds the checkout back on the user's
+    // branch and the conversation gone: it claims nothing and only
+    // letting it go is offered.
     let after = two.restarted();
     let head = git(&two.repo, &["rev-parse", "HEAD"]);
-    assert_eq!(after.continue_undo(TOKEN).unwrap().left, None);
+    let claimed = after.continue_claim(TOKEN).unwrap();
+    let ContinueOutcome::Unsure {
+        only_forget, whole, ..
+    } = claimed
+    else {
+        panic!("claimed over an undo: {claimed:?}");
+    };
+    assert!(only_forget && !whole);
+    assert!(after.continue_undo(TOKEN).is_err());
     assert_eq!(git(&two.repo, &["rev-parse", "HEAD"]), head);
     assert_eq!(git(&two.repo, &["branch", "--show-current"]), "main");
 
-    // With the user's later work in the checkout, it leaves it.
+    // With the user's later work in the checkout, undo leaves it.
     fs::write(two.waiting_file(), &saved).unwrap();
     git(&two.repo, &["switch", "-qc", "later"]);
     fs::write(two.repo.join("later.txt"), "mine\n").unwrap();
@@ -1218,25 +1305,33 @@ fn a_stale_receipt_leaves_work_done_since_in_the_checkout() {
     assert!(two.repo.join("later.txt").exists());
 }
 
+impl Two {
+    /// Continues into a new worktree with the claim lost, answering the
+    /// worktree.
+    fn worktree_with_the_claim_lost(&self) -> PathBuf {
+        self.publish(true);
+        fs::write(self.repo.join("mine.txt"), "this checkout's own\n").unwrap();
+        let outcome = self.go_with_the_claim_lost();
+        let ContinueOutcome::Unsure {
+            checkout,
+            worktree,
+            back_on,
+            ..
+        } = outcome
+        else {
+            panic!("not unsure: {outcome:?}");
+        };
+        assert!(worktree);
+        assert_eq!(back_on, None);
+        self.server.state().offline = false;
+        PathBuf::from(&checkout)
+    }
+}
+
 #[test]
 fn a_stale_receipt_leaves_a_worktree_with_new_work_in_it() {
     let two = Two::new("continue-stale-worktree");
-    two.publish(true);
-    fs::write(two.repo.join("mine.txt"), "this checkout's own\n").unwrap();
-    let outcome = two.go_with_the_claim_lost();
-    let ContinueOutcome::Unsure {
-        checkout,
-        worktree,
-        back_on,
-        ..
-    } = outcome
-    else {
-        panic!("not unsure: {outcome:?}");
-    };
-    assert!(worktree);
-    assert_eq!(back_on, None);
-    two.server.state().offline = false;
-    let dir = PathBuf::from(&checkout);
+    let dir = two.worktree_with_the_claim_lost();
     fs::write(dir.join("new.txt"), "made in the worktree since\n").unwrap();
 
     let after = two.restarted();
@@ -1246,10 +1341,68 @@ fn a_stale_receipt_leaves_a_worktree_with_new_work_in_it() {
     assert!(undone.worktree);
     assert!(dir.join("new.txt").exists());
     assert_eq!(listed(&after), vec![TOKEN.to_string()]);
+    assert!(after.continue_waiting()[0].waiting.only_forget);
+    after.continue_forget(TOKEN).unwrap();
+    assert!(dir.join("new.txt").exists());
+}
 
-    // Without it, undo removes the worktree.
-    fs::remove_file(dir.join("new.txt")).unwrap();
-    assert_eq!(after.continue_undo(TOKEN).unwrap().left, None);
+#[test]
+fn undo_leaves_a_worktree_holding_ignored_files_made_since() {
+    for made in ["file", "folder", "other repository"] {
+        let two = Two::new(&format!("continue-ignored-{}", made.replace(' ', "-")));
+        let dir = two.worktree_with_the_claim_lost();
+        let exclude = two.repo.join(".git/info/exclude");
+        fs::create_dir_all(exclude.parent().unwrap()).unwrap();
+        fs::write(&exclude, ".env\nlocal/\n").unwrap();
+        let kept = match made {
+            "file" => {
+                fs::write(dir.join(".env"), "KEY=mine\n").unwrap();
+                dir.join(".env")
+            }
+            "folder" => {
+                fs::create_dir_all(dir.join("local")).unwrap();
+                fs::write(dir.join("local/data.db"), "mine\n").unwrap();
+                dir.join("local/data.db")
+            }
+            _ => {
+                fs::remove_dir_all(&dir).unwrap();
+                fs::create_dir_all(&dir).unwrap();
+                git(&dir, &["init", "-q"]);
+                fs::write(dir.join("mine.txt"), "mine\n").unwrap();
+                dir.join("mine.txt")
+            }
+        };
+        let after = two.restarted();
+        let left = after.continue_undo(TOKEN).unwrap().left.expect("refuses");
+        assert!(left.contains("undo leaves it"), "{made}: {left}");
+        assert!(kept.exists(), "{made}");
+        assert!(after.continue_waiting()[0].waiting.only_forget, "{made}");
+        assert!(after.continue_undo(TOKEN).is_err());
+        assert!(kept.exists(), "{made}");
+    }
+}
+
+#[test]
+fn a_claim_after_its_worktree_is_gone_claims_nothing() {
+    let two = Two::new("continue-claim-worktree-gone");
+    let dir = two.worktree_with_the_claim_lost();
+    git(
+        &two.repo,
+        &["worktree", "remove", "--force", &dir.to_string_lossy()],
+    );
+    let after = two.restarted();
+    let claimed = after.continue_claim(TOKEN).unwrap();
+    let ContinueOutcome::Unsure {
+        only_forget,
+        reason,
+        ..
+    } = claimed
+    else {
+        panic!("claimed a worktree that is gone: {claimed:?}");
+    };
+    assert!(only_forget);
+    assert!(reason.contains("is gone"), "{reason}");
+    assert!(after.continue_claim(TOKEN).is_err());
     assert!(!dir.exists());
 }
 
@@ -1435,28 +1588,31 @@ fn work_not_in_the_account_goes_on_from_the_branch_the_remote_has() {
         &["remote", "add", "pushed", &two.remote.to_string_lossy()],
     );
     git(&two.repo, &["config", "remote.pushDefault", "pushed"]);
-    // A warning the card did not show refuses, naming it.
-    let unseen = two
-        .here
-        .continue_here(
-            &ContinueChoice {
-                warned: false,
-                ..two.choice()
-            },
-            |_| {},
-            &Cancel::new(),
-        )
-        .unwrap();
-    let ContinueOutcome::Refused { lines } = unseen else {
-        panic!("went on unwarned: {unseen:?}");
-    };
-    assert!(
-        lines.iter().all(|line| line.level == Level::Warn),
-        "{lines:?}"
-    );
-    assert!(lines
-        .iter()
-        .any(|line| matches!(line.check, Check::WorkNotCarried { .. })));
+    // A warning the card did not show refuses, naming it, though another
+    // warning was gone on past.
+    for warnings in [vec![], vec!["a warning shown before".to_string()]] {
+        let unseen = two
+            .here
+            .continue_here(
+                &ContinueChoice {
+                    warnings,
+                    ..two.choice()
+                },
+                |_| {},
+                &Cancel::new(),
+            )
+            .unwrap();
+        let ContinueOutcome::Refused { lines } = unseen else {
+            panic!("went on unwarned: {unseen:?}");
+        };
+        assert!(
+            lines.iter().all(|line| line.level == Level::Warn),
+            "{lines:?}"
+        );
+        assert!(lines
+            .iter()
+            .any(|line| matches!(line.check, Check::WorkNotCarried { .. })));
+    }
     assert_eq!(git(&two.repo, &["branch", "--show-current"]), "main");
     let (outcome, told) = two.go(None);
     let ContinueOutcome::Continued(continued) = outcome else {
@@ -1649,7 +1805,7 @@ fn checks_and_outcomes_reach_the_window_in_its_own_names() {
     );
     assert_eq!(
         serde_json::to_value(&line).unwrap(),
-        json!({ "kind": "cutOff", "at": 1, "workAt": 2, "level": "warn", "text": "went quiet" })
+        json!({ "kind": "cutOff", "at": 1, "workAt": 2, "level": "warn", "text": "went quiet", "id": line.id })
     );
     let moved = ContinueOutcome::Moved {
         machine_id: "m".into(),
@@ -1687,16 +1843,74 @@ fn checks_and_outcomes_reach_the_window_in_its_own_names() {
     )
     .unwrap();
     assert_eq!(choice.into, Some(Destination::Worktree));
-    assert!(!choice.warned);
+    assert!(choice.warnings.is_empty());
     let keeps = CheckLine {
         check: Check::KeepsChanges {
             name: "chord/kept/main-here-20251128-0800".into(),
         },
         level: Level::Info,
         text: "kept".into(),
+        id: String::new(),
     };
     assert_eq!(
         serde_json::to_value(&keeps).unwrap()["name"],
         json!("chord/kept/main-here-20251128-0800")
+    );
+}
+
+#[test]
+fn a_warning_that_says_something_new_has_a_new_id() {
+    let running = |since: u64| {
+        line(
+            Check::RunningThere { since: Some(since) },
+            Level::Warn,
+            format!("A turn is running there, since {since}"),
+        )
+        .id
+    };
+    assert_eq!(running(T0), running(T0));
+    assert_ne!(running(T0), running(T0 + 60_000));
+    let newer = |work_at: Option<u64>| {
+        line(
+            Check::NewerThere { since: T0, work_at },
+            Level::Warn,
+            "There is newer work there",
+        )
+        .id
+    };
+    assert_ne!(newer(Some(T0)), newer(Some(T0 + 1)));
+    let version = |from: &str| {
+        line(
+            Check::Version {
+                from: from.into(),
+                here: "1.0".into(),
+            },
+            Level::Warn,
+            format!("It ran under version {from}"),
+        )
+        .id
+    };
+    assert_ne!(version("1.1"), version("1.2"));
+}
+
+#[test]
+fn a_record_file_repaired_counts_without_a_restart() {
+    let two = Two::new("continue-waiting-repaired");
+    two.publish(true);
+    fs::create_dir_all(two.waiting_file().parent().unwrap()).unwrap();
+    fs::write(two.waiting_file(), "not json").unwrap();
+    two.reread();
+    let checks = two.checks(None);
+    assert!(!checks.can_continue);
+    assert!(kinds(&checks).contains(&("unreadable", Level::Refuse)));
+
+    // Moved away, as the check says: continuing goes on at once.
+    fs::remove_file(two.waiting_file()).unwrap();
+    let checks = two.checks(None);
+    assert!(checks.can_continue, "{:?}", checks.lines);
+    let (outcome, _) = two.go(None);
+    assert!(
+        matches!(outcome, ContinueOutcome::Continued(_)),
+        "{outcome:?}"
     );
 }
