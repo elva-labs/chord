@@ -7,7 +7,9 @@ import { installFakeCore } from "./fake";
  * distinct order they hold, in each layout and each paint: an order of its
  * own on every row made each walk millions of steps and froze the window
  * for seconds on any layout. What the walks number is counted here, with
- * the name field open among the rows and without it.
+ * the name field open among the rows and without it. Every frame of an
+ * animation in a row lays the whole column out again, so folding a folder
+ * is timed as well.
  */
 
 const TREE = "[data-testid='file-tree']";
@@ -82,4 +84,33 @@ test("walks them at most three times with the name field among them, which stays
   await page.keyboard.press("Escape");
   await expect(field).toHaveCount(0);
   expect(await walks(page)).toBe(1);
+});
+
+test("folds a folder in a large tree within a few frames", async ({ page }) => {
+  // A chevron that turns over several frames lays the column out on each.
+  const turn = await page
+    .locator(`${TREE} [id='tree-src/area0'] svg`)
+    .first()
+    .evaluate((chevron) => getComputedStyle(chevron).transitionDuration);
+  expect(turn.split(",").every((duration) => parseFloat(duration) === 0)).toBe(true);
+
+  // From the click to the second frame after it, the middle of six folds:
+  // under 100 ms on a desktop, and several times that with the chevron
+  // turning.
+  const times: number[] = [];
+  for (let fold = 0; fold < 6; fold++) {
+    times.push(
+      await page.evaluate(
+        () =>
+          new Promise<number>((done) => {
+            const start = performance.now();
+            document.getElementById("tree-src/area0")!.click();
+            requestAnimationFrame(() => requestAnimationFrame(() => done(performance.now() - start)));
+          }),
+      ),
+    );
+    await page.waitForTimeout(100);
+  }
+  times.sort((a, b) => a - b);
+  expect(times[3]).toBeLessThan(200);
 });

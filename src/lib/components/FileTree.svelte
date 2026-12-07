@@ -722,7 +722,10 @@
     box-shadow: inset 0 0 0 1px var(--accent);
   }
 
-  /* The chevron, turning down as its folder opens. */
+  /* The chevron, turned down while its folder is open. It turns at once:
+     WebKit lays out the whole column again on every frame of a turn, which
+     on a tree of a few thousand rows makes each fold and hover several
+     times slower. */
   .twist {
     display: grid;
     place-items: center;
@@ -731,7 +734,6 @@
 
   .twist :global(svg) {
     stroke-width: 1.6;
-    transition: transform 0.14s ease-out;
   }
 
   .twist.open :global(svg) {
@@ -740,12 +742,6 @@
 
   .row:hover .twist {
     color: var(--ink-2);
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    .twist :global(svg) {
-      transition: none;
-    }
   }
 
   /* A file's icon in the faint ink, the open file's in the accent. A
