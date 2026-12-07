@@ -118,7 +118,9 @@ test("with no project open, a broken run sits in Waits on you and is let go from
 
   await card.getByTestId("continue-keep").click();
   await expect.poll(() => accountCalls(page)).toContainEqual(["continueForget", "broken-1"]);
+  // The card says how it ended; nothing waits, so the fold is gone.
   await expect(card.getByTestId("continue-ended")).toContainText("Kept as it is.");
+  await expect(page.getByTestId("waits-on-you")).toHaveCount(0);
 });
 
 test("with projects open, a run with no open project sits in Waits on you, and one with its project in its project", async ({
@@ -183,15 +185,14 @@ test("a run moves to its project as it opens and back as it closes, and the fold
   await expect(fold.getByTestId("elsewhere-row")).toHaveCount(1);
 });
 
-test("the fold goes once a run let go is left, with nothing to open again", async ({ page }) => {
+test("the fold goes as a run is let go, and its card says so until it is left", async ({ page }) => {
   await launch(page, [PORTAL], [BROKEN]);
   const fold = page.getByTestId("waits-on-you");
   await fold.getByTestId("elsewhere-row").click();
   const card = page.getByTestId("elsewhere-card");
   await card.getByTestId("continue-keep").click();
   await expect(card.getByTestId("continue-ended")).toContainText("Kept as it is.");
-  // The fold holds the run while its card says how it ended.
-  await expect(fold.getByTestId("elsewhere-row")).toHaveCount(1);
+  await expect(page.getByTestId("waits-on-you")).toHaveCount(0);
 
   await page.locator(`[data-row="project:${PORTAL}"]`).click();
   await expect(page.getByTestId("elsewhere-card")).toHaveCount(0);
@@ -223,4 +224,25 @@ test("the keyboard walks from the fold to its row and opens the card", async ({ 
   await expect(page.locator('[data-row="away:broken-1"]')).toHaveClass(/cursor/);
   await page.keyboard.press("Enter");
   await expect(page.getByTestId("elsewhere-card")).toBeVisible();
+});
+
+test("a run whose project cannot be opened is not claimed, and waits on with why", async ({ page }) => {
+  await launch(page, [PORTAL], [CLAIMABLE]);
+  await page.evaluate(
+    ([path, outcome]) =>
+      Object.assign(window, {
+        __continueClaim: { "claim-1": outcome },
+        __projectInfoFails: { [path as string]: `No such folder: ${path}` },
+      }),
+    [CHORD, CONTINUED] as const,
+  );
+  const fold = page.getByTestId("waits-on-you");
+  await fold.getByTestId("elsewhere-row").click();
+  const card = page.getByTestId("elsewhere-card");
+  await card.getByTestId("continue-claim").click();
+  await expect(card.getByTestId("continue-unsure-left")).toContainText(`No such folder: ${CHORD}`);
+  await expect(card.getByTestId("continue-claim")).toBeEnabled();
+  expect((await accountCalls(page)).filter((call) => call[0] === "continueClaim")).toEqual([]);
+  await expect(fold.getByTestId("elsewhere-row")).toHaveCount(1);
+  await expect(page.locator(`[data-row="project:${CHORD}"]`)).toHaveCount(0);
 });

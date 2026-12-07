@@ -28,7 +28,7 @@ import {
   type SessionHereRow,
   type WorkState,
 } from "$lib/core";
-import { continuing } from "$lib/continuing.svelte";
+import { continuing, runGone } from "$lib/continuing.svelte";
 import { installed } from "$lib/harness.svelte";
 import { GOING_ON_WAIT } from "$lib/instructions";
 import { create, lastActive, midTurn, named, rowName, sessions, type Session } from "$lib/sessions.svelte";
@@ -91,7 +91,7 @@ export function elsewhereFor(path: string): ElsewhereSession[] {
       ? []
       : (overview.elsewhere ?? []).filter((one) => one.project === record.id && !here.has(one.token));
   const waiting = continuing.waiting
-    .filter((run) => waitsUnder(run) === path && !listed.some((one) => one.token === run.token))
+    .filter((run) => !runGone(run.token) && waitsUnder(run) === path && !listed.some((one) => one.token === run.token))
     .map((run) => waitingRow(run, record?.id ?? ""));
   return [...listed, ...waiting];
 }
@@ -126,13 +126,14 @@ export interface WaitingAlone {
 export function waitingAlone(): WaitingAlone[] {
   const shown = new Set(workspace.open.flatMap((project) => elsewhereFor(project.path).map((one) => one.token)));
   return continuing.waiting
-    .filter((run) => waitsUnder(run) === null && !shown.has(run.token))
+    .filter((run) => !runGone(run.token) && waitsUnder(run) === null && !shown.has(run.token))
     .map((run) => ({ session: waitingRow(run, ""), project: run.project ?? "" }));
 }
 
 const bare = (path: string) => path.replace(/[\\/]+$/, "");
 
-function samePath(a: string, b: string): boolean {
+/** Whether two paths name the same folder, a trailing separator aside. */
+export function samePath(a: string, b: string): boolean {
   return bare(a) === bare(b);
 }
 
@@ -178,6 +179,10 @@ export function openElsewhere(): { session: ElsewhereSession; project: string } 
   }
   const alone = waitingAlone().find((one) => one.session.token === token);
   if (alone !== undefined) return alone;
+  // A run that ended and is no longer listed has no row, but its card
+  // stays to say how it ended until it is left.
+  const ended = continuing.waiting.find((run) => run.token === token && runGone(token));
+  if (ended !== undefined) return { session: waitingRow(ended, ""), project: waitsUnder(ended) ?? ended.project ?? "" };
   const row = sessions.all.find((session) => session.token === token);
   const there = (chordAccount.overview.elsewhere ?? []).find((one) => one.token === token);
   if (row !== undefined && there !== undefined && showsElsewhere(row.project))

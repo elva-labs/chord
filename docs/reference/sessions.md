@@ -2189,10 +2189,12 @@ Inactive and above the chats line, and is there whether or not any project
 is open. It stands open until you close it, opens again once it has
 emptied, and is not there while no run waits in it. Selecting a row in it
 shows the run's card in the conversation's place, as from any other row.
-A run that ended keeps its row until you leave its card, and the fold goes
-with its last row. A run whose project is opened moves to that project,
-and claiming a run of a project that is not open opens the project, with
-the continued session under it.
+A run that is let go or undone loses its row at once, and the fold goes
+with its last row; its card says how it ended until you leave it. A run
+whose project is opened moves to that project. Claiming a run of a
+project that is not open opens the project first, with the continued
+session under it; when the project cannot be opened, nothing is claimed
+and the card says why.
 
 ### After a session goes on on another machine
 

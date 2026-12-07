@@ -1188,9 +1188,13 @@ export async function installFakeCore(
           w.__picked = [];
           return picked;
         },
+        // A folder named in `__projectInfoFails` cannot be read, with the
+        // reason given there, as a folder gone or a host unreachable.
         projectInfo: async (path: string) => {
           if (held.includes(path))
             await new Promise<void>((resolve) => answers.set(path, resolve));
+          const fails = (window as unknown as { __projectInfoFails?: Record<string, string> }).__projectInfoFails?.[path];
+          if (fails !== undefined) throw new Error(fails);
           const name = path.split("/").filter(Boolean).pop() ?? path;
           const given = projectIdentities[path];
           const isGit = given?.isGit ?? true;

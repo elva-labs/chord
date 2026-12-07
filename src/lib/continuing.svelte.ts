@@ -40,7 +40,7 @@ import {
   type ContinueWaitingRun,
   type ElsewhereSession,
 } from "$lib/core";
-import { agoWords, carriedAt, clock, closeElsewhere, showElsewhere } from "$lib/elsewhere.svelte";
+import { agoWords, carriedAt, clock, closeElsewhere, samePath, showElsewhere } from "$lib/elsewhere.svelte";
 import { harnessName } from "$lib/harness.svelte";
 import { CONTINUED_HEAD } from "$lib/instructions";
 import { broughtBack } from "$lib/movedAway.svelte";
@@ -48,7 +48,7 @@ import { tell } from "$lib/notify.svelte";
 import { canIntegrate } from "$lib/sessionKind.svelte";
 import { close, create, keepTokenFor, named, placeAt, sessions, type Session } from "$lib/sessions.svelte";
 import { handOver } from "$lib/terminals.svelte";
-import { isOpen, openPath, workspace } from "$lib/workspace.svelte";
+import { openProject, workspace } from "$lib/workspace.svelte";
 
 /** A step of the run as the card shows it: the core's, then starting. */
 export type RunStep = ContinueStep | "starting";
@@ -355,7 +355,11 @@ function resume(project: string, title: string | null, continued: Continued): Se
   return session;
 }
 
-/** Claims the home again for the run of `token` that waits. */
+/** Claims the home again for the run of `token` that waits. A run of a
+    project not open, as one claimed from the fold at the foot may be,
+    opens its project first, so the session continued is drawn under it;
+    when it cannot be opened nothing is claimed, and the run waits on with
+    why. */
 export async function claimAgain(token: string, project: string, title: string | null): Promise<Session | null> {
   const run = continuing.runs[token];
   if (run?.phase !== "unsure" || run.acting !== null || !run.whole || run.onlyForget) return null;
@@ -363,11 +367,14 @@ export async function claimAgain(token: string, project: string, title: string |
   listing += 1;
   const at = atOf(run);
   try {
+    const into = await projectToClaimInto(project);
+    if (into === null) {
+      run.acting = null;
+      run.left = `Its project could not be opened, so nothing was claimed. ${words(workspace.error ?? "")}`.trim();
+      return null;
+    }
     const outcome = await core().accountContinueClaim(token);
-    // A run claimed from the fold at the foot may be of a project not
-    // open: it opens, so the session continued is drawn under it.
-    if (outcome.outcome === "continued" && project !== "" && !isOpen(project)) await openPath(project);
-    return settle(token, project, title, outcome, at);
+    return settle(token, into, title, outcome, at);
   } catch (error) {
     run.acting = null;
     run.left = words(error);
@@ -375,6 +382,16 @@ export async function claimAgain(token: string, project: string, title: string |
   } finally {
     void refreshWaiting();
   }
+}
+
+/** The open project a run of `project` continues in: the one open at that
+    path, else the project opened for it under the path the core gave, or
+    null when it could not be opened. A run with no project continues in
+    none. */
+async function projectToClaimInto(project: string): Promise<string | null> {
+  if (project === "") return project;
+  const open = workspace.open.find((one) => samePath(one.path, project));
+  return open !== undefined ? open.path : openProject(project);
 }
 
 /** Undoes the run of `token` that waits. When it stops partway, the run
@@ -387,6 +404,7 @@ export async function undoContinuing(token: string): Promise<void> {
   try {
     const undone = await core().accountContinueUndo(token);
     if (undone.left === null) {
+      unlist(token);
       continuing.runs[token] = {
         phase: "ended",
         title: "Undone.",
@@ -414,6 +432,7 @@ export async function keepAsItIs(token: string): Promise<void> {
   listing += 1;
   try {
     await core().accountContinueForget(token);
+    unlist(token);
     continuing.runs[token] = {
       phase: "ended",
       title: "Kept as it is.",
@@ -427,12 +446,33 @@ export async function keepAsItIs(token: string): Promise<void> {
   void readChecks(token);
 }
 
+/** The tokens of the runs the core lists as waiting, as last read, less
+    any let go or undone since. */
+let lastListed = $state(new Set<string>());
+
+/** Whether the run of `token` ended and the core no longer lists it: it
+    has no row, and its card alone says how it ended until it is left. */
+export function runGone(token: string): boolean {
+  return continuing.runs[token]?.phase === "ended" && !lastListed.has(token);
+}
+
+/** The core no longer holds the run of `token`. */
+function unlist(token: string) {
+  if (!lastListed.has(token)) return;
+  const next = new Set(lastListed);
+  next.delete(token);
+  lastListed = next;
+}
+
+/** Test seam: no run waits, and none was listed. */
+export function resetWaiting() {
+  continuing.waiting = [];
+  lastListed = new Set();
+}
+
 /** Reads the runs that wait on the user from the core, and has each one's
     card show it waiting. A run being claimed, undone or let go is left to
     its action, and a listing read before an action began does not count. */
-/** The tokens of the runs the core last listed as waiting. */
-let lastListed = new Set<string>();
-
 export async function refreshWaiting(): Promise<void> {
   const read = ++listing;
   let list: ContinueWaitingRun[];
@@ -444,8 +484,8 @@ export async function refreshWaiting(): Promise<void> {
   if (read !== listing) return;
   const listed = new Set(list.map((one) => one.token));
   lastListed = listed;
-  // A run that ended keeps its row until its card lets the ending go, so
-  // what became of it can be read where there is no other row.
+  // A run that ended stays known until its card lets the ending go, so
+  // the card can say what became of it; it has no row meanwhile.
   const ended = continuing.waiting.filter(
     (one) => !listed.has(one.token) && continuing.runs[one.token]?.phase === "ended",
   );
@@ -516,7 +556,7 @@ export function followContinuing(): () => void {
   });
 }
 
-/** Takes the ended run of `token` off the card, and its row with it once
+/** Takes the ended run of `token` off the card, and forgets the run once
     the core no longer lists it as waiting. */
 export function dismissRun(token: string) {
   if (continuing.runs[token]?.phase !== "ended") return;

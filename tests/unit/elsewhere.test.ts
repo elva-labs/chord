@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import type { ContinueWaitingRun, ElsewhereSession, WorkState } from "$lib/core";
-import { continuing } from "$lib/continuing.svelte";
+import { continuing, resetWaiting } from "$lib/continuing.svelte";
 import {
   agoWords,
   awayWords,
@@ -96,7 +96,7 @@ describe("where a run that waits on the user is shown", () => {
   const alone = () => waitingAlone().map((one) => [one.session.token, one.project]);
 
   afterEach(() => {
-    continuing.waiting = [];
+    resetWaiting();
     workspace.open = [];
     workspace.active = null;
     elsewhere.open = null;
