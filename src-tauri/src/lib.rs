@@ -2852,11 +2852,21 @@ async fn account_continue_checks(
 /// The event continuing tells its progress by.
 const ACCOUNT_CONTINUE_PROGRESS: &str = "account_continue_progress";
 
-/// The cancel of each session being continued here, by its token.
+/// The cancel of each session being continued here, by its token, and
+/// whether its run has begun. A cancel that comes before its run begins is
+/// held a while, so a run asked for just before it is cancelled at once.
 #[derive(Default)]
-struct Continuing(
-    std::sync::Mutex<std::collections::HashMap<String, chord_core::account_signin::Cancel>>,
-);
+struct Continuing(std::sync::Mutex<std::collections::HashMap<String, Held>>);
+
+/// A cancel held for a session being continued, or about to be.
+struct Held {
+    cancel: chord_core::account_signin::Cancel,
+    running: bool,
+    at: std::time::Instant,
+}
+
+/// How long a cancel that came before its run is held.
+const CANCEL_AHEAD_FOR: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Continues another machine's session here as `choice` says, telling
 /// each step on `account_continue_progress`. Answers how it ended.
@@ -2867,14 +2877,24 @@ async fn account_continue(
     continuing: State<'_, Arc<Continuing>>,
     choice: chord_core::account_here::ContinueChoice,
 ) -> Result<Value, String> {
-    let cancel = chord_core::account_signin::Cancel::new();
-    {
+    let cancel = {
         let mut held = continuing.0.lock().map_err(|error| error.to_string())?;
-        if held.contains_key(&choice.token) {
-            return Err("that session is being continued".into());
-        }
-        held.insert(choice.token.clone(), cancel.clone());
-    }
+        let ahead = match held.get(&choice.token) {
+            Some(one) if one.running => return Err("that session is being continued".into()),
+            Some(one) if one.at.elapsed() < CANCEL_AHEAD_FOR => Some(one.cancel.clone()),
+            _ => None,
+        };
+        let cancel = ahead.unwrap_or_else(chord_core::account_signin::Cancel::new);
+        held.insert(
+            choice.token.clone(),
+            Held {
+                cancel: cancel.clone(),
+                running: true,
+                at: std::time::Instant::now(),
+            },
+        );
+        cancel
+    };
     let continuing = Arc::clone(&continuing);
     let core = Arc::clone(&core);
     blocking(move || {
@@ -2896,20 +2916,21 @@ async fn account_continue(
 }
 
 /// Cancels continuing the session `token`; it stops before its next step
-/// and undoes what it did, unless its home is already being written.
+/// and undoes what it did, unless its home is already being written. A
+/// run asked for a moment later stops before its first step.
 #[tauri::command]
 async fn account_continue_cancel(
     continuing: State<'_, Arc<Continuing>>,
     token: String,
 ) -> Result<(), String> {
-    if let Some(cancel) = continuing
-        .0
-        .lock()
-        .map_err(|error| error.to_string())?
-        .get(&token)
-    {
-        cancel.cancel();
-    }
+    let mut held = continuing.0.lock().map_err(|error| error.to_string())?;
+    held.retain(|_, one| one.running || one.at.elapsed() < CANCEL_AHEAD_FOR);
+    let one = held.entry(token).or_insert_with(|| Held {
+        cancel: chord_core::account_signin::Cancel::new(),
+        running: false,
+        at: std::time::Instant::now(),
+    });
+    one.cancel.cancel();
     Ok(())
 }
 
