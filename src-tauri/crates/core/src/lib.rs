@@ -61,6 +61,7 @@ pub mod antigravity_records;
 pub mod api;
 pub mod browser;
 pub mod carry;
+mod carry_files;
 pub mod chats;
 mod claude_carry;
 pub mod claude_history;

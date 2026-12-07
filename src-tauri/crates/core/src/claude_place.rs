@@ -2,98 +2,58 @@
 //! that placing.
 //!
 //! Claude Code transcripts only grow, so a placing only creates files or
-//! appends to them. When the conversation is already here, its primary
-//! transcript must be an exact prefix of the carried one: the missing tail
-//! is appended and new auxiliary files are created. An equal or longer local
-//! copy places nothing, and any other local copy is refused as diverged.
+//! appends to them through the shared placing of files that only grow. When
+//! the conversation is already here, its primary transcript must be an
+//! exact prefix of the carried one: the missing tail is appended and new
+//! auxiliary files are created. An equal or longer local copy places
+//! nothing, and any other local copy is refused as diverged.
 //!
-//! Created files are written to a dot-named staging folder beside the
-//! transcript inside Claude's own `projects/<folder>/`, then moved into place
-//! by renames that never replace an existing file, the primary transcript
-//! last. The receipt lists what was created (path, size, SHA-256) or appended
-//! (path, length before and after, SHA-256 of the appended part) and holds no
-//! file bytes. A copy of it is kept in the core's state folder until the
-//! caller resumes the conversation and discards it, or unplaces it.
-//!
-//! Undoing removes a created file only while its size and hash still match
-//! and truncates an appended file only while its length and the hash of the
-//! appended part still match. When the primary transcript no longer matches,
-//! the conversation has moved on and every file is left. The caller never
-//! unplaces a conversation that was resumed.
-//!
-//! The next placing of the same conversation first unplaces a leftover
-//! receipt and removes a leftover staging folder. Unplacing acts only on the
-//! receipt kept for the conversation. Empty directories a placing created
-//! are left.
+//! Created files are staged in a dot-named folder beside the transcript
+//! inside Claude's own `projects/<folder>/`, the primary transcript moved in
+//! last.
 //!
 //! The target folder's name comes from the text of `Target::folder`, so the
 //! caller passes it canonical. A conversation already here in another project
 //! folder is refused; the caller places it into the folder it is in.
 
 use std::collections::BTreeSet;
-use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
-use std::sync::Mutex;
-
-use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use crate::carry::*;
+use crate::carry_files::{self, rewrite_lines, Layout, Placeable, Step, MAX_FILES};
 use crate::claude_carry::handle;
 
-/// One placing or unplacing at a time in this process.
-static PLACING: Mutex<()> = Mutex::new(());
-const MAX_FILES: usize = 10_000;
 const MAX_DEPTH: usize = 64;
 
-/// A file's path on this machine and the bytes to place there.
-type Placeable = (RelativePath, Vec<u8>);
+/// Where Claude Code keeps a conversation's files.
+pub(crate) struct Claude;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Placing {
-    conversation: Conversation,
-    files: Vec<Change>,
-}
+impl Layout for Claude {
+    const NAME: &'static str = "Claude Code";
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "camelCase")]
-enum Change {
-    Created {
-        path: RelativePath,
-        size: u64,
-        sha256: String,
-    },
-    Appended {
-        path: RelativePath,
-        before: u64,
-        after: u64,
-        sha256: String,
-    },
-}
-
-impl Change {
-    fn path(&self) -> &RelativePath {
-        match self {
-            Self::Created { path, .. } | Self::Appended { path, .. } => path,
-        }
+    fn primary(
+        conversation: &Conversation,
+        _: &[&RelativePath],
+    ) -> Result<Option<RelativePath>, Error> {
+        Ok(Some(handle(conversation)?.2))
     }
-}
 
-/// A change and the bytes it writes: a whole file, or an appended tail with
-/// the hash of the prefix it extends.
-struct Planned {
-    change: Change,
-    bytes: Vec<u8>,
-    prefix: Option<String>,
-}
+    fn stage(conversation: &Conversation) -> Result<(RelativePath, String), Error> {
+        let (id, folder, _) = handle(conversation)?;
+        Ok((
+            RelativePath::new(format!("projects/{folder}"))?,
+            format!(".chord-place-{id}"),
+        ))
+    }
 
-/// What undoing left in place, and whether anything failed rather than
-/// having changed since the placing.
-#[derive(Default)]
-struct Left {
-    paths: Vec<String>,
-    failed: bool,
+    fn owns(conversation: &Conversation, path: &RelativePath) -> bool {
+        handle(conversation).is_ok_and(|(id, folder, primary)| {
+            path == &primary
+                || path
+                    .as_str()
+                    .starts_with(&format!("projects/{folder}/{id}/"))
+        })
+    }
 }
 
 pub(crate) fn place(
@@ -103,8 +63,8 @@ pub(crate) fn place(
     to: &Target,
     record: &mut dyn FnMut(&Receipt) -> Result<(), Error>,
 ) -> Result<Placed, Error> {
-    let _guard = PLACING.lock().unwrap_or_else(|e| e.into_inner());
-    let (conversation, mut files) = target_files(carried, from, to)?;
+    let _guard = carry_files::lock();
+    let (conversation, files) = target_files(carried, from, to)?;
     let (id, target_folder, primary) = handle(&conversation)?;
     std::fs::create_dir_all(ctx.account_dir)
         .map_err(|e| Error::io("create Claude Code's folder", e))?;
@@ -115,7 +75,7 @@ pub(crate) fn place(
         .collect();
 
     // A changed file left by recovery is judged by the comparison below.
-    match recover(ctx, &conversation) {
+    match carry_files::recover::<Claude>(ctx, &conversation) {
         Ok(()) | Err(Error::Conflict(_)) => {}
         Err(e) => return Err(e),
     }
@@ -125,18 +85,7 @@ pub(crate) fn place(
         .find(|(path, _)| path == &primary)
         .expect("checked by target_files")
         .1;
-    match read_regular_under(ctx.account_dir, &primary) {
-        Ok(local) if local.starts_with(incoming) => {
-            return Err(Error::Conflict("A newer or equal copy is here".into()))
-        }
-        Ok(local) if !incoming.starts_with(&local) => {
-            return Err(Error::Conflict(
-                "The copy here has diverged from this conversation".into(),
-            ))
-        }
-        Ok(_) | Err(Error::NotFound(_)) => {}
-        Err(e) => return Err(e),
-    }
+    carry_files::compare_primary(ctx.account_dir, &primary, incoming)?;
     let auxiliary = RelativePath::new(format!("projects/{target_folder}/{id}"))?;
     match open_directory_under(ctx.account_dir, &auxiliary) {
         Ok(directory) => check_auxiliary(&directory, &auxiliary, &names, 0)?,
@@ -144,92 +93,14 @@ pub(crate) fn place(
         Err(e) => return Err(e),
     }
 
-    files.sort_by_key(|(path, _)| path == &primary);
-    let mut plan = Vec::new();
-    for (path, bytes) in files {
-        match read_regular_under(ctx.account_dir, &path) {
-            Ok(local) if local == bytes => {}
-            Ok(local) if path.as_str().ends_with(".jsonl") && bytes.starts_with(&local) => {
-                let tail = bytes[local.len()..].to_vec();
-                plan.push(Planned {
-                    change: Change::Appended {
-                        path,
-                        before: local.len() as u64,
-                        after: bytes.len() as u64,
-                        sha256: hash(&tail),
-                    },
-                    bytes: tail,
-                    prefix: Some(hash(&local)),
-                });
-            }
-            Ok(_) => {
-                return Err(Error::Conflict(format!(
-                    "A different file is already here: {path}"
-                )))
-            }
-            Err(Error::NotFound(_)) => plan.push(Planned {
-                change: Change::Created {
-                    path,
-                    size: bytes.len() as u64,
-                    sha256: hash(&bytes),
-                },
-                bytes,
-                prefix: None,
-            }),
-            Err(e) => return Err(e),
-        }
-    }
-    let placing = Placing {
-        conversation: conversation.clone(),
-        files: plan.iter().map(|p| p.change.clone()).collect(),
-    };
-    let receipt = Receipt::new(1, serde_json::to_value(&placing).map_err(json_error)?);
-
-    let staged = (|| {
-        let (parent, name) = stage_parent(ctx.account_dir, &conversation, true)?;
-        let stage = parent.ensure_child(&name)?;
-        for (index, item) in plan.iter().enumerate() {
-            if matches!(item.change, Change::Created { .. }) {
-                stage.create_file(&index.to_string(), &item.bytes)?;
-            }
-        }
-        Ok(stage)
-    })();
-    let stage = match staged {
-        Ok(stage) => stage,
-        Err(e) => {
-            let _ = remove_stage(ctx.account_dir, &conversation);
-            return Err(e);
-        }
-    };
-    if let Err(e) = write_journal(ctx, &conversation, &receipt).and_then(|()| record(&receipt)) {
-        let _ = remove_journal(ctx, &conversation);
-        drop(stage);
-        let _ = remove_stage(ctx.account_dir, &conversation);
-        return Err(e);
-    }
-
-    let mut made = 0;
-    let installed = plan.iter().enumerate().try_for_each(|(index, item)| {
-        let moved_into = install(ctx.account_dir, &stage, index, item)?;
-        // A file moved in is made, so undone on failure, even when making
-        // its folder durable then fails.
-        made = index + 1;
-        moved_into.map_or(Ok(()), |folder| folder.sync())
-    });
-    if let Err(error) = installed {
-        let undone = undo_made(ctx.account_dir, &placing, made);
-        drop(stage);
-        return Err(
-            match undone.and_then(|left| finish(ctx, &conversation, left)) {
-                Ok(()) => error,
-                Err(undoing) => Error::Failed(format!("{error}; {undoing}")),
-            },
-        );
-    }
-    drop(stage);
-    // An empty staging folder left here is removed by the next placing.
-    let _ = remove_stage(ctx.account_dir, &conversation);
+    let receipt = carry_files::place_files::<Claude>(
+        ctx,
+        &conversation,
+        files,
+        &primary,
+        record,
+        &mut || Ok(()),
+    )?;
     let session = id.to_string();
     Ok(Placed {
         conversation,
@@ -243,57 +114,13 @@ pub(crate) fn place(
 /// another placing's receipt is kept, this undoes nothing, so a resumed
 /// conversation is never unplaced.
 pub(crate) fn unplace(ctx: &CarryCtx, receipt: &Receipt) -> Result<(), Error> {
-    let _guard = PLACING.lock().unwrap_or_else(|e| e.into_inner());
-    let placing = checked(receipt)?;
-    if !ctx.account_dir.exists() {
-        return Ok(());
-    }
-    match read_journal(ctx, &placing.conversation)? {
-        None => return remove_stage(ctx.account_dir, &placing.conversation),
-        Some(held) if held != placing => {
-            return Err(Error::Conflict(
-                "Another placing of this conversation is pending".into(),
-            ))
-        }
-        Some(_) => {}
-    }
-    let stage = open_stage(ctx.account_dir, &placing.conversation)?;
-    let left = undo(ctx.account_dir, &placing, stage.as_ref())?;
-    drop(stage);
-    finish(ctx, &placing.conversation, left)
+    let _guard = carry_files::lock();
+    carry_files::unplace::<Claude>(ctx, receipt)
 }
 
-/// Unplaces a leftover receipt for `conversation` and removes a leftover
-/// staging folder.
-fn recover(ctx: &CarryCtx, conversation: &Conversation) -> Result<(), Error> {
-    let Some(placing) = read_journal(ctx, conversation)? else {
-        return remove_stage(ctx.account_dir, conversation);
-    };
-    let stage = open_stage(ctx.account_dir, conversation)?;
-    let left = undo(ctx.account_dir, &placing, stage.as_ref())?;
-    drop(stage);
-    finish(ctx, conversation, left)
-}
-
-/// Unless undoing failed, removes the staging folder and the journal; then
-/// says what was left in place. After a failure both stay for the next try.
-fn finish(ctx: &CarryCtx, conversation: &Conversation, left: Left) -> Result<(), Error> {
-    if left.failed {
-        return Err(Error::Failed(format!(
-            "Could not undo placing: {}",
-            left.paths.join(", ")
-        )));
-    }
-    remove_stage(ctx.account_dir, conversation)?;
-    remove_journal(ctx, conversation)?;
-    if left.paths.is_empty() {
-        Ok(())
-    } else {
-        Err(Error::Conflict(format!(
-            "Left in place because it changed: {}",
-            left.paths.join(", ")
-        )))
-    }
+#[cfg(test)]
+fn checked(receipt: &Receipt) -> Result<carry_files::Placing, Error> {
+    carry_files::checked::<Claude>(receipt)
 }
 
 /// The carried files mapped to this machine's folder for `to`, with their
@@ -351,315 +178,6 @@ fn target_files(
         }
     }
     Ok((conversation, files))
-}
-
-/// Moves one staged file into place without replacing anything, answering
-/// the folder it moved into, or appends one tail after checking the file
-/// still holds the prefix it extends.
-fn install(
-    root: &Path,
-    stage: &Directory,
-    index: usize,
-    item: &Planned,
-) -> Result<Option<Directory>, Error> {
-    let (parent, name) = parent(root, item.change.path(), true)?;
-    match &item.change {
-        Change::Created { .. } => {
-            parent.rename_new(stage, &index.to_string(), &name)?;
-            Ok(Some(parent))
-        }
-        Change::Appended { before, .. } => {
-            let mut file = parent.file(&name, true)?;
-            if length(&file)? != *before || Some(hash_file(&mut file, 0, *before)?) != item.prefix {
-                return Err(Error::Conflict(format!(
-                    "{} changed while placing",
-                    item.change.path()
-                )));
-            }
-            let written = file
-                .seek(SeekFrom::End(0))
-                .and_then(|_| file.write_all(&item.bytes))
-                .and_then(|()| file.sync_all());
-            if let Err(e) = written {
-                let _ = file.set_len(*before).and_then(|()| file.sync_all());
-                return Err(Error::io("append to the transcript", e));
-            }
-            Ok(None)
-        }
-    }
-}
-
-/// Undoes each change that still matches the receipt, the primary transcript
-/// first. A created file whose staged copy is still in `stage` was never
-/// moved into place.
-fn undo(root: &Path, placing: &Placing, stage: Option<&Directory>) -> Result<Left, Error> {
-    let (_, _, primary) = handle(&placing.conversation)?;
-    let mut left = Left::default();
-    let mut order: Vec<_> = placing.files.iter().enumerate().rev().collect();
-    order.sort_by_key(|(_, change)| change.path() != &primary);
-    for (index, change) in order {
-        let undone = undo_one(root, change, index, stage);
-        if let Err(e) = &undone {
-            left.failed = true;
-            left.paths.push(format!("{} ({e})", change.path()));
-        } else if undone == Ok(false) {
-            left.paths.push(change.path().to_string());
-        }
-        if change.path() == &primary && !left.paths.is_empty() {
-            // The conversation has moved on since placing: leave all of it.
-            left.paths.extend(
-                placing
-                    .files
-                    .iter()
-                    .filter(|c| c.path() != &primary)
-                    .map(|c| c.path().to_string()),
-            );
-            break;
-        }
-    }
-    Ok(left)
-}
-
-/// Undoes the first `made` changes of a placing that failed before its
-/// primary transcript went in. The conversation here is the one that was
-/// planned against, so each change that still matches is undone whatever the
-/// primary transcript holds.
-fn undo_made(root: &Path, placing: &Placing, made: usize) -> Result<Left, Error> {
-    let mut left = Left::default();
-    for (index, change) in placing.files[..made].iter().enumerate().rev() {
-        match undo_one(root, change, index, None) {
-            Ok(true) => {}
-            Ok(false) => left.paths.push(change.path().to_string()),
-            Err(e) => {
-                left.failed = true;
-                left.paths.push(format!("{} ({e})", change.path()));
-            }
-        }
-    }
-    Ok(left)
-}
-
-/// Undoes one change, answering whether it is undone (or was never made).
-fn undo_one(
-    root: &Path,
-    change: &Change,
-    index: usize,
-    stage: Option<&Directory>,
-) -> Result<bool, Error> {
-    if let (Change::Created { .. }, Some(stage)) = (change, stage) {
-        match stage.file(&index.to_string(), false) {
-            Ok(_) => return Ok(true),
-            Err(Error::NotFound(_)) => {}
-            Err(e) => return Err(e),
-        }
-    }
-    let (parent, name) = match parent(root, change.path(), false) {
-        Ok(found) => found,
-        Err(Error::NotFound(_)) => return Ok(true),
-        Err(e) => return Err(e),
-    };
-    let mut file = match parent.file(&name, matches!(change, Change::Appended { .. })) {
-        Ok(file) => file,
-        Err(Error::NotFound(_)) => return Ok(true),
-        Err(e) => return Err(e),
-    };
-    let length = length(&file)?;
-    match change {
-        Change::Created { size, sha256, .. } => {
-            if length != *size || hash_file(&mut file, 0, length)? != *sha256 {
-                return Ok(false);
-            }
-            drop(file);
-            parent.remove_file(&name)?;
-        }
-        Change::Appended {
-            before,
-            after,
-            sha256,
-            ..
-        } => {
-            if length == *before {
-                return Ok(true);
-            }
-            if length != *after || hash_file(&mut file, *before, after - before)? != *sha256 {
-                return Ok(false);
-            }
-            file.set_len(*before)
-                .and_then(|()| file.sync_all())
-                .map_err(|e| Error::io("truncate the transcript", e))?;
-        }
-    }
-    Ok(true)
-}
-
-/// Reads and checks a receipt: its paths must be this conversation's own.
-fn checked(receipt: &Receipt) -> Result<Placing, Error> {
-    let invalid = || Error::Failed("Invalid Claude Code placing receipt".into());
-    if receipt.version() != 1 {
-        return Err(invalid());
-    }
-    let placing: Placing = serde_json::from_value(receipt.data().clone()).map_err(|_| invalid())?;
-    let (id, folder, primary) = handle(&placing.conversation)?;
-    if placing.files.len() > MAX_FILES {
-        return Err(invalid());
-    }
-    let auxiliary = format!("projects/{folder}/{id}/");
-    let mut seen = std::collections::HashSet::new();
-    for change in &placing.files {
-        let path = change.path();
-        if (path != &primary && !path.as_str().starts_with(&auxiliary))
-            || !seen.insert(path.as_str().to_lowercase())
-        {
-            return Err(invalid());
-        }
-        let digest = match change {
-            Change::Created { sha256, .. } => sha256,
-            Change::Appended {
-                before,
-                after,
-                sha256,
-                ..
-            } => {
-                if before >= after || !path.as_str().ends_with(".jsonl") {
-                    return Err(invalid());
-                }
-                sha256
-            }
-        };
-        if digest.len() != 64
-            || !digest
-                .bytes()
-                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-        {
-            return Err(invalid());
-        }
-    }
-    Ok(placing)
-}
-
-fn read_journal(ctx: &CarryCtx, conversation: &Conversation) -> Result<Option<Placing>, Error> {
-    let path = ctx.receipt_path(conversation)?;
-    let bytes = match std::fs::read(path) {
-        Ok(bytes) => bytes,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(Error::io("read the placing receipt", e)),
-    };
-    let receipt: Receipt = serde_json::from_slice(&bytes).map_err(json_error)?;
-    let placing = checked(&receipt)?;
-    if placing.conversation != *conversation {
-        return Err(Error::Failed(
-            "The placing receipt belongs to another conversation".into(),
-        ));
-    }
-    Ok(Some(placing))
-}
-
-fn write_journal(
-    ctx: &CarryCtx,
-    conversation: &Conversation,
-    receipt: &Receipt,
-) -> Result<(), Error> {
-    let path = ctx.receipt_path(conversation)?;
-    let folder = path.parent().expect("receipt path has a folder");
-    std::fs::create_dir_all(folder).map_err(|e| Error::io("create the carry state folder", e))?;
-    let temporary = folder.join(format!(".{}.tmp", uuid::Uuid::new_v4()));
-    let written = std::fs::File::create(&temporary)
-        .and_then(|mut file| {
-            file.write_all(&serde_json::to_vec(receipt).map_err(std::io::Error::other)?)?;
-            file.sync_all()
-        })
-        .and_then(|()| std::fs::rename(&temporary, &path))
-        .and_then(|()| sync_folder(folder));
-    if let Err(e) = written {
-        let _ = std::fs::remove_file(&temporary);
-        return Err(Error::io("write the placing receipt", e));
-    }
-    Ok(())
-}
-
-/// Makes a renamed journal durable before any harness file changes.
-fn sync_folder(folder: &Path) -> std::io::Result<()> {
-    #[cfg(unix)]
-    std::fs::File::open(folder)?.sync_all()?;
-    #[cfg(not(unix))]
-    let _ = folder;
-    Ok(())
-}
-
-fn remove_journal(ctx: &CarryCtx, conversation: &Conversation) -> Result<(), Error> {
-    match std::fs::remove_file(ctx.receipt_path(conversation)?) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(Error::io("remove the placing receipt", e)),
-    }
-}
-
-/// The directory holding `path` under `root` and the path's last name,
-/// creating missing directories when `create` is set.
-fn parent(root: &Path, path: &RelativePath, create: bool) -> Result<(Directory, String), Error> {
-    let mut directory = Directory::root(root)?;
-    let mut parts = path.as_str().split('/').peekable();
-    while let Some(part) = parts.next() {
-        if parts.peek().is_none() {
-            return Ok((directory, part.into()));
-        }
-        directory = if create {
-            directory.ensure_child(part)?
-        } else {
-            directory.child(part)?
-        };
-    }
-    Err(Error::Failed("Empty conversation path".into()))
-}
-
-/// The conversation's `projects/<folder>/` and the staging folder's name in it.
-fn stage_parent(
-    root: &Path,
-    conversation: &Conversation,
-    create: bool,
-) -> Result<(Directory, String), Error> {
-    let (id, _, primary) = handle(conversation)?;
-    let (directory, _) = parent(root, &primary, create)?;
-    Ok((directory, format!(".chord-place-{id}")))
-}
-
-fn open_stage(root: &Path, conversation: &Conversation) -> Result<Option<Directory>, Error> {
-    match stage_parent(root, conversation, false).and_then(|(parent, name)| parent.child(&name)) {
-        Ok(stage) => Ok(Some(stage)),
-        Err(Error::NotFound(_)) => Ok(None),
-        Err(e) => Err(e),
-    }
-}
-
-fn remove_stage(root: &Path, conversation: &Conversation) -> Result<(), Error> {
-    let (parent, name) = match stage_parent(root, conversation, false) {
-        Ok(found) => found,
-        Err(Error::NotFound(_)) => return Ok(()),
-        Err(e) => return Err(e),
-    };
-    let stage = match parent.child(&name) {
-        Ok(stage) => stage,
-        Err(Error::NotFound(_)) => return Ok(()),
-        Err(e) => return Err(e),
-    };
-    clear(&stage, 0)?;
-    drop(stage);
-    parent.remove_directory(&name)
-}
-
-fn clear(directory: &Directory, depth: usize) -> Result<(), Error> {
-    if depth > MAX_DEPTH {
-        return Err(Error::Failed("The staging folder is too deep".into()));
-    }
-    for (name, is_dir) in directory.entries(MAX_FILES)? {
-        if is_dir {
-            clear(&directory.child(&name)?, depth + 1)?;
-            directory.remove_directory(&name)?;
-        } else {
-            directory.remove_file(&name)?;
-        }
-    }
-    Ok(())
 }
 
 /// Refuses when a transcript with this id is in another project folder here:
@@ -751,160 +269,31 @@ fn check_auxiliary(
     Ok(())
 }
 
-fn hex(digest: impl AsRef<[u8]>) -> String {
-    digest.as_ref().iter().map(|b| format!("{b:02x}")).collect()
-}
-
-fn hash(bytes: &[u8]) -> String {
-    hex(Sha256::digest(bytes))
-}
-
-fn hash_file(file: &mut std::fs::File, offset: u64, length: u64) -> Result<String, Error> {
-    file.seek(SeekFrom::Start(offset))
-        .map_err(|e| Error::io("read a placed file", e))?;
-    let mut limited = file.take(length);
-    let mut hasher = Sha256::new();
-    let mut buffer = vec![0; 64 * 1024];
-    let mut read = 0;
-    loop {
-        let count = limited
-            .read(&mut buffer)
-            .map_err(|e| Error::io("read a placed file", e))?;
-        if count == 0 {
-            break;
-        }
-        hasher.update(&buffer[..count]);
-        read += count as u64;
-    }
-    if read != length {
-        return Err(Error::Conflict(
-            "A placed file changed while reading".into(),
-        ));
-    }
-    Ok(hex(hasher.finalize()))
-}
-
-fn length(file: &std::fs::File) -> Result<u64, Error> {
-    Ok(file
-        .metadata()
-        .map_err(|e| Error::io("read a placed file", e))?
-        .len())
-}
-
-fn json_error(error: serde_json::Error) -> Error {
-    Error::Failed(error.to_string())
-}
-
-/// Rewrites the paths in each entry's `cwd` and tool inputs from the origin's
-/// to this machine's. Only those string values change; every other byte of a
-/// line stays as Claude Code wrote it, so a conversation carried there and
-/// back again matches its prefix here. A line that does not parse, such as
-/// one holding a lone surrogate or padding after a power cut, is copied
-/// unchanged.
+/// Rewrites the paths in each entry's `cwd` and the inputs of each
+/// `tool_use` block of `message.content` from the origin's to this
+/// machine's.
 fn rewrite(bytes: &[u8], map: &PathMap) -> Vec<u8> {
-    let mut output = Vec::with_capacity(bytes.len());
-    for line in bytes.split_inclusive(|b| *b == b'\n') {
-        let parsed = std::str::from_utf8(line)
-            .ok()
-            .and_then(|text| Some((text, serde_json::from_str(text).ok()?)));
-        match parsed {
-            Some((text, value)) => rewrite_line(text, &value, map, &mut output),
-            None => output.extend_from_slice(line),
-        }
-    }
-    output
-}
-
-/// Where the scanner is inside a JSON line: an object and the key it is at,
-/// or an array and the index it is at.
-enum Frame {
-    Object { key: Option<String>, at_key: bool },
-    Array(usize),
-}
-
-/// Copies one parsed JSON line, replacing the string values at `cwd` and
-/// inside the `input` of each `tool_use` block of `message.content` that the
-/// map rewrites.
-fn rewrite_line(line: &str, value: &serde_json::Value, map: &PathMap, output: &mut Vec<u8>) {
-    let tools: BTreeSet<usize> = value
-        .pointer("/message/content")
-        .and_then(|v| v.as_array())
-        .map(|blocks| {
-            blocks
-                .iter()
-                .enumerate()
-                .filter(|(_, b)| b.get("type").and_then(|v| v.as_str()) == Some("tool_use"))
-                .map(|(i, _)| i)
-                .collect()
-        })
-        .unwrap_or_default();
-    let is_key = |frame: &Frame, name: &str| matches!(frame, Frame::Object { key: Some(key), .. } if key == name);
-    let eligible = |stack: &[Frame]| match stack {
-        [root] => is_key(root, "cwd"),
-        [root, message, Frame::Array(index), block, ..] => {
-            is_key(root, "message")
-                && is_key(message, "content")
-                && tools.contains(index)
-                && is_key(block, "input")
+    rewrite_lines(bytes, map, &|value, steps| match steps {
+        [cwd] => cwd.is("cwd"),
+        [message, content, Step::Index(index), input, ..] => {
+            message.is("message")
+                && content.is("content")
+                && input.is("input")
+                && value
+                    .pointer(&format!("/message/content/{index}/type"))
+                    .and_then(|v| v.as_str())
+                    == Some("tool_use")
         }
         _ => false,
-    };
-    let bytes = line.as_bytes();
-    let mut stack: Vec<Frame> = Vec::new();
-    let mut copied = 0;
-    let mut at = 0;
-    while at < bytes.len() {
-        match bytes[at] {
-            b'{' => stack.push(Frame::Object {
-                key: None,
-                at_key: true,
-            }),
-            b'[' => stack.push(Frame::Array(0)),
-            b'}' | b']' => {
-                stack.pop();
-            }
-            b',' => match stack.last_mut() {
-                Some(Frame::Array(index)) => *index += 1,
-                Some(Frame::Object { at_key, .. }) => *at_key = true,
-                None => {}
-            },
-            b':' => {
-                if let Some(Frame::Object { at_key, .. }) = stack.last_mut() {
-                    *at_key = false;
-                }
-            }
-            b'"' => {
-                let start = at;
-                at += 1;
-                while at < bytes.len() && bytes[at] != b'"' {
-                    at += if bytes[at] == b'\\' { 2 } else { 1 };
-                }
-                let end = (at + 1).min(bytes.len());
-                let text = line
-                    .get(start..end)
-                    .and_then(|token| serde_json::from_str::<String>(token).ok());
-                if let Some(Frame::Object { key, at_key: true }) = stack.last_mut() {
-                    *key = text;
-                } else if let Some(rewritten) = text
-                    .filter(|_| eligible(&stack))
-                    .and_then(|text| map.rewrite_path(&text))
-                {
-                    output.extend_from_slice(&bytes[copied..start]);
-                    serde_json::to_writer(&mut *output, &rewritten)
-                        .expect("a string always serialises");
-                    copied = end;
-                }
-            }
-            _ => {}
-        }
-        at += 1;
-    }
-    output.extend_from_slice(&bytes[copied.min(bytes.len())..]);
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
+    use std::io::Write;
+
+    use crate::carry_files::Change;
     use std::path::PathBuf;
 
     use super::*;
