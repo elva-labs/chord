@@ -460,6 +460,7 @@ impl Two {
             folders: self.folders(),
             into: None,
             account: None,
+            warned: true,
         }
     }
 
@@ -515,7 +516,7 @@ fn kinds(checks: &ContinueChecks) -> Vec<(&'static str, Level)> {
                 Check::Version { .. } => "version",
                 Check::AcrossSystems { .. } => "across",
                 Check::WorkGoes { .. } => "work-goes",
-                Check::KeepsChanges => "keeps-changes",
+                Check::KeepsChanges { .. } => "keeps-changes",
                 Check::CheckoutBusy => "busy",
                 Check::LeftOut { .. } => "left-out",
                 Check::WorkNotCarried { .. } => "not-carried",
@@ -564,9 +565,13 @@ fn checks_refuse_without_the_project_and_send_a_changed_checkout_to_a_worktree()
     let keeps = asked
         .lines
         .iter()
-        .find(|l| l.check == Check::KeepsChanges)
+        .find(|l| matches!(l.check, Check::KeepsChanges { .. }))
         .unwrap();
-    assert!(keeps.text.contains("chord/kept/main-"), "{}", keeps.text);
+    let Check::KeepsChanges { name } = &keeps.check else {
+        unreachable!()
+    };
+    assert!(name.starts_with("chord/kept/main-"), "{name}");
+    assert!(keeps.text.contains(name.as_str()), "{}", keeps.text);
     assert!(
         keeps.text.contains("untracked files included"),
         "{}",
@@ -1430,6 +1435,29 @@ fn work_not_in_the_account_goes_on_from_the_branch_the_remote_has() {
         &["remote", "add", "pushed", &two.remote.to_string_lossy()],
     );
     git(&two.repo, &["config", "remote.pushDefault", "pushed"]);
+    // A warning the card did not show refuses, naming it.
+    let unseen = two
+        .here
+        .continue_here(
+            &ContinueChoice {
+                warned: false,
+                ..two.choice()
+            },
+            |_| {},
+            &Cancel::new(),
+        )
+        .unwrap();
+    let ContinueOutcome::Refused { lines } = unseen else {
+        panic!("went on unwarned: {unseen:?}");
+    };
+    assert!(
+        lines.iter().all(|line| line.level == Level::Warn),
+        "{lines:?}"
+    );
+    assert!(lines
+        .iter()
+        .any(|line| matches!(line.check, Check::WorkNotCarried { .. })));
+    assert_eq!(git(&two.repo, &["branch", "--show-current"]), "main");
     let (outcome, told) = two.go(None);
     let ContinueOutcome::Continued(continued) = outcome else {
         panic!("not continued: {outcome:?}");
@@ -1659,4 +1687,16 @@ fn checks_and_outcomes_reach_the_window_in_its_own_names() {
     )
     .unwrap();
     assert_eq!(choice.into, Some(Destination::Worktree));
+    assert!(!choice.warned);
+    let keeps = CheckLine {
+        check: Check::KeepsChanges {
+            name: "chord/kept/main-here-20251128-0800".into(),
+        },
+        level: Level::Info,
+        text: "kept".into(),
+    };
+    assert_eq!(
+        serde_json::to_value(&keeps).unwrap()["name"],
+        json!("chord/kept/main-here-20251128-0800")
+    );
 }

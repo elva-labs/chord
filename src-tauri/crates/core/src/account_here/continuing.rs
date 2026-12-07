@@ -109,8 +109,9 @@ pub enum Check {
         branch: Option<String>,
         reuse: Reuse,
     },
-    /// This checkout has changes of its own, kept on a branch first.
-    KeepsChanges,
+    /// This checkout has changes of its own, kept first on the branch
+    /// `name`, or one with a number after it when that is taken.
+    KeepsChanges { name: String },
     /// A session here is in a turn in this checkout, or git is in the
     /// middle of something in it.
     CheckoutBusy,
@@ -237,6 +238,10 @@ pub struct ContinueChoice {
     /// Another harness account to continue under, by the name the user
     /// gave it.
     pub account: Option<String>,
+    /// The card showed a warning, and the user went on anyway. A warning
+    /// that stands now and was not shown refuses, so it is shown first.
+    #[serde(default)]
+    pub warned: bool,
 }
 
 /// A step of continuing.
@@ -894,14 +899,15 @@ impl Inner {
                         text,
                     ));
                     if planned.changes_here {
-                        let prefix = continue_work::kept_prefix(
+                        let name = continue_work::kept_name(
                             crate::git::branch(&planned.dir).as_deref(),
                             &self.this_name(),
+                            self.time.now(),
                         );
                         lines.push(line(
-                            Check::KeepsChanges,
+                            Check::KeepsChanges { name: name.clone() },
                             Level::Info,
-                            format!("This checkout has changes of its own. They move to the branch {prefix}… before the work is laid, untracked files included."),
+                            format!("This checkout has changes of its own. They move to the branch {name} before the work is laid, untracked files included."),
                         ));
                     }
                     if busy {
@@ -1084,13 +1090,19 @@ impl Inner {
             choice.into,
             choice.account.as_deref(),
         )?;
-        if !read.checks.can_continue {
+        let unseen = read.checks.warned && !choice.warned;
+        if !read.checks.can_continue || unseen {
+            let stops = if read.checks.can_continue {
+                Level::Warn
+            } else {
+                Level::Refuse
+            };
             return Ok(ContinueOutcome::Refused {
                 lines: read
                     .checks
                     .lines
                     .into_iter()
-                    .filter(|l| l.level == Level::Refuse)
+                    .filter(|l| l.level == stops)
                     .collect(),
             });
         }
