@@ -1,7 +1,8 @@
 import { Conversation, type Part } from "$lib/conversation.svelte";
 import { describeMadeUp } from "../madeUpHarness";
 import { madeUp } from "../madeUpHarness";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { chordAccount } from "$lib/chordAccount.svelte";
 import { keepLine, lineFor, rereadLines, takeLine } from "$lib/continuedLines";
 import {
   answer,
@@ -1463,6 +1464,31 @@ describe("an integrated session behind its row", () => {
       options: { session: "old-conversation" },
     });
     expect(session.id).toBe("old-conversation");
+  });
+
+  it("runs no message sent to it once it went on on another machine, past its turn here", async () => {
+    const { session } = await started();
+    chordAccount.overview.movedAway = [
+      {
+        token: session.token,
+        machineId: "d2",
+        machine: "Studio MacBook",
+        at: Date.now(),
+        stage: "done",
+        kept: null,
+        laid: false,
+        laidThere: false,
+        offer: false,
+        why: null,
+      },
+    ];
+    onTestFinished(() => {
+      chordAccount.overview.movedAway = [];
+    });
+    expect(send(session.key, "do it")).toBeNull();
+    await settled();
+    expect(fake.calls.filter((call) => call.method === "send")).toHaveLength(0);
+    expect(session.working).toBe(false);
   });
 
   it("says on its row what the core's events say: working, asking, idle", async () => {
