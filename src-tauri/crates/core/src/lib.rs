@@ -92,6 +92,8 @@ pub mod files;
 pub mod foreign_db;
 pub mod git;
 pub mod going_on;
+#[cfg(test)]
+mod harness_literals;
 pub mod home;
 pub mod hook;
 pub mod installer;
