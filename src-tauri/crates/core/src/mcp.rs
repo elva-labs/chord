@@ -2879,7 +2879,7 @@ fn gate_line(gate: &crate::run::GateState) -> String {
 /// window shows and what a verdict names: the plan's version and hash,
 /// and the hash of the change in each folder with the commit it is
 /// counted from.
-fn gates_text(state: &crate::run::State) -> String {
+pub(crate) fn gates_text(state: &crate::run::State) -> String {
     let mut lines = vec![state.line()];
     if let Some(plan) = &state.plan {
         lines.push(format!(
@@ -2965,12 +2965,14 @@ fn gates_text(state: &crate::run::State) -> String {
 }
 
 /// For a gate out of date in a place, what to read before keeping its
-/// approval. On the base the approval was given on, the diff from the tree
-/// it recorded to the one there now. Where the base moved since, a diff of
-/// the two trees holds what the base brought in too, so the change as
-/// approved, from its base, is compared with the change now, from the new
-/// base. Where the approval recorded no tree, or the tree or either base
-/// cannot be diffed from, the whole change.
+/// approval. On the base the approval's tree counted from, the diff from
+/// that tree to the one there now. Where the base moved since, a diff of
+/// the two trees holds what the base brought in too, so each tree is put
+/// in a commit on its own base and `git range-diff` compares the change as
+/// approved with the change now. A creation factor that high always pairs
+/// the two commits, so their changes are shown even when they share no
+/// line. Where the approval recorded no tree, or the tree, either base or
+/// the commits cannot be had, the whole change.
 fn since_approved(
     state: &crate::run::State,
     standing: &crate::run::FolderStanding,
@@ -2998,12 +3000,22 @@ fn since_approved(
             "    What changed in {folder} since the approval: git diff {approved} {now}, run there."
         ));
     }
-    Some(match (was, is) {
-        (Some(was), Some(is)) if crate::git::has_tree(&place.folder, was) => format!(
-            "    The base in {folder} moved since the approval, from {was} to {is}, so a diff of the two trees holds what the base brought in as well. The change as approved against the change now, run there: diff <(git diff {was} {approved}) <(git diff {is} {now})"
+    let moved = format!("    The base in {folder} moved since the approval");
+    let (Some(was), Some(is)) = (was, is) else {
+        return Some(format!("{moved}, so a diff of the two trees holds what the base brought in as well; read the whole change."));
+    };
+    if !crate::git::has_tree(&place.folder, was) {
+        return Some(format!("{moved} and the base the approval was given on is no longer in the repository, so read the whole change."));
+    }
+    let commits = crate::git::loose_commit(&place.folder, approved, was).and_then(|as_approved| {
+        crate::git::loose_commit(&place.folder, now, is).map(|as_now| (as_approved, as_now))
+    });
+    Some(match commits {
+        Ok((as_approved, as_now)) => format!(
+            "{moved}, from {was} to {is}, so a diff of the two trees holds what the base brought in as well. The change as approved against the change now, run there: git range-diff --creation-factor=999 {was}..{as_approved} {is}..{as_now}"
         ),
-        _ => format!(
-            "    The base in {folder} moved since the approval, so a diff of the two trees holds what the base brought in as well; read the whole change."
+        Err(e) => format!(
+            "{moved}, from {was} to {is}, and the change alone cannot be put in commits to compare: {e}. Read the whole change."
         ),
     })
 }
@@ -5883,10 +5895,14 @@ mod tests {
         String::from_utf8_lossy(&out.stdout).trim().to_string()
     }
 
-    #[test]
-    fn after_a_rebase_the_gates_name_the_change_alone_and_say_the_base_moved() {
-        const LINES: &str = "a\nb\nc\nd\ne\nf\ng\nh\n";
-        let (home, folder) = in_a_run("run-keep-rebased");
+    const LINES: &str = "a\nb\nc\nd\ne\nf\ng\nh\n";
+
+    /// A run on a branch named work, whose list was approved with one line
+    /// changed, with the base the approval was given on, the tree approved
+    /// and the folder. The default branch then moves on with a file of its
+    /// own as a fetch shows it.
+    fn approved_then_main_moved(name: &str) -> (Scratch, Scratch, String, String) {
+        let (home, folder) = in_a_run(name);
         let git = |args: &[&str]| git_in(&folder, args);
         git(&["config", "user.email", "test@example.com"]);
         git(&["config", "user.name", "Test"]);
@@ -5905,7 +5921,6 @@ mod tests {
         );
         assert_ne!(verdict["isError"], true, "{verdict}");
         let was = git(&["rev-parse", "origin/main"]);
-
         git(&["checkout", "-q", "main"]);
         std::fs::write(folder.join("README.md"), "Main's own.\n").unwrap();
         std::fs::write(folder.join("upstream.txt"), "upstream\n").unwrap();
@@ -5913,58 +5928,83 @@ mod tests {
         git(&["commit", "-qm", "main"]);
         git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
         git(&["checkout", "-q", "work"]);
-        git(&["rebase", "-q", "origin/main"]);
-        let is = git(&["rev-parse", "origin/main"]);
-        std::fs::write(folder.join("list.txt"), LINES.replace("g\n", "GG\n")).unwrap();
-        let now = crate::git::tree_hash(&folder).unwrap();
+        (home, folder, was, approved)
+    }
 
-        let text = text_of(&called(&home, "lead", "gates", json!({}))).to_string();
+    /// The line the gates tool names the change alone in, and the
+    /// range-diff it names, run in the folder.
+    fn moved_line(home: &Path, folder: &Path, was: &str, approved: &str) -> (String, String) {
+        let is = git_in(folder, &["rev-parse", "origin/main"]);
+        let now = crate::git::tree_hash(folder).unwrap();
+        let as_approved = crate::git::loose_commit(folder, approved, was).unwrap();
+        let as_now = crate::git::loose_commit(folder, &now, &is).unwrap();
+        let text = text_of(&called(home, "lead", "gates", json!({}))).to_string();
         let line = format!(
-            "\n    The base in {} moved since the approval, from {was} to {is}, so a diff of the two trees holds what the base brought in as well. The change as approved against the change now, run there: diff <(git diff {was} {approved}) <(git diff {is} {now})",
+            "\n    The base in {} moved since the approval, from {was} to {is}, so a diff of the two trees holds what the base brought in as well. The change as approved against the change now, run there: git range-diff --creation-factor=999 {was}..{as_approved} {is}..{as_now}",
             folder.display()
         );
         assert!(text.contains(&line), "{text}");
         assert!(!text.contains("since the approval: git diff"), "{text}");
+        let command = line.split("run there: git ").nth(1).unwrap();
+        let shown = git_in(folder, &command.split(' ').collect::<Vec<_>>());
+        assert!(
+            !shown.contains("upstream") && !shown.contains("README"),
+            "the base's work is left out: {shown}"
+        );
+        (text, shown)
+    }
 
-        let trees = git(&["diff", &approved, &now]);
+    #[test]
+    fn after_a_rebase_the_gates_name_the_change_alone_and_say_the_base_moved() {
+        let (home, folder, was, approved) = approved_then_main_moved("run-keep-rebased");
+        git_in(&folder, &["rebase", "-q", "origin/main"]);
+        std::fs::write(folder.join("list.txt"), LINES.replace("g\n", "GG\n")).unwrap();
+        let now = crate::git::tree_hash(&folder).unwrap();
+        let trees = git_in(&folder, &["diff", &approved, &now]);
         assert!(
             trees.contains("upstream.txt"),
             "the trees' diff holds the base's work: {trees}"
         );
-        let as_approved = git(&["diff", &was, &approved]);
-        let as_now = git(&["diff", &is, &now]);
-        assert!(as_approved.contains("+G\n") && !as_approved.contains("upstream"));
-        assert!(as_now.contains("+GG\n") && !as_now.contains("upstream"));
-        #[cfg(unix)]
-        {
-            let command = line.split("run there: ").nth(1).unwrap();
-            let out = std::process::Command::new("bash")
-                .args(["-c", command])
-                .current_dir(&folder)
-                .output()
-                .unwrap();
-            let shown = String::from_utf8_lossy(&out.stdout);
-            assert!(
-                shown.contains("< +G\n") && shown.contains("> +GG\n"),
-                "{shown}"
-            );
-            assert!(
-                !shown.contains("upstream") && !shown.contains("README"),
-                "the base's work is left out: {shown}"
-            );
-        }
+        let (_, shown) = moved_line(&home, &folder, &was, &approved);
+        assert!(
+            shown.contains("-+G\n") && shown.contains("++GG\n"),
+            "{shown}"
+        );
+
+        std::fs::remove_file(folder.join("list.txt")).unwrap();
+        std::fs::write(folder.join("other.txt"), "other\n").unwrap();
+        let (_, shown) = moved_line(&home, &folder, &was, &approved);
+        assert!(
+            shown.contains("-+G\n") && shown.contains("++other"),
+            "a change that shares no line with the approved one is still shown: {shown}"
+        );
 
         let runs =
             rusqlite::Connection::open(crate::run::folder(&home).join(crate::run::FILE)).unwrap();
-        runs.execute("UPDATE verdicts SET base = ?1", [&"0".repeat(40)])
-            .unwrap();
+        runs.execute(
+            "UPDATE verdicts SET base = ?1, tree_base = ?1",
+            [&"0".repeat(40)],
+        )
+        .unwrap();
         let gone = text_of(&called(&home, "lead", "gates", json!({}))).to_string();
         assert!(
             gone.contains(&format!(
-                "\n    The base in {} moved since the approval, so a diff of the two trees holds what the base brought in as well; read the whole change.",
+                "\n    The base in {} moved since the approval and the base the approval was given on is no longer in the repository, so read the whole change.",
                 folder.display()
             )),
             "{gone}"
+        );
+    }
+
+    #[test]
+    fn after_the_default_branch_is_merged_in_the_gates_name_the_change_alone() {
+        let (home, folder, was, approved) = approved_then_main_moved("run-keep-merged");
+        git_in(&folder, &["merge", "-q", "--no-edit", "origin/main"]);
+        std::fs::write(folder.join("list.txt"), LINES.replace("g\n", "GG\n")).unwrap();
+        let (_, shown) = moved_line(&home, &folder, &was, &approved);
+        assert!(
+            shown.contains("-+G\n") && shown.contains("++GG\n"),
+            "{shown}"
         );
     }
 

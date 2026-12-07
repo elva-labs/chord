@@ -315,6 +315,12 @@ pub struct Verdict {
     /// files, for a diff from it to the change as it is later. None for a
     /// gate on the plan and for a verdict recorded without one.
     pub tree: Option<String>,
+    /// The commit the change in that tree counted from, the base of the
+    /// place whose tree it is, which differs from `base` where the change
+    /// was read by its lines in another folder. None where no tree or no
+    /// such base was recorded.
+    #[serde(skip)]
+    pub tree_base: Option<String>,
     pub at: i64,
 }
 
@@ -486,9 +492,10 @@ pub struct FolderStanding {
     /// where its verdict recorded one; the gates tool names a diff from it.
     #[serde(skip)]
     pub approved_tree: Option<String>,
-    /// The base the change that approval was given on counted from, or the
-    /// commit the work began at where its verdict recorded none; the gates
-    /// tool tells a diff of the change alone from it once the base moved.
+    /// The base the tree that approval was given on counted from; for a
+    /// verdict that recorded none, the base its change counted from, or
+    /// failing that the commit the work began at. The gates tool compares
+    /// the change alone from it once the base moved.
     #[serde(skip)]
     pub approved_base: Option<String>,
     /// Whether the approval that went out of date there may be kept: it
@@ -1158,7 +1165,12 @@ impl Runs {
         gain(
             &conn,
             "verdicts",
-            &[("base", "TEXT"), ("follow_ups", "TEXT"), ("tree", "TEXT")],
+            &[
+                ("base", "TEXT"),
+                ("follow_ups", "TEXT"),
+                ("tree", "TEXT"),
+                ("tree_base", "TEXT"),
+            ],
         )?;
         // A store made before waivers named the run and the gate they were
         // given in gains the columns. Its waivers name run 0, which no run
@@ -1489,7 +1501,7 @@ impl Runs {
             .conn
             .prepare(
                 "SELECT id, gate, token, agent, agent_version, seen, plan, brief, approved,
-                        findings, at, folder, base, follow_ups, tree
+                        findings, at, folder, base, follow_ups, tree, tree_base
                  FROM verdicts WHERE lead = ?1 ORDER BY id",
             )
             .map_err(failed)?;
@@ -1511,6 +1523,7 @@ impl Runs {
                     base: row.get(12)?,
                     follow_ups: row.get::<_, Option<String>>(13)?.unwrap_or_default(),
                     tree: row.get(14)?,
+                    tree_base: row.get(15)?,
                 })
             })
             .map_err(failed)?;
@@ -2976,7 +2989,11 @@ fn by_verdicts(
                     );
                     if let Some(last) = last.filter(|_| standing == Standing::OutOfDate) {
                         approved_tree = last.tree.clone();
-                        approved_base = last.base.clone().or_else(|| place.start.clone());
+                        approved_base = last
+                            .tree_base
+                            .clone()
+                            .or_else(|| last.base.clone())
+                            .or_else(|| place.start.clone());
                         keepable = !keeps.iter().any(|keep| keep.verdict == last.id);
                     }
                     let kept = last
@@ -3165,7 +3182,7 @@ pub fn verdict(
             on.words()
         ));
     }
-    let (seen, version, folder, base, tree, read_folder) = match read {
+    let (seen, version, folder, base, tree, tree_base, read_folder) = match read {
         Read::Plan { version } => {
             let plan = now_state
                 .plan
@@ -3187,6 +3204,7 @@ pub fn verdict(
             (
                 plan.hash.clone(),
                 Some(plan.version),
+                None,
                 None,
                 None,
                 None,
@@ -3227,6 +3245,7 @@ pub fn verdict(
                 Some(place.folder.to_string_lossy().into_owned()),
                 anchor,
                 place.tree.clone().ok(),
+                place.tree.as_ref().ok().and(place.base.clone()),
                 Some(place.folder.clone()),
             )
         }
@@ -3265,9 +3284,9 @@ pub fn verdict(
                 .execute(
                     "INSERT INTO verdicts (lead, gate, token, agent, agent_version, seen, plan,
                                            brief, approved, findings, at, folder, base,
-                                           follow_ups, tree)
+                                           follow_ups, tree, tree_base)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
-                             ?15)",
+                             ?15, ?16)",
                     params![
                         member.lead,
                         gate.gate.id,
@@ -3283,7 +3302,8 @@ pub fn verdict(
                         folder,
                         base,
                         follow_ups,
-                        tree
+                        tree,
+                        tree_base
                     ],
                 )
                 .map_err(failed)?;

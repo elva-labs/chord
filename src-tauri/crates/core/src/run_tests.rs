@@ -2944,6 +2944,51 @@ fn a_reader_ahead_of_the_lead_is_anchored_at_the_base_it_read_on() {
 }
 
 #[test]
+fn a_reader_ahead_of_the_lead_records_the_base_of_the_tree_it_approved() {
+    let (home, dir, own) = read_in_a_folder_of_its_own("reader-ahead-tree-base");
+    rebased(&own, &[("src/lib.rs", &served(&[GUARD, CACHE]))]);
+    let start = state(home.path(), "lead").unwrap().unwrap().places[0]
+        .start
+        .clone();
+    approved_from(home.path(), &own).unwrap();
+    let given = Runs::open(home.path()).unwrap().verdicts("lead").unwrap();
+    let given = given.last().unwrap();
+    assert_eq!(
+        given.base.as_deref(),
+        Some(git(&own, &["rev-parse", "origin/main"]).as_str()),
+        "the change is anchored at the reader's base"
+    );
+    assert_eq!(
+        given.tree_base, start,
+        "the tree is the lead's, on its base"
+    );
+
+    write(&dir, "src/lib.rs", &served(&[GUARD, GUARD]));
+    let now = state(home.path(), "lead").unwrap().unwrap();
+    let place = &now.gates[0].folders[0];
+    assert_eq!(place.standing, Standing::OutOfDate);
+    assert_eq!(place.approved_base, start);
+    let text = crate::mcp::gates_text(&now);
+    assert!(!text.contains("moved since the approval"), "{text}");
+    assert!(text.contains("since the approval: git diff "), "{text}");
+
+    git(&dir, &["checkout", "-q", "--", "."]);
+    rebased(&dir, &[("src/lib.rs", &served(&[CACHE, GUARD]))]);
+    let now = state(home.path(), "lead").unwrap().unwrap();
+    assert_eq!(now.gates[0].folders[0].standing, Standing::OutOfDate);
+    let text = crate::mcp::gates_text(&now);
+    assert!(
+        text.contains(&format!(
+            "moved since the approval, from {} to {},",
+            start.unwrap(),
+            git(&dir, &["rev-parse", "origin/main"])
+        )),
+        "rebased onto the reader's base, the lead's base still moved: {text}"
+    );
+    let _ = std::fs::remove_dir_all(&own);
+}
+
+#[test]
 fn a_reader_ahead_of_a_lead_that_resolves_the_other_way_goes_out_of_date() {
     let (home, dir, own) = read_in_a_folder_of_its_own("reader-ahead-other");
     rebased(&own, &[("src/lib.rs", &served(&[GUARD, CACHE]))]);
