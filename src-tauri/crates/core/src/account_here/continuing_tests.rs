@@ -736,6 +736,25 @@ fn continuing_lays_the_work_places_the_conversation_and_claims_the_home() {
     assert!(two.here.inner().slot().waits.runs.is_empty());
     assert!(two.here.continue_undo(TOKEN).is_err());
     assert_eq!(two.carrier.unplaced.load(Ordering::SeqCst), 0);
+
+    // The machine it came from reads what was taken as its own snapshot
+    // reads its checkout, so it can tell its later work apart.
+    let away = two.a.moved_away().unwrap();
+    assert_eq!(away.len(), 1);
+    let took = away[0].took.clone().expect("took");
+    let crate::work_snapshot::SnapshotOutcome::Ready(built) = crate::work_snapshot::build(
+        &dunce::canonicalize(&two.a_repo).unwrap(),
+        &[],
+        SnapshotLimits::default(),
+        None,
+    )
+    .unwrap() else {
+        panic!("no snapshot there");
+    };
+    assert_eq!(took.head, built.key.head);
+    assert_eq!(took.tree, built.key.work_tree);
+    assert_eq!(took.staged, built.key.staged_tree);
+    assert!(took.stream.is_some() && took.stream_head.is_some() && took.at.is_some());
 }
 
 impl Two {

@@ -3019,6 +3019,17 @@ async fn account_continue_forget(core: State<'_, Arc<Core>>, token: String) -> R
     blocking(move || core.account()?.continue_forget(&token)).await
 }
 
+/// Takes the newer work of this machine's session `token`, which went on
+/// on another machine, into its checkout, keeping what it holds first.
+#[tauri::command]
+async fn account_take_newer_work(
+    core: State<'_, Arc<Core>>,
+    token: String,
+) -> Result<chord_core::account_here::MovedAwayView, String> {
+    let core = Arc::clone(&core);
+    blocking(move || core.account()?.take_newer_work(&token)).await
+}
+
 /// Every run of continuing that waits on the user.
 #[tauri::command]
 async fn account_continue_waiting(
@@ -3842,6 +3853,7 @@ pub fn run() {
             account_continue_claim,
             account_continue_undo,
             account_continue_forget,
+            account_take_newer_work,
             account_continue_waiting,
             account_choose,
             account_approve,

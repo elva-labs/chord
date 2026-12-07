@@ -51,6 +51,9 @@ pub const NOTES_MOST: usize = 200;
 /// newest.
 pub const ITEMS_MOST: usize = 50;
 
+/// The most backup branches a `work` record names in `kept`: the newest.
+pub const KEPT_MOST: usize = 20;
+
 /// One session of this machine, as the window holds its row.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -333,6 +336,73 @@ impl Engine {
         Ok(stamped)
     }
 
+    /// Adds `name` to the backup branches this machine's `work` record
+    /// `work_id` names in `kept`, made when a session of the checkout went
+    /// on elsewhere. Answers whether it was stamped.
+    pub fn add_work_kept(
+        &self,
+        work_id: &str,
+        project: &str,
+        name: &str,
+        now: u64,
+    ) -> Result<bool, Error> {
+        let device = self.this_device()?;
+        let ids = self.ids()?;
+        let mut locked = self.folder.lock()?;
+        if !switched_on(&locked.state, kinds::WORK.part)
+            || !is_valid_record_id(work_id)
+            || !project_syncs(&locked.state, &ids, project)
+        {
+            return Ok(false);
+        }
+        let mut kept: Vec<String> = locked
+            .state
+            .mirror(kinds::WORK.kind, work_id)
+            .filter(|mirror| !mirror.gone && !mirror.deleting)
+            .and_then(|mirror| items::winning(&kinds::WORK, work_id, &mirror.body, &ids))
+            .and_then(|item| item.get("kept").cloned())
+            .and_then(|value| serde_json::from_value(value).ok())
+            .unwrap_or_default();
+        if kept.iter().any(|held| held == name) {
+            return Ok(false);
+        }
+        kept.push(name.to_string());
+        kept.drain(..kept.len().saturating_sub(KEPT_MOST));
+        let mut fields = Map::new();
+        fields.insert("device".into(), Value::String(device.to_string()));
+        fields.insert("project".into(), Value::String(project.to_string()));
+        fields.insert(
+            "kept".into(),
+            serde_json::to_value(&kept).unwrap_or_default(),
+        );
+        let stamped = stamp(
+            &mut locked.state,
+            &kinds::WORK,
+            work_id,
+            fields,
+            device,
+            now,
+        );
+        if stamped {
+            locked.save()?;
+        }
+        Ok(stamped)
+    }
+
+    /// The backup branches this machine's `work` record `work_id` names.
+    #[cfg(test)]
+    pub(crate) fn work_kept(&self, work_id: &str) -> Vec<String> {
+        let (Ok(ids), Ok(state)) = (self.ids(), self.folder.peek()) else {
+            return Vec::new();
+        };
+        state
+            .mirror(kinds::WORK.kind, work_id)
+            .and_then(|mirror| items::winning(&kinds::WORK, work_id, &mirror.body, &ids))
+            .and_then(|item| item.get("kept").cloned())
+            .and_then(|value| serde_json::from_value(value).ok())
+            .unwrap_or_default()
+    }
+
     /// Snapshot stream ids belonging to this machine's `work` records that
     /// are marked for deletion, so their server streams can be removed too.
     pub fn deleting_work_streams(&self) -> Result<Vec<Id>, Error> {
@@ -377,9 +447,22 @@ impl Engine {
         }
         let mut stamped = false;
         let home = Value::String(device.to_string());
+        // A session another machine became the home of goes on there: this
+        // machine writes nothing of it, its notes included, until it is
+        // continued here again.
+        let away = |state: &State, token: &str| {
+            let id = ids.id(&kinds::SESSION, token);
+            state
+                .mirror(kinds::SESSION.kind, &id)
+                .filter(|mirror| !mirror.gone && !mirror.deleting)
+                .and_then(|mirror| items::winning(&kinds::SESSION, &id, &mirror.body, &ids))
+                .and_then(|item| text(&item, "home"))
+                .is_some_and(|held| held != device.to_string())
+        };
         for session in sessions {
             if !is_valid_record_id(&session.token)
                 || !project_syncs(&locked.state, &ids, &session.project)
+                || away(&locked.state, &session.token)
             {
                 continue;
             }
@@ -428,7 +511,10 @@ impl Engine {
             let Some(session) = sessions.iter().find(|session| &session.token == token) else {
                 continue;
             };
-            if !is_valid_record_id(token) || !project_syncs(&locked.state, &ids, &session.project) {
+            if !is_valid_record_id(token)
+                || !project_syncs(&locked.state, &ids, &session.project)
+                || away(&locked.state, token)
+            {
                 continue;
             }
             let newest = |count: usize, most: usize| count.saturating_sub(most);

@@ -1,0 +1,633 @@
+//! A session of this machine that went on on another machine: what this
+//! machine does once it sees the move, once per move.
+//!
+//! The move is seen when a session the window holds has a record that
+//! names another machine as its home and whose `moved` says it came from
+//! here, however the record arrived: the change feed, the next sync or
+//! waking. While a turn of it still runs here nothing is done; the turn
+//! finishes untouched, and what it did is kept below once it ends.
+//!
+//! Then, once:
+//!
+//! 1. *Keep.* When the session's checkout holds work newer than what the
+//!    other machine took (another branch tip, working tree or staged state
+//!    than `moved` names, read as a work snapshot reads them), the checkout
+//!    is kept on a local branch, `chord/kept/<branch>-<machine>-<time>`,
+//!    without touching a file or moving a branch, and the branch's name is
+//!    added to the checkout's `work` record's `kept`. The branch is never
+//!    pushed and never removed.
+//! 2. *Take.* When no other session of this machine ran in that checkout
+//!    since the work was taken, the newer work is laid into it as
+//!    continuing lays it: the work snapshot the new home published after
+//!    the move, or else, when this checkout had newer work of its own, the
+//!    work the other machine took, so that the two agree again. When
+//!    another session did, or laying is refused (a rebase or a merge under
+//!    way, another git holding the index), the tree stays as it is and
+//!    taking the newer work is offered.
+//!
+//! Each move is written to the state folder as it is acted on, so a
+//! restart part way neither acts twice nor forgets. A move whose laying was
+//! under way when Chord stopped is not laid again by itself; taking the
+//! newer work is offered for it instead, since its own work is kept.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+
+use super::streams::fetch_stream;
+use super::{Inner, SessionRow};
+use crate::account_crypto::wire::Id;
+use crate::account_sync::moving::{MovedAway, Took};
+use crate::account_sync::Engine;
+use crate::continue_work::{self, Destination, KeptName, Work, WorkError};
+use crate::work_snapshot::{self, SnapshotLimits, SnapshotOutcome, DEFAULT_MAX_SNAPSHOT_BYTES};
+
+/// The file in the state folder the moves acted on are written to.
+const MOVED_FILE: &str = "moved-away.json";
+
+/// How often the sessions that moved away are looked for, in
+/// milliseconds.
+pub const MOVES_EVERY_MS: u64 = 2_000;
+
+/// How far acting on a move has gone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Stage {
+    /// A turn of it still runs here.
+    Turn,
+    /// Its checkout is being read and kept.
+    Keeping,
+    /// The newer work is being laid in.
+    Laying,
+    Done,
+}
+
+/// A move acted on, as the state folder holds it, by token.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Move {
+    /// The machine it went on on, and when, by that machine's clock.
+    to: String,
+    at: u64,
+    stage: Stage,
+    /// The branch this checkout's work was kept on.
+    #[serde(default)]
+    kept: Option<String>,
+    /// The newer work was laid into this checkout.
+    #[serde(default)]
+    laid: bool,
+    /// Taking the newer work is offered.
+    #[serde(default)]
+    offer: bool,
+    /// Why it is offered rather than taken, in plain words.
+    #[serde(default)]
+    why: Option<String>,
+}
+
+/// The moves acted on, and the looking for them.
+#[derive(Debug, Default)]
+pub(super) struct Moves {
+    /// Read from the state folder.
+    read: bool,
+    entries: BTreeMap<String, Move>,
+    /// When the sessions that moved away were last looked for.
+    checked_at: Option<u64>,
+    /// A worker acts on moves, or the newer work is being taken.
+    working: bool,
+}
+
+/// A session of this machine that went on on another, as the window shows
+/// its row.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MovedAwayView {
+    pub token: String,
+    pub machine_id: String,
+    /// The machine's name, when the machines were listed.
+    pub machine: Option<String>,
+    /// When it went on there, in milliseconds.
+    pub at: u64,
+    pub stage: Stage,
+    /// The branch this checkout's own work was kept on.
+    pub kept: Option<String>,
+    /// The newer work was laid into this checkout.
+    pub laid: bool,
+    /// Taking the newer work is offered, and why.
+    pub offer: bool,
+    pub why: Option<String>,
+}
+
+/// The work to lay in.
+enum Source {
+    /// A work snapshot in the account, by stream and head.
+    Snapshot { stream: Id, head: String },
+    /// A branch tip, which this repository has.
+    Tip(String),
+}
+
+impl super::AccountHere {
+    /// Takes the newer work of this machine's session `token`, which went
+    /// on on another machine, into its checkout, keeping what the checkout
+    /// holds first. Offered when it was not taken by itself.
+    pub fn take_newer_work(&self, token: &str) -> Result<MovedAwayView, String> {
+        self.inner.take_newer_work(token)
+    }
+}
+
+impl Inner {
+    fn moved_path(&self) -> PathBuf {
+        crate::home::dir(&self.home).join(MOVED_FILE)
+    }
+
+    /// The moves acted on, read from the state folder the first time.
+    fn moves(&self) -> std::sync::MutexGuard<'_, super::Slot> {
+        let mut slot = self.slot();
+        if !slot.moves.read {
+            slot.moves.read = true;
+            slot.moves.entries = std::fs::read(self.moved_path())
+                .ok()
+                .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+                .unwrap_or_default();
+        }
+        slot
+    }
+
+    fn write_moves(&self, entries: &BTreeMap<String, Move>) {
+        let path = self.moved_path();
+        if entries.is_empty() {
+            let _ = std::fs::remove_file(&path);
+            return;
+        }
+        if let Ok(text) = serde_json::to_string(entries) {
+            let _ = crate::hook::write_whole(&path, &text);
+        }
+    }
+
+    /// Writes the move of `token` as it stands now.
+    fn save_move(&self, token: &str, entry: Move) {
+        let mut slot = self.moves();
+        slot.moves.entries.insert(token.to_string(), entry);
+        let entries = slot.moves.entries.clone();
+        drop(slot);
+        self.write_moves(&entries);
+        self.poke();
+    }
+
+    /// The sessions of this machine that went on on another, as their
+    /// rows show it.
+    pub(super) fn moved_away_views(&self) -> Vec<MovedAwayView> {
+        let slot = self.moves();
+        slot.moves
+            .entries
+            .iter()
+            .map(|(token, entry)| {
+                let machine = entry
+                    .to
+                    .parse::<Id>()
+                    .ok()
+                    .and_then(|id| slot.labels.get(&id).cloned());
+                MovedAwayView {
+                    token: token.clone(),
+                    machine_id: entry.to.clone(),
+                    machine,
+                    at: entry.at,
+                    stage: entry.stage,
+                    kept: entry.kept.clone(),
+                    laid: entry.laid,
+                    offer: entry.offer,
+                    why: entry.why.clone(),
+                }
+            })
+            .collect()
+    }
+
+    /// Looks for sessions the window holds that went on on another machine,
+    /// at most every [`MOVES_EVERY_MS`], and acts on each new move on a
+    /// thread of its own.
+    pub(super) fn act_on_moves_if_due(self: &Arc<Self>) {
+        let now = self.time.now();
+        let engine = {
+            let mut slot = self.moves();
+            if slot.moves.working
+                || slot
+                    .moves
+                    .checked_at
+                    .is_some_and(|at| now.saturating_sub(at) < MOVES_EVERY_MS)
+            {
+                return;
+            }
+            slot.moves.checked_at = Some(now);
+            let Some(engine) = slot.engine.clone() else {
+                return;
+            };
+            engine
+        };
+        let Ok(away) = engine.moved_away() else {
+            return;
+        };
+        let (todo, rows) = {
+            let mut slot = self.moves();
+            let rows = slot.held.rows.clone();
+            let before = slot.moves.entries.clone();
+            let entries = &mut slot.moves.entries;
+            // A session continued here again, or gone from the account,
+            // is no longer one that went on elsewhere.
+            entries.retain(|token, _| away.iter().any(|one| &one.token == token));
+            let mut todo = Vec::new();
+            for one in &away {
+                let Some(row) = rows.iter().find(|row| row.token == one.token) else {
+                    continue;
+                };
+                let to = one.to.to_string();
+                let held = entries
+                    .get(&one.token)
+                    .filter(|entry| entry.to == to && entry.at == one.at)
+                    .cloned();
+                match held.as_ref().map(|entry| entry.stage) {
+                    Some(Stage::Done) => continue,
+                    Some(Stage::Laying) => {
+                        let mut entry = held.expect("held");
+                        entry.stage = Stage::Done;
+                        entry.offer = true;
+                        entry.why = Some(
+                            "Chord stopped while it laid the newer work in. This checkout's own work is kept."
+                                .into(),
+                        );
+                        entries.insert(one.token.clone(), entry);
+                        continue;
+                    }
+                    _ => {}
+                }
+                if row.running {
+                    let mut entry = held.unwrap_or_else(|| fresh(&to, one.at));
+                    entry.stage = Stage::Turn;
+                    entries.insert(one.token.clone(), entry);
+                    continue;
+                }
+                todo.push(one.clone());
+            }
+            if *entries != before {
+                let entries = entries.clone();
+                self.write_moves(&entries);
+            }
+            if !todo.is_empty() {
+                slot.moves.working = true;
+            }
+            (todo, rows)
+        };
+        if todo.is_empty() {
+            return;
+        }
+        let inner = Arc::clone(self);
+        let spawned = std::thread::Builder::new()
+            .name("account-moved-away".into())
+            .spawn(move || {
+                for one in todo {
+                    inner.act_on_move(&engine, &one, &rows);
+                }
+                inner.slot().moves.working = false;
+                inner.poke();
+            });
+        if spawned.is_err() {
+            self.slot().moves.working = false;
+        }
+    }
+
+    /// Keeps the work of the checkout of the session `one` that is newer
+    /// than what the other machine took, and takes the newer work when no
+    /// other session here used that checkout since.
+    fn act_on_move(&self, engine: &Engine, one: &MovedAway, rows: &[SessionRow]) {
+        let Some(row) = rows.iter().find(|row| row.token == one.token) else {
+            return;
+        };
+        let mut entry = fresh(&one.to.to_string(), one.at);
+        entry.stage = Stage::Keeping;
+        self.save_move(&one.token, entry.clone());
+
+        let checkout = checkout_of(row);
+        let never = engine.project_never(&one.project).unwrap_or_default();
+        let newer = newer_here(&checkout, one.took.as_ref(), &never);
+        let now = self.time.now();
+        let here = self.machine_name();
+        let kept_name = |branch: Option<&str>| continue_work::kept_name(branch, &here, now);
+        let mut kept_failed = false;
+        if newer {
+            match continue_work::keep(&checkout, &kept_name) {
+                Ok(name) => {
+                    self.record_kept(engine, &checkout, &one.project, &name);
+                    entry.kept = Some(name);
+                }
+                Err(error) => {
+                    kept_failed = true;
+                    entry.why = Some(format!("This checkout's work could not be kept: {error}."));
+                }
+            }
+            self.save_move(&one.token, entry.clone());
+        }
+
+        let since = one.took.as_ref().and_then(|took| took.at).unwrap_or(one.at);
+        let others = rows.iter().any(|other| {
+            other.token != one.token
+                && checkout_of(other) == checkout
+                && (other.running || other.last_turn.is_some_and(|at| at > since))
+        });
+        match source(one, newer) {
+            None => {}
+            Some(_) if kept_failed => entry.offer = true,
+            Some(_) if others => {
+                entry.offer = true;
+                entry.why = Some(
+                    "Another session here used this checkout since, so its files stay as they are."
+                        .into(),
+                );
+            }
+            Some(source) => {
+                entry.stage = Stage::Laying;
+                self.save_move(&one.token, entry.clone());
+                let keep_first = entry.kept.is_none().then_some(&kept_name as &KeptName<'_>);
+                match self.lay_newer(engine, &checkout, one, source, keep_first) {
+                    Ok(kept) => {
+                        if let Some(name) = kept {
+                            self.record_kept(engine, &checkout, &one.project, &name);
+                            entry.kept = Some(name);
+                        }
+                        entry.laid = true;
+                    }
+                    Err(why) => {
+                        entry.offer = true;
+                        entry.why = Some(why);
+                    }
+                }
+            }
+        }
+        entry.stage = Stage::Done;
+        self.save_move(&one.token, entry);
+    }
+
+    /// Takes the newer work of the session `token` into its checkout, as
+    /// its row offers: what the checkout holds now is kept first.
+    pub(super) fn take_newer_work(&self, token: &str) -> Result<MovedAwayView, String> {
+        let engine = self
+            .slot()
+            .engine
+            .clone()
+            .ok_or("This machine is not syncing with the account")?;
+        let one = engine
+            .moved_away()
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .find(|one| one.token == token)
+            .ok_or("That session no longer goes on on another machine")?;
+        let (row, mut entry) = {
+            let mut slot = self.moves();
+            if slot.moves.working {
+                return Err("Chord is acting on it already. Try again shortly.".into());
+            }
+            let row = slot
+                .held
+                .rows
+                .iter()
+                .find(|row| row.token == token)
+                .cloned()
+                .ok_or("That session is not open here")?;
+            let entry = slot
+                .moves
+                .entries
+                .get(token)
+                .filter(|entry| entry.stage == Stage::Done && entry.offer)
+                .cloned()
+                .ok_or("Taking the newer work is not offered for it")?;
+            slot.moves.working = true;
+            (row, entry)
+        };
+        let done = (|| {
+            let checkout = checkout_of(&row);
+            let source = source(&one, true).ok_or("There is no newer work to take")?;
+            let now = self.time.now();
+            let here = self.machine_name();
+            let kept_name = |branch: Option<&str>| continue_work::kept_name(branch, &here, now);
+            entry.stage = Stage::Laying;
+            self.save_move(token, entry.clone());
+            let laid = self.lay_newer(&engine, &checkout, &one, source, Some(&kept_name));
+            entry.stage = Stage::Done;
+            match laid {
+                Ok(kept) => {
+                    if let Some(name) = kept {
+                        self.record_kept(&engine, &checkout, &one.project, &name);
+                        entry.kept = Some(name);
+                    }
+                    entry.laid = true;
+                    entry.offer = false;
+                    entry.why = None;
+                    Ok(())
+                }
+                Err(why) => {
+                    entry.why = Some(why.clone());
+                    Err(why)
+                }
+            }
+        })();
+        if entry.stage == Stage::Laying {
+            entry.stage = Stage::Done;
+        }
+        self.save_move(token, entry);
+        self.slot().moves.working = false;
+        self.poke();
+        done?;
+        self.moved_away_views()
+            .into_iter()
+            .find(|view| view.token == token)
+            .ok_or_else(|| "That session no longer goes on on another machine".into())
+    }
+
+    /// Adds the backup branch `name` to the checkout's `work` record.
+    fn record_kept(&self, engine: &Engine, checkout: &Path, project: &str, name: &str) {
+        let Ok(work_id) = engine.work_id(&checkout.to_string_lossy()) else {
+            return;
+        };
+        let stamped = engine
+            .add_work_kept(&work_id, project, name, self.time.now())
+            .unwrap_or(false);
+        if stamped {
+            if let Some(runner) = self.slot().runner.clone() {
+                runner.wake();
+            }
+        }
+    }
+
+    /// Lays the work of `source` into `checkout` as continuing lays it,
+    /// keeping what the checkout holds first on the branch `kept` names when
+    /// one is given. Answers the branch it was kept on, or why nothing was
+    /// laid.
+    fn lay_newer(
+        &self,
+        engine: &Engine,
+        checkout: &Path,
+        one: &MovedAway,
+        source: Source,
+        kept: Option<&KeptName<'_>>,
+    ) -> Result<Option<String>, String> {
+        let repo = crate::git::workdir(checkout)?;
+        let (work, branch) = match source {
+            Source::Snapshot { stream, head } => {
+                let keys = engine.epoch_keys().map_err(|e| e.to_string())?;
+                let archives = fetch_stream(
+                    engine.api(),
+                    &keys,
+                    &engine.account_id(),
+                    &stream,
+                    &head,
+                    DEFAULT_MAX_SNAPSHOT_BYTES,
+                    &|| false,
+                )
+                .map_err(|_| "The newer work could not be fetched from the account.".to_string())?;
+                let folder = std::env::temp_dir()
+                    .join(format!("chord-moved-{}", uuid::Uuid::new_v4().simple()));
+                std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+                let bundle = folder.join("work.bundle");
+                let taken = std::fs::write(&bundle, archives.concat())
+                    .map_err(|e| e.to_string())
+                    .and_then(|()| take_bundle(&repo, &bundle));
+                let _ = std::fs::remove_dir_all(&folder);
+                let work = taken?;
+                let branch = one
+                    .branch
+                    .clone()
+                    .filter(|_| one.there.is_some())
+                    .or_else(|| branch_now(checkout));
+                (work, branch)
+            }
+            Source::Tip(head) => {
+                let work = continue_work::work_at(&repo, &head).map_err(|e| match e {
+                    WorkError::Lacks => {
+                        "This checkout lacks the commit the newer work is at. Fetch from the remote, then take it."
+                            .to_string()
+                    }
+                    other => other.to_string(),
+                })?;
+                (work, branch_now(checkout))
+            }
+        };
+        let machine = self
+            .slot()
+            .labels
+            .get(&one.to)
+            .cloned()
+            .unwrap_or_else(|| "elsewhere".into());
+        let plan = continue_work::plan(
+            checkout,
+            Destination::Checkout,
+            branch.as_deref(),
+            work.head.as_deref(),
+            &machine,
+        )
+        .map_err(|e| e.to_string())?;
+        if let Some(what) = &plan.under_way {
+            return Err(format!("This checkout is in the middle of {what}."));
+        }
+        let laid =
+            continue_work::lay_with(checkout, &plan, &work, kept).map_err(|e| format!("{e}."))?;
+        Ok(laid.kept)
+    }
+}
+
+fn fresh(to: &str, at: u64) -> Move {
+    Move {
+        to: to.to_string(),
+        at,
+        stage: Stage::Keeping,
+        kept: None,
+        laid: false,
+        offer: false,
+        why: None,
+    }
+}
+
+/// The checkout the session of `row` runs in.
+fn checkout_of(row: &SessionRow) -> PathBuf {
+    let dir = PathBuf::from(row.cwd.as_deref().unwrap_or(&row.project));
+    let checkout = crate::git::workdir(&dir).unwrap_or(dir);
+    dunce::canonicalize(&checkout).unwrap_or(checkout)
+}
+
+/// The branch the checkout at `dir` is on.
+fn branch_now(dir: &Path) -> Option<String> {
+    crate::work_state::read(dir).and_then(|state| state.branch)
+}
+
+/// The work of a bundle of a work snapshot, taken into the repository of
+/// `repo`, which must hold the commits it is built on.
+fn take_bundle(repo: &Path, bundle: &Path) -> Result<Work, String> {
+    let heads = continue_work::bundle_heads(repo, bundle).map_err(|e| e.to_string())?;
+    if !continue_work::bundle_fits(repo, bundle).map_err(|e| e.to_string())? {
+        return Err(
+            "This checkout lacks commits the newer work is built on. Fetch from the remote, then take it."
+                .into(),
+        );
+    }
+    continue_work::take_in(repo, bundle, &heads).map_err(|e| e.to_string())
+}
+
+/// The newer work to lay in for the session `one`: the work snapshot its
+/// new home published after the move, or, when this checkout had newer
+/// work of its own, the work the other machine took.
+fn source(one: &MovedAway, newer_here: bool) -> Option<Source> {
+    let published = one
+        .there
+        .as_ref()
+        .filter(|snap| snap.at >= one.at)
+        .and_then(|snap| {
+            Some(Source::Snapshot {
+                stream: snap.stream.as_deref()?.parse().ok()?,
+                head: snap.head.clone()?,
+            })
+        });
+    if published.is_some() || !newer_here {
+        return published;
+    }
+    let took = one.took.as_ref()?;
+    match (&took.stream, &took.stream_head) {
+        (Some(stream), Some(head)) => Some(Source::Snapshot {
+            stream: stream.parse().ok()?,
+            head: head.clone(),
+        }),
+        _ => took.head.clone().map(Source::Tip),
+    }
+}
+
+/// Whether the checkout at `dir` holds work newer than what the other
+/// machine `took`: another branch tip, or another working tree or staged
+/// state as a work snapshot reads them, with what a snapshot leaves out
+/// left out. With nothing said of what was taken, any change or commit
+/// not pushed reads as newer. A checkout that cannot be read reads as
+/// newer, so that its work is kept.
+fn newer_here(dir: &Path, took: Option<&Took>, never: &[String]) -> bool {
+    let Some(took) = took else {
+        return continue_work::has_changes(dir).unwrap_or(true)
+            || crate::work_state::read(dir).is_none_or(|state| state.unpushed > 0);
+    };
+    let Ok(head) = continue_work::head_and_tree(dir) else {
+        return true;
+    };
+    if head.as_ref().map(|(commit, _)| commit) != took.head.as_ref() {
+        return true;
+    }
+    let differs = |work: &str, staged: &str| work != took.tree || staged != took.staged;
+    match work_snapshot::build(dir, never, SnapshotLimits::default(), None) {
+        Ok(SnapshotOutcome::Ready(built)) => differs(&built.key.work_tree, &built.key.staged_tree),
+        Ok(SnapshotOutcome::TooLarge { key, .. }) => {
+            key.work_tree.is_empty() || differs(&key.work_tree, &key.staged_tree)
+        }
+        Ok(SnapshotOutcome::NothingToCarry) => match &head {
+            Some((_, tree)) => differs(tree, tree),
+            None => false,
+        },
+        _ => true,
+    }
+}
+
+#[cfg(test)]
+#[path = "afterwards_tests.rs"]
+mod tests;

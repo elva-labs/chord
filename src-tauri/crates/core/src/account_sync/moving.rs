@@ -8,9 +8,14 @@
 //! way and says which; any other change is merged and the claim tried
 //! again. The claim writes `home`, a `state` of idle naming this machine
 //! (a record whose state names another machine than its home does not
-//! read), and `moved`, saying when and from which machine.
+//! read), and `moved`, saying when, from which machine and what work it
+//! took, so the machine it came from can tell its own newer work apart.
+//!
+//! The machine a session moved from finds it again by `moved`: a record
+//! whose home is another machine and whose `moved` names this one as
+//! where it came from.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use super::engine::{held_newer, switched_on, Engine, Error, ATTEMPTS};
@@ -60,6 +65,44 @@ pub enum Claim {
     Moved(Id),
     /// The session is not in the account any more, or does not sync.
     Gone,
+}
+
+/// The work a session was continued with, as `moved` says it was taken:
+/// the branch tip and the trees of the working tree and of the staged
+/// state, and, when it came from a work snapshot, that snapshot's stream,
+/// head and the time its machine took it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Took {
+    pub head: Option<String>,
+    pub tree: String,
+    pub staged: String,
+    #[serde(default)]
+    pub stream: Option<String>,
+    #[serde(default)]
+    pub stream_head: Option<String>,
+    /// When the snapshot was taken, by the clock of the machine that took
+    /// it, in milliseconds.
+    #[serde(default)]
+    pub at: Option<u64>,
+}
+
+/// A session this machine was home to that went on on another machine.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MovedAway {
+    pub token: String,
+    /// The `project` record id.
+    pub project: String,
+    /// The machine it went on on.
+    pub to: Id,
+    /// When it went on there, by that machine's clock, in milliseconds.
+    pub at: u64,
+    pub took: Option<Took>,
+    /// The work snapshot its new home published, when its `work` record is
+    /// that machine's.
+    pub there: Option<crate::work_snapshot::WorkSnapshot>,
+    /// The branch its new home's checkout is on.
+    pub branch: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -139,6 +182,18 @@ impl Engine {
     /// of its record whose home is still `from`, and writes it to the
     /// account at once.
     pub fn claim_home(&self, token: &str, from: Id, now: u64) -> Result<Claim, Error> {
+        self.claim_home_with(token, from, None, now)
+    }
+
+    /// Claims the home as [`Engine::claim_home`] does, writing into `moved`
+    /// the work this machine took.
+    pub fn claim_home_with(
+        &self,
+        token: &str,
+        from: Id,
+        took: Option<&Took>,
+        now: u64,
+    ) -> Result<Claim, Error> {
         if !is_valid_record_id(token) {
             return Ok(Claim::Gone);
         }
@@ -192,10 +247,11 @@ impl Engine {
                     "state".into(),
                     serde_json::json!({ "state": "idle", "device": device.to_string(), "at": now }),
                 );
-                fields.insert(
-                    "moved".into(),
-                    serde_json::json!({ "at": now, "from": from.to_string(), "to": device.to_string() }),
-                );
+                let mut moved = serde_json::json!({ "at": now, "from": from.to_string(), "to": device.to_string() });
+                if let Some(took) = took {
+                    moved["took"] = serde_json::to_value(took).unwrap_or(Value::Null);
+                }
+                fields.insert("moved".into(), moved);
                 for (field, value) in fields {
                     let stamp = locked.state.clock.stamp_over(body.fields.get(&field), now);
                     body.set(&field, super::body::Entry::new(value, stamp, device));
@@ -239,5 +295,96 @@ impl Engine {
             }
         }
         Err(Error::KeepsChanging(kind.kind))
+    }
+
+    /// The sessions of projects that sync that went on on another machine
+    /// from this one: their record names another home, and its `moved`
+    /// says they came from here.
+    pub fn moved_away(&self) -> Result<Vec<MovedAway>, Error> {
+        let ids = self.ids()?;
+        let device = self.this_device()?;
+        let state = self.folder.peek()?;
+        if !switched_on(&state, kinds::SESSION.part) {
+            return Ok(Vec::new());
+        }
+        let mut found = Vec::new();
+        for (id, mirror) in state.records.get(kinds::SESSION.kind).into_iter().flatten() {
+            if mirror.gone || mirror.deleting || mirror.held_newer() {
+                continue;
+            }
+            let Some(item) = items::winning(&kinds::SESSION, id, &mirror.body, &ids) else {
+                continue;
+            };
+            let text = |field: &str| item.get(field).and_then(Value::as_str).map(str::to_string);
+            let Some(token) = text("token").filter(|token| ids.id(&kinds::SESSION, token) == *id)
+            else {
+                continue;
+            };
+            let Some(project) = text("project").filter(|p| project_syncs(&state, &ids, p)) else {
+                continue;
+            };
+            let Some(home) = text("home").and_then(|home| home.parse::<Id>().ok()) else {
+                continue;
+            };
+            let Some(moved) = item.get("moved") else {
+                continue;
+            };
+            let id_of = |field: &str| {
+                moved
+                    .get(field)
+                    .and_then(Value::as_str)
+                    .and_then(|v| v.parse::<Id>().ok())
+            };
+            let (Some(from), Some(at)) = (id_of("from"), moved.get("at").and_then(Value::as_u64))
+            else {
+                continue;
+            };
+            if home == device || from != device || id_of("to") != Some(home) {
+                continue;
+            }
+            let took = moved
+                .get("took")
+                .and_then(|took| serde_json::from_value::<Took>(took.clone()).ok());
+            let (there, branch) = text("work")
+                .and_then(|work| {
+                    let mirror = state
+                        .mirror(kinds::WORK.kind, &work)
+                        .filter(|m| !m.gone && !m.deleting && !m.held_newer())?;
+                    let item = items::winning(&kinds::WORK, &work, &mirror.body, &ids)?;
+                    let of = |field: &str| item.get(field).and_then(Value::as_str);
+                    if of("device") != Some(home.to_string().as_str())
+                        || of("project") != Some(project.as_str())
+                    {
+                        return None;
+                    }
+                    let snapshot = item
+                        .get("snapshot")
+                        .filter(|v| !v.is_null())
+                        .and_then(|v| {
+                            serde_json::from_value::<crate::work_snapshot::WorkSnapshot>(v.clone())
+                                .ok()
+                        })
+                        .filter(|snap| {
+                            snap.stream
+                                .as_deref()
+                                .and_then(|s| s.parse::<Id>().ok())
+                                .is_some_and(|s| !state.removed_streams.contains(&s))
+                                && snap.head.is_some()
+                        });
+                    Some((snapshot, of("branch").map(str::to_string)))
+                })
+                .unwrap_or((None, None));
+            found.push(MovedAway {
+                token,
+                project,
+                to: home,
+                at,
+                took,
+                there,
+                branch,
+            });
+        }
+        found.sort_by(|a, b| a.token.cmp(&b.token));
+        Ok(found)
     }
 }
