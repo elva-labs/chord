@@ -100,12 +100,31 @@ impl Harness for Carrier {
 }
 
 impl Carry for Carrier {
-    fn conversation(&self, _: &CarryCtx, id: &str, _: &Path) -> Result<Conversation, CarryError> {
+    fn conversation(
+        &self,
+        _: &CarryCtx,
+        id: &str,
+        folder: &Path,
+    ) -> Result<Conversation, CarryError> {
         // A conversation unplaced since is no longer here.
         if self.unplaced.load(Ordering::SeqCst) > 0 && !self.placed.exists() {
             return Err(CarryError::NotFound(id.into()));
         }
-        Ok(Conversation::new(1, json!({ "id": id })))
+        // Like a harness that keeps conversations by folder, one placed is
+        // found only in the folder it was placed for.
+        let placed_in = self
+            .target
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|t| t.folder.clone());
+        if placed_in.is_some_and(|placed_in| placed_in != folder) {
+            return Err(CarryError::NotFound(id.into()));
+        }
+        Ok(Conversation::new(
+            1,
+            json!({ "id": id, "folder": folder.to_string_lossy() }),
+        ))
     }
     fn version(&self, _: &CarryCtx) -> Result<Version, CarryError> {
         Ok(Version::new("1.0.0"))
@@ -133,7 +152,10 @@ impl Carry for Carrier {
         }
         *self.target.lock().unwrap() = Some(to.clone());
         Ok(Placed {
-            conversation: carried.conversation.clone(),
+            conversation: Conversation::new(
+                1,
+                json!({ "id": "resumed", "folder": to.folder.to_string_lossy() }),
+            ),
             session: "resumed".into(),
             receipt: Receipt::new(1, json!({})),
         })
@@ -781,6 +803,35 @@ fn a_claim_whose_outcome_cannot_be_read_keeps_the_work_until_claimed_again() {
     assert_eq!(two.home_there(), None);
     assert_eq!(two.carrier.unplaced.load(Ordering::SeqCst), 0);
     assert!(two.here.continue_claim(TOKEN).is_err());
+}
+
+#[test]
+fn a_run_that_resumes_in_a_folder_of_its_checkout_is_claimed_after_a_restart() {
+    let two = Two::new("continue-unsure-folder");
+    two.publish(true);
+    let outcome = two.go_with_the_claim_lost();
+    assert!(
+        matches!(outcome, ContinueOutcome::Unsure { .. }),
+        "{outcome:?}"
+    );
+    two.reread();
+    two.server.state().offline = false;
+    let claimed = two.here.continue_claim(TOKEN).unwrap();
+    let ContinueOutcome::Continued(continued) = claimed else {
+        panic!("not continued: {claimed:?}");
+    };
+    // The session ran in src, a folder of the checkout, and resumes there.
+    assert_eq!(
+        dunce::canonicalize(&continued.folder).unwrap(),
+        dunce::canonicalize(two.repo.join("src")).unwrap()
+    );
+    assert_eq!(
+        dunce::canonicalize(&continued.checkout).unwrap(),
+        dunce::canonicalize(&two.repo).unwrap()
+    );
+    assert_eq!(two.home_there(), None);
+    assert_eq!(two.carrier.unplaced.load(Ordering::SeqCst), 0);
+    assert!(listed(&two.here).is_empty());
 }
 
 #[test]

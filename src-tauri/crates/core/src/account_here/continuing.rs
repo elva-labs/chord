@@ -1472,8 +1472,15 @@ impl Inner {
         let Some(carry) = registry.adapter_for(harness_id).and_then(|h| h.carry()) else {
             return Err(format!("{harness_id} cannot carry a conversation here"));
         };
-        match carry.conversation(&ctx, &placed.session, Path::new(&checkout)) {
-            Ok(_) => Ok(None),
+        // The conversation is read where it resumes, which is a folder of
+        // the checkout when the session ran in one.
+        let folder = Path::new(&unsure.continued.folder);
+        match carry.conversation(&ctx, &placed.session, folder) {
+            Ok(found) if found == placed.conversation => Ok(None),
+            Ok(_) => Ok(Some(
+                "The conversation in the harness account here is not the one continuing placed"
+                    .into(),
+            )),
             Err(CarryError::NotFound(_)) => Ok(Some(
                 "Its conversation is no longer placed in the harness account here".into(),
             )),
