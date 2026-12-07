@@ -238,8 +238,9 @@
       under its address with why. The page is told only what the window
       knows without the disk, at once, whatever the core will say: that it
       is outside the folder or on the network, or that it did not load.
-      Why a file in the folder did not load is for the user alone, since a
-      script in the page can ask about any name it likes. */
+      Why a file did not load, as the core says it, is for the user alone,
+      in a drawing loaded anyhow too, since a script in the page can ask
+      about any name it likes. */
   async function tell(url: string, how: string) {
     const name = addressOf(url, own, anyhow?.allowed.top ?? null);
     if (name === null || asked.has(url)) return;
@@ -249,12 +250,12 @@
     }
     asked.add(url);
     const drawn = outer;
+    const plain = plainWhy(url, how, own);
+    inner()?.postMessage({ workbenchWhy: { url, name, why: plain ?? "did not load" } }, "*");
     const loadedAnyhow =
       anyhow !== null && own !== null ? anyhowWhy(url, how, own, anyhow.refused) : null;
-    const plain = loadedAnyhow ?? plainWhy(url, how, own);
-    inner()?.postMessage({ workbenchWhy: { url, name, why: plain ?? "did not load" } }, "*");
-    let why = plain ?? "is outside the page's folder";
-    if (plain === null && own !== null) {
+    let why = loadedAnyhow ?? plain ?? "is outside the page's folder";
+    if (loadedAnyhow === null && plain === null && own !== null) {
       why = await core()
         .checkPageFile(page, fileOf(url, own))
         .then(

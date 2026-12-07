@@ -856,6 +856,13 @@ fn checked_anyhow(place: &Place, joined: &Path) -> Result<PathBuf, String> {
         ..
     } = place;
     let (ups, outside) = (*ups, *outside);
+    // `joined` is built from the page's folder, its parents and plain
+    // names, so a path that leaves the bound as written is refused before
+    // anything outside it is looked for: whether a file exists there is
+    // not the page's to learn.
+    if !joined.starts_with(bound) {
+        return Err(outside.into());
+    }
     let target = std::fs::canonicalize(joined).map_err(|_| "is not there".to_string())?;
     let inside = target
         .strip_prefix(bound)
@@ -1345,6 +1352,18 @@ mod tests {
         assert!(refused(&found, "../../outside.css")
             .unwrap()
             .contains("outside the project"));
+        // A missing file outside it reads the same as one that is there.
+        std::fs::write(
+            &page,
+            r#"<img src="../styles/x.css"><img src="../../outside.png"><img src="../../missing.png">"#,
+        )
+        .unwrap();
+        std::fs::write(page.parent().unwrap().join("../../outside.png"), "png").unwrap();
+        let found = anyhow(&page, None, None).unwrap();
+        assert_eq!(
+            refused(&found, "../../outside.png"),
+            refused(&found, "../../missing.png")
+        );
     }
 
     #[cfg(unix)]

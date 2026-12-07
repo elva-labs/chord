@@ -436,9 +436,10 @@ What the page names and cannot load is listed under it with the reason,
 named by its path in the page's folder or, anywhere else, by its host
 alone, so nothing the page writes reads as the app speaking; an address
 that does not parse is not listed. An image among those is drawn over with
-that name and that it did not load. Why a file in the folder did not load, which
-only the files' machine can say, is in the list alone: a script in the
-page could ask about any name, and the list is out of its reach. A link to
+that name and that it did not load. Why a file did not load, which only
+the files' machine can say, is in the list alone, after Load anyhow too: a
+script in the page could ask about any name, and the list is out of its
+reach. A link to
 a picture, a film or a sound in the folder opens it over the window when
 the user clicks it, and Escape or a click puts it away; a link anywhere
 else goes nowhere and is listed.
@@ -464,7 +465,8 @@ a project's scripts are where its keys are often kept. A file above the
 folder must lie inside the page's project, the top of its git repository
 or the Chord project folder holding it, whichever is nearer the page, and
 never the home folder, a folder above it or the top of a disk, one mounted
-inside another included; a symlink that leads out of it is refused, and so
+inside another included. A path written to climb out of it is refused
+before anything there is looked for; a symlink that leads out is refused, and so
 is a file with a second name, a hard link. Each file is checked again
 where it is each time it is read. The page's scripts may then run the
 script files allowed, at the addresses the app serves them at for that

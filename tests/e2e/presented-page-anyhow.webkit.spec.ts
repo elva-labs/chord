@@ -18,12 +18,34 @@ const DRAWN = new RegExp(`^http://chord-page\\.localhost/${TOKEN}-(\\d+)/(.*)$`)
 
 const HTML = `<!doctype html>
 <html><head>
+<script>
+// What the window tells the page of what did not load, kept from the start.
+var heard = [];
+function drawHeard() {
+  var list = document.getElementById("heard");
+  if (!list) return;
+  list.textContent = "";
+  heard.forEach(function (line) {
+    var li = document.createElement("li");
+    li.textContent = line;
+    list.appendChild(li);
+  });
+}
+addEventListener("message", function (e) {
+  var d = e.data && e.data.workbenchWhy;
+  if (!d) return;
+  heard.push(d.name + " | " + d.why);
+  drawHeard();
+});
+addEventListener("DOMContentLoaded", drawHeard);
+</script>
 <link rel="stylesheet" href="../styles/x.css">
 <link rel="stylesheet" href="../../../outside.css">
 </head><body>
 <h1 id="title">A mockup</h1>
 <p id="ran">waiting</p>
 <p id="late">waiting</p>
+<ul id="heard"></ul>
 <script src="x.js"></script>
 <script>
 // Once its script file has run, the page asks for one it never named on
@@ -163,6 +185,16 @@ test("loads a page's files above its folder and its script once the user says lo
   await expect(missed).toContainText("late.js was not on the list when Load anyhow was clicked");
   await expect(inner(page).locator("#late")).toHaveText("waiting");
   expect(asked.map((url) => DRAWN.exec(url)?.[2])).not.toContain("mockups/site/late.js");
+  // The page heard of each that it did not load only what the window knows
+  // without the disk; the core's reasons, which tell whether a file exists
+  // and may load, went to the list alone.
+  const heard = inner(page).locator("#heard li");
+  await expect(heard.filter({ hasText: "late.js" })).toHaveCount(1);
+  await expect(heard.filter({ hasText: "outside.css" })).toHaveCount(1);
+  for (const line of await heard.allTextContents()) {
+    expect(line).not.toContain("project");
+    expect(line).not.toContain("was not on the list");
+  }
 
   // Presented again, it is narrow again, and the drawing loaded anyhow is
   // let go, so its address answers nothing after.

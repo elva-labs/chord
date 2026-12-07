@@ -372,8 +372,8 @@ export function coreName(url: string, names: Map<string, string>): string | unde
   return names.get(plain(url));
 }
 
-/** Why a file did not load in a drawing loaded anyhow, when the window
-    can tell: the core's word for a file it refused, and for an address
+/** Why a file did not load in a drawing loaded anyhow, for the list
+    alone, when the window can tell: the core's word for a file it refused, and for an address
     under the drawing's token that the page loads anyhow but did not name,
     that only what it names loads so. Null for the rest, which is told as
     in any drawing. */
