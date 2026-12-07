@@ -17,6 +17,7 @@ import { modelToStart, resetLastChosen } from "$lib/lastChosen.svelte";
 import { pluginSendAsked, pluginStartAsked, PROMPT_MOST, startRefusal, takeDownCardsOf, TEXT_MOST } from "$lib/pluginSessions.svelte";
 import { pluginMark, pluginStarted, pluginStartOf, resetPluginStarts } from "$lib/pluginStarts.svelte";
 import { resetGoingOn } from "$lib/goingOn.svelte";
+import { chordAccount } from "$lib/chordAccount.svelte";
 import { resetSenders, senderOf } from "$lib/senders.svelte";
 import { agentByTitle, removeAgent, reset as resetAgents, saveAgent } from "$lib/agents.svelte";
 import { agentNote } from "$lib/instructions";
@@ -688,6 +689,37 @@ describe("a plugin's line", () => {
     expect(await pluginSendAsked(line({ text }))).toBe("refused");
     expect(written).toHaveLength(0);
     expect(sent.at(-1)?.outcome).toBe("refused");
+  });
+
+  it("refuses a session that went on on another machine once its turn here is over, though it is still up", async () => {
+    const row = await runningTerminal();
+    chordAccount.overview.movedAway = [
+      {
+        token: row.token,
+        machineId: "d2",
+        machine: "Studio MacBook",
+        at: Date.now(),
+        stage: "turn",
+        kept: null,
+        laid: false,
+        laidThere: false,
+        offer: false,
+        why: null,
+      },
+    ];
+    // While its turn runs here, it is still this machine's to finish.
+    expect(await pluginSendAsked(line({ text: "Finish up" }))).toBe("delivered");
+    written.length = 0;
+    chordAccount.overview.movedAway = [{ ...chordAccount.overview.movedAway[0], stage: "done" }];
+    expect(await pluginSendAsked(line({ text: "Go on" }))).toBe("refused");
+    expect(written).toHaveLength(0);
+    // At rest after a restart, the stage saved in its turn runs no turn here.
+    row.status = "dormant";
+    row.ptyId = null;
+    chordAccount.overview.movedAway = [{ ...chordAccount.overview.movedAway[0], stage: "turn" }];
+    expect(await pluginSendAsked(line({ text: "Go on" }))).toBe("refused");
+    expect(byKey(row.key)!.status).toBe("dormant");
+    chordAccount.overview.movedAway = [];
   });
 
   it("refuses a line past its cap", async () => {

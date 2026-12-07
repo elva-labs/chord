@@ -1,0 +1,220 @@
+import { expect, test, type Page } from "@playwright/test";
+import { installFakeCore, sessionRowOf, startNew } from "./fake";
+
+// A session of this machine that went on on another machine: its row stays
+// with that machine as a dashed tag, and opened it reads as it was under a
+// strip that names the kept branch, offers the newer work when it was not
+// taken by itself and brings it back here through its card. It does not
+// start here.
+
+const CHORD = "/home/ada/chord";
+const IDENTITY = { remote: "github.com/elva-labs/chord" };
+const KEPT = "chord/kept/main-ada-laptop-20261207-1412";
+
+function setOverview(page: Page, overview: Record<string, unknown>) {
+  return page.evaluate(
+    (overview) => (window as unknown as { __setAccountOverview: (o: unknown) => void }).__setAccountOverview(overview),
+    overview,
+  );
+}
+
+/** The token of the first session the window told the core of. */
+async function firstToken(page: Page): Promise<string> {
+  let token = "";
+  await expect
+    .poll(async () => {
+      token = await page.evaluate(() => {
+        const told = (window as unknown as { __sessionsHere?: Array<Array<{ token: string }>> }).__sessionsHere ?? [];
+        return told.at(-1)?.[0]?.token ?? "";
+      });
+      return token;
+    })
+    .not.toBe("");
+  return token;
+}
+
+function moved(token: string, fields: Record<string, unknown> = {}) {
+  return {
+    token,
+    machineId: "d2",
+    machine: "Studio MacBook",
+    at: Date.now() - 600_000,
+    stage: "done",
+    kept: KEPT,
+    laid: true,
+    laidThere: true,
+    offer: false,
+    why: null,
+    ...fields,
+  };
+}
+
+function there(token: string) {
+  return {
+    token,
+    project: "p-chord",
+    title: "Storage meter in Settings",
+    harness: "claude",
+    harnessAccount: null,
+    started: Date.now() - 3_600_000,
+    lastTurn: Date.now() - 600_000,
+    machineId: "d2",
+    machine: "Studio MacBook",
+    turn: "idle",
+    turnAt: null,
+    work: null,
+    workAt: null,
+    worktree: null,
+    notes: { brief: null, notes: [], items: [] },
+  };
+}
+
+/** A session started here, then left from a quit, so it waits at rest;
+    the account then says it went on on Studio MacBook. */
+async function setup(page: Page, fields: Record<string, unknown> = {}): Promise<string> {
+  await installFakeCore(page, { open: [CHORD], projectIdentities: { [CHORD]: { identity: IDENTITY } } });
+  await page.goto("/");
+  await expect(page.getByTestId("status-bar")).toBeVisible();
+  await page.getByTestId("start-agent").click();
+  await startNew(page);
+  const token = await firstToken(page);
+  // A second session is the one on screen after the reload, so the first
+  // stays at rest.
+  await page.getByTestId("project-new-session").click();
+  await startNew(page);
+  await expect(page.getByTestId("session-row")).toHaveCount(2);
+  await page.reload();
+  await expect(page.getByTestId("status-bar")).toBeVisible();
+  await setOverview(page, {
+    signedIn: true,
+    login: "ada",
+    keys: "held",
+    sync: { state: "running" },
+    lastSynced: Date.now(),
+    projects: [{ id: "p-chord", identity: IDENTITY, name: "chord", sync: true, never: [] }],
+    elsewhere: [there(token)],
+    movedAway: [moved(token, fields)],
+  });
+  return token;
+}
+
+test("its row stays with the machine it went on on, and it reads as it was without starting", async ({ page }) => {
+  await setup(page);
+  const row = sessionRowOf(page, 1);
+  await expect(row.getByTestId("session-moved")).toHaveText("on Studio MacBook");
+  await expect(row.getByTestId("session-moved-note")).toHaveText("Later work kept on a branch");
+  // It is this machine's row, not one of the other machine's.
+  await expect(page.getByTestId("elsewhere-row")).toHaveCount(0);
+
+  const spawns = () => page.evaluate(() => ((window as unknown as { __spawns?: unknown[] }).__spawns ?? []).length);
+  await expect.poll(spawns).toBe(1);
+  await row.click();
+  const view = page.getByTestId("moved-away");
+  await expect(view).toBeVisible();
+  await expect(view.getByTestId("moved-title")).toContainText("Continued on Studio MacBook · ");
+  await expect(view.getByTestId("moved-composer")).toHaveText("This session continues on Studio MacBook");
+  await expect(view.getByTestId("moved-take")).toHaveCount(0);
+  await view.getByTestId("moved-info").hover();
+  await expect(page.getByTestId("moved-info-tip")).toContainText(`Local work is kept on ${KEPT}.`);
+  // Nothing starts behind it here: the one run is the other session's.
+  await page.waitForTimeout(500);
+  expect(await spawns()).toBe(1);
+});
+
+test("a session still up here takes no keys once it went on elsewhere", async ({ page }) => {
+  await installFakeCore(page, { open: [CHORD], projectIdentities: { [CHORD]: { identity: IDENTITY } } });
+  await page.goto("/");
+  await expect(page.getByTestId("status-bar")).toBeVisible();
+  await page.getByTestId("start-agent").click();
+  await startNew(page);
+  const token = await firstToken(page);
+  const written = () =>
+    page.evaluate(() => ((window as unknown as { __written?: [string, string][] }).__written ?? []).length);
+  // Typing reaches it while it is this machine's.
+  await page.locator(".xterm").first().click();
+  await page.keyboard.type("a");
+  await expect.poll(written).toBeGreaterThan(0);
+  await setOverview(page, {
+    signedIn: true,
+    login: "ada",
+    keys: "held",
+    sync: { state: "running" },
+    lastSynced: Date.now(),
+    projects: [{ id: "p-chord", identity: IDENTITY, name: "chord", sync: true, never: [] }],
+    elsewhere: [there(token)],
+    movedAway: [moved(token)],
+  });
+  await expect(page.getByTestId("moved-away")).toBeVisible();
+  await expect(page.getByTestId("moved-machine")).toHaveText("on Studio MacBook");
+  const before = await written();
+  // The pane keeps the focus it had: keys typed into it reach nothing.
+  await page.keyboard.type("hello");
+  await page.keyboard.press("Enter");
+  await page.waitForTimeout(300);
+  expect(await written()).toBe(before);
+});
+
+test("offers the newer work when it was not taken by itself, and says once it is", async ({ page }) => {
+  const why = "Another session here used this checkout since, so its files stay as they are.";
+  const token = await setup(page, { kept: null, laid: false, offer: true, why });
+  await page.evaluate(
+    ({ token, kept }) => {
+      (window as unknown as { __takeNewerWork: unknown }).__takeNewerWork = {
+        [token]: {
+          token,
+          machineId: "d2",
+          machine: "Studio MacBook",
+          at: Date.now() - 600_000,
+          stage: "done",
+          kept,
+          laid: true,
+          offer: false,
+          why: null,
+        },
+      };
+    },
+    { token, kept: KEPT },
+  );
+  const row = sessionRowOf(page, 1);
+  await expect(row.getByTestId("session-moved-note")).toHaveText("Newer work to take");
+  await row.click();
+  const take = page.getByTestId("moved-take");
+  await expect(take).toHaveText("Take the newer work");
+  await take.click();
+  await expect(take).toHaveCount(0);
+  await expect(row.getByTestId("session-moved-note")).toHaveText("Later work kept on a branch");
+  const calls = await page.evaluate(() => (window as unknown as { __accountCalls: unknown[][] }).__accountCalls);
+  expect(calls.filter((call) => call[0] === "takeNewerWork")).toEqual([["takeNewerWork", token]]);
+});
+
+test("bringing it back here opens its card to continue it", async ({ page }) => {
+  await setup(page);
+  await sessionRowOf(page, 1).click();
+  await page.getByTestId("moved-bring-back").click();
+  const card = page.getByTestId("elsewhere-card");
+  await expect(card).toBeVisible();
+  await expect(card.getByTestId("elsewhere-title")).toHaveText("Storage meter in Settings");
+});
+
+for (const look of ["modern", "terminal"] as const) {
+  for (const appearance of ["light", "dark"] as const) {
+    test(`a session that went on elsewhere in ${look} ${appearance}`, async ({ page }) => {
+      await setup(page);
+      await page.evaluate(
+        ({ look, appearance }) => {
+          (window as unknown as { __settingsChanged: (settings: unknown) => void }).__settingsChanged({
+            look,
+            appearance,
+          });
+        },
+        { look, appearance },
+      );
+      await expect(page.locator("html")).toHaveAttribute("data-theme", appearance);
+      await sessionRowOf(page, 1).click();
+      await expect(page.getByTestId("moved-away")).toBeVisible();
+      await expect(page.getByTestId("moved-composer")).toBeVisible();
+      if (process.env.CHORD_MOVED_SHOTS)
+        await page.screenshot({ path: `${process.env.CHORD_MOVED_SHOTS}/${look}-${appearance}.png` });
+    });
+  }
+}

@@ -38,7 +38,7 @@ use super::streams::{fetch_stream, FetchError};
 use super::{ElsewhereView, Inner, TurnThere};
 use crate::account_crypto::wire::Id;
 use crate::account_signin::Cancel;
-use crate::account_sync::moving::{Carrying, Claim};
+use crate::account_sync::moving::{Carrying, Claim, Took};
 use crate::account_sync::Engine;
 use crate::carry::{
     CanPlace, Carried, CarryCtx, Error as CarryError, Origin, Placed, Platform, Target,
@@ -329,6 +329,10 @@ pub struct Continued {
     pub from_platform: Platform,
     /// Paths in the project start here now.
     pub project_root_there: Option<String>,
+    /// The work as it was taken, written with the claim of the home so
+    /// the machine it came from can tell its own newer work apart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub took: Option<Took>,
 }
 
 /// How continuing ended.
@@ -1197,7 +1201,12 @@ impl Inner {
         self.mark_ending(token, &mut unsure)?;
         let claim = self.engine_now().and_then(|engine| {
             engine
-                .claim_home(token, unsure.home, self.time.now())
+                .claim_home_with(
+                    token,
+                    unsure.home,
+                    unsure.continued.took.as_ref(),
+                    self.time.now(),
+                )
                 .map_err(|e| e.to_string())
         });
         let undo = |unsure: Unsure| self.undo_waiting(token, unsure).left;
@@ -2041,6 +2050,16 @@ impl Run<'_> {
 
         let laid = self.laid.as_ref().expect("laid before placing");
         let snapshot = view.snapshot.as_ref().filter(|_| not_carried.is_none());
+        let took = continue_work::trees_of(&repo, &work)
+            .ok()
+            .map(|(tree, staged)| Took {
+                head: work.head.clone(),
+                tree,
+                staged,
+                stream: snapshot.and_then(|s| s.stream.clone()),
+                stream_head: snapshot.and_then(|s| s.head.clone()),
+                at: snapshot.map(|s| s.at),
+            });
         let continued = Continued {
             token: self.token.clone(),
             harness: harness_id,
@@ -2069,12 +2088,13 @@ impl Run<'_> {
             }),
             from_platform: origin.platform,
             project_root_there: Some(origin.project_root.clone()),
+            took,
         };
 
         *step = Step::Home;
         self.stop_if_cancelled()?;
         self.tell(Step::Home, StepState::Started, None, None);
-        match self.claim(carrying.home) {
+        match self.claim(carrying.home, continued.took.as_ref()) {
             Ok(Claim::Claimed) => {}
             Ok(Claim::Moved(id)) => return Err(Stop::Moved(id)),
             Ok(Claim::Gone) => {
@@ -2094,13 +2114,13 @@ impl Run<'_> {
     /// Claims the home over the version `home` read. A write may reach
     /// the account and its answer be lost; reading again says which, so
     /// a failed claim is tried again a few times before it is unsure.
-    fn claim(&self, home: Id) -> Result<Claim, String> {
+    fn claim(&self, home: Id, took: Option<&Took>) -> Result<Claim, String> {
         let mut last = String::new();
         for wait in CLAIM_WAITS {
             std::thread::sleep(wait);
             match self
                 .engine
-                .claim_home(&self.token, home, self.inner.time.now())
+                .claim_home_with(&self.token, home, took, self.inner.time.now())
             {
                 Ok(claim) => return Ok(claim),
                 Err(error) => last = error.to_string(),

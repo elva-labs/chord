@@ -15,6 +15,7 @@
  * started it, and the chat's row says where they run.
  */
 
+import { heldHere } from "$lib/movedAway.svelte";
 import { dirsOf } from "$lib/accounts.svelte";
 import { parentsFrom, resumesWords } from "$lib/autoResume.svelte";
 import { core, type Worktree } from "$lib/core";
@@ -372,6 +373,7 @@ export function quotedStarted(session: Session): string {
 /** Whether a line can be sent from the board: the session runs, with a
     terminal to type into or a conversation that takes a message. */
 export function canSend(session: Session): boolean {
+  if (heldHere(session) !== null) return false;
   if (session.kind === "integrated") return takesMessage(session.key);
   return session.status === "running" && session.ptyId !== null;
 }

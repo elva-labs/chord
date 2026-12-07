@@ -875,6 +875,10 @@ mod index_bytes {
     }
 }
 
+/// Names the branch keeping a checkout's own changes, for the branch the
+/// checkout is on.
+pub type KeptName<'a> = dyn Fn(Option<&str>) -> String + 'a;
+
 /// The name of a branch keeping a checkout's own changes.
 pub fn kept_name(branch: Option<&str>, machine: &str, at_ms: u64) -> String {
     format!("{}{}", kept_prefix(branch, machine), stamp(at_ms))
@@ -913,13 +917,27 @@ fn stamp(at_ms: u64) -> String {
 }
 
 /// Lays `work` as `plan` says, keeping the checkout's own changes on the
-/// branch `kept` names first. A failure undoes what this call did and
-/// answers why; when the undo could not finish, the error says so.
+/// branch `kept` names first, under the index lock, so nothing changed
+/// before the lock is laid over unkept. A failure undoes what this call
+/// did and answers why; when the undo could not finish, the error says so.
 pub fn lay(
     project: &Path,
     plan: &Plan,
     work: &Work,
-    kept: &dyn Fn(Option<&str>) -> String,
+    kept: &KeptName<'_>,
+) -> Result<Laid, WorkError> {
+    lay_unless_taken(project, plan, work, kept, None)
+}
+
+/// Lays `work` as [`lay`] does, but keeps nothing when the working tree
+/// and staged state read under the lock are still `taken`, the trees
+/// another machine already holds: anything else is kept first.
+pub fn lay_unless_taken(
+    project: &Path,
+    plan: &Plan,
+    work: &Work,
+    kept: &KeptName<'_>,
+    taken: Option<(&str, &str)>,
 ) -> Result<Laid, WorkError> {
     let git = Git::new()?;
     let repo = canonical(&crate::git::workdir(project).map_err(WorkError::Git)?);
@@ -941,7 +959,7 @@ pub fn lay(
         undoing: false,
     };
     let done = match plan.into {
-        Destination::Checkout => lay_checkout(&git, &mut laid, kept),
+        Destination::Checkout => lay_checkout(&git, &mut laid, kept, taken),
         Destination::Worktree => lay_worktree(&git, &mut laid),
     };
     match done {
@@ -1062,7 +1080,8 @@ fn tree_of(git: &Git, dir: &Path, commit: &str) -> Result<String, WorkError> {
 fn lay_checkout(
     git: &Git,
     laid: &mut Laid,
-    kept: &dyn Fn(Option<&str>) -> String,
+    kept: &KeptName,
+    taken: Option<(&str, &str)>,
 ) -> Result<(), WorkError> {
     let dir = laid.dir.clone();
     if let Some(what) = under_way_with(git, &dir)? {
@@ -1111,49 +1130,21 @@ fn lay_checkout(
     laid.from_tree = Some(work_tree.clone());
     laid.to_tree = Some(target_tree.clone());
 
-    if work_tree != head_tree || staged_tree != head_tree {
-        let mut staged_args = vec!["commit-tree", staged_tree.as_str()];
-        if let Some(head) = &head {
-            staged_args.extend(["-p", head.as_str()]);
-        }
-        staged_args.extend(["-m", "Staged changes kept before continuing a session here"]);
-        let staged_commit = git.run(&dir, &staged_args)?;
-        let kept_commit = git.run(
-            &dir,
-            &[
-                "commit-tree",
-                &work_tree,
-                "-p",
-                &staged_commit,
-                "-m",
-                "Changes kept before continuing a session here",
-            ],
-        )?;
+    let held_elsewhere = taken == Some((work_tree.as_str(), staged_tree.as_str()));
+    if (work_tree != head_tree || staged_tree != head_tree) && !held_elsewhere {
         let branch = head_ref
             .as_deref()
             .and_then(|name| name.strip_prefix("refs/heads/"));
-        let base = kept(branch);
-        let name = (1..100)
-            .map(|n| match n {
-                1 => base.clone(),
-                n => format!("{base}-{n}"),
-            })
-            .filter_map(|name| branch_name(git, &dir, &name))
-            .find(|name| !ref_exists(git, &dir, &format!("refs/heads/{name}")))
-            .ok_or_else(|| {
-                WorkError::Git("No name is free to keep this checkout's changes".into())
-            })?;
-        git.run(
+        let (name, commit) = keep_branch(
+            git,
             &dir,
-            &[
-                "update-ref",
-                &format!("refs/heads/{name}"),
-                &kept_commit,
-                "",
-            ],
+            head.as_deref(),
+            &staged_tree,
+            &work_tree,
+            &kept(branch),
         )?;
         laid.kept = Some(name);
-        laid.kept_commit = Some(kept_commit);
+        laid.kept_commit = Some(commit);
     }
 
     let target_staged = tree_of(git, &dir, &laid.work.staged)?;
@@ -1185,6 +1176,128 @@ fn lay_checkout(
         }
     }
     lock.put(&next.0)
+}
+
+/// Makes the branch keeping a checkout's own changes, named `base` or
+/// `base` with a number after it when that is taken: its working tree as
+/// a commit on top of its staged state as a commit on top of `head`.
+/// Touches no file, the index and no other branch. Answers its name and
+/// commit.
+fn keep_branch(
+    git: &Git,
+    dir: &Path,
+    head: Option<&str>,
+    staged_tree: &str,
+    work_tree: &str,
+    base: &str,
+) -> Result<(String, String), WorkError> {
+    let mut staged_args = vec!["commit-tree", staged_tree];
+    if let Some(head) = head {
+        staged_args.extend(["-p", head]);
+    }
+    staged_args.extend(["-m", "Staged changes Chord kept"]);
+    let staged_commit = git.run(dir, &staged_args)?;
+    let kept_commit = git.run(
+        dir,
+        &[
+            "commit-tree",
+            work_tree,
+            "-p",
+            &staged_commit,
+            "-m",
+            "Changes Chord kept",
+        ],
+    )?;
+    let name = free_branch(git, dir, base)?;
+    git.run(
+        dir,
+        &[
+            "update-ref",
+            &format!("refs/heads/{name}"),
+            &kept_commit,
+            "",
+        ],
+    )?;
+    Ok((name, kept_commit))
+}
+
+/// `base`, or `base` with a number after it, whichever is the first
+/// branch name free in the repository of `dir`.
+fn free_branch(git: &Git, dir: &Path, base: &str) -> Result<String, WorkError> {
+    (1..100)
+        .map(|n| match n {
+            1 => base.to_string(),
+            n => format!("{base}-{n}"),
+        })
+        .filter_map(|name| branch_name(git, dir, &name))
+        .find(|name| !ref_exists(git, dir, &format!("refs/heads/{name}")))
+        .ok_or_else(|| WorkError::Git("No name is free to keep this checkout's changes".into()))
+}
+
+/// Keeps what the checkout at `dir` holds on a local branch named by
+/// `kept` for the branch it is on, without touching a file, the index or
+/// any other branch: its changes as two commits on top of `HEAD`, as
+/// laying keeps them, or `HEAD` itself when it has none. Answers the
+/// branch's name.
+pub fn keep(dir: &Path, kept: &dyn Fn(Option<&str>) -> String) -> Result<String, WorkError> {
+    let git = Git::new()?;
+    let index = git_path(&git, dir, "index")?;
+    let head = commit_of(&git, dir, "HEAD");
+    let head_ref = git.run(dir, &["symbolic-ref", "-q", "HEAD"]).ok();
+    let branch = head_ref
+        .as_deref()
+        .and_then(|name| name.strip_prefix("refs/heads/"));
+    let base = kept(branch);
+    let head_tree = match &head {
+        Some(head) => tree_of(&git, dir, head)?,
+        None => empty_tree(&git, dir)?,
+    };
+    let copy = TempIndex::beside(&index, "keep");
+    match std::fs::read(&index) {
+        Ok(bytes) => std::fs::write(&copy.0, bytes).map_err(|e| WorkError::Io(format!("{e}")))?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(WorkError::Io(format!("Could not read the index: {e}"))),
+    }
+    let staged_tree = git
+        .run_with(dir, Some(&copy.0), &["write-tree"])
+        .map_err(|_| WorkError::Git("This checkout is in the middle of a merge".into()))?;
+    git.run_with(dir, Some(&copy.0), &["add", "-A", "--", "."])?;
+    let work_tree = git.run_with(dir, Some(&copy.0), &["write-tree"])?;
+    drop(copy);
+    if work_tree != head_tree || staged_tree != head_tree {
+        return keep_branch(&git, dir, head.as_deref(), &staged_tree, &work_tree, &base)
+            .map(|(name, _)| name);
+    }
+    let head = head.ok_or_else(|| WorkError::Git("This checkout has nothing to keep".into()))?;
+    let name = free_branch(&git, dir, &base)?;
+    git.run(
+        dir,
+        &["update-ref", &format!("refs/heads/{name}"), &head, ""],
+    )?;
+    Ok(name)
+}
+
+/// The trees of `work`'s working tree and staged state, in the repository
+/// of `dir`, which holds its objects.
+pub fn trees_of(dir: &Path, work: &Work) -> Result<(String, String), WorkError> {
+    let git = Git::new()?;
+    Ok((
+        tree_of(&git, dir, &work.worktree)?,
+        tree_of(&git, dir, &work.staged)?,
+    ))
+}
+
+/// The commit `HEAD` of the checkout at `dir` is at and its tree, none on
+/// a branch with no commit.
+pub fn head_and_tree(dir: &Path) -> Result<Option<(String, String)>, WorkError> {
+    let git = Git::new()?;
+    match commit_of(&git, dir, "HEAD") {
+        Some(head) => {
+            let tree = tree_of(&git, dir, &head)?;
+            Ok(Some((head, tree)))
+        }
+        None => Ok(None),
+    }
 }
 
 /// The paths the work adds over what the checkout holds where a file git

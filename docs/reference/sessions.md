@@ -2177,3 +2177,41 @@ project. Before any undo removes anything, the work is read again,
 ignored files included. When it changed since it was laid, or the saved
 run cannot be proved, nothing is removed and the run offers only Let it
 go, which keeps everything as it is and forgets the run.
+
+### After a session goes on on another machine
+
+When a session of this machine is continued on another, this machine sees
+it at its next sync or on waking, and acts once for that move, even across
+a restart:
+
+- a turn still running here finishes; nothing stops it;
+- when the checkout holds work newer than what the other machine took, or
+  commits it did not get, that work goes to a local branch named
+  `chord/kept/<branch>-<machine>-<time>`. No file changes and no branch
+  moves. The branch is never pushed and Chord never removes it;
+- when no other session here ran in that checkout since, the newer work
+  from the other machine is laid in, so the two machines agree again.
+  When one has, the checkout stays as it is and the session offers Take
+  the newer work, since the files hold that other session's work too.
+  Taking it waits while a session here is in a turn in that checkout;
+- laying keeps whatever the checkout holds at that moment first, so a
+  file saved while the newer work was being fetched is on the branch too;
+- a session that went on again from the other machine to a third one
+  stays marked here, naming the third. Nothing of it came from here, so
+  its newer work is only offered, never laid by itself.
+
+The session's row stays where it was, its name in the quieter hand and
+the other machine as a dashed tag beside how its work here stands.
+Selected, it does not start. Once its turn here is over it takes no keys
+and no messages, whether a plugin, another session or the board sends
+them, and nothing starts or wakes it here; a session that tries is told
+it continues on the other machine. Its conversation reads as it was when
+it left, under a strip that says where and when it went on, with the kept
+branch in its tip, or both when its commits and a file saved after them
+were kept apart. The composer is off. Bring it back here opens its card
+to continue it here like any session of another machine; once it has,
+the session takes its old row's place.
+
+If Chord stops while it lays the newer work in, the session offers
+taking it again, and its tip names the branch the laying kept, when it
+made one.

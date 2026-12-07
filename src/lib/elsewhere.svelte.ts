@@ -144,7 +144,8 @@ export function waitingRow(run: ContinueWaitingRun, project: string): ElsewhereS
 }
 
 /** The session on screen from another machine, with the project it is
-    shown under. */
+    shown under. A session of this machine that went on on another is
+    shown under its row's project, to bring it back here. */
 export function openElsewhere(): { session: ElsewhereSession; project: string } | null {
   const token = elsewhere.open;
   if (token === null) return null;
@@ -152,6 +153,10 @@ export function openElsewhere(): { session: ElsewhereSession; project: string } 
     const session = elsewhereFor(project.path).find((one) => one.token === token);
     if (session !== undefined) return { session, project: project.path };
   }
+  const row = sessions.all.find((session) => session.token === token);
+  const there = (chordAccount.overview.elsewhere ?? []).find((one) => one.token === token);
+  if (row !== undefined && there !== undefined && showsElsewhere(row.project))
+    return { session: there, project: row.project };
   return null;
 }
 

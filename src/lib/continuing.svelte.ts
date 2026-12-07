@@ -43,9 +43,11 @@ import {
 import { agoWords, carriedAt, clock, closeElsewhere, showElsewhere } from "$lib/elsewhere.svelte";
 import { harnessName } from "$lib/harness.svelte";
 import { CONTINUED_HEAD } from "$lib/instructions";
+import { broughtBack } from "$lib/movedAway.svelte";
 import { tell } from "$lib/notify.svelte";
 import { canIntegrate } from "$lib/sessionKind.svelte";
-import { create, keepTokenFor, named, type Session } from "$lib/sessions.svelte";
+import { close, create, keepTokenFor, named, placeAt, sessions, type Session } from "$lib/sessions.svelte";
+import { handOver } from "$lib/terminals.svelte";
 import { workspace } from "$lib/workspace.svelte";
 
 /** A step of the run as the card shows it: the core's, then starting. */
@@ -324,6 +326,12 @@ function atOf(run: ContinueWaiting): { backOn: string | null; into: ContinueDest
     conversation view. An agent Chord cannot drive in messages opens in a
     terminal, which carries no line. */
 function resume(project: string, title: string | null, continued: Continued): Session {
+  // A session of this machine that went on on another and comes back has
+  // its row here still: the resumed one takes its place, with its shells.
+  const held = sessions.all.find((one) => one.token === continued.token);
+  const at = held === undefined ? -1 : sessions.all.indexOf(held);
+  if (held !== undefined) close(held.key, true);
+  broughtBack(continued.token);
   keepTokenFor(continued.placed.session, continued.token, project);
   keepLine(continued.token, toldLine(continued, chordAccount.overview.machineName));
   // The account it runs under is the one its conversation was placed in:
@@ -339,6 +347,10 @@ function resume(project: string, title: string | null, continued: Continued): Se
     undefined,
     canIntegrate(continued.harness) ? "integrated" : undefined,
   );
+  if (held !== undefined) {
+    placeAt(session.key, at);
+    handOver(held.key, { project, session: session.key });
+  }
   if (title !== null && title.trim() !== "") named(session.key, title.trim());
   return session;
 }

@@ -29,8 +29,10 @@ import { chordAccount } from "$lib/chordAccount.svelte";
 import type { ElsewhereSession } from "$lib/core";
 import { lineFor, rereadLines } from "$lib/continuedLines";
 import { harnesses } from "$lib/harness.svelte";
+import { heldAway, heldHere, movedAwayOf } from "$lib/movedAway.svelte";
+import { canSend } from "$lib/orchestrator.svelte";
 import { resetSessionKinds } from "$lib/sessionKind.svelte";
-import { reopenOtherWay, reset as resetSessions } from "$lib/sessions.svelte";
+import { create, keepTokenFor, reopenOtherWay, reset as resetSessions, sessions } from "$lib/sessions.svelte";
 
 vi.mock("$lib/persist", () => ({ persist: () => {} }));
 const told = vi.hoisted(() => [] as { title: string; body: string }[]);
@@ -394,6 +396,62 @@ describe("a run of continuing", () => {
     await flush();
     fake.runs[1].answer.resolve(continued({ harnessAccount: "work" }));
     expect((await again)?.account).toBe("work");
+  });
+
+  it("takes the place of this machine's own row when a session that went on elsewhere comes back", async () => {
+    create(PROJECT, null, "claude");
+    keepTokenFor("old", "t1", PROJECT);
+    const before = create(PROJECT, "old", "claude");
+    create(PROJECT, null, "claude");
+    expect(before.token).toBe("t1");
+
+    await shown();
+    const going = continueHere("t1", PROJECT, "Storage meter");
+    fake.listens[0].resolve(() => {});
+    await flush();
+    fake.runs[0].answer.resolve(continued());
+    const session = await going;
+
+    const held = sessions.all.filter((one) => one.token === "t1");
+    expect(held).toHaveLength(1);
+    expect(held[0].key).toBe(session?.key);
+    expect(held[0].key).not.toBe(before.key);
+    expect(sessions.all.indexOf(held[0])).toBe(1);
+    expect(sessions.all).toHaveLength(3);
+    expect(held[0].resumedFrom).toBe("abc");
+  });
+
+  it("takes input at once when a session listed as gone on elsewhere comes back, before the overview's next pass", async () => {
+    keepTokenFor("old", "t1", PROJECT);
+    create(PROJECT, "old", "claude");
+    chordAccount.overview.movedAway = [
+      {
+        token: "t1",
+        machineId: "d2",
+        machine: "Mac mini",
+        at: Date.now(),
+        stage: "done",
+        kept: null,
+        laid: false,
+        laidThere: false,
+        offer: false,
+        why: null,
+      },
+    ];
+
+    await shown();
+    const going = continueHere("t1", PROJECT, "Storage meter");
+    fake.listens[0].resolve(() => {});
+    await flush();
+    fake.runs[0].answer.resolve(continued());
+    const session = (await going)!;
+
+    expect(movedAwayOf("t1")).toBeNull();
+    expect(heldHere(session)).toBeNull();
+    expect(heldAway("t1")).toBe(false);
+    session.status = "running";
+    session.ptyId = "pty-1";
+    expect(canSend(session)).toBe(true);
   });
 
   it("opens in the conversation view for an agent whose sessions run in a terminal, and keeps the line across a reopen", async () => {

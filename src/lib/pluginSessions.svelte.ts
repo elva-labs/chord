@@ -7,6 +7,7 @@
  * could take as a command or as an answer to what it asks.
  */
 
+import { heldHere } from "$lib/movedAway.svelte";
 import { core, type PluginSendEvent, type PluginSentOutcome, type PluginStartEvent, type PluginStateEvent } from "$lib/core";
 import { accountToStart, dirsOf } from "$lib/accounts.svelte";
 import { agentByKey, agentByTitle, loadInstalled, type Agent } from "$lib/agents.svelte";
@@ -252,6 +253,8 @@ async function deliver(event: PluginSendEvent): Promise<PluginSentOutcome> {
   const typed = integrated ? event.text : line;
   if (OVER.has(row.status)) return "gone";
   if (reopeningRow(row.key)) return "refused";
+  // It went on on another machine and runs no turn here: it takes nothing.
+  if (heldHere(row) !== null) return "refused";
 
   if (row.status === "dormant") {
     if (row.id === null) return "gone";

@@ -27,6 +27,9 @@ vi.mock("$lib/core", async (original) => ({
     accountContinueForget: async () => {
       throw new Error("Nothing waits on that session's home");
     },
+    accountTakeNewerWork: async () => {
+      throw new Error("That session did not go on on another machine");
+    },
     accountContinueWaiting: async () => [],
     accountMachines: async () => [
       { id: "air", label: "MacBook Air", platform: "macos", version: "1", registered: 0, lastSeen: 0, current: true },

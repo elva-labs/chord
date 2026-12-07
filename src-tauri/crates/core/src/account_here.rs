@@ -431,6 +431,8 @@ pub struct Overview {
     pub projects: Vec<SyncedProjectView>,
     /// The sessions of the user's other machines in projects that sync.
     pub elsewhere: Vec<elsewhere::ElsewhereView>,
+    /// This machine's sessions that went on on another machine.
+    pub moved_away: Vec<afterwards::MovedAwayView>,
     /// The account's Sessions storage usage, once read.
     pub storage: Option<snapshots::StorageView>,
     pub switches: Switches,
@@ -482,6 +484,7 @@ impl Overview {
             offered_plugins: Vec::new(),
             projects: Vec::new(),
             elsewhere: Vec::new(),
+            moved_away: Vec::new(),
             storage: None,
             switches: Switches::default(),
             signed_out_everywhere: None,
@@ -741,6 +744,8 @@ struct Slot {
     /// Runs whose claim of the home could not be read, by token, with
     /// what they laid and placed, as the state folder holds them.
     waits: continuing::Waits,
+    /// This machine's sessions that went on elsewhere, as acted on.
+    moves: afterwards::Moves,
 }
 
 impl Slot {
@@ -1576,6 +1581,7 @@ impl Inner {
                     inner.look();
                     inner.list_machines_if_wanted();
                     inner.write_sessions_if_due();
+                    inner.act_on_moves_if_due();
                     inner.run_snapshots_if_due();
                     inner.refresh_storage_if_moved();
                     let slot = inner.slot();
@@ -1827,6 +1833,7 @@ impl Inner {
             offered_plugins: Vec::new(),
             projects: Vec::new(),
             elsewhere: Vec::new(),
+            moved_away: Vec::new(),
             storage,
             switches,
             signed_out_everywhere,
@@ -1888,6 +1895,7 @@ impl Inner {
                 })
                 .collect();
             overview.elsewhere = self.elsewhere();
+            overview.moved_away = self.moved_away_views();
             overview.projects = engine
                 .projects()
                 .unwrap_or_default()
@@ -2024,6 +2032,8 @@ fn read_host_name() -> String {
         .unwrap_or_else(|| "This machine".into())
 }
 
+#[path = "account_here/afterwards.rs"]
+mod afterwards;
 #[path = "account_here/continuing.rs"]
 mod continuing;
 mod conversations;
@@ -2039,6 +2049,7 @@ mod setup;
 mod snapshots;
 mod streams;
 
+pub use afterwards::{MovedAwayView, Stage as MoveStage};
 pub use continuing::{
     Check, CheckLine, ContinueChecks, ContinueChoice, ContinueOutcome, ContinueProgress, Continued,
     Level, NotCarried, PlaceView, Step, StepState, Undone, Waiting, WaitingRun,

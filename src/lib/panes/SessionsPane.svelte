@@ -159,6 +159,7 @@
     rowParts,
     showElsewhere,
   } from "$lib/elsewhere.svelte";
+  import { movedAwayOf, movedMachine, movedNote } from "$lib/movedAway.svelte";
   import type { ElsewhereSession } from "$lib/core";
   import MachineTag from "$lib/components/MachineTag.svelte";
 
@@ -2046,6 +2047,9 @@
   <!-- What plugins mark the session with, quietly on its second line
        before what stands at its end. -->
   {@const marks = marksOf(session.token)}
+  <!-- It went on on another machine: a quiet dot and label, that machine
+       as a dashed tag, and how its work here stands. -->
+  {@const moved = movedAwayOf(session.token)}
   {#if session.team !== null && switches.agents}<RunFollow sessionKey={session.key} />{/if}
   <div
     class="session"
@@ -2057,7 +2061,7 @@
   >
     <button
       class="row line"
-      class:two={step !== null || line !== null || marks.length > 0}
+      class:two={moved !== null || step !== null || line !== null || marks.length > 0}
       tabindex="-1"
       onclick={(e) =>
         choose(byChat !== null && (e.target as Element).closest(".chat-tag") !== null ? byChat.key : session.key)}
@@ -2074,6 +2078,7 @@
         class:working={conducting(session)}
         class:unread={session.unread}
         class:permission={session.needs === "permission"}
+        class:moved={moved !== null}
         title={stays === null ? stateWord(session) : `${stateWord(session)}, ${stays.line}`}
       ></span>
       <span class="first">
@@ -2081,16 +2086,22 @@
           class="label"
           class:strong={session.status !== "dormant"}
           class:unread={session.unread || isAsking(session)}
-          class:unnamed={rowName(session) === null}>{shownName(session)}</span
+          class:unnamed={rowName(session) === null}
+          class:gone={moved !== null}>{shownName(session)}</span
         >
         {#if byChat !== null}
           <span class="chat-tag" title="Started by the chat {shownName(byChat)}" data-testid="chat-tag"
             ><Icon name="chat" size={11} /></span
           >
         {/if}
-        <span class="when" data-testid="session-when">{since(activeShown(session, now), now)}</span>
+        <span class="when" data-testid="session-when">{since(moved?.at ?? activeShown(session, now), now)}</span>
       </span>
-      {#if step !== null || line !== null || marks.length > 0}
+      {#if moved !== null}
+        <span class="second">
+          <span class="tag moved" data-testid="session-moved">on {movedMachine(moved)}</span>
+          <span class="note" data-testid="session-moved-note">{movedNote(moved)}</span>
+        </span>
+      {:else if step !== null || line !== null || marks.length > 0}
         <span class="second">
           {#if step !== null}
             <span class="note run-step" class:asking={due} data-testid="session-step"
@@ -4400,6 +4411,27 @@
     width: calc(var(--dot) - 1px);
     height: calc(var(--dot) - 1px);
     margin-right: 8px;
+  }
+
+  /* A session that went on on another machine: the quiet dot, whatever
+     state its row was left in here. */
+  .session .dot.moved {
+    border-color: var(--done);
+    background: var(--done);
+    box-shadow: none;
+    animation: none;
+  }
+
+  .label.gone,
+  .session.on .label.gone {
+    color: var(--ink-3);
+  }
+
+  .tag.moved {
+    align-self: center;
+    border-style: dashed;
+    border-color: var(--rule-strong);
+    white-space: nowrap;
   }
 
   .dot.bad {

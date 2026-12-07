@@ -1,3 +1,4 @@
+import { heldHere } from "$lib/movedAway.svelte";
 import { lineBack, lineDelivered, takeLine } from "$lib/continuedLines";
 import { tick } from "svelte";
 import { withoutArrowControls } from "$lib/strayKeys";
@@ -1705,6 +1706,8 @@ export function send(
   const link = links.get(key);
   const session = byKey(key);
   if (link === undefined || session === null || !takesMessage(key)) return null;
+  // It went on on another machine: no message of anyone's runs a turn here.
+  if (heldHere(session) !== null) return null;
   if (words.trim() === "" && images.length === 0) return null;
   // A message the harness runs as a command goes alone, as typed: nothing
   // joined ahead of it would leave it a command. What waits to go ahead of

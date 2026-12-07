@@ -1,3 +1,4 @@
+import { heldHere } from "$lib/movedAway.svelte";
 import {
   core,
   isHeld,
@@ -2764,6 +2765,8 @@ export function onWake(handler: (session: Session) => void) {
 export function wake(key: string) {
   const session = byKey(key);
   if (session?.status !== "dormant") return;
+  // It went on on another machine: it starts there, not here.
+  if (heldHere(session) !== null) return;
   waking(session);
   session.activeAt = knownActive(session);
   renewToken(session);
@@ -3637,6 +3640,15 @@ export function close(key: string, keepShells = false, pruned = false) {
   if (sessions.active === key) sessions.active = null;
   // The shells opened beside the session go with the row.
   if (!keepShells) void closeShells(key);
+}
+
+/** Moves the row `key` to `at` among the rows, as a row that takes the
+    place of a closed one stands where that one stood. */
+export function placeAt(key: string, at: number) {
+  const from = sessions.all.findIndex((session) => session.key === key);
+  if (from < 0) return;
+  const [row] = sessions.all.splice(from, 1);
+  sessions.all.splice(Math.min(Math.max(at, 0), sessions.all.length), 0, row);
 }
 
 export function closeProject(project: string) {
