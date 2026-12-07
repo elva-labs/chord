@@ -2710,24 +2710,13 @@ mod tests {
             fixed[2]["setup"]["command"] = "brew install --cask antigravity-cli".into();
         }
         assert_eq!(described, fixed);
+        // The rest of what a description says of its parts, the
+        // conformance suite holds every harness to.
         for adapter in registry.adapters() {
-            assert_eq!(adapter.id(), adapter.describe().id);
-            assert_eq!(adapter.caps().lists_models, adapter.models().is_some());
-            assert_eq!(adapter.caps().has_profiles, adapter.profiles().is_some());
-            assert_eq!(
-                registry.adapter_for(adapter.id()).unwrap().id(),
-                adapter.id()
-            );
             let unheard_here = cfg!(windows) && adapter.id() == "antigravity";
             assert_eq!(
                 adapter.caps().heard,
                 adapter.installer().is_some() && !unheard_here,
-                "{}",
-                adapter.id()
-            );
-            assert_eq!(
-                adapter.caps().carries,
-                adapter.carry().is_some(),
                 "{}",
                 adapter.id()
             );
@@ -2761,40 +2750,6 @@ mod tests {
         assert_eq!(caps.quit_presses, 0);
         assert_eq!(caps.cold_after_minutes, None);
         assert_eq!(caps.started_cold_after_minutes, None);
-    }
-
-    #[test]
-    fn each_harness_s_modes_hold_together() {
-        let registry = crate::adapter::Registry::default();
-        let mut described = registry.harnesses();
-        described.push(MADE_UP_HARNESS);
-        for harness in &described {
-            let ids: Vec<&str> = harness.modes.iter().map(|mode| mode.id.as_ref()).collect();
-            let mut unique = ids.clone();
-            unique.sort_unstable();
-            unique.dedup();
-            assert_eq!(unique.len(), ids.len(), "{}: {ids:?}", harness.id);
-            let first: Vec<&str> = harness
-                .modes
-                .iter()
-                .filter(|mode| mode.asks_first)
-                .map(|mode| mode.id.as_ref())
-                .collect();
-            assert_eq!(first.len(), 1, "{}: {first:?}", harness.id);
-            assert!(harness.starts_in(first[0]) && harness.keeps(first[0]));
-            for mode in harness.modes.iter() {
-                assert!(mode.standing <= 5, "{}", mode.id);
-                // A kept mode can edit and still asks somewhere.
-                if mode.kept {
-                    assert!(mode.standing > 0 && mode.standing < 5, "{}", mode.id);
-                }
-                // A mode kept as another is kept as one that is kept.
-                if let Some(stored) = &mode.stored_as {
-                    assert!(mode.kept && harness.keeps(&stored.mode), "{}", mode.id);
-                    assert!(!harness.keeps(&mode.id), "{}", mode.id);
-                }
-            }
-        }
     }
 
     #[test]

@@ -188,6 +188,39 @@ fn closed() -> String {
     .join("\n")
 }
 
+/// A conversation of one turn, for the suite every harness is run through,
+/// played by an agent that speaks ACP and offers no more than loading a
+/// conversation: the stand-in under `binary` in `dir` with a scenario that
+/// opens, takes one message, ends its turn and reads until it is stopped,
+/// and the environment that finds them.
+pub(crate) fn one_turn(dir: &std::path::Path, binary: &str) -> HashMap<String, String> {
+    let scenario = [
+        handshake(LOAD_ONLY_CAPS),
+        r#"expect "method":"session/new""#.to_string(),
+        format!(
+            r#"reply {{"jsonrpc":"2.0","id":@ID@,"result":{}}}"#,
+            session_result()
+        ),
+        prompted(),
+        chunk("agent_message_chunk", "Done"),
+        r#"reply {"jsonrpc":"2.0","id":@ID@,"result":{"stopReason":"end_turn"}}"#.to_string(),
+        "drain".to_string(),
+    ]
+    .join("\n");
+    crate::executable::write(dir.join(binary), STAND_IN).unwrap();
+    std::fs::write(dir.join("scenario"), scenario).unwrap();
+    HashMap::from([
+        (
+            "PATH".to_string(),
+            format!("{}:/usr/bin:/bin", dir.display()),
+        ),
+        (
+            "FAKE_ACP_SCENARIO".to_string(),
+            dir.join("scenario").to_string_lossy().to_string(),
+        ),
+    ])
+}
+
 struct Harness {
     dir: Arc<Scratch>,
     sessions: Arc<Sessions>,

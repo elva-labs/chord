@@ -120,6 +120,37 @@ fn done(turn: &str, status: &str) -> String {
     )
 }
 
+/// A conversation of one turn, for the suite every harness is run through:
+/// the stand-in under `binary` in `dir` with a scenario that opens, takes
+/// one message, ends its turn and reads until it is stopped, and the
+/// environment that finds them.
+pub(crate) fn one_turn(dir: &std::path::Path, binary: &str) -> HashMap<String, String> {
+    let scenario = [
+        ready_scenario(),
+        take("turn-1"),
+        item(
+            "item/completed",
+            "turn-1",
+            r#"{"type":"agentMessage","id":"msg","text":"pong"}"#,
+        ),
+        done("turn-1", "completed"),
+        "drain".to_string(),
+    ]
+    .join("\n");
+    crate::executable::write(dir.join(binary), STAND_IN).unwrap();
+    std::fs::write(dir.join("scenario"), scenario).unwrap();
+    HashMap::from([
+        (
+            "PATH".to_string(),
+            format!("{}:/usr/bin:/bin", dir.display()),
+        ),
+        (
+            "FAKE_CODEX_SCENARIO".to_string(),
+            dir.join("scenario").to_string_lossy().to_string(),
+        ),
+    ])
+}
+
 struct Harness {
     dir: Arc<Scratch>,
     sessions: Arc<Sessions>,

@@ -110,6 +110,35 @@ const INIT: &str = r#"say {"type":"system","subtype":"init","model":"claude-haik
 
 const DONE: &str = r#"say {"type":"result","subtype":"success","is_error":false,"result":"ok","total_cost_usd":0.01,"duration_ms":5,"usage":{"input_tokens":3,"output_tokens":4}}"#;
 
+/// A conversation of one turn, for the suite every harness is run through:
+/// the stand-in under `binary` in `dir` with a scenario that opens, takes
+/// one message, ends its turn and reads until it is stopped, and the
+/// environment that finds them.
+pub(crate) fn one_turn(dir: &std::path::Path, binary: &str) -> HashMap<String, String> {
+    let scenario = [
+        READY,
+        r#"expect "type":"user""#,
+        TAKE,
+        INIT,
+        r#"say {"type":"assistant","message":{"id":"m1","content":[{"type":"text","text":"hello"}]},"parent_tool_use_id":null}"#,
+        DONE,
+        "drain",
+    ]
+    .join("\n");
+    crate::executable::write(dir.join(binary), STAND_IN).unwrap();
+    std::fs::write(dir.join("scenario"), scenario).unwrap();
+    HashMap::from([
+        (
+            "PATH".to_string(),
+            format!("{}:/usr/bin:/bin", dir.display()),
+        ),
+        (
+            "FAKE_CLAUDE_SCENARIO".to_string(),
+            dir.join("scenario").to_string_lossy().to_string(),
+        ),
+    ])
+}
+
 struct Harness {
     dir: Scratch,
     sessions: Arc<Sessions>,

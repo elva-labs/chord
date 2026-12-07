@@ -48,6 +48,18 @@ made narrower than the panes need, since that constraint lives in two files. Ano
 compares what the tool server puts in an agent's context with a recorded size
 for each kind of session, and fails until a change in size is recorded too.
 
+In the Rust tier, one suite runs every harness the registry holds through the
+harness contract: its description holds together, its capabilities say which
+parts it has, its start and resume build a command that runs its program on
+the session, and a conversation of it opens and ends a turn against a
+stand-in. A harness that speaks the Agent Client Protocol is played by the
+ACP stand-in; any other harness with a conversation needs a stand-in of its
+own, and the suite fails until it has one. A harness added to the registry
+is held to all of this with no test written for it. Beside it, a guard fails
+when a harness's id is written out as a literal in the core's code outside
+that harness's own modules and outside tests. The window has the same guard
+for its own code.
+
 ## The seam
 
 The browser tier drives the real frontend against a fake core installed at
