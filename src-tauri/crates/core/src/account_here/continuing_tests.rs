@@ -37,6 +37,26 @@ const T0: u64 = 1_764_316_800_000;
 const TOKEN: &str = "6f1c2a9e-1b7d-4f0e-9a51-0c3d2e4f5a6b";
 const HARNESS: &str = "test-carrier";
 const URL: &str = "https://github.com/elva-labs/chord.git";
+const CODEX: &str = "test-codex";
+const CODEX_THREAD: &str = crate::codex_carry::tests::ID;
+
+/// The name of the Codex thread's rollout.
+fn codex_rollout_name() -> String {
+    crate::codex_carry::tests::name(CODEX_THREAD, "10-00-00", None)
+}
+
+/// The Codex thread's rollout, run in `cwd`, with a turn after its start.
+fn codex_rollout(cwd: &str) -> String {
+    let turn = json!({
+        "timestamp": "2026-12-01T10:00:01.000Z",
+        "type": "turn_context",
+        "payload": {"cwd": cwd},
+    });
+    format!(
+        "{}{turn}\n",
+        crate::codex_carry::tests::first(CODEX_THREAD, cwd, None, "paginated")
+    )
+}
 
 struct Clock(AtomicU64);
 
@@ -170,6 +190,113 @@ impl Carry for Carrier {
     }
 }
 
+/// Codex's own carrier under an id of its own, placing in a Codex home of
+/// the test's whatever home the machine's environment names, with Codex's
+/// app-server stood in for by a record of what it was asked.
+struct CodexCarrier {
+    description: Description,
+    home: PathBuf,
+    asked: Mutex<Vec<(String, String, Option<PathBuf>)>>,
+}
+
+impl CodexCarrier {
+    fn ctx<'a>(&'a self, ctx: &CarryCtx<'a>) -> CarryCtx<'a> {
+        CarryCtx {
+            account_dir: &self.home,
+            state_dir: ctx.state_dir,
+            vars: ctx.vars,
+        }
+    }
+
+    fn asked(&self) -> Vec<String> {
+        self.asked
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(what, _, _)| what.clone())
+            .collect()
+    }
+}
+
+impl crate::codex_place::Register for CodexCarrier {
+    fn register(&self, _: &CarryCtx, thread: &str, folder: &Path) -> Result<(), CarryError> {
+        self.asked
+            .lock()
+            .unwrap()
+            .push(("read".into(), thread.into(), Some(folder.to_path_buf())));
+        Ok(())
+    }
+    fn forget(&self, _: &CarryCtx, thread: &str) -> Result<(), CarryError> {
+        self.asked
+            .lock()
+            .unwrap()
+            .push(("delete".into(), thread.into(), None));
+        Ok(())
+    }
+}
+
+impl Harness for CodexCarrier {
+    fn describe(&self) -> &Description {
+        &self.description
+    }
+    fn detect(&self, _: &std::collections::HashMap<String, String>) -> Option<PathBuf> {
+        None
+    }
+    fn launch(&self, _: &LaunchCtx, _: &str) -> Result<Surface, String> {
+        Err("no process".into())
+    }
+    fn resume(&self, ctx: &LaunchCtx, id: &str) -> Result<Surface, String> {
+        self.launch(ctx, id)
+    }
+    fn carry(&self) -> Option<&dyn Carry> {
+        Some(self)
+    }
+}
+
+impl Carry for CodexCarrier {
+    fn conversation(
+        &self,
+        ctx: &CarryCtx,
+        id: &str,
+        folder: &Path,
+    ) -> Result<Conversation, CarryError> {
+        crate::adapter::Codex.conversation(&self.ctx(ctx), id, folder)
+    }
+    fn version(&self, _: &CarryCtx) -> Result<Version, CarryError> {
+        Ok(codex_version())
+    }
+    fn can_place(&self, from: &Version, here: &Version) -> CanPlace {
+        crate::adapter::Codex.can_place(from, here)
+    }
+    fn take_out(
+        &self,
+        ctx: &CarryCtx,
+        conversation: &Conversation,
+    ) -> Result<TakenOut, CarryError> {
+        crate::adapter::Codex.take_out(&self.ctx(ctx), conversation)
+    }
+    fn place(
+        &self,
+        ctx: &CarryCtx,
+        carried: &Carried,
+        from: &Origin,
+        to: &Target,
+        record: &mut dyn FnMut(&Receipt) -> Result<(), CarryError>,
+    ) -> Result<Placed, CarryError> {
+        crate::codex_place::place(&self.ctx(ctx), carried, from, to, record, self)
+    }
+    fn unplace(&self, ctx: &CarryCtx, receipt: &Receipt) -> Result<(), CarryError> {
+        crate::codex_place::unplace(&self.ctx(ctx), receipt, self)
+    }
+}
+
+fn codex_version() -> Version {
+    Version {
+        release: "0.174.0".into(),
+        format: Some(crate::codex_carry::KNOWN_STATE.into()),
+    }
+}
+
 /// Machine `a` (device 3) ran the session in its checkout, on a branch
 /// with a commit not pushed and a file not committed; this machine,
 /// device 2, has the project open on `main`.
@@ -180,6 +307,7 @@ struct Two {
     keys: EpochKeys,
     here: AccountHere,
     carrier: Arc<Carrier>,
+    codex: Arc<CodexCarrier>,
     a: Engine,
     a_repo: PathBuf,
     repo: PathBuf,
@@ -275,8 +403,18 @@ impl Two {
             unplaced: AtomicU64::new(0),
             target: Mutex::new(None),
         });
+        let codex = Arc::new(CodexCarrier {
+            description: {
+                let mut description = crate::adapter::CODEX_HARNESS.clone();
+                description.id = CODEX.into();
+                description
+            },
+            home: home.join("codex"),
+            asked: Mutex::new(Vec::new()),
+        });
         let mut registry = crate::adapter::Registry::default();
         registry.register(carrier.clone()).unwrap();
+        registry.register(codex.clone()).unwrap();
         let sink = Arc::new(Recorder::default());
         let settings = Arc::new(settings::Store::with_registry(
             &home,
@@ -366,6 +504,7 @@ impl Two {
             keys,
             here,
             carrier,
+            codex,
             a,
             a_repo,
             repo,
@@ -381,6 +520,68 @@ impl Two {
     /// Machine `a` publishes the session, its conversation and, when
     /// `snapshot`, its work; this machine reads them.
     fn publish(&self, snapshot: bool) {
+        let files = self._a_home.join("conversation");
+        fs::create_dir_all(&files).unwrap();
+        fs::write(files.join("session.jsonl"), b"{\"turn\":1}\n{\"turn\":2}\n").unwrap();
+        let taken = TakenOut {
+            root: files,
+            entries: vec![Entry {
+                path: RelativePath::new("session.jsonl").unwrap(),
+                growth: Growth::Append,
+                content: Content::File,
+            }],
+        };
+        self.publish_as(
+            snapshot,
+            HARNESS,
+            "c0ffee",
+            &taken,
+            &Conversation::new(1, json!({ "id": "c0ffee" })),
+            &Version::new("1.0.0"),
+        );
+    }
+
+    /// Publishes the session as one of Codex's, its thread run in `src` of
+    /// machine a's checkout and taken out by Codex's own carrier.
+    fn publish_codex(&self, snapshot: bool) {
+        let a_repo = dunce::canonicalize(&self.a_repo).unwrap();
+        let home = self._a_home.join("codex");
+        let rollout = home.join(format!("sessions/2026/12/01/{}", codex_rollout_name()));
+        fs::create_dir_all(rollout.parent().unwrap()).unwrap();
+        fs::write(
+            &rollout,
+            codex_rollout(&a_repo.join("src").to_string_lossy()),
+        )
+        .unwrap();
+        let vars = std::collections::HashMap::new();
+        let ctx = CarryCtx {
+            account_dir: &home,
+            state_dir: &self._a_home,
+            vars: &vars,
+        };
+        let conversation = crate::adapter::Codex
+            .conversation(&ctx, CODEX_THREAD, &a_repo)
+            .unwrap();
+        let taken = crate::adapter::Codex.take_out(&ctx, &conversation).unwrap();
+        self.publish_as(
+            snapshot,
+            CODEX,
+            CODEX_THREAD,
+            &taken,
+            &conversation,
+            &codex_version(),
+        );
+    }
+
+    fn publish_as(
+        &self,
+        snapshot: bool,
+        harness: &str,
+        conversation_id: &str,
+        taken: &TakenOut,
+        conversation: &Conversation,
+        version: &Version,
+    ) {
         let a_repo = dunce::canonicalize(&self.a_repo).unwrap();
         let work_id = self.a.work_id(&a_repo.to_string_lossy()).unwrap();
         let state = crate::work_state::read(&a_repo).unwrap();
@@ -390,8 +591,8 @@ impl Two {
                     token: TOKEN.into(),
                     project: self.project.clone(),
                     title: Some("Storage meter".into()),
-                    harness: HARNESS.into(),
-                    conversation: Some("c0ffee".into()),
+                    harness: harness.into(),
+                    conversation: Some(conversation_id.into()),
                     harness_account: None,
                     started: Some(T0),
                     last_turn: Some(T0 + 10),
@@ -409,23 +610,12 @@ impl Two {
             )
             .unwrap();
 
-        let files = self._a_home.join("conversation");
-        fs::create_dir_all(&files).unwrap();
-        fs::write(files.join("session.jsonl"), b"{\"turn\":1}\n{\"turn\":2}\n").unwrap();
-        let taken = TakenOut {
-            root: files,
-            entries: vec![Entry {
-                path: RelativePath::new("session.jsonl").unwrap(),
-                growth: Growth::Append,
-                content: Content::File,
-            }],
-        };
         let (checkpoint, lease) = super::super::conversations::transfer(
             &self.a,
             TOKEN,
             &self.project,
             "source",
-            &taken,
+            taken,
             &mut Checkpoint::default(),
         )
         .unwrap();
@@ -436,8 +626,8 @@ impl Two {
                 TOKEN,
                 &self.project,
                 &checkpoint,
-                &Conversation::new(1, json!({ "id": "c0ffee" })),
-                &Version::new("1.0.0"),
+                conversation,
+                version,
                 &Origin {
                     project_root: a_repo.to_string_lossy().to_string(),
                     folder: a_repo.join("src").to_string_lossy().to_string(),
@@ -960,6 +1150,7 @@ impl Two {
         let home = self._home._home.path();
         let mut registry = crate::adapter::Registry::default();
         registry.register(self.carrier.clone()).unwrap();
+        registry.register(self.codex.clone()).unwrap();
         let sink = Arc::new(Recorder::default());
         let settings = Arc::new(settings::Store::with_registry(home, sink.clone(), registry));
         AccountHere::with_time(
@@ -1668,6 +1859,109 @@ fn cancelling_between_steps_undoes_what_was_done() {
     assert_eq!(left, None);
     assert_eq!(two.carrier.unplaced.load(Ordering::SeqCst), 1);
     assert!(!two.carrier.placed.exists());
+    assert_eq!(git(&two.repo, &["branch", "--show-current"]), "main");
+    assert_eq!(two.home_there(), Some(id(3)));
+}
+
+/// The rollouts under the Codex home of this machine, by path under it.
+fn codex_rollouts(home: &Path) -> Vec<(String, String)> {
+    let mut found = Vec::new();
+    let mut dirs = vec![home.join("sessions")];
+    while let Some(dir) = dirs.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.map(Result::unwrap) {
+            let path = entry.path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else {
+                let relative = path.strip_prefix(home).unwrap();
+                found.push((
+                    relative.to_string_lossy().replace('\\', "/"),
+                    fs::read_to_string(&path).unwrap(),
+                ));
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn a_codex_session_continues_with_its_rollout_rewritten_for_this_checkout() {
+    let two = Two::new("continue-codex");
+    two.publish_codex(true);
+    let checks = two.checks(None);
+    assert_eq!(checks.harness.as_deref(), Some(CODEX));
+    assert!(
+        checks.lines.iter().all(|line| line.level != Level::Refuse),
+        "{:?}",
+        checks.lines
+    );
+    let (outcome, _) = two.go(None);
+    let ContinueOutcome::Continued(continued) = outcome else {
+        panic!("not continued: {outcome:?}");
+    };
+    assert_eq!(continued.harness, CODEX);
+    assert_eq!(continued.placed.session, CODEX_THREAD);
+    assert_eq!(git(&two.repo, &["branch", "--show-current"]), "feature");
+
+    // The rollout: filed where Codex looks, its paths those of this
+    // checkout, and Codex asked to read it in from the folder it resumes in.
+    let repo = dunce::canonicalize(&two.repo).unwrap();
+    let a_repo = dunce::canonicalize(&two.a_repo).unwrap();
+    let here = repo.join("src").to_string_lossy().to_string();
+    let there = a_repo.join("src").to_string_lossy().to_string();
+    let rollouts = codex_rollouts(&two.codex.home);
+    assert_eq!(rollouts.len(), 1, "{rollouts:?}");
+    let (path, text) = &rollouts[0];
+    assert_eq!(
+        path,
+        &format!("sessions/2026/12/01/{}", codex_rollout_name())
+    );
+    let lines: Vec<serde_json::Value> = text
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(lines[0]["payload"]["cwd"], json!(here));
+    assert_eq!(
+        lines[0]["payload"]["runtime_workspace_roots"],
+        json!([here])
+    );
+    assert_eq!(lines[1]["payload"]["cwd"], json!(here));
+    // Text that only names the folder is kept as it was said.
+    assert_eq!(
+        lines[0]["payload"]["base_instructions"]["text"],
+        json!(format!("You run in {there}"))
+    );
+    let asked = two.codex.asked.lock().unwrap().clone();
+    assert_eq!(
+        asked,
+        [(
+            "read".to_string(),
+            CODEX_THREAD.to_string(),
+            Some(repo.join("src"))
+        )]
+    );
+
+    assert_eq!(two.home_there(), None);
+    assert!(two.here.inner().slot().waits.runs.is_empty());
+}
+
+#[test]
+fn cancelling_a_codex_session_after_placing_takes_its_rollout_and_thread_away() {
+    let two = Two::new("continue-codex-cancel");
+    two.publish_codex(true);
+    let (outcome, _) = two.go(Some(Step::Placing));
+    let ContinueOutcome::Cancelled { step, left } = outcome else {
+        panic!("not cancelled: {outcome:?}");
+    };
+    assert_eq!(step, Step::Home);
+    assert_eq!(left, None);
+    assert_eq!(codex_rollouts(&two.codex.home), []);
+    // The stand-in enters nothing in Codex's index, so there is nothing for
+    // Codex to forget; codex_place's own tests cover the forgetting.
+    assert_eq!(two.codex.asked(), ["read"]);
     assert_eq!(git(&two.repo, &["branch", "--show-current"]), "main");
     assert_eq!(two.home_there(), Some(id(3)));
 }
