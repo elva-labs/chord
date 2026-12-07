@@ -1801,6 +1801,18 @@ impl Codex {
     }
 }
 
+/// A start of Codex as it is given one: its own default model, the one
+/// model it names, is no model on its command line, where Codex reads it as
+/// one of that name.
+fn own_default<'a>(ctx: &LaunchCtx<'a>) -> LaunchCtx<'a> {
+    LaunchCtx {
+        model: ctx
+            .model
+            .filter(|model| *model != crate::workflow::HARNESS_DEFAULT),
+        ..*ctx
+    }
+}
+
 impl Harness for Codex {
     fn carry(&self) -> Option<&dyn crate::carry::Carry> {
         Some(self)
@@ -1819,6 +1831,7 @@ impl Harness for Codex {
     }
 
     fn launch(&self, ctx: &LaunchCtx, _session: &str) -> Result<Surface, String> {
+        let ctx = &own_default(ctx);
         let workflow = codex_workflow(ctx, cfg!(windows), self.script(ctx))?;
         self.names_itself(ctx)?;
         let mode = codex_mode(ctx)?;
@@ -1829,6 +1842,7 @@ impl Harness for Codex {
     }
 
     fn resume(&self, ctx: &LaunchCtx, session: &str) -> Result<Surface, String> {
+        let ctx = &own_default(ctx);
         let workflow = codex_workflow(ctx, cfg!(windows), self.script(ctx))?;
         self.names_itself(ctx)?;
         let mode = codex_mode(ctx)?;
