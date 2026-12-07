@@ -86,6 +86,8 @@ pub fn activity_path(home: &Path) -> PathBuf {
 const ACTIVITY_FILE: &str = "sessions.jsonl";
 const EVENTS_FILE: &str = "last-tool-use.json";
 
+/// The session events Codex reports, by its own names for them; a
+/// permission prompt comes as a `PermissionRequest`.
 const CODEX_SESSION_EVENTS: &[&str] = &["UserPromptSubmit", "Stop", "PermissionRequest"];
 
 pub fn events_path(home: &Path) -> PathBuf {

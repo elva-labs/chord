@@ -167,7 +167,7 @@ pub fn own(
 /// other than the files the hooks write, a folder of those that cannot be
 /// read, and those files where they are not what the hooks write, as
 /// [`ours`] says; above it, up to the home and named from it, the
-/// instructions Claude Code reads from every folder above, and a git
+/// instructions the harnesses read from every folder above, and a git
 /// checkout the folder is inside, since Codex and Antigravity CLI read a
 /// checkout's folders above the one they run in as they read that one.
 #[cfg(test)]

@@ -219,8 +219,8 @@ const MATCHER: &str = "Edit|Write|MultiEdit|NotebookEdit";
 /// for the plugins that listen for commands.
 const COMMAND_MATCHER: &str = "Bash";
 
-/// The session events each agent can report, by the agent's own name for
-/// them. The permission prompt is the one they spell differently.
+/// The session events Claude Code reports, by its own names for them; a
+/// permission prompt comes as a `Notification`.
 const CLAUDE_SESSION_EVENTS: &[&str] = &["UserPromptSubmit", "Stop", "Notification"];
 
 /// The event Claude Code reports a turn an error ended with, a usage limit
@@ -280,6 +280,7 @@ fn claude_knows_failed_turns(home: &Path, env: &HashMap<String, String>) -> bool
     known.push((binary, stamp, knows));
     knows
 }
+
 /// Whether the Claude Code state of the account whose directory is
 /// `config_dir` points Claude Code at the daemon `command` for `dir`.
 pub(crate) fn claude_points_at(
@@ -303,6 +304,7 @@ pub(crate) fn claude_points_at(
         == Some(command)
 }
 
+/// Claude Code's local settings in a folder, where the hooks go.
 pub(crate) fn settings_path(project: &Path) -> PathBuf {
     project.join(".claude").join("settings.local.json")
 }
