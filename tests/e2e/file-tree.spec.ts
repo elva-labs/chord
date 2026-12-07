@@ -102,6 +102,10 @@ test("lines the status letters up in one column at the end, tinted by kind", asy
   const added = await colour(`github-roles/${LONG_NAME}`);
   const deleted = await colour("github-roles/legacy-roles.tf");
   await expect(rowOf(page, "github-roles/main.tf").getByTestId("tree-letter")).toHaveText("M");
+  // Read in words, not as the bare letter and counts.
+  await expect(rowOf(page, "github-roles/main.tf")).toHaveAccessibleName(
+    "main.tf, modified, 12 lines added, 3 lines removed",
+  );
   expect(new Set([modified, added, deleted]).size).toBe(3);
 
   // After the stat, on the same line.

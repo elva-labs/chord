@@ -4,7 +4,7 @@
   import { layout, overlayHoldsKeyboard } from "$lib/layout.svelte";
   import { theme } from "$lib/theme.svelte";
   import { userStyles } from "$lib/userStyles.svelte";
-  import { cutMiddle, kindOf } from "$lib/treeRow";
+  import { cutMiddle, kindOf, rowLabel } from "$lib/treeRow";
   import Icon from "./conversation/Icon.svelte";
   import { onMount, untrack } from "svelte";
 
@@ -592,7 +592,13 @@
       class:naming={renaming}
       data-status={status}
       role="treeitem"
-      aria-label={node.name}
+      aria-label={rowLabel(node.name, {
+        status: node.dir ? null : status,
+        add: node.dir ? 0 : node.entry?.add,
+        del: node.dir ? 0 : node.entry?.del,
+        unsaved: !node.dir && unsaved?.(node.path) === true,
+        changesInside: node.dir && node.hasChange && !isOpen(node),
+      })}
       aria-level={row.depth + 1}
       aria-selected={!node.dir && files.selected === node.path}
       aria-expanded={node.dir ? isOpen(node) : undefined}
@@ -641,14 +647,14 @@
           >{cut ?? node.name}</span
         >
         {#if !node.dir && node.entry && (node.entry.add || node.entry.del)}
-          <span class="stat" data-testid="tree-stat">
+          <span class="stat" aria-hidden="true" data-testid="tree-stat">
             {#if node.entry.add}<span class="add">+{node.entry.add}</span>{/if}
             {#if node.entry.del}<span class="del">−{node.entry.del}</span>{/if}
           </span>
         {:else}
           <span></span>
         {/if}
-        <span class="letter" data-testid="tree-letter">
+        <span class="letter" aria-hidden="true" data-testid="tree-letter">
           {#if !node.dir && unsaved?.(node.path)}
             <span class="unsaved" title="Unsaved" data-testid="tree-unsaved"></span>
           {:else if !node.dir && status !== null}

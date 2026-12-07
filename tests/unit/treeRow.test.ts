@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cutMiddle, ELLIPSIS, kindOf } from "$lib/treeRow";
+import { cutMiddle, ELLIPSIS, kindOf, rowLabel } from "$lib/treeRow";
 
 /** Every character as wide as the next, the ellipsis too. */
 const chars = (text: string) => text.length;
@@ -62,5 +62,23 @@ describe("a name cut in the middle", () => {
     const cut = cutMiddle("mmmmmmmmmm-name.ts", 12, wide);
     expect(wide(cut)).toBeLessThanOrEqual(12);
     expect(cut.endsWith(".ts")).toBe(true);
+  });
+});
+
+describe("a row's label", () => {
+  it("is the name alone when nothing changed", () => {
+    expect(rowLabel("main.tf", { status: null })).toBe("main.tf");
+  });
+
+  it("says the status, the change stat and unsaved edits in words", () => {
+    expect(rowLabel("main.tf", { status: "M", add: 12, del: 3 })).toBe(
+      "main.tf, modified, 12 lines added, 3 lines removed",
+    );
+    expect(rowLabel("new.tf", { status: "A", add: 1, unsaved: true })).toBe("new.tf, added, 1 line added, unsaved");
+    expect(rowLabel("old.tf", { status: "D", del: 4 })).toBe("old.tf, deleted, 4 lines removed");
+  });
+
+  it("says a folded folder holds changes", () => {
+    expect(rowLabel("github-roles", { status: null, changesInside: true })).toBe("github-roles, changes inside");
   });
 });

@@ -129,3 +129,42 @@ function most(top: number, fits: (count: number) => boolean): number {
   }
   return low;
 }
+
+/** What each status letter says, in words. */
+const STATUS_WORDS: Record<string, string> = {
+  M: "modified",
+  A: "added",
+  D: "deleted",
+  R: "renamed",
+  C: "conflicted",
+};
+
+/** What a row says besides its name: its status, its change stat and
+    whether it is unsaved. */
+export interface RowFacts {
+  status: string | null;
+  add?: number;
+  del?: number;
+  unsaved?: boolean;
+  /** A folded folder with a change beneath it. */
+  changesInside?: boolean;
+}
+
+function lines(count: number, done: string): string {
+  return `${count} ${count === 1 ? "line" : "lines"} ${done}`;
+}
+
+/**
+ * A row's name as a screen reader reads it: the whole name, then its status,
+ * change stat and unsaved edits in words, which the row draws as a letter,
+ * counts and dots.
+ */
+export function rowLabel(name: string, facts: RowFacts): string {
+  const parts = [name];
+  if (facts.status !== null) parts.push(STATUS_WORDS[facts.status] ?? facts.status);
+  if (facts.changesInside) parts.push("changes inside");
+  if (facts.add) parts.push(lines(facts.add, "added"));
+  if (facts.del) parts.push(lines(facts.del, "removed"));
+  if (facts.unsaved) parts.push("unsaved");
+  return parts.join(", ");
+}
