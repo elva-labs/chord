@@ -2236,13 +2236,22 @@ export async function installFakeCore(
         // the drawing's address, then the folders from the project's down
         // to the page's. The script files allowed are kept by the base, so
         // the frame drawn for it may run them, as the app's would.
-        pageFilesAnyhow: async (page: string) => {
+        pageFilesAnyhow: async (page: string, _root: string | null, shown: string[]) => {
           const w = window as unknown as {
             __drawings?: number;
             __pageAnyhow?: Record<string, { folder: string[]; files: { file: string; refused: string | null }[] }>;
             __anyhowScripts?: Record<string, string[]>;
           };
-          const found = w.__pageAnyhow?.[page] ?? { folder: [], files: [] };
+          const known = w.__pageAnyhow?.[page] ?? { folder: [], files: [] };
+          // Only what the user was shown is allowed, as the app does.
+          const found = {
+            folder: known.folder,
+            files: known.files.map((one) =>
+              one.refused === null && !shown.includes(one.file)
+                ? { ...one, refused: "was not on the list when Load anyhow was clicked" }
+                : one,
+            ),
+          };
           w.__drawings = (w.__drawings ?? 0) + 1;
           const folders = found.folder.map((name) => `${encodeURIComponent(name)}/`).join("");
           const base = `http://chord-page.localhost/${btoa(page).replace(/[^a-z0-9]/gi, "")}-${w.__drawings}/${folders}`;

@@ -23,8 +23,8 @@
 //! holds the names of the folders from the page's project down to its own,
 //! so a file the page names above its folder is asked for under the same
 //! token, and one above the project leaves the token and is never answered.
-//! The drawing keeps the files the core said may be loaded anyhow when the
-//! user asked, and only those are read so, each checked again by the core
+//! The drawing keeps the files the user was shown as loadable that the core
+//! said may be loaded anyhow when the user asked, and only those are read so, each checked again by the core
 //! as it is read. The frame a drawing like that is drawn in may run the
 //! script files among them, at their addresses under its token, and no
 //! other. Nothing of it outlives the drawing.
@@ -381,17 +381,35 @@ pub async fn page_anyhow(
 }
 
 /// A base address for a drawing of a page the user asked to load anyhow,
-/// and what the page names that may and may not be loaded so. The drawing
-/// may load those the core says may be, as it says now, and nothing else.
+/// and what the page names that may and may not be loaded so. `shown` is
+/// what the window showed the user as loadable when they asked, as the
+/// core writes each file. The drawing may load those of them the core says
+/// may be, as it says now, and nothing else.
 #[tauri::command]
 pub async fn page_files_anyhow(
     app: AppHandle,
     pages: State<'_, Arc<Pages>>,
     page: String,
     root: Option<String>,
+    shown: Vec<String>,
 ) -> Result<serde_json::Value, String> {
-    let anyhow = anyhow_of(app, page.clone(), root.clone()).await?;
-    let allowed = Allowed {
+    let mut anyhow = anyhow_of(app, page.clone(), root.clone()).await?;
+    let allowed = allowed_of(&mut anyhow, root, &shown);
+    let base = anyhow_base(&allowed, &pages.give_anyhow(&page, allowed.clone()));
+    Ok(json!({ "base": base, "files": anyhow.files }))
+}
+
+/// What a drawing loaded anyhow may load: the files both the core allows
+/// and the user was shown. One the core allows that the user was not shown
+/// is marked refused in `anyhow`, with why.
+fn allowed_of(anyhow: &mut Anyhow, root: Option<String>, shown: &[String]) -> Allowed {
+    let shown: HashSet<&str> = shown.iter().map(String::as_str).collect();
+    for file in &mut anyhow.files {
+        if file.refused.is_none() && !shown.contains(file.file.as_str()) {
+            file.refused = Some("was not on the list when Load anyhow was clicked".into());
+        }
+    }
+    Allowed {
         root,
         folder: anyhow.folder.clone(),
         files: anyhow
@@ -400,9 +418,7 @@ pub async fn page_files_anyhow(
             .filter(|file| file.refused.is_none())
             .map(|file| file.file.clone())
             .collect(),
-    };
-    let base = anyhow_base(&allowed, &pages.give_anyhow(&page, allowed.clone()));
-    Ok(json!({ "base": base, "files": anyhow.files }))
+    }
 }
 
 /// The base address of a drawing loaded anyhow: the token, then the names
@@ -840,6 +856,40 @@ mod tests {
             assert_eq!(site.file(broken), None, "{broken}");
         }
         assert_eq!(allowed(&[], &[]).file("x.js").as_deref(), Some("x.js"));
+    }
+
+    #[test]
+    fn allows_anyhow_only_what_the_core_allows_and_the_user_was_shown() {
+        use chord_core::page_files::AnyhowFile;
+        let file = |file: &str, refused: Option<&str>| AnyhowFile {
+            file: file.into(),
+            refused: refused.map(str::to_string),
+        };
+        let mut anyhow = Anyhow {
+            folder: vec!["site".into()],
+            files: vec![
+                file("../shot.png", None),
+                file("x.js", None),
+                file("../hidden.css", Some("is hidden")),
+            ],
+        };
+        let allowed = allowed_of(
+            &mut anyhow,
+            None,
+            &[
+                "../shot.png".into(),
+                "../hidden.css".into(),
+                "../forged.css".into(),
+            ],
+        );
+        assert_eq!(allowed.files, HashSet::from(["../shot.png".to_string()]));
+        assert_eq!(anyhow.files[0].refused, None);
+        assert!(anyhow.files[1]
+            .refused
+            .as_deref()
+            .unwrap()
+            .contains("not on the list"));
+        assert_eq!(anyhow.files[2].refused.as_deref(), Some("is hidden"));
     }
 
     #[test]

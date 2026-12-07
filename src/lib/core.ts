@@ -3563,9 +3563,14 @@ export interface Core {
       may. `root` is the Chord project it was presented in. Allows
       nothing. */
   pageAnyhow(page: string, root: string | null): Promise<{ folder: string[]; files: AnyhowFile[] }>;
-  /** A base address for a drawing of a page that loads anyhow what the
-      core allows now, and what it said of each file. */
-  pageFilesAnyhow(page: string, root: string | null): Promise<{ base: string; files: AnyhowFile[] }>;
+  /** A base address for a drawing of a page that loads anyhow the files
+      in `shown`, what the user was shown as loadable, that the core allows
+      now, and what it said of each file. */
+  pageFilesAnyhow(
+    page: string,
+    root: string | null,
+    shown: string[],
+  ): Promise<{ base: string; files: AnyhowFile[] }>;
   /** Lets the document at an address `pageFrame` gave go. */
   forgetPageFrame(address: string): Promise<void>;
   onDiffRequest(handler: (request: DiffRequest) => void): Promise<() => void>;
@@ -4352,8 +4357,8 @@ const tauriCore: Core = {
   pageFrame: (html, drawing) => invoke<string>("page_frame", { html, drawing: drawing ?? null }),
   pageAnyhow: (page, root) =>
     invoke<{ folder: string[]; files: AnyhowFile[] }>("page_anyhow", { page, root }),
-  pageFilesAnyhow: (page, root) =>
-    invoke<{ base: string; files: AnyhowFile[] }>("page_files_anyhow", { page, root }),
+  pageFilesAnyhow: (page, root, shown) =>
+    invoke<{ base: string; files: AnyhowFile[] }>("page_files_anyhow", { page, root, shown }),
   forgetPageFrame: (address) => invoke<void>("forget_page_frame", { address }),
   async onDiffRequest(handler) {
     return listen<DiffRequest>("diff_request", (event) =>

@@ -168,25 +168,26 @@
       );
   });
 
-  /** What on the list the page could load anyhow. */
+  /** What the lines shown on the list name that the page could load
+      anyhow, and all the click may load. */
   let loadable = $derived(
     own === null || anyhow !== null || couldLoad === null
       ? []
       : loadableAnyhow(
           couldLoad,
-          missed.map((one) => one.url),
+          missed.slice(0, LISTED).map((one) => one.url),
           own,
         ),
   );
 
-  /** Draws the page again with what the core allows loaded anyhow, for
-      this drawing alone. */
+  /** Draws the page again with what the list showed as loadable anyhow,
+      as far as the core still allows it, for this drawing alone. */
   async function loadAnyhow() {
     const now = drawing;
     if (now === null || loadingAnyhow) return;
     loadingAnyhow = true;
     try {
-      const given = await core().pageFilesAnyhow(page, root);
+      const given = await core().pageFilesAnyhow(page, root, loadable);
       if (drawing !== now) return;
       const { anyhow: allowed, refused } = anyhowOf(given.base, given.files);
       drawing = { html: now.html, base: given.base, anyhow: { allowed, refused } };

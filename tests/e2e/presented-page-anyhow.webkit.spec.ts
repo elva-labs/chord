@@ -23,7 +23,18 @@ const HTML = `<!doctype html>
 </head><body>
 <h1 id="title">A mockup</h1>
 <p id="ran">waiting</p>
+<p id="late">waiting</p>
 <script src="x.js"></script>
+<script>
+// Once its script file has run, the page asks for one it never named on
+// the list.
+setTimeout(function () {
+  if (document.getElementById("ran").textContent !== "ran") return;
+  var late = document.createElement("script");
+  late.src = "late.js";
+  document.body.appendChild(late);
+}, 50);
+</script>
 </body></html>`;
 
 /** What the core says the page could load anyhow. */
@@ -32,6 +43,7 @@ const ANYHOW = {
   files: [
     { file: "../styles/x.css", refused: null },
     { file: "x.js", refused: null },
+    { file: "late.js", refused: null },
     { file: "../../../outside.css", refused: "is outside the project the page is in" },
   ],
 };
@@ -47,6 +59,11 @@ async function serve(page: Page) {
     asked.push(url);
     const path = DRAWN.exec(url)?.[2];
     if (path === "mockups/styles/x.css") return route.fulfill({ contentType: "text/css", body: `h1{color:${TEAL}}` });
+    if (path === "mockups/site/late.js")
+      return route.fulfill({
+        contentType: "text/javascript",
+        body: `document.getElementById("late").textContent = "ran";`,
+      });
     if (path === "mockups/site/x.js")
       return route.fulfill({
         contentType: "text/javascript",
@@ -140,6 +157,11 @@ test("loads a page's files above its folder and its script once the user says lo
     expect.arrayContaining(["mockups/styles/x.css", "mockups/site/x.js"]),
   );
   expect(asked.filter((url) => !DRAWN.test(url))).toEqual([]);
+  // A file the core allows that the list did not show stays out: the
+  // click allows only what the user saw.
+  await expect(missed).toContainText("late.js was not on the list when Load anyhow was clicked");
+  await expect(inner(page).locator("#late")).toHaveText("waiting");
+  expect(asked.map((url) => DRAWN.exec(url)?.[2])).not.toContain("mockups/site/late.js");
 
   // Presented again, it is narrow again.
   await present(page);
