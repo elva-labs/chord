@@ -607,6 +607,24 @@ again starts the 30 days over. A chain
 collapsed into one row keeps its fold when the tree later shows its
 folders apart.
 
+Every row is one height. A folder is drawn in the accent, open while it is
+open, and a folder with no change beneath it a step fainter; a file's icon
+says its kind: text, code, a hidden file or any other. A changed file ends
+its row with the lines added and removed and its status letter, in a column
+of its own: M in yellow for modified, A in green for added, D in red for
+deleted, and a dot of the same colour on the corner of its icon. A deleted
+file's name is struck through in the faint ink. A folded folder with a
+change beneath it carries a dot on its icon. Rows with a change at or
+beneath them have their names in the full ink and the rest a step quieter,
+so the folders that hold the change stand out while a diff is read. A name
+too long for its row is cut in the middle, keeping its start, its end and
+its extension, and is shown whole when hovered and to a screen reader. A
+file with edits not yet saved carries a dot where its letter goes. The row's
+height, the step in for each level and the colour for modified are the
+custom properties `--tree-row`, `--tree-step` and `--mod`, which a
+[stylesheet of your own](settings.md#custom-styles) can restate; `--mod` is
+the terminal's yellow unless it is.
+
 Selecting a file opens the folders on the way to it for as long as it is
 selected, whoever selected it: you, the agent's show tool, or a session
 coming back to the file it had open. Once the selection moves on, those

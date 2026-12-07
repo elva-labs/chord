@@ -1,0 +1,117 @@
+import { expect, test, type Page } from "@playwright/test";
+import { installFakeCore, PROJECT } from "./fake";
+import { LONG_NAME, TREE_FIXTURE } from "./fileTreeFixture";
+
+/**
+ * The file tree's rows: one height for every row in each look, a long
+ * name cut in the middle with its extension kept and the change stat
+ * after it, and the status letters in one column at the end.
+ */
+
+const TREE = "[data-testid='file-tree']";
+
+const rowOf = (page: Page, path: string) => page.locator(`${TREE} [id='tree-${path}']`);
+
+async function open(page: Page, look: "modern" | "terminal") {
+  await installFakeCore(page, { open: [PROJECT], fixture: TREE_FIXTURE, settings: { look } });
+  await page.goto("/");
+  await expect(rowOf(page, "github-roles/main.tf")).toBeVisible();
+  await page.getByTestId("changes-menu").click();
+  await page.getByTestId("menu-scope-all").click();
+  await expect(rowOf(page, "github-roles/outputs.tf")).toBeVisible();
+}
+
+for (const [look, height] of [
+  ["modern", 20],
+  ["terminal", 18],
+] as const) {
+  test(`every row is ${height}px tall in the ${look} look`, async ({ page }) => {
+    await open(page, look);
+    const heights = await page
+      .locator(`${TREE} [role='treeitem']`)
+      .evaluateAll((rows) => rows.map((row) => row.getBoundingClientRect().height));
+    expect(heights.length).toBeGreaterThan(10);
+    expect(new Set(heights)).toEqual(new Set([height]));
+  });
+}
+
+test("cuts a long name in the middle, keeping its extension, before the change stat", async ({ page }) => {
+  await open(page, "modern");
+  const row = rowOf(page, `github-roles/${LONG_NAME}`);
+  const name = row.locator(".name");
+  const shown = await name.locator("[aria-hidden='true']").textContent();
+  expect(shown).toMatch(/^customer-volvo-.+….+\.tf$/);
+  expect(shown!.length).toBeLessThan(LONG_NAME.length);
+  await expect(name).toHaveAttribute("title", LONG_NAME);
+  // Read whole by a screen reader, and the row is named by it.
+  await expect(row).toHaveAccessibleName(new RegExp(`^${LONG_NAME}`));
+
+  // The cut text fits its column, which ends before the stat.
+  const fits = await name.evaluate((el) => el.scrollWidth <= el.clientWidth);
+  expect(fits).toBe(true);
+  const nameBox = (await name.boundingBox())!;
+  const statBox = (await row.getByTestId("tree-stat").boundingBox())!;
+  expect(nameBox.x + nameBox.width).toBeLessThanOrEqual(statBox.x);
+
+  // A short name is drawn whole.
+  await expect(rowOf(page, "github-roles/main.tf").locator(".name")).toHaveText("main.tf");
+  await expect(rowOf(page, "github-roles/main.tf").locator(".name")).not.toHaveAttribute("title");
+});
+
+test("cuts a name again as the tree narrows", async ({ page }) => {
+  await open(page, "modern");
+  const shown = rowOf(page, `github-roles/${LONG_NAME}`).locator(".name [aria-hidden='true']");
+  const before = (await shown.textContent())!;
+  await page.locator(TREE).evaluate((tree) => ((tree as HTMLElement).style.maxWidth = "220px"));
+  await expect.poll(async () => (await shown.textContent())!.length).toBeLessThan(before.length);
+  expect(await shown.textContent()).toMatch(/….*\.tf$/);
+});
+
+test("lines the status letters up in one column at the end, tinted by kind", async ({ page }) => {
+  await open(page, "modern");
+  const letters = page.locator(`${TREE} [role='treeitem'] [data-testid='tree-letter']`);
+  const boxes = await letters.evaluateAll((cells) =>
+    cells.map((cell) => {
+      const box = cell.getBoundingClientRect();
+      return { left: Math.round(box.left), right: Math.round(box.right) };
+    }),
+  );
+  expect(new Set(boxes.map((box) => box.left)).size).toBe(1);
+  expect(new Set(boxes.map((box) => box.right)).size).toBe(1);
+
+  const colour = (path: string) =>
+    rowOf(page, path)
+      .getByTestId("tree-letter")
+      .evaluate((cell) => getComputedStyle(cell).color);
+  const modified = await colour("github-roles/main.tf");
+  const added = await colour(`github-roles/${LONG_NAME}`);
+  const deleted = await colour("github-roles/legacy-roles.tf");
+  await expect(rowOf(page, "github-roles/main.tf").getByTestId("tree-letter")).toHaveText("M");
+  expect(new Set([modified, added, deleted]).size).toBe(3);
+
+  // After the stat, on the same line.
+  const stat = (await rowOf(page, "github-roles/main.tf").getByTestId("tree-stat").boundingBox())!;
+  const letter = (await rowOf(page, "github-roles/main.tf").getByTestId("tree-letter").boundingBox())!;
+  expect(letter.x).toBeGreaterThan(stat.x + stat.width);
+});
+
+test("badges a changed file's icon and a folded folder holding a change, not an open one", async ({ page }) => {
+  await open(page, "modern");
+  await expect(rowOf(page, "github-roles/main.tf").getByTestId("tree-badge")).toBeVisible();
+  await expect(rowOf(page, "github-roles/outputs.tf").getByTestId("tree-badge")).toHaveCount(0);
+  await expect(rowOf(page, "github-roles").getByTestId("tree-badge")).toHaveCount(0);
+
+  await rowOf(page, "github-roles").click();
+  await expect(rowOf(page, "github-roles")).toHaveAttribute("aria-expanded", "false");
+  await expect(rowOf(page, "github-roles").getByTestId("tree-badge")).toBeVisible();
+  // A folded folder carries no letter.
+  await expect(rowOf(page, "github-roles").getByTestId("tree-letter")).toHaveText("");
+});
+
+test("draws a folder holding no change quieter than one that holds one", async ({ page }) => {
+  await open(page, "modern");
+  const ink = (path: string) => rowOf(page, path).locator(".name").evaluate((el) => getComputedStyle(el).color);
+  expect(await ink("accounts")).not.toBe(await ink("github-roles"));
+  expect(await ink("accounts")).toBe(await ink("github-roles/outputs.tf"));
+  expect(await ink("github-roles")).toBe(await ink("github-roles/main.tf"));
+});

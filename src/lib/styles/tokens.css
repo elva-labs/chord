@@ -32,6 +32,9 @@
   --accent-soft: #e2efed;
   --add: #2e6b3f;
   --del: #9b3a47;
+  /* A modified file: the terminal's yellow, so a palette or a theme that
+     sets one sets both. */
+  --mod: var(--ansi-yellow);
   /* A session that was open when the app last quit and has not started
      since. The terminal's yellow, so a theme that sets one sets both. */
   --dormant: var(--ansi-yellow);
@@ -198,7 +201,11 @@
   --field-border: var(--rule);
   --field-size: 11.5px;
 
-  --tree-glyph: 14px;
+  /* The file tree's rows: one height for every row, the step in for each
+     level, and the column the chevron turns in. */
+  --tree-row: 18px;
+  --tree-step: 16px;
+  --tree-glyph: 12px;
   /* Room around a terminal's grid inside its pane, down and across. */
   --term-air-y: 0px;
   --term-air-x: 0px;
