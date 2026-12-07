@@ -642,6 +642,9 @@ struct Left {
     said: Option<String>,
     placed: Option<(String, Placed)>,
     laid: Option<Laid>,
+    /// Why nothing was undone, when what is here no longer matches what
+    /// the run laid: undoing over it would take the user's later work.
+    doubt: Option<String>,
 }
 
 /// What the checks read, kept for continuing.
@@ -1554,16 +1557,23 @@ impl Inner {
         let back_on = unsure.back_on.clone();
         let waits = left.laid.is_some() || left.placed.is_some();
         let said = if waits {
+            let doubted = left.doubt.is_some();
             self.settle_unsure(
                 token,
                 Some(Unsure {
                     laid: left.laid,
                     placed: left.placed,
+                    doubt: left.doubt.or(unsure.doubt.clone()),
                     ..unsure
                 }),
             );
-            left.said
-                .map(|said| format!("{said}. Undo can be tried again"))
+            left.said.map(|said| {
+                if doubted {
+                    said
+                } else {
+                    format!("{said}. Undo can be tried again")
+                }
+            })
         } else {
             match self.settle_done(token, unsure) {
                 Ok(()) => left.said,
@@ -1595,13 +1605,31 @@ impl Inner {
     }
 
     /// Takes out the conversation placed and the work laid, in that
-    /// order; answers what could not be.
+    /// order; answers what could not be. Every undo goes through here, so
+    /// the work is read against what is here first, at the moment the
+    /// undo acts: when the checkout or worktree holds anything the run
+    /// did not lay, ignored files included, nothing is undone.
     fn undo_run(
         &self,
         account_dir: &Path,
         placed: Option<(String, Placed)>,
         laid: Option<Laid>,
     ) -> Left {
+        let mut laid = laid;
+        if let Some(held) = laid.as_mut() {
+            if let Err(error) = continue_work::reconcile(held) {
+                let doubt = match &error {
+                    continue_work::WorkError::Refused(why) => Some(why.clone()),
+                    _ => None,
+                };
+                return Left {
+                    said: Some(error.to_string()),
+                    placed,
+                    laid,
+                    doubt,
+                };
+            }
+        }
         let mut left = Vec::new();
         let mut placed_left = None;
         let mut laid_left = None;
@@ -1635,6 +1663,7 @@ impl Inner {
             said: (!left.is_empty()).then(|| left.join("; ")),
             placed: placed_left,
             laid: laid_left,
+            doubt: None,
         }
     }
 }

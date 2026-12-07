@@ -1434,6 +1434,68 @@ fn undo_leaves_a_worktree_holding_ignored_files_made_since() {
 }
 
 #[test]
+fn a_claim_answered_moved_leaves_a_worktree_with_files_made_while_it_waited() {
+    let two = Two::new("continue-claim-late-files");
+    let dir = two.worktree_with_the_claim_lost();
+    let exclude = two.repo.join(".git/info/exclude");
+    fs::create_dir_all(exclude.parent().unwrap()).unwrap();
+    fs::write(&exclude, ".env\n").unwrap();
+    two.server.state().offline = false;
+
+    // Another machine takes the session over before this one claims it.
+    let c_home = Scratch::new("continue-claim-late-third");
+    let c = Engine::new(
+        &c_home,
+        id(1),
+        store_for(&c_home, &two.key, &two.keys, 4),
+        Arc::new(api_as(&two.fake, 4)),
+        Arc::new(settings::Store::new(&c_home, Arc::new(Recorder::default()))),
+    );
+    c.start(T0 + 3).unwrap();
+    c.pull(T0 + 7_000).unwrap();
+    assert_eq!(
+        c.claim_home(TOKEN, id(3), T0 + 7_000).unwrap(),
+        crate::account_sync::moving::Claim::Claimed
+    );
+
+    // The claim reads the worktree as laid, then waits on the account;
+    // meanwhile the user saves a file and an ignored one there.
+    let made = Arc::new(AtomicBool::new(false));
+    {
+        let (made, dir) = (made.clone(), dir.clone());
+        two.server.hook(move |_| {
+            if !made.swap(true, Ordering::SeqCst) {
+                fs::write(dir.join("notes.txt"), "mine\n").unwrap();
+                fs::write(dir.join(".env"), "KEY=mine\n").unwrap();
+            }
+        });
+    }
+    let claimed = two.here.continue_claim(TOKEN).unwrap();
+    assert!(made.load(Ordering::SeqCst));
+    let ContinueOutcome::Moved { left, .. } = claimed else {
+        panic!("not moved: {claimed:?}");
+    };
+    let left = left.expect("undo leaves the worktree");
+    assert!(left.contains("undo leaves it"), "{left}");
+    assert!(dir.join("notes.txt").exists());
+    assert!(dir.join(".env").exists());
+    assert_eq!(two.carrier.unplaced.load(Ordering::SeqCst), 0);
+    assert!(two.carrier.placed.exists());
+
+    // The run stays listed, after a restart too, to be let go.
+    let after = two.restarted();
+    let runs = after.continue_waiting();
+    assert_eq!(runs.len(), 1);
+    assert!(runs[0].waiting.only_forget);
+    assert!(after.continue_claim(TOKEN).is_err());
+    assert!(after.continue_undo(TOKEN).is_err());
+    after.continue_forget(TOKEN).unwrap();
+    assert!(dir.join("notes.txt").exists());
+    assert!(dir.join(".env").exists());
+    assert!(listed(&after).is_empty());
+}
+
+#[test]
 fn a_claim_after_its_worktree_is_gone_claims_nothing() {
     let two = Two::new("continue-claim-worktree-gone");
     let dir = two.worktree_with_the_claim_lost();
