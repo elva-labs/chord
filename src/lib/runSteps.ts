@@ -3,9 +3,10 @@ import type { RunGateState, RunState } from "$lib/core";
 /**
  * Which step of its team's flow a run is on, worked out from what the core
  * records of it and from who is working now: Plan, the approvals of the
- * plan, Build, the approvals of the change, Hand over, and done. Done is
- * said only of work that is merged: nothing records a hand over, so a run
- * whose approvals all stand rests at Hand over.
+ * plan, Build, the approvals of the change, Hand over, and done. A run is
+ * done once its lead recorded the hand-over and the work is still what it
+ * handed over, or once its work is merged; until then a run whose
+ * approvals all stand rests at Hand over.
  */
 
 export type Step = "plan" | "planGates" | "build" | "changeGates" | "handOver" | "done";
@@ -60,6 +61,7 @@ export function stepOf(run: RunState, working: Working): Step {
   if (plan.some(holds)) return "planGates";
 
   if (build !== null && working.member(build)) return "build";
+  if (run.handedOver != null && !open) return "done";
   if (places.length === 0) return "build";
   if (change.some((gate) => holds(gate) && gate.gate.who !== build && working.member(gate.gate.who))) return "changeGates";
   if (build === null && working.lead && (change.length === 0 || change.some(holds))) return "build";
@@ -118,6 +120,7 @@ export function saying(run: RunState, step: Step | null, working: Working): { wh
     const busy = builds === null ? working.lead : working.member(builds);
     return { who: builds ?? "Lead", what: busy ? "is building" : "builds next" };
   }
+  if (step === "done" && run.handedOver != null) return { who: "", what: "Done · handed over" };
   const kept = run.gates.find((gate) => gate.standing === "kept");
   if (kept !== undefined) return { who: "", what: sentence(kept.reason) };
   if (step !== "handOver") return { who: "", what: "" };
