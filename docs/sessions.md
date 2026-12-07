@@ -95,5 +95,8 @@ See [conversations in the account](reference/sessions.md#conversations-in-the-ac
 A Claude Code session from another machine shows in its project under On
 other machines, and its card continues it here: the conversation and its
 work are placed in this checkout or a new worktree, and it opens in Chord
-with one line told to the agent ahead of your first message. See
+with one line told to the agent ahead of your first message. A run of
+continuing that waits on you and has no project in use to show under sits
+in a fold named Waits on you at the foot of the sessions pane, above the
+chats. See
 [continuing a session here](reference/sessions.md#continuing-a-session-here).

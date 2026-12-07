@@ -13,11 +13,15 @@ import type {
 import {
   cancelContinuing,
   checksReady,
+  claimAgain,
   continueHere,
   continuing,
+  dismissRun,
   keepAsItIs,
   readChecks,
   refreshWaiting,
+  resetWaiting,
+  runGone,
   switchPlace,
   undoContinuing,
   followContinuing,
@@ -33,6 +37,7 @@ import { heldAway, heldHere, movedAwayOf } from "$lib/movedAway.svelte";
 import { canSend } from "$lib/orchestrator.svelte";
 import { resetSessionKinds } from "$lib/sessionKind.svelte";
 import { create, keepTokenFor, reopenOtherWay, reset as resetSessions, sessions } from "$lib/sessions.svelte";
+import { workspace } from "$lib/workspace.svelte";
 
 vi.mock("$lib/persist", () => ({ persist: () => {} }));
 const told = vi.hoisted(() => [] as { title: string; body: string }[]);
@@ -66,6 +71,9 @@ const fake = {
   cancels: [] as string[],
   undos: [] as Deferred<ContinueUndone>[],
   forgets: [] as string[],
+  claims: [] as Deferred<ContinueOutcome>[],
+  unreadable: [] as string[],
+  canonical: {} as Record<string, string>,
   listings: [] as Deferred<ContinueWaitingRun[]>[],
   progress: null as ((progress: ContinueProgress) => void) | null,
 };
@@ -155,6 +163,9 @@ beforeEach(() => {
   fake.cancels = [];
   fake.undos = [];
   fake.forgets = [];
+  fake.claims = [];
+  fake.unreadable = [];
+  fake.canonical = {};
   fake.listings = [];
   fake.progress = null;
   for (const key of Object.keys(continuing.runs)) delete continuing.runs[key];
@@ -162,7 +173,7 @@ beforeEach(() => {
   for (const key of Object.keys(continuing.into)) delete continuing.into[key];
   for (const key of Object.keys(continuing.checking)) delete continuing.checking[key];
   for (const key of Object.keys(continuing.failedChecks)) delete continuing.failedChecks[key];
-  continuing.waiting = [];
+  resetWaiting();
   localStorage.removeItem("chord.continuedLines");
   rereadLines();
   resetSessions();
@@ -194,6 +205,17 @@ beforeEach(() => {
       fake.undos.push(answer);
       return answer.promise;
     },
+    accountContinueClaim: () => {
+      const answer = deferred<ContinueOutcome>();
+      fake.claims.push(answer);
+      return answer.promise;
+    },
+    projectInfo: async (path: string) => {
+      if (fake.unreadable.includes(path)) throw new Error(`No such folder: ${path}`);
+      const at = fake.canonical[path] ?? path;
+      return { path: at, name: at.split("/").pop()!, repository: at, isGit: true };
+    },
+    setWindowTitle: async () => {},
     accountContinueWaiting: () => {
       const answer = deferred<ContinueWaitingRun[]>();
       fake.listings.push(answer);
@@ -204,6 +226,8 @@ beforeEach(() => {
 
 afterEach(() => {
   delete (window as unknown as { __CHORD_CORE__?: unknown }).__CHORD_CORE__;
+  workspace.open = [];
+  workspace.active = null;
 });
 
 describe("reading the checks", () => {
@@ -616,6 +640,77 @@ describe("a run that waits on the user", () => {
     await letting;
     expect(fake.forgets).toEqual(["t1"]);
     expect(continuing.runs.t1).toMatchObject({ phase: "ended", title: "Kept as it is." });
+  });
+
+  it("has no row for a run let go at once, though the listing after fails, and forgets it as its card is left", async () => {
+    const seed = refreshWaiting();
+    fake.listings[0].resolve([waitingRun(), waitingRun("t2")]);
+    await seed;
+    await keepAsItIs("t1");
+    expect(runGone("t1")).toBe(true);
+    expect(runGone("t2")).toBe(false);
+    fake.listings[1].reject(new Error("offline"));
+    await flush();
+    expect(runGone("t1")).toBe(true);
+    // The card still has the run to say how it ended, until it is left.
+    expect(continuing.waiting.map((one) => one.token)).toEqual(["t1", "t2"]);
+    dismissRun("t1");
+    expect(continuing.waiting.map((one) => one.token)).toEqual(["t2"]);
+    expect(continuing.runs.t1).toBeUndefined();
+    // A run still waiting has no ending to let go, and keeps its row.
+    dismissRun("t2");
+    expect(continuing.waiting.map((one) => one.token)).toEqual(["t2"]);
+  });
+
+  it("keeps the row of a run that ended while the core still lists it", async () => {
+    const seed = refreshWaiting();
+    fake.listings[0].resolve([waitingRun()]);
+    await seed;
+    const claiming = claimAgain("t1", "", null);
+    await flush();
+    fake.claims[0].resolve({ outcome: "refused", lines: [{ level: "refuse", text: "Moved on." }] } as unknown as ContinueOutcome);
+    await claiming;
+    expect(continuing.runs.t1).toMatchObject({ phase: "ended" });
+    expect(runGone("t1")).toBe(false);
+  });
+
+  it("opens the run's project before claiming into it, so the session is drawn under it", async () => {
+    const seed = refreshWaiting();
+    fake.listings[0].resolve([waitingRun()]);
+    await seed;
+    expect(workspace.open).toEqual([]);
+    const claiming = claimAgain("t1", PROJECT, "Storage meter");
+    await flush();
+    expect(workspace.open.map((one) => one.path)).toEqual([PROJECT]);
+    fake.claims[0].resolve(continued());
+    const session = await claiming;
+    expect(workspace.active).toBe(PROJECT);
+    expect(session?.project).toBe(PROJECT);
+  });
+
+  it("claims into the path its project opened under, when the core writes it otherwise", async () => {
+    const seed = refreshWaiting();
+    fake.listings[0].resolve([waitingRun()]);
+    await seed;
+    fake.canonical[PROJECT] = `/private${PROJECT}`;
+    const claiming = claimAgain("t1", PROJECT, "Storage meter");
+    await flush();
+    fake.claims[0].resolve(continued());
+    const session = await claiming;
+    expect(workspace.open.map((one) => one.path)).toEqual([`/private${PROJECT}`]);
+    expect(session?.project).toBe(`/private${PROJECT}`);
+  });
+
+  it("claims nothing when the run's project cannot be opened, and waits on with why", async () => {
+    const seed = refreshWaiting();
+    fake.listings[0].resolve([waitingRun()]);
+    await seed;
+    fake.unreadable = [PROJECT];
+    expect(await claimAgain("t1", PROJECT, "Storage meter")).toBeNull();
+    expect(fake.claims).toHaveLength(0);
+    expect(workspace.open).toEqual([]);
+    expect(continuing.runs.t1).toMatchObject({ phase: "unsure", acting: null });
+    expect((continuing.runs.t1 as { left: string | null }).left).toContain(`No such folder: ${PROJECT}`);
   });
 
   it("refuses to continue again while a run waits", async () => {

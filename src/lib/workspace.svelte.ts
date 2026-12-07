@@ -166,27 +166,34 @@ export async function refreshProject(path: string): Promise<void> {
  * project are the reason to go back to it.
  */
 export async function openPath(path: string): Promise<boolean> {
+  return (await openProject(path)) !== null;
+}
+
+/** Opens a folder as `openPath` does, and answers the path it is open
+    under, which the core may have written otherwise, or null when it
+    could not be opened, with why in `workspace.error`. */
+export async function openProject(path: string): Promise<string | null> {
   workspace.error = null;
-  if (isOrchestratorFolder(path)) return showFolder(path);
-  if (isChatsFolder(path)) return showChats(path);
+  if (isOrchestratorFolder(path)) return showFolder(path) ? path : null;
+  if (isChatsFolder(path)) return showChats(path) ? path : null;
 
   const already = workspace.open.find((project) => project.path === path);
   if (already !== undefined) {
     bringForward(already.path);
-    return true;
+    return already.path;
   }
 
   try {
     const info = await core().projectInfo(path);
-    if (isOrchestratorFolder(info.path)) return showFolder(info.path);
-    if (isChatsFolder(info.path)) return showChats(info.path);
+    if (isOrchestratorFolder(info.path)) return showFolder(info.path) ? info.path : null;
+    if (isChatsFolder(info.path)) return showChats(info.path) ? info.path : null;
     if (info.path.startsWith("ssh://")) await ensureSessionStore(info.path);
     if (!isOpen(info.path)) workspace.open.push(info);
     bringForward(info.path);
-    return true;
+    return info.path;
   } catch (error) {
     workspace.error = String(error);
-    return false;
+    return null;
   }
 }
 

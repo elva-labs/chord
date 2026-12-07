@@ -1,5 +1,6 @@
-import { describe, expect, it } from "vitest";
-import type { ElsewhereSession, WorkState } from "$lib/core";
+import { afterEach, describe, expect, it } from "vitest";
+import type { ContinueWaitingRun, ElsewhereSession, WorkState } from "$lib/core";
+import { continuing, resetWaiting } from "$lib/continuing.svelte";
 import {
   agoWords,
   awayWords,
@@ -8,14 +9,17 @@ import {
   closeElsewhereIfMoved,
   composerWords,
   elsewhere,
+  elsewhereFor,
   elsewhereName,
   kicker,
   newerWorkTip,
+  openElsewhere,
   opensByItself,
   rowParts,
   showElsewhere,
   snapshotLines,
   unpushedThere,
+  waitingAlone,
   workAsOf,
   workLines,
 } from "$lib/elsewhere.svelte";
@@ -62,6 +66,117 @@ function one(fields: Partial<ElsewhereSession> = {}): ElsewhereSession {
 const files = (...paths: string[]) => ({
   count: paths.length,
   files: paths.map((path) => ({ path, mark: "changed" as const })),
+});
+
+describe("where a run that waits on the user is shown", () => {
+  const CHORD = "/u/sam/chord";
+  const PORTAL = "/u/sam/portal";
+  const project = (path: string) => ({ path, name: path.split("/").pop()!, repository: path, isGit: true });
+
+  function run(token: string, fields: Partial<ContinueWaitingRun> = {}, onlyForget = true, checkout = ""): ContinueWaitingRun {
+    return {
+      token,
+      project: null,
+      title: "Storage meter",
+      harness: "claude",
+      harnessAccount: null,
+      machineId: "d2",
+      machine: "Mac mini",
+      waiting: { reason: "Its record could not be read.", checkout, kept: null, whole: false, onlyForget, worktree: false, backOn: null },
+      ...fields,
+    };
+  }
+
+  const tokens = (list: { token: string }[]) => list.map((one) => one.token);
+  /** Opens the projects at `paths`, each drawn in use. */
+  const inUse = (...paths: string[]) => {
+    workspace.open = paths.map(project);
+    elsewhere.inUse = paths;
+  };
+  const alone = () => waitingAlone().map((one) => [one.session.token, one.project]);
+
+  afterEach(() => {
+    resetWaiting();
+    workspace.open = [];
+    workspace.active = null;
+    elsewhere.open = null;
+    elsewhere.at = null;
+    elsewhere.inUse = [];
+  });
+
+  it("puts a broken run with no project in a fold of its own while no project is open, and opens its card there", () => {
+    workspace.open = [];
+    continuing.waiting = [run("broken", {}, true, "/elsewhere/checkout")];
+    expect(alone()).toEqual([["broken", ""]]);
+    showElsewhere("broken");
+    expect(openElsewhere()?.session.token).toBe("broken");
+    expect(openElsewhere()?.project).toBe("");
+  });
+
+  it("puts a broken run with no project in its own fold, not the first open project, while projects are open", () => {
+    inUse(PORTAL, CHORD);
+    continuing.waiting = [run("broken", {}, true, "/elsewhere/checkout")];
+    expect(tokens(elsewhereFor(PORTAL))).toEqual([]);
+    expect(tokens(elsewhereFor(CHORD))).toEqual([]);
+    expect(alone()).toEqual([["broken", ""]]);
+  });
+
+  it("keeps a run under its own open project", () => {
+    inUse(PORTAL, CHORD);
+    continuing.waiting = [run("own", { project: CHORD }, false, `${CHORD}-wt`)];
+    expect(tokens(elsewhereFor(CHORD))).toEqual(["own"]);
+    expect(tokens(elsewhereFor(PORTAL))).toEqual([]);
+    expect(waitingAlone()).toEqual([]);
+  });
+
+  it("keeps a run under the open project its checkout lies in", () => {
+    inUse(PORTAL, CHORD);
+    continuing.waiting = [run("inside", {}, true, `${CHORD}/packages/app`), run("same", { project: "/gone" }, true, `${CHORD}/`)];
+    expect(tokens(elsewhereFor(CHORD))).toEqual(["inside", "same"]);
+    expect(waitingAlone()).toEqual([]);
+  });
+
+  it("puts a run whose project is known but not open in the fold, with its project for the card", () => {
+    inUse(PORTAL);
+    continuing.waiting = [run("closed", { project: CHORD }, false, CHORD)];
+    expect(tokens(elsewhereFor(PORTAL))).toEqual([]);
+    expect(alone()).toEqual([["closed", CHORD]]);
+  });
+
+  it("leaves the fold empty, and so not drawn, when every run has an open project", () => {
+    inUse(CHORD);
+    continuing.waiting = [run("own", { project: CHORD }, false, CHORD)];
+    expect(waitingAlone()).toEqual([]);
+    continuing.waiting = [];
+    workspace.open = [];
+    expect(waitingAlone()).toEqual([]);
+  });
+
+  it("moves a run from the fold to its project once that project opens", () => {
+    workspace.open = [];
+    continuing.waiting = [run("closed", { project: CHORD }, false, CHORD)];
+    expect(tokens(waitingAlone().map((one) => one.session))).toEqual(["closed"]);
+    inUse(CHORD);
+    expect(waitingAlone()).toEqual([]);
+    expect(tokens(elsewhereFor(CHORD))).toEqual(["closed"]);
+  });
+
+  it("puts a run of a project open under Inactive, or not yet drawn in use, in the fold", () => {
+    inUse(PORTAL);
+    workspace.open = [project(PORTAL), project(CHORD)];
+    continuing.waiting = [
+      run("own", { project: CHORD }, false, CHORD),
+      run("inside", {}, true, `${CHORD}/packages/app`),
+    ];
+    expect(tokens(elsewhereFor(CHORD))).toEqual([]);
+    expect(alone()).toEqual([
+      ["own", CHORD],
+      ["inside", ""],
+    ]);
+    elsewhere.inUse = [PORTAL, CHORD];
+    expect(waitingAlone()).toEqual([]);
+    expect(tokens(elsewhereFor(CHORD))).toEqual(["own", "inside"]);
+  });
 });
 
 describe("rows of other machines' sessions", () => {
