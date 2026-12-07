@@ -2444,15 +2444,17 @@ fn an_offered_command_that_ends_during_a_turn_starts_its_turn_after_it() {
 #[test]
 fn a_command_the_user_stops_ends_with_everything_it_started_and_says_so_to_the_agent() {
     let scenario = [READY, RECORDED, "drain"].join("\n");
-    let h = start_keeping("run-stop", &scenario, short_graces());
+    let h = start("run-stop", &scenario);
     h.until_type("ready");
     let child = h.dir.join("command-child");
+    // The output comes after the pid is written, so a stop sent on seeing
+    // it finds the file there.
     run(
         &h.sessions,
         &h.id,
         C1,
         &format!(
-            "echo before; sleep 300 & echo $! > '{}'; wait",
+            "sleep 300 & echo $! > '{}'; echo before; wait",
             child.display()
         ),
         false,
