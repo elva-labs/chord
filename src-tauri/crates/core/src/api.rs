@@ -1151,7 +1151,7 @@ impl Core {
             .filter(|dir| !dir.trim().is_empty())
             .filter(|_| adapter.describe().takes_account_dir());
         let model = model.filter(|model| !model.trim().is_empty());
-        let mut extras = adapter.extras(&adapter::ExtrasCtx {
+        let mut extras = adapter.start(&adapter::StartCtx {
             home: self.home.as_deref(),
             project,
             config_dir,
@@ -1161,6 +1161,7 @@ impl Core {
             compact_at,
             profile,
             afresh: resumed && afresh,
+            wrap_up_at: None,
         })?;
         let expanded =
             config_dir.and_then(|dir| self.home.as_deref().map(|home| account::expand(home, dir)));
@@ -1214,7 +1215,7 @@ impl Core {
             let files = &mut files;
             move |extension: &str, text: &str| files.write(home, extension, text)
         });
-        adapter.terminal_extras(
+        adapter.terminal_start(
             &mut extras,
             adapter::TerminalCtx {
                 instructions,
@@ -1254,7 +1255,7 @@ impl Core {
             start_only: instructions.is_some() && start_only,
             server: server.as_deref(),
             wakes,
-            extras: &extras,
+            start: &extras,
         };
         let surface = match &session_id {
             Some(id) if resumed => adapter.resume(&ctx, id)?,
@@ -1461,7 +1462,7 @@ impl Core {
             .or_else(|| adapter.takes_id().then(new_session_id));
         let config_dir = config_dir.filter(|dir| !dir.trim().is_empty());
         let model = model.filter(|model| !model.trim().is_empty());
-        let mut extras = adapter.extras(&adapter::ExtrasCtx {
+        let mut extras = adapter.start(&adapter::StartCtx {
             home: self.home.as_deref(),
             project,
             config_dir,
@@ -1471,10 +1472,8 @@ impl Core {
             compact_at: run.compact_at,
             profile: run.profile.as_deref(),
             afresh: resume && afresh,
+            wrap_up_at: run.wrap_up_at,
         })?;
-        if let adapter::Extras::ClaudeCode(own) = &mut extras {
-            own.wrap_up_at = run.wrap_up_at.filter(|_| !own.compacts_as_set);
-        }
         // An agent whose hooks keep a team's holds only in a terminal is
         // not started in a team's run as a conversation: not as a lead with
         // a team, nor to join one, nor under a token a run already has as
@@ -1535,7 +1534,7 @@ impl Core {
         // chats folder, which does not take the chats folder's trust.
         let vouched = self.chats_start(agent, expanded.as_deref(), &environment.vars, project)?;
         if vouched {
-            if let adapter::Extras::Codex(own) = &mut extras {
+            if let Some(own) = extras.get_mut::<adapter::CodexStart>() {
                 own.trust = Some(hook::codex_trust_setting(project));
             }
         } else {
@@ -1593,7 +1592,7 @@ impl Core {
             resume_at: at.as_deref().filter(|_| resume),
             reads_only: run.reads_only,
             home: self.home.as_deref(),
-            extras: &extras,
+            start: &extras,
         };
         let (starting, ending) = (self.plugins.clone(), self.plugins.clone());
         let (folder, starter) = (project.to_string_lossy().to_string(), run.starter.clone());
@@ -2025,23 +2024,23 @@ impl Core {
     /// it leaves the agent to ask.
     fn vouch_in_terminal(
         &self,
-        extras: &mut adapter::Extras,
+        extras: &mut adapter::Start,
         protocol: &dyn crate::integrated::Protocol,
         config_dir: Option<&Path>,
         env: &HashMap<String, String>,
         folder: &Path,
     ) {
-        match extras {
-            adapter::Extras::Codex(own) => own.trust = Some(hook::codex_trust_setting(folder)),
-            adapter::Extras::Antigravity(own) => own.trusted = true,
-            _ => {
-                let Some(home) = self.home.as_deref() else {
-                    return;
-                };
-                if !protocol.trusted(home, config_dir, env, folder) {
-                    if let Err(error) = protocol.trust(home, config_dir, env, folder) {
-                        eprintln!("trust for {}: {error}", folder.display());
-                    }
+        if let Some(own) = extras.get_mut::<adapter::CodexStart>() {
+            own.trust = Some(hook::codex_trust_setting(folder));
+        } else if let Some(own) = extras.get_mut::<crate::antigravity::AntigravityStart>() {
+            own.trusted = true;
+        } else {
+            let Some(home) = self.home.as_deref() else {
+                return;
+            };
+            if !protocol.trusted(home, config_dir, env, folder) {
+                if let Err(error) = protocol.trust(home, config_dir, env, folder) {
+                    eprintln!("trust for {}: {error}", folder.display());
                 }
             }
         }
@@ -3719,7 +3718,7 @@ mod tests {
 
     /// What a start of `agent` under `home` is given to spend fewer tokens,
     /// the figure it is told to compact at and whether the user's own
-    /// figure wins, as its adapter's extras say.
+    /// figure wins, as its harness's start says.
     #[allow(clippy::too_many_arguments)]
     fn spending(
         home: &Path,
@@ -3734,7 +3733,7 @@ mod tests {
         let registry = adapter::Registry::default();
         let extras = match registry.adapter_for(agent) {
             Some(adapter) => adapter
-                .extras(&adapter::ExtrasCtx {
+                .start(&adapter::StartCtx {
                     home: Some(home),
                     project,
                     config_dir,
@@ -3744,13 +3743,14 @@ mod tests {
                     compact_at,
                     profile: None,
                     afresh: false,
+                    wrap_up_at: None,
                 })
                 .unwrap(),
-            None => adapter::Extras::None,
+            None => adapter::Start::empty(),
         };
         let compaction = extras.compaction(compact_at);
         (
-            extras.claude_code().spending.clone(),
+            adapter::ClaudeCodeStart::of(&extras).spending.clone(),
             compaction.compact_at,
             compaction.compacts_as_set,
         )
@@ -4539,24 +4539,27 @@ mod tests {
         let core = core_at(&home);
         let chats = hooked_chats(&home, &core);
         let vars = HashMap::new();
-        let mut codex = adapter::Extras::Codex(Default::default());
+        let mut codex = adapter::Start::new(adapter::CodexStart::default());
         let protocol = registry.adapter_for("codex").unwrap().integrated().unwrap();
         let account = home.join("codex-account");
         core.vouch_in_terminal(&mut codex, protocol, Some(&account), &vars, &chats);
-        assert_eq!(codex.codex().trust, Some(hook::codex_trust_setting(&chats)));
+        assert_eq!(
+            adapter::CodexStart::of(&codex).trust,
+            Some(hook::codex_trust_setting(&chats))
+        );
         assert!(!protocol.trusted(&home, Some(&account), &vars, &chats));
-        let mut agy = adapter::Extras::Antigravity(Default::default());
+        let mut agy = adapter::Start::new(crate::antigravity::AntigravityStart::default());
         let protocol = registry
             .adapter_for("antigravity")
             .unwrap()
             .integrated()
             .unwrap();
         core.vouch_in_terminal(&mut agy, protocol, None, &vars, &chats);
-        assert!(agy.antigravity().trusted);
+        assert!(crate::antigravity::AntigravityStart::of(&agy).trusted);
         assert!(!protocol.trusted(&home, None, &vars, &chats));
         // Claude Code takes no trust for one session in a terminal, so it
         // is recorded, and read again at the next start.
-        let mut claude = adapter::Extras::ClaudeCode(Default::default());
+        let mut claude = adapter::Start::new(adapter::ClaudeCodeStart::default());
         let protocol = registry
             .adapter_for("claude-code")
             .unwrap()
@@ -7373,7 +7376,7 @@ mod tests {
     }
 
     /// A harness Chord does not drive that starts in a terminal and keeps
-    /// no extras of its own, telling its command line what its launch was
+    /// nothing of its own in its start, telling its command line what its launch was
     /// given.
     struct Launched;
     const LAUNCHED_HARNESS: adapter::Description = adapter::Description {
@@ -7394,9 +7397,10 @@ mod tests {
             if let Some(model) = ctx.model {
                 command.arg(model);
             }
-            command.arg(match ctx.extras {
-                adapter::Extras::None => "no extras",
-                _ => "extras",
+            command.arg(if ctx.start.is_empty() {
+                "no extras"
+            } else {
+                "extras"
             });
             Surface::Pty(command)
         }
@@ -7419,7 +7423,7 @@ mod tests {
 
     /// A harness's terminal start and resume are served through its
     /// adapter with no edit to the code that starts them, and one that keeps
-    /// no extras of its own is given none.
+    /// nothing of its own in its start is given none.
     #[test]
     fn a_harness_s_launch_is_served_as_its_adapter_says() {
         let mut registry = crate::adapter::Registry::default();

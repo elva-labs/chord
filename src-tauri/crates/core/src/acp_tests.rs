@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::acp_profiles::ANTIGRAVITY;
-use crate::adapter::NO_EXTRAS;
+use crate::adapter::NO_START;
 
 fn launch(env: &HashMap<String, String>) -> Launch<'_> {
     Launch {
@@ -24,7 +24,7 @@ fn launch(env: &HashMap<String, String>) -> Launch<'_> {
         resume_at: None,
         reads_only: false,
         home: None,
-        extras: &NO_EXTRAS,
+        start: &NO_START,
     }
 }
 

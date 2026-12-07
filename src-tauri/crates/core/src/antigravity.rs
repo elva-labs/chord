@@ -25,8 +25,8 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use crate::adapter::{
-    name_session, plain_mode, prepare, program, AntigravityExtras, Caps, Description, Extras,
-    ExtrasCtx, Harness, LaunchCtx, PermissionMode, SendNow, Surface, TerminalCtx, Watch, WatchCtx,
+    name_session, plain_mode, prepare, program, Caps, Description, Harness, LaunchCtx, Own,
+    PermissionMode, SendNow, Start, StartCtx, Surface, TerminalCtx, Watch, WatchCtx,
 };
 use crate::antigravity_install::{ANTIGRAVITY_INSTALLER, START_VAR};
 use crate::env::find_on_path;
@@ -140,6 +140,35 @@ pub enum ToolPermission {
     #[default]
     RequestReview,
 }
+
+/// What a start gives Antigravity CLI alone.
+#[derive(Debug, Default)]
+pub struct AntigravityStart {
+    /// A terminal session's file of what its `SessionStart` hook prints,
+    /// which gives the model a workflow's instructions with the first
+    /// prompt of a new conversation.
+    pub start_file: Option<PathBuf>,
+    /// Whether the user's own settings trust the session's folder or the
+    /// project it is a worktree of, so the session is given that trust.
+    pub trusted: bool,
+    /// The user's `toolPermission`.
+    pub permission: ToolPermission,
+}
+
+static NO_ANTIGRAVITY_START: AntigravityStart = AntigravityStart {
+    start_file: None,
+    trusted: false,
+    permission: ToolPermission::RequestReview,
+};
+
+impl AntigravityStart {
+    /// Antigravity CLI's, or none where the start gave it nothing.
+    pub fn of(start: &Start) -> &AntigravityStart {
+        start.get().unwrap_or(&NO_ANTIGRAVITY_START)
+    }
+}
+
+impl Own for AntigravityStart {}
 
 /// Default, Accept edits and Auto at one standing each, and Plan.
 const fn flat_modes(
@@ -360,7 +389,7 @@ pub struct Antigravity;
 /// one is not given and is asked about instead.
 fn session_settings(ctx: &LaunchCtx, default: bool, through_cmd: bool) -> String {
     let mut settings = serde_json::json!({ "notifications": true });
-    if ctx.extras.antigravity().trusted {
+    if AntigravityStart::of(ctx.start).trusted {
         let folder = dunce::canonicalize(ctx.project).unwrap_or_else(|_| ctx.project.to_path_buf());
         let folder = folder.to_string_lossy();
         if !through_cmd || crate::adapter::safe_through_cmd(&folder.replace('"', "")) {
@@ -549,7 +578,7 @@ impl Antigravity {
         let mut command = program(binary, &args, ctx.env);
         prepare(&mut command, ctx.project, ctx.env);
         name_session(&mut command, ctx);
-        if let Some(file) = &ctx.extras.antigravity().start_file {
+        if let Some(file) = &AntigravityStart::of(ctx.start).start_file {
             command.env(START_VAR, file);
         }
         Ok(Surface::Pty(command))
@@ -591,11 +620,11 @@ impl Harness for Antigravity {
 
     /// Whether the session's folder has the user's trust, as
     /// [`user_trusts`] says.
-    fn extras(&self, ctx: &ExtrasCtx) -> Result<Extras, String> {
-        Ok(Extras::Antigravity(AntigravityExtras {
+    fn start(&self, ctx: &StartCtx) -> Result<Start, String> {
+        Ok(Start::new(AntigravityStart {
             trusted: ctx.home.is_some_and(|home| user_trusts(home, ctx.project)),
             permission: ctx.home.map(user_tool_permission).unwrap_or_default(),
-            ..AntigravityExtras::default()
+            ..AntigravityStart::default()
         }))
     }
 
@@ -620,11 +649,11 @@ impl Harness for Antigravity {
     /// server only from its configuration, so a session that follows a
     /// workflow is refused where that names none of Chord's, and where
     /// there is no home to write its file in.
-    fn terminal_extras(&self, extras: &mut Extras, ctx: TerminalCtx) -> Result<(), String> {
+    fn terminal_start(&self, extras: &mut Start, ctx: TerminalCtx) -> Result<(), String> {
         let Some(text) = ctx.instructions else {
             return Ok(());
         };
-        match extras.antigravity().permission {
+        match AntigravityStart::of(extras).permission {
             ToolPermission::AlwaysProceed => return Err(ANTIGRAVITY_ALWAYS_PROCEEDS.into()),
             ToolPermission::Strict => {}
             _ => {
@@ -645,12 +674,12 @@ impl Harness for Antigravity {
             "injectSteps": [{ "systemMessage": { "systemMessage": text } }],
         });
         let start_file = Some(write("json", &printed.to_string())?);
-        match extras {
-            Extras::Antigravity(own) => own.start_file = start_file,
-            _ => {
-                *extras = Extras::Antigravity(AntigravityExtras {
+        match extras.get_mut::<AntigravityStart>() {
+            Some(own) => own.start_file = start_file,
+            None => {
+                *extras = Start::new(AntigravityStart {
                     start_file,
-                    ..AntigravityExtras::default()
+                    ..AntigravityStart::default()
                 })
             }
         }

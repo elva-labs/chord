@@ -258,7 +258,7 @@ fn start_on(
         resume_at: None,
         reads_only: false,
         home: None,
-        extras: &crate::adapter::NO_EXTRAS,
+        start: &crate::adapter::NO_START,
     };
     adjust(&mut launch);
     let log = Arc::new(Mutex::new(Log::default()));
@@ -2623,7 +2623,7 @@ fn real_agy_takes_a_turn_and_closes() {
         resume_at: None,
         reads_only: false,
         home: None,
-        extras: &crate::adapter::NO_EXTRAS,
+        start: &crate::adapter::NO_START,
     };
     let log = Arc::new(Mutex::new(Log::default()));
     let checked = CheckedAcp {

@@ -10,10 +10,10 @@ use portable_pty::{native_pty_system, PtySize};
 
 use super::*;
 #[cfg(unix)]
-use crate::adapter::ExtrasCtx;
+use crate::adapter::StartCtx;
 #[cfg(unix)]
 use crate::adapter::Surface;
-use crate::adapter::NO_EXTRAS;
+use crate::adapter::NO_START;
 use crate::scratch::Scratch;
 
 #[test]
@@ -81,7 +81,7 @@ fn ctx<'a>(project: &'a Path, vars: &'a HashMap<String, String>) -> LaunchCtx<'a
         server: None,
         wakes: false,
         effort: None,
-        extras: &NO_EXTRAS,
+        start: &NO_START,
     }
 }
 
@@ -145,9 +145,9 @@ fn settings(default: bool) -> String {
 /// What a start knows of the folder's trust, as the adapter makes it for
 /// the folder under the home.
 #[cfg(unix)]
-fn extras_for(home: &Path, project: &Path, vars: &HashMap<String, String>) -> Extras {
+fn extras_for(home: &Path, project: &Path, vars: &HashMap<String, String>) -> Start {
     Antigravity
-        .extras(&ExtrasCtx {
+        .start(&StartCtx {
             home: Some(home),
             project,
             config_dir: None,
@@ -157,6 +157,7 @@ fn extras_for(home: &Path, project: &Path, vars: &HashMap<String, String>) -> Ex
             compact_at: None,
             profile: None,
             afresh: false,
+            wrap_up_at: None,
         })
         .unwrap()
 }
@@ -172,10 +173,10 @@ fn user_settings(home: &Path, text: &str) {
 /// What `trustedWorkspaces` a start in `project` gives, read off the
 /// stand-in's arguments.
 #[cfg(unix)]
-fn trust_given(dir: &Path, project: &Path, extras: &Extras) -> serde_json::Value {
+fn trust_given(dir: &Path, project: &Path, extras: &Start) -> serde_json::Value {
     let vars = vars_with_path(dir);
     let ctx = LaunchCtx {
-        extras,
+        start: extras,
         ..ctx(project, &vars)
     };
     let (args, _) = run(Antigravity.launch(&ctx, "s-1").unwrap(), dir);
@@ -406,12 +407,12 @@ fn the_modes_stand_where_the_users_tool_permission_puts_them() {
 
 #[test]
 fn a_workflow_is_refused_in_a_terminal_under_always_proceed() {
-    let mut extras = Extras::Antigravity(AntigravityExtras {
+    let mut extras = Start::new(AntigravityStart {
         permission: ToolPermission::AlwaysProceed,
-        ..AntigravityExtras::default()
+        ..AntigravityStart::default()
     });
-    let told = |extras: &mut Extras| {
-        Antigravity.terminal_extras(
+    let told = |extras: &mut Start| {
+        Antigravity.terminal_start(
             extras,
             TerminalCtx {
                 instructions: Some("Direct."),
@@ -442,12 +443,12 @@ fn a_workflow_is_refused_in_a_terminal_on_an_agy_older_than_the_hold_unless_stri
         vars_with_path(&dir)
     };
     let told = |permission: ToolPermission, vars: &HashMap<String, String>| {
-        let mut extras = Extras::Antigravity(AntigravityExtras {
+        let mut extras = Start::new(AntigravityStart {
             permission,
-            ..AntigravityExtras::default()
+            ..AntigravityStart::default()
         });
         let mut write = |_: &str, _: &str| Ok(PathBuf::from("/tmp/start.json"));
-        Antigravity.terminal_extras(
+        Antigravity.terminal_start(
             &mut extras,
             TerminalCtx {
                 instructions: Some("Direct."),
@@ -546,7 +547,7 @@ fn a_folder_the_user_never_trusted_is_given_no_trust() {
         }
         assert!(!user_trusts(&home, &cloned), "{settings:?}");
         let extras = extras_for(&home, &cloned, &vars);
-        assert!(!extras.antigravity().trusted, "{settings:?}");
+        assert!(!AntigravityStart::of(&extras).trusted, "{settings:?}");
         assert_eq!(
             trust_given(&dir, &cloned, &extras),
             serde_json::Value::Null,
@@ -576,7 +577,7 @@ fn a_trusted_folder_and_a_trusted_project_s_fresh_worktree_are_trusted() {
         &serde_json::json!({ "trustedWorkspaces": [link] }).to_string(),
     );
     let extras = extras_for(&home, &link, &vars);
-    assert!(extras.antigravity().trusted);
+    assert!(AntigravityStart::of(&extras).trusted);
     assert_eq!(
         trust_given(&dir, &link, &extras),
         serde_json::json!([dunce::canonicalize(&real).unwrap()])
@@ -605,14 +606,14 @@ fn a_trusted_folder_and_a_trusted_project_s_fresh_worktree_are_trusted() {
         "first",
     ]);
     let tree = PathBuf::from(crate::git::worktree_add(&project, "fix").unwrap());
-    assert!(!extras_for(&home, &tree, &vars).antigravity().trusted);
+    assert!(!AntigravityStart::of(&extras_for(&home, &tree, &vars)).trusted);
 
     user_settings(
         &home,
         &serde_json::json!({ "trustedWorkspaces": [project] }).to_string(),
     );
     let extras = extras_for(&home, &tree, &vars);
-    assert!(extras.antigravity().trusted);
+    assert!(AntigravityStart::of(&extras).trusted);
     assert_eq!(
         trust_given(&dir, &tree, &extras),
         serde_json::json!([dunce::canonicalize(&tree).unwrap()])
@@ -644,9 +645,9 @@ fn a_workflow_s_instructions_reach_a_new_and_a_resumed_conversation() {
         written.push(file.clone());
         Ok(file)
     };
-    let mut extras = Extras::None;
+    let mut extras = Start::empty();
     Antigravity
-        .terminal_extras(
+        .terminal_start(
             &mut extras,
             TerminalCtx {
                 instructions: Some(told),
@@ -657,7 +658,7 @@ fn a_workflow_s_instructions_reach_a_new_and_a_resumed_conversation() {
             },
         )
         .unwrap();
-    let file = extras.antigravity().start_file.clone().unwrap();
+    let file = AntigravityStart::of(&extras).start_file.clone().unwrap();
     let printed: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
     assert_eq!(
@@ -670,7 +671,7 @@ fn a_workflow_s_instructions_reach_a_new_and_a_resumed_conversation() {
         orchestrator: true,
         prompt: Some("Begin."),
         effort: None,
-        extras: &extras,
+        start: &extras,
         ..ctx(&dir, &vars)
     };
     let (args, env) = run(Antigravity.launch(&ctx, "").unwrap(), &dir);
@@ -691,9 +692,9 @@ fn a_workflow_s_instructions_reach_a_new_and_a_resumed_conversation() {
     );
 
     // Named on no command line, the server has to be in its configuration.
-    let mut refused = Extras::None;
+    let mut refused = Start::empty();
     let error = Antigravity
-        .terminal_extras(
+        .terminal_start(
             &mut refused,
             TerminalCtx {
                 instructions: Some(told),
@@ -705,13 +706,13 @@ fn a_workflow_s_instructions_reach_a_new_and_a_resumed_conversation() {
         )
         .unwrap_err();
     assert_eq!(error, ANTIGRAVITY_NO_TOOLS);
-    assert!(refused.antigravity().start_file.is_none());
+    assert!(AntigravityStart::of(&refused).start_file.is_none());
 
     // With no home to write the file in, the instructions could not reach
     // a new conversation, so it does not start.
-    let mut unwritten = Extras::None;
+    let mut unwritten = Start::empty();
     let error = Antigravity
-        .terminal_extras(
+        .terminal_start(
             &mut unwritten,
             TerminalCtx {
                 instructions: Some(told),
@@ -725,12 +726,12 @@ fn a_workflow_s_instructions_reach_a_new_and_a_resumed_conversation() {
     assert_eq!(error, ANTIGRAVITY_NO_TOOLS);
 
     // The file is added to what the start knew of the folder's trust.
-    let mut trusted = Extras::Antigravity(AntigravityExtras {
+    let mut trusted = Start::new(AntigravityStart {
         trusted: true,
-        ..AntigravityExtras::default()
+        ..AntigravityStart::default()
     });
     Antigravity
-        .terminal_extras(
+        .terminal_start(
             &mut trusted,
             TerminalCtx {
                 instructions: Some(told),
@@ -741,8 +742,8 @@ fn a_workflow_s_instructions_reach_a_new_and_a_resumed_conversation() {
             },
         )
         .unwrap();
-    assert!(trusted.antigravity().trusted);
-    assert!(trusted.antigravity().start_file.is_some());
+    assert!(AntigravityStart::of(&trusted).trusted);
+    assert!(AntigravityStart::of(&trusted).start_file.is_some());
 }
 
 #[cfg(unix)]

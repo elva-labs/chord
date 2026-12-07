@@ -213,10 +213,15 @@ are not kept.
 What a start gives one harness alone, its adapter makes from what the core
 knows of the start: the project, the account's directory, the captured
 environment, the model, and what the window asked for the prompt cache,
-compaction, the profile and a resumed session's instructions. Claude Code
-is given the variables that spend fewer tokens and the context it compacts
-at, both as its settings files under the account and in the project allow,
-and whether its record of the first system prompt is turned off; in a
+compaction, wrapping up, the profile and a resumed session's instructions.
+What it makes is the harness's own: the core keeps it for the harness's
+launch and driver and reads from it only the context the session was
+started to compact at, which the window is told. Claude Code is given the
+variables that spend fewer tokens and the context it compacts at, both as
+its settings files under the account and in the project allow, the context
+at which a conversation is told to wrap up its turn unless the user's own
+compaction figure wins, and whether its record of the first system prompt
+is turned off; in a
 terminal, also the files of the session's own it reads a workflow's
 instructions and the tool server from. Codex is given its profile's
 settings, read as [Codex profiles](#codex-profiles) says, and in a terminal
