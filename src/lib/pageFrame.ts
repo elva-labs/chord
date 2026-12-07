@@ -348,6 +348,30 @@ export function anyhowOf(
   return { anyhow: { top: drawingTop(base), scripts }, refused };
 }
 
+/** What the list calls each file the core wrote, by the address it is
+    asked for at in the drawing at `base`: the path the page wrote, `..`
+    and all, each name percent-encoded as `addressOf` has it. A path that
+    climbs above the files' host is asked for at the host's top, and only
+    the core's word says how far the page climbed. */
+export function coreNames(files: AnyhowFile[], base: string): Map<string, string> {
+  const names = new Map<string, string>();
+  for (const one of files) {
+    const at = plain(fileAddress(one.file, base));
+    if (names.has(at)) continue;
+    const path = one.file
+      .split("/")
+      .map((name) => (name === ".." ? name : encodeURIComponent(name)))
+      .join("/");
+    names.set(at, cutMiddle(path));
+  }
+  return names;
+}
+
+/** The name `names` gives an address, if any. */
+export function coreName(url: string, names: Map<string, string>): string | undefined {
+  return names.get(plain(url));
+}
+
 /** Why a file did not load in a drawing loaded anyhow, when the window
     can tell: the core's word for a file it refused, and for an address
     under the drawing's token that the page loads anyhow but did not name,

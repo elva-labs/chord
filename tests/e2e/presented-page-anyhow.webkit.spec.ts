@@ -148,7 +148,8 @@ test("loads a page's files above its folder and its script once the user says lo
   // What the click could not load stays listed with the core's reason;
   // what it loaded is gone from the list, and so is the button.
   const missed = page.getByTestId("media-page-missed");
-  await expect(missed).toContainText("../outside.css is outside the project the page is in");
+  // It is named as the page wrote it, though its address lands higher.
+  await expect(missed).toContainText("../../../outside.css is outside the project the page is in");
   await expect(missed).not.toContainText("x.css");
   await expect(missed).not.toContainText("x.js");
   await expect(page.getByTestId("media-page-load-anyhow")).toHaveCount(0);

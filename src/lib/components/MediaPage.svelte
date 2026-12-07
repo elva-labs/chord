@@ -5,6 +5,8 @@
     addressOf,
     anyhowOf,
     anyhowWhy,
+    coreName,
+    coreNames,
     fileOf,
     loadableAnyhow,
     mayLoadAnyhow,
@@ -79,7 +81,7 @@
     /** Set when the user asked to load the drawing anyhow: what it may
         run, and why each file the click could not load was refused, by its
         address. */
-    anyhow: { allowed: Anyhow; refused: Map<string, string> } | null;
+    anyhow: { allowed: Anyhow; refused: Map<string, string>; files: AnyhowFile[] } | null;
   } | null>(null);
   /** What the core says the narrow drawing could load anyhow, once asked;
       null before. */
@@ -189,6 +191,15 @@
         ),
   );
 
+  /** What the core calls the files it was asked about, by the address
+      each is asked for at in this drawing: a path that climbs above the
+      files' host reads as the page wrote it, not as where it lands. */
+  let coreNamed = $derived(
+    own === null
+      ? new Map<string, string>()
+      : coreNames(anyhow?.files ?? couldLoad ?? [], own),
+  );
+
   /** Draws the page again with what the list showed as loadable anyhow,
       as far as the core still allows it, for this drawing alone. */
   async function loadAnyhow() {
@@ -199,7 +210,11 @@
       const given = await core().pageFilesAnyhow(page, root, loadable);
       if (drawing !== now) return;
       const { anyhow: allowed, refused } = anyhowOf(given.base, given.files);
-      drawing = { html: now.html, base: given.base, anyhow: { allowed, refused } };
+      drawing = {
+        html: now.html,
+        base: given.base,
+        anyhow: { allowed, refused, files: given.files },
+      };
     } catch {
       // The narrow drawing stays, and the list with it.
     } finally {
@@ -380,7 +395,7 @@
     </div>
     <ul>
       {#each missed.slice(0, LISTED) as one (`${one.name} ${one.why}`)}
-        <li><code>{one.name}</code> {one.why}</li>
+        <li><code>{coreName(one.url, coreNamed) ?? one.name}</code> {one.why}</li>
       {/each}
     </ul>
     {#if missed.length + uncounted > LISTED}

@@ -4,6 +4,8 @@ import {
   addressOf,
   anyhowOf,
   anyhowWhy,
+  coreName,
+  coreNames,
   drawingTop,
   fileAddress,
   loadableAnyhow,
@@ -201,6 +203,14 @@ describe("a page loaded anyhow", () => {
     );
     expect(addressOf("chord-page://localhost/bb22/mockups/up.css", ANYHOW, top)).toBe("../up.css");
     expect(addressOf(`${ANYHOW}shots/a.png`, ANYHOW, top)).toBe("shots/a.png");
+  });
+
+  it("names a file above the files' host as the page wrote it, not where its address lands", () => {
+    const names = coreNames([...FILES, { file: "../../a b.css", refused: null }], NARROW);
+    expect(coreName("chord-page://localhost/outside.css", names)).toBe("../../../../outside.css");
+    expect(coreName("chord-page://localhost/a%20b.css", names)).toBe("../../a%20b.css");
+    expect(coreName(`${NARROW}tree.js`, names)).toBe("tree.js");
+    expect(coreName(`${NARROW}gone.png`, names)).toBeUndefined();
   });
 
   it("says why with the core's word, or that only what the page names loads", () => {
