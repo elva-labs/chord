@@ -31,8 +31,12 @@
 //! is checked on every read, where the files are, after `..` and symlinks
 //! resolve:
 //!
-//! - the page names it, in an attribute that names a file or in its own
-//!   CSS, with `..` and `.` taken as written;
+//! - the page names it, with `..` and `.` taken as written, where a page
+//!   loads a file: `src` or `href` on a `link`, `script`, `img`, `source`,
+//!   `video` or `audio` tag, `srcset` on `img` or `source`, `poster` on
+//!   `video`, or `url()` or a stylesheet's `@import` in its `<style>`
+//!   elements and `style` attributes; nothing in a comment or a script's
+//!   text counts;
 //! - no name in the path, nor in where it resolves to, starts with a dot;
 //! - one above the page's folder resolves inside the project the page is
 //!   in: the top of its git repository or the Chord project folder holding
@@ -405,13 +409,177 @@ fn written(ups: usize, names: &[&str]) -> String {
     parts.join("/")
 }
 
-/// What a page's HTML names by a relative path, each written as
-/// [`written`] has it.
+/// The tags whose text is not markup: what they hold names nothing, but
+/// for the CSS a `<style>` holds.
+const RAW_TEXT: [&str; 10] = [
+    "script",
+    "style",
+    "textarea",
+    "title",
+    "xmp",
+    "iframe",
+    "noembed",
+    "noframes",
+    "noscript",
+    "plaintext",
+];
+
+/// An attribute's value as the browser reads it.
+fn attribute_value(value: &str) -> String {
+    value.replace("&amp;", "&")
+}
+
+/// A tag's attributes from `at`, just past its name, to its `>`: each
+/// name lowercased and value as the browser reads it, and where the tag
+/// ends.
+fn attributes(html: &str, mut at: usize) -> (Vec<(String, String)>, usize) {
+    let mut found = Vec::new();
+    loop {
+        let rest = &html[at..];
+        let skipped = rest.len()
+            - rest
+                .trim_start_matches(|c: char| c.is_whitespace() || c == '/')
+                .len();
+        at += skipped;
+        let rest = &html[at..];
+        if rest.is_empty() {
+            return (found, at);
+        }
+        if rest.starts_with('>') {
+            return (found, at + 1);
+        }
+        let end = rest
+            .find(|c: char| c.is_whitespace() || matches!(c, '=' | '>' | '/'))
+            .unwrap_or(rest.len())
+            // A stray `=` is stepped over, so every turn moves on.
+            .max(1);
+        let name = rest[..end].to_ascii_lowercase();
+        at += end;
+        let after = &html[at..];
+        let spaced = after.len() - after.trim_start().len();
+        let Some(value) = after.trim_start().strip_prefix('=') else {
+            found.push((name, String::new()));
+            continue;
+        };
+        at += spaced + 1;
+        let value_at = at + (value.len() - value.trim_start().len());
+        let value = value.trim_start();
+        let (text, used) = match value.chars().next() {
+            Some(quote @ ('"' | '\'')) => match value[1..].find(quote) {
+                Some(close) => (&value[1..1 + close], close + 2),
+                None => (&value[1..], value.len()),
+            },
+            _ => {
+                let close = value
+                    .find(|c: char| c.is_whitespace() || c == '>')
+                    .unwrap_or(value.len());
+                (&value[..close], close)
+            }
+        };
+        found.push((name, attribute_value(text)));
+        at = value_at + used;
+    }
+}
+
+/// What CSS names in `url()`.
+fn css_urls(css: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    for after in css.split("url(").skip(1) {
+        let after = after.trim_start();
+        let (quote, after) = match after.chars().next() {
+            Some(quote @ ('"' | '\'')) => (quote, &after[1..]),
+            _ => (')', after),
+        };
+        if let Some((name, _)) = after.split_once(quote) {
+            names.push(name.trim().to_string());
+        }
+    }
+    names
+}
+
+/// What a stylesheet names: in `url()`, and by a string after `@import`.
+fn css_loads(css: &str) -> Vec<String> {
+    let mut names = css_urls(css);
+    for after in css.split("@import").skip(1) {
+        let after = after.trim_start();
+        if let Some(quote @ ('"' | '\'')) = after.chars().next() {
+            if let Some((name, _)) = after[1..].split_once(quote) {
+                names.push(name.to_string());
+            }
+        }
+    }
+    names
+}
+
+/// The files a page's HTML names where a page loads one: `src` and `href`
+/// on `link`, `script`, `img`, `source`, `video` and `audio`, `srcset` on
+/// `img` and `source`, `poster` on `video`, and in its `<style>` elements
+/// and `style` attributes, `url()` and a stylesheet's `@import`. Comments,
+/// and the text of a script or of any tag whose text is not markup, name
+/// nothing.
+fn html_names(html: &str) -> Vec<String> {
+    let lower = html.to_ascii_lowercase();
+    let mut names = Vec::new();
+    let mut at = 0;
+    while let Some(open) = html[at..].find('<') {
+        let start = at + open;
+        let rest = &html[start..];
+        if rest.starts_with("<!--") {
+            match html[start + 4..].find("-->") {
+                Some(end) => at = start + 4 + end + 3,
+                None => break,
+            }
+            continue;
+        }
+        let named = rest[1..]
+            .find(|c: char| !c.is_ascii_alphanumeric())
+            .unwrap_or(rest.len() - 1);
+        if named == 0 || !rest[1..].starts_with(|c: char| c.is_ascii_alphabetic()) {
+            // An end tag, a doctype or a stray `<`.
+            match rest.starts_with("</") || rest.starts_with("<!") || rest.starts_with("<?") {
+                true => match html[start..].find('>') {
+                    Some(end) => at = start + end + 1,
+                    None => break,
+                },
+                false => at = start + 1,
+            }
+            continue;
+        }
+        let tag = &lower[start + 1..start + 1 + named];
+        let (found, end) = attributes(html, start + 1 + named);
+        at = end;
+        for (name, value) in found {
+            match (tag, name.as_str()) {
+                ("link" | "script" | "img" | "source" | "video" | "audio", "src" | "href")
+                | ("video", "poster") => names.push(value),
+                ("img" | "source", "srcset") => names.extend(
+                    value
+                        .split(',')
+                        .filter_map(|one| one.split_whitespace().next().map(str::to_string)),
+                ),
+                (_, "style") => names.extend(css_urls(&value)),
+                _ => {}
+            }
+        }
+        if RAW_TEXT.contains(&tag) {
+            let close = lower[at..]
+                .find(&format!("</{tag}"))
+                .map_or(html.len(), |close| at + close);
+            if tag == "style" {
+                names.extend(css_loads(&html[at..close]));
+            }
+            at = close;
+        }
+    }
+    names
+}
+
+/// What a page's HTML names by a relative path, as [`html_names`] finds
+/// it, each written as [`written`] has it.
 fn named(html: &str) -> Vec<String> {
     let mut seen = HashSet::new();
-    crate::media_copies::attribute_names(html)
+    html_names(html)
         .into_iter()
-        .chain(crate::media_copies::css_names(html))
         .take(NAMES_LOOKED_AT)
         .filter_map(|name| {
             let name = name.trim();
@@ -1040,6 +1208,39 @@ mod tests {
                 "{file}"
             );
         }
+    }
+
+    #[test]
+    fn takes_as_named_only_where_a_page_loads_a_file() {
+        let html = r#"<!doctype html>
+<!-- <script src="../in-comment.js"></script> url(../comment.css) -->
+<link rel=stylesheet href='../a.css'><script src=b.js></script>
+<img src="../c.png" srcset="../d.png 1x, ../e.png 2x" alt="x > y">
+<source srcset="../f.webp"><video src="../g.mp4" poster="../h.png"></video><audio src="../i.mp3">
+<a href="../link.css">a</a><object data="../object.png"></object><iframe src="../frame.png"></iframe>
+<div style="background: url('../j.png')">text url(../text.png)</div>
+<style>@import "../k.css"; h1 { background: url(../l.png) }</style>
+<script>var s = '<link href="../in-script.css">'; css = "url(../in-script.png)";</script>
+<textarea><img src="../in-textarea.png"></textarea>
+<img src="m.png&amp;n.png">"#;
+        assert_eq!(
+            named(html),
+            [
+                "../a.css",
+                "b.js",
+                "../c.png",
+                "../d.png",
+                "../e.png",
+                "../f.webp",
+                "../g.mp4",
+                "../h.png",
+                "../i.mp3",
+                "../j.png",
+                "../l.png",
+                "../k.css",
+                "m.png&n.png",
+            ]
+        );
     }
 
     #[test]

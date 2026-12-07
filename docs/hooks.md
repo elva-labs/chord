@@ -446,24 +446,28 @@ else goes nowhere and is listed.
 When something on that list is an image, stylesheet, font, audio or video
 file the page names above its folder, or a script file (`.js` or `.mjs`)
 in its folder or a folder under it, and could be loaded, the list offers
-Load anyhow. A click draws the page again with those files loaded, for that
-presentation alone, and a line under the page says it was loaded anyhow.
-Nothing is remembered: presenting the page again, a change to it, or a
-restart draws it as before, and nothing loads this way without the click.
-It covers only the files the page's own HTML names by a relative path, in
-an attribute that names a file or in its own styles, and every other rule
-still holds for them: no hidden file or folder in the path or where it
-leads, only the kinds a page loads and scripts in its own folder, the same
-size limits, and nothing from the network. A script above the folder is
-never loaded, since a project's scripts are where its keys are often kept. A file above the folder must lie inside the
-page's project, the top of its git repository or the Chord project folder
-holding it, whichever is nearer the page, and never the home folder, a
-folder above it or the root of a disk; a symlink that leads out of it is
-refused. Each file is checked again where it is each time it is read. The
-page's scripts may then run the script files allowed, at the addresses the
-app serves them at for that drawing, and no other, and they can read
-whatever those scripts hold. What the click still cannot load stays on the
-list with the reason.
+Load anyhow. A click draws the page again with those files loaded, for
+that presentation alone, and a line under the page says it was loaded
+anyhow. Nothing is remembered: presenting the page again, a change to it,
+or a restart draws it as before, and nothing loads this way without the
+click. It covers only the files the page's own HTML names by a relative
+path where a page loads a file: `src` or `href` on a `link`, `script`,
+`img`, `source`, `video` or `audio` tag, `srcset` on `img` or `source`,
+`poster` on `video`, and `url()` or a stylesheet's `@import` in its
+`<style>` elements and `style` attributes. A name in a comment or in a
+script's text does not count. Every other rule still holds for them: no
+hidden file or folder in the path or where it leads, only the kinds a page
+loads and scripts in its own folder, the same size limits, and nothing
+from the network. A script above the folder is never loaded, since a
+project's scripts are where its keys are often kept. A file above the
+folder must lie inside the page's project, the top of its git repository
+or the Chord project folder holding it, whichever is nearer the page, and
+never the home folder, a folder above it or the root of a disk; a symlink
+that leads out of it is refused. Each file is checked again where it is
+each time it is read. The page's scripts may then run the script files
+allowed, at the addresses the app serves them at for that drawing, and no
+other, and they can read whatever those scripts hold. What the click still
+cannot load stays on the list with the reason.
 
 The fourth tool, `selection`, runs the other way: the agent asks what the
 user is looking at, and is told the file open in the viewer, whether as its

@@ -266,7 +266,7 @@ fn keep_page_files(page: &Path, html: &[u8], slot: &Path, user_home: Option<&Pat
 }
 
 /// The values of the attributes by which a tag names a file.
-pub(crate) fn attribute_names(html: &str) -> Vec<String> {
+fn attribute_names(html: &str) -> Vec<String> {
     let mut names = Vec::new();
     for tag in html.split('<').skip(1) {
         if !tag.starts_with(|c: char| c.is_ascii_alphabetic()) {
@@ -320,7 +320,7 @@ pub(crate) fn attribute_names(html: &str) -> Vec<String> {
 }
 
 /// The files CSS names, in `url()` and `@import`.
-pub(crate) fn css_names(css: &str) -> Vec<String> {
+fn css_names(css: &str) -> Vec<String> {
     let mut names = Vec::new();
     for after in css.split("url(").skip(1) {
         let after = after.trim_start();
