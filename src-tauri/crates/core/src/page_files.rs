@@ -38,8 +38,10 @@
 //!   loads a file: `src` or `href` on a `link`, `script`, `img`, `source`,
 //!   `video` or `audio` tag, `srcset` on `img` or `source`, `poster` on
 //!   `video`, or `url()` or a stylesheet's `@import` in its `<style>`
-//!   elements and `style` attributes; nothing in a comment or a script's
-//!   text counts;
+//!   elements and `style` attributes; nothing in a comment counts, and a
+//!   script's text is not looked into. This is read more simply than a
+//!   browser reads HTML, so a few odd pages are taken to name a file a
+//!   browser would not see named; that loads only what the list shows;
 //! - no name in the path, nor in where it resolves to below the folder it
 //!   shares with the page's, starts with a dot, so a page in a hidden
 //!   folder may load its neighbours there;
@@ -656,9 +658,9 @@ fn css_loads(css: &str) -> Vec<String> {
 /// The files a page's HTML names where a page loads one: `src` and `href`
 /// on `link`, `script`, `img`, `source`, `video` and `audio`, `srcset` on
 /// `img` and `source`, `poster` on `video`, and in its `<style>` elements
-/// and `style` attributes, `url()` and a stylesheet's `@import`. Comments,
-/// and the text of a script or of any tag whose text is not markup, name
-/// nothing.
+/// and `style` attributes, `url()` and a stylesheet's `@import`. Comments
+/// name nothing, and the text of a script or of any tag whose text is not
+/// markup is not looked into.
 fn html_names(html: &str) -> Vec<String> {
     let lower = html.to_ascii_lowercase();
     let mut names = Vec::new();
@@ -704,9 +706,7 @@ fn html_names(html: &str) -> Vec<String> {
             }
         }
         if RAW_TEXT.contains(&tag) {
-            let close = lower[at..]
-                .find(&format!("</{tag}"))
-                .map_or(html.len(), |close| at + close);
+            let close = raw_end(&lower, at, tag);
             if tag == "style" {
                 names.extend(css_loads(&html[at..close]));
             }
@@ -714,6 +714,23 @@ fn html_names(html: &str) -> Vec<String> {
         }
     }
     names
+}
+
+/// Where the text of a `tag` whose text is not markup ends, from `at` in
+/// the lowercased HTML: at its end tag, `</` and the tag's name followed by
+/// whitespace, `/` or `>`, or at the end of the HTML.
+fn raw_end(lower: &str, at: usize, tag: &str) -> usize {
+    let close = format!("</{tag}");
+    let mut from = at;
+    while let Some(found) = lower[from..].find(&close) {
+        let end = from + found;
+        match lower[end + close.len()..].chars().next() {
+            None | Some('/' | '>') => return end,
+            Some(c) if c.is_ascii_whitespace() => return end,
+            _ => from = end + close.len(),
+        }
+    }
+    lower.len()
 }
 
 /// What a page's HTML names by a relative path, as [`html_names`] finds
@@ -1558,6 +1575,7 @@ mod tests {
 <div style="background: url('../j.png')">text url(../text.png)</div>
 <style>@import "../k.css"; h1 { background: url(../l.png) }</style>
 <script>var s = '<link href="../in-script.css">'; css = "url(../in-script.png)";</script>
+<script>var t = "</scripts><img src='../after-scripts.png'>";</script >
 <textarea><img src="../in-textarea.png"></textarea>
 <img src="m.png&amp;n.png"><link href="&#46;&#x2E;&sol;o&period;css"><img src="&bogus;p.png">"#;
         assert_eq!(

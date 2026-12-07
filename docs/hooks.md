@@ -455,8 +455,11 @@ click. It covers only the files the page's own HTML names by a relative
 path where a page loads a file: `src` or `href` on a `link`, `script`,
 `img`, `source`, `video` or `audio` tag, `srcset` on `img` or `source`,
 `poster` on `video`, and `url()` or a stylesheet's `@import` in its
-`<style>` elements and `style` attributes. A name in a comment or in a
-script's text does not count. Every other rule still holds for them: no
+`<style>` elements and `style` attributes. A name in a comment does not
+count, and a script's text is not looked into. The page is read more
+simply than a browser reads it, so an odd page may be taken to name a file
+a browser would not see named; the click still loads only what the list
+showed. Every other rule still holds for them: no
 hidden file or folder in the path or where it leads, though a page that is
 itself in a hidden folder may load its neighbours there, only the kinds a
 page loads and scripts in its own folder, the same size limits, and
