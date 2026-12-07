@@ -39,7 +39,7 @@ test("cuts a long name in the middle, keeping its extension, before the change s
   await open(page, "modern");
   const row = rowOf(page, `github-roles/${LONG_NAME}`);
   const name = row.locator(".name");
-  const shown = await name.locator("[aria-hidden='true']").textContent();
+  const shown = await name.textContent();
   expect(shown).toMatch(/^customer-volvo-.+….+\.tf$/);
   expect(shown!.length).toBeLessThan(LONG_NAME.length);
   await expect(name).toHaveAttribute("title", LONG_NAME);
@@ -60,7 +60,7 @@ test("cuts a long name in the middle, keeping its extension, before the change s
 
 test("cuts a name again as the tree narrows", async ({ page }) => {
   await open(page, "modern");
-  const shown = rowOf(page, `github-roles/${LONG_NAME}`).locator(".name [aria-hidden='true']");
+  const shown = rowOf(page, `github-roles/${LONG_NAME}`).locator(".name");
   const before = (await shown.textContent())!;
   await page.locator(TREE).evaluate((tree) => ((tree as HTMLElement).style.maxWidth = "220px"));
   await expect.poll(async () => (await shown.textContent())!.length).toBeLessThan(before.length);

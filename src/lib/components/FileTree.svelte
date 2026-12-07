@@ -555,6 +555,7 @@
       class:naming={renaming}
       data-status={status}
       role="treeitem"
+      aria-label={node.name}
       aria-level={row.depth + 1}
       aria-selected={!node.dir && files.selected === node.path}
       aria-expanded={node.dir ? isOpen(node) : undefined}
@@ -600,9 +601,7 @@
         </span>
       {:else}
         <span class="name" data-path={node.path} data-full={node.name} title={cut === undefined ? undefined : node.name}
-          >{#if cut === undefined}{node.name}{:else}<span aria-hidden="true">{cut}</span><span class="whole"
-              >{node.name}</span
-            >{/if}</span
+          >{cut ?? node.name}</span
         >
         {#if !node.dir && node.entry && (node.entry.add || node.entry.del)}
           <span class="stat" data-testid="tree-stat">
@@ -820,15 +819,6 @@
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
-  }
-
-  /* A name cut to fit is read whole to a screen reader. */
-  .whole {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
   }
 
   .row[data-status="D"] .name {
