@@ -309,15 +309,17 @@
 
   /** Cuts every name to the room its row gives it. The room is the name's
       own column, which the name does not size, so the cut never changes
-      it: every room is read before any name is written. */
+      it. Only a name the canvas says may not fit has its room read from
+      the page: the rest are measured against a room worked out from one
+      row, the step each level in takes, and their change stat. */
   function recut() {
     if (!root) return;
-    const names = [...root.querySelectorAll<HTMLElement>(".row > .name[data-path]")];
-    if (names.length === 0) {
+    const first = root.querySelector<HTMLElement>(".row > .name[data-path]");
+    if (first === null) {
       if (cuts.size > 0) cuts = new Map();
       return;
     }
-    const style = getComputedStyle(names[0]);
+    const style = getComputedStyle(first);
     const font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
     measuring ??= document.createElement("canvas").getContext("2d");
     if (measuring === null) return;
@@ -328,15 +330,39 @@
     }
     const spacing = parseFloat(style.letterSpacing) || 0;
     const width = spacing === 0 ? measure : (text: string) => measure(text) + spacing * text.length;
-    const rooms = names.map((name) => name.getBoundingClientRect().width);
+
+    // The first row's name and stat together: the room a name has at its
+    // depth before a stat takes its share.
+    const step = parseFloat(getComputedStyle(root).getPropertyValue("--tree-step"));
+    const firstDepth = Number(first.parentElement?.style.getPropertyValue("--depth")) || 0;
+    const firstStat = first.nextElementSibling?.getBoundingClientRect().width ?? 0;
+    const base = first.getBoundingClientRect().width + firstStat;
+
+    const unsure: TreeNode[] = [];
+    for (const row of rows) {
+      const node = row.node;
+      if (field?.rename === node.path) continue;
+      if (Number.isFinite(step)) {
+        let room = base - (row.depth - firstDepth) * step;
+        const entry = node.dir ? undefined : node.entry;
+        // The stat's text in the name's font, which is larger than its own,
+        // and the gap between its two counts, with a little to spare.
+        if (entry && (entry.add || entry.del)) room -= width(`+${entry.add} −${entry.del}`) + 8;
+        if (width(node.name) <= room - 1) continue;
+      }
+      unsure.push(node);
+    }
+
     const next = new Map<string, string>();
-    names.forEach((name, at) => {
-      const path = name.dataset.path!;
-      const full = name.dataset.full!;
+    const rooms = unsure.map((node) => {
+      const name = document.getElementById(`tree-${node.path}`)?.querySelector<HTMLElement>(":scope > .name");
+      return name ? name.getBoundingClientRect().width : Infinity;
+    });
+    unsure.forEach((node, at) => {
       // A pixel short of the room, for what the canvas and the page measure
       // apart.
-      const cut = cutMiddle(full, rooms[at] - 1, width);
-      if (cut !== full) next.set(path, cut);
+      const cut = cutMiddle(node.name, rooms[at] - 1, width);
+      if (cut !== node.name) next.set(node.path, cut);
     });
     if (next.size !== cuts.size || [...next].some(([path, cut]) => cuts.get(path) !== cut)) cuts = next;
   }
@@ -361,7 +387,7 @@
   $effect(() => {
     rows;
     field?.rename;
-    untrack(recut);
+    untrack(recutLater);
   });
 
   $effect(() => {
@@ -611,7 +637,7 @@
           />
         </span>
       {:else}
-        <span class="name" data-path={node.path} data-full={node.name} title={cut === undefined ? undefined : node.name}
+        <span class="name" data-path={node.path} title={cut === undefined ? undefined : node.name}
           >{cut ?? node.name}</span
         >
         {#if !node.dir && node.entry && (node.entry.add || node.entry.del)}
