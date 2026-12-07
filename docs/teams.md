@@ -325,8 +325,8 @@ gate, and only a waiver passes one that holds without an approval.
 
 The lead records that it hands the work over with the `hand_over` tool,
 with one line of what it hands over, such as the pull request it opened.
-Its instructions tell it to make the call as it reports the work done, and
-not when it stops to ask the user something. The window then shows the
+Its instructions tell it to make the call as it reports the work done once
+every gate stands approved, and not to ask the user something. The window then shows the
 run as done and handed over, before its work is merged.
 
 A hand-over is refused while a gate is open, while a change it would
@@ -335,13 +335,15 @@ records the plan and the change in each folder a gate on the change is
 judged in, as a waiver does, and stands while those are what the run has.
 It is taken back when the work moves on: a new plan, a change to the work
 in a folder, or a folder it did not record. Starting a member that changes
-files, or the lead sending one more work, takes it back as well. While a
-gate is open, such as one the lead adds afterwards, the run does not read
-as handed over. A rebase that leaves the
-work's lines as they were keeps it, as it keeps a verdict. A later call
-records the hand-over again, in place of the one before. An ended run
-started again holds without it. A Chord from before hand-overs reads the
-run as not handed over.
+files takes it back as well, and so does sending more work to a member that
+changes files; opening or continuing a member's row in the window leaves it.
+While a gate is open, such as one the lead adds afterwards, the run does
+not read as handed over. A rebase that leaves the work's lines as they
+were keeps it, as it keeps a verdict, and an ended run started again keeps
+it while the work is what it handed over. A later call records the
+hand-over again, in place of the one before. The `gates` tool says whether
+the run stands handed over. A Chord from before hand-overs reads the run
+as not handed over.
 
 ## In the window
 
@@ -367,17 +369,16 @@ the tab offers the shipped teams to add, then a blank one.
 
 A session in a run, its lead or a member, shows one line above the
 composer, for a lead in the place of the flow once something is said: the
-run's steps in order, Plan, Build and Hand over, with the
-approvals of the plan and of the change between them, the step the run is
-on marked, and who does what there. A run whose approvals all stand rests
-at Hand over until its lead records the
-[hand-over](#handing-over), when the line says Done · handed over, or
-until its work is merged, when it reads as done. A builder at work again
-puts the line back on Build. While the lead is not running no step is
-marked. Where
-nobody is at work on an
-approval that holds, the line gives why it holds, and when none holds and
-the lead kept an approval, that it did and why. A gate that waits for the
+run's steps in order, Plan, Build and Hand over, with the approvals of the
+plan and of the change between them, the step the run is on marked, and
+who does what there. A run whose approvals all stand rests at Hand over
+until its lead records the [hand-over](#handing-over), when the line says
+Done · handed over, or until its work is merged, when it reads as done. A
+builder at work again puts the line back on Build. While the lead is not
+running no step is marked, except a recorded hand-over that stands, which
+reads Done · handed over without a live lead. Where nobody is at work on
+an approval that holds, the line gives why it holds, and when none holds
+and the lead kept an approval, that it did and why. A gate that waits for the
 user is named on the line, with Waive beside it. The step is read from the
 plan, the gates, what changed in the run's folders and which of its
 sessions are at work, so it goes back to Build while the builder fixes
@@ -419,10 +420,11 @@ for the reason the line shows.
 
 In the sessions pane, the lead's row names the step the run is on, with how
 many of that step's approvals stand, and the team, and says Done · handed
-over once the lead recorded the hand-over or the work is merged. While an approval waits
-for the user the row says that in place of the step and the count. A note of the lead's that is unread is shown
-instead. The row of a member says
-what it is doing in the run, such as reading the plan, builds next or
+over once the lead recorded the hand-over or the work is merged, a
+recorded hand-over also while the lead is not running. While an approval
+waits for the user the row says that in place of the step and the count. A
+note of the lead's that is unread is shown instead. The row of a member
+says what it is doing in the run, such as reading the plan, builds next or
 approved the change.
 
 ## Switched off
@@ -457,7 +459,8 @@ A session in a run has tools of the run beside
   the hash of the change in each folder and the commit it is counted
   from, and each gate's agent, when it holds, how it stands and why, the
   last verdict's findings and follow-ups, the diff since an approval that
-  went out of date, and the lead's keep.
+  went out of date, the lead's keep, and whether the run stands handed
+  over.
 
 ## What a run holds
 
