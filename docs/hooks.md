@@ -464,12 +464,12 @@ a project's scripts are where its keys are often kept. A file above the
 folder must lie inside the page's project, the top of its git repository
 or the Chord project folder holding it, whichever is nearer the page, and
 never the home folder, a folder above it or the top of a disk, one mounted
-inside another included; a symlink that leads out of it is refused. Each
-file is checked again where it is each time it is read. The page's scripts
-may then run the script files allowed, at the addresses the app serves
-them at for that drawing, and no other, and they can read whatever those
-scripts hold. What the click still cannot load stays on the list with the
-reason.
+inside another included; a symlink that leads out of it is refused, and so
+is a file with a second name, a hard link. Each file is checked again
+where it is each time it is read. The page's scripts may then run the
+script files allowed, at the addresses the app serves them at for that
+drawing, and no other, and they can read whatever those scripts hold. What
+the click still cannot load stays on the list with the reason.
 
 The fourth tool, `selection`, runs the other way: the agent asks what the
 user is looking at, and is told the file open in the viewer, whether as its

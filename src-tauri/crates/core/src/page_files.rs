@@ -47,8 +47,13 @@
 //!   folder above it, or the root of a disk; a script resolves inside the
 //!   page's folder;
 //! - it is of a kind a page loads, or a script in the page's folder;
+//! - it has one name: a hard link may lead to a file anywhere on the disk;
 //! - the page's folder may be loaded from at all, as above, and the size
 //!   caps hold.
+//!
+//! A file is checked, opened where the page's path leads without waiting
+//! on it, refused unless it is a regular file, and checked again, and is
+//! read only when what was opened is the file the second check allowed.
 //!
 //! Nothing here remembers that the user asked: the app keeps that for the
 //! one drawing, and this module answers whether a file may be loaded
@@ -233,14 +238,25 @@ fn folder(page: &Path, home: Option<&Path>) -> Result<PathBuf, String> {
 /// Where a file a page names resolves to, when the page may load it.
 /// `file` is the path relative to the page's folder, decoded.
 pub fn resolve(page: &Path, file: &str, home: Option<&Path>) -> Result<PathBuf, String> {
+    let (folder, joined) = joined(page, file, home)?;
+    checked(&folder, &joined)
+}
+
+/// The page's folder and the path a file it names is at, as written.
+fn joined(page: &Path, file: &str, home: Option<&Path>) -> Result<(PathBuf, PathBuf), String> {
     let names = names(file)?;
     let folder = folder(page, home)?;
     let joined = names
         .iter()
         .fold(folder.clone(), |path, name| path.join(name));
-    let target = std::fs::canonicalize(&joined).map_err(|_| "is not there".to_string())?;
+    Ok((folder, joined))
+}
+
+/// Where `joined` resolves, when a page in `folder` may load it.
+fn checked(folder: &Path, joined: &Path) -> Result<PathBuf, String> {
+    let target = std::fs::canonicalize(joined).map_err(|_| "is not there".to_string())?;
     let inside = target
-        .strip_prefix(&folder)
+        .strip_prefix(folder)
         .map_err(|_| "is outside the page's folder".to_string())?;
     for part in inside.components() {
         match part {
@@ -294,19 +310,65 @@ pub fn read(
     home: Option<&Path>,
     range: Option<(u64, Option<u64>)>,
 ) -> Result<PageFile, String> {
-    let target = resolve(page, file, home)?;
+    let (folder, joined) = joined(page, file, home)?;
+    let (handle, target) = opened(&joined, false, |joined| checked(&folder, joined))?;
     let mime = page_file_type(&target).unwrap_or("application/octet-stream");
-    read_target(&target, mime, range)
+    read_handle(handle, mime, range)
+}
+
+/// A file opened at `joined` as written, and where it resolves, when
+/// `check` allows that. The file is checked, opened without waiting on it,
+/// refused unless it is a regular file, and checked again, and is read only
+/// when what was opened is the file the second check allowed, so a folder
+/// swapped for a symlink around the open is found out. With `single`, a
+/// file with more than one name is refused: a hard link may lead to a file
+/// anywhere on the disk.
+fn opened(
+    joined: &Path,
+    single: bool,
+    check: impl Fn(&Path) -> Result<PathBuf, String>,
+) -> Result<(std::fs::File, PathBuf), String> {
+    check(joined)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    let handle = options
+        .open(joined)
+        .map_err(|e| format!("could not be read: {e}"))?;
+    let at = handle
+        .metadata()
+        .map_err(|e| format!("could not be read: {e}"))?;
+    if !at.is_file() {
+        return Err("is not a file".into());
+    }
+    let target = check(joined)?;
+    let checked = std::fs::metadata(&target).map_err(|e| format!("could not be read: {e}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (at.dev(), at.ino()) != (checked.dev(), checked.ino()) {
+            return Err("changed while it was read, and was not loaded".into());
+        }
+        if single && at.nlink() > 1 {
+            return Err("has more than one name, a hard link, and is not loaded anyhow".into());
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (checked, single);
+    Ok((handle, target))
 }
 
 /// A file found to be one the page may load, whole or a range of it.
-fn read_target(
-    target: &Path,
+fn read_handle(
+    mut handle: std::fs::File,
     mime: &str,
     range: Option<(u64, Option<u64>)>,
 ) -> Result<PageFile, String> {
     let mime = mime.to_string();
-    let mut handle = std::fs::File::open(target).map_err(|e| format!("could not be read: {e}"))?;
     let total = handle
         .metadata()
         .map_err(|e| format!("could not be read: {e}"))?
@@ -705,6 +767,16 @@ fn project(folder: &Path, root: Option<&Path>, home: Option<&Path>) -> Option<Pa
     (!file_system_root(&nearer) && !reaches_home).then_some(nearer)
 }
 
+/// Where a file the page names to load anyhow is, as written, and what
+/// bounds it.
+struct Place {
+    folder: PathBuf,
+    bound: PathBuf,
+    ups: usize,
+    outside: &'static str,
+    joined: PathBuf,
+}
+
 /// Where a file the page names resolves to, when it may be loaded anyhow.
 /// `named` is what the page names, as [`named`] gives it.
 fn resolve_anyhow(
@@ -714,6 +786,19 @@ fn resolve_anyhow(
     home: Option<&Path>,
     named: &[String],
 ) -> Result<PathBuf, String> {
+    let place = place_anyhow(page, root, file, home, named)?;
+    checked_anyhow(&place, &place.joined)
+}
+
+/// Where a file the page names to load anyhow is, as written, when what
+/// is written may be.
+fn place_anyhow(
+    page: &Path,
+    root: Option<&Path>,
+    file: &str,
+    home: Option<&Path>,
+    named: &[String],
+) -> Result<Place, String> {
     let (ups, names) = lexical(file)?;
     if names.iter().any(|name| hidden(name)) {
         return Err("is hidden, and hidden files are not loaded".into());
@@ -751,9 +836,29 @@ fn resolve_anyhow(
     let joined = names
         .iter()
         .fold(start.to_path_buf(), |path, name| path.join(name));
-    let target = std::fs::canonicalize(&joined).map_err(|_| "is not there".to_string())?;
+    Ok(Place {
+        folder,
+        bound,
+        ups,
+        outside,
+        joined,
+    })
+}
+
+/// Where `joined` resolves, when the file placed at `place` may be loaded
+/// anyhow from there.
+fn checked_anyhow(place: &Place, joined: &Path) -> Result<PathBuf, String> {
+    let Place {
+        folder,
+        bound,
+        ups,
+        outside,
+        ..
+    } = place;
+    let (ups, outside) = (*ups, *outside);
+    let target = std::fs::canonicalize(joined).map_err(|_| "is not there".to_string())?;
     let inside = target
-        .strip_prefix(&bound)
+        .strip_prefix(bound)
         .map_err(|_| outside.to_string())?;
     if inside
         .components()
@@ -868,9 +973,10 @@ pub fn read_anyhow(
     range: Option<(u64, Option<u64>)>,
 ) -> Result<PageFile, String> {
     let names = named(&page_html(page)?);
-    let target = resolve_anyhow(page, root, file, home, &names)?;
+    let place = place_anyhow(page, root, file, home, &names)?;
+    let (handle, target) = opened(&place.joined, true, |joined| checked_anyhow(&place, joined))?;
     let mime = anyhow_type(&target).unwrap_or("application/octet-stream");
-    read_target(&target, mime, range)
+    read_handle(handle, mime, range)
 }
 
 #[cfg(test)]
@@ -1380,6 +1486,64 @@ mod tests {
                 "&bogus;p.png",
             ]
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn refuses_anyhow_a_file_with_a_hard_link() {
+        let (dir, repo, page) = project_site();
+        std::fs::write(dir.join("outside.png"), [1]).unwrap();
+        std::fs::hard_link(dir.join("outside.png"), repo.join("styles/linked.png")).unwrap();
+        std::fs::write(
+            &page,
+            r#"<img src="../styles/linked.png"><img src="../styles/x.css">"#,
+        )
+        .unwrap();
+        assert!(read_anyhow(&page, None, "../styles/linked.png", None, None)
+            .unwrap_err()
+            .contains("hard link"));
+        assert!(read_anyhow(&page, None, "../styles/x.css", None, None).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn refuses_a_file_that_is_not_the_one_checked() {
+        let (dir, _repo, page) = project_site();
+        let site = page.parent().unwrap();
+        std::fs::create_dir_all(site.join("shots")).unwrap();
+        std::fs::write(site.join("shots/a.png"), [1]).unwrap();
+        std::fs::write(dir.join("secret.png"), [2]).unwrap();
+        let joined = site.join("shots/a.png");
+        assert!(opened(&joined, false, |at| Ok(std::fs::canonicalize(at).unwrap())).is_ok());
+        // The folder is swapped for a symlink out of it after the first
+        // check, so the open follows it, and back before the second: that
+        // check finds the file in the folder, which is not the one open.
+        let checks = std::cell::Cell::new(0);
+        let swapped = opened(&joined, false, |joined| {
+            checks.set(checks.get() + 1);
+            if checks.get() == 1 {
+                let target = std::fs::canonicalize(joined).map_err(|e| e.to_string())?;
+                std::fs::rename(site.join("shots"), site.join("shots-was")).unwrap();
+                std::os::unix::fs::symlink(dir.path(), site.join("shots")).unwrap();
+                std::fs::rename(dir.join("secret.png"), dir.join("a.png")).unwrap();
+                return Ok(target);
+            }
+            std::fs::remove_file(site.join("shots")).unwrap();
+            std::fs::rename(site.join("shots-was"), site.join("shots")).unwrap();
+            std::fs::canonicalize(joined).map_err(|e| e.to_string())
+        });
+        assert!(swapped.unwrap_err().contains("changed"));
+        // A FIFO is refused without waiting for a writer.
+        let fifo = site.join("pipe.png");
+        assert!(std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap()
+            .success());
+        assert!(opened(&fifo, false, |at| Ok(at.to_path_buf()))
+            .unwrap_err()
+            .contains("not a file"));
+        assert_eq!(read(&page, "shots/a.png", None, None).unwrap().bytes, [1]);
     }
 
     #[test]
