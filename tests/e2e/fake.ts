@@ -356,7 +356,8 @@ export async function installFakeCore(
   if (!framed.has(page)) {
     const frames = new Map<string, { html: string; scripts: string[] }>();
     framed.set(page, frames);
-    await page.exposeBinding("__frameDocument", (_source, id: string, html: string, scripts: string[]) => {
+    // A spec may hand a document with no scripts: it then runs none from files.
+    await page.exposeBinding("__frameDocument", (_source, id: string, html: string, scripts: string[] = []) => {
       frames.set(id, { html, scripts });
     });
     await page.route(`${FRAME_ROOT}*`, (route) => {
