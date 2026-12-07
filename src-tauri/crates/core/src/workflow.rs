@@ -197,8 +197,8 @@ pub const DIRECT_NAME: &str = "Direct";
 
 impl Default for Workflows {
     /// The workflows on a fresh install. Build and review: the orchestrator
-    /// on Claude's most capable model, work on Sonnet, and a review on Opus
-    /// that sends the work back up to three times and then asks the user.
+    /// on the first heard harness's tier 0, work on tier 2, and review on
+    /// tier 1, sending work back up to three times and then asking the user.
     /// Direct: the orchestrator on the same model, handing each piece to a
     /// session of its own on any model. New sessions follow none until the
     /// user turns one on.

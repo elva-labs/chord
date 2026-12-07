@@ -97,11 +97,11 @@ that it might not have, no title claimed as the user's, sending now said to
 interrupt, and no mode known of its terminal, so a start from it is asked
 about.
 
-A few details stay with the one harness they belong to: Claude Code's model
-families when one session starts another, the Ctrl-C that quits its
-terminal, its compaction figure and the bullet that marks its turns, a
-message answering its questions, and that Codex asks before a session
-starts another in each of its modes but full access. Models and named profiles are optional parts of the harness contract. The
+A few details stay with the one harness they belong to: the Ctrl-C that
+quits Claude Code's terminal, its compaction figure and the bullet that
+marks its turns, a message answering its questions, and that Codex asks
+before a session starts another in each of its modes but full access.
+Models and named profiles are optional parts of the harness contract. The
 window asks for them by harness id on the project's machine. Codex offers
 profiles; Claude Code and Antigravity CLI offer none.
 

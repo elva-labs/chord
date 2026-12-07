@@ -1286,8 +1286,10 @@ function onceProfilesHeard(steps: Step[], again: () => Outcome): Outcome | null 
     to the defaults' line instead. */
 function answer(steps: Step[]): Outcome {
   const project = projectOfSteps(steps);
-  if (project !== null && startable(project) && installed().some((id) => capsOf(id).hasProfiles))
-    void readProfiles(project, accountOfSteps(steps, project), harnessOfSteps(steps, project));
+  if (project !== null && startable(project)) {
+    const account = accountOfSteps(steps, project);
+    for (const id of installed().filter((id) => capsOf(id).hasProfiles)) void readProfiles(project, account, id);
+  }
   if (project !== null && startable(project)) readAgents(project);
   return goOn(steps);
 }

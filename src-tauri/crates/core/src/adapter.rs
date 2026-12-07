@@ -2468,6 +2468,18 @@ mod tests {
         assert_eq!(defaults.list[0].steps[1].models()[0].model, "review");
         let agent = crate::agents::find(&registry, &[], "Reviewer").unwrap();
         assert_eq!(agent.model.unwrap().model, "review");
+        let home = Scratch::new("described-settings-defaults");
+        let store = crate::settings::Store::with_registry(
+            &home,
+            std::sync::Arc::new(crate::events::testing::Recorder::default()),
+            registry.clone(),
+        );
+        assert_eq!(store.load().settings.workflows, defaults);
+        assert_eq!(
+            store.set(&json!({ "notesOn": false })).unwrap().workflows,
+            defaults
+        );
+
         let codex = Registry {
             harnesses: vec![std::sync::Arc::new(Codex)],
         };

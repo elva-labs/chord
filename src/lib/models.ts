@@ -55,7 +55,7 @@ export function commandModel(agent: HarnessId, model: string | null): string | n
 }
 
 /** The model a workflow's orchestrator starts on when nothing says
-    otherwise: Claude's most capable. */
+    otherwise: the first heard harness's tier 0. */
 export function mostCapable(): ModelOption {
   return modelAtTier(0);
 }
@@ -104,9 +104,11 @@ export function modelFromKey(key: string): { agent: HarnessId; model: string } |
   return { agent, model: key.slice(at + 1) };
 }
 
-/** A preset's model on the first heard harness, using its capability tiers. */
+/** A preset's model on the first heard harness, using its capability tiers.
+    Before descriptions load, or if loading fails, the empty harness marks an
+    unavailable preset. Workflows cannot start until a heard harness is known. */
 export function modelAtTier(tier: number): ModelOption {
-  const agent = heardHarnesses()[0] ?? HARNESSES[0] ?? "";
+  const agent = heardHarnesses()[0] ?? "";
   const models = harnessDescriptor(agent)?.models ?? [];
   const model = models.find((model) => model.tier === tier) ?? models[0];
   return { agent, model: model?.id ?? HARNESS_DEFAULT, label: model?.label ?? agent };

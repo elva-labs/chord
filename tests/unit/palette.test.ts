@@ -35,7 +35,7 @@ import { canPreview, effectiveView, files, matches, select as selectFile } from 
 import { browser } from "$lib/browser.svelte";
 import { layout } from "$lib/layout.svelte";
 import { accounts, reset as resetAccounts } from "$lib/accounts.svelte";
-import { harnesses } from "$lib/harness.svelte";
+import { capsOf, harnesses } from "$lib/harness.svelte";
 import { create, exact, reset, select, sessions, started } from "$lib/sessions.svelte";
 import { activate, bringForward, onScreen, reset as resetWorkspace, startSession, workspace } from "$lib/workspace.svelte";
 import { projects, resetProjects } from "$lib/projects.svelte";
@@ -64,7 +64,7 @@ import {
 } from "$lib/sessionAgents.svelte";
 
 /** The Codex profiles the core lists, for any account. */
-const listed = vi.hoisted(() => ({ profiles: [] as unknown[] }));
+const listed = vi.hoisted(() => ({ profiles: [] as unknown[], asked: [] as { agent: string; project: string; configDir?: string }[] }));
 /** The plugin commands picked, and what the core says to the next pick. */
 const picks = vi.hoisted(() => ({ made: [] as unknown[], refuse: null as string | null }));
 
@@ -73,7 +73,10 @@ vi.mock("$lib/core", () => ({
     kill: async () => {},
     setBadge: async () => {},
     setWindowTitle: async () => {},
-    harnessProfiles: async () => listed.profiles,
+    harnessProfiles: async (agent: string, project: string, configDir?: string) => {
+      listed.asked.push({ agent, project, configDir });
+      return capsOf(agent).hasProfiles ? listed.profiles : [];
+    },
     pluginPalettePick: async (request: unknown) => {
       picks.made.push(request);
       if (picks.refuse !== null) throw picks.refuse;
@@ -108,6 +111,7 @@ beforeEach(() => {
   resetProfiles();
   resetChats();
   listed.profiles = [];
+  listed.asked = [];
   resetPluginPalette();
   picks.made = [];
   picks.refuse = null;
@@ -1419,6 +1423,18 @@ describe("a Codex session's profile", () => {
     leftOut: ["approval_policy", "mcp_servers"],
   };
   const ends = () => stepItems("").map((item) => (item.kind === "choice" ? [item.label, item.detail, item.end] : null));
+
+  it("prefetches only installed profile harnesses when Claude Code is the project default", async () => {
+    workspace.open = [repo(A), repo(B)];
+    harnesses.installed = ["claude-code", "codex"];
+    listed.profiles = [fast];
+    beginNew(null);
+    expect(listed.asked).toEqual([]);
+    choose("one");
+    await tick();
+    expect(listed.asked).toEqual([{ agent: "codex", project: A, configDir: undefined }]);
+    expect(defaultsFor(A)).toContainEqual({ kind: "agent", agent: "claude-code" });
+  });
 
   it("is asked where the account has profiles, and the one picked is started under and offered next", async () => {
     harnesses.installed = ["codex"];

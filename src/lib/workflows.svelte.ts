@@ -41,9 +41,8 @@ function presetModel(tier: number): WorkflowModel {
 }
 
 /** The workflow a fresh install has first, and the shape a new one takes:
-    the orchestrator on Claude's most capable model, work on Sonnet, and a
-    review on Opus that sends the work back up to three times and then
-    asks. */
+    the first heard harness's tiers 0, 2 and 1 for orchestration, work and
+    review. Review sends work back up to three times and then asks. */
 export function defaultWorkflow(): Workflow {
   return {
     name: "Build and review",
@@ -89,7 +88,8 @@ function shippedWorkflows(): Workflow[] {
 
 export const workflows = $state({
   /** The workflows in the order they are shown. A window that has heard
-      nothing yet has the ones a fresh install has. */
+      nothing yet has fresh-install presets with no harness until descriptions
+      load. The core's settings replace these after startup. */
   list: shippedWorkflows() as Workflow[],
   /** The one new sessions start with; null is none, which is what a
       fresh install has. */

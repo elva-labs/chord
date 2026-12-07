@@ -2144,6 +2144,13 @@ pub struct Store {
 }
 
 impl Store {
+    fn defaults(&self) -> Settings {
+        Settings {
+            workflows: Workflows::for_registry(&self.registry),
+            ..Settings::default()
+        }
+    }
+
     #[cfg(test)]
     pub fn new(home: &Path, sink: Arc<dyn Sink>) -> Self {
         Self::with_registry(home, sink, crate::adapter::Registry::default())
@@ -2329,14 +2336,14 @@ impl Store {
             Found::Missing => Stored {
                 stored: false,
                 unreadable: false,
-                settings: Settings::default(),
+                settings: self.defaults(),
             },
             Found::Unreadable | Found::Denied(_) => {
                 self.forget_announced();
                 Stored {
                     stored: true,
                     unreadable: true,
-                    settings: Settings::default(),
+                    settings: self.defaults(),
                 }
             }
         }
@@ -2423,7 +2430,7 @@ impl Store {
                     self.note_missing();
                     return Err(GONE.into());
                 }
-                Found::Missing => Settings::default(),
+                Found::Missing => self.defaults(),
                 unreadable => {
                     self.forget_announced();
                     return Err(self.unreadable_reason(&unreadable));
@@ -2523,7 +2530,7 @@ impl Store {
                     return Ok(Stored {
                         stored: true,
                         unreadable: true,
-                        settings: Settings::default(),
+                        settings: self.defaults(),
                     });
                 }
                 Found::Missing => {}
@@ -2644,7 +2651,7 @@ impl Store {
         if let Ok(mut announced) = self.announced.lock() {
             *announced = match self.look() {
                 Found::Whole(settings) => Some(*settings),
-                Found::Missing => Some(Settings::default()),
+                Found::Missing => Some(self.defaults()),
                 Found::Unreadable | Found::Denied(_) => None,
             };
         }

@@ -119,3 +119,21 @@ describe("model metadata from a harness description", () => {
     }
   });
 });
+
+
+it("uses an empty harness for presets before descriptions or with no heard harness", async () => {
+  const { modelAtTier } = await import("$lib/models");
+  const { describeHarnesses } = await import("$lib/harness.svelte");
+  const { madeUp } = await import("../madeUpHarness");
+  const order = [...HARNESSES];
+  const quiet = madeUp("quiet-presets");
+  describeHarnesses([quiet]);
+  try {
+    HARNESSES.splice(0);
+    expect(modelAtTier(0).agent).toBe("");
+    HARNESSES.push(quiet.id);
+    expect(modelAtTier(0)).toEqual({ agent: "", model: "default", label: "" });
+  } finally {
+    HARNESSES.splice(0, HARNESSES.length, ...order);
+  }
+});
