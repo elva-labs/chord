@@ -381,8 +381,11 @@ End run, when the session comes into sight and when a turn ends. A running
 lead that has been spoken to and whose chip names a team, read to be in no
 run, says on the line that nothing is held. Where the window read it in its
 run, the line says the run has ended and holds again from the session's
-next start. End run says, when it asks, that the run holds again if its
-lead is started again.
+next start. Where the run cannot be read, the line keeps what it last
+read of it. With nothing read, a lead spoken to whose chip names a team,
+or a session the window read in a run, says on the line that the team's
+run cannot be read and why. End run says, when it asks, that the run holds
+again if its lead is started again.
 
 While a lead waits on approvals nobody is reading, the line gives the
 reason its stop is held for, so a Codex lead sent back to work is going on

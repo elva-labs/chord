@@ -2044,10 +2044,16 @@ export async function installFakeCore(
           return problems;
         },
         // A run is read whole each time; `__runReads` counts the reads by
-        // token, for a spec to see how often the window asks.
+        // token, for a spec to see how often the window asks. A read fails
+        // while a test sets `__runStateFails` to why.
         runState: async (_project: string, token: string) => {
-          const w = window as unknown as { __runs?: Record<string, unknown>; __runReads?: Record<string, number> };
+          const w = window as unknown as {
+            __runs?: Record<string, unknown>;
+            __runReads?: Record<string, number>;
+            __runStateFails?: string;
+          };
           (w.__runReads ??= {})[token] = (w.__runReads[token] ?? 0) + 1;
+          if (w.__runStateFails !== undefined) throw new Error(w.__runStateFails);
           const run = w.__runs?.[token] as Record<string, unknown> | undefined;
           return run === undefined ? null : { reasonMost: 500, ...run };
         },
