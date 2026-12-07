@@ -1241,9 +1241,9 @@ pub(crate) mod tests {
     use crate::claude_install::{claude_trust, claude_trusts, settings_path};
     #[cfg(unix)]
     use crate::claude_install::{tests::claude_saying, CLAUDE_LOCAL};
-    use crate::codex_install::{
-        codex_config_path, codex_hooks_path, CODEX_CONFIG, CODEX_HOOKS, CODEX_SESSION_EVENTS,
-    };
+    #[cfg(unix)]
+    use crate::codex_install::{codex_config_path, CODEX_HOOKS};
+    use crate::codex_install::{codex_hooks_path, CODEX_CONFIG, CODEX_SESSION_EVENTS};
     use crate::mcp::RUN_UNASKED;
     use crate::scratch::Scratch;
 
