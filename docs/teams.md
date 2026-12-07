@@ -326,9 +326,18 @@ gate, and only a waiver passes one that holds without an approval.
 A session is started as a team's lead by picking the team in the
 composer's agent list, under Teams, before the first message, or in the
 palette's New session, under Teams in its As step or under `Leading which
-team` as the line is typed on. Its chip
+team` as the line is typed on. Both lists show the team under the cursor
+beside them as its flow: Lead, Plan, Build and Hand over, each with who
+does it and the model it starts on, the approvals under the step whose
+result they approve, and the members the lead can also call. Where there
+is no room beside the list, each team says it in one line, such as `Lead
+plans · Developer builds · 4 gates`. Its chip
 names the team, and the session keeps it for the run once something is
-said, after the window opens again too. A session picked that way leads
+said, after the window opens again too. Until then the flow stands above
+the composer as one line, or as the team's summary where the line has
+no room for its steps, which opens to the whole flow, and the model
+chip shows the model the team starts its lead on, which can be changed
+before the first message and after it. A session picked that way leads
 the team's run and never joins another as a member. On the Agents tab a
 team reads as its flow, Lead, Plan, Build and Hand over, with each
 approval under the step whose result it approves; with no teams in use,
