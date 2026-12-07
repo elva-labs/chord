@@ -78,6 +78,7 @@ pub mod codex_install;
 pub mod codex_models;
 mod codex_place;
 pub mod codex_profiles;
+pub mod codex_records;
 pub mod codex_rollout;
 pub mod continue_work;
 pub mod cwd;

@@ -2055,7 +2055,7 @@ impl Harness for Codex {
     }
 
     fn records(&self) -> Option<&dyn crate::records::Records> {
-        Some(&crate::records::CODEX_RECORDS)
+        Some(&crate::codex_records::CODEX_RECORDS)
     }
 
     fn models(&self) -> Option<&dyn crate::models::Models> {
