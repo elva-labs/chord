@@ -15,7 +15,8 @@
 //! - it resolves to a regular file under the page's folder;
 //! - that file is of a kind a page loads, by its extension: one with none,
 //!   a key or a config file, is never served;
-//! - the page's folder is not the root of a disk, nor the home directory or
+//! - the page's folder is not the root of a file system, the top of a disk
+//!   mounted under another included, nor the home directory or
 //!   a folder above it, which would put the whole of a user's files in
 //!   reach of a page left there;
 //! - a whole read is at most [`PAGE_FILE_CAP`]; a ranged one, which is how
@@ -184,6 +185,28 @@ fn names(file: &str) -> Result<Vec<&str>, String> {
     Ok(names)
 }
 
+/// Whether a folder is the root of a file system: it has no parent, or
+/// another file system than its parent's is mounted there, as a disk under
+/// `/Volumes` or `/mnt` is.
+fn file_system_root(folder: &Path) -> bool {
+    let Some(parent) = folder.parent() else {
+        return true;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        match (std::fs::metadata(folder), std::fs::metadata(parent)) {
+            (Ok(at), Ok(above)) => at.dev() != above.dev(),
+            _ => true,
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = parent;
+        false
+    }
+}
+
 /// The folder a page may load from: the page's own, as it resolves, unless
 /// it is a root or holds the home directory.
 fn folder(page: &Path, home: Option<&Path>) -> Result<PathBuf, String> {
@@ -194,7 +217,7 @@ fn folder(page: &Path, home: Option<&Path>) -> Result<PathBuf, String> {
     let folder = std::fs::canonicalize(parent).map_err(|e| {
         format!("could not be looked for: the page's folder could not be read ({e})")
     })?;
-    let root = folder.parent().is_none();
+    let root = file_system_root(&folder);
     let holds_home = home
         .and_then(|home| std::fs::canonicalize(home).ok())
         .is_some_and(|home| home.starts_with(&folder));
@@ -626,7 +649,7 @@ fn project(folder: &Path, root: Option<&Path>, home: Option<&Path>) -> Option<Pa
         .max_by_key(|at| at.components().count())?;
     let home = home.and_then(|home| std::fs::canonicalize(home).ok());
     let reaches_home = home.is_some_and(|home| home.starts_with(&nearer));
-    (nearer.parent().is_some() && !reaches_home).then_some(nearer)
+    (!file_system_root(&nearer) && !reaches_home).then_some(nearer)
 }
 
 /// Where a file the page names resolves to, when it may be loaded anyhow.
@@ -1217,6 +1240,19 @@ mod tests {
             .unwrap_err()
             .contains("no project"));
         assert!(project(Path::new("/"), Some(Path::new("/")), None).is_none());
+    }
+
+    #[test]
+    fn takes_a_mounted_file_system_s_top_as_a_root() {
+        let dir = Scratch::new("page-mount");
+        assert!(file_system_root(Path::new("/")));
+        assert!(!file_system_root(dir.path()));
+        #[cfg(unix)]
+        {
+            // `/dev` is a file system of its own on every Unix this runs on.
+            assert!(file_system_root(Path::new("/dev")));
+            assert!(project(Path::new("/dev"), Some(Path::new("/dev")), None).is_none());
+        }
     }
 
     #[test]
