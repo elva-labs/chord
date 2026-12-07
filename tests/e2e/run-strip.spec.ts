@@ -239,3 +239,31 @@ for (const look of ["modern", "terminal"]) {
     });
   }
 }
+
+test("one line stands above the composer: the team's flow until the first message, then the run", async ({ page }) => {
+  await installFakeCore(page, { open: [PROJECT], settings: { integrated: ["claude-code"], teams: [team] } });
+  await page.goto("/");
+  await page.getByTestId("start-agent").click();
+  await startNew(page);
+  await page.locator("[data-testid='more-chip']:visible").click();
+  await page.getByTestId("more-option").filter({ hasText: "Agent" }).click();
+  await page.getByTestId("agent-option").filter({ hasText: "Ship with checks" }).click();
+  const preview = page.getByTestId("team-track");
+  const strip = page.getByTestId("gate-line");
+  await expect(preview).toBeVisible();
+
+  // A run read before anything is said does not add a second line.
+  await expect.poll(async () => (await tokens(page)).length).toBeGreaterThan(0);
+  await tell(page, (await tokens(page)).at(-1)!, { gates: [plan, change] });
+  await expect(preview).toBeVisible();
+  await expect(strip).toHaveCount(0);
+  const before = (await preview.boundingBox())!;
+
+  await page.getByTestId("composer-input").fill("Add refresh tokens to API sessions");
+  await page.keyboard.press("Enter");
+  await tell(page, (await tokens(page)).at(-1)!, { gates: [plan, change] });
+  await expect(strip).toBeVisible();
+  await expect(preview).toHaveCount(0);
+  const after = (await strip.boundingBox())!;
+  expect([after.x, after.width, after.height]).toEqual([before.x, before.width, before.height]);
+});

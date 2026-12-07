@@ -2,17 +2,27 @@
   import { tick, untrack } from "svelte";
   import { coversBrowser } from "$lib/browser.svelte";
   import type { Conversation } from "$lib/conversation.svelte";
-  import { core, type GateStanding, type RunGateState, type RunSeen } from "$lib/core";
+  import { core, type GateStanding, type RunGateState, type RunSeen, type Team } from "$lib/core";
   import { clock } from "$lib/limits.svelte";
   import { endRun, hadRun, leadGone, readRun, runs, seenOf, stepNow, waive, workingOf } from "$lib/runs.svelte";
   import { approvals, builder, holds, past, planner, saying, waitingOnYou, type Step } from "$lib/runSteps";
   import { byKey, byToken, modelLabel, select, sessionModelName } from "$lib/sessions.svelte";
+  import { STEP_NAMES, trackOf } from "$lib/teamFlow";
+  import { teamSummary } from "$lib/teams.svelte";
   import RunFollow from "../RunFollow.svelte";
+  import TeamFlow from "../TeamFlow.svelte";
   import Icon from "./Icon.svelte";
   import Markdown from "./Markdown.svelte";
 
   /**
-   * The run a session is in, above the composer. Closed, one line: the
+   * The line above the composer for a team. Before the first message of a
+   * session that will lead one, it is the team's flow: Plan and who plans,
+   * the approvals of the plan, Build and who builds, the approvals of the
+   * change, Hand over, or the team's summary where those do not fit.
+   * Opened, it is the flow row by row, scrolling past a share of the
+   * window so the composer stays in reach.
+   *
+   * From then on it is the run the session is in. Closed, one line: the
    * team's steps in order with the approvals between them, the one the run
    * is on marked, and who does what there; no step is marked while the lead
    * is not running. Opened, the team's flow top to
@@ -35,9 +45,29 @@
     sessionKey: string;
     conversation: Conversation;
     active: boolean;
+    /** The team the session will lead, until its first message. */
+    picked: Team | null;
   }
 
-  let { sessionKey, conversation, active }: Props = $props();
+  let { sessionKey, conversation, active, picked }: Props = $props();
+
+  let previewOpen = $state(false);
+  let room = $state<HTMLSpanElement | null>(null);
+  let stops = $state<HTMLSpanElement | null>(null);
+  /** The pre-send stops are wider than the line has room for. */
+  let cramped = $state(false);
+
+  $effect(() => {
+    if (room === null || stops === null) return;
+    const roomEl = room;
+    const stopsEl = stops;
+    const measure = () => (cramped = stopsEl.offsetWidth > roomEl.clientWidth);
+    const watch = new ResizeObserver(measure);
+    watch.observe(roomEl);
+    watch.observe(stopsEl);
+    measure();
+    return () => watch.disconnect();
+  });
 
   // Read again when the view comes into sight: a change to the files is
   // not told. Turns are watched by the store.
@@ -127,6 +157,20 @@
   function mark(of: Step): "done" | "live" | "todo" {
     if (step === of) return "live";
     return step !== null && past(step, of) ? "done" : "todo";
+  }
+
+  /** The stops of the run's team, over the gates that apply to the run. */
+  let runStops = $derived(
+    run === null
+      ? []
+      : trackOf({ ...run.run.team, gates: run.gates.filter((gate) => gate.standing !== "notNeeded").map(({ gate }) => ({ who: gate.who, when: gate.when })) }),
+  );
+
+  /** How a step's stop stands. */
+  function stepState(name: string): "done" | "live" | "todo" {
+    if (name === STEP_NAMES.plan) return mark("plan");
+    if (name === STEP_NAMES.build) return mark("build");
+    return step === "done" ? "done" : mark("handOver");
   }
 
   function track(when: "plan" | "change") {
@@ -418,25 +462,12 @@
   </form>
 {/snippet}
 
-{#snippet pill(state: "done" | "live" | "todo", name: string, last = false)}
-  <span class="s {state}" class:last data-state={state}>{#if state === "done"}<Icon name="check" size={11} />{/if}{name}</span>
-{/snippet}
-
-{#snippet gatePill(when: "plan" | "change")}
-  {@const at = track(when)}
-  {#if at !== null}
-    <span class="s g {at.state}" data-state={at.state} data-testid="run-approvals-{when}"
-      ><Icon name={at.state === "done" ? "check" : "shield"} size={at.state === "done" ? 11 : 12} />{at.text}</span
-    ><i class="ln"></i>
-  {/if}
-{/snippet}
-
 {#snippet gateRow(gate: RunGateState)}
   <li class="fr gt {gate.standing}" class:todo={later(gate)} class:current={current === gate.gate.id} aria-current={current === gate.gate.id ? "step" : undefined} data-testid="gate-row" data-standing={gate.standing}>
     <span class="nd">
       {#if current === gate.gate.id}<i class="dot"></i>{:else}<Icon name={nodeIcon(gate)} size={13} />{/if}
     </span>
-    <span class="k">Approves</span>
+    <span class="k">{STEP_NAMES.approves}</span>
     <span class="w"><b>{gate.gate.who}</b>{#if gate.gate.touches?.length}<code title={gate.gate.touches.join(", ")}>{gate.gate.touches.join(", ")}</code>{/if}</span>
     <span class="e">
       {#if holds(gate)}
@@ -473,7 +504,44 @@
   <span class="nd">{#if state === "done"}<Icon name="check" size={13} />{:else}<i class="dot" class:open={state === "todo"}></i>{/if}</span>
 {/snippet}
 
-{#if run !== null && said !== null}
+{#if picked !== null}
+  {@const summed = teamSummary(picked)}
+  <div class="gbox" class:open={previewOpen} data-testid="team-track">
+    <div class="gbar">
+      <button
+        type="button"
+        class="toggle"
+        aria-expanded={previewOpen}
+        aria-label="{picked.name}'s flow: {summed}"
+        onclick={() => (previewOpen = !previewOpen)}
+        title={previewOpen ? "Hide the team's flow" : "Show the team's flow"}
+        data-testid="team-track-toggle"
+      >
+        <span class="room" bind:this={room}>
+          <span class="trk" class:cramped bind:this={stops}>
+            {#each trackOf(picked) as stop, index (index)}
+              {#if index > 0}<i class="ln" aria-hidden="true"></i>{/if}
+              {#if stop.kind === "step"}
+                <span class="s" data-testid="team-track-stop">{stop.name}{#if stop.who !== null}<em>{stop.who}</em>{/if}</span>
+              {:else}
+                <span class="s g" title="{stop.count} {stop.count === 1 ? 'approval' : 'approvals'}" data-testid="team-track-stop"
+                  ><Icon name="shield" size={12} />{stop.count}</span
+                >
+              {/if}
+            {/each}
+          </span>
+          {#if cramped}<span class="sum" data-testid="team-track-summary">{summed}</span>{/if}
+        </span>
+      </button>
+      <button type="button" class="tg" tabindex="-1" aria-hidden="true" onclick={() => (previewOpen = !previewOpen)}>
+        <Icon name={previewOpen ? "down" : "upc"} size={12} />
+      </button>
+    </div>
+    {#if previewOpen}
+      <div class="preview"><TeamFlow team={picked} named={false} testid="team-track-flow" /></div>
+    {/if}
+  </div>
+{:else if run !== null && said !== null}
   {@const quiet = !open && step === "done" && said.what === ""}
   <div class="gbox" class:open class:quiet class:ask={limit !== null} data-testid="gate-line" data-step={step ?? undefined}>
     <div class="gbar">
@@ -487,11 +555,20 @@
         data-testid="gate-line-toggle"
       >
         <span class="trk" data-testid="run-track">
-          {@render pill(mark("plan"), "Plan")}<i class="ln"></i>
-          {@render gatePill("plan")}
-          {@render pill(mark("build"), "Build")}<i class="ln"></i>
-          {@render gatePill("change")}
-          {@render pill(step === "done" ? "done" : mark("handOver"), "Hand over", true)}
+          {#each runStops as stop, index (index)}
+            {#if index > 0}<i class="ln" aria-hidden="true"></i>{/if}
+            {#if stop.kind === "step"}
+              {@const state = stepState(stop.name)}
+              <span class="s {state}" class:last={index === runStops.length - 1} data-state={state}>{#if state === "done"}<Icon name="check" size={11} />{/if}{stop.name}</span>
+            {:else}
+              {@const at = track(stop.when)}
+              {#if at !== null}
+                <span class="s g {at.state}" data-state={at.state} data-testid="run-approvals-{stop.when}"
+                  ><Icon name={at.state === "done" ? "check" : "shield"} size={at.state === "done" ? 11 : 12} />{at.text}</span
+                >
+              {/if}
+            {/if}
+          {/each}
         </span>
         <span class="now" title={`${said.who} ${said.what}`.trim()} data-testid="gate-line-why">{#if said.who !== ""}<b>{said.who}</b>{" "}{/if}{said.what}</span>
       </button>
@@ -528,7 +605,7 @@
       <ol class="flow" aria-label="The run's steps" data-testid="gate-rows">
         <li class="fr" class:todo={step !== null && mark("plan") === "todo"} aria-current={mark("plan") === "live" ? "step" : undefined} data-testid="run-step-plan">
           {@render node(mark("plan"))}
-          <span class="k">Plan{@render stateSaid(mark("plan"))}</span>
+          <span class="k">{STEP_NAMES.plan}{@render stateSaid(mark("plan"))}</span>
           <span class="w"><b>{planner(run) ?? "Lead"}</b>{#if run.plan?.version}<span>v{run.plan.version}</span>{/if}</span>
           <span class="e">
             {#if run.plan?.text}<button type="button" class="link" onclick={(event) => void openPlan(event)} data-testid="run-plan-open">Open</button>{/if}
@@ -537,14 +614,14 @@
         {#each run.gates.filter((gate) => gate.gate.when === "plan") as gate (gate.gate.id)}{@render gateRow(gate)}{/each}
         <li class="fr" class:todo={step !== null && mark("build") === "todo"} aria-current={mark("build") === "live" ? "step" : undefined} data-testid="run-step-build">
           {@render node(mark("build"))}
-          <span class="k">Build{@render stateSaid(mark("build"))}</span>
+          <span class="k">{STEP_NAMES.build}{@render stateSaid(mark("build"))}</span>
           <span class="w"><b>{builder(run) ?? "Lead"}</b>{#if buildModel !== null}<span>{buildModel}</span>{/if}</span>
           <span class="e">{step !== null && mark("build") === "todo" ? "after the plan" : ""}</span>
         </li>
         {#each run.gates.filter((gate) => gate.gate.when === "change") as gate (gate.gate.id)}{@render gateRow(gate)}{/each}
         <li class="fr" class:todo={step !== null && step !== "done" && mark("handOver") === "todo"} aria-current={step === "handOver" ? "step" : undefined} data-testid="run-step-hand-over">
           {@render node(step === "done" ? "done" : mark("handOver"))}
-          <span class="k">Hand over{@render stateSaid(step === "done" ? "done" : mark("handOver"))}</span>
+          <span class="k">{STEP_NAMES.hand}{@render stateSaid(step === "done" ? "done" : mark("handOver"))}</span>
           <span class="w"></span>
           <span class="e"></span>
         </li>
@@ -800,6 +877,44 @@
     padding: 0 7px 0 5px;
   }
 
+  .s em {
+    font-style: normal;
+    color: var(--ink-2);
+    text-transform: none;
+    letter-spacing: 0;
+  }
+
+  .room {
+    position: relative;
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    overflow: hidden;
+  }
+
+  /* At their own width always, so they can be measured against the room. */
+  .room .trk {
+    width: max-content;
+  }
+
+  .room .trk.cramped {
+    position: absolute;
+    visibility: hidden;
+  }
+
+  .sum {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .preview {
+    max-height: 40vh;
+    overflow-y: auto;
+    padding: 6px 12px 8px;
+  }
+
   .s.done {
     color: var(--ink-2);
   }
@@ -844,12 +959,12 @@
   /* A narrow column keeps the step the run is on and drops the rest of
      the track; a done run keeps Hand over. */
   @container (max-width: 520px) {
-    .trk .s:not(.live),
-    .trk .ln {
+    .toggle > .trk .s:not(.live),
+    .toggle > .trk .ln {
       display: none;
     }
 
-    .trk:not(:has(.live)) .s.last.done {
+    .toggle > .trk:not(:has(.live)) .s.last.done {
       display: inline-flex;
     }
   }

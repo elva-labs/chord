@@ -28,7 +28,7 @@ export interface Flow {
 
 /** One stop on the one-line track: a step with who does it, or a number of
     approvals. */
-export type TrackStop = { kind: "step"; name: string; who: string | null } | { kind: "approves"; count: number };
+export type TrackStop = { kind: "step"; name: string; who: string | null } | { kind: "approves"; when: TeamGate["when"]; count: number };
 
 const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
 
@@ -68,9 +68,9 @@ export function flowOf(team: Team): Flow {
 export function trackOf(team: Team): TrackStop[] {
   const count = (when: TeamGate["when"]) => team.gates.filter((gate) => gate.when === when).length;
   const stops: TrackStop[] = [{ kind: "step", name: "Plan", who: team.plan?.trim() || "Lead" }];
-  if (count("plan") > 0) stops.push({ kind: "approves", count: count("plan") });
+  if (count("plan") > 0) stops.push({ kind: "approves", when: "plan", count: count("plan") });
   stops.push({ kind: "step", name: "Build", who: team.build?.trim() || "Lead" });
-  if (count("change") > 0) stops.push({ kind: "approves", count: count("change") });
+  if (count("change") > 0) stops.push({ kind: "approves", when: "change", count: count("change") });
   stops.push({ kind: "step", name: "Hand over", who: null });
   return stops;
 }

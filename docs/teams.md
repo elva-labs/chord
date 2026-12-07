@@ -344,7 +344,8 @@ approval under the step whose result it approves; with no teams in use,
 the tab offers the shipped teams to add, then a blank one.
 
 A session in a run, its lead or a member, shows one line above the
-composer: the run's steps in order, Plan, Build and Hand over, with the
+composer, for a lead in the place of the flow once something is said: the
+run's steps in order, Plan, Build and Hand over, with the
 approvals of the plan and of the change between them, the step the run is
 on marked, and who does what there. Nothing records a hand over, so a run
 whose approvals all stand rests at Hand over, and reads as done only once

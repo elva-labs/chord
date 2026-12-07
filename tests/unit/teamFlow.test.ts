@@ -51,9 +51,9 @@ describe("a team's flow", () => {
   it("is one line of steps and counts of approvals", () => {
     expect(trackOf(SHIP)).toEqual([
       { kind: "step", name: "Plan", who: "Lead" },
-      { kind: "approves", count: 1 },
+      { kind: "approves", when: "plan", count: 1 },
       { kind: "step", name: "Build", who: "Developer" },
-      { kind: "approves", count: 1 },
+      { kind: "approves", when: "change", count: 1 },
       { kind: "step", name: "Hand over", who: null },
     ]);
     expect(trackOf({ name: "Bare", members: [], gates: [] }).map((stop) => stop.kind)).toEqual(["step", "step", "step"]);
