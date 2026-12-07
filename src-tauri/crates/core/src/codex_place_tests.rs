@@ -782,6 +782,50 @@ fn windows_paths_are_rewritten_with_this_machine_s_separators() {
 }
 
 /// Answers each request with what it is given.
+#[test]
+fn a_workspace_root_with_no_place_on_another_platform_is_refused_naming_it() {
+    let machine = Machine::new();
+    let from = Origin {
+        project_root: r"C:\Users\a\repo".into(),
+        folder: r"C:\Users\a\repo".into(),
+        home: r"C:\Users\a".into(),
+        platform: Platform::Windows,
+    };
+    let text = leaf_text(r"C:\Users\a\repo");
+    let first_line = text.lines().next().unwrap();
+    let mut meta = value(first_line);
+    meta["payload"]["runtime_workspace_roots"] = json!([r"C:\Users\a\repo", r"D:\shared\lib"]);
+    let with_root = text.replacen(first_line, &meta.to_string(), 1);
+    let macos = Target {
+        platform: Platform::Macos,
+        ..target()
+    };
+    let refused = machine
+        .place_from(&one(&with_root), &from, &macos)
+        .unwrap_err();
+    assert!(matches!(refused, Error::Incompatible(_)), "{refused}");
+    assert!(refused.to_string().contains(r"D:\shared\lib"), "{refused}");
+    assert!(!machine.home.join("sessions").exists());
+
+    // The same root in the settings Codex last applied is refused too.
+    let mut settings = value(text.lines().nth(1).unwrap());
+    settings["payload"]["thread_settings"]["runtime_workspace_roots"] =
+        json!([r"C:\Users\a\repo", r"D:\shared\lib"]);
+    let applied = format!("{text}{settings}\n");
+    assert!(machine.place_from(&one(&applied), &from, &macos).is_err());
+
+    // A root under the mapped folders goes, rewritten.
+    let mut meta = value(first_line);
+    meta["payload"]["runtime_workspace_roots"] = json!([r"C:\Users\a\repo", r"C:\Users\a\lib"]);
+    let mapped = text.replacen(first_line, &meta.to_string(), 1);
+    machine.place_from(&one(&mapped), &from, &macos).unwrap();
+    let placed = value(machine.read(&leaf_path()).lines().next().unwrap());
+    assert_eq!(
+        placed["payload"]["runtime_workspace_roots"],
+        json!(["/work/repo", "/home/b/lib"])
+    );
+}
+
 struct Answers(Vec<(String, Value)>, Vec<Answer>);
 
 impl Ask for Answers {

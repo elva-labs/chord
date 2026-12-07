@@ -319,6 +319,14 @@ fn target_files(
     }
 
     let map = PathMap::new(from, to);
+    if from.platform.is_windows() != to.platform.is_windows() {
+        let (_, file) = &rollouts[&leaf];
+        if let Some(root) = unmapped_root(&file.bytes, &map) {
+            return Err(Error::Incompatible(format!(
+                "This conversation also works in {root}, which has no place on this machine, so Codex here could not resume it."
+            )));
+        }
+    }
     let mut files: BTreeMap<RelativePath, Vec<u8>> = rollouts
         .iter()
         .map(|(path, (_, file))| (path.clone(), rewrite(&file.bytes, &map)))
@@ -394,6 +402,38 @@ fn settle_bases(
         }
     }
     Ok(())
+}
+
+/// A workspace root the thread resumes with that the map leaves as it is:
+/// one in the rollout's first line or in the last settings Codex applied.
+/// Codex refuses to resume a thread with a root that is no path on its
+/// platform.
+fn unmapped_root(bytes: &[u8], map: &PathMap) -> Option<String> {
+    let mut first = None;
+    let mut last_settings = None;
+    for line in bytes.split(|b| *b == b'\n') {
+        let Ok(value) = serde_json::from_slice::<Value>(line) else {
+            continue;
+        };
+        match (value["type"].as_str(), value["payload"]["type"].as_str()) {
+            (Some("session_meta"), _) if first.is_none() => {
+                first = Some(value["payload"]["runtime_workspace_roots"].clone());
+            }
+            (Some("event_msg"), Some("thread_settings_applied")) => {
+                last_settings =
+                    Some(value["payload"]["thread_settings"]["runtime_workspace_roots"].clone());
+            }
+            _ => {}
+        }
+    }
+    [first, last_settings]
+        .iter()
+        .flatten()
+        .filter_map(Value::as_array)
+        .flatten()
+        .filter_map(Value::as_str)
+        .find(|root| map.rewrite_path(root).is_none())
+        .map(str::to_string)
 }
 
 /// The byte the first `lines` whole lines of a rollout end at, if it has
