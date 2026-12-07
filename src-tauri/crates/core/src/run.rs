@@ -636,6 +636,9 @@ pub struct State {
     /// The paths the plan names and those changed in every place.
     pub paths: Vec<String>,
     pub gates: Vec<GateState>,
+    /// The sessions the lead started in the run, which tell the window
+    /// which of its rows is which of the team's agents.
+    pub members: Vec<Member>,
 }
 
 impl State {
@@ -914,8 +917,8 @@ impl State {
         any && all
     }
 
-    /// The one line the window shows above the composer: how many gates
-    /// passed of how many, and while one holds, why, or while none does
+    /// The one line a run is summed up in: how many gates passed of how
+    /// many, and while one holds, why, or while none does
     /// and the lead kept one, that it did.
     pub fn line(&self) -> String {
         let passed = self.gates.iter().filter(|g| !g.standing.open()).count();
@@ -2422,7 +2425,7 @@ pub fn in_run(registry: &crate::adapter::Registry, home: &Path, token: &str) -> 
 pub struct View {
     #[serde(flatten)]
     pub state: State,
-    /// The line above the composer. See [`State::line`].
+    /// The run in one line. See [`State::line`].
     pub line: String,
     pub building_held: Option<String>,
     pub handing_over_held: Option<String>,
@@ -2508,6 +2511,7 @@ pub fn state(home: &Path, lead: &str) -> Result<Option<State>, String> {
         gone,
         paths,
         gates,
+        members,
     }))
 }
 

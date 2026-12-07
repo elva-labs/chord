@@ -50,8 +50,7 @@
   import Dock from "./Dock.svelte";
   import FindBar from "./FindBar.svelte";
   import LimitNotice from "./LimitNotice.svelte";
-  import GateLine from "./GateLine.svelte";
-  import TeamTrack from "./TeamTrack.svelte";
+  import RunStrip from "./RunStrip.svelte";
   import { loadProjectTeams, teamByName, teams, teamsFor } from "$lib/teams.svelte";
   import Icon from "./Icon.svelte";
   import Thread from "./Thread.svelte";
@@ -604,8 +603,7 @@
         </div>
       {:else}
         <LimitNotice sessionKey={session.key} {conversation} />
-        {#if picked !== null}<TeamTrack team={picked} />{/if}
-        {#if switches.agents}<GateLine sessionKey={session.key} {conversation} {active} />{/if}
+        {#if switches.agents}<RunStrip sessionKey={session.key} {conversation} {active} {picked} />{/if}
         <Dock bind:this={dock} sessionKey={session.key} agent={name} {active} onAnswered={answered} />
         <Composer
           sessionKey={session.key}

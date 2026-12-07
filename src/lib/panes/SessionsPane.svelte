@@ -87,6 +87,10 @@
     startSession,
     workspace,
   } from "$lib/workspace.svelte";
+  import RunFollow from "$lib/components/RunFollow.svelte";
+  import { runs, stepNow } from "$lib/runs.svelte";
+  import { memberWords, rowStep, waitingOnYou } from "$lib/runSteps";
+  import { switches } from "$lib/switches.svelte";
   import { chatLine, chatOf, chatStarted, childrenOf, conducting, isAsking, ownFor, parentOf, stateWord } from "$lib/orchestrator.svelte";
   import { chats, footEntries, isChat, isChatsFolder, olderCount } from "$lib/chats.svelte";
   import ChatsFoot from "$lib/components/ChatsFoot.svelte";
@@ -833,6 +837,13 @@
   /** What the sessions a session started are doing, in words, each counted
       once: how many run, how many ask for a permission, and how many are
       done. */
+  /** The run a team's lead leads, once read. */
+  function leadRunOf(session: Session) {
+    if (session.team === null || !switches.agents) return null;
+    const run = runs.of[session.key];
+    return run != null && run.run.lead === session.token ? run : null;
+  }
+
   function startedWords(kids: Session[]): string {
     const asking = kids.filter(isAsking).length;
     const running = kids.filter(isLive).length - asking;
@@ -2014,10 +2025,28 @@
         : resumesSaid
           ? resumes
           : subsSaid))}
-  {@const owned = session.note !== null && !folded}
+  <!-- A team's running lead says the step its run is on, with the team at
+       the line's end and marked where an approval waits for the user, unless
+       it or a folded session of its asks, or it has a note unread, something
+       unheard or waits on a limit. -->
+  {@const run = leadRunOf(session)}
+  {@const on = run === null ? null : stepNow(run)}
+  {@const step =
+    run === null ||
+    on === null ||
+    isAsking(session) ||
+    (session.unread && session.note !== null) ||
+    news.length > 0 ||
+    resumes !== null ||
+    (folded && kids.some(isAsking))
+      ? null
+      : rowStep(run, on)}
+  {@const due = step !== null && run !== null && waitingOnYou(run) !== null}
+  {@const owned = step === null && session.note !== null && !folded}
   <!-- What plugins mark the session with, quietly on its second line
        before what stands at its end. -->
   {@const marks = marksOf(session.token)}
+  {#if session.team !== null && switches.agents}<RunFollow sessionKey={session.key} />{/if}
   <div
     class="session"
     class:on={sessions.active === session.key}
@@ -2028,7 +2057,7 @@
   >
     <button
       class="row line"
-      class:two={line !== null || marks.length > 0}
+      class:two={step !== null || line !== null || marks.length > 0}
       tabindex="-1"
       onclick={(e) =>
         choose(byChat !== null && (e.target as Element).closest(".chat-tag") !== null ? byChat.key : session.key)}
@@ -2061,9 +2090,13 @@
         {/if}
         <span class="when" data-testid="session-when">{since(activeShown(session, now), now)}</span>
       </span>
-      {#if line !== null || marks.length > 0}
+      {#if step !== null || line !== null || marks.length > 0}
         <span class="second">
-          {#if line === null}
+          {#if step !== null}
+            <span class="note run-step" class:asking={due} data-testid="session-step"
+              >{due ? "Waits for you" : step.name}{#if !due && step.approvals !== null}{" · "}<Icon name="shield" size={11} />{` ${step.approvals}`}{/if}</span
+            >
+          {:else if line === null}
             <span class="note"></span>
           {:else}
           <span
@@ -2113,7 +2146,9 @@
               ><span class="news-words">{" not heard yet"}</span></span
             >
           {/if}
-          {#if folded}
+          {#if step !== null && !folded}
+            <span class="meta" data-testid="session-team">{session.team}</span>
+          {:else if folded}
             <!-- Folded, each session it started is a dot where the model
                  stands otherwise. -->
             <span class="meta" data-testid="started-dots">
@@ -2317,6 +2352,8 @@
      rows; their own × stops them. -->
 {#snippet rail(parent: Session)}
   {@const kids = childrenOf(parent)}
+  {@const run = leadRunOf(parent)}
+  {@const runStep = run === null ? null : stepNow(run)}
   {@const news = unheard(parent)}
   {#if kids.length > 0 && !isCollapsed(parent)}
     <div class="kids" class:after-subs={subGroups.has(parent.key)} data-testid="started-rail">
@@ -2327,6 +2364,10 @@
              rows apart. -->
         {@const role = placeTextOf(kid.key)?.short ?? null}
         {@const kidStays = holdWords(kid)}
+        {@const does =
+          run === null || runStep === null
+            ? null
+            : memberWords(run, runStep, kid.token, isLive(kid) && kid.working)}
         <div
           class="session kid"
           class:first={index === 0}
@@ -2369,7 +2410,7 @@
               {#if kid.project !== parent.project}<span class="where" data-testid="started-where"
                   >{projectLabel(kid.project)}</span
                 >{/if}
-              {#if !isAsking(kid) && role === null && (kid.runsOn ?? kid.model) !== null}
+              {#if !isAsking(kid) && role === null && does === null && (kid.runsOn ?? kid.model) !== null}
                 <span class="model" data-testid="started-model">{sessionModelName(kid)}</span>
               {/if}
               {#if news.includes(kid)}
@@ -2390,6 +2431,8 @@
                 title="Goes on by itself when the usage limit resets"
                 data-testid="started-resumes">{resumesWords(kid)}</span
               >
+            {:else if does !== null}
+              <span class="model role" data-testid="started-doing">{does}</span>
             {:else if role !== null}
               <span class="model role" data-testid="started-role">{role}</span>
             {/if}
@@ -4752,5 +4795,10 @@
   .label,
   .note {
     unicode-bidi: isolate;
+  }
+
+  .run-step :global(svg) {
+    display: inline-block;
+    vertical-align: -2px;
   }
 </style>
