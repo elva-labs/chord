@@ -2906,6 +2906,8 @@ export interface AccountOverview {
   projects: AccountSyncedProject[];
   /** The sessions of the user's other machines in projects that sync. */
   elsewhere: ElsewhereSession[];
+  /** This machine's sessions that went on on another machine. */
+  movedAway?: MovedAway[];
   /** The account's Sessions storage usage, once read. */
   storage?: AccountStorage | null;
   switches: { look: boolean; agentsAndPreferences: boolean; sessions: boolean };
@@ -2915,6 +2917,29 @@ export interface AccountOverview {
   /** The address of the account's own pages, ending in a slash: its
       terms and privacy page are under it. */
   pages: string;
+}
+
+/** How far the core has gone acting on a session that went on on another
+    machine: a turn of it still runs here, its checkout is being kept, the
+    newer work is being laid in, or it is done. */
+export type MoveStage = "turn" | "keeping" | "laying" | "done";
+
+/** A session of this machine that went on on another machine. */
+export interface MovedAway {
+  token: string;
+  machineId: string;
+  /** The machine's name, when the machines were listed. */
+  machine: string | null;
+  /** When it went on there, in milliseconds. */
+  at: number;
+  stage: MoveStage;
+  /** The branch this checkout's own work was kept on. */
+  kept: string | null;
+  /** The newer work was laid into this checkout. */
+  laid: boolean;
+  /** Taking the newer work is offered, and why in plain words. */
+  offer: boolean;
+  why: string | null;
 }
 
 /** The overview of a machine in no account. */
@@ -3718,6 +3743,10 @@ export interface Core {
   /** Lets go of the run of the session `token` whose claim could not be
       read, keeping the conversation and the work as they are. */
   accountContinueForget(token: string): Promise<void>;
+  /** Takes the newer work of this machine's session `token`, which went
+      on on another machine, into its checkout, keeping what it holds
+      first. */
+  accountTakeNewerWork(token: string): Promise<MovedAway>;
   /** Every run of continuing that waits on the user, whatever the account
       says of its session now. */
   accountContinueWaiting(): Promise<ContinueWaitingRun[]>;
@@ -4418,6 +4447,7 @@ const tauriCore: Core = {
   accountContinueClaim: (token) => invoke<ContinueOutcome>("account_continue_claim", { token }),
   accountContinueUndo: (token) => invoke<ContinueUndone>("account_continue_undo", { token }),
   accountContinueForget: (token) => invoke<void>("account_continue_forget", { token }),
+  accountTakeNewerWork: (token) => invoke<MovedAway>("account_take_newer_work", { token }),
   accountContinueWaiting: () => invoke<ContinueWaitingRun[]>("account_continue_waiting"),
   accountProjectSync: (identity, name, on) =>
     invoke<AccountOverview>("account_project_sync", { identity, name, on }),
@@ -5014,6 +5044,9 @@ const detachedCore: Core = {
     throw new Error("no core");
   },
   async accountContinueForget() {
+    throw new Error("no core");
+  },
+  async accountTakeNewerWork() {
     throw new Error("no core");
   },
   async accountContinueWaiting() {

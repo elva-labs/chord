@@ -3639,6 +3639,15 @@ export function close(key: string, keepShells = false, pruned = false) {
   if (!keepShells) void closeShells(key);
 }
 
+/** Moves the row `key` to `at` among the rows, as a row that takes the
+    place of a closed one stands where that one stood. */
+export function placeAt(key: string, at: number) {
+  const from = sessions.all.findIndex((session) => session.key === key);
+  if (from < 0) return;
+  const [row] = sessions.all.splice(from, 1);
+  sessions.all.splice(Math.min(Math.max(at, 0), sessions.all.length), 0, row);
+}
+
 export function closeProject(project: string) {
   for (const session of forProject(project)) close(session.key);
 }

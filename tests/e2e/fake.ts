@@ -3082,6 +3082,25 @@ export async function installFakeCore(
           accountCalls.push(["continueForget", token]);
           setContinueWaiting(continueWaiting().filter((one) => one.token !== token));
         },
+        // Taking the newer work of a session that went on elsewhere
+        // answers `__takeNewerWork` for its token, or fails with
+        // `__takeNewerWorkFails`; the overview then lists the answer.
+        accountTakeNewerWork: async (token: string) => {
+          accountCalls.push(["takeNewerWork", token]);
+          const w = window as unknown as {
+            __takeNewerWork?: Record<string, Record<string, unknown>>;
+            __takeNewerWorkFails?: string | null;
+          };
+          if (w.__takeNewerWorkFails) throw new Error(w.__takeNewerWorkFails);
+          const taken = w.__takeNewerWork?.[token];
+          if (!taken) throw new Error("That session did not go on on another machine");
+          const moved = (heldAccount.overview.movedAway ?? []) as Array<{ token: string }>;
+          heldAccount.set({
+            ...heldAccount.overview,
+            movedAway: moved.map((one) => (one.token === token ? taken : one)),
+          });
+          return taken;
+        },
         accountContinueWaiting: async () => {
           return continueWaiting();
         },

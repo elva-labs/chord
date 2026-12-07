@@ -174,6 +174,9 @@ vi.mock("$lib/core", () => ({
     accountContinueForget: async () => {
       throw new Error("Nothing waits on that session's home");
     },
+    accountTakeNewerWork: async () => {
+      throw new Error("That session did not go on on another machine");
+    },
     accountContinueWaiting: async () => [],
     goingOn: async (options: { session: string }) => {
       if (!(options.session in takenUp)) throw new Error("not judged here");

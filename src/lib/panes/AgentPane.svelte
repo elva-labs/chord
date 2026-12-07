@@ -60,11 +60,16 @@
   import ElsewhereCard from "$lib/components/ElsewhereCard.svelte";
   import MachineTag from "$lib/components/MachineTag.svelte";
   import { closeElsewhereIfMoved, elsewhereName, openElsewhere } from "$lib/elsewhere.svelte";
+  import MovedAwayView from "$lib/components/MovedAwayView.svelte";
+  import { movedAwayOf } from "$lib/movedAway.svelte";
 
   let current = $derived(activeSession());
   /** Another machine's session picked in the sessions pane, shown in the
       conversation's place until a session or project of this machine is. */
   let away = $derived(openElsewhere());
+  /** The session in front went on on another machine: once no run of it
+      goes on here, it reads as it was and does not start here. */
+  let moved = $derived(current === null ? null : movedAwayOf(current.token));
   $effect(() => {
     void sessions.active;
     void workspace.active;
@@ -144,7 +149,7 @@
   // this pane shows, and once a run of it the core may still have is known
   // to be there or not.
   $effect(() => {
-    if (current?.status === "dormant" && linkOf(current.key)?.busy !== true) wake(current.key);
+    if (current?.status === "dormant" && moved === null && linkOf(current.key)?.busy !== true) wake(current.key);
   });
 
   // A conversation that went cold and large while its row ran at rest goes
@@ -299,6 +304,8 @@
 
     {#if away !== null}
       <ElsewhereCard session={away.session} project={away.project} />
+    {:else if current !== null && moved !== null && current.status !== "running" && current.status !== "starting"}
+      {#key current.key}<MovedAwayView session={current} {moved} />{/key}
     {:else if blocked !== null}
       <div class="overlay" data-testid="agent-status">
         <p class="message">{blocked}</p>
