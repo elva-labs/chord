@@ -417,8 +417,8 @@
   }
 
   // Names are cut again as the rows change, once they are drawn, and when
-  // the look, the interface font, the user's stylesheet, the tree's width
-  // or a font that has arrived changes what fits.
+  // the look, the interface or monospace font, the user's stylesheet, the
+  // tree's width or a font that has arrived changes what fits.
   $effect(() => {
     // Unsaved edits give a row its letter's column, taking it from the name.
     for (const row of rows) if (!row.node.dir) unsaved?.(row.node.path);
@@ -429,6 +429,7 @@
   $effect(() => {
     theme.look;
     theme.sans;
+    theme.mono;
     userStyles.on;
     userStyles.css;
     untrack(() => {
