@@ -1949,7 +1949,7 @@ pub const CODEX_HARNESS: Description = Description {
         // hour.
         cold_after_minutes: Some(58),
         started_cold_after_minutes: None,
-        carries: false,
+        carries: true,
     },
     modes: Cow::Borrowed(CODEX_MODES),
 };
@@ -2013,6 +2013,10 @@ impl Codex {
 }
 
 impl Harness for Codex {
+    fn carry(&self) -> Option<&dyn crate::carry::Carry> {
+        Some(self)
+    }
+
     fn signed_in(&self, ctx: &AccountCtx<'_>) -> Option<bool> {
         codex_signed_in(ctx.home, ctx.vars)
     }

@@ -565,7 +565,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
     asksBeforeStart: true,
     coldAfterMinutes: 58,
     startedColdAfterMinutes: null,
-    carries: false,
+    carries: true,
   };
   /** Antigravity CLI, which mints its own conversation's id, which Chord's
       hooks tell it in a terminal, and runs as a conversation over ACP. */

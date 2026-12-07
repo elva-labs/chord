@@ -3741,3 +3741,265 @@ fn real_codex_reads_back_a_thread_kept_the_older_way() {
     );
     assert!(!history.cut);
 }
+
+/// A placed thread is taken in by asking an app-server of its own, under
+/// the account's home, to read it without its turns.
+#[test]
+fn a_placed_thread_is_read_in_by_an_app_server_under_the_account_s_home() {
+    use crate::carry::CarryCtx;
+    use crate::codex_place::Register;
+    let dir = Arc::new(Scratch::new("codex-place-read"));
+    crate::executable::write(dir.join("codex"), STAND_IN).unwrap();
+    let scenario = [
+        HISTORY_OPENING.to_string(),
+        r#"expect "method":"thread/read""#.into(),
+        format!(r#"reply {{"id":@ID@,"result":{{"thread":{{"id":"{THREAD}","turns":[]}}}}}}"#),
+        "drain".into(),
+    ]
+    .join("\n");
+    std::fs::write(dir.join("scenario"), scenario).unwrap();
+    let vars = HashMap::from([
+        (
+            "PATH".to_string(),
+            format!("{}:/usr/bin:/bin", dir.display()),
+        ),
+        (
+            "FAKE_CODEX_SCENARIO".to_string(),
+            dir.join("scenario").to_string_lossy().to_string(),
+        ),
+    ]);
+    let home = dir.join("codex-home");
+    std::fs::create_dir_all(&home).unwrap();
+    let state = Scratch::new("codex-place-read-state");
+    let ctx = CarryCtx {
+        account_dir: &home,
+        state_dir: &state,
+        vars: &vars,
+    };
+    crate::codex_place::AppServer
+        .register(&ctx, THREAD, &dir)
+        .unwrap();
+    let asked: Vec<Value> = read_stdin(&dir);
+    let methods: Vec<&str> = asked.iter().filter_map(|l| l["method"].as_str()).collect();
+    assert_eq!(methods, ["initialize", "initialized", "thread/read"]);
+    assert_eq!(
+        asked[2]["params"],
+        json!({"threadId": THREAD, "includeTurns": false})
+    );
+    let args = std::fs::read_to_string(dir.join("args")).unwrap();
+    assert_eq!(
+        args.lines().collect::<Vec<_>>(),
+        ["app-server", "-c", "features.plugins=false"]
+    );
+    let env = std::fs::read_to_string(dir.join("env")).unwrap();
+    assert!(
+        env.lines()
+            .any(|line| line == format!("CODEX_HOME={}", home.display())),
+        "{env}"
+    );
+}
+
+/// A thread run by the real `codex app-server` on PATH under one home,
+/// against the stand-in for the model, carried to a second home with
+/// another project folder, taken in there by Codex's own read, resumed in
+/// the new folder for another turn and read back whole; and a placing in a
+/// third home undone, leaving Codex nothing of it. Run by hand:
+/// `cargo test -p chord-core real_codex_carries -- --ignored --nocapture`.
+#[test]
+#[ignore = "runs the real codex app-server on PATH"]
+fn real_codex_carries_a_thread_to_another_home_and_resumes_it_there() {
+    use crate::carry::{Carried, CarriedFile, Carry, CarryCtx, Origin, Platform, Target};
+    use std::io::{BufRead, BufReader, Write};
+    let port = model::serve();
+    let base = Arc::new(Scratch::new("real-codex-carry"));
+    let config = format!(
+        "model = \"mock-1\"\nmodel_provider = \"mock\"\n\n[model_providers.mock]\nname = \"mock\"\nbase_url = \"http://127.0.0.1:{port}/v1\"\nwire_api = \"responses\"\n"
+    );
+    let machine = |name: &str| {
+        let home = base.join(format!("{name}-home"));
+        let work = base.join(format!("{name}-work"));
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::write(home.join("config.toml"), &config).unwrap();
+        (home, dunce::canonicalize(&work).unwrap())
+    };
+    let environment = crate::env::environment();
+    let codex = crate::env::find_on_path(&environment.vars, "codex").expect("codex on PATH");
+    // Turns on a thread through an app-server of its own, started or
+    // resumed in `work`; answers the thread's id.
+    let run = |home: &Path, work: &Path, resume: Option<&str>, texts: &[&str]| -> String {
+        let mut child = crate::adapter::process(&codex, &environment.vars)
+            .args(["app-server", "-c", "features.plugins=false"])
+            .env("CODEX_HOME", home)
+            .current_dir(work)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        let mut stdout = BufReader::new(child.stdout.take().unwrap());
+        let mut ask = |id: i64, method: &str, params: Value, until: Option<&str>| -> Value {
+            writeln!(
+                stdin,
+                "{}",
+                json!({ "id": id, "method": method, "params": params })
+            )
+            .unwrap();
+            let mut answer = Value::Null;
+            loop {
+                let mut line = String::new();
+                assert!(stdout.read_line(&mut line).unwrap() > 0, "codex ended");
+                let value: Value = serde_json::from_str(&line).unwrap_or_default();
+                if value["id"] == id && value.get("method").is_none() {
+                    assert!(value.get("error").is_none(), "{method}: {value}");
+                    answer = value;
+                    if until.is_none() {
+                        return answer;
+                    }
+                } else if until.is_some_and(|method| value["method"] == method) {
+                    return answer;
+                }
+            }
+        };
+        ask(
+            1,
+            "initialize",
+            json!({ "clientInfo": { "name": "carry", "title": "carry", "version": "0" }, "capabilities": { "experimentalApi": false } }),
+            None,
+        );
+        let opened = match resume {
+            Some(thread) => ask(
+                2,
+                "thread/resume",
+                json!({ "threadId": thread, "cwd": work.to_string_lossy(), "approvalPolicy": "never", "sandbox": "danger-full-access" }),
+                None,
+            ),
+            None => ask(
+                2,
+                "thread/start",
+                json!({ "cwd": work.to_string_lossy(), "approvalPolicy": "never", "sandbox": "danger-full-access" }),
+                None,
+            ),
+        };
+        let thread = opened["result"]["thread"]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert_eq!(opened["result"]["cwd"], json!(work.to_string_lossy()));
+        for (at, text) in texts.iter().enumerate() {
+            ask(
+                3 + at as i64,
+                "turn/start",
+                json!({ "threadId": thread, "clientUserMessageId": format!("m-{text}"), "input": [{ "type": "text", "text": text, "text_elements": [] }] }),
+                Some("turn/completed"),
+            );
+        }
+        drop(ask);
+        drop(stdin);
+        let _ = child.wait();
+        thread
+    };
+
+    let (a_home, a_work) = machine("a");
+    let thread = run(&a_home, &a_work, None, &["PONG"]);
+    let state = Scratch::new("real-codex-carry-state");
+    fn ctx<'a>(home: &'a Path, state: &'a Path, vars: &'a HashMap<String, String>) -> CarryCtx<'a> {
+        CarryCtx {
+            account_dir: home,
+            state_dir: state,
+            vars,
+        }
+    }
+    let a = ctx(&a_home, &state, &environment.vars);
+    let version = Carry::version(&crate::adapter::Codex, &a).unwrap();
+    println!("codex {version}");
+    let conversation = crate::adapter::Codex
+        .conversation(&a, &thread, &a_work)
+        .unwrap();
+    let taken = crate::adapter::Codex.take_out(&a, &conversation).unwrap();
+    let carried = Carried {
+        conversation,
+        version: version.clone(),
+        files: taken
+            .entries
+            .iter()
+            .map(|entry| CarriedFile {
+                path: entry.path.clone(),
+                bytes: std::fs::read(entry.path.join_under(&taken.root)).unwrap(),
+            })
+            .collect(),
+    };
+    let from = Origin {
+        project_root: a_work.to_string_lossy().into(),
+        folder: a_work.to_string_lossy().into(),
+        home: "/nowhere-a".into(),
+        platform: Platform::current(),
+    };
+
+    let (b_home, b_work) = machine("b");
+    // Codex here has a thread of its own already, so it scans for no
+    // rollouts on starting.
+    run(&b_home, &b_work, None, &[]);
+    let b = ctx(&b_home, &state, &environment.vars);
+    let to = Target {
+        project_root: b_work.clone(),
+        folder: b_work.clone(),
+        home: PathBuf::from("/nowhere-b"),
+        platform: Platform::current(),
+    };
+    assert_eq!(
+        crate::adapter::Codex.can_place(
+            &version,
+            &Carry::version(&crate::adapter::Codex, &b).unwrap()
+        ),
+        crate::carry::CanPlace::Yes
+    );
+    let placed = crate::adapter::Codex
+        .place(&b, &carried, &from, &to, &mut |_| Ok(()))
+        .unwrap();
+    assert_eq!(placed.session, thread);
+    let listed = crate::codex::list(&b_home, &b_work);
+    assert!(
+        listed.iter().any(|t| t.id == thread),
+        "not listed in the new folder"
+    );
+    b.discard_receipt(&placed).unwrap();
+    run(&b_home, &b_work, Some(&thread), &["RUN printf 'hi\\n'"]);
+    let history = crate::codex_history::read_within(
+        &environment.vars,
+        Some(&b_home),
+        &b_work,
+        None,
+        &thread,
+        Duration::from_secs(60),
+    )
+    .unwrap();
+    let messages: Vec<String> = history
+        .items
+        .iter()
+        .map(|said| serde_json::to_value(&said.event).unwrap())
+        .filter(|e| e["type"] == "message")
+        .map(|e| e["text"].as_str().unwrap().to_string())
+        .collect();
+    println!("read back on b: {messages:?}");
+    assert_eq!(messages.last().unwrap(), "RUN printf 'hi\\n'");
+    assert!(messages.iter().any(|m| m == "PONG"), "{messages:?}");
+
+    let (c_home, c_work) = machine("c");
+    run(&c_home, &c_work, None, &[]);
+    let c = ctx(&c_home, &state, &environment.vars);
+    let to_c = Target {
+        project_root: c_work.clone(),
+        folder: c_work.clone(),
+        home: PathBuf::from("/nowhere-c"),
+        platform: Platform::current(),
+    };
+    let placed = crate::adapter::Codex
+        .place(&c, &carried, &from, &to_c, &mut |_| Ok(()))
+        .unwrap();
+    assert!(crate::codex::rollout_path(&c_home, &thread).is_some());
+    crate::adapter::Codex.unplace(&c, &placed.receipt).unwrap();
+    assert!(crate::codex::rollout_path(&c_home, &thread).is_none());
+    assert!(crate::codex::thread_missing(&c_home, &thread));
+}

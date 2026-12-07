@@ -67,7 +67,7 @@ const WINDOWS: &[&str] = &["primary", "secondary"];
 const WINDOW_KEYS: &[&str] = &["usedPercent", "windowDurationMins", "resetsAt"];
 
 /// The oldest Codex whose app-server this driver has been run against.
-const OLDEST: (u64, u64, u64) = (0, 168, 0);
+pub(crate) const OLDEST: (u64, u64, u64) = (0, 168, 0);
 
 /// The start of the id of the workbench's input that starts the turn a
 /// command the agent offered goes on in, which the command's id follows.
