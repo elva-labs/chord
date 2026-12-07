@@ -16,7 +16,8 @@
 //! - that file is of a kind a page loads, by its extension: one with none,
 //!   a key or a config file, is never served;
 //! - the page's folder is not the root of a file system, the top of a disk
-//!   mounted under another included, nor the home directory or
+//!   mounted under another included on macOS and Linux, nor the home
+//!   directory or
 //!   a folder above it, which would put the whole of a user's files in
 //!   reach of a page left there;
 //! - a whole read is at most [`PAGE_FILE_CAP`]; a ranged one, which is how
@@ -51,13 +52,15 @@
 //!   folder above it, or the root of a disk; a script resolves inside the
 //!   page's folder, or beside the page when it may load only those;
 //! - it is of a kind a page loads, or a script in the page's folder;
-//! - it has one name: a hard link may lead to a file anywhere on the disk;
+//! - on macOS and Linux, it has one name: a hard link may lead to a file
+//!   anywhere on the disk;
 //! - the page's folder may be loaded from at all, as above, and the size
 //!   caps hold.
 //!
 //! A file is checked, opened where the page's path leads without waiting
-//! on it, refused unless it is a regular file, and checked again, and is
-//! read only when what was opened is the file the second check allowed.
+//! on it, refused unless it is a regular file, and checked again, and, on
+//! macOS and Linux, is read only when what was opened is the file the
+//! second check allowed.
 //!
 //! Nothing here remembers that the user asked: the app keeps that for the
 //! one drawing, and this module answers whether a file may be loaded
@@ -194,9 +197,9 @@ fn names(file: &str) -> Result<Vec<&str>, String> {
     Ok(names)
 }
 
-/// Whether a folder is the root of a file system: it has no parent, or
-/// another file system than its parent's is mounted there, as a disk under
-/// `/Volumes` or `/mnt` is.
+/// Whether a folder is the root of a file system: it has no parent, or, on
+/// macOS and Linux, another file system than its parent's is mounted
+/// there, as a disk under `/Volumes` or `/mnt` is.
 fn file_system_root(folder: &Path) -> bool {
     let Some(parent) = folder.parent() else {
         return true;
@@ -322,11 +325,11 @@ pub fn read(
 
 /// A file opened at `joined` as written, and where it resolves, when
 /// `check` allows that. The file is checked, opened without waiting on it,
-/// refused unless it is a regular file, and checked again, and is read only
-/// when what was opened is the file the second check allowed, so a folder
-/// swapped for a symlink around the open is found out. With `single`, a
-/// file with more than one name is refused: a hard link may lead to a file
-/// anywhere on the disk.
+/// refused unless it is a regular file, and checked again. On macOS and
+/// Linux it is read only when what was opened is the file the second check
+/// allowed, so a folder swapped for a symlink around the open is found out,
+/// and with `single`, a file with more than one name is refused: a hard
+/// link may lead to a file anywhere on the disk.
 fn opened(
     joined: &Path,
     single: bool,

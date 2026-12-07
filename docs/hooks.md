@@ -469,11 +469,12 @@ project's top, or in no project, loads anyhow only the scripts beside it,
 not those in the folders under it. A file above the
 folder must lie inside the page's project, the top of its git repository
 or the Chord project folder holding it, whichever is nearer the page, and
-never the home folder, a folder above it or the top of a disk, one mounted
-inside another included. A path written to climb out of it is refused
-before anything there is looked for; a symlink that leads out is refused, and so
-is a file with a second name, a hard link. Each file is checked again
-where it is each time it is read. The page's scripts may then run the
+never the home folder, a folder above it or the top of a disk, and on
+macOS and Linux one mounted inside another too. A path written to climb
+out of it is refused before anything there is looked for, and a symlink
+that leads out is refused. Each file is checked again where it is each
+time it is read; on macOS and Linux a file with a second name, a hard
+link, is refused, and a file is read only if it is still the one checked. The page's scripts may then run the
 script files allowed, at the addresses the app serves them at for that
 drawing, and no other, and they can read whatever those scripts hold. What
 the click still cannot load stays on the list with the reason.
