@@ -449,9 +449,62 @@ const RAW_TEXT: [&str; 10] = [
     "plaintext",
 ];
 
-/// An attribute's value as the browser reads it.
+/// An attribute's value as the browser reads it: numeric character
+/// references and the named ones a path may hold decoded. Any other is
+/// left as written, so the name differs from the one the browser asks for
+/// and is never matched.
 fn attribute_value(value: &str) -> String {
-    value.replace("&amp;", "&")
+    let mut out = String::with_capacity(value.len());
+    let mut rest = value;
+    while let Some(at) = rest.find('&') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let decoded = rest[1..]
+            .find(';')
+            .filter(|end| *end <= 10)
+            .and_then(|end| Some((character(&rest[1..1 + end])?, end + 2)));
+        match decoded {
+            Some((c, used)) => {
+                out.push(c);
+                rest = &rest[used..];
+            }
+            None => {
+                out.push('&');
+                rest = &rest[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The character a reference names, between its `&` and `;`.
+fn character(reference: &str) -> Option<char> {
+    if let Some(number) = reference.strip_prefix('#') {
+        let code = match number.strip_prefix(['x', 'X']) {
+            Some(hex) => u32::from_str_radix(hex, 16).ok()?,
+            None => number.parse().ok()?,
+        };
+        return char::from_u32(code).filter(|c| *c != '\0');
+    }
+    Some(match reference {
+        "amp" => '&',
+        "lt" => '<',
+        "gt" => '>',
+        "quot" => '"',
+        "apos" => '\'',
+        "period" => '.',
+        "sol" => '/',
+        "bsol" => '\\',
+        "colon" => ':',
+        "num" => '#',
+        "quest" => '?',
+        "percnt" => '%',
+        "lowbar" => '_',
+        "hyphen" | "dash" => '-',
+        "nbsp" => '\u{a0}',
+        _ => return None,
+    })
 }
 
 /// A tag's attributes from `at`, just past its name, to its `>`: each
@@ -1306,7 +1359,7 @@ mod tests {
 <style>@import "../k.css"; h1 { background: url(../l.png) }</style>
 <script>var s = '<link href="../in-script.css">'; css = "url(../in-script.png)";</script>
 <textarea><img src="../in-textarea.png"></textarea>
-<img src="m.png&amp;n.png">"#;
+<img src="m.png&amp;n.png"><link href="&#46;&#x2E;&sol;o&period;css"><img src="&bogus;p.png">"#;
         assert_eq!(
             named(html),
             [
@@ -1323,6 +1376,8 @@ mod tests {
                 "../l.png",
                 "../k.css",
                 "m.png&n.png",
+                "../o.css",
+                "&bogus;p.png",
             ]
         );
     }
