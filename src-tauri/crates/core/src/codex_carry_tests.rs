@@ -258,6 +258,45 @@ fn the_index_names_the_newest_rollout_when_it_is_under_this_home() {
 }
 
 #[test]
+fn a_thread_codex_resumes_from_a_rollout_older_than_one_carried_is_refused() {
+    let root = home();
+    let state = Scratch::new("codex-carry-state");
+    let vars = HashMap::new();
+    let ctx = ctx(&root, &state, &vars);
+    let day = "sessions/2026/12/01";
+    let later_revision = "019a3333-4444-7555-8666-777788889999";
+    write(
+        &root,
+        &format!("{day}/{}", name(ID, "10-00-00", None)),
+        &first(ID, "/a/repo", None, "paginated"),
+    );
+    let indexed = format!("{day}/{}", name(ID, "11-00-00", Some(REVISION)));
+    write(
+        &root,
+        &indexed,
+        &first(ID, "/a/repo", Some(ID), "paginated"),
+    );
+    write(
+        &root,
+        &format!("{day}/{}", name(ID, "12-00-00", Some(later_revision))),
+        &first(ID, "/a/repo", Some(ID), "paginated"),
+    );
+    let db = rusqlite::Connection::open(root.join("state_5.sqlite")).unwrap();
+    db.execute_batch("CREATE TABLE threads (id TEXT, rollout_path TEXT)")
+        .unwrap();
+    db.execute(
+        "INSERT INTO threads VALUES (?1, ?2)",
+        [ID, &root.join(&indexed).to_string_lossy()],
+    )
+    .unwrap();
+    drop(db);
+    let refused = Codex
+        .take_out(&ctx, &conversation_of(ID).unwrap())
+        .unwrap_err();
+    assert!(matches!(refused, Error::Failed(_)), "{refused}");
+}
+
+#[test]
 fn placing_is_refused_across_versions_and_formats_chord_cannot_vouch_for() {
     let place = |from: (&str, Option<&str>), here: (&str, Option<&str>)| {
         let version = |(release, format): (&str, Option<&str>)| Version {

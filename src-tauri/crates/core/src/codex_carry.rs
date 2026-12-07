@@ -389,9 +389,23 @@ impl Carry for Codex {
         CanPlace::Yes
     }
 
+    /// Refuses a conversation whose newest rollout, the one Codex resumes,
+    /// is not the newest by name among the thread's rollouts carried: the
+    /// other machine picks the rollout it resumes by name.
     fn take_out(&self, ctx: &CarryCtx, conversation: &Conversation) -> Result<TakenOut, Error> {
         let id = handle(conversation)?;
-        let entries = files(ctx.account_dir, id)?
+        let files = files(ctx.account_dir, id)?;
+        let newest = files
+            .iter()
+            .filter_map(|path| rollout_at(path).filter(|r| r.id == id))
+            .max_by(|a, b| a.order().cmp(&b.order()))
+            .map(|rollout| rollout.name);
+        if newest != files.first().and_then(rollout_at).map(|r| r.name) {
+            return Err(Error::Failed(
+                "Codex resumes this conversation from an older part of it than another it keeps, which Chord cannot carry.".into(),
+            ));
+        }
+        let entries = files
             .into_iter()
             .map(|path| {
                 open_regular_under(ctx.account_dir, &path)?;
