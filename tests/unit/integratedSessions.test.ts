@@ -5507,4 +5507,42 @@ describe("the line a continued session is told", () => {
     send(session.key, "again");
     expect(sentTexts().at(-1)).toBe("MOVED HERE\n\nagain");
   });
+
+  it("goes ahead of the next message again when the conversation goes back on the message that told it after a reload", async () => {
+    const before = await started();
+    keepLine(before.session.token, "MOVED HERE");
+    const carrying = send(before.key, "first")!;
+    fake.startTurn(before.handle, [carrying]);
+    fake.endTurn(before.handle);
+    await settled();
+    expect(lineFor(before.session.token)).toBeNull();
+    // The window reloads while the core goes on running the session.
+    resetSessions();
+    resetIntegrated();
+    rereadLines();
+    stopListening();
+    stopListening = await listenIntegrated();
+    const row = reopened(
+      PROJECT,
+      "integrated-session-1",
+      "claude-code",
+      null,
+      null,
+      null,
+      "integrated",
+      null,
+      true,
+      before.session.token,
+    );
+    expect(await reattach(row.key, before.handle)).toBe("up");
+    const token = byKey(row.key)!.token;
+    expect(token).toBe(before.session.token);
+    expect(lineFor(token)).toBeNull();
+    expect(Object.keys(conversationOf(row.key).messages)).toContain(carrying);
+    fake.emit(before.handle, { type: "rewound", message: carrying, conversation: true, files: [] });
+    await settled();
+    expect(lineFor(token)).toBe("MOVED HERE");
+    send(row.key, "again");
+    expect(sentTexts().at(-1)).toBe("MOVED HERE\n\nagain");
+  });
 });

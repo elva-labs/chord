@@ -470,7 +470,7 @@ function isWork(body: IntegratedEventBody): boolean {
 
 function deliver(key: string, link: Link, body: IntegratedEventBody) {
   if (body.type === "rewound") {
-    wentBack(link, body);
+    wentBack(key, link, body);
     return;
   }
   const before = link.conversation.state;
@@ -1798,7 +1798,6 @@ export function send(
       untold: () => {
         note?.untold?.();
         tellFilesAgain(link, files);
-        if (continued !== null) lineBack(token, id);
       },
     });
   }
@@ -2926,14 +2925,19 @@ function putBackDraft(link: Link) {
 
 /** The session went back: the conversation is cut before the message,
     where the window that asked has not cut it already, and the reports
-    the messages that left carried count as not told again. */
-function wentBack(link: Link, body: Extract<IntegratedEventBody, { type: "rewound" }>) {
+    the messages that left carried count as not told again. A continued
+    session's line that one of them carried waits for the next message,
+    found by the session's token and the message's id, which both outlast
+    a restart. */
+function wentBack(key: string, link: Link, body: Extract<IntegratedEventBody, { type: "rewound" }>) {
   if (!body.conversation) return;
   const asked = link.goingBack?.message.id === body.message ? link.goingBack : null;
   const gone = asked?.gone ?? link.conversation.rewound(body.message, clock());
+  const token = byKey(key)?.token ?? null;
   for (const id of gone) {
     toldBy.get(id)?.();
     toldBy.delete(id);
+    if (token !== null) lineBack(token, id);
   }
 }
 

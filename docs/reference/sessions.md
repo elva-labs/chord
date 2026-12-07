@@ -2164,7 +2164,8 @@ Chord, whatever way the agent's sessions run, so the agent can be told
 what changed. Ahead of the first message you send it goes one line: where
 it moved from, what came with it, and what was left out. The thread shows
 that line quietly under your message. The agent is told once; a message
-that fails, or a rewind past it, gives the line to the next one. You can
+that fails, or a rewind past it, gives the line to the next one, after a
+restart of Chord as well. You can
 reopen the session in a terminal afterwards; the line then waits for the
 first message sent to it in Chord.
 
