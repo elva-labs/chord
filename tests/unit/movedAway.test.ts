@@ -3,6 +3,7 @@ import { chordAccount } from "$lib/chordAccount.svelte";
 import type { MovedAway } from "$lib/core";
 import { clock } from "$lib/elsewhere.svelte";
 import {
+  heldAway,
   movedAway,
   movedAwayOf,
   movedComposer,
@@ -23,6 +24,7 @@ function moved(fields: Partial<MovedAway> = {}): MovedAway {
     stage: "done",
     kept: null,
     laid: false,
+    laidThere: false,
     offer: false,
     why: null,
     ...fields,
@@ -71,7 +73,8 @@ describe("a session that went on on another machine", () => {
       "Later work kept on a branch",
     );
     expect(movedNote(moved({ offer: true, kept: "chord/kept/x" }))).toBe("Newer work to take");
-    expect(movedNote(moved({ laid: true }))).toBe("Newer work is here");
+    expect(movedNote(moved({ laid: true, laidThere: true }))).toBe("Newer work is here");
+    expect(movedNote(moved({ laid: true }))).toBe("Matches Studio MacBook");
     expect(movedNote(moved())).toBe("Continued on Studio MacBook");
   });
 
@@ -80,15 +83,32 @@ describe("a session that went on on another machine", () => {
       stripTip(
         moved({
           laid: true,
+          laidThere: true,
           kept: "chord/kept/storage-meter-mac-mini-20261207-1412",
         }),
       ),
     ).toBe(
       "Newer work is here. No other session used this checkout. Local work is kept on chord/kept/storage-meter-mac-mini-20261207-1412.",
     );
+    // What was laid is what the other machine took, not newer work.
+    expect(stripTip(moved({ laid: true, kept: "chord/kept/x" }))).toBe(
+      "This checkout matches what Studio MacBook took. Local work is kept on chord/kept/x.",
+    );
     const why = "Another session here used this checkout since, so its files stay as they are.";
     expect(stripTip(moved({ offer: true, why }))).toBe(why);
     expect(stripTip(moved())).toBe("Nothing here was newer than what went there.");
+  });
+});
+
+describe("what of it here takes input", () => {
+  it("nothing once no turn of it runs here, all while one does", () => {
+    chordAccount.overview.movedAway = [moved({ stage: "turn" })];
+    expect(heldAway("t1")).toBe(false);
+    chordAccount.overview.movedAway = [moved({ stage: "keeping" })];
+    expect(heldAway("t1")).toBe(true);
+    chordAccount.overview.movedAway = [moved()];
+    expect(heldAway("t1")).toBe(true);
+    expect(heldAway("t2")).toBe(false);
   });
 });
 

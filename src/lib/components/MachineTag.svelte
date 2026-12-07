@@ -1,12 +1,13 @@
 <script lang="ts">
   /**
    * The name of one of the user's machines as a small tag: beside a row
-   * of another machine's session and beside its name in the header.
+   * of another machine's session and beside its name in the header. Dashed
+   * for a session of this machine that went on on that one.
    */
-  let { name, testid }: { name: string; testid?: string } = $props();
+  let { name, testid, moved = false }: { name: string; testid?: string; moved?: boolean } = $props();
 </script>
 
-<span class="machine-tag" data-testid={testid}>{name}</span>
+<span class="machine-tag" class:moved data-testid={testid}>{name}</span>
 
 <style>
   .machine-tag {
@@ -21,5 +22,8 @@
     letter-spacing: var(--label-track-fine);
     white-space: nowrap;
     color: var(--ink-3);
+  }
+  .machine-tag.moved {
+    border-style: dashed;
   }
 </style>

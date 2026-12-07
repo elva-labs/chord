@@ -7,7 +7,7 @@
  * could take as a command or as an answer to what it asks.
  */
 
-import { movedAwayOf } from "$lib/movedAway.svelte";
+import { heldAway } from "$lib/movedAway.svelte";
 import { core, type PluginSendEvent, type PluginSentOutcome, type PluginStartEvent, type PluginStateEvent } from "$lib/core";
 import { accountToStart, dirsOf } from "$lib/accounts.svelte";
 import { agentByKey, agentByTitle, loadInstalled, type Agent } from "$lib/agents.svelte";
@@ -253,11 +253,12 @@ async function deliver(event: PluginSendEvent): Promise<PluginSentOutcome> {
   const typed = integrated ? event.text : line;
   if (OVER.has(row.status)) return "gone";
   if (reopeningRow(row.key)) return "refused";
+  // It went on on another machine: once no turn of it runs here, it takes
+  // nothing here, at rest or still up.
+  if (heldAway(row.token)) return "refused";
 
   if (row.status === "dormant") {
     if (row.id === null) return "gone";
-    // It went on on another machine: it does not start here.
-    if (movedAwayOf(row.token) !== null) return "refused";
     if (row.startIn !== null && !(await treeStands(row.project, row.startIn))) return "gone";
     const now = byKey(row.key);
     if (now === null || now.status !== "dormant") return "refused";

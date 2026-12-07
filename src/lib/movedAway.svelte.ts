@@ -28,6 +28,13 @@ export function movedAwayOf(token: string): MovedAway | null {
   return (chordAccount.overview.movedAway ?? []).find((one) => one.token === token) ?? null;
 }
 
+/** Whether the session `token` went on on another machine and no turn of
+    it runs here any more: nothing of it here takes input. */
+export function heldAway(token: string): boolean {
+  const one = movedAwayOf(token);
+  return one !== null && one.stage !== "turn";
+}
+
 /** The machine it went on on, by name when the machines were listed. */
 export function movedMachine(one: MovedAway): string {
   return one.machine ?? "another machine";
@@ -39,7 +46,7 @@ export function movedNote(one: MovedAway): string {
   if (one.stage !== "done") return "Keeping its work here";
   if (one.offer) return "Newer work to take";
   if (one.kept !== null) return "Later work kept on a branch";
-  if (one.laid) return "Newer work is here";
+  if (one.laid) return one.laidThere ? "Newer work is here" : `Matches ${movedMachine(one)}`;
   return `Continued on ${movedMachine(one)}`;
 }
 
@@ -53,7 +60,8 @@ export function stripTip(one: MovedAway): string {
   const parts: string[] = [];
   if (one.stage === "turn") parts.push("Its turn here finishes first; its result is kept.");
   else if (one.stage !== "done") parts.push("This checkout's work is being kept.");
-  else if (one.laid) parts.push("Newer work is here. No other session used this checkout.");
+  else if (one.laid && one.laidThere) parts.push("Newer work is here. No other session used this checkout.");
+  else if (one.laid) parts.push(`This checkout matches what ${movedMachine(one)} took.`);
   else if (one.offer) parts.push(one.why ?? "The newer work was not taken by itself.");
   else if (one.why !== null) parts.push(one.why);
   else parts.push("Nothing here was newer than what went there.");

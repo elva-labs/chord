@@ -2937,6 +2937,9 @@ export interface MovedAway {
   kept: string | null;
   /** The newer work was laid into this checkout. */
   laid: boolean;
+  /** What was laid is work the new home published after the move; else it
+      is what that machine took from here. */
+  laidThere: boolean;
   /** Taking the newer work is offered, and why in plain words. */
   offer: boolean;
   why: string | null;

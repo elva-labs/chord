@@ -42,6 +42,7 @@ function moved(token: string, fields: Record<string, unknown> = {}) {
     stage: "done",
     kept: KEPT,
     laid: true,
+    laidThere: true,
     offer: false,
     why: null,
     ...fields,
@@ -118,6 +119,39 @@ test("its row stays with the machine it went on on, and it reads as it was witho
   // Nothing starts behind it here: the one run is the other session's.
   await page.waitForTimeout(500);
   expect(await spawns()).toBe(1);
+});
+
+test("a session still up here takes no keys once it went on elsewhere", async ({ page }) => {
+  await installFakeCore(page, { open: [CHORD], projectIdentities: { [CHORD]: { identity: IDENTITY } } });
+  await page.goto("/");
+  await expect(page.getByTestId("status-bar")).toBeVisible();
+  await page.getByTestId("start-agent").click();
+  await startNew(page);
+  const token = await firstToken(page);
+  const written = () =>
+    page.evaluate(() => ((window as unknown as { __written?: [string, string][] }).__written ?? []).length);
+  // Typing reaches it while it is this machine's.
+  await page.locator(".xterm").first().click();
+  await page.keyboard.type("a");
+  await expect.poll(written).toBeGreaterThan(0);
+  await setOverview(page, {
+    signedIn: true,
+    login: "ada",
+    keys: "held",
+    sync: { state: "running" },
+    lastSynced: Date.now(),
+    projects: [{ id: "p-chord", identity: IDENTITY, name: "chord", sync: true, never: [] }],
+    elsewhere: [there(token)],
+    movedAway: [moved(token)],
+  });
+  await expect(page.getByTestId("moved-away")).toBeVisible();
+  await expect(page.getByTestId("moved-machine")).toHaveText("on Studio MacBook");
+  const before = await written();
+  // The pane keeps the focus it had: keys typed into it reach nothing.
+  await page.keyboard.type("hello");
+  await page.keyboard.press("Enter");
+  await page.waitForTimeout(300);
+  expect(await written()).toBe(before);
 });
 
 test("offers the newer work when it was not taken by itself, and says once it is", async ({ page }) => {
