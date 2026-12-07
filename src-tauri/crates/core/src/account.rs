@@ -149,8 +149,10 @@ pub fn harness_dirs(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::adapter::{CLAUDE_CODE_HARNESS, CLAUDE_CONFIG_VAR, CODEX_HARNESS, CODEX_HOME_VAR};
+    use crate::adapter::{CLAUDE_CONFIG_VAR, CODEX_HOME_VAR};
+    use crate::claude_harness::CLAUDE_CODE_HARNESS;
     use crate::claude_install::{claude_json, claude_jsons};
+    use crate::codex_harness::CODEX_HARNESS;
 
     fn claude_dir(home: &Path, dir: Option<&str>, env: &HashMap<String, String>) -> PathBuf {
         harness_dir(&CLAUDE_CODE_HARNESS, home, dir, env)

@@ -1237,10 +1237,11 @@ pub(crate) fn edit_toml(
 pub(crate) mod tests {
     use super::*;
     use crate::account;
-    use crate::adapter::{CODEX_HARNESS, SERVER_NAME};
+    use crate::adapter::SERVER_NAME;
     use crate::claude_install::{claude_trust, claude_trusts, settings_path};
     #[cfg(unix)]
     use crate::claude_install::{tests::claude_saying, CLAUDE_LOCAL};
+    use crate::codex_harness::CODEX_HARNESS;
     #[cfg(unix)]
     use crate::codex_install::{codex_config_path, CODEX_HOOKS};
     use crate::codex_install::{codex_hooks_path, CODEX_CONFIG, CODEX_SESSION_EVENTS};

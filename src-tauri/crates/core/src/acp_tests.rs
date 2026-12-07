@@ -2,8 +2,8 @@
 //! stand-in cannot easily make: lines too long to read.
 
 use super::*;
-use crate::acp_profiles::ANTIGRAVITY;
 use crate::adapter::NO_START;
+use crate::antigravity_acp::ANTIGRAVITY;
 
 fn launch(env: &HashMap<String, String>) -> Launch<'_> {
     Launch {
@@ -410,7 +410,7 @@ fn a_steered_prompt_answered_with_an_error_gives_its_message_back() {
 
 static ABORTS: Profile = Profile {
     busy: Busy::Aborts,
-    ..crate::acp_profiles::ANTIGRAVITY
+    ..crate::antigravity_acp::ANTIGRAVITY
 };
 
 #[test]
@@ -508,7 +508,7 @@ static LOAD_ONLY: Profile = Profile {
         load: true,
         close: false,
     },
-    ..crate::acp_profiles::ANTIGRAVITY
+    ..crate::antigravity_acp::ANTIGRAVITY
 };
 
 #[test]

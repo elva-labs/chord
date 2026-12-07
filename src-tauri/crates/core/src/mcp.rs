@@ -544,11 +544,16 @@ fn switched_off(
     arguments: &Value,
 ) -> Option<&'static str> {
     let settings = crate::settings::read_from(registry, home);
+    // Claude Code's and Codex's ids, which the start tool still reads as
+    // the harness, name no agent.
     let named_agent = || {
         arguments
             .get("agent")
             .and_then(Value::as_str)
-            .is_some_and(|agent| !matches!(agent.trim(), "" | "claude-code" | "codex"))
+            .map(str::trim)
+            .is_some_and(|agent| {
+                !["", crate::claude_harness::ID, crate::codex_harness::ID].contains(&agent)
+            })
     };
     match name {
         "note" | "notes" if !settings.notes_on => {
@@ -6083,7 +6088,7 @@ mod tests {
         let registry = crate::adapter::Registry::default();
         let mut harnesses = registry.harnesses();
         harnesses.push(crate::adapter::Description {
-            caps: crate::adapter::CODEX_HARNESS.caps,
+            caps: crate::codex_harness::CODEX_HARNESS.caps,
             ..crate::adapter::MADE_UP_HARNESS
         });
         let schema = harness_schema(&harnesses);

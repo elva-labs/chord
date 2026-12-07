@@ -16,7 +16,8 @@ use std::sync::Mutex;
 use serde_json::{json, Map, Value};
 
 use crate::account::{self, expand, launch_dir, Dirs};
-use crate::adapter::{CLAUDE_CODE_HARNESS, CLAUDE_CONFIG_VAR, SERVER_NAME};
+use crate::adapter::{CLAUDE_CONFIG_VAR, SERVER_NAME};
+use crate::claude_harness::CLAUDE_CODE_HARNESS;
 use crate::hook::{
     activity_command, add_entry, command, daemon_path, has_command, hears_commands, hears_stop_in,
     read_for_writing, read_settings, remove_command, remove_entries, reports_command,

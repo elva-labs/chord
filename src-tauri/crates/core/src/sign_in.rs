@@ -467,7 +467,7 @@ impl LastLine {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use crate::adapter::CODEX_HARNESS;
+    use crate::codex_harness::CODEX_HARNESS;
     use crate::scratch::Scratch;
 
     /// A harness whose binary is a script the test writes, signing in by
@@ -833,8 +833,9 @@ mod tests {
 
     #[test]
     fn the_harnesses_sign_in_with_their_own_commands() {
-        use crate::adapter::{CLAUDE_CODE_HARNESS, CODEX_HARNESS};
         use crate::antigravity::ANTIGRAVITY_HARNESS;
+        use crate::claude_harness::CLAUDE_CODE_HARNESS;
+        use crate::codex_harness::CODEX_HARNESS;
         assert_eq!(
             CLAUDE_CODE_HARNESS.sign_in.browser.as_ref(),
             ["auth", "login"]

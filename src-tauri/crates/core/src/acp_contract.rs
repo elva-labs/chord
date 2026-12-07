@@ -38,8 +38,8 @@ use std::time::Duration;
 use jsonschema::ValidatorMap;
 
 use super::*;
-use crate::acp_profiles::{ANTIGRAVITY, ANTIGRAVITY_ACP};
 use crate::adapter::NO_START;
+use crate::antigravity_acp::{ANTIGRAVITY, ANTIGRAVITY_ACP};
 use crate::integrated::Ran;
 
 const SCHEMA: &str = include_str!("../fixtures/acp/schema-v1.json");

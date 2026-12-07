@@ -31,9 +31,10 @@ use serde_json::{json, Map, Value};
 
 use crate::adapter::{
     codex_developer_instructions, prepare_process, process, CODEX_APPROVAL_SETTING, CODEX_APPROVE,
-    CODEX_HARNESS, CODEX_HOME_VAR, CODEX_NO_SUBAGENTS, CODEX_TOOLS, CODEX_TOOL_APPROVAL,
-    CONVERSATION_VIEW, ORCHESTRATOR_ROLE, ROLE_VAR, SESSION_VAR, VIEW_VAR,
+    CODEX_HOME_VAR, CODEX_NO_SUBAGENTS, CODEX_TOOLS, CODEX_TOOL_APPROVAL, CONVERSATION_VIEW,
+    ORCHESTRATOR_ROLE, ROLE_VAR, SESSION_VAR, VIEW_VAR,
 };
+use crate::codex_harness::CODEX_HARNESS;
 use crate::env::find_on_path;
 use crate::integrated::{
     kept_windows, limits_due, now_seconds, percent, ChangeKind, Choice, CommandState,
@@ -52,7 +53,7 @@ pub static CODEX_APP_SERVER: CodexAppServer = CodexAppServer;
 const CLIENT_NAME: &str = "chord";
 
 /// The agent's id, as a start names it, on the limits it reports.
-pub(crate) const AGENT: &str = "codex";
+pub(crate) const AGENT: &str = crate::codex_harness::ID;
 
 /// The length in minutes of the window a session of work is metered by,
 /// and of the week.
@@ -418,8 +419,13 @@ impl Protocol for CodexAppServer {
 /// `CODEX_HOME` in that environment names, else `.codex` in the user's home.
 fn config_file(home: &Path, config_dir: Option<&Path>, env: &HashMap<String, String>) -> PathBuf {
     let dir = config_dir.map(|dir| dir.to_string_lossy().to_string());
-    crate::account::harness_dir(&crate::adapter::CODEX_HARNESS, home, dir.as_deref(), env)
-        .join("config.toml")
+    crate::account::harness_dir(
+        &crate::codex_harness::CODEX_HARNESS,
+        home,
+        dir.as_deref(),
+        env,
+    )
+    .join("config.toml")
 }
 
 const NOT_LOGGED_IN: &str =

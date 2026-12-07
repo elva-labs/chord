@@ -21,7 +21,7 @@ use serde_json::{json, Value};
 
 use super::contract::{CheckedAcp, Log};
 use super::*;
-use crate::acp_profiles::ANTIGRAVITY_ACP;
+use crate::antigravity_acp::ANTIGRAVITY_ACP;
 use crate::events::testing::{Recorder, Waits};
 use crate::integrated::{
     control, send, start, stop, Control, Deadlines, Launch, Sessions, INTEGRATED_EVENT,
@@ -93,7 +93,7 @@ static ABORTING: Profile = Profile {
         system_prompt_append: None,
         tier: None,
     },
-    ..crate::acp_profiles::ANTIGRAVITY
+    ..crate::antigravity_acp::ANTIGRAVITY
 };
 
 static ABORTING_ACP: Acp = Acp::new(&ABORTING);

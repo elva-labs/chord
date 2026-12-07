@@ -419,7 +419,13 @@ impl<'de> Deserialize<'de> for Account {
 /// The keys of an account in the settings file that the versions before
 /// its `directories` table read, by harness id, and the only ones they
 /// read: Claude Code's and Codex's. No later harness has one.
-const EARLIER_KEYS: [(&str, &str); 2] = [("claude-code", "claude"), ("codex", "codex")];
+const EARLIER_KEYS: [(&str, &str); 2] = [
+    (
+        crate::claude_harness::ID,
+        crate::claude_harness::EARLIER_KEY,
+    ),
+    (crate::codex_harness::ID, crate::codex_harness::EARLIER_KEY),
+];
 
 /// An account as the file or the window gives it, by the rule [`Account`]
 /// describes. Read `strict`, a value that is not an object, a `directories`
