@@ -402,7 +402,7 @@ impl Carry for Codex {
             .map(|rollout| rollout.name);
         if newest != files.first().and_then(rollout_at).map(|r| r.name) {
             return Err(Error::Failed(
-                "Codex resumes this conversation from an older part of it than another it keeps, which Chord cannot carry.".into(),
+                "Codex resumes this conversation from an older part of it than another it keeps, which Chord cannot carry. Fork it in Codex and continue the fork.".into(),
             ));
         }
         let entries = files

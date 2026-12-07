@@ -294,6 +294,10 @@ fn a_thread_codex_resumes_from_a_rollout_older_than_one_carried_is_refused() {
         .take_out(&ctx, &conversation_of(ID).unwrap())
         .unwrap_err();
     assert!(matches!(refused, Error::Failed(_)), "{refused}");
+    assert!(
+        refused.to_string().contains("Fork it in Codex"),
+        "{refused}"
+    );
 }
 
 #[test]
