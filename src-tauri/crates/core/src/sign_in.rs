@@ -901,6 +901,10 @@ mod windows_tests {
         },
         caps: crate::adapter::Caps::NONE,
         modes: Cow::Borrowed(&[]),
+        models: Cow::Borrowed(&[]),
+        efforts: Cow::Borrowed(&[]),
+        model_list_complete: false,
+        model_prefix: Cow::Borrowed(""),
     };
 
     /// `fake-cli.cmd`, whose sign-in waits half a minute and whose status
