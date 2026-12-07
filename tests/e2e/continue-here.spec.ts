@@ -118,10 +118,10 @@ function accountCalls(page: Page): Promise<unknown[][]> {
   return page.evaluate(() => (window as unknown as { __accountCalls: unknown[][] }).__accountCalls);
 }
 
-async function open(page: Page, fake: Fake = {}, one: Record<string, unknown> = session) {
+async function open(page: Page, fake: Fake = {}, one: Record<string, unknown> = session, integrated = ["claude-code"]) {
   await installFakeCore(page, {
     open: [CHORD],
-    settings: { integrated: ["claude-code"] },
+    settings: { integrated },
     projectIdentities: { [CHORD]: { identity: IDENTITY } },
   });
   await page.goto("/");
@@ -316,6 +316,25 @@ test("continued, the row becomes a session here and the agent is told what came"
   await expect(said.getByTestId("workbench-continued")).toHaveText(/^\s*Told Claude\s*$/);
   const box = await said.getByTestId("workbench-continued").boundingBox();
   expect(box?.width ?? 0).toBeGreaterThan(40);
+});
+
+test("continued under an agent whose sessions run in a terminal, it opens as a conversation and tells the line", async ({ page }) => {
+  await open(page, { __continueOutcome: { "away-1": continued } }, session, []);
+  await page.getByTestId("elsewhere-card").getByTestId("continue-here").click();
+  await expect(page.locator("[data-testid='session-row']").filter({ hasText: "Storage meter" })).toHaveCount(1);
+
+  const field = page.locator("[data-testid='composer-input']:visible");
+  await field.fill("Go on with the meter.");
+  await field.press("Enter");
+  const sent = () =>
+    page.evaluate(
+      () =>
+        (window as unknown as { __integrated: { calls: { method: string; text?: string }[] } }).__integrated.calls
+          .filter((call) => call.method === "send")
+          .at(-1)?.text ?? "",
+    );
+  await expect.poll(sent).toMatch(/^From Chord, not the user: this session continued on Studio MacBook, moved from Mac mini\./);
+  expect((await sent()).endsWith("\n\nGo on with the meter.")).toBe(true);
 });
 
 test("unsure, Claim tries again and continues", async ({ page }) => {

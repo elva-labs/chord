@@ -28,7 +28,9 @@ import {
 import { chordAccount } from "$lib/chordAccount.svelte";
 import type { ElsewhereSession } from "$lib/core";
 import { lineFor, rereadLines } from "$lib/continuedLines";
-import { reset as resetSessions } from "$lib/sessions.svelte";
+import { harnesses } from "$lib/harness.svelte";
+import { resetSessionKinds } from "$lib/sessionKind.svelte";
+import { reopenOtherWay, reset as resetSessions } from "$lib/sessions.svelte";
 
 vi.mock("$lib/persist", () => ({ persist: () => {} }));
 const told = vi.hoisted(() => [] as { title: string; body: string }[]);
@@ -392,6 +394,44 @@ describe("a run of continuing", () => {
     await flush();
     fake.runs[1].answer.resolve(continued({ harnessAccount: "work" }));
     expect((await again)?.account).toBe("work");
+  });
+
+  it("opens in the conversation view for an agent whose sessions run in a terminal, and keeps the line across a reopen", async () => {
+    harnesses.integrable = ["claude-code"];
+    resetSessionKinds();
+    try {
+      await shown({ harness: "claude-code" });
+      const going = continueHere("t1", PROJECT, null);
+      fake.listens[0].resolve(() => {});
+      await flush();
+      fake.runs[0].answer.resolve(continued({ harness: "claude-code" }));
+      const session = (await going)!;
+      expect(session.kind).toBe("integrated");
+      expect(session.ownWay).toBe(true);
+
+      // Reopened in a terminal before any message, the line waits for the
+      // conversation view, and goes with its first message there.
+      session.status = "dormant";
+      expect(await reopenOtherWay(session.key)).toBe(true);
+      expect(session.kind).toBe("terminal");
+      expect(session.token).toBe("t1");
+      expect(lineFor("t1")).toContain("moved from Mac mini");
+      session.status = "dormant";
+      expect(await reopenOtherWay(session.key)).toBe(true);
+      expect(session.kind).toBe("integrated");
+      expect(lineFor("t1")).toContain("moved from Mac mini");
+    } finally {
+      harnesses.integrable = [];
+    }
+  });
+
+  it("opens in a terminal for an agent Chord cannot drive in messages", async () => {
+    await shown();
+    const going = continueHere("t1", PROJECT, null);
+    fake.listens[0].resolve(() => {});
+    await flush();
+    fake.runs[0].answer.resolve(continued());
+    expect((await going)?.kind).toBe("terminal");
   });
 
   it("keeps the line to tell across a restart", async () => {

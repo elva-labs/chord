@@ -44,6 +44,7 @@ import { agoWords, carriedAt, clock, closeElsewhere, showElsewhere } from "$lib/
 import { harnessName } from "$lib/harness.svelte";
 import { CONTINUED_HEAD } from "$lib/instructions";
 import { tell } from "$lib/notify.svelte";
+import { canIntegrate } from "$lib/sessionKind.svelte";
 import { create, keepTokenFor, named, type Session } from "$lib/sessions.svelte";
 import { workspace } from "$lib/workspace.svelte";
 
@@ -316,7 +317,12 @@ function atOf(run: ContinueWaiting): { backOn: string | null; into: ContinueDest
 
 /** Resumes the conversation placed here in the folder answered, under the
     session's own token and name, with the line of what came waiting to
-    go ahead of the first message the user sends it. */
+    go ahead of the first message the user sends it. It opens in the
+    conversation view whatever way its agent's sessions run, since that
+    view is what carries the line; the user can reopen it in a terminal
+    from there, and the line waits for the next message sent in the
+    conversation view. An agent Chord cannot drive in messages opens in a
+    terminal, which carries no line. */
 function resume(project: string, title: string | null, continued: Continued): Session {
   keepTokenFor(continued.placed.session, continued.token, project);
   keepLine(continued.token, toldLine(continued, chordAccount.overview.machineName));
@@ -330,6 +336,8 @@ function resume(project: string, title: string | null, continued: Continued): Se
     null,
     null,
     continued.harnessAccount,
+    undefined,
+    canIntegrate(continued.harness) ? "integrated" : undefined,
   );
   if (title !== null && title.trim() !== "") named(session.key, title.trim());
   return session;
