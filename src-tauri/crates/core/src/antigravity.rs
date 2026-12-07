@@ -141,8 +141,11 @@ pub enum ToolPermission {
     RequestReview,
 }
 
+/// How long `agy --version` has to answer when a start does not say.
+const VERSION_WITHIN: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// What a start gives Antigravity CLI alone.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct AntigravityStart {
     /// A terminal session's file of what its `SessionStart` hook prints,
     /// which gives the model a workflow's instructions with the first
@@ -153,12 +156,27 @@ pub struct AntigravityStart {
     pub trusted: bool,
     /// The user's `toolPermission`.
     pub permission: ToolPermission,
+    /// How long `agy --version` has to answer where a start asks it the
+    /// version. A version not given in time is taken as unknown.
+    pub version_within: std::time::Duration,
+}
+
+impl Default for AntigravityStart {
+    fn default() -> Self {
+        Self {
+            start_file: None,
+            trusted: false,
+            permission: ToolPermission::default(),
+            version_within: VERSION_WITHIN,
+        }
+    }
 }
 
 static NO_ANTIGRAVITY_START: AntigravityStart = AntigravityStart {
     start_file: None,
     trusted: false,
     permission: ToolPermission::RequestReview,
+    version_within: VERSION_WITHIN,
 };
 
 impl AntigravityStart {
@@ -653,13 +671,15 @@ impl Harness for Antigravity {
         let Some(text) = ctx.instructions else {
             return Ok(());
         };
-        match AntigravityStart::of(start).permission {
+        let own = AntigravityStart::of(start);
+        let within = own.version_within;
+        match own.permission {
             ToolPermission::AlwaysProceed => return Err(ANTIGRAVITY_ALWAYS_PROCEEDS.into()),
             ToolPermission::Strict => {}
             _ => {
-                let version = ctx
-                    .env
-                    .and_then(|(project, vars)| agy_version(&self.detect(vars)?, project, vars));
+                let version = ctx.env.and_then(|(project, vars)| {
+                    agy_version_within(&self.detect(vars)?, project, vars, within)
+                });
                 if version.is_some_and(|version| {
                     crate::version::older_than(&version, ANTIGRAVITY_HOLDS_FROM)
                 }) {
@@ -701,12 +721,6 @@ impl Harness for Antigravity {
     fn limits(&self) -> Option<&dyn crate::limits::Reader> {
         Some(&crate::limits::ANTIGRAVITY_LIMITS)
     }
-}
-
-/// The version `agy --version` prints for the binary, None where it cannot
-/// be run in time or prints none.
-fn agy_version(binary: &Path, project: &Path, vars: &HashMap<String, String>) -> Option<String> {
-    agy_version_within(binary, project, vars, std::time::Duration::from_secs(5))
 }
 
 /// The version `agy --version` prints within `limit`, None where it cannot

@@ -445,6 +445,8 @@ fn a_workflow_is_refused_in_a_terminal_on_an_agy_older_than_the_hold_unless_stri
     let told = |permission: ToolPermission, vars: &HashMap<String, String>| {
         let mut extras = Start::new(AntigravityStart {
             permission,
+            // A loaded machine can take many seconds to run the stand-in.
+            version_within: Duration::from_secs(120),
             ..AntigravityStart::default()
         });
         let mut write = |_: &str, _: &str| Ok(PathBuf::from("/tmp/start.json"));

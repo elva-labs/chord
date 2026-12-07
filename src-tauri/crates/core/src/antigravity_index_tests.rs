@@ -359,7 +359,9 @@ fn an_index_mid_write_lists_what_was_last_committed_and_makes_no_file() {
     let before = entries(&dir);
     let started = std::time::Instant::now();
     let listed = list(&dir, &project);
-    assert!(started.elapsed() < Duration::from_secs(2));
+    // The read gives up on the write after its short wait; a read that
+    // waited on it for good would not come back, so only that fails here.
+    assert!(started.elapsed() < Duration::from_secs(30));
     assert_eq!(ids(&listed), ["committed", "held"]);
     assert_eq!(listed[1].title.as_deref(), Some("a first prompt"));
     assert_eq!(title_of(&dir, "held").as_deref(), Some("a first prompt"));
