@@ -23,9 +23,13 @@
 //!
 //! When the user asks for it with "Load anyhow", one drawing of the page
 //! may also load two more kinds of file, and only those the page's own
-//! HTML names by a relative path: a file above the page's folder, and a
-//! script file (`.js`, `.mjs`) in it or above it. Each is checked on every
-//! read, where the files are, after `..` and symlinks resolve:
+//! HTML names by a relative path: an image, stylesheet, font, audio or
+//! video file above the page's folder, and a script file (`.js`, `.mjs`)
+//! in the page's folder or a folder under it. A script above the folder is
+//! never loaded: the page's own scripts can read what a script they load
+//! defines, and a project's scripts are where its keys are kept. Each file
+//! is checked on every read, where the files are, after `..` and symlinks
+//! resolve:
 //!
 //! - the page names it, in an attribute that names a file or in its own
 //!   CSS, with `..` and `.` taken as written;
@@ -33,9 +37,9 @@
 //! - one above the page's folder resolves inside the project the page is
 //!   in: the top of its git repository or the Chord project folder holding
 //!   it, whichever is nearer the page, and never the home directory, a
-//!   folder above it, or the root of a disk; a script in the page's folder
-//!   resolves inside that folder;
-//! - it is of a kind a page loads, or a script;
+//!   folder above it, or the root of a disk; a script resolves inside the
+//!   page's folder;
+//! - it is of a kind a page loads, or a script in the page's folder;
 //! - the page's folder may be loaded from at all, as above, and the size
 //!   caps hold.
 //!
@@ -472,6 +476,12 @@ fn resolve_anyhow(
     if ups == 0 && !script {
         return Err("is in the page's folder, and loads without Load anyhow".into());
     }
+    if ups > 0 && script {
+        return Err(
+            "is a script above the page's folder, and only scripts in its folder load anyhow"
+                .into(),
+        );
+    }
     if !named.iter().any(|one| *one == written(ups, &names)) {
         return Err("is not named by the page, and only what a page names loads anyhow".into());
     }
@@ -507,6 +517,14 @@ fn resolve_anyhow(
             }
             _ => return Err(outside.into()),
         }
+    }
+    // The kind is taken from where the path resolves, so a name above the
+    // folder that leads to a script by a symlink is refused as one.
+    if ups > 0 && script_type(&target).is_some() {
+        return Err(
+            "is a script above the page's folder, and only scripts in its folder load anyhow"
+                .into(),
+        );
     }
     if anyhow_type(&target).is_none() {
         return Err(
@@ -850,7 +868,6 @@ mod tests {
         assert_eq!(found.folder, ["site"]);
         assert_eq!(refused(&found, "../styles/x.css"), None);
         assert_eq!(refused(&found, "x.js"), None);
-        assert_eq!(refused(&found, "../lib/app.js"), None);
         // What loads narrowly, or is on the network, is not listed.
         assert!(found.files.iter().all(|one| one.file != "a.png"));
         assert!(found.files.iter().all(|one| !one.file.contains("cdn")));
@@ -866,12 +883,32 @@ mod tests {
             ("text/javascript", &b"draw()"[..])
         );
         assert_eq!(
-            check_anyhow(&page, Some(&repo), "../lib/app.js", None).unwrap(),
+            check_anyhow(&page, Some(&repo), "x.js", None).unwrap(),
             PageFileInfo {
                 mime: "text/javascript".into(),
-                size: 5
+                size: 6
             }
         );
+    }
+
+    #[test]
+    fn refuses_anyhow_a_script_above_the_page_s_folder() {
+        let (_dir, repo, page) = project_site();
+        let found = anyhow(&page, Some(&repo), None).unwrap();
+        assert!(refused(&found, "../lib/app.js")
+            .unwrap()
+            .contains("script above the page's folder"));
+        assert!(read_anyhow(&page, Some(&repo), "../lib/app.js", None, None)
+            .unwrap_err()
+            .contains("script above"));
+        // Nor one a name of another kind leads to by a symlink.
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(repo.join("lib/app.js"), repo.join("styles/k.css")).unwrap();
+            assert!(check_anyhow(&page, Some(&repo), "../styles/k.css", None)
+                .unwrap_err()
+                .contains("script above"));
+        }
     }
 
     #[test]
@@ -1008,12 +1045,12 @@ mod tests {
     #[test]
     fn holds_a_file_loaded_anyhow_to_the_size_cap() {
         let (_dir, repo, page) = project_site();
-        let big = std::fs::File::create(repo.join("lib/app.js")).unwrap();
+        let big = std::fs::File::create(repo.join("site/x.js")).unwrap();
         big.set_len(PAGE_FILE_CAP + 1).unwrap();
-        assert!(check_anyhow(&page, None, "../lib/app.js", None)
+        assert!(check_anyhow(&page, None, "x.js", None)
             .unwrap_err()
             .contains("more than"));
-        assert!(read_anyhow(&page, None, "../lib/app.js", None, None)
+        assert!(read_anyhow(&page, None, "x.js", None, None)
             .unwrap_err()
             .contains("more than"));
     }

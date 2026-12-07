@@ -408,7 +408,10 @@ image's, a stylesheet's, a font's or a link's. Two ways out are beyond any
 such policy and stay open to its scripts: a hint to look up or connect to
 a host ahead of time, and the search a WebRTC connection makes for a
 route. Through them a script can tell a host only what it can read
-itself, the page's own text, never the bytes of the files beside it.
+itself: the page's own text, how the files it loads draw it, and the
+script files it runs after the user chose Load anyhow (described below),
+never the bytes of the images, stylesheets, fonts, audio or video beside
+it.
 
 What a page may load is the files in its own folder and the folders under
 it, named by a relative path: images, stylesheets, fonts, audio and video,
@@ -426,8 +429,8 @@ presented again, changed or not, so screenshots made again under the same
 names show. A path that climbs above the folder or leaves it
 by a symlink, a hidden file or one in a hidden folder, a file of any other
 kind, and any file at all for a page that sits in the home directory or
-above it are not served, and a page's scripts can read none of the files'
-bytes.
+above it are not served, and a page's scripts can read none of the bytes
+of the files it loads.
 
 What the page names and cannot load is listed under it with the reason,
 named by its path in the page's folder or, anywhere else, by its host
@@ -440,24 +443,27 @@ a picture, a film or a sound in the folder opens it over the window when
 the user clicks it, and Escape or a click puts it away; a link anywhere
 else goes nowhere and is listed.
 
-When something on that list is a file the page names above its folder, or
-a script file (`.js` or `.mjs`), and could be loaded, the list offers Load
-anyhow. A click draws the page again with those files loaded, for that
+When something on that list is an image, stylesheet, font, audio or video
+file the page names above its folder, or a script file (`.js` or `.mjs`)
+in its folder or a folder under it, and could be loaded, the list offers
+Load anyhow. A click draws the page again with those files loaded, for that
 presentation alone, and a line under the page says it was loaded anyhow.
 Nothing is remembered: presenting the page again, a change to it, or a
 restart draws it as before, and nothing loads this way without the click.
 It covers only the files the page's own HTML names by a relative path, in
 an attribute that names a file or in its own styles, and every other rule
 still holds for them: no hidden file or folder in the path or where it
-leads, only the kinds a page loads and scripts, the same size limits, and
-nothing from the network. A file above the folder must lie inside the
+leads, only the kinds a page loads and scripts in its own folder, the same
+size limits, and nothing from the network. A script above the folder is
+never loaded, since a project's scripts are where its keys are often kept. A file above the folder must lie inside the
 page's project, the top of its git repository or the Chord project folder
 holding it, whichever is nearer the page, and never the home folder, a
 folder above it or the root of a disk; a symlink that leads out of it is
 refused. Each file is checked again where it is each time it is read. The
 page's scripts may then run the script files allowed, at the addresses the
-app serves them at for that drawing, and no other. What the click still
-cannot load stays on the list with the reason.
+app serves them at for that drawing, and no other, and they can read
+whatever those scripts hold. What the click still cannot load stays on the
+list with the reason.
 
 The fourth tool, `selection`, runs the other way: the agent asks what the
 user is looking at, and is told the file open in the viewer, whether as its
