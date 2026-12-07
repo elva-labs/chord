@@ -832,7 +832,7 @@ fn runs_daemon(server: &dyn toml_edit::TableLike, daemon: &str) -> bool {
 }
 
 /// A Codex config's text as TOML, past a byte order mark.
-pub(crate) fn parse_codex(text: &str) -> Result<toml_edit::DocumentMut, String> {
+fn parse_codex(text: &str) -> Result<toml_edit::DocumentMut, String> {
     text.strip_prefix('\u{feff}')
         .unwrap_or(text)
         .parse::<toml_edit::DocumentMut>()
@@ -842,7 +842,7 @@ pub(crate) fn parse_codex(text: &str) -> Result<toml_edit::DocumentMut, String> 
 /// A Codex config written back as the user's file was: with its byte
 /// order mark, and with a carriage return before each line feed where
 /// every line of it had one. The parser writes a bare line feed.
-pub(crate) fn as_the_file_was(file: &str, text: String) -> String {
+fn as_the_file_was(file: &str, text: String) -> String {
     let crlf = file.contains("\r\n") && !file.replace("\r\n", "").contains('\n');
     let text = if crlf {
         text.replace("\r\n", "\n").replace('\n', "\r\n")
@@ -1106,6 +1106,150 @@ pub(crate) fn remove_codex_hooks(home: &Path, folder: &Path, leave: &[&str]) -> 
         }
     }
     Ok(())
+}
+
+/// A Codex config's text with `change` made to it, written back as the
+/// file was, or None where `change` changed nothing. An error says the
+/// text is not TOML.
+pub(crate) fn edited_config(
+    text: &str,
+    change: impl FnOnce(&mut toml_edit::DocumentMut) -> bool,
+) -> Result<Option<String>, String> {
+    let mut document = parse_codex(text)?;
+    Ok(change(&mut document).then(|| as_the_file_was(text, document.to_string())))
+}
+
+/// The folders a Codex config has records of, under `projects`.
+pub(crate) fn config_folders(config: &Path) -> Vec<PathBuf> {
+    std::fs::read_to_string(config)
+        .ok()
+        .and_then(|text| parse_codex(&text).ok())
+        .and_then(|document| {
+            document
+                .get("projects")
+                .and_then(|item| item.as_table_like())
+                .map(|projects| projects.iter().map(|(key, _)| PathBuf::from(key)).collect())
+        })
+        .unwrap_or_default()
+}
+
+/// Moves a folder's record in a Codex config from each first key of
+/// `pairs` to its second, unless the second has one already. Says whether
+/// anything moved.
+pub(crate) fn move_folders(
+    document: &mut toml_edit::DocumentMut,
+    pairs: &[(String, String)],
+) -> bool {
+    let Some(projects) = document
+        .get_mut("projects")
+        .and_then(|item| item.as_table_like_mut())
+    else {
+        return false;
+    };
+    let mut changed = false;
+    for (from, to) in pairs {
+        if let Some(entry) = projects.remove(from) {
+            if projects.get(to).is_none() {
+                projects.insert(to, entry);
+            }
+            changed = true;
+        }
+    }
+    changed
+}
+
+fn table_command(table: &dyn toml_edit::TableLike) -> Option<String> {
+    table
+        .get("command")
+        .and_then(|command| command.as_str())
+        .map(str::to_string)
+}
+
+/// Sets a server table's command, keeping how the line was laid out.
+fn set_command(table: &mut dyn toml_edit::TableLike, command: &str) {
+    if let Some(item) = table.get_mut("command") {
+        let decor = item.as_value().map(|value| value.decor().clone());
+        *item = toml_edit::value(command);
+        if let (Some(decor), Some(value)) = (decor, item.as_value_mut()) {
+            *value.decor_mut() = decor;
+        }
+    }
+}
+
+/// Renames the server's table in a Codex config from `old_key` to the
+/// server's key, with its tools' approvals. The old table's command is
+/// set to what `renamed` gives for it, and the table under the server's
+/// key then has its command set to what `repointed` gives, where either
+/// gives one. Where both names have a table, the new one keeps its own and
+/// takes the approvals it lacks from the old. Says whether anything
+/// changed.
+pub(crate) fn rename_server_table(
+    document: &mut toml_edit::DocumentMut,
+    old_key: &str,
+    renamed: impl Fn(&str) -> Option<String>,
+    repointed: impl Fn(&str) -> Option<String>,
+) -> bool {
+    let Some(servers) = document
+        .get_mut("mcp_servers")
+        .and_then(|item| item.as_table_like_mut())
+    else {
+        return false;
+    };
+    let mut changed = false;
+    if let Some(mut entry) = servers.remove(old_key) {
+        if let Some(table) = entry.as_table_like_mut() {
+            if let Some(renamed) = table_command(table).and_then(|command| renamed(&command)) {
+                set_command(table, &renamed);
+            }
+        }
+        match servers
+            .get_mut(CODEX_SERVER_KEY)
+            .and_then(|item| item.as_table_like_mut())
+        {
+            Some(there) => take_approvals(&entry, there),
+            None => {
+                servers.insert(CODEX_SERVER_KEY, entry);
+            }
+        }
+        changed = true;
+    }
+    if let Some(table) = servers
+        .get_mut(CODEX_SERVER_KEY)
+        .and_then(|item| item.as_table_like_mut())
+    {
+        if let Some(renamed) = table_command(table).and_then(|c| repointed(&c)) {
+            set_command(table, &renamed);
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// Gives a server's table the tool approvals of `from` it lacks.
+fn take_approvals(from: &toml_edit::Item, into: &mut dyn toml_edit::TableLike) {
+    let Some(tools) = from
+        .as_table_like()
+        .and_then(|table| table.get("tools"))
+        .and_then(|tools| tools.as_table_like())
+    else {
+        return;
+    };
+    if into.get("tools").is_none() {
+        let mut table = toml_edit::Table::new();
+        table.set_implicit(true);
+        into.insert("tools", toml_edit::Item::Table(table));
+    }
+    let Some(theirs) = into
+        .get_mut("tools")
+        .and_then(|tools| tools.as_table_like_mut())
+    else {
+        return;
+    };
+    for (tool, setting) in tools.iter() {
+        if theirs.get(tool).is_none() {
+            theirs.insert(tool, setting.clone());
+        }
+    }
 }
 
 #[cfg(test)]

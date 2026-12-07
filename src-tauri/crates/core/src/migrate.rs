@@ -54,7 +54,8 @@ use std::sync::Mutex;
 use serde_json::{Map, Value};
 
 use crate::account::Dirs;
-use crate::adapter::{CODEX_SERVER_KEY, SERVER_NAME};
+use crate::adapter::SERVER_NAME;
+use crate::codex_install;
 use crate::hook::{self, installers};
 use crate::installer::{Edit, InstallCtx};
 
@@ -697,28 +698,11 @@ fn move_json_entry(state: &Path, pairs: &[(String, String)], changes: &mut Chang
 /// Moves a folder's record in a TOML config from each first key of `pairs`
 /// to its second, unless the second has one already.
 fn move_toml_entry(config: &Path, pairs: &[(String, String)], changes: &mut Changes) {
-    edit_codex(
+    edit_toml_file(
         config,
         changes,
         "the orchestrator folder's trust moved to its new path",
-        |document| {
-            let Some(projects) = document
-                .get_mut("projects")
-                .and_then(|item| item.as_table_like_mut())
-            else {
-                return false;
-            };
-            let mut changed = false;
-            for (from, to) in pairs {
-                if let Some(entry) = projects.remove(from) {
-                    if projects.get(to).is_none() {
-                        projects.insert(to, entry);
-                    }
-                    changed = true;
-                }
-            }
-            changed
-        },
+        |document| codex_install::move_folders(document, pairs),
     );
 }
 
@@ -726,7 +710,7 @@ fn move_toml_entry(config: &Path, pairs: &[(String, String)], changes: &mut Chan
 fn folders_in(file: &Path, edit: Edit) -> Vec<PathBuf> {
     match edit {
         Edit::Json => project_keys(&hook::read_settings(file)),
-        Edit::Toml => codex_projects(file),
+        Edit::Toml => codex_install::config_folders(file),
         Edit::Text => Vec::new(),
     }
 }
@@ -735,7 +719,7 @@ fn folders_in(file: &Path, edit: Edit) -> Vec<PathBuf> {
 fn rename_in(path: &Path, edit: Edit, renames: &Renames, changes: &mut Changes) {
     match edit {
         Edit::Json => rename_in_json(path, renames, changes),
-        Edit::Toml => rename_in_codex(path, renames, changes),
+        Edit::Toml => rename_in_toml(path, renames, changes),
         Edit::Text => rename_shared(path, changes),
     }
 }
@@ -746,20 +730,6 @@ fn project_keys(state: &Map<String, Value>) -> Vec<PathBuf> {
         .get("projects")
         .and_then(Value::as_object)
         .map(|projects| projects.keys().map(PathBuf::from).collect())
-        .unwrap_or_default()
-}
-
-/// The folders a TOML config has entries for.
-fn codex_projects(config: &Path) -> Vec<PathBuf> {
-    std::fs::read_to_string(config)
-        .ok()
-        .and_then(|text| crate::codex_install::parse_codex(&text).ok())
-        .and_then(|document| {
-            document
-                .get("projects")
-                .and_then(|item| item.as_table_like())
-                .map(|projects| projects.iter().map(|(key, _)| PathBuf::from(key)).collect())
-        })
         .unwrap_or_default()
 }
 
@@ -1151,10 +1121,10 @@ fn dedupe_hooks(settings: &mut Map<String, Value>) {
     }
 }
 
-/// Edits a Codex config that names the old server, daemon or folder with
+/// Edits a TOML config that names the old server, daemon or folder with
 /// `change`, written back as the file was, and notes `what` when it
 /// changed.
-fn edit_codex(
+fn edit_toml_file(
     config: &Path,
     changes: &mut Changes,
     what: &str,
@@ -1163,120 +1133,37 @@ fn edit_codex(
     let Some(text) = read_named(config, changes) else {
         return;
     };
-    let mut document = match crate::codex_install::parse_codex(&text) {
-        Ok(document) => document,
-        Err(error) => {
-            changes.fail(config, &format!("could not be read as TOML: {error}"));
-            return;
-        }
-    };
-    if change(&mut document) {
-        match hook::write_whole(
-            config,
-            &crate::codex_install::as_the_file_was(&text, document.to_string()),
-        ) {
+    match codex_install::edited_config(&text, change) {
+        Err(error) => changes.fail(config, &format!("could not be read as TOML: {error}")),
+        Ok(None) => {}
+        Ok(Some(edited)) => match hook::write_whole(config, &edited) {
             Ok(()) => changes.add(config, what),
             Err(error) => changes.fail(config, &error),
-        }
+        },
     }
 }
 
-fn table_command(table: &dyn toml_edit::TableLike) -> Option<String> {
-    table
-        .get("command")
-        .and_then(|command| command.as_str())
-        .map(str::to_string)
-}
-
-/// Sets a server table's command, keeping how the line was laid out.
-fn set_command(table: &mut dyn toml_edit::TableLike, command: &str) {
-    if let Some(item) = table.get_mut("command") {
-        let decor = item.as_value().map(|value| value.decor().clone());
-        *item = toml_edit::value(command);
-        if let (Some(decor), Some(value)) = (decor, item.as_value_mut()) {
-            *value.decor_mut() = decor;
-        }
-    }
-}
-
-/// Renames the server's table in a Codex config, with its tools'
+/// Renames the server's table in a TOML config, with its tools'
 /// approvals, and points its command at the daemon as [`rename_server`]
-/// does. Where both names have a table, the new one keeps its own and
-/// takes the approvals it lacks from the old.
-fn rename_in_codex(config: &Path, renames: &Renames, changes: &mut Changes) {
-    edit_codex(
+/// does.
+fn rename_in_toml(config: &Path, renames: &Renames, changes: &mut Changes) {
+    edit_toml_file(
         config,
         changes,
         "the tool server's table renamed, its tools' approvals as they were",
         |document| {
-            let Some(servers) = document
-                .get_mut("mcp_servers")
-                .and_then(|item| item.as_table_like_mut())
-            else {
-                return false;
-            };
-            let mut changed = false;
-            if let Some(mut entry) = servers.remove(OLD_SERVER_KEY) {
-                if let Some(table) = entry.as_table_like_mut() {
-                    let renamed = table_command(table)
-                        .filter(|command| runs_daemon(command))
-                        .and_then(|command| renames.daemons.renamed(&command));
-                    if let Some(renamed) = renamed {
-                        set_command(table, &renamed);
-                    }
-                }
-                match servers
-                    .get_mut(CODEX_SERVER_KEY)
-                    .and_then(|item| item.as_table_like_mut())
-                {
-                    Some(there) => take_approvals(&entry, there),
-                    None => {
-                        servers.insert(CODEX_SERVER_KEY, entry);
-                    }
-                }
-                changed = true;
-            }
-            if let Some(table) = servers
-                .get_mut(CODEX_SERVER_KEY)
-                .and_then(|item| item.as_table_like_mut())
-            {
-                if let Some(renamed) =
-                    table_command(table).and_then(|c| renames.daemons.repointed(&c))
-                {
-                    set_command(table, &renamed);
-                    changed = true;
-                }
-            }
-            changed
+            codex_install::rename_server_table(
+                document,
+                OLD_SERVER_KEY,
+                |command| {
+                    runs_daemon(command)
+                        .then(|| renames.daemons.renamed(command))
+                        .flatten()
+                },
+                |command| renames.daemons.repointed(command),
+            )
         },
     );
-}
-
-/// Gives a server's table the tool approvals of `from` it lacks.
-fn take_approvals(from: &toml_edit::Item, into: &mut dyn toml_edit::TableLike) {
-    let Some(tools) = from
-        .as_table_like()
-        .and_then(|table| table.get("tools"))
-        .and_then(|tools| tools.as_table_like())
-    else {
-        return;
-    };
-    if into.get("tools").is_none() {
-        let mut table = toml_edit::Table::new();
-        table.set_implicit(true);
-        into.insert("tools", toml_edit::Item::Table(table));
-    }
-    let Some(theirs) = into
-        .get_mut("tools")
-        .and_then(|tools| tools.as_table_like_mut())
-    else {
-        return;
-    };
-    for (tool, setting) in tools.iter() {
-        if theirs.get(tool).is_none() {
-            theirs.insert(tool, setting.clone());
-        }
-    }
 }
 
 /// A project's own files that carry the old names, each harness's as its
