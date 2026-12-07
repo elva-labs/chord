@@ -14,6 +14,7 @@
  */
 import { formatBytes } from "$lib/accountStorage.svelte";
 import { chordAccount } from "$lib/chordAccount.svelte";
+import { keepLine } from "$lib/continuedLines";
 import {
   core,
   type Continued,
@@ -28,7 +29,6 @@ import {
 import { clock, closeElsewhere } from "$lib/elsewhere.svelte";
 import { harnessName } from "$lib/harness.svelte";
 import { CONTINUED_HEAD } from "$lib/instructions";
-import { tellAhead } from "$lib/integrated.svelte";
 import { create, keepTokenFor, named, type Session } from "$lib/sessions.svelte";
 import { workspace } from "$lib/workspace.svelte";
 
@@ -234,6 +234,7 @@ function settle(
     go ahead of the first message the user sends it. */
 function resume(project: string, title: string | null, continued: Continued): Session {
   keepTokenFor(continued.placed.session, continued.token, project);
+  keepLine(continued.token, toldLine(continued, chordAccount.overview.machineName));
   // The account it runs under is the one its conversation was placed in:
   // none is the agent's own, whatever this project starts under.
   const session = create(
@@ -246,7 +247,6 @@ function resume(project: string, title: string | null, continued: Continued): Se
     continued.harnessAccount,
   );
   if (title !== null && title.trim() !== "") named(session.key, title.trim());
-  tellAhead(session.key, toldLine(continued, chordAccount.overview.machineName));
   return session;
 }
 
