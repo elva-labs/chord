@@ -370,8 +370,9 @@ fn target_files(
 /// Points each rewritten rollout's history at the byte its base's rewritten
 /// rollout ends the same lines at: a rewritten path changes a rollout's
 /// length, and Codex reads the start of a history up to that byte. A
-/// rollout is settled after the rollouts its history starts from, since its
-/// own first line changes with them. Refuses a history whose lines and byte
+/// rollout waits only on the base rollouts whose original bytes end its
+/// history's lines at its byte, and is settled after them, since its own
+/// first line changes with them. Refuses a history whose lines and byte
 /// match no carried rollout of its base, or match two that now differ.
 fn settle_bases(
     rollouts: &BTreeMap<RelativePath, (Rollout<'_>, &CarriedFile)>,
@@ -392,9 +393,13 @@ fn settle_bases(
     while !pending.is_empty() {
         let sources_of = |path: &RelativePath| -> Vec<&RelativePath> {
             let base = metas[path].1.base.as_deref();
+            let Some((lines, end)) = metas[path].1.base_end else {
+                return Vec::new();
+            };
             metas
                 .iter()
                 .filter(|(source, (thread, _))| *source != path && Some(*thread) == base)
+                .filter(|(source, _)| line_end(&rollouts[*source].1.bytes, lines) == Some(end))
                 .map(|(source, _)| source)
                 .collect()
         };
@@ -411,9 +416,7 @@ fn settle_bases(
             let (lines, end) = metas[path].1.base_end.ok_or_else(misaligned)?;
             let mut ends = BTreeSet::new();
             for source in sources_of(path) {
-                if line_end(&rollouts[source].1.bytes, lines) == Some(end) {
-                    ends.insert(line_end(&files[source], lines).ok_or_else(misaligned)?);
-                }
+                ends.insert(line_end(&files[source], lines).ok_or_else(misaligned)?);
             }
             let [settled] = ends.into_iter().collect::<Vec<_>>()[..] else {
                 return Err(misaligned());

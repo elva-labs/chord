@@ -567,6 +567,115 @@ fn a_thread_forked_after_a_move_is_carried_back_over_the_rollout_it_forked_from(
     assert!(!machine.home.join(&fork).exists());
 }
 
+/// A revision of the thread made by a second take-back.
+const SECOND: &str = "019a3333-4444-7555-8666-777788889999";
+
+/// Thread T with a message taken back twice, as machine a wrote it: the
+/// first revision starts from 4 lines of T, the second from 6 lines of the
+/// first, and the second is the one Codex resumes.
+fn taken_back_twice() -> [(String, String); 3] {
+    let t = leaf_text("/Users/a/repo");
+    let r1 = based_on(
+        &(first(ID, "/Users/a/repo", Some(ID), "paginated") + &lines("/Users/a/repo")),
+        &t,
+        4,
+    );
+    let r2 = based_on(
+        &(first(ID, "/Users/a/repo", Some(ID), "paginated") + &lines("/Users/a/repo")),
+        &r1,
+        6,
+    );
+    [
+        (leaf_path(), t),
+        (
+            format!("{DAY}/{}", name(ID, "11-00-00", Some(REVISION))),
+            r1,
+        ),
+        (format!("{DAY}/{}", name(ID, "12-00-00", Some(SECOND))), r2),
+    ]
+}
+
+fn carried_all(rollouts: &[(String, String)]) -> Carried {
+    carried(
+        rollouts
+            .iter()
+            .map(|(path, text)| file(path, text))
+            .collect(),
+    )
+}
+
+#[test]
+fn a_thread_taken_back_twice_is_placed_with_each_history_on_the_revision_it_matches() {
+    let machine = Machine::new();
+    let [(t, _), (r1, _), (r2, _)] = taken_back_twice();
+    machine.place(&carried_all(&taken_back_twice())).unwrap();
+    let (t_here, r1_here, r2_here) = (machine.read(&t), machine.read(&r1), machine.read(&r2));
+    assert!(r2_here.contains("\"cwd\":\"/work/repo\""));
+    assert_eq!(
+        base_end(&r1_here),
+        (4, line_end(t_here.as_bytes(), 4).unwrap())
+    );
+    assert_eq!(
+        base_end(&r2_here),
+        (6, line_end(r1_here.as_bytes(), 6).unwrap())
+    );
+    assert_eq!(
+        indexed(&machine.home)[0].1,
+        RelativePath::new(&r2)
+            .unwrap()
+            .join_under(&machine.home)
+            .to_string_lossy()
+    );
+}
+
+#[test]
+fn a_thread_taken_back_twice_comes_back_over_the_copy_it_left() {
+    // Machine a wrote T and both revisions, and Codex there resumes the
+    // second. The thread went to b, ran a turn there and comes back.
+    let a = Machine::new();
+    let rollouts = taken_back_twice();
+    for (path, text) in &rollouts {
+        a.write(path, text);
+    }
+    a.codex
+        .register(&a.ctx(), ID, Path::new("/Users/a/repo"))
+        .unwrap();
+    let b = Machine::new();
+    b.place(&carried_all(&rollouts)).unwrap();
+    let turn = |folder: &str| {
+        format!("{{\"type\":\"turn_context\",\"payload\":{{\"cwd\":\"{folder}\"}}}}\n")
+    };
+    let mut there: Vec<(String, String)> = rollouts
+        .iter()
+        .map(|(path, _)| (path.clone(), b.read(path)))
+        .collect();
+    there[2].1 += &turn("/work/repo");
+    let back = Origin {
+        project_root: "/work/repo".into(),
+        folder: "/work/repo".into(),
+        home: "/home/b".into(),
+        platform: Platform::Linux,
+    };
+    let home = Target {
+        project_root: "/Users/a/repo".into(),
+        folder: "/Users/a/repo".into(),
+        home: "/Users/a".into(),
+        platform: Platform::Macos,
+    };
+    let placed = a.place_from(&carried_all(&there), &back, &home).unwrap();
+    // T and the first revision are as a wrote them; the second gains b's
+    // turn.
+    assert_eq!(a.read(&rollouts[0].0), rollouts[0].1);
+    assert_eq!(a.read(&rollouts[1].0), rollouts[1].1);
+    assert_eq!(
+        a.read(&rollouts[2].0),
+        rollouts[2].1.clone() + &turn("/Users/a/repo")
+    );
+    a.unplace(&placed).unwrap();
+    assert_eq!(a.read(&rollouts[2].0), rollouts[2].1);
+    assert_eq!(indexed(&a.home).len(), 1);
+}
+
 #[test]
 fn an_equal_newer_or_diverged_copy_here_is_refused_untouched() {
     let machine = Machine::new();
