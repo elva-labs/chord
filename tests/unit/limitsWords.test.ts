@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { madeUp } from "../madeUpHarness";
+import { describeHarnesses } from "$lib/harness.svelte";
 import type { HarnessId, LimitsFailure, LimitsState } from "$lib/core";
 import { failureShort, failureWords, nextWords, said, waitWords, type Names } from "$lib/limitsWords";
 
@@ -162,4 +164,16 @@ describe("what the bar and the popover say", () => {
     const told = said("claude-code", CLAUDE, state(), true, null, NOW);
     expect(told).toEqual({ mark: null, why: null, next: "", failed: false, refresh: true });
   });
+});
+
+it("takes sign-in words from a description without knowing its id", () => {
+  const harness = madeUp("contract-sign-in-words");
+  harness.signIn.hint = "Sign in to {product} using {binary}.";
+  harness.signIn.noPlan = "{product} has no plan. Use {binary}.";
+  harness.signIn.page = "the account's sign-in page";
+  describeHarnesses([harness]);
+  const names = { product: "Displayed product", binary: "displayed-cli" };
+  expect(failureWords(harness.id, names, failed("signedOut"), null)).toBe("Sign in to Displayed product using displayed-cli.");
+  expect(failureWords(harness.id, names, failed("noPlan"), null)).toBe("Displayed product has no plan. Use displayed-cli.");
+  expect(waitWords(harness.id)).toContain("opens the account's sign-in page.");
 });

@@ -634,9 +634,28 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
       binary: "claude",
       dirVar: "CLAUDE_CONFIG_DIR",
       defaultDir: ".claude",
-      signIn: "claude auth login",
-      login: ["auth", "login"],
-      loginStatus: ["auth", "status"],
+      setup: {
+        command: "curl -fsSL https://claude.ai/install.sh | bash",
+        link: "https://code.claude.com/docs/en/setup",
+        oldest: null
+      },
+      signIn: {
+        terminal: "claude auth login",
+        browser: [
+          "auth",
+          "login"
+        ],
+        status: [
+          "auth",
+          "status"
+        ],
+        oneAtATime: false,
+        hint: "Not signed in to {product} on this account. Sign in with /login in a session of it.",
+        noPlan: "This account has no plan limits to show. A login with an API key or a cloud provider has none, nor has {product} with no login; sign in with /login to see a plan's.",
+        page: "a sign-in page",
+        setupCommand: "claude",
+        setupHint: "Run it once in a terminal and sign in."
+      },
       caps: CLAUDE_CODE_CAPS,
       modes: [
         described("default", "Default", 1, { asksFirst: true }),
@@ -654,9 +673,27 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
       binary: "codex",
       dirVar: "CODEX_HOME",
       defaultDir: ".codex",
-      signIn: "codex login",
-      login: ["login"],
-      loginStatus: ["login", "status"],
+      setup: {
+        command: "npm install -g @openai/codex",
+        link: "https://developers.openai.com/codex/cli",
+        oldest: null
+      },
+      signIn: {
+        terminal: "codex login",
+        browser: [
+          "login"
+        ],
+        status: [
+          "login",
+          "status"
+        ],
+        oneAtATime: true,
+        hint: "This account is not signed in to {product}. Run {binary} login in a terminal and sign in.",
+        noPlan: "This account has no plan limits to show. A login with an API key or a cloud provider has none, nor has {product} with no login; sign in with /login to see a plan's.",
+        page: "a sign-in page",
+        setupCommand: "codex",
+        setupHint: "Run it once in a terminal and sign in."
+      },
       caps: CODEX_CAPS,
       modes: [
         described("read-only", "Read only", 1, {
@@ -680,9 +717,26 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
       binary: "agy",
       dirVar: "",
       defaultDir: ".gemini",
-      signIn: "agy",
-      login: [],
-      loginStatus: [],
+      setup: {
+        command: null,
+        link: "https://antigravity.google/docs/install?tab=cli",
+        oldest: [
+          1,
+          5,
+          20
+        ]
+      },
+      signIn: {
+        terminal: "agy",
+        browser: [],
+        status: [],
+        oneAtATime: false,
+        hint: "{product} is not signed in. Run {binary} in a terminal to sign in.",
+        noPlan: "This account has no plan limits to show. A login with an API key or a cloud provider has none. Run {binary} in a terminal to sign in.",
+        page: "a Google sign-in page",
+        setupCommand: "agy",
+        setupHint: "Run it once in a terminal and sign in."
+      },
       caps: ANTIGRAVITY_CAPS,
       modes: [
         described("default", "Default", 1, { asksFirst: true }),

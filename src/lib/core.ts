@@ -134,13 +134,19 @@ export interface HarnessDescriptor {
   dirVar: string;
   /** Its configuration directory under the home when that variable is not set. */
   defaultDir: string;
-  /** The command that signs in to it in a terminal. */
-  signIn: string;
-  /** The arguments to its binary that sign in through the browser: empty
-      for a harness that signs in only from its own prompt. */
-  login: string[];
-  /** The arguments to its binary that succeed once signed in. */
-  loginStatus: string[];
+  setup: { command: string | null; link: string; oldest: [number, number, number] | null };
+  signIn: {
+    terminal: string;
+    browser: string[];
+    status: string[];
+    oneAtATime: boolean;
+    /** Templates substitute {product} and {binary} with the displayed names. */
+    hint: string;
+    noPlan: string;
+    page: string;
+    setupCommand: string;
+    setupHint: string;
+  };
   caps: HarnessCaps;
   /** Its permission modes, in the order its menus offer them. */
   modes: HarnessMode[];
