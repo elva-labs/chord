@@ -5,6 +5,7 @@
   import { theme } from "$lib/theme.svelte";
   import { userStyles } from "$lib/userStyles.svelte";
   import { cutMiddle, kindOf, rowLabel } from "$lib/treeRow";
+  import Chevron from "./Chevron.svelte";
   import Icon from "./conversation/Icon.svelte";
   import { onMount, untrack } from "svelte";
 
@@ -631,8 +632,8 @@
       }}
       oncontextmenu={(e) => menu(e, row)}
     >
-      <span class="twist" class:open={node.dir && isOpen(node)}>
-        {#if node.dir}<Icon name="chev" size={12} />{/if}
+      <span class="twist">
+        {#if node.dir}<Chevron open={isOpen(node)} turns={false} />{/if}
       </span>
       <span class="kind" class:dir={node.dir} data-testid="tree-icon">
         <Icon name={iconOf(node)} size={15} />
@@ -712,7 +713,7 @@
           style:order={order}
           data-testid="pending-folder"
         >
-          <span class="twist open"><Icon name="chev" size={12} /></span>
+          <span class="twist"><Chevron open turns={false} /></span>
           <span class="kind dir"><Icon name="dir-open" size={15} /></span>
           <span class="name">{placement.virtual.name}</span>
         </div>
@@ -790,22 +791,12 @@
     box-shadow: inset 0 0 0 1px var(--accent);
   }
 
-  /* The chevron, turned down while its folder is open. It turns at once:
-     WebKit lays out the whole column again on every frame of a turn, which
-     on a tree of a few thousand rows makes each fold and hover several
-     times slower. */
+  /* The chevron, turned down while its folder is open. It turns at once
+     here: see Chevron. */
   .twist {
     display: grid;
     place-items: center;
     color: var(--ink-3);
-  }
-
-  .twist :global(svg) {
-    stroke-width: 1.6;
-  }
-
-  .twist.open :global(svg) {
-    transform: rotate(90deg);
   }
 
   .row:hover .twist {
