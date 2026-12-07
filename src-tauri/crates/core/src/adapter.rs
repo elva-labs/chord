@@ -2448,6 +2448,29 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn a_harness_names_its_profiles_exactly_when_it_has_them() {
+        for description in Registry::default().harnesses() {
+            let words = &description.profiles;
+            assert_eq!(
+                description.caps.has_profiles,
+                !words.noun.is_empty(),
+                "{}",
+                description.id
+            );
+            if description.caps.has_profiles {
+                assert!(words.file.contains("{name}"), "{}", description.id);
+                assert!(!words.base.is_empty(), "{}", description.id);
+            } else {
+                assert!(
+                    words.file.is_empty() && words.base.is_empty(),
+                    "{}",
+                    description.id
+                );
+            }
+        }
+    }
+
+    #[test]
     fn a_registry_owns_runtime_data_and_borrows_a_part_without_leaking_it() {
         struct Reader(String);
         impl crate::limits::Reader for Reader {
