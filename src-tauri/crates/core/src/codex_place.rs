@@ -486,7 +486,8 @@ fn line_end(bytes: &[u8], lines: u64) -> Option<u64> {
 
 /// Refuses when Codex here holds a rollout of the conversation's threads
 /// that does not go in the same place, archived or not, or indexes the
-/// thread in another file than the one it goes in.
+/// thread in another file than the one it goes in, which after a take-back
+/// on the other machine is an older carried rollout of the thread.
 fn check_here(
     root: &Path,
     id: &str,
@@ -514,6 +515,17 @@ fn check_here(
     }
     if let Some(indexed) = crate::codex::rollout_path(root, id) {
         if !same_file(root, leaf, &indexed) {
+            // Every other carried rollout of the thread is older than the
+            // leaf: Codex here resumes from before a take-back made there.
+            let taken_back = files.iter().any(|(path, _)| {
+                rollout_at(path).is_some_and(|r| r.id == id) && same_file(root, path, &indexed)
+            });
+            if taken_back {
+                return Err(Error::Conflict(
+                    "A message was taken back in this conversation on the other machine, which Codex here cannot follow yet. Fork it in Codex there and continue the fork."
+                        .into(),
+                ));
+            }
             return Err(Error::Conflict(
                 "Codex here keeps this conversation in another file".into(),
             ));

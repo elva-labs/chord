@@ -677,6 +677,56 @@ fn a_thread_taken_back_twice_comes_back_over_the_copy_it_left() {
 }
 
 #[test]
+fn a_thread_taken_back_on_the_other_machine_is_refused_naming_the_way_out() {
+    // T went from a to b, where a message was taken back. Codex on a still
+    // resumes T from the rollout it kept.
+    let machine = Machine::new();
+    let t = leaf_text("/Users/a/repo");
+    machine.write(&leaf_path(), &t);
+    machine
+        .codex
+        .register(&machine.ctx(), ID, Path::new("/Users/a/repo"))
+        .unwrap();
+    let t_on_b = on_b(&t);
+    let revision = format!("{DAY}/{}", name(ID, "11-00-00", Some(REVISION)));
+    let revision_on_b = based_on(
+        &(first(ID, "/work/repo", Some(ID), "paginated") + &lines("/work/repo")),
+        &t_on_b,
+        4,
+    );
+    let back = Origin {
+        project_root: "/work/repo".into(),
+        folder: "/work/repo".into(),
+        home: "/home/b".into(),
+        platform: Platform::Linux,
+    };
+    let home = Target {
+        project_root: "/Users/a/repo".into(),
+        folder: "/Users/a/repo".into(),
+        home: "/Users/a".into(),
+        platform: Platform::Macos,
+    };
+    let refused = machine
+        .place_from(
+            &carried(vec![
+                file(&leaf_path(), &t_on_b),
+                file(&revision, &revision_on_b),
+            ]),
+            &back,
+            &home,
+        )
+        .unwrap_err();
+    assert!(matches!(refused, Error::Conflict(_)), "{refused}");
+    assert!(
+        refused.to_string().contains("Fork it in Codex there"),
+        "{refused}"
+    );
+    assert_eq!(machine.read(&leaf_path()), t);
+    assert!(!machine.home.join(&revision).exists());
+    assert!(!machine.journal());
+}
+
+#[test]
 fn an_equal_newer_or_diverged_copy_here_is_refused_untouched() {
     let machine = Machine::new();
     let text = leaf_text("/Users/a/repo");
