@@ -219,22 +219,21 @@ launch and driver, and reads from it only where the session was started to
 compact and whether the user's own figure wins, which the window is told.
 The core writes nothing into it: where a folder is given its trust for one
 session, the core asks the harness to take that trust into what it made,
-and a harness that takes trust so, as Codex and Antigravity CLI do, says
-it did. Claude Code is
-given the variables that spend fewer tokens and the context it compacts at,
-both as its settings files under the account and in the project allow, the
-context at which a conversation is told to wrap up its turn unless the
-user's own compaction figure wins, and whether its record of the first
-system prompt is turned off; in a terminal, also the files of the session's
-own it reads a workflow's instructions and the tool server from. Codex is
-given its profile's settings, read as [Codex profiles](#codex-profiles)
-says, and in a terminal the tool server its own configuration already
-names, which it is told again. They are made at the point a start reads the
-profile, so a profile that cannot be read refuses the start before the
-account's directory is made and before any file of the session's own is
-written, and a terminal session's files are written once its tool server is
-known. A harness whose adapter makes nothing of its own is given nothing,
-and starts on what every harness shares.
+and a harness that takes trust so, as Codex and Antigravity CLI do, says it
+did. Claude Code is given the variables that spend fewer tokens and the
+context it compacts at, both as its settings files under the account and in
+the project allow, the context at which a conversation is told to wrap up
+its turn unless the user's own compaction figure wins, and whether its
+record of the first system prompt is turned off; in a terminal, also the
+files of the session's own it reads a workflow's instructions and the tool
+server from. Codex is given its profile's settings, read as [Codex
+profiles](#codex-profiles) says, and in a terminal the tool server its own
+configuration already names, which it is told again. They are made at the
+point a start reads the profile, so a profile that cannot be read refuses
+the start before the account's directory is made and before any file of the
+session's own is written, and a terminal session's files are written once
+its tool server is known. A harness whose adapter makes nothing of its own
+is given nothing, and starts on what every harness shares.
 
 ## Accounts
 

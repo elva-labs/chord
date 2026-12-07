@@ -1512,7 +1512,9 @@ impl Core {
         // chats folder, which does not take the chats folder's trust.
         let vouched = self.chats_start(agent, expanded.as_deref(), &environment.vars, project)?;
         if vouched {
-            adapter.trust_start(&mut start, project);
+            // An integrated harness that takes no trust for one session
+            // does not ask about the folder, so nothing is recorded for it.
+            let _ = adapter.trust_start(&mut start, project);
         } else {
             let trusted = self.home.as_deref().is_some_and(|home| {
                 if crate::chats::beneath(home, project) {

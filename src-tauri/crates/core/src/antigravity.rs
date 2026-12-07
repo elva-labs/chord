@@ -150,6 +150,8 @@ pub struct AntigravityStart {
     pub start_file: Option<PathBuf>,
     /// Whether the user's own settings trust the session's folder or the
     /// project it is a worktree of, so the session is given that trust.
+    /// A start in the chats folder is given it there too, though only a
+    /// terminal's launch reads it.
     pub trusted: bool,
     /// The user's `toolPermission`.
     pub permission: ToolPermission,

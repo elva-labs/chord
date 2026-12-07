@@ -874,9 +874,8 @@ pub trait Harness: Send + Sync {
         Ok(())
     }
 
-    /// Gives a [`Start`] this harness made the trust of `folder` for that
-    /// session alone, for a harness that takes trust so, and says whether
-    /// it took it. A harness that does not, or a start it made nothing of
+    /// Takes the trust of `folder` into a [`Start`] this harness made, for
+    /// that session alone, and says whether it did. A harness that does not, or a start it made nothing of
     /// its own for, is left as it is, and the folder's trust is then the
     /// harness's own to record. Nothing, by default.
     fn trust_start(&self, _start: &mut Start, _folder: &Path) -> bool {

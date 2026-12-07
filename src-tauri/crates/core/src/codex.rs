@@ -893,6 +893,7 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
         let events = heard(&told);
+        assert!(events.len() >= 2, "heard {events:?}");
         assert_eq!(events[0].0, crate::api::SESSION_IDENTIFIED);
         assert_eq!(events[0].1["sessionId"], "minted");
         assert_eq!(events[0].1["ptyId"], "pty-1");

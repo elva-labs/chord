@@ -59,9 +59,8 @@ fn instructions_above(registry: &crate::adapter::Registry) -> Vec<&'static str> 
 
 /// The folders the harnesses read settings, hooks, servers, skills, rules
 /// or agents from, in the folder they run in, each once: each folder an
-/// installer names as its own, among them Antigravity CLI's project
-/// folders, whose `.agents` Codex reads skills from too, and each folder an
-/// installer writes a file in.
+/// installer names as its own and each folder an installer writes a file
+/// in.
 fn read_folders(registry: &crate::adapter::Registry) -> Vec<&'static str> {
     let mut folders = Vec::new();
     for folder in installers(registry).flat_map(|installer| installer.own_folders()) {
