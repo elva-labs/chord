@@ -308,15 +308,26 @@
   let measuredFont = "";
   /** What each text measured in the font last measured in. */
   const widths = new Map<string, number>();
+  /** Each name cut before in that font, by path, with the room worked out
+      for it then: a row whose name and room are unchanged keeps its cut
+      without reading its room from the page or measuring a cut again. */
+  const kept = new Map<string, { name: string; room: number; cut: string }>();
 
   function measure(text: string): number {
     let width = widths.get(text);
     if (width === undefined) {
       width = measuring?.measureText(text).width ?? 0;
-      if (widths.size > 20000) widths.clear();
       widths.set(text, width);
     }
     return width;
+  }
+
+  /** Forgets every width and cut, for a font or a stylesheet that may
+      measure them apart. */
+  function forget() {
+    measuredFont = "";
+    widths.clear();
+    kept.clear();
   }
 
   /** Cuts every name to the room its row gives it. The room is the name's
@@ -336,9 +347,9 @@
     measuring ??= document.createElement("canvas").getContext("2d");
     if (measuring === null) return;
     if (font !== measuredFont) {
+      forget();
       measuredFont = font;
       measuring.font = font;
-      widths.clear();
     }
     const spacing = parseFloat(style.letterSpacing) || 0;
     const width = spacing === 0 ? measure : (text: string) => measure(text) + spacing * text.length;
@@ -354,32 +365,39 @@
     const letter = parseFloat(rowStyle.gridTemplateColumns.split(" ").at(-1) ?? "") || 0;
     const wide = firstRow.getBoundingClientRect().right - parseFloat(rowStyle.paddingRight) - first.getBoundingClientRect().left;
 
-    const unsure: TreeNode[] = [];
+    const next = new Map<string, string>();
+    const unsure: { node: TreeNode; room: number }[] = [];
     for (const row of rows) {
       const node = row.node;
       if (field?.rename === node.path) continue;
+      let room = NaN;
       if (Number.isFinite(step) && Number.isFinite(wide)) {
-        let room = wide - (row.depth - firstDepth) * step;
+        room = wide - (row.depth - firstDepth) * step;
         const shown = columnsOf(node);
         if (shown.stat || shown.letter) room -= 2 * gap + letter;
         // The stat's text in the name's font, which is larger than its own,
         // and the gap between its two counts, with a little to spare.
         if (shown.stat) room -= width(`+${node.entry!.add} −${node.entry!.del}`) + 8;
         if (width(node.name) <= room - 1) continue;
+        const before = kept.get(node.path);
+        if (before && before.name === node.name && before.room === room) {
+          if (before.cut !== node.name) next.set(node.path, before.cut);
+          continue;
+        }
       }
-      unsure.push(node);
+      unsure.push({ node, room });
     }
 
-    const next = new Map<string, string>();
-    const rooms = unsure.map((node) => {
+    const rooms = unsure.map(({ node }) => {
       const name = document.getElementById(`tree-${node.path}`)?.querySelector<HTMLElement>(":scope > .name");
       return name ? name.getBoundingClientRect().width : Infinity;
     });
-    unsure.forEach((node, at) => {
+    unsure.forEach(({ node, room }, at) => {
       // A pixel short of the room, for what the canvas and the page measure
       // apart.
       const cut = cutMiddle(node.name, rooms[at] - 1, width);
       if (cut !== node.name) next.set(node.path, cut);
+      if (Number.isFinite(room) && Number.isFinite(rooms[at])) kept.set(node.path, { name: node.name, room, cut });
     });
     if (next.size !== cuts.size || [...next].some(([path, cut]) => cuts.get(path) !== cut)) cuts = next;
   }
@@ -394,7 +412,7 @@
   /** A font has arrived: what was measured before it may have been
       measured in another. */
   function fontsArrived() {
-    measuredFont = "";
+    forget();
     recutLater();
   }
 
@@ -413,7 +431,10 @@
     theme.sans;
     userStyles.on;
     userStyles.css;
-    untrack(recutLater);
+    untrack(() => {
+      forget();
+      recutLater();
+    });
   });
 
   onMount(() => {
