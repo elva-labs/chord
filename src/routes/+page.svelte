@@ -146,6 +146,7 @@
   import { attention, badge, followFocus, tabFocused, windowFocused } from "$lib/attention.svelte";
   import { askForSession, followLimits, lookAtWork } from "$lib/limitsPoll";
   import { followSessionsHere } from "$lib/elsewhere.svelte";
+  import { followContinuing } from "$lib/continuing.svelte";
   import { primeChime } from "$lib/chime";
   import { announce, clicked, seen } from "$lib/notify.svelte";
   import { heedAsks, openAsks } from "$lib/askNotices.svelte";
@@ -416,6 +417,7 @@
     offs.push(followFocus());
     offs.push(followLimits());
     offs.push(followSessionsHere());
+    offs.push(followContinuing());
     offs.push(primeChime());
     onWaiting(announce);
     offs.push(() => onWaiting(null));

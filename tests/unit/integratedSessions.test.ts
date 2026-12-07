@@ -2,6 +2,7 @@ import { Conversation, type Part } from "$lib/conversation.svelte";
 import { describeMadeUp } from "../madeUpHarness";
 import { madeUp } from "../madeUpHarness";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { keepLine, lineFor, rereadLines, takeLine } from "$lib/continuedLines";
 import {
   answer,
   cancelSignIn,
@@ -5414,5 +5415,70 @@ describe("a team's lead", () => {
     expect(order).toEqual(["stop"]);
     stopped();
     await vi.waitFor(() => expect(order).toEqual(["stop", "runEnd"]));
+  });
+});
+
+describe("the line a continued session is told", () => {
+  const sentTexts = () => (fake.calls.filter((call) => call.method === "send") as { text: string }[]).map((call) => call.text);
+
+  beforeEach(() => {
+    localStorage.removeItem("chord.continuedLines");
+    rereadLines();
+  });
+
+  it("goes ahead of one message only, and waits again when that message never arrives", async () => {
+    const { session, handle } = await started();
+    keepLine(session.token, "MOVED HERE");
+    const own = (window as unknown as { __CHORD_CORE__: Record<string, unknown> }).__CHORD_CORE__;
+    const through = own.integratedSend;
+    own.integratedSend = async () => {
+      throw new Error("the pipe broke");
+    };
+    send(session.key, "first");
+    await settled();
+    own.integratedSend = through;
+    expect(lineFor(session.token)).toBe("MOVED HERE");
+
+    const carrying = send(session.key, "second")!;
+    expect(sentTexts().at(-1)).toBe("MOVED HERE\n\nsecond");
+    // A message sent while the line is on its way goes without it.
+    send(session.key, "third");
+    expect(sentTexts().filter((text) => text.startsWith("MOVED HERE"))).toHaveLength(1);
+    fake.startTurn(handle, [carrying]);
+    await settled();
+    expect(lineFor(session.token)).toBeNull();
+    send(session.key, "fourth");
+    expect(sentTexts().filter((text) => text.startsWith("MOVED HERE"))).toHaveLength(1);
+  });
+
+  it("waits again after a restart while the message carrying it was on its way", async () => {
+    const { session } = await started();
+    keepLine(session.token, "MOVED HERE");
+    send(session.key, "first");
+    expect(sentTexts().at(-1)).toBe("MOVED HERE\n\nfirst");
+    // A restart reads the line back from what was kept, and the message
+    // that carried it is not known to have arrived.
+    rereadLines();
+    expect(lineFor(session.token)).toBe("MOVED HERE");
+    expect(takeLine(session.token, "after-restart")).toBe("MOVED HERE");
+  });
+
+  it("goes ahead of the next message again once the conversation goes back on the message that told it", async () => {
+    const { session, handle } = await started();
+    keepLine(session.token, "MOVED HERE");
+    const carrying = send(session.key, "first")!;
+    fake.startTurn(handle, [carrying]);
+    await settled();
+    expect(lineFor(session.token)).toBeNull();
+    // A restart keeps a line told as told.
+    rereadLines();
+    expect(lineFor(session.token)).toBeNull();
+    send(session.key, "second");
+    expect(sentTexts().filter((text) => text.startsWith("MOVED HERE"))).toHaveLength(1);
+    fake.emit(handle, { type: "rewound", message: carrying, conversation: true, files: [] });
+    await settled();
+    expect(lineFor(session.token)).toBe("MOVED HERE");
+    send(session.key, "again");
+    expect(sentTexts().at(-1)).toBe("MOVED HERE\n\nagain");
   });
 });

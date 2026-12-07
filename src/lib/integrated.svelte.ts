@@ -1,3 +1,4 @@
+import { lineBack, lineDelivered, takeLine } from "$lib/continuedLines";
 import { tick } from "svelte";
 import { withoutArrowControls } from "$lib/strayKeys";
 import { dirFor } from "$lib/accounts.svelte";
@@ -1765,7 +1766,10 @@ export function send(
     carried.length === 0
       ? null
       : unansweredNote(carried.map((said) => ({ text: said.text, images: said.images.length })));
-  const text = [briefing, unanswered, agent, told, note?.text ?? null, words]
+  // A session continued from another machine is told so ahead of the
+  // first message the user sends it that reaches the agent.
+  const continued = from === null && !command ? takeLine(session.token, id) : null;
+  const text = [continued, briefing, unanswered, agent, told, note?.text ?? null, words]
     .filter((part) => part !== null)
     .join("\n\n");
   const sent = [...carried.flatMap((said) => said.images), ...images];
@@ -1776,16 +1780,25 @@ export function send(
   for (const said of went) link.conversation.wentWith(said);
   link.backSaid = null;
   if (files.length > 0) link.filesBack = [];
-  if (note !== null || files.length > 0)
+  if (note !== null || files.length > 0 || continued !== null) {
+    const token = session.token;
     notes.set(id, {
       key,
-      taken: note?.deliver ?? (() => {}),
-      lost: () => tellFilesAgain(link, files),
+      taken: () => {
+        note?.deliver();
+        if (continued !== null) lineDelivered(token, id);
+      },
+      lost: () => {
+        tellFilesAgain(link, files);
+        if (continued !== null) lineBack(token, id);
+      },
       untold: () => {
         note?.untold?.();
         tellFilesAgain(link, files);
+        if (continued !== null) lineBack(token, id);
       },
     });
+  }
   // A message sent is the agent spoken to, by the user or by a session
   // that started it.
   session.engaged = true;

@@ -23,10 +23,12 @@ import {
   type ElsewhereNotes,
   type ElsewhereSession,
   type LeftOutFile,
+  type ContinueWaitingRun,
   type ProjectInfo,
   type SessionHereRow,
   type WorkState,
 } from "$lib/core";
+import { continuing } from "$lib/continuing.svelte";
 import { installed } from "$lib/harness.svelte";
 import { GOING_ON_WAIT } from "$lib/instructions";
 import { create, lastActive, midTurn, named, rowName, sessions, type Session } from "$lib/sessions.svelte";
@@ -68,14 +70,77 @@ export function showsElsewhere(path: string): boolean {
   return isProjectSynced(overview, projectOf(path)?.identity);
 }
 
-/** The other machines' sessions of the project at `path`, newest first. */
+/** The other machines' sessions of the project at `path`, newest first,
+    but for those this window holds; then each run of continuing one here
+    that waits on the user and the account does not list, whatever the
+    account says of it now or with no account at all, so its card stays
+    within reach. */
 export function elsewhereFor(path: string): ElsewhereSession[] {
-  if (!showsElsewhere(path)) return [];
   const identity = projectOf(path)?.identity;
   const overview = chordAccount.overview;
   const record = overview.projects.find((project) => sameProjectIdentity(project.identity, identity));
-  if (record === undefined) return [];
-  return (overview.elsewhere ?? []).filter((one) => one.project === record.id);
+  // A session continued here is this machine's from then on, though the
+  // overview may list it a while longer.
+  const here = new Set(sessions.all.map((session) => session.token));
+  const listed =
+    !showsElsewhere(path) || record === undefined
+      ? []
+      : (overview.elsewhere ?? []).filter((one) => one.project === record.id && !here.has(one.token));
+  const waiting = continuing.waiting
+    .filter((run) => waitsUnder(run) === path && !listed.some((one) => one.token === run.token))
+    .map((run) => waitingRow(run, record?.id ?? ""));
+  return [...listed, ...waiting];
+}
+
+/** The open project a run that waits is shown under: its own project, or
+    for one whose project could not be read the project its checkout is
+    in. A run that only asks to be let go and has no such project is shown
+    under the first open project, so it is always within reach. */
+function waitsUnder(run: ContinueWaitingRun): string | null {
+  const open = workspace.open.map((project) => project.path);
+  if (run.project !== null) {
+    const own = open.find((path) => samePath(run.project!, path));
+    if (own !== undefined || !run.waiting.onlyForget) return own ?? null;
+  }
+  const checkout = run.waiting.checkout;
+  const holds = checkout === "" ? undefined : open.find((path) => samePath(checkout, path) || within(checkout, path));
+  if (holds !== undefined) return holds;
+  return run.waiting.onlyForget ? (open[0] ?? null) : null;
+}
+
+const bare = (path: string) => path.replace(/[\\/]+$/, "");
+
+function samePath(a: string, b: string): boolean {
+  return bare(a) === bare(b);
+}
+
+/** Whether `path` lies inside the folder `folder`. */
+function within(path: string, folder: string): boolean {
+  const base = bare(folder);
+  return path.startsWith(`${base}/`) || path.startsWith(`${base}\\`);
+}
+
+/** A run of continuing that waits on the user, as a row of the session it
+    continued, from what the core saved of it. */
+export function waitingRow(run: ContinueWaitingRun, project: string): ElsewhereSession {
+  return {
+    token: run.token,
+    project,
+    title: run.title,
+    harness: run.harness,
+    harnessAccount: run.harnessAccount,
+    started: null,
+    lastTurn: null,
+    machineId: run.machineId ?? "",
+    machine: run.machine,
+    turn: "idle",
+    turnAt: null,
+    work: null,
+    workAt: null,
+    worktree: null,
+    snapshot: null,
+    notes: { brief: null, notes: [], items: [] },
+  };
 }
 
 /** The session on screen from another machine, with the project it is
@@ -129,9 +194,15 @@ function commitsWord(count: number): string {
 
 /** Whether the fold of a project's other machines' sessions stands open
     before the user opens or closes it: while one of them runs there or
-    has work not pushed. */
+    has work not pushed, or its card shows a run of continuing it here. */
 export function opensByItself(list: ElsewhereSession[]): boolean {
-  return list.some((one) => one.turn === "running" || unpushedThere(one) || (one.workSince ?? null) !== null);
+  return list.some(
+    (one) =>
+      one.turn === "running" ||
+      unpushedThere(one) ||
+      (one.workSince ?? null) !== null ||
+      continuing.runs[one.token] !== undefined,
+  );
 }
 
 /** The machine a session is on, by its name, or a stand-in until the
@@ -165,6 +236,7 @@ const plural = (count: number, one: string, many: string) => `${count} ${count =
 /** The row's second line after the machine: at most two of how its turn
     and work stand there. */
 export function rowParts(one: ElsewhereSession): RowPart[] {
+  if (continuing.runs[one.token]?.phase === "unsure") return [{ text: "Continuing waits on you", tone: "warm" }];
   const parts: RowPart[] = [];
   if (one.turn === "running") parts.push({ text: "Running there", tone: "live" });
   if (one.turn === "cutOff") parts.push({ text: "Cut off mid-turn", tone: "warm" });
@@ -268,9 +340,14 @@ export function workLines(work: WorkState): WorkLine[] {
 /** When the work shown on the card was captured: the snapshot's time when
     a copy is in the account, otherwise when git status was last read. */
 export function workAsOf(one: ElsewhereSession): number | null {
+  return carriedAt(one) ?? one.workAt;
+}
+
+/** When the work snapshot the account holds for `one` was taken, when it
+    holds one that carries. */
+export function carriedAt(one: ElsewhereSession): number | null {
   const snap = one.snapshot ?? null;
-  if (snap !== null && !snap.tooLarge && snap.stream != null && one.snapshotRemoved !== true) return snap.at;
-  return one.workAt;
+  return snap !== null && !snap.tooLarge && snap.stream != null && one.snapshotRemoved !== true ? snap.at : null;
 }
 
 /** Tooltip for the "Newer work is still on <machine>" warning strip. */

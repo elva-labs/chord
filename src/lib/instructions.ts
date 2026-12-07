@@ -29,6 +29,24 @@ const markerIs = (line: string, marker: string) => line === marker || line === l
 /** Whether the first line of `words` is `marker` in either wording and more follows it. */
 const beginsWithMarker = (words: string, marker: string) => markerIs(words.split("\n", 1)[0], marker) && words.includes("\n");
 
+/** How the line begins that goes ahead of the first message the user
+    sends a session continued from another machine: where it continued,
+    what came with it, and what was left out. It is one line. */
+export const CONTINUED_HEAD = "From Chord, not the user: this session continued on ";
+
+/** The line on a session continued here at the start of `words`, as the
+    thread shows it, and the words after it; null where it is not there. */
+function continuedAt(words: string): { continued: string; rest: string } | null {
+  if (!words.startsWith(CONTINUED_HEAD)) return null;
+  const end = words.indexOf("\n");
+  const line = end === -1 ? words : words.slice(0, end);
+  const said = line.slice("From Chord, not the user: ".length);
+  return {
+    continued: said.charAt(0).toUpperCase() + said.slice(1),
+    rest: end === -1 ? "" : words.slice(end + 1).replace(/^\n/, ""),
+  };
+}
+
 /** What a terminal session that goes on from its notes is told after the
     briefing when nothing else is sent with it: the user writes next. */
 export const GOING_ON_WAIT =
@@ -349,10 +367,15 @@ export function spoken(
   briefing?: string;
   agent?: { title: string; text: string };
   carried?: { messages: number; images: number };
+  continued?: string;
 } {
   let words = text;
   let reports: string | null = null;
   let filesBack: string | null = null;
+  // The line on a session continued from another machine goes ahead of
+  // everything else the first message carries.
+  const moved = user ? continuedAt(words) : null;
+  if (moved !== null) words = moved.rest;
   // The briefing a fresh conversation went on with goes ahead of whatever
   // was sent first, the user's words or another session's.
   const going = briefingAt(words);
@@ -361,7 +384,9 @@ export function spoken(
     briefing?: string;
     agent?: { title: string; text: string };
     carried?: { messages: number; images: number };
+    continued?: string;
   } = going === null ? {} : { briefing: going.briefing };
+  if (moved !== null) briefed.continued = moved.continued;
   // The user's messages a usage limit left unanswered go next, ahead of
   // whatever carries them.
   const unanswered = unansweredAt(words);

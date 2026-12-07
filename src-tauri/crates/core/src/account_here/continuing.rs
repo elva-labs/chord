@@ -40,7 +40,9 @@ use crate::account_crypto::wire::Id;
 use crate::account_signin::Cancel;
 use crate::account_sync::moving::{Carrying, Claim};
 use crate::account_sync::Engine;
-use crate::carry::{CanPlace, Carried, CarryCtx, Origin, Placed, Platform, Target};
+use crate::carry::{
+    CanPlace, Carried, CarryCtx, Error as CarryError, Origin, Placed, Platform, Target,
+};
 use crate::continue_work::{self, Destination, Laid, Plan, Reuse};
 use crate::work_snapshot::{LeftOutFile, DEFAULT_MAX_SNAPSHOT_BYTES};
 
@@ -57,7 +59,7 @@ pub enum Level {
 }
 
 /// Why the session's work is not in the account to carry.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum NotCarried {
     /// Its commits not pushed and changed files were too large to carry.
@@ -109,8 +111,9 @@ pub enum Check {
         branch: Option<String>,
         reuse: Reuse,
     },
-    /// This checkout has changes of its own, kept on a branch first.
-    KeepsChanges,
+    /// This checkout has changes of its own, kept first on the branch
+    /// `name`, or one with a number after it when that is taken.
+    KeepsChanges { name: String },
     /// A session here is in a turn in this checkout, or git is in the
     /// middle of something in it.
     CheckoutBusy,
@@ -121,6 +124,9 @@ pub enum Check {
     WorkNotCarried { why: NotCarried },
     /// There is no commit to go on from.
     NoCommit,
+    /// What Chord keeps of runs left waiting could not be read, so
+    /// nothing continues here until it can.
+    RecordUnreadable { path: String },
 }
 
 /// A check, how much it weighs and what the card says of it.
@@ -131,6 +137,9 @@ pub struct CheckLine {
     pub check: Check,
     pub level: Level,
     pub text: String,
+    /// Names this check with what it says: a warning that says something
+    /// new has a new id.
+    pub id: String,
 }
 
 /// One place the work can go, as read now.
@@ -168,6 +177,58 @@ pub struct ContinueChecks {
     pub can_continue: bool,
     /// A warning stands.
     pub warned: bool,
+    /// A run of continuing it here waits on the user: whether the account
+    /// took this machine as its home could not be read.
+    pub unsure: Option<Waiting>,
+}
+
+/// A run of continuing that waits on the user, as the card shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Waiting {
+    pub reason: String,
+    /// The checkout the work is laid in.
+    pub checkout: String,
+    /// The branch this checkout's own changes were kept on.
+    pub kept: Option<String>,
+    /// Nothing of it is undone yet, so it can still be claimed.
+    pub whole: bool,
+    /// Only letting it go is offered: its record could not be read back,
+    /// or it is done and its record could not be removed.
+    pub only_forget: bool,
+    /// The work went into a new worktree, which an undo removes.
+    pub worktree: bool,
+    /// The branch, or commit, this checkout was on before continuing, and
+    /// is back on after an undo.
+    pub back_on: Option<String>,
+}
+
+/// A run of continuing that waits on the user, with what the card needs
+/// to show it whether or not the account still lists the session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WaitingRun {
+    pub token: String,
+    /// The project's folder here.
+    pub project: Option<String>,
+    pub title: Option<String>,
+    pub harness: Option<String>,
+    pub harness_account: Option<String>,
+    pub machine_id: Option<String>,
+    pub machine: Option<String>,
+    pub waiting: Waiting,
+}
+
+/// What an undo of a run that waited did.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Undone {
+    /// What could not be undone; none when all of it was.
+    pub left: Option<String>,
+    /// The work had gone into a new worktree.
+    pub worktree: bool,
+    /// The branch, or commit, the checkout is back on.
+    pub back_on: Option<String>,
 }
 
 /// What the window chose on the card.
@@ -182,6 +243,11 @@ pub struct ContinueChoice {
     /// Another harness account to continue under, by the name the user
     /// gave it.
     pub account: Option<String>,
+    /// The ids of the warnings the card showed, which the user went on
+    /// past. A warning that stands now and is not among them refuses, so
+    /// it is shown first.
+    #[serde(default)]
+    pub warnings: Vec<String>,
 }
 
 /// A step of continuing.
@@ -225,7 +291,7 @@ pub struct ContinueProgress {
 }
 
 /// The session continued here: what resuming it needs.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Continued {
     pub token: String,
@@ -305,6 +371,11 @@ pub enum ContinueOutcome {
         reason: String,
         checkout: String,
         kept: Option<String>,
+        /// Nothing of it is undone yet, so it can still be claimed.
+        whole: bool,
+        only_forget: bool,
+        worktree: bool,
+        back_on: Option<String>,
     },
 }
 
@@ -343,16 +414,31 @@ impl super::AccountHere {
 
     /// Undoes what continuing the session `token` did, whose claim could
     /// not be read; answers what could not be undone.
-    pub fn continue_undo(&self, token: &str) -> Result<Option<String>, String> {
+    pub fn continue_undo(&self, token: &str) -> Result<Undone, String> {
         self.inner.continue_undo(token)
+    }
+
+    /// Lets go of the run of the session `token` whose claim could not be
+    /// read, keeping the conversation and the work as they are now.
+    pub fn continue_forget(&self, token: &str) -> Result<(), String> {
+        self.inner.continue_forget(token)
+    }
+
+    /// Every run of continuing that waits on the user, whatever the
+    /// account says of its session now.
+    pub fn continue_waiting(&self) -> Vec<WaitingRun> {
+        self.inner.continue_waiting()
     }
 }
 
 /// A run whose claim of the home could not be read, kept until the user
-/// claims again or its undo finishes.
-#[derive(Debug, Clone)]
+/// claims again, its undo finishes or the user lets it go. It is written
+/// to the state folder, so it outlives a restart.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(super) struct Unsure {
     account_dir: PathBuf,
+    #[serde(with = "id_text")]
     home: Id,
     /// What of the work is still laid; `None` once an undo took it all
     /// out.
@@ -360,15 +446,194 @@ pub(super) struct Unsure {
     /// The conversation placed; `None` once an undo took it out.
     placed: Option<(String, Placed)>,
     continued: Box<Continued>,
+    /// The session's name when it was continued.
+    #[serde(default)]
+    title: Option<String>,
+    /// The branch, or commit, the checkout was on before continuing.
+    #[serde(default)]
+    back_on: Option<String>,
+    /// A claim, undo or letting go of it began, and how it ended is not
+    /// written yet. Read back so after a restart, what it left is not
+    /// known.
+    #[serde(default)]
+    ending: bool,
+    /// Why what is here could not be shown to be what this run left, so
+    /// claiming and undoing it are off and only letting it go is offered.
+    #[serde(default)]
+    doubt: Option<String>,
     /// A claim or undo of it is under way.
+    #[serde(skip)]
     busy: bool,
+    /// Why its latest state could not be written to the state folder.
+    #[serde(skip)]
+    unsaved: Option<String>,
+    /// It is done with, but its record could not be removed from the
+    /// state folder: why.
+    #[serde(skip)]
+    settled: Option<String>,
 }
+
+/// The runs that wait on the user, as the state folder holds them.
+#[derive(Default)]
+pub(super) struct Waits {
+    runs: std::collections::HashMap<String, Unsure>,
+    /// Entries of the file that could not be read, kept as written, by
+    /// token, with why.
+    broken: std::collections::BTreeMap<String, (serde_json::Value, String)>,
+    /// Why the file could not be read at all. While it holds nothing
+    /// continues here and nothing is written over the file.
+    unreadable: Option<String>,
+    /// The file was read.
+    read: bool,
+}
+
+/// An id, written as its text.
+mod id_text {
+    use super::Id;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(id: &Id, out: S) -> Result<S::Ok, S::Error> {
+        out.serialize_str(&id.to_string())
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<Id, D::Error> {
+        String::deserialize(from)?
+            .parse::<Id>()
+            .map_err(|_| serde::de::Error::custom("not an id"))
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Taking the file of runs that wait out of the state folder fails on
+    /// this thread.
+    pub(super) static REMOVAL_FAILS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The file in the state folder holding the runs that wait on the user.
+const WAITING_FILE: &str = "continuing.json";
 
 impl Unsure {
     /// Whether nothing of it is undone yet, so that it can still be
     /// claimed.
     fn whole(&self) -> bool {
-        self.placed.is_some() && self.laid.as_ref().is_some_and(Laid::whole)
+        self.doubt.is_none() && self.placed.is_some() && self.laid.as_ref().is_some_and(Laid::whole)
+    }
+
+    /// Whether only letting it go is offered.
+    fn only_forget(&self) -> bool {
+        self.settled.is_some() || self.doubt.is_some()
+    }
+
+    /// Why it waits, as the card and a second continue say it.
+    fn reason(&self) -> String {
+        if let Some(error) = &self.settled {
+            return format!(
+                "It is done, but its record could not be removed from the state folder ({error}), so it would come back after a restart. Let it go once the folder can be written."
+            );
+        }
+        if let Some(doubt) = &self.doubt {
+            return format!(
+                "{doubt}. Claiming and undoing it are off, since what is here now is not known to be what continuing left: look over {} by hand, then let it go, which keeps the conversation and the work as they are.",
+                self.continued.checkout
+            );
+        }
+        let why = if self.busy {
+            "It is being claimed or undone."
+        } else if self.whole() {
+            "It is waiting on its last try: claim it again, or undo it."
+        } else {
+            "Its undo stopped partway: undo it again, or keep it as it is."
+        };
+        match &self.unsaved {
+            Some(error) => format!(
+                "{why} It could not be saved to the state folder ({error}), so it is kept only until Chord quits."
+            ),
+            None => why.into(),
+        }
+    }
+
+    fn waiting(&self, reason: String) -> Waiting {
+        Waiting {
+            reason,
+            checkout: self.continued.checkout.clone(),
+            kept: self.continued.kept.clone(),
+            whole: self.whole() && self.settled.is_none(),
+            only_forget: self.only_forget(),
+            worktree: self.continued.worktree,
+            back_on: self.back_on.clone(),
+        }
+    }
+
+    fn outcome(&self, reason: String) -> ContinueOutcome {
+        let Waiting {
+            reason,
+            checkout,
+            kept,
+            whole,
+            only_forget,
+            worktree,
+            back_on,
+        } = self.waiting(reason);
+        ContinueOutcome::Unsure {
+            reason,
+            checkout,
+            kept,
+            whole,
+            only_forget,
+            worktree,
+            back_on,
+        }
+    }
+
+    fn run(&self, token: &str) -> WaitingRun {
+        let continued = &self.continued;
+        WaitingRun {
+            token: token.to_string(),
+            project: Some(continued.project.clone()),
+            title: self.title.clone(),
+            harness: Some(continued.harness.clone()),
+            harness_account: continued.harness_account.clone(),
+            machine_id: Some(continued.machine_id.clone()),
+            machine: continued.machine.clone(),
+            waiting: self.waiting(self.reason()),
+        }
+    }
+}
+
+/// A run whose record could not be read, as the card shows it: only
+/// letting it go is offered, since what it did here is not known.
+fn broken_run(token: &str, raw: &serde_json::Value, error: &str) -> WaitingRun {
+    let text = |at: &[&str]| {
+        at.iter()
+            .try_fold(raw, |value, key| value.get(key))
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string)
+    };
+    let checkout = text(&["continued", "checkout"]);
+    let look = checkout
+        .as_deref()
+        .map(|dir| format!("look over {dir} by hand"))
+        .unwrap_or_else(|| "look over the project by hand".into());
+    WaitingRun {
+        token: token.to_string(),
+        project: text(&["continued", "project"]),
+        title: text(&["title"]),
+        harness: text(&["continued", "harness"]),
+        harness_account: text(&["continued", "harnessAccount"]),
+        machine_id: text(&["continued", "machineId"]),
+        machine: text(&["continued", "machine"]),
+        waiting: Waiting {
+            reason: format!(
+                "What continuing it here did could not be read back from the state folder ({error}). Undo is off: {look}, then let it go."
+            ),
+            checkout: checkout.unwrap_or_default(),
+            kept: text(&["continued", "kept"]),
+            whole: false,
+            only_forget: true,
+            worktree: false,
+            back_on: text(&["backOn"]),
+        },
     }
 }
 
@@ -377,6 +642,9 @@ struct Left {
     said: Option<String>,
     placed: Option<(String, Placed)>,
     laid: Option<Laid>,
+    /// Why nothing was undone, when what is here no longer matches what
+    /// the run laid: undoing over it would take the user's later work.
+    doubt: Option<String>,
 }
 
 /// What the checks read, kept for continuing.
@@ -390,10 +658,18 @@ struct Read {
 }
 
 fn line(check: Check, level: Level, text: impl Into<String>) -> CheckLine {
+    use sha2::{Digest, Sha256};
+    let text = text.into();
+    let named = serde_json::to_vec(&(&check, level, &text)).unwrap_or_default();
+    let id = Sha256::digest(named)[..12]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
     CheckLine {
         check,
         level,
-        text: text.into(),
+        text,
+        id,
     }
 }
 
@@ -667,14 +943,15 @@ impl Inner {
                         text,
                     ));
                     if planned.changes_here {
-                        let prefix = continue_work::kept_prefix(
+                        let name = continue_work::kept_name(
                             crate::git::branch(&planned.dir).as_deref(),
                             &self.this_name(),
+                            self.time.now(),
                         );
                         lines.push(line(
-                            Check::KeepsChanges,
+                            Check::KeepsChanges { name: name.clone() },
                             Level::Info,
-                            format!("This checkout has changes of its own. They move to the branch {prefix}… before the work is laid, untracked files included."),
+                            format!("This checkout has changes of its own. They move to the branch {name} before the work is laid, untracked files included."),
                         ));
                     }
                     if busy {
@@ -756,6 +1033,14 @@ impl Inner {
             }
         }
 
+        if let Some(error) = self.waits().waits.unreadable.clone() {
+            let path = self.waiting_path().to_string_lossy().to_string();
+            lines.push(line(
+                Check::RecordUnreadable { path: path.clone() },
+                Level::Refuse,
+                format!("What Chord keeps of runs left waiting, in {path}, could not be read ({error}). Nothing continues here until it can; move the file away to start afresh."),
+            ));
+        }
         let can_continue = !lines.iter().any(|l| l.level == Level::Refuse);
         let warned = lines.iter().any(|l| l.level == Level::Warn);
         let checks = ContinueChecks {
@@ -782,6 +1067,7 @@ impl Inner {
             lines,
             can_continue,
             warned,
+            unsure: self.waiting_on(token),
         };
         Ok(Read {
             checks,
@@ -812,20 +1098,34 @@ impl Inner {
         progress: &dyn Fn(ContinueProgress),
         cancel: &Cancel,
     ) -> Result<ContinueOutcome, String> {
-        // A run left unsure holds the only record of what it changed here;
-        // another run would lay and place over it.
-        if let Some(unsure) = self.slot().unsure.get(&choice.token) {
-            let reason = if unsure.busy {
-                "It is being claimed or undone."
-            } else if unsure.whole() {
-                "It is waiting on its last try: claim it again, or undo it."
-            } else {
-                "Its undo stopped partway: undo it again."
-            };
-            return Ok(ContinueOutcome::Unsure {
-                reason: reason.into(),
-                checkout: unsure.continued.checkout.clone(),
-                kept: unsure.continued.kept.clone(),
+        // A run left waiting holds the only record of what it changed
+        // here; another run would lay and place over it. One whose record
+        // cannot be read is refused too, since what it changed is not
+        // known.
+        {
+            let slot = self.waits();
+            let waits = &slot.waits;
+            if let Some(unsure) = waits.runs.get(&choice.token) {
+                return Ok(unsure.outcome(unsure.reason()));
+            }
+            if let Some((raw, error)) = waits.broken.get(&choice.token) {
+                let run = broken_run(&choice.token, raw, error);
+                let waiting = run.waiting;
+                return Ok(ContinueOutcome::Unsure {
+                    reason: waiting.reason,
+                    checkout: waiting.checkout,
+                    kept: waiting.kept,
+                    whole: false,
+                    only_forget: true,
+                    worktree: waiting.worktree,
+                    back_on: waiting.back_on,
+                });
+            }
+        }
+        if cancel.is_cancelled() {
+            return Ok(ContinueOutcome::Cancelled {
+                step: Step::Conversation,
+                left: None,
             });
         }
         let read = self.read_checks(
@@ -834,13 +1134,23 @@ impl Inner {
             choice.into,
             choice.account.as_deref(),
         )?;
-        if !read.checks.can_continue {
+        let unseen = read
+            .checks
+            .lines
+            .iter()
+            .any(|l| l.level == Level::Warn && !choice.warnings.contains(&l.id));
+        if !read.checks.can_continue || unseen {
+            let stops = if read.checks.can_continue {
+                Level::Warn
+            } else {
+                Level::Refuse
+            };
             return Ok(ContinueOutcome::Refused {
                 lines: read
                     .checks
                     .lines
                     .into_iter()
-                    .filter(|l| l.level == Level::Refuse)
+                    .filter(|l| l.level == stops)
                     .collect(),
             });
         }
@@ -868,30 +1178,38 @@ impl Inner {
     }
 
     /// Claims the home again for a run whose claim could not be read.
+    /// The saved work and placing are read against what is here first;
+    /// when they do not match, claiming is off and only letting it go is
+    /// offered.
     pub(super) fn continue_claim(&self, token: &str) -> Result<ContinueOutcome, String> {
-        let unsure = self.take_unsure(token)?;
+        let mut unsure = self.take_unsure(token)?;
+        if unsure.only_forget() {
+            self.settle_unsure(token, None);
+            return Err("Only letting it go is offered for it".into());
+        }
         let (Some(placed), true) = (unsure.placed.clone(), unsure.whole()) else {
-            self.settle_unsure(token, Some(unsure));
+            self.settle_unsure(token, None);
             return Err("Its undo stopped partway: undo it again".into());
         };
+        if let Some(outcome) = self.prove(token, &mut unsure, true)? {
+            return Ok(outcome);
+        }
+        self.mark_ending(token, &mut unsure)?;
         let claim = self.engine_now().and_then(|engine| {
             engine
                 .claim_home(token, unsure.home, self.time.now())
                 .map_err(|e| e.to_string())
         });
-        let undo = |unsure: Unsure| {
-            let left = self.undo_run(
-                &unsure.account_dir,
-                unsure.placed.clone(),
-                unsure.laid.clone(),
-            );
-            self.settle_left(token, unsure, left)
-        };
+        let undo = |unsure: Unsure| self.undo_waiting(token, unsure).left;
         Ok(match claim {
             Ok(Claim::Claimed) => {
                 self.claimed(&unsure.account_dir, &placed.1);
-                self.settle_unsure(token, None);
-                ContinueOutcome::Continued(unsure.continued)
+                let continued = unsure.continued.clone();
+                // A record that cannot be removed stays listed, done with,
+                // and is read back after a restart as ending, so only
+                // letting it go is offered for it either way.
+                let _ = self.settle_done(token, unsure);
+                ContinueOutcome::Continued(continued)
             }
             Ok(Claim::Moved(id)) => ContinueOutcome::Moved {
                 machine_id: id.to_string(),
@@ -904,11 +1222,7 @@ impl Inner {
                 left: undo(unsure),
             },
             Err(reason) => {
-                let outcome = ContinueOutcome::Unsure {
-                    reason,
-                    checkout: unsure.continued.checkout.clone(),
-                    kept: unsure.continued.kept.clone(),
-                };
+                let outcome = unsure.outcome(reason);
                 self.settle_unsure(token, Some(unsure));
                 outcome
             }
@@ -918,21 +1232,149 @@ impl Inner {
     /// Undoes a run whose claim could not be read. When its work cannot
     /// be taken back, the run stays waiting so that undo can be tried
     /// again.
-    pub(super) fn continue_undo(&self, token: &str) -> Result<Option<String>, String> {
-        let unsure = self.take_unsure(token)?;
-        let left = self.undo_run(
-            &unsure.account_dir,
-            unsure.placed.clone(),
-            unsure.laid.clone(),
-        );
-        Ok(self.settle_left(token, unsure, left))
+    pub(super) fn continue_undo(&self, token: &str) -> Result<Undone, String> {
+        let mut unsure = self.take_unsure(token)?;
+        if unsure.only_forget() {
+            self.settle_unsure(token, None);
+            return Err("Only letting it go is offered for it".into());
+        }
+        if let Some(ContinueOutcome::Unsure { reason, .. }) =
+            self.prove(token, &mut unsure, false)?
+        {
+            return Ok(Undone {
+                left: Some(reason),
+                worktree: unsure.continued.worktree,
+                back_on: unsure.back_on.clone(),
+            });
+        }
+        self.mark_ending(token, &mut unsure)?;
+        Ok(self.undo_waiting(token, unsure))
+    }
+
+    /// Lets go of a run whose claim could not be read. The conversation
+    /// and the work stay as they are; a placing still held is kept, as one
+    /// resumed is. A run whose record could not be read is let go as
+    /// well, its record taken out of the state folder.
+    pub(super) fn continue_forget(&self, token: &str) -> Result<(), String> {
+        {
+            let mut slot = self.waits();
+            if let Some(broken) = slot.waits.broken.remove(token) {
+                return self.write_waits(&slot.waits).inspect_err(|_| {
+                    slot.waits.broken.insert(token.to_string(), broken);
+                });
+            }
+        }
+        let mut unsure = self.take_unsure(token)?;
+        if unsure.settled.is_none() {
+            self.mark_ending(token, &mut unsure)?;
+        }
+        // With the account's folder gone, no receipt of it is kept here.
+        let account_there = unsure.account_dir.exists();
+        if let (Some((_, placed)), None, true) = (&unsure.placed, &unsure.settled, account_there) {
+            let ctx = CarryCtx {
+                account_dir: &unsure.account_dir,
+                state_dir: &crate::home::dir(&self.home),
+                vars: &crate::env::environment().vars,
+            };
+            if let Err(error) = ctx.discard_receipt(placed) {
+                self.settle_unsure(token, Some(unsure));
+                return Err(error.to_string());
+            }
+        }
+        self.settle_done(token, unsure)
+    }
+
+    /// Every run that waits on the user, the ones whose record could not
+    /// be read among them.
+    pub(super) fn continue_waiting(&self) -> Vec<WaitingRun> {
+        let slot = self.waits();
+        let waits = &slot.waits;
+        let mut runs: Vec<WaitingRun> = waits
+            .runs
+            .iter()
+            .map(|(token, unsure)| unsure.run(token))
+            .chain(
+                waits
+                    .broken
+                    .iter()
+                    .map(|(token, (raw, error))| broken_run(token, raw, error)),
+            )
+            .collect();
+        runs.sort_by(|a, b| a.token.cmp(&b.token));
+        runs
+    }
+
+    fn waiting_path(&self) -> PathBuf {
+        crate::home::dir(&self.home).join(WAITING_FILE)
+    }
+
+    /// The runs that wait on the user, read from the state folder the
+    /// first time. An entry that cannot be read is kept aside as written;
+    /// a file that cannot be read at all is left as it is and holds
+    /// everything back.
+    fn waits(&self) -> std::sync::MutexGuard<'_, super::Slot> {
+        let mut slot = self.slot();
+        // A file that could not be read holds every run back, so none is
+        // kept in memory beside it: reading it again each time lets a
+        // repaired file count at once.
+        if !slot.waits.read || slot.waits.unreadable.is_some() {
+            slot.waits = read_waits(&self.waiting_path());
+        }
+        slot
+    }
+
+    /// Writes the runs that wait on the user to the state folder, or
+    /// removes the file when none waits.
+    fn write_waits(&self, waits: &Waits) -> Result<(), String> {
+        let path = self.waiting_path();
+        if let Some(error) = &waits.unreadable {
+            return Err(format!(
+                "{} could not be read ({error}), so it is left as it is",
+                path.to_string_lossy()
+            ));
+        }
+        let mut all = serde_json::Map::new();
+        for (token, unsure) in &waits.runs {
+            if unsure.settled.is_none() {
+                let value = serde_json::to_value(unsure).map_err(|e| e.to_string())?;
+                all.insert(token.clone(), value);
+            }
+        }
+        for (token, (raw, _)) in &waits.broken {
+            all.insert(token.clone(), raw.clone());
+        }
+        if all.is_empty() {
+            #[cfg(test)]
+            if REMOVAL_FAILS.with(std::cell::Cell::get) {
+                return Err("removal held back by the test".into());
+            }
+            return match std::fs::remove_file(&path) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+                _ => Ok(()),
+            };
+        }
+        let text = serde_json::to_string(&all).map_err(|e| e.to_string())?;
+        crate::hook::write_whole(&path, &text)
+    }
+
+    /// The run waiting on `token`, as the card shows it.
+    fn waiting_on(&self, token: &str) -> Option<Waiting> {
+        let slot = self.waits();
+        let waits = &slot.waits;
+        if let Some(unsure) = waits.runs.get(token) {
+            return Some(unsure.waiting(unsure.reason()));
+        }
+        waits
+            .broken
+            .get(token)
+            .map(|(raw, error)| broken_run(token, raw, error).waiting)
     }
 
     /// Marks the run waiting on `token` busy and answers it; refuses when
     /// none waits or another claim or undo of it is under way.
     fn take_unsure(&self, token: &str) -> Result<Unsure, String> {
-        let mut slot = self.slot();
-        match slot.unsure.get_mut(token) {
+        let mut slot = self.waits();
+        match slot.waits.runs.get_mut(token) {
             None => Err("Nothing waits on that session's home".into()),
             Some(unsure) if unsure.busy => {
                 Err("That session's home is being claimed or undone".into())
@@ -944,39 +1386,204 @@ impl Inner {
         }
     }
 
-    /// Ends a claim or undo of the run waiting on `token`: it waits again
-    /// as `unsure` says, or is done with when `None`.
+    /// Ends a claim or undo of the run waiting on `token`, which waits
+    /// again as `unsure` says. When that cannot be written, it says so.
     fn settle_unsure(&self, token: &str, unsure: Option<Unsure>) {
-        let mut slot = self.slot();
-        match unsure {
-            Some(unsure) => {
-                slot.unsure.insert(
-                    token.to_string(),
-                    Unsure {
-                        busy: false,
-                        ..unsure
-                    },
-                );
+        let Some(unsure) = unsure else {
+            let mut slot = self.waits();
+            if let Some(held) = slot.waits.runs.get_mut(token) {
+                held.busy = false;
             }
-            None => {
-                slot.unsure.remove(token);
+            return;
+        };
+        let mut slot = self.waits();
+        slot.waits.runs.insert(
+            token.to_string(),
+            Unsure {
+                busy: false,
+                unsaved: None,
+                ending: false,
+                ..unsure
+            },
+        );
+        if let Err(error) = self.write_waits(&slot.waits) {
+            if let Some(held) = slot.waits.runs.get_mut(token) {
+                held.unsaved = Some(error);
             }
         }
     }
 
-    /// Ends an undo of the run waiting on `token`: it waits again while
-    /// its work is still laid, with the conversation as the undo left it.
-    fn settle_left(&self, token: &str, unsure: Unsure, left: Left) -> Option<String> {
-        let waits = (left.laid.is_some() || left.placed.is_some()).then_some(Unsure {
-            laid: left.laid,
-            placed: left.placed,
-            ..unsure
-        });
-        let again = waits.is_some();
-        self.settle_unsure(token, waits);
-        match (left.said, again) {
-            (Some(said), true) => Some(format!("{said}. Undo can be tried again.")),
-            (said, _) => said,
+    /// Reads the run waiting on `token`, taken as `unsure`, against what is
+    /// here: its work against what it laid, striking off steps found
+    /// undone, and, when `claiming`, its whole work and its placed
+    /// conversation as still there. When they do not match, it is marked
+    /// in doubt, waits again so and is answered as it waits; an error
+    /// reading them leaves it waiting as it was.
+    fn prove(
+        &self,
+        token: &str,
+        unsure: &mut Unsure,
+        claiming: bool,
+    ) -> Result<Option<ContinueOutcome>, String> {
+        let doubt = match self.doubt_of(unsure, claiming) {
+            Ok(doubt) => doubt,
+            Err(error) => {
+                self.settle_unsure(token, None);
+                return Err(error);
+            }
+        };
+        let Some(doubt) = doubt else {
+            return Ok(None);
+        };
+        unsure.doubt = Some(doubt);
+        unsure.busy = false;
+        let outcome = unsure.outcome(unsure.reason());
+        self.settle_unsure(token, Some(unsure.clone()));
+        Ok(Some(outcome))
+    }
+
+    /// Why `unsure` does not match what is here, if it does not.
+    fn doubt_of(&self, unsure: &mut Unsure, claiming: bool) -> Result<Option<String>, String> {
+        let checkout = unsure.continued.checkout.clone();
+        if let Some(laid) = unsure.laid.as_mut() {
+            match continue_work::reconcile(laid) {
+                Ok(()) => {}
+                Err(continue_work::WorkError::Refused(why)) => return Ok(Some(why)),
+                Err(error) => return Err(error.to_string()),
+            }
+            if claiming && !laid.whole() {
+                return Ok(Some(format!(
+                    "Some of what continuing laid in {checkout} is undone already"
+                )));
+            }
+        }
+        if !claiming {
+            return Ok(None);
+        }
+        if unsure.continued.worktree && !Path::new(&checkout).is_dir() {
+            return Ok(Some(format!("The worktree at {checkout} is gone")));
+        }
+        let Some((harness_id, placed)) = &unsure.placed else {
+            return Ok(None);
+        };
+        let ctx = CarryCtx {
+            account_dir: &unsure.account_dir,
+            state_dir: &crate::home::dir(&self.home),
+            vars: &crate::env::environment().vars,
+        };
+        let registry = self.settings.registry();
+        let Some(carry) = registry.adapter_for(harness_id).and_then(|h| h.carry()) else {
+            return Err(format!("{harness_id} cannot carry a conversation here"));
+        };
+        // The conversation is read where it resumes, which is a folder of
+        // the checkout when the session ran in one.
+        let folder = Path::new(&unsure.continued.folder);
+        match carry.conversation(&ctx, &placed.session, folder) {
+            Ok(found) if found == placed.conversation => Ok(None),
+            Ok(_) => Ok(Some(
+                "The conversation in the harness account here is not the one continuing placed"
+                    .into(),
+            )),
+            Err(CarryError::NotFound(_)) => Ok(Some(
+                "Its conversation is no longer placed in the harness account here".into(),
+            )),
+            Err(error) => Err(error.to_string()),
+        }
+    }
+
+    /// Writes down that a claim, undo or letting go of the run waiting on
+    /// `token`, taken as `unsure`, begins, so that a restart before its end
+    /// is written finds it in doubt. Refuses, and leaves it waiting as it
+    /// was, when that cannot be written.
+    fn mark_ending(&self, token: &str, unsure: &mut Unsure) -> Result<(), String> {
+        let mut slot = self.waits();
+        let mut marked = Unsure {
+            ending: true,
+            ..unsure.clone()
+        };
+        let was = slot.waits.runs.insert(token.to_string(), marked.clone());
+        match self.write_waits(&slot.waits) {
+            Ok(()) => {
+                marked.unsaved = None;
+                slot.waits.runs.insert(token.to_string(), marked.clone());
+                *unsure = marked;
+                Ok(())
+            }
+            Err(error) => {
+                if let Some(mut was) = was {
+                    was.busy = false;
+                    slot.waits.runs.insert(token.to_string(), was);
+                }
+                Err(format!(
+                    "Its record could not be written to the state folder ({error}), so nothing was done. Try again once the folder can be written"
+                ))
+            }
+        }
+    }
+
+    /// Ends the run waiting on `token` for good. When its record cannot be
+    /// taken out of the state folder, it stays listed, done with, until it
+    /// can, and the error says why.
+    fn settle_done(&self, token: &str, unsure: Unsure) -> Result<(), String> {
+        let mut slot = self.waits();
+        slot.waits.runs.remove(token);
+        match self.write_waits(&slot.waits) {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                slot.waits.runs.insert(
+                    token.to_string(),
+                    Unsure {
+                        busy: false,
+                        settled: Some(error.clone()),
+                        ..unsure
+                    },
+                );
+                Err(format!(
+                    "Its record could not be removed from the state folder ({error})"
+                ))
+            }
+        }
+    }
+
+    /// Undoes the run waiting on `token`: it waits again while its work
+    /// is still laid, with the conversation as the undo left it.
+    fn undo_waiting(&self, token: &str, unsure: Unsure) -> Undone {
+        let left = self.undo_run(
+            &unsure.account_dir,
+            unsure.placed.clone(),
+            unsure.laid.clone(),
+        );
+        let worktree = unsure.continued.worktree;
+        let back_on = unsure.back_on.clone();
+        let waits = left.laid.is_some() || left.placed.is_some();
+        let said = if waits {
+            let doubted = left.doubt.is_some();
+            self.settle_unsure(
+                token,
+                Some(Unsure {
+                    laid: left.laid,
+                    placed: left.placed,
+                    doubt: left.doubt.or(unsure.doubt.clone()),
+                    ..unsure
+                }),
+            );
+            left.said.map(|said| {
+                if doubted {
+                    said
+                } else {
+                    format!("{said}. Undo can be tried again")
+                }
+            })
+        } else {
+            match self.settle_done(token, unsure) {
+                Ok(()) => left.said,
+                Err(error) => Some(left.said.unwrap_or(error)),
+            }
+        };
+        Undone {
+            left: said,
+            worktree,
+            back_on,
         }
     }
 
@@ -998,13 +1605,31 @@ impl Inner {
     }
 
     /// Takes out the conversation placed and the work laid, in that
-    /// order; answers what could not be.
+    /// order; answers what could not be. Every undo goes through here, so
+    /// the work is read against what is here first, at the moment the
+    /// undo acts: when the checkout or worktree holds anything the run
+    /// did not lay, ignored files included, nothing is undone.
     fn undo_run(
         &self,
         account_dir: &Path,
         placed: Option<(String, Placed)>,
         laid: Option<Laid>,
     ) -> Left {
+        let mut laid = laid;
+        if let Some(held) = laid.as_mut() {
+            if let Err(error) = continue_work::reconcile(held) {
+                let doubt = match &error {
+                    continue_work::WorkError::Refused(why) => Some(why.clone()),
+                    _ => None,
+                };
+                return Left {
+                    said: Some(error.to_string()),
+                    placed,
+                    laid,
+                    doubt,
+                };
+            }
+        }
         let mut left = Vec::new();
         let mut placed_left = None;
         let mut laid_left = None;
@@ -1038,8 +1663,48 @@ impl Inner {
             said: (!left.is_empty()).then(|| left.join("; ")),
             placed: placed_left,
             laid: laid_left,
+            doubt: None,
         }
     }
+}
+
+/// Reads the runs that wait on the user from `path`.
+fn read_waits(path: &Path) -> Waits {
+    let mut waits = Waits {
+        read: true,
+        ..Waits::default()
+    };
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return waits,
+        Err(e) => {
+            waits.unreadable = Some(e.to_string());
+            return waits;
+        }
+    };
+    let all = match serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(&bytes) {
+        Ok(all) => all,
+        Err(e) => {
+            waits.unreadable = Some(e.to_string());
+            return waits;
+        }
+    };
+    for (token, raw) in all {
+        match serde_json::from_value::<Unsure>(raw.clone()) {
+            Ok(mut unsure) => {
+                if unsure.ending && unsure.doubt.is_none() {
+                    unsure.doubt = Some(
+                        "Chord stopped, or could not write down how it ended, while it was being claimed, undone or let go".into(),
+                    );
+                }
+                waits.runs.insert(token, unsure);
+            }
+            Err(e) => {
+                waits.broken.insert(token, (raw, e.to_string()));
+            }
+        }
+    }
+    waits
 }
 
 /// The most bytes of a conversation fetched, opened.
@@ -1110,23 +1775,35 @@ impl Run<'_> {
                 let (Some(laid), Some(placed)) = (self.laid.take(), self.placed.take()) else {
                     return Err("A run with no work laid cannot be unsure of its home".into());
                 };
-                let outcome = ContinueOutcome::Unsure {
-                    reason,
-                    checkout: continued.checkout.clone(),
-                    kept: continued.kept.clone(),
+                let mut unsure = Unsure {
+                    account_dir: self.account_dir.clone(),
+                    home,
+                    back_on: laid.was_on(),
+                    laid: Some(laid),
+                    placed: Some(placed),
+                    continued,
+                    title: view.title.clone(),
+                    busy: false,
+                    unsaved: None,
+                    settled: None,
+                    ending: false,
+                    doubt: None,
                 };
-                self.inner.slot().unsure.insert(
-                    self.token.clone(),
-                    Unsure {
-                        account_dir: self.account_dir.clone(),
-                        home,
-                        laid: Some(laid),
-                        placed: Some(placed),
-                        continued,
-                        busy: false,
-                    },
-                );
-                Ok(outcome)
+                let mut slot = self.inner.waits();
+                slot.waits.runs.insert(self.token.clone(), unsure.clone());
+                if let Err(error) = self.inner.write_waits(&slot.waits) {
+                    unsure.unsaved = Some(error.clone());
+                    if let Some(held) = slot.waits.runs.get_mut(&self.token) {
+                        held.unsaved = Some(error);
+                    }
+                }
+                let saved = match &unsure.unsaved {
+                    Some(error) => format!(
+                        " It could not be saved to the state folder ({error}), so it is kept only until Chord quits."
+                    ),
+                    None => String::new(),
+                };
+                Ok(unsure.outcome(format!("{reason}{saved}")))
             }
             Err(stop) => {
                 let state = match stop {

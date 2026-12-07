@@ -1,4 +1,5 @@
 <script lang="ts">
+  import InfoTip from "$lib/components/InfoTip.svelte";
   import { tick, untrack } from "svelte";
   import type { Command, Conversation, Entry, Message } from "$lib/conversation.svelte";
   import { clock, commandEnd, drawnPart, lineCount, notRead, nowDoing, replyMarkdown, speaker, startedIds, timeBreaks, tokens, toHear, exactTime, dayName } from "$lib/thread";
@@ -1471,6 +1472,11 @@
           ><Plain text={words.agent.text} /></p
         >{/if}
     {/if}
+    {#if "continued" in words && words.continued !== undefined}
+      <p class="state continued" data-testid="workbench-continued">
+        Told <Plain text={agent} /><InfoTip text={words.continued} label="What {agent} was told" size={13} testid="workbench-continued-info" />
+      </p>
+    {/if}
     {#if words.filesBack !== null}
       {@const shown = `${said.id}:files`}
       <button
@@ -1907,6 +1913,11 @@
 
   .state.reports {
     white-space: pre-line;
+  }
+
+  .state.continued :global(button) {
+    margin-left: 5px;
+    vertical-align: middle;
   }
 
   /* An agent's fold: a chevron that turns as it opens, the agent's title

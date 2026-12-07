@@ -11,6 +11,23 @@ const calls: unknown[][] = [];
 vi.mock("$lib/core", async (original) => ({
   ...(await original<typeof import("$lib/core")>()),
   core: () => ({
+    // Continuing another machine's session: nothing waits, nothing is elsewhere.
+    accountContinueChecks: async () => {
+      throw new Error("That session is not on another machine");
+    },
+    accountContinue: async () => ({ outcome: "refused", lines: [] }),
+    accountContinueCancel: async () => {},
+    onAccountContinueProgress: async () => () => {},
+    accountContinueClaim: async () => {
+      throw new Error("Nothing waits on that session's home");
+    },
+    accountContinueUndo: async () => {
+      throw new Error("Nothing waits on that session's home");
+    },
+    accountContinueForget: async () => {
+      throw new Error("Nothing waits on that session's home");
+    },
+    accountContinueWaiting: async () => [],
     accountMachines: async () => [
       { id: "air", label: "MacBook Air", platform: "macos", version: "1", registered: 0, lastSeen: 0, current: true },
     ],

@@ -2582,11 +2582,12 @@ export type ContinueCheck =
       branch: string | null;
       reuse: ContinueReuse;
     }
-  | { kind: "keepsChanges" }
+  | { kind: "keepsChanges"; name: string }
   | { kind: "checkoutBusy" }
   | { kind: "leftOut"; files: LeftOutFile[]; more: number }
   | { kind: "workNotCarried"; why: ContinueNotCarried }
-  | { kind: "noCommit" };
+  | { kind: "noCommit" }
+  | { kind: "recordUnreadable"; path: string };
 
 /** Why the session's work is not in the account to carry. */
 export type ContinueNotCarried = "tooLarge" | "heldBack" | "removed" | "none";
@@ -2597,6 +2598,9 @@ export type ContinueNotCarried = "tooLarge" | "heldBack" | "removed" | "none";
 export type ContinueCheckLine = ContinueCheck & {
   level: "info" | "warn" | "refuse";
   text: string;
+  /** The check and what it says, as one identity: a warning that changes
+      has another. */
+  id: string;
 };
 
 /** One place the work can go, as read now. */
@@ -2630,6 +2634,52 @@ export interface ContinueChecks {
   canContinue: boolean;
   /** A warning stands. */
   warned: boolean;
+  /** A run of continuing it here waits on the user: whether the account
+      took this machine as its home could not be read. */
+  unsure?: ContinueWaiting | null;
+}
+
+/** A run of continuing that waits on the user. */
+export interface ContinueWaiting {
+  reason: string;
+  /** The checkout the work is laid in. */
+  checkout: string;
+  /** The branch this checkout's own changes were kept on. */
+  kept: string | null;
+  /** Nothing of it is undone yet, so it can still be claimed. */
+  whole: boolean;
+  /** Only letting it go is offered: its record could not be read back,
+      or it is done and its record could not be removed. */
+  onlyForget: boolean;
+  /** The work went into a new worktree, which an undo removes. */
+  worktree: boolean;
+  /** The branch, or commit, the checkout was on before continuing, and
+      is back on after an undo. */
+  backOn: string | null;
+}
+
+/** A run of continuing that waits on the user, with what its card needs
+    whether or not the account still lists the session. */
+export interface ContinueWaitingRun {
+  token: string;
+  /** The project's folder here. */
+  project: string | null;
+  title: string | null;
+  harness: string | null;
+  harnessAccount: string | null;
+  machineId: string | null;
+  machine: string | null;
+  waiting: ContinueWaiting;
+}
+
+/** What an undo of a run that waited did. */
+export interface ContinueUndone {
+  /** What could not be undone; null when all of it was. */
+  left: string | null;
+  /** The work had gone into a new worktree. */
+  worktree: boolean;
+  /** The branch, or commit, the checkout is back on. */
+  backOn: string | null;
 }
 
 /** What the window chose on the card. */
@@ -2642,6 +2692,9 @@ export interface ContinueChoice {
   /** Another harness account to continue under, by the name the user
       gave it. */
   account: string | null;
+  /** The ids of the warnings the card showed and the user went on past;
+      a warning standing now that is not among them refuses. */
+  warnings: string[];
 }
 
 export type ContinueStep = "conversation" | "commits" | "files" | "placing" | "home";
@@ -2702,7 +2755,7 @@ export type ContinueOutcome =
   /** Whether the account took this machine as the home could not be read:
       the work stays laid in `checkout` and the conversation placed, until
       `accountContinueClaim` or `accountContinueUndo`. */
-  | { outcome: "unsure"; reason: string; checkout: string; kept: string | null };
+  | ({ outcome: "unsure" } & ContinueWaiting);
 
 /** One session this window holds, as the core is told of it so it can
     write the sessions of projects that sync to the account. */
@@ -3649,17 +3702,25 @@ export interface Core {
   ): Promise<ContinueChecks>;
   /** Continues another machine's session here, telling each step on
       `onAccountContinueProgress`. A step that fails or is cancelled
-      undoes what it did. */
-  accountContinue(choice: ContinueChoice): Promise<ContinueOutcome>;
-  /** Cancels continuing the session `token` before its next step. */
-  accountContinueCancel(token: string): Promise<void>;
+      undoes what it did. `attempt` names this press of Continue, and a
+      cancel names it back. */
+  accountContinue(choice: ContinueChoice, attempt: string): Promise<ContinueOutcome>;
+  /** Cancels the run of continuing `attempt` names before its next step,
+      or before it begins when its request has not reached the core. */
+  accountContinueCancel(attempt: string): Promise<void>;
   onAccountContinueProgress(handler: (progress: ContinueProgress) => void): Promise<() => void>;
   /** Claims the home again for the session `token`, whose claim could not
       be read; undoes what continuing did when another machine has it. */
   accountContinueClaim(token: string): Promise<ContinueOutcome>;
   /** Undoes what continuing the session `token` did, whose claim could not
-      be read; answers what could not be undone. */
-  accountContinueUndo(token: string): Promise<string | null>;
+      be read; answers what could not be undone and where the checkout is. */
+  accountContinueUndo(token: string): Promise<ContinueUndone>;
+  /** Lets go of the run of the session `token` whose claim could not be
+      read, keeping the conversation and the work as they are. */
+  accountContinueForget(token: string): Promise<void>;
+  /** Every run of continuing that waits on the user, whatever the account
+      says of its session now. */
+  accountContinueWaiting(): Promise<ContinueWaitingRun[]>;
   /** Answers the joining choice: `side` for the single records, and what
       to keep of each clash, both kept for one left out. */
   accountChoose(side: "account" | "thisMachine", kept: AccountKept[]): Promise<AccountOverview>;
@@ -4349,13 +4410,15 @@ const tauriCore: Core = {
   accountElsewhereBriefing: (token) => invoke<string>("account_elsewhere_briefing", { token }),
   accountContinueChecks: (token, folders, into, account) =>
     invoke<ContinueChecks>("account_continue_checks", { token, folders, into, account }),
-  accountContinue: (choice) => invoke<ContinueOutcome>("account_continue", { choice }),
-  accountContinueCancel: (token) => invoke<void>("account_continue_cancel", { token }),
+  accountContinue: (choice, attempt) => invoke<ContinueOutcome>("account_continue", { choice, attempt }),
+  accountContinueCancel: (attempt) => invoke<void>("account_continue_cancel", { attempt }),
   async onAccountContinueProgress(handler) {
     return listen<ContinueProgress>("account_continue_progress", (event) => handler(event.payload));
   },
   accountContinueClaim: (token) => invoke<ContinueOutcome>("account_continue_claim", { token }),
-  accountContinueUndo: (token) => invoke<string | null>("account_continue_undo", { token }),
+  accountContinueUndo: (token) => invoke<ContinueUndone>("account_continue_undo", { token }),
+  accountContinueForget: (token) => invoke<void>("account_continue_forget", { token }),
+  accountContinueWaiting: () => invoke<ContinueWaitingRun[]>("account_continue_waiting"),
   accountProjectSync: (identity, name, on) =>
     invoke<AccountOverview>("account_project_sync", { identity, name, on }),
   accountProjectNever: (identity, never) =>
@@ -4949,6 +5012,12 @@ const detachedCore: Core = {
   },
   async accountContinueUndo() {
     throw new Error("no core");
+  },
+  async accountContinueForget() {
+    throw new Error("no core");
+  },
+  async accountContinueWaiting() {
+    return [];
   },
   async accountProjectSync() {
     throw new Error("no core");

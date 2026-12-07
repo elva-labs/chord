@@ -60,7 +60,7 @@ impl std::fmt::Display for WorkError {
 }
 
 /// The commits a snapshot holds, taken in.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Work {
     /// The branch tip, none on a branch with no commit.
     pub head: Option<String>,
@@ -81,7 +81,7 @@ pub enum Destination {
 }
 
 /// What becomes of the session's branch here.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", tag = "how")]
 pub enum Reuse {
     /// No branch of that name is here; it is made.
@@ -98,7 +98,7 @@ pub enum Reuse {
 }
 
 /// Where and onto what branch the work would go, as read now.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Plan {
     pub into: Destination,
@@ -797,8 +797,9 @@ pub fn plan(
     })
 }
 
-/// What was done laying work, for undoing it.
-#[derive(Debug, Clone)]
+/// What was done laying work, for undoing it. It is written down while
+/// a run waits on the user, so that undoing it outlives a restart.
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Laid {
     pub plan: Plan,
     /// The folder the work is in.
@@ -813,6 +814,7 @@ pub struct Laid {
     to_tree: Option<String>,
     kept_commit: Option<String>,
     head_was: Option<HeadWas>,
+    #[serde(with = "index_bytes")]
     index_was: Option<Option<Vec<u8>>>,
     index_path: Option<PathBuf>,
     branch_moved: bool,
@@ -827,12 +829,50 @@ impl Laid {
     pub fn whole(&self) -> bool {
         !self.undoing
     }
+
+    /// Where an undo puts this checkout's HEAD back: the branch it was
+    /// on, or the commit it was at. None for a new worktree.
+    pub fn was_on(&self) -> Option<String> {
+        match self.head_was.as_ref()? {
+            HeadWas::Branch(name) => Some(name.strip_prefix("refs/heads/").unwrap_or(name).into()),
+            HeadWas::Detached(oid) => Some(oid.chars().take(7).collect()),
+        }
+    }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 enum HeadWas {
     Branch(String),
     Detached(String),
+}
+
+/// The index a checkout held, written as base64 text: `null` when there
+/// is nothing to put back, `[null]` when the checkout had no index.
+mod index_bytes {
+    use base64::engine::general_purpose::STANDARD;
+    use base64::Engine as _;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<S: Serializer>(
+        index: &Option<Option<Vec<u8>>>,
+        out: S,
+    ) -> Result<S::Ok, S::Error> {
+        index
+            .as_ref()
+            .map(|held| [held.as_ref().map(|bytes| STANDARD.encode(bytes))])
+            .serialize(out)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        from: D,
+    ) -> Result<Option<Option<Vec<u8>>>, D::Error> {
+        let text = Option::<[Option<String>; 1]>::deserialize(from)?;
+        text.map(|[held]| {
+            held.map(|text| STANDARD.decode(text).map_err(serde::de::Error::custom))
+                .transpose()
+        })
+        .transpose()
+    }
 }
 
 /// The name of a branch keeping a checkout's own changes.
@@ -1434,6 +1474,176 @@ fn undo_with(git: &Git, laid: &mut Laid) -> Result<(), WorkError> {
             left.join(", ")
         )))
     }
+}
+
+/// Reads what is in the folder `laid` names now against what its
+/// receipt says is left to undo, before an undo acts on a receipt that may
+/// be old: one read back after a restart, or one whose undo was stopped
+/// before what it did was written down. A step found already undone is
+/// struck off. Answers why the undo must not go on when the checkout,
+/// worktree, HEAD or index holds something that is neither as laid nor as
+/// it was, since undoing over it would take the user's later work.
+pub fn reconcile(laid: &mut Laid) -> Result<(), WorkError> {
+    let git = Git::new()?;
+    reconcile_with(&git, laid)
+}
+
+/// HEAD of the checkout at `dir`: the branch it is on, or the commit.
+fn head_now(git: &Git, dir: &Path) -> Option<HeadWas> {
+    match git.run(dir, &["symbolic-ref", "-q", "HEAD"]) {
+        Ok(name) => Some(HeadWas::Branch(name)),
+        Err(_) => commit_of(git, dir, "HEAD").map(HeadWas::Detached),
+    }
+}
+
+/// The tree of the index at `index`, read from a copy so the index itself
+/// is not touched; with `all`, of the working tree as `git add -A` takes
+/// it.
+fn tree_now(git: &Git, dir: &Path, index: &Path, all: bool) -> Result<String, WorkError> {
+    let copy = TempIndex::beside(index, "read");
+    match std::fs::read(index) {
+        Ok(bytes) => std::fs::write(&copy.0, bytes).map_err(|e| WorkError::Io(format!("{e}")))?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(WorkError::Io(format!("Could not read the index: {e}"))),
+    }
+    if all {
+        git.run_with(dir, Some(&copy.0), &["add", "-A", "--", "."])?;
+    }
+    git.run_with(dir, Some(&copy.0), &["write-tree"])
+}
+
+/// The tree an index written as `bytes` holds.
+fn tree_of_index(git: &Git, dir: &Path, index: &Path, bytes: &[u8]) -> Result<String, WorkError> {
+    let copy = TempIndex::beside(index, "was");
+    std::fs::write(&copy.0, bytes).map_err(|e| WorkError::Io(format!("{e}")))?;
+    git.run_with(dir, Some(&copy.0), &["write-tree"])
+}
+
+/// Whether the folder `laid` names is still a worktree of its repository,
+/// at its own top.
+fn same_worktree(git: &Git, laid: &Laid) -> bool {
+    let at = |dir: &Path, what: &str| {
+        git.run(dir, &["rev-parse", "--path-format=absolute", what])
+            .ok()
+            .and_then(|path| dunce::canonicalize(path).ok())
+    };
+    let top = at(&laid.dir, "--show-toplevel");
+    let common = at(&laid.dir, "--git-common-dir");
+    top.is_some()
+        && top == dunce::canonicalize(&laid.dir).ok()
+        && common.is_some()
+        && common == at(&laid.repo, "--git-common-dir")
+}
+
+/// The first file or folder ignored by git in the worktree at `dir` that
+/// the tree `files` it was laid from does not hold, if any.
+fn ignored_not_laid(git: &Git, dir: &Path, files: &str) -> Result<Option<String>, WorkError> {
+    let ignored = git.run(
+        dir,
+        &[
+            "ls-files",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+            "--directory",
+            "-z",
+        ],
+    )?;
+    let laid = git.run(dir, &["ls-tree", "-r", "--name-only", "-z", files])?;
+    let laid: Vec<&str> = laid.split('\0').filter(|p| !p.is_empty()).collect();
+    Ok(ignored
+        .split('\0')
+        .filter(|p| !p.is_empty())
+        .find(|path| match path.strip_suffix('/') {
+            // A folder is the run's only when everything under it is.
+            Some(_) => true,
+            None => !laid.contains(path),
+        })
+        .map(str::to_string))
+}
+
+fn reconcile_with(git: &Git, laid: &mut Laid) -> Result<(), WorkError> {
+    let head_laid = match (&laid.plan.branch, &laid.work.head) {
+        (Some(branch), _) => Some(HeadWas::Branch(format!("refs/heads/{branch}"))),
+        (None, Some(head)) => Some(HeadWas::Detached(head.clone())),
+        (None, None) => None,
+    };
+    let staged = tree_of(git, &laid.repo, &laid.work.staged)?;
+    let shown = laid.dir.to_string_lossy().to_string();
+    if laid.worktree_made {
+        if !laid.dir.exists() {
+            return Ok(());
+        }
+        if !same_worktree(git, laid) {
+            return Err(WorkError::Refused(format!(
+                "{shown} is no longer the worktree the work was laid in, so undo leaves it. Remove it by hand, or keep it as it is"
+            )));
+        }
+        let index = git_path(git, &laid.dir, "index")?;
+        let files = tree_of(git, &laid.repo, &laid.work.worktree)?;
+        if let Some(path) = ignored_not_laid(git, &laid.dir, &files)? {
+            return Err(WorkError::Refused(format!(
+                "The worktree at {shown} holds {path}, which the work did not bring, so undo leaves it. Remove it by hand, or keep it as it is"
+            )));
+        }
+        let as_laid = head_now(git, &laid.dir) == head_laid
+            && tree_now(git, &laid.dir, &index, false)? == staged
+            && tree_now(git, &laid.dir, &index, true)? == files;
+        if !as_laid {
+            return Err(WorkError::Refused(format!(
+                "The worktree at {shown} has changed since the work was laid there, so undo leaves it. Remove it by hand, or keep it as it is"
+            )));
+        }
+        return Ok(());
+    }
+    if laid.plan.into != Destination::Checkout {
+        return Ok(());
+    }
+    let changed = |what: &str| {
+        WorkError::Refused(format!(
+            "{what} in {shown} changed since the work was laid, so undo leaves the checkout as it is. Put it back by hand, or keep it as it is"
+        ))
+    };
+    let head = head_now(git, &laid.dir);
+    let Some(index) = laid.index_path.clone() else {
+        return Ok(());
+    };
+    let index_tree = tree_now(git, &laid.dir, &index, false)?;
+    let index_back = match &laid.index_was {
+        Some(Some(bytes)) => Some(tree_of_index(git, &laid.dir, &index, bytes)?),
+        _ => None,
+    };
+    if laid.files_laid {
+        if let (Some(from), Some(to)) = (&laid.from_tree, &laid.to_tree) {
+            // Files that were never changed by laying have nothing to put
+            // back.
+            if from == to || tree_now(git, &laid.dir, &index, true)? == *from {
+                laid.files_laid = false;
+            }
+        }
+    }
+    if laid.files_laid && (head != head_laid || index_tree != staged) {
+        return Err(changed(if head != head_laid {
+            "HEAD"
+        } else {
+            "The index"
+        }));
+    }
+    if laid.index_was.is_some() && index_tree != staged {
+        if index_back.as_ref() == Some(&index_tree) {
+            laid.index_was = None;
+        } else if laid.index_was != Some(None) {
+            return Err(changed("The index"));
+        }
+    }
+    if laid.head_was.is_some() && head != head_laid {
+        if head == laid.head_was {
+            laid.head_was = None;
+        } else {
+            return Err(changed("HEAD"));
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
