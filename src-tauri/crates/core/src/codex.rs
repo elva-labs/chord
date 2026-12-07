@@ -346,10 +346,28 @@ fn turn_event(line: &str) -> Option<&'static str> {
 /// so.
 const CUT: &str = "cut";
 
-/// Follows the running PTY's identity and turn events on its own machine.
-pub fn observe(
+/// Follows a terminal session from its rollout under the account's Codex
+/// home, `home`, as [`observe`] does. Its terminal says nothing the rollout
+/// does not, so the bytes it is handed go nowhere.
+pub fn watch(ctx: crate::adapter::WatchCtx, home: PathBuf) -> crate::adapter::Watch {
+    let activity = Activity::new(&home, ctx.session.clone());
+    observe(
+        ctx.sink,
+        ctx.alive,
+        home,
+        ctx.folder,
+        ctx.started,
+        ctx.pty_id,
+        activity,
+    );
+    Box::new(|_| {})
+}
+
+/// Follows the running PTY's identity and turn events on its own machine,
+/// while `alive` says its process runs.
+fn observe(
     sink: std::sync::Arc<dyn crate::events::Sink>,
-    sessions: std::sync::Arc<crate::pty::Sessions>,
+    alive: Box<dyn Fn() -> bool + Send>,
     home: PathBuf,
     project: PathBuf,
     started: u64,
@@ -358,7 +376,7 @@ pub fn observe(
 ) {
     std::thread::spawn(move || loop {
         std::thread::sleep(std::time::Duration::from_millis(500));
-        if !sessions.holds(&pty_id) {
+        if !alive() {
             return;
         }
         if activity.id.is_none() {
@@ -803,5 +821,98 @@ mod tests {
         assert_eq!(list(&dir, Path::new(P)).len(), 1);
         assert!(started_since(&dir, Path::new(P), 0).is_some());
         assert_eq!(names(&dir), ["state_5.sqlite"]);
+    }
+
+    /// A terminal session is followed through Codex's harness from its
+    /// rollout under the account's home: the id Codex minted for it, then
+    /// its turn, and nothing once its process has ended.
+    #[test]
+    fn a_terminal_session_is_followed_from_its_rollout_through_the_harness() {
+        use crate::adapter::Harness;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::{Arc, Mutex};
+
+        #[derive(Default)]
+        struct Told(Mutex<Vec<(String, serde_json::Value)>>);
+        impl crate::events::Sink for Told {
+            fn emit(&self, event: &str, payload: serde_json::Value) {
+                self.0.lock().unwrap().push((event.to_string(), payload));
+            }
+        }
+
+        let home = codex_home("watched");
+        let account = home.join("account");
+        std::fs::create_dir_all(&account).unwrap();
+        seed(
+            &account,
+            5,
+            &[("minted", P, "", "", "fix it", 100, 100, 0, "cli")],
+        );
+        let rollout = account.join("rollout-minted.jsonl");
+        std::fs::write(&rollout, "").unwrap();
+        Connection::open(account.join("state_5.sqlite"))
+            .unwrap()
+            .execute(
+                "UPDATE threads SET rollout_path = ?1",
+                [rollout.to_str().unwrap()],
+            )
+            .unwrap();
+
+        let told = Arc::new(Told::default());
+        let alive = Arc::new(AtomicBool::new(true));
+        let running = Arc::clone(&alive);
+        let mut watch = crate::adapter::Codex
+            .watch_terminal(crate::adapter::WatchCtx {
+                sink: Arc::clone(&told) as Arc<dyn crate::events::Sink>,
+                alive: Box::new(move || running.load(Ordering::SeqCst)),
+                home: home.to_path_buf(),
+                pty_id: "pty-1".into(),
+                token: None,
+                session: None,
+                folder: PathBuf::from(P),
+                config_dir: Some(account.to_string_lossy().to_string()),
+                started: 100,
+            })
+            .expect("Codex follows its terminal sessions");
+        watch(b"whatever the terminal draws");
+        std::fs::write(
+            &rollout,
+            "{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\"}}\n",
+        )
+        .unwrap();
+        let heard = |told: &Told| {
+            told.0
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(event, payload)| (event.clone(), payload.clone()))
+                .collect::<Vec<_>>()
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while heard(&told).len() < 2 && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let events = heard(&told);
+        assert!(events.len() >= 2, "heard {events:?}");
+        assert_eq!(events[0].0, crate::api::SESSION_IDENTIFIED);
+        assert_eq!(events[0].1["sessionId"], "minted");
+        assert_eq!(events[0].1["ptyId"], "pty-1");
+        assert_eq!(events[1].0, crate::activity::SESSION_EVENT);
+        assert_eq!(events[1].1["kind"], "prompt");
+
+        alive.store(false, Ordering::SeqCst);
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&rollout)
+            .unwrap();
+        use std::io::Write;
+        writeln!(
+            file,
+            "{{\"type\":\"event_msg\",\"payload\":{{\"type\":\"task_complete\"}}}}"
+        )
+        .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(1200));
+        assert_eq!(heard(&told).len(), 2, "nothing once the process has ended");
     }
 }

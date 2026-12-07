@@ -1,5 +1,6 @@
 use super::*;
 use crate::claude_records::{from_notes, judge};
+use crate::codex_records::judge_rollout;
 use crate::scratch::Scratch;
 use serde_json::json;
 

@@ -54,15 +54,16 @@ use std::sync::Mutex;
 use serde_json::{Map, Value};
 
 use crate::account::Dirs;
-use crate::adapter::{CODEX_SERVER_KEY, SERVER_NAME};
+use crate::adapter::SERVER_NAME;
 use crate::hook::{self, installers};
-use crate::installer::{Edit, InstallCtx};
+use crate::installer::{Edit, InstallCtx, Installer};
 
 /// The folder's earlier name.
 const OLD_DIR: &str = ".agent-workbench";
-/// The tool server's earlier name, to Claude Code and as Codex's key.
+/// The tool server's earlier name, and its key where a harness's config
+/// spells it with an underscore.
 const OLD_SERVER: &str = "agent-workbench";
-const OLD_SERVER_KEY: &str = "agent_workbench";
+pub(crate) const OLD_SERVER_KEY: &str = "agent_workbench";
 /// The daemon's earlier file name.
 const OLD_DAEMON: &str = "agent-workbench-remote";
 /// The comment on the daemon's line in authorized_keys.
@@ -89,7 +90,7 @@ static CHECKED: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
 /// What a migration changed, a line for each file, and what it could not
 /// change.
 #[derive(Default)]
-struct Changes {
+pub struct Changes {
     done: Vec<String>,
     failed: Vec<String>,
     /// Whether a file outside a project could not be changed, so the next
@@ -211,8 +212,8 @@ pub fn run(
                 continue;
             }
             seen.push(state.clone());
-            rename_in(&state, edit, &renames, &mut changes);
-            projects.extend(folders_in(&state, edit));
+            installer.rename_state(&state, edit, &renames, &mut changes);
+            projects.extend(installer.state_folders(&state, edit));
         }
     }
     for installer in installers(registry) {
@@ -221,7 +222,7 @@ pub fn run(
                 continue;
             }
             seen.push(file.clone());
-            rename_in(&file, edit, &renames, &mut changes);
+            installer.rename_state(&file, edit, &renames, &mut changes);
         }
     }
     projects.sort();
@@ -644,11 +645,7 @@ fn carry_orchestrator(
                 continue;
             }
             seen.push(state.clone());
-            match edit {
-                Edit::Json => move_json_entry(&state, &pairs, changes),
-                Edit::Toml => move_toml_entry(&state, &pairs, changes),
-                Edit::Text => {}
-            }
+            installer.move_folder_records(&state, edit, &pairs, changes);
         }
     }
 }
@@ -694,49 +691,36 @@ fn move_json_entry(state: &Path, pairs: &[(String, String)], changes: &mut Chang
     }
 }
 
-/// Moves a folder's record in a TOML config from each first key of `pairs`
-/// to its second, unless the second has one already.
-fn move_toml_entry(config: &Path, pairs: &[(String, String)], changes: &mut Changes) {
-    edit_codex(
-        config,
-        changes,
-        "the orchestrator folder's trust moved to its new path",
-        |document| {
-            let Some(projects) = document
-                .get_mut("projects")
-                .and_then(|item| item.as_table_like_mut())
-            else {
-                return false;
-            };
-            let mut changed = false;
-            for (from, to) in pairs {
-                if let Some(entry) = projects.remove(from) {
-                    if projects.get(to).is_none() {
-                        projects.insert(to, entry);
-                    }
-                    changed = true;
-                }
-            }
-            changed
-        },
-    );
-}
-
-/// The folders a file of `edit`'s kind has records of, under `projects`.
-fn folders_in(file: &Path, edit: Edit) -> Vec<PathBuf> {
-    match edit {
-        Edit::Json => project_keys(&hook::read_settings(file)),
-        Edit::Toml => codex_projects(file),
-        Edit::Text => Vec::new(),
+/// Moves a folder's records in an account's state of `edit`'s kind from
+/// each first key of `pairs` to its second: a JSON state's entry, merged
+/// into one already there. Nothing for any other kind.
+pub(crate) fn move_records(
+    state: &Path,
+    edit: Edit,
+    pairs: &[(String, String)],
+    changes: &mut Changes,
+) {
+    if edit == Edit::Json {
+        move_json_entry(state, pairs, changes);
     }
 }
 
-/// Edits a harness's file that carries the old names as `edit` says.
-fn rename_in(path: &Path, edit: Edit, renames: &Renames, changes: &mut Changes) {
+/// The folders a file of `edit`'s kind has records of: a JSON state's
+/// entries under `projects`. None for any other kind.
+pub(crate) fn folders_in(file: &Path, edit: Edit) -> Vec<PathBuf> {
+    match edit {
+        Edit::Json => project_keys(&hook::read_settings(file)),
+        Edit::Text | Edit::Own => Vec::new(),
+    }
+}
+
+/// Edits a harness's file that carries the old names as `edit` says. An
+/// [`Edit::Own`] file is left as it is.
+pub(crate) fn rename_in(path: &Path, edit: Edit, renames: &Renames, changes: &mut Changes) {
     match edit {
         Edit::Json => rename_in_json(path, renames, changes),
-        Edit::Toml => rename_in_codex(path, renames, changes),
         Edit::Text => rename_shared(path, changes),
+        Edit::Own => {}
     }
 }
 
@@ -746,20 +730,6 @@ fn project_keys(state: &Map<String, Value>) -> Vec<PathBuf> {
         .get("projects")
         .and_then(Value::as_object)
         .map(|projects| projects.keys().map(PathBuf::from).collect())
-        .unwrap_or_default()
-}
-
-/// The folders a TOML config has entries for.
-fn codex_projects(config: &Path) -> Vec<PathBuf> {
-    std::fs::read_to_string(config)
-        .ok()
-        .and_then(|text| hook::parse_codex(&text).ok())
-        .and_then(|document| {
-            document
-                .get("projects")
-                .and_then(|item| item.as_table_like())
-                .map(|projects| projects.iter().map(|(key, _)| PathBuf::from(key)).collect())
-        })
         .unwrap_or_default()
 }
 
@@ -856,7 +826,7 @@ impl Daemons {
 
 /// What a file of the app's has renamed: the hooks' commands, by their old
 /// forms, and the daemon's.
-struct Renames {
+pub struct Renames {
     commands: Vec<(String, String)>,
     daemons: Daemons,
 }
@@ -867,6 +837,21 @@ impl Renames {
             commands: hook_commands(home),
             daemons: Daemons::of(home, &hook::daemon_path(home)),
         }
+    }
+
+    /// The command for a server's command that ran the daemon under an
+    /// earlier name or path, as [`Daemons::renamed`] gives it. None for a
+    /// command that does not run the daemon.
+    pub(crate) fn daemon_renamed(&self, command: &str) -> Option<String> {
+        runs_daemon(command)
+            .then(|| self.daemons.renamed(command))
+            .flatten()
+    }
+
+    /// The command for a command under the server's new name that ran
+    /// this home's daemon from an earlier path.
+    pub(crate) fn daemon_repointed(&self, command: &str) -> Option<String> {
+        self.daemons.repointed(command)
     }
 }
 
@@ -1151,128 +1136,26 @@ fn dedupe_hooks(settings: &mut Map<String, Value>) {
     }
 }
 
-/// Edits a Codex config that names the old server, daemon or folder with
-/// `change`, written back as the file was, and notes `what` when it
+/// Edits a harness's file that names the old server, daemon or folder
+/// with `edit`, which gives its new text, None where nothing changed, or
+/// an error that says why it could not be read. Notes `what` when it
 /// changed.
-fn edit_codex(
-    config: &Path,
+pub(crate) fn edit_named(
+    path: &Path,
     changes: &mut Changes,
     what: &str,
-    change: impl FnOnce(&mut toml_edit::DocumentMut) -> bool,
+    edit: impl FnOnce(&str) -> Result<Option<String>, String>,
 ) {
-    let Some(text) = read_named(config, changes) else {
+    let Some(text) = read_named(path, changes) else {
         return;
     };
-    let mut document = match hook::parse_codex(&text) {
-        Ok(document) => document,
-        Err(error) => {
-            changes.fail(config, &format!("could not be read as TOML: {error}"));
-            return;
-        }
-    };
-    if change(&mut document) {
-        match hook::write_whole(config, &hook::as_the_file_was(&text, document.to_string())) {
-            Ok(()) => changes.add(config, what),
-            Err(error) => changes.fail(config, &error),
-        }
-    }
-}
-
-fn table_command(table: &dyn toml_edit::TableLike) -> Option<String> {
-    table
-        .get("command")
-        .and_then(|command| command.as_str())
-        .map(str::to_string)
-}
-
-/// Sets a server table's command, keeping how the line was laid out.
-fn set_command(table: &mut dyn toml_edit::TableLike, command: &str) {
-    if let Some(item) = table.get_mut("command") {
-        let decor = item.as_value().map(|value| value.decor().clone());
-        *item = toml_edit::value(command);
-        if let (Some(decor), Some(value)) = (decor, item.as_value_mut()) {
-            *value.decor_mut() = decor;
-        }
-    }
-}
-
-/// Renames the server's table in a Codex config, with its tools'
-/// approvals, and points its command at the daemon as [`rename_server`]
-/// does. Where both names have a table, the new one keeps its own and
-/// takes the approvals it lacks from the old.
-fn rename_in_codex(config: &Path, renames: &Renames, changes: &mut Changes) {
-    edit_codex(
-        config,
-        changes,
-        "the tool server's table renamed, its tools' approvals as they were",
-        |document| {
-            let Some(servers) = document
-                .get_mut("mcp_servers")
-                .and_then(|item| item.as_table_like_mut())
-            else {
-                return false;
-            };
-            let mut changed = false;
-            if let Some(mut entry) = servers.remove(OLD_SERVER_KEY) {
-                if let Some(table) = entry.as_table_like_mut() {
-                    let renamed = table_command(table)
-                        .filter(|command| runs_daemon(command))
-                        .and_then(|command| renames.daemons.renamed(&command));
-                    if let Some(renamed) = renamed {
-                        set_command(table, &renamed);
-                    }
-                }
-                match servers
-                    .get_mut(CODEX_SERVER_KEY)
-                    .and_then(|item| item.as_table_like_mut())
-                {
-                    Some(there) => take_approvals(&entry, there),
-                    None => {
-                        servers.insert(CODEX_SERVER_KEY, entry);
-                    }
-                }
-                changed = true;
-            }
-            if let Some(table) = servers
-                .get_mut(CODEX_SERVER_KEY)
-                .and_then(|item| item.as_table_like_mut())
-            {
-                if let Some(renamed) =
-                    table_command(table).and_then(|c| renames.daemons.repointed(&c))
-                {
-                    set_command(table, &renamed);
-                    changed = true;
-                }
-            }
-            changed
+    match edit(&text) {
+        Err(error) => changes.fail(path, &error),
+        Ok(None) => {}
+        Ok(Some(edited)) => match hook::write_whole(path, &edited) {
+            Ok(()) => changes.add(path, what),
+            Err(error) => changes.fail(path, &error),
         },
-    );
-}
-
-/// Gives a server's table the tool approvals of `from` it lacks.
-fn take_approvals(from: &toml_edit::Item, into: &mut dyn toml_edit::TableLike) {
-    let Some(tools) = from
-        .as_table_like()
-        .and_then(|table| table.get("tools"))
-        .and_then(|tools| tools.as_table_like())
-    else {
-        return;
-    };
-    if into.get("tools").is_none() {
-        let mut table = toml_edit::Table::new();
-        table.set_implicit(true);
-        into.insert("tools", toml_edit::Item::Table(table));
-    }
-    let Some(theirs) = into
-        .get_mut("tools")
-        .and_then(|tools| tools.as_table_like_mut())
-    else {
-        return;
-    };
-    for (tool, setting) in tools.iter() {
-        if theirs.get(tool).is_none() {
-            theirs.insert(tool, setting.clone());
-        }
     }
 }
 
@@ -1288,9 +1171,14 @@ fn project_files(
 ) {
     let mut here = Changes::default();
     let mut offered: Vec<&str> = Vec::new();
-    let named: Vec<(&str, Edit)> = installers(registry)
-        .flat_map(|installer| installer.renamed_in_project().iter().copied())
-        .filter(|(file, _)| {
+    let named: Vec<(&dyn Installer, &str, Edit)> = installers(registry)
+        .flat_map(|installer| {
+            installer
+                .renamed_in_project()
+                .iter()
+                .map(move |&(file, edit)| (installer, file, edit))
+        })
+        .filter(|(_, file, _)| {
             if offered.contains(file) {
                 return false;
             }
@@ -1299,10 +1187,10 @@ fn project_files(
         })
         .collect();
     if !named.is_empty() {
-        let files: Vec<&str> = named.iter().map(|(file, _)| *file).collect();
+        let files: Vec<&str> = named.iter().map(|(_, file, _)| *file).collect();
         let tracked = hook::tracked_of(folder, &files);
         let renames = Renames::of(home);
-        for (file, edit) in named {
+        for (installer, file, edit) in named {
             let path = folder.join(file);
             if tracked.contains(&file) {
                 here.add(
@@ -1310,7 +1198,7 @@ fn project_files(
                     "names the earlier tool server, daemon or folder, and git tracks it, so it is left for you to change",
                 );
             } else {
-                rename_in(&path, edit, &renames, &mut here);
+                installer.rename_state(&path, edit, &renames, &mut here);
             }
         }
     }

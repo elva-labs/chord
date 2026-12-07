@@ -309,27 +309,6 @@ pub fn missing(notes: impl FnOnce(Option<i64>) -> Option<String>) -> GoingOn {
     }
 }
 
-/// How a Codex conversation is taken up again, from its rollout: as
-/// [`crate::claude_records::judge`] takes a Claude Code one up, or with
-/// `always` as [`crate::claude_records::from_notes`] does, with the
-/// readings [`crate::codex_rollout::standing`] takes where Codex does not
-/// say. A rollout that does not say how the conversation stands is resumed
-/// whole. A Codex conversation is never held at a point.
-pub fn judge_rollout(
-    rollout: &Path,
-    notes: impl FnOnce(Option<i64>) -> Option<String>,
-    now: u64,
-    always: bool,
-) -> GoingOn {
-    let standing = crate::codex_rollout::standing(rollout);
-    decided(rollout, standing, notes, now, always, false, || {
-        (
-            crate::codex_rollout::first_said(rollout),
-            crate::codex_rollout::last_said(rollout, EXCHANGES),
-        )
-    })
-}
-
 /// Whether a conversation that stands so goes on from its notes, and its
 /// briefing if so, from `said`, how it began and its last exchanges. Of
 /// one `held` at a point, the briefing says of each note kept after its

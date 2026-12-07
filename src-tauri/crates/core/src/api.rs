@@ -20,7 +20,7 @@ use crate::events::{self, Output, Sink};
 use crate::plugins::Started;
 use crate::pty::Sessions;
 use crate::watch::Watchers;
-use crate::{activity, codex, env, git, hook, project, pty, shell, transcripts, watch};
+use crate::{activity, env, git, hook, project, pty, shell, transcripts, watch};
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -993,24 +993,10 @@ impl Core {
         let token = token.filter(|token| !token.trim().is_empty());
         let config_dir = config_dir.filter(|dir| !dir.trim().is_empty());
         let project = cwd.unwrap_or(project);
-
-        let codex_activity = (agent == "codex")
-            .then(|| {
-                self.home.as_ref().map(|home| {
-                    let home = account::harness_dir(
-                        &adapter::CODEX_HARNESS,
-                        home,
-                        config_dir,
-                        &env::environment().vars,
-                    );
-                    let activity = codex::Activity::new(&home, session_id.clone());
-                    (home, activity)
-                })
-            })
-            .flatten();
         let started = now_secs();
-        // A harness whose terminal says what its hooks do not is handed the
-        // terminal's bytes too, as they go to the window.
+        // A harness whose terminal or records say what its hooks do not
+        // follows the session, and is handed the terminal's bytes too, as
+        // they go to the window.
         let watched = self.registry.adapter_for(agent).zip(self.home.clone());
         let output = |pty_id: &str| -> Output {
             let mut window = output(pty_id);
@@ -1036,6 +1022,9 @@ impl Core {
                     pty_id: pty_id.to_string(),
                     token: token.map(str::to_string),
                     session: session_id.clone(),
+                    folder: project.to_path_buf(),
+                    config_dir: config_dir.map(str::to_string),
+                    started,
                 })
             });
             match watch {
@@ -1072,17 +1061,6 @@ impl Core {
                     branch: made.as_deref(),
                     by: plugin_start,
                 },
-            );
-        }
-        if let Some((home, activity)) = codex_activity {
-            codex::observe(
-                Arc::clone(&self.sink),
-                Arc::clone(&self.sessions),
-                home,
-                project.to_path_buf(),
-                started,
-                pty_id.clone(),
-                activity,
             );
         }
         Ok(Spawned { pty_id, session_id })
@@ -1177,7 +1155,7 @@ impl Core {
         // go. A folder inside it is not given its trust.
         if let (Some(home), Some(protocol)) = (self.home.as_deref(), adapter.integrated()) {
             if self.chats_start(agent, expanded.as_deref(), vars, project)? {
-                self.vouch_in_terminal(&mut start, protocol, expanded.as_deref(), vars, project);
+                self.vouch_in_terminal(adapter, &mut start, expanded.as_deref(), vars, project);
             } else if crate::chats::beneath(home, project)
                 && protocol.trusted(home, expanded.as_deref(), vars, project)
                 && !self.trusted_beneath_chats(protocol, expanded.as_deref(), vars, project)
@@ -1534,9 +1512,9 @@ impl Core {
         // chats folder, which does not take the chats folder's trust.
         let vouched = self.chats_start(agent, expanded.as_deref(), &environment.vars, project)?;
         if vouched {
-            if let Some(own) = start.get_mut::<adapter::CodexStart>() {
-                own.trust = Some(hook::codex_trust_setting(project));
-            }
+            // An integrated harness that takes no trust for one session
+            // does not ask about the folder, so nothing is recorded for it.
+            let _ = adapter.trust_start(&mut start, project);
         } else {
             let trusted = self.home.as_deref().is_some_and(|home| {
                 if crate::chats::beneath(home, project) {
@@ -2024,18 +2002,14 @@ impl Core {
     /// it leaves the agent to ask.
     fn vouch_in_terminal(
         &self,
+        harness: &dyn adapter::Harness,
         start: &mut adapter::Start,
-        protocol: &dyn crate::integrated::Protocol,
         config_dir: Option<&Path>,
         env: &HashMap<String, String>,
         folder: &Path,
     ) {
-        if let Some(own) = start.get_mut::<adapter::CodexStart>() {
-            own.trust = Some(hook::codex_trust_setting(folder));
-        } else if let Some(own) = start.get_mut::<crate::antigravity::AntigravityStart>() {
-            own.trusted = true;
-        } else {
-            let Some(home) = self.home.as_deref() else {
+        if !harness.trust_start(start, folder) {
+            let (Some(home), Some(protocol)) = (self.home.as_deref(), harness.integrated()) else {
                 return;
             };
             if !protocol.trusted(home, config_dir, env, folder) {
@@ -4540,33 +4514,28 @@ mod tests {
         let chats = hooked_chats(&home, &core);
         let vars = HashMap::new();
         let mut codex = adapter::Start::new(adapter::CodexStart::default());
-        let protocol = registry.adapter_for("codex").unwrap().integrated().unwrap();
+        let harness = registry.adapter_for("codex").unwrap();
+        let protocol = harness.integrated().unwrap();
         let account = home.join("codex-account");
-        core.vouch_in_terminal(&mut codex, protocol, Some(&account), &vars, &chats);
+        core.vouch_in_terminal(harness, &mut codex, Some(&account), &vars, &chats);
         assert_eq!(
             adapter::CodexStart::of(&codex).trust,
-            Some(hook::codex_trust_setting(&chats))
+            Some(crate::codex_install::codex_trust_setting(&chats))
         );
         assert!(!protocol.trusted(&home, Some(&account), &vars, &chats));
         let mut agy = adapter::Start::new(crate::antigravity::AntigravityStart::default());
-        let protocol = registry
-            .adapter_for("antigravity")
-            .unwrap()
-            .integrated()
-            .unwrap();
-        core.vouch_in_terminal(&mut agy, protocol, None, &vars, &chats);
+        let harness = registry.adapter_for("antigravity").unwrap();
+        let protocol = harness.integrated().unwrap();
+        core.vouch_in_terminal(harness, &mut agy, None, &vars, &chats);
         assert!(crate::antigravity::AntigravityStart::of(&agy).trusted);
         assert!(!protocol.trusted(&home, None, &vars, &chats));
         // Claude Code takes no trust for one session in a terminal, so it
         // is recorded, and read again at the next start.
         let mut claude = adapter::Start::new(adapter::ClaudeCodeStart::default());
-        let protocol = registry
-            .adapter_for("claude-code")
-            .unwrap()
-            .integrated()
-            .unwrap();
+        let harness = registry.adapter_for("claude-code").unwrap();
+        let protocol = harness.integrated().unwrap();
         let account = home.join("claude-account");
-        core.vouch_in_terminal(&mut claude, protocol, Some(&account), &vars, &chats);
+        core.vouch_in_terminal(harness, &mut claude, Some(&account), &vars, &chats);
         assert!(protocol.trusted(&home, Some(&account), &vars, &chats));
     }
 

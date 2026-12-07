@@ -69,6 +69,9 @@ fn watching(home: &Path, told: &Arc<Told>, session: Option<&str>, alive: Arc<Ato
         pty_id: "pty-7".into(),
         token: Some(TOKEN.into()),
         session: session.map(str::to_string),
+        folder: home.join("project"),
+        config_dir: None,
+        started: 0,
     })
 }
 

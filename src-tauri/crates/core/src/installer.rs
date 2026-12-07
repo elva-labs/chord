@@ -26,9 +26,8 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use crate::account::{self, Dirs};
-use crate::adapter::CODEX_HARNESS;
-use crate::hook;
+use crate::account::Dirs;
+use crate::migrate::{Changes, Renames};
 
 /// What an install, a status or a share is made with, for one call.
 pub struct InstallCtx<'a> {
@@ -232,6 +231,36 @@ pub trait Installer: Send + Sync {
         Vec::new()
     }
 
+    /// Renames Chord's earlier server, daemon and folder in a file of the
+    /// harness's that it names with `edit`, noting what changed, or could
+    /// not, in `changes`. By default as `edit` says, an [`Edit::Own`] file
+    /// left as it is.
+    fn rename_state(&self, path: &Path, edit: Edit, renames: &Renames, changes: &mut Changes) {
+        crate::migrate::rename_in(path, edit, renames, changes);
+    }
+
+    /// The folders a file among [`Installer::account_states`], named with
+    /// `edit`, has records of. By default a JSON state's entries under
+    /// `projects`, and none in a file of any other kind.
+    fn state_folders(&self, path: &Path, edit: Edit) -> Vec<PathBuf> {
+        crate::migrate::folders_in(path, edit)
+    }
+
+    /// Moves a folder's records in a file among
+    /// [`Installer::account_states`], named with `edit`, from each first
+    /// key of `pairs` to its second, noting what changed, or could not, in
+    /// `changes`. By default a JSON state's entry under `projects`, merged
+    /// into one already there, and nothing in a file of any other kind.
+    fn move_folder_records(
+        &self,
+        path: &Path,
+        edit: Edit,
+        pairs: &[(String, String)],
+        changes: &mut Changes,
+    ) {
+        crate::migrate::move_records(path, edit, pairs, changes);
+    }
+
     /// Where the harness keeps records of each folder it ran in under a
     /// name made from the folder's path, each such directory once, with
     /// the names it gives `from` and `to`, which a folder that moves from
@@ -271,12 +300,13 @@ pub enum Edit {
     /// JSON settings, hooks or state: the server's entries, the names in
     /// lists of servers, the permission rules and the hooks' commands.
     Json,
-    /// A TOML config: the server's table with its tools' approvals, and
-    /// the records of folders.
-    Toml,
     /// A file the project shares with its team: only the strings that are
     /// the server's name or a rule for it, as text in place.
     Text,
+    /// A file only the harness's installer knows how to edit, through its
+    /// own [`Installer::rename_state`], [`Installer::state_folders`] and
+    /// [`Installer::move_folder_records`]. Left as it is by default.
+    Own,
 }
 
 /// What a line of the session log says, as the window is told it.
@@ -303,121 +333,6 @@ impl LogKind {
             LogKind::Failed => "failed",
             LogKind::Permission => "permission",
             LogKind::Idle => "idle",
-        }
-    }
-}
-
-/// Codex's install: the hooks in the folder's hooks file, and the server
-/// in the folder's own config beside it.
-pub struct CodexInstaller;
-
-pub static CODEX_INSTALLER: CodexInstaller = CodexInstaller;
-
-impl Installer for CodexInstaller {
-    fn files(&self) -> &'static [&'static str] {
-        &[hook::CODEX_HOOKS, hook::CODEX_CONFIG]
-    }
-
-    fn settings(&self, folder: &Path) -> PathBuf {
-        hook::codex_hooks_path(folder)
-    }
-
-    fn add_hooks(&self, ctx: &InstallCtx, folder: &Path, leave: &[&str]) -> Result<(), String> {
-        hook::add_codex_hooks(ctx.home, folder, leave)
-    }
-
-    /// Codex runs a project's hooks only once trusted, so each account's
-    /// config is given the trust of the hooks Chord wrote, and of none the
-    /// user wrote.
-    fn trust_hooks(&self, ctx: &InstallCtx, folder: &Path, leave: &[&str]) -> Result<(), String> {
-        if leave.contains(&hook::CODEX_HOOKS) {
-            return Ok(());
-        }
-        hook::trust_codex_hooks(ctx, folder)
-    }
-
-    fn untrust_hooks(&self, ctx: &InstallCtx, folder: &Path) -> Result<(), String> {
-        hook::untrust_codex_hooks(ctx, folder)
-    }
-
-    /// Codex's hooks are written alongside Claude Code's and not asked
-    /// about, since a project without Codex has none.
-    fn has_hooks(&self, _home: &Path, _folder: &Path) -> bool {
-        true
-    }
-
-    fn status(&self, ctx: &InstallCtx, projects: &[PathBuf]) -> Vec<Part> {
-        hook::codex_status(ctx, projects)
-    }
-
-    fn hears_turns(&self, home: &Path, folder: &Path) -> bool {
-        hook::hears_stop_in(home, &hook::codex_hooks_path(folder))
-    }
-
-    /// Made where there is none, and an entry for the daemon is given the
-    /// approvals the hooks write and keeps the rest of what it says.
-    fn point_folder(&self, ctx: &InstallCtx, folder: &Path, leave: &[&str]) -> Result<(), String> {
-        if leave.contains(&hook::CODEX_CONFIG) {
-            return Ok(());
-        }
-        hook::point_codex(ctx.home, folder)
-    }
-
-    /// Read from the folder's own config, whatever the account.
-    fn points_at(
-        &self,
-        _home: &Path,
-        _env: &HashMap<String, String>,
-        dir: &Path,
-        _config_dir: Option<&str>,
-        command: &str,
-    ) -> bool {
-        hook::codex_points_at(dir, command)
-    }
-
-    /// A hooks file that held nothing but the hooks goes with them.
-    fn remove_hooks(&self, home: &Path, folder: &Path, leave: &[&str]) -> Result<(), String> {
-        hook::remove_codex_hooks(home, folder, leave)
-    }
-
-    /// A config that held nothing but the server goes with it. A
-    /// `[mcp_servers]` header the user wrote stays, with whatever is said
-    /// above it, though no server is left under it.
-    fn unpoint_folder(&self, folder: &Path, leave: &[&str]) -> Result<(), String> {
-        if leave.contains(&hook::CODEX_CONFIG) {
-            return Ok(());
-        }
-        hook::unpoint_codex(folder)
-    }
-
-    /// In each account's config, where the answer is filed under the
-    /// folder's resolved path. A config that is not there is not made.
-    fn trust_like(&self, ctx: &InstallCtx, from: &str, to: &str) -> Result<(), String> {
-        hook::codex_trust_like(ctx, from, to)
-    }
-
-    fn renamed_in_project(&self) -> &'static [(&'static str, Edit)] {
-        &[
-            (hook::CODEX_HOOKS, Edit::Json),
-            (hook::CODEX_CONFIG, Edit::Toml),
-        ]
-    }
-
-    /// Each account's config, which keeps the servers and the folders'
-    /// trust.
-    fn account_states(&self, ctx: &InstallCtx) -> Vec<(PathBuf, Edit)> {
-        account::harness_dirs(&CODEX_HARNESS, ctx.home, ctx.accounts, ctx.env)
-            .into_iter()
-            .map(|codex| (codex.join("config.toml"), Edit::Toml))
-            .collect()
-    }
-
-    fn log_kind(&self, event: &str, _line: &serde_json::Value) -> Option<LogKind> {
-        match event {
-            "UserPromptSubmit" => Some(LogKind::Prompt),
-            "Stop" => Some(LogKind::Stop),
-            "PermissionRequest" => Some(LogKind::Permission),
-            _ => None,
         }
     }
 }

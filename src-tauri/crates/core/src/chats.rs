@@ -28,9 +28,8 @@ pub fn path(home: &Path) -> PathBuf {
 }
 
 /// The files an agent reads its instructions from, at the top of the
-/// folder it runs in, that no installer names: Codex's and Antigravity
-/// CLI's.
-const INSTRUCTIONS: [&str; 3] = ["AGENTS.md", "AGENTS.override.md", "GEMINI.md"];
+/// folder it runs in, that no installer names: Antigravity CLI's.
+const INSTRUCTIONS: [&str; 1] = ["GEMINI.md"];
 
 /// The files an agent reads its instructions or its servers from, at the
 /// top of the folder it runs in, each once: the ones no installer names
@@ -59,12 +58,11 @@ fn instructions_above(registry: &crate::adapter::Registry) -> Vec<&'static str> 
 }
 
 /// The folders the harnesses read settings, hooks, servers, skills, rules
-/// or agents from, in the folder they run in, each once: Codex's, each
-/// folder an installer names as its own, among them Antigravity CLI's
-/// project folders, whose `.agents` Codex reads skills from too, and each
-/// folder an installer writes a file in.
+/// or agents from, in the folder they run in, each once: each folder an
+/// installer names as its own and each folder an installer writes a file
+/// in.
 fn read_folders(registry: &crate::adapter::Registry) -> Vec<&'static str> {
-    let mut folders = vec![".codex"];
+    let mut folders = Vec::new();
     for folder in installers(registry).flat_map(|installer| installer.own_folders()) {
         if !folders.contains(folder) {
             folders.push(folder);
@@ -394,7 +392,7 @@ fn is_written(name: &str) -> bool {
 mod tests {
     use super::*;
     use crate::claude_install::CLAUDE_LOCAL;
-    use crate::hook::{CODEX_CONFIG, CODEX_HOOKS};
+    use crate::codex_install::{CODEX_CONFIG, CODEX_HOOKS};
     use crate::scratch::Scratch;
 
     fn none() -> HashMap<String, String> {

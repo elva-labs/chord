@@ -666,6 +666,14 @@ pub struct WatchCtx {
     pub token: Option<String>,
     /// The harness's id for the session, where it is known at the start.
     pub session: Option<String>,
+    /// The folder the session runs in.
+    pub folder: PathBuf,
+    /// The account's directory for the harness as the settings spell it,
+    /// or None for the harness's own.
+    pub config_dir: Option<String>,
+    /// When the session was started, in seconds since the epoch, taken
+    /// just before its process was.
+    pub started: u64,
 }
 
 /// What a terminal session's bytes are handed to as they come, beside the
@@ -866,9 +874,18 @@ pub trait Harness: Send + Sync {
         Ok(())
     }
 
-    /// Follows a terminal session from the core, for a harness whose
-    /// terminal says what its hooks do not, and gives back what the
-    /// terminal's bytes are handed to. None, by default.
+    /// Takes the trust of `folder` into a [`Start`] this harness made, for
+    /// that session alone, and says whether it did. A harness that does not, or a start it made nothing of
+    /// its own for, is left as it is, and the folder's trust is then the
+    /// harness's own to record. Nothing, by default.
+    fn trust_start(&self, _start: &mut Start, _folder: &Path) -> bool {
+        false
+    }
+
+    /// Follows a terminal session from the core, once its process runs,
+    /// for a harness whose terminal or records say what its hooks do not,
+    /// and gives back what the terminal's bytes are handed to. None, by
+    /// default.
     fn watch_terminal(&self, _ctx: WatchCtx) -> Option<Watch> {
         None
     }
@@ -2055,7 +2072,7 @@ impl Harness for Codex {
     }
 
     fn records(&self) -> Option<&dyn crate::records::Records> {
-        Some(&crate::records::CODEX_RECORDS)
+        Some(&crate::codex_records::CODEX_RECORDS)
     }
 
     fn models(&self) -> Option<&dyn crate::models::Models> {
@@ -2071,7 +2088,7 @@ impl Harness for Codex {
     }
 
     fn installer(&self) -> Option<&dyn crate::installer::Installer> {
-        Some(&crate::installer::CODEX_INSTALLER)
+        Some(&crate::codex_install::CODEX_INSTALLER)
     }
 
     fn limits(&self) -> Option<&dyn crate::limits::Reader> {
@@ -2107,6 +2124,29 @@ impl Harness for Codex {
             own.configured = ctx.configured.map(Path::to_path_buf);
         }
         Ok(())
+    }
+
+    /// From its rollout under the account's Codex home: the session's id,
+    /// where Codex mints it, and its turns' starts and ends, with the model
+    /// each runs on.
+    fn watch_terminal(&self, ctx: WatchCtx) -> Option<Watch> {
+        let home = crate::account::harness_dir(
+            self.describe(),
+            &ctx.home,
+            ctx.config_dir.as_deref(),
+            &crate::env::environment().vars,
+        );
+        Some(crate::codex::watch(ctx, home))
+    }
+
+    /// As a `-c` setting for the session, under the key Codex looks the
+    /// folder up by.
+    fn trust_start(&self, start: &mut Start, folder: &Path) -> bool {
+        let Some(own) = start.get_mut::<CodexStart>() else {
+            return false;
+        };
+        own.trust = Some(crate::codex_install::codex_trust_setting(folder));
+        true
     }
 }
 
@@ -3800,7 +3840,7 @@ mod tests {
         std::fs::create_dir_all(daemon.parent().unwrap()).unwrap();
         std::fs::write(&daemon, "").unwrap();
         crate::hook::test_install(&workbench, &project, &[], &HashMap::new()).unwrap();
-        crate::hook::codex_trust(&codex_home.join("config.toml"), &project).unwrap();
+        crate::codex_install::codex_trust(&codex_home.join("config.toml"), &project).unwrap();
         let said = starts(&[]);
         assert!(said.contains(&*daemon.to_string_lossy()), "{said}");
         approves(&[], &[]);
@@ -4856,5 +4896,33 @@ mod tests {
         assert!(!empty.compacts_as_set);
         assert!(Start::empty().get::<ClaudeCodeStart>().is_none());
         assert!(set.get::<CodexStart>().is_none());
+    }
+
+    /// A folder's trust for one session goes only into a start the harness
+    /// made, and only for a harness that takes trust so; the rest say they
+    /// took none, so the core records it where the harness's own question
+    /// would.
+    #[test]
+    fn a_folder_s_trust_goes_into_a_start_only_where_the_harness_takes_it_so() {
+        let folder = Path::new("/home/ada/chats");
+        let mut codex = Start::new(CodexStart::default());
+        assert!(Codex.trust_start(&mut codex, folder));
+        assert_eq!(
+            CodexStart::of(&codex).trust,
+            Some(crate::codex_install::codex_trust_setting(folder))
+        );
+        let agy = &crate::antigravity::Antigravity;
+        let mut start = Start::new(crate::antigravity::AntigravityStart::default());
+        assert!(agy.trust_start(&mut start, folder));
+        assert!(crate::antigravity::AntigravityStart::of(&start).trusted);
+        let mut claude = Start::new(ClaudeCodeStart::default());
+        assert!(!ClaudeCode.trust_start(&mut claude, folder));
+        for harness in [&Codex as &dyn Harness, agy] {
+            let mut empty = Start::empty();
+            assert!(!harness.trust_start(&mut empty, folder));
+            assert!(empty.is_empty());
+        }
+        let mut wrong = Start::new(ClaudeCodeStart::default());
+        assert!(!Codex.trust_start(&mut wrong, folder));
     }
 }

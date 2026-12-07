@@ -35,7 +35,6 @@ use crate::adapter::{
     CONVERSATION_VIEW, ORCHESTRATOR_ROLE, ROLE_VAR, SESSION_VAR, VIEW_VAR,
 };
 use crate::env::find_on_path;
-use crate::hook;
 use crate::integrated::{
     kept_windows, limits_due, now_seconds, percent, ChangeKind, Choice, CommandState,
     CompactReason, Control, Driver, ErrorKind, Event, FileChange, Hunk, Image, Launch, LimitKind,
@@ -400,7 +399,7 @@ impl Protocol for CodexAppServer {
         env: &HashMap<String, String>,
         folder: &Path,
     ) -> bool {
-        hook::codex_trusts(&config_file(home, config_dir, env), folder)
+        crate::codex_install::codex_trusts(&config_file(home, config_dir, env), folder)
     }
 
     fn trust(
@@ -410,7 +409,7 @@ impl Protocol for CodexAppServer {
         env: &HashMap<String, String>,
         folder: &Path,
     ) -> Result<(), String> {
-        hook::codex_trust(&config_file(home, config_dir, env), folder)
+        crate::codex_install::codex_trust(&config_file(home, config_dir, env), folder)
     }
 }
 

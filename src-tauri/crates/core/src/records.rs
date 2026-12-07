@@ -10,24 +10,21 @@
 //! conversations are taken up whole, none is held at a point, and none can
 //! go back.
 //!
-//! The readers themselves live in their own modules and read defensively:
-//! a record in a format they do not know is missing, never an error. The
-//! implementations here only hand them what they read from.
+//! Each harness's implementation lives in its own modules, and its readers
+//! read defensively: a record in a format they do not know is missing,
+//! never an error.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use crate::adapter::Description;
 use crate::going_on::GoingOn;
-use crate::integrated::{Back, History, Point, Points};
+use crate::integrated::{Back, History, Points};
 use crate::rewind::Held;
 use crate::transcripts::Transcript;
 
 /// Why a message cannot be gone back to: it is not in the conversation.
 pub(crate) const UNSAID: &str = "That message is not in the conversation as the agent keeps it.";
-
-/// Why a Codex conversation cannot go back to before a message alone.
-const TAKEN_INTO: &str = "Codex took this message into a turn that was running, which goes back with the message that began it.";
 
 /// Why a conversation of a harness that goes back no way cannot go back.
 pub(crate) fn cannot_go_back(agent: &str) -> String {
@@ -222,139 +219,12 @@ pub struct GoingBack {
     pub held: Option<String>,
 }
 
-/// Codex's records: its index of threads under its home, and each
-/// thread's turns read through a Codex of its own.
-pub struct CodexRecords;
-
-pub static CODEX_RECORDS: CodexRecords = CodexRecords;
-
-impl Records for CodexRecords {
-    fn list(&self, ctx: &RecordsCtx, project: &Path) -> Vec<Transcript> {
-        crate::codex::list(&ctx.dir, project)
-    }
-
-    fn list_many(&self, ctx: &RecordsCtx, projects: &[PathBuf]) -> Vec<Vec<Transcript>> {
-        crate::codex::list_many(&ctx.dir, projects)
-    }
-
-    /// The name the index keeps for the thread.
-    fn title(&self, ctx: &RecordsCtx, session: &str) -> Option<String> {
-        crate::codex::title_of(&ctx.dir, session)
-    }
-
-    /// Read through a Codex started under the account's home, or with no
-    /// home named, so that Codex finds its own as it would anywhere.
-    fn history(
-        &self,
-        ctx: &RecordsCtx,
-        project: &Path,
-        cwd: Option<&Path>,
-        session: &str,
-    ) -> Result<History, String> {
-        crate::codex_history::read_thread(ctx.vars, ctx.given.as_deref(), project, cwd, session)
-    }
-
-    /// Missing where the index has no such thread, whole with notes off or
-    /// where it has no rollout, and otherwise judged from the rollout. A
-    /// Codex conversation is never held at a point.
-    fn going_on(
-        &self,
-        ctx: &RecordsCtx,
-        _project: &Path,
-        _cwd: Option<&Path>,
-        session: &str,
-        take: &TakeUp,
-    ) -> GoingOn {
-        if crate::codex::thread_missing(&ctx.dir, session) {
-            return crate::going_on::missing(take.notes);
-        }
-        if !take.notes_on {
-            return crate::going_on::whole();
-        }
-        let Some(rollout) = crate::codex::rollout_path(&ctx.dir, session) else {
-            return crate::going_on::whole();
-        };
-        crate::going_on::judge_rollout(&rollout, take.notes, take.now, take.always)
-    }
-
-    /// Read through a Codex of its own, as a history is, which takes a
-    /// second or two. A message taken into a turn that was running goes
-    /// back with the message that began it.
-    fn points(
-        &self,
-        ctx: &RecordsCtx,
-        project: &Path,
-        cwd: Option<&Path>,
-        session: &str,
-    ) -> Result<Points, String> {
-        let (marks, why) =
-            crate::codex_history::marks(ctx.vars, ctx.given.as_deref(), project, cwd, session)?;
-        Ok(Points {
-            points: marks
-                .into_iter()
-                .map(|mark| Point {
-                    message: mark.message,
-                    conversation: mark.first,
-                    files: false,
-                    why: (!mark.first).then(|| TAKEN_INTO.to_string()),
-                })
-                .collect(),
-            why: why.map(str::to_string),
-        })
-    }
-
-    /// In the running process, to before the turn the message began. Codex
-    /// puts no files back.
-    #[allow(clippy::too_many_arguments)]
-    fn back(
-        &self,
-        ctx: &RecordsCtx,
-        project: &Path,
-        cwd: Option<&Path>,
-        session: &str,
-        message: &str,
-        _conversation: bool,
-        files: bool,
-    ) -> Result<GoingBack, String> {
-        if files {
-            return Err(crate::codex_app_server::NO_FILES.into());
-        }
-        let (marks, why) =
-            crate::codex_history::marks(ctx.vars, ctx.given.as_deref(), project, cwd, session)?;
-        if let Some(why) = why {
-            return Err(why.into());
-        }
-        let mark = marks
-            .into_iter()
-            .find(|mark| mark.message == message)
-            .ok_or(UNSAID)?;
-        if !mark.first {
-            return Err(TAKEN_INTO.into());
-        }
-        Ok(GoingBack {
-            back: Back::Turn(mark.turn),
-            held: None,
-        })
-    }
-
-    /// Read from the thread's rollout.
-    fn last_turn(
-        &self,
-        ctx: &RecordsCtx,
-        _project: &Path,
-        _cwd: Option<&Path>,
-        session: &str,
-    ) -> Option<serde_json::Value> {
-        crate::codex::rollout_path(&ctx.dir, session)
-            .and_then(|path| crate::codex_rollout::last_turn(&path))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::adapter::{CLAUDE_CODE_HARNESS, CODEX_HARNESS};
     use crate::antigravity_records::ANTIGRAVITY_RECORDS;
+    use crate::codex_records::CODEX_RECORDS;
     use crate::scratch::Scratch;
 
     const HOME: &str = "/home/u";

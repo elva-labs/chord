@@ -153,6 +153,8 @@ pub struct AntigravityStart {
     pub start_file: Option<PathBuf>,
     /// Whether the user's own settings trust the session's folder or the
     /// project it is a worktree of, so the session is given that trust.
+    /// A start in the chats folder is given it there too, though only a
+    /// terminal's launch reads it.
     pub trusted: bool,
     /// The user's `toolPermission`.
     pub permission: ToolPermission,
@@ -704,6 +706,16 @@ impl Harness for Antigravity {
             }
         }
         Ok(())
+    }
+
+    /// As the session's own settings' trusted workspaces, which
+    /// [`session_settings`] writes.
+    fn trust_start(&self, start: &mut Start, _folder: &Path) -> bool {
+        let Some(own) = start.get_mut::<AntigravityStart>() else {
+            return false;
+        };
+        own.trusted = true;
+        true
     }
 
     fn watch_terminal(&self, ctx: WatchCtx) -> Option<Watch> {

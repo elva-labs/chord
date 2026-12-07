@@ -649,13 +649,13 @@ impl crate::installer::Installer for Twin {
         false
     }
     fn renamed_in_project(&self) -> &'static [(&'static str, Edit)] {
-        &[(".mcp.json", Edit::Toml)]
+        &[(".mcp.json", Edit::Own)]
     }
     fn account_states(&self, ctx: &InstallCtx) -> Vec<(PathBuf, Edit)> {
-        vec![(ctx.home.join(".claude.json"), Edit::Toml)]
+        vec![(ctx.home.join(".claude.json"), Edit::Own)]
     }
     fn account_settings(&self, ctx: &InstallCtx) -> Vec<(PathBuf, Edit)> {
-        vec![(ctx.home.join(".claude/settings.json"), Edit::Toml)]
+        vec![(ctx.home.join(".claude/settings.json"), Edit::Own)]
     }
 }
 
