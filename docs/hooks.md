@@ -461,7 +461,9 @@ hidden file or folder in the path or where it leads, though a page that is
 itself in a hidden folder may load its neighbours there, only the kinds a
 page loads and scripts in its own folder, the same size limits, and
 nothing from the network. A script above the folder is never loaded, since
-a project's scripts are where its keys are often kept. A file above the
+a project's scripts are where its keys are often kept, and a page at its
+project's top, or in no project, loads anyhow only the scripts beside it,
+not those in the folders under it. A file above the
 folder must lie inside the page's project, the top of its git repository
 or the Chord project folder holding it, whichever is nearer the page, and
 never the home folder, a folder above it or the top of a disk, one mounted

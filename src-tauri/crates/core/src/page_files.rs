@@ -26,9 +26,11 @@
 //! may also load two more kinds of file, and only those the page's own
 //! HTML names by a relative path: an image, stylesheet, font, audio or
 //! video file above the page's folder, and a script file (`.js`, `.mjs`)
-//! in the page's folder or a folder under it. A script above the folder is
-//! never loaded: the page's own scripts can read what a script they load
-//! defines, and a project's scripts are where its keys are kept. Each file
+//! in the page's folder or a folder under it, or only in the page's folder
+//! itself when that is the project's top or the page is in no project. A
+//! script above the folder is never loaded: the page's own scripts can
+//! read what a script they load defines, and a project's scripts are where
+//! its keys are kept. Each file
 //! is checked on every read, where the files are, after `..` and symlinks
 //! resolve:
 //!
@@ -45,7 +47,7 @@
 //!   in: the top of its git repository or the Chord project folder holding
 //!   it, whichever is nearer the page, and never the home directory, a
 //!   folder above it, or the root of a disk; a script resolves inside the
-//!   page's folder;
+//!   page's folder, or beside the page when it may load only those;
 //! - it is of a kind a page loads, or a script in the page's folder;
 //! - it has one name: a hard link may lead to a file anywhere on the disk;
 //! - the page's folder may be loaded from at all, as above, and the size
@@ -767,12 +769,18 @@ fn project(folder: &Path, root: Option<&Path>, home: Option<&Path>) -> Option<Pa
     (!file_system_root(&nearer) && !reaches_home).then_some(nearer)
 }
 
+/// Why a script in a folder under the page's is refused for a page at its
+/// project's top or in no project.
+const SCRIPT_BELOW: &str = "is a script in a folder under the page's, and a page at its project's top loads anyhow only the scripts beside it";
+
 /// Where a file the page names to load anyhow is, as written, and what
 /// bounds it.
 struct Place {
     folder: PathBuf,
     bound: PathBuf,
     ups: usize,
+    /// Whether a script may be in a folder under the page's.
+    scripts_below: bool,
     outside: &'static str,
     joined: PathBuf,
 }
@@ -817,10 +825,17 @@ fn place_anyhow(
         return Err("is not named by the page, and only what a page names loads anyhow".into());
     }
     let folder = folder(page, home)?;
+    let top = project(&folder, root, home);
+    // A page at its project's top, or in none, would otherwise reach every
+    // script in the project: it loads anyhow only those beside it.
+    let scripts_below = top.as_ref().is_some_and(|top| *top != folder);
+    if script && names.len() > 1 && !scripts_below {
+        return Err(SCRIPT_BELOW.into());
+    }
     let bound = if ups == 0 {
         folder.clone()
     } else {
-        project(&folder, root, home).ok_or(
+        top.ok_or(
             "is outside the page's folder, and the page is in no project files above it load from",
         )?
     };
@@ -840,6 +855,7 @@ fn place_anyhow(
         folder,
         bound,
         ups,
+        scripts_below,
         outside,
         joined,
     })
@@ -852,10 +868,11 @@ fn checked_anyhow(place: &Place, joined: &Path) -> Result<PathBuf, String> {
         folder,
         bound,
         ups,
+        scripts_below,
         outside,
         ..
     } = place;
-    let (ups, outside) = (*ups, *outside);
+    let (ups, outside, scripts_below) = (*ups, *outside, *scripts_below);
     // `joined` is built from the page's folder, its parents and plain
     // names, so a path that leaves the bound as written is refused before
     // anything outside it is looked for: whether a file exists there is
@@ -893,6 +910,10 @@ fn checked_anyhow(place: &Place, joined: &Path) -> Result<PathBuf, String> {
             "is a script above the page's folder, and only scripts in its folder load anyhow"
                 .into(),
         );
+    }
+    if !scripts_below && script_type(&target).is_some() && target.parent() != Some(folder.as_path())
+    {
+        return Err(SCRIPT_BELOW.into());
     }
     if anyhow_type(&target).is_none() {
         return Err(
@@ -1278,6 +1299,60 @@ mod tests {
                 .unwrap_err()
                 .contains("script above"));
         }
+    }
+
+    #[test]
+    fn loads_anyhow_only_the_scripts_beside_a_page_at_its_project_s_top() {
+        let (_dir, repo, page) = project_site();
+        // A page in a folder under the project's top keeps its folder and
+        // the folders under it.
+        std::fs::create_dir_all(repo.join("site/sub")).unwrap();
+        std::fs::write(repo.join("site/sub/y.js"), "y()").unwrap();
+        std::fs::write(&page, r#"<script src="sub/y.js"></script>"#).unwrap();
+        assert!(check_anyhow(&page, None, "sub/y.js", None).is_ok());
+
+        let top = repo.join("report.html");
+        std::fs::write(repo.join("run.js"), "run()").unwrap();
+        std::fs::write(
+            &top,
+            r#"<script src="run.js"></script><script src="lib/app.js"></script><script src="site/sub/y.js"></script>"#,
+        )
+        .unwrap();
+        let found = anyhow(&top, None, None).unwrap();
+        assert_eq!(refused(&found, "run.js"), None);
+        for file in ["lib/app.js", "site/sub/y.js"] {
+            assert!(
+                refused(&found, file)
+                    .unwrap()
+                    .contains("only the scripts beside it"),
+                "{file}"
+            );
+        }
+        assert!(read_anyhow(&top, None, "lib/app.js", None, None).is_err());
+        // Nor one beside it that leads into a folder under it.
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(repo.join("lib/app.js"), repo.join("app.js")).unwrap();
+            std::fs::write(&top, r#"<script src="app.js"></script>"#).unwrap();
+            assert!(check_anyhow(&top, None, "app.js", None)
+                .unwrap_err()
+                .contains("only the scripts beside it"));
+        }
+        // A page in no project is held the same way.
+        let (_alone, page) = site();
+        let alone = page.parent().unwrap();
+        std::fs::create_dir_all(alone.join("sub")).unwrap();
+        std::fs::write(alone.join("sub/y.js"), "y()").unwrap();
+        std::fs::write(alone.join("x.js"), "x()").unwrap();
+        std::fs::write(
+            &page,
+            r#"<script src="sub/y.js"></script><script src="x.js"></script>"#,
+        )
+        .unwrap();
+        assert!(check_anyhow(&page, None, "x.js", None).is_ok());
+        assert!(check_anyhow(&page, None, "sub/y.js", None)
+            .unwrap_err()
+            .contains("only the scripts beside it"));
     }
 
     #[test]
