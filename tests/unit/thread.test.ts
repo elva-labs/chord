@@ -1065,7 +1065,7 @@ describe("Chord's own tools in a step's title", () => {
     expect(ask("mcp__chord__browser_open", { url: "https://a.b/c" })).toBe("open https://a.b/c");
     expect(ask("mcp__chord__show", { path: "/a/b/c/d.ts" })).toBe("show /a/b/c/d.ts");
     expect(ask("mcp__chord__sessions", {})).toBe("list the sessions it started");
-    expect(ask("mcp__claude_ai_Linear__list_issues", {})).toBe("use Linear's list_issues");
+    expect(ask("mcp__Linear__list_issues", {})).toBe("use Linear's list_issues");
     expect(ask("mcp__chord__no_such_tool", {})).toBe("use Chord's no_such_tool");
   });
 
@@ -1074,7 +1074,7 @@ describe("Chord's own tools in a step's title", () => {
       lead: ["Using ", { name: "github" }, "'s"],
       object: "list_issues",
     });
-    expect(stepTitle(call({ tool: "mcp", name: "mcp__claude_ai_Linear__list_issues" })).lead).toEqual(["Used ", { name: "Linear" }, "'s"]);
+    expect(stepTitle(call({ tool: "mcp", name: "mcp__Linear__list_issues" })).lead).toEqual(["Used ", { name: "Linear" }, "'s"]);
     expect(own("no_such_tool", {})).toBe("Used Chord's no_such_tool");
   });
 });

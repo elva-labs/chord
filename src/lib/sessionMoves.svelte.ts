@@ -2,13 +2,13 @@ import { untrack } from "svelte";
 import { SvelteMap, SvelteSet } from "svelte/reactivity";
 import { dirFor } from "$lib/accounts.svelte";
 import { typingInto, waitedOn, wakeComing } from "$lib/conductor.svelte";
-import { core, type IntegratedHistoryOptions } from "$lib/core";
+import { core, type HarnessId, type IntegratedHistoryOptions } from "$lib/core";
 import { hearsTurns } from "$lib/hook.svelte";
 import { linkOf, type Link } from "$lib/integrated.svelte";
 import { agentVisible } from "$lib/layout.svelte";
 import { settings } from "$lib/settings.svelte";
 import { kindFor, sessionKinds, type SessionKind } from "$lib/sessionKind.svelte";
-import { capsOf, harnesses } from "$lib/harness.svelte";
+import { capsOf, harnessLabel, harnesses } from "$lib/harness.svelte";
 import {
   drafting,
   isLive,
@@ -281,7 +281,7 @@ export function holdWords(session: Session): { line: string; short: string; full
     return {
       line: `${stays}: it went back, and a terminal would bring back what was gone back on`,
       short: "stays",
-      full: `It went back to an earlier message, which Claude Code's terminal does not take: opened there, it would bring back what was gone back on. It moves once a message is sent from here. ${move} from its menu to move it anyway.`,
+      full: `It went back to an earlier message, which ${harnessLabel(session.agent)}'s terminal does not take: opened there, it would bring back what was gone back on. It moves once a message is sent from here. ${move} from its menu to move it anyway.`,
     };
   return {
     line: `${stays}: moving ends ${listed(hold.ends)}`,
@@ -306,10 +306,11 @@ export function reopenEnds(session: Session): string[] {
   ];
 }
 
-/** What reopening a held conversation in a terminal brings back, in the
-    words the question to reopen it says. */
-export const BRINGS_BACK =
-  "It went back to an earlier message, which Claude Code's terminal does not take: reopened there, it brings back what was gone back on. Send a message here first to keep it as it is.";
+/** What reopening a held conversation of a harness in a terminal brings
+    back, in the words the question to reopen it says. */
+export function bringsBack(agent: HarnessId): string {
+  return `It went back to an earlier message, which ${harnessLabel(agent)}'s terminal does not take: reopened there, it brings back what was gone back on. Send a message here first to keep it as it is.`;
+}
 
 /** Things in words, joined with commas and an and. */
 export function listed(things: string[]): string {

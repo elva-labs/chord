@@ -39,6 +39,8 @@ const gemini = {
   efforts: [],
   modelListComplete: false,
   modelPrefix: "",
+  profiles: { noun: "", file: "", base: "" },
+  agentAlias: false,
   modes: [
     mode("default", "Default", 1, { kept: true, asksFirst: true }),
     mode("auto_edit", "Auto edit", 2, { kept: true }),

@@ -515,7 +515,7 @@ describe("the agent a plugin's start works as", () => {
 
   it("lists the project's installed agents on the card", async () => {
     installedHere = [
-      { source: "project", name: "pr-checker", description: "Checks a pull request.", model: null, effort: null, readsOnly: true, text: "Check the pull request.", path: `${A}/.claude/agents/pr-checker.md` },
+      { source: "project", harness: "claude-code", name: "pr-checker", description: "Checks a pull request.", model: null, effort: null, readsOnly: true, text: "Check the pull request.", path: `${A}/.claude/agents/pr-checker.md` },
     ];
     let read = () => {};
     installedHeld = new Promise((resolve) => (read = resolve));
@@ -543,7 +543,7 @@ describe("the agent a plugin's start works as", () => {
 
   it("takes the card down for a plugin turned off while its installed agents are read, and starts nothing", async () => {
     installedHere = [
-      { source: "project", name: "pr-checker", description: "Checks a pull request.", model: null, effort: null, readsOnly: true, text: "Check the pull request.", path: `${A}/.claude/agents/pr-checker.md` },
+      { source: "project", harness: "claude-code", name: "pr-checker", description: "Checks a pull request.", model: null, effort: null, readsOnly: true, text: "Check the pull request.", path: `${A}/.claude/agents/pr-checker.md` },
     ];
     let read = () => {};
     installedHeld = new Promise((resolve) => (read = resolve));
@@ -558,7 +558,7 @@ describe("the agent a plugin's start works as", () => {
 
   it("does not move the user's pick when the installed agents arrive after it", async () => {
     installedHere = [
-      { source: "project", name: "pr-checker", description: "Checks a pull request.", model: null, effort: null, readsOnly: true, text: "Check the pull request.", path: `${A}/.claude/agents/pr-checker.md` },
+      { source: "project", harness: "claude-code", name: "pr-checker", description: "Checks a pull request.", model: null, effort: null, readsOnly: true, text: "Check the pull request.", path: `${A}/.claude/agents/pr-checker.md` },
     ];
     let read = () => {};
     installedHeld = new Promise((resolve) => (read = resolve));

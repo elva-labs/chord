@@ -30,6 +30,7 @@ export const NO_CAPS: HarnessCaps = {
   sendNow: "interrupts",
   turnUsage: false,
   forgetsInstructions: false,
+  keepsSubagentTools: false,
   drawsTurnBullets: false,
   terminalEffort: false,
   quitPresses: 0,
@@ -41,7 +42,11 @@ export const NO_CAPS: HarnessCaps = {
 
 /** A harness the window has never heard of, as a core might describe it:
     no modes, and the capabilities given over none. */
-export function madeUp(id: string, caps: Partial<HarnessCaps> = {}): HarnessDescriptor {
+export function madeUp(
+  id: string,
+  caps: Partial<HarnessCaps> = {},
+  more: Partial<HarnessDescriptor> = {},
+): HarnessDescriptor {
   return {
     id,
     product: `${id} CLI`,
@@ -66,13 +71,20 @@ export function madeUp(id: string, caps: Partial<HarnessCaps> = {}): HarnessDesc
     efforts: [],
     modelListComplete: false,
     modelPrefix: "",
+    profiles: { noun: "", file: "", base: "" },
+    agentAlias: false,
     modes: [],
+    ...more,
   };
 }
 
 /** Describes a made-up harness to the window, and gives its id. A harness
     once described stays so for the rest of the file's tests. */
-export function describeMadeUp(id: string, caps: Partial<HarnessCaps> = {}): HarnessId {
-  describeHarnesses([madeUp(id, caps)]);
+export function describeMadeUp(
+  id: string,
+  caps: Partial<HarnessCaps> = {},
+  more: Partial<HarnessDescriptor> = {},
+): HarnessId {
+  describeHarnesses([madeUp(id, caps, more)]);
   return id;
 }

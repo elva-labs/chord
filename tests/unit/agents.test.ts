@@ -248,6 +248,7 @@ describe("the installed agents", () => {
   const found: InstalledAgent[] = [
     {
       source: "claude",
+      harness: "claude-code",
       name: "migrations",
       description: "Checks migrations.",
       model: "opus",
@@ -258,6 +259,7 @@ describe("the installed agents", () => {
     },
     {
       source: "codex",
+      harness: "codex",
       name: "explorer",
       description: "",
       model: null,
@@ -268,6 +270,7 @@ describe("the installed agents", () => {
     },
     {
       source: "antigravity",
+      harness: "antigravity",
       name: "planner",
       description: "Plans the work.",
       model: "gemini-4-neon-high",
@@ -302,6 +305,26 @@ describe("the installed agents", () => {
     });
   });
 
+  it("run on the harness the core says each was read for, whatever the place is called", async () => {
+    installed = [
+      {
+        source: "elsewhere",
+        harness: "codex",
+        name: "mapper",
+        description: "Maps.",
+        model: "gpt-6",
+        effort: null,
+        readsOnly: true,
+        text: "You map.",
+        path: "/work/.elsewhere/mapper.md",
+      },
+    ];
+    await loadInstalled("/work");
+    const mapper = agentByKey("elsewhere:mapper", "/work")!;
+    expect(mapper.model).toEqual({ harness: "codex", model: "gpt-6" });
+    expect(mapper.harness).toBe("codex");
+  });
+
   it("are read under the harnesses' own login where the project has no account", async () => {
     await loadInstalled("/home");
     expect(asked).toEqual([["/home", {}]]);
@@ -314,6 +337,7 @@ describe("an agent by title", () => {
     installed = [
       {
         source: "project",
+        harness: "claude-code",
         name: "Migrations",
         description: "Theirs.",
         model: null,

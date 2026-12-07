@@ -51,6 +51,7 @@ import {
   idComesWithPrompt,
   installed,
   isStoredHarness,
+  profileNoun,
 } from "$lib/harness.svelte";
 import { attention } from "$lib/attention.svelte";
 import { isChat } from "$lib/chats.svelte";
@@ -2598,11 +2599,10 @@ export function leaveRun(session: Session) {
 
 /** What a session of a harness that keeps its instructions does, resumed
     under other instructions than it began with: it goes on with those it
-    began with. Codex also keeps its own subagent tools as they were then,
-    since the settings that take them away under a workflow are given as
-    its session starts; no other harness is known to set them so. */
+    began with, and with its own subagent tools as they were then where its
+    harness keeps those too. */
 function keptBy(agent: HarnessId, workflow: Workflow | null): string {
-  const kept = `${harnessLabel(agent)} goes on with the instructions${agent === "codex" ? " and the subagent tools" : ""}`;
+  const kept = `${harnessLabel(agent)} goes on with the instructions${capsOf(agent).keepsSubagentTools ? " and the subagent tools" : ""}`;
   return workflow === null
     ? `${kept} this session began with under its workflow. Start a new session to work without one.`
     : `${kept} this session began with, not those of "${workflow.name}" as it is now. Start a new session for those.`;
@@ -2674,18 +2674,16 @@ export function resumeWithout(key: string): Session | null {
   return next;
 }
 
-/** The words the core refuses a start with when the Codex profile a session
-    runs under is no longer among its account's files. */
-const PROFILE_GONE = "there is no Codex profile";
-
-/** Whether a row failed to start because the Codex profile it runs under is
-    gone, and its conversation is one it can go on with. */
+/** Whether a row failed to start because the profile it runs under is no
+    longer among its account's files, which the core refuses the start
+    with in words that name the harness's profile, and its conversation is
+    one it can go on with. */
 export function profileGone(session: Session): boolean {
   return (
     session.status === "failed" &&
     session.profile !== null &&
     session.id !== null &&
-    (session.error ?? "").includes(PROFILE_GONE)
+    (session.error ?? "").includes(`there is no ${profileNoun(session.agent)}`)
   );
 }
 

@@ -4824,17 +4824,20 @@ function namedHarnesses(): string {
   return heard.length === 0 ? "" : `, ${either(heard)}`;
 }
 
-/** The two harness ids the `agent` argument accepted before `harness`
-    existed, kept for one release. Any other value names a role. */
-const LEGACY_AGENT_HARNESSES = new Set<string>(["claude-code", "codex"]);
+/** Whether a value of agent names a harness rather than a role: the id of
+    a harness whose description says agent takes it, as that argument did
+    before harness existed. */
+function agentAlias(value: string | null): value is HarnessId {
+  return isHarness(value) && harnessDescriptor(value)?.agentAlias === true;
+}
 
-/** The harness a start names, with harness, or with agent by one of the
-    two legacy harness names kept for one release. */
+/** The harness a start names, with harness, or with agent by the id of a
+    harness agent takes. Any other value of agent names a role. */
 function harnessText(request: ConductRequest): string | null {
   const named = text(request, "harness");
   if (named !== null) return named;
   const old = text(request, "agent");
-  return old !== null && LEGACY_AGENT_HARNESSES.has(old) ? old : null;
+  return agentAlias(old) ? old : null;
 }
 
 /** The harness to run: the one the call named when it is one the workbench
@@ -4859,10 +4862,10 @@ function heardDefault(project: string): HarnessId {
 }
 
 /** The title a start names with agent, the agent to work as; null where
-    it names none, or one of the two legacy harness aliases. */
+    it names none, or names a harness agent takes. */
 function roleTitle(request: ConductRequest): string | null {
   const title = text(request, "agent");
-  return title === null || LEGACY_AGENT_HARNESSES.has(title) ? null : title;
+  return title === null || agentAlias(title) ? null : title;
 }
 
 /** The agent a start names, among those the window has read; none while

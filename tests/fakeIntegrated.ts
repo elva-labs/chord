@@ -527,6 +527,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
     sendNow: "interrupts",
     turnUsage: true,
     forgetsInstructions: true,
+    keepsSubagentTools: false,
     drawsTurnBullets: true,
     terminalEffort: false,
     quitPresses: 5,
@@ -559,6 +560,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
     sendNow: "steers",
     turnUsage: true,
     forgetsInstructions: false,
+    keepsSubagentTools: true,
     drawsTurnBullets: false,
     terminalEffort: false,
     quitPresses: 0,
@@ -596,6 +598,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
     sendNow: "steers",
     turnUsage: false,
     forgetsInstructions: false,
+    keepsSubagentTools: false,
     drawsTurnBullets: false,
     terminalEffort: true,
     quitPresses: 0,
@@ -660,6 +663,8 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
       efforts: ["low", "medium", "high", "xhigh", "max"],
       modelListComplete: false,
       modelPrefix: "claude-",
+      profiles: { noun: "", file: "", base: "" },
+      agentAlias: true,
       caps: CLAUDE_CODE_CAPS,
       modes: [
         described("default", "Default", 1, { asksFirst: true }),
@@ -702,6 +707,8 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
       efforts: ["minimal", "low", "medium", "high", "xhigh"],
       modelListComplete: true,
       modelPrefix: "",
+      profiles: { noun: "Codex profile", file: "{name}.config.toml", base: "config.toml" },
+      agentAlias: true,
       caps: CODEX_CAPS,
       modes: [
         described("read-only", "Read only", 1, {
@@ -749,6 +756,8 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
       efforts: [],
       modelListComplete: false,
       modelPrefix: "",
+      profiles: { noun: "", file: "", base: "" },
+      agentAlias: false,
       caps: ANTIGRAVITY_CAPS,
       modes: [
         described("default", "Default", 1, { asksFirst: true }),

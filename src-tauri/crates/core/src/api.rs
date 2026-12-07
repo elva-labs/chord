@@ -2290,8 +2290,8 @@ impl Core {
 
     /// The agents installed for each harness, harness by harness in the
     /// order they are offered, each as its adapter reads them under the
-    /// harness's directory for the account, or its own: Claude Code's own,
-    /// then the project's, then Codex's roles.
+    /// harness's directory for the account, or its own, and each naming
+    /// the harness it was read for.
     pub fn installed_agents(
         &self,
         project: &Path,
@@ -2307,7 +2307,11 @@ impl Core {
                 let agents = adapter.agents()?;
                 let given = account.of(adapter.id());
                 let dir = account::harness_dir(adapter.describe(), home, given, vars);
-                Some(agents.installed(home, project, &dir))
+                let mut found = agents.installed(home, project, &dir);
+                for agent in &mut found {
+                    agent.harness = adapter.id().to_string();
+                }
+                Some(found)
             })
             .flatten()
             .collect()
@@ -6421,6 +6425,8 @@ mod tests {
         efforts: std::borrow::Cow::Borrowed(&[]),
         model_list_complete: false,
         model_prefix: std::borrow::Cow::Borrowed(""),
+        profiles: crate::adapter::ProfileWords::NONE,
+        agent_alias: false,
     };
     static FIXED: Fixed = Fixed;
 
@@ -6454,6 +6460,7 @@ mod tests {
         ) -> Vec<crate::agents::InstalledAgent> {
             vec![crate::agents::InstalledAgent {
                 source: crate::agents::Source::Project,
+                harness: String::new(),
                 name: "Fixed agent".into(),
                 description: "Does it.".into(),
                 model: None,
@@ -6824,6 +6831,7 @@ mod tests {
         let project = home.join("project");
         let before = core.installed_agents(&project, &account::Dirs::default());
         assert_eq!(before.len(), 1);
+        assert_eq!(before[0].harness, "claude-code");
 
         registry.register(std::sync::Arc::new(Unrecorded)).unwrap();
         registry.register(std::sync::Arc::new(Fixed)).unwrap();
@@ -6832,6 +6840,7 @@ mod tests {
         assert_eq!(after.len(), 2);
         assert_eq!(after[0], before[0]);
         assert_eq!(after[1].name, "Fixed agent");
+        assert_eq!(after[1].harness, FIXED_HARNESS.id);
         assert_eq!(after[1].path, home.join(".fixed").join("agent"));
 
         let named = core.installed_agents(

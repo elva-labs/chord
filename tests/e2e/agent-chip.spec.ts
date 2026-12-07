@@ -23,6 +23,7 @@ async function open(page: Page) {
     (window as unknown as { __installedAgents: unknown[] }).__installedAgents = ["triage", "release-notes", "migrator"].map(
       (name) => ({
         source: "project",
+        harness: "claude-code",
         name,
         description: `The ${name} agent.`,
         model: null,

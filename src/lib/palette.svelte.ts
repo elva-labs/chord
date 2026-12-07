@@ -25,7 +25,7 @@ import {
   lastPicked,
   pickAccount,
 } from "$lib/accounts.svelte";
-import { HARNESSES, capsOf, harnessLabel, installed, isReady } from "$lib/harness.svelte";
+import { HARNESSES, capsOf, harnessLabel, installed, isReady, profileBase, profileFile, profileNoun } from "$lib/harness.svelte";
 import {
   pickedBefore,
   pickProfile,
@@ -790,7 +790,18 @@ export function chipOf(step: Step, project: string | null = projectOfSteps(palet
   }
 }
 
-export const PROFILES = "With which Codex profile";
+/** The heading of the profiles of a harness, in the list and above the
+    field while the palette asks for one. */
+export function profilesHeading(agent: HarnessId): string {
+  return `With which ${profileNoun(agent)}`;
+}
+
+/** The heading of the profiles of the harness the palette's answers so far
+    start, while it asks for one. */
+export function askedProfilesHeading(): string {
+  const project = projectOfSteps(palette.steps);
+  return profilesHeading(harnessOfSteps(palette.steps, project ?? ""));
+}
 const NO_PROFILE = "No profile";
 
 export const WORKFLOWS = "Workflows";
@@ -913,14 +924,15 @@ function profileChoices(project: string, agent: HarnessId, account: string | nul
   const last = (name: string | null) => (pickedBefore(project, agent) && name === start ? "last used here" : null);
   const end = (parts: (string | null)[]) => parts.filter((part) => part !== null && part !== "").join(" · ");
   const none = modelToStart(agent, account) ?? defaultModelOf(agent, account);
+  const group = profilesHeading(agent);
   return [
     {
       kind: "choice",
       id: "profile:",
       label: NO_PROFILE,
-      group: PROFILES,
+      group,
       step: { kind: "profile", profile: null },
-      detail: "config.toml",
+      detail: profileBase(agent),
       end: end([named(none), chosenFor(agent).effort ?? null, last(null)]),
     },
     ...profilesOf(project, account, agent).map(
@@ -928,9 +940,9 @@ function profileChoices(project: string, agent: HarnessId, account: string | nul
         kind: "choice",
         id: `profile:${profile.name}`,
         label: profile.name,
-        group: PROFILES,
+        group,
         step: { kind: "profile", profile: profile.name },
-        detail: [`${profile.name}.config.toml`, leftOutCount(profile.leftOut.length)].filter((part) => part !== null).join(" · "),
+        detail: [profileFile(agent, profile.name), leftOutCount(profile.leftOut.length)].filter((part) => part !== null).join(" · "),
         end: end([named(profile.model), profile.effort, profile.provider, last(profile.name)]),
       }),
     ),

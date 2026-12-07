@@ -426,12 +426,15 @@ pub enum Source {
 }
 
 /// An agent the user installed for a harness, as Chord reads it. The
-/// harness keeps it; Chord lists it and never writes it. `text` is what a
-/// session is told, and `path` the file it was read from.
+/// harness keeps it; Chord lists it and never writes it. `harness` is the
+/// id of the harness it was read for, which the registry fills in as it
+/// lists the agents; `text` is what a session is told, and `path` the file
+/// it was read from.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InstalledAgent {
     pub source: Source,
+    pub harness: String,
     pub name: String,
     pub description: String,
     pub model: Option<String>,
@@ -609,6 +612,7 @@ fn claude_agent(path: PathBuf, source: Source) -> Option<InstalledAgent> {
     });
     Some(InstalledAgent {
         source,
+        harness: String::new(),
         name,
         description,
         model,
@@ -839,6 +843,7 @@ fn codex_agents(home: &Path, codex_home: &Path) -> Vec<InstalledAgent> {
         }
         agents.push(InstalledAgent {
             source: Source::Codex,
+            harness: String::new(),
             name: name.to_string(),
             description,
             model: own_text("model"),

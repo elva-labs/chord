@@ -9,12 +9,9 @@ import { describe, expect, it } from "vitest";
  * creeping back into the window (`src/`).
  *
  * The window decides behaviour from harness descriptions and capabilities,
- * never by branching on a harness id. Every remaining literal in `src/` waits
- * on a later core chunk to move its data or route into the harness contract,
- * or is a documented compatibility alias, and is listed explicitly below with
- * why it is still there. Adding a new literal anywhere fails this test, and
- * removing one asks for its count here to be lowered (or its entry dropped)
- * in the same change.
+ * never by branching on a harness id, so `src/` holds no harness-id literal
+ * and the allow-list below is empty. A literal that must stay is listed
+ * there with its count and why; adding one anywhere else fails this test.
  */
 
 interface Allowed {
@@ -22,28 +19,7 @@ interface Allowed {
   why: string;
 }
 
-const ALLOW_LIST: Record<string, Allowed> = {
-  "src/lib/agents.svelte.ts": {
-    count: 6,
-    why: "Source-to-harness map waits for installed agents to carry their harness from the core.",
-  },
-  "src/lib/components/AgentsTab.svelte": {
-    count: 2,
-    why: "Installed-agent source groups wait for the core to send each installed agent's harness id.",
-  },
-  "src/lib/conductor.svelte.ts": {
-    count: 2,
-    why: "LEGACY_AGENT_HARNESSES keeps the two legacy agent-argument harness aliases for one release.",
-  },
-  "src/lib/core.ts": {
-    count: 2,
-    why: "InstalledAgent.source union waits for the core to send each installed agent's harness id.",
-  },
-  "src/lib/sessions.svelte.ts": {
-    count: 1,
-    why: "keptBy subagent-tools note waits for description words or a capability in the remaining window cleanup.",
-  },
-};
+const ALLOW_LIST: Record<string, Allowed> = {};
 
 const SOURCE_EXTENSIONS = new Set([".ts", ".svelte"]);
 const HARNESS_LITERAL = /(?<![A-Za-z0-9_-])(claude-code|codex|antigravity)(?![A-Za-z0-9_-])/g;

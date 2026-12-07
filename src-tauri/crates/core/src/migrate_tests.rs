@@ -426,6 +426,8 @@ const MOVED_HARNESS: crate::adapter::Description = crate::adapter::Description {
     efforts: std::borrow::Cow::Borrowed(&[]),
     model_list_complete: false,
     model_prefix: std::borrow::Cow::Borrowed(""),
+    profiles: crate::adapter::ProfileWords::NONE,
+    agent_alias: false,
 };
 static MOVED: Moved = Moved;
 const MOVED_SETTINGS: &str = ".moved/settings.json";
@@ -590,6 +592,8 @@ const TWIN_HARNESS: crate::adapter::Description = crate::adapter::Description {
     efforts: std::borrow::Cow::Borrowed(&[]),
     model_list_complete: false,
     model_prefix: std::borrow::Cow::Borrowed(""),
+    profiles: crate::adapter::ProfileWords::NONE,
+    agent_alias: false,
 };
 static TWIN: Twin = Twin;
 

@@ -40,8 +40,8 @@ export interface AgentModel {
 
 /** An agent as a menu or the settings page lists it. `key` names it across
     the kinds, `text` is what a session is told, `changed` says the user
-    changed a shipped one, and `source` says where an installed one was
-    read. */
+    changed a shipped one, and `source` and `harness` say where an
+    installed one was read and for which harness. */
 export interface Agent {
   key: string;
   kind: "shipped" | "own" | "installed";
@@ -53,6 +53,7 @@ export interface Agent {
   effort: string | null;
   readsOnly: boolean;
   source?: InstalledAgent["source"];
+  harness?: HarnessId;
   path?: string;
 }
 
@@ -192,13 +193,6 @@ function fromOwn(agent: OwnAgent, kind: "shipped" | "own"): Agent {
   };
 }
 
-const harnessOf: Record<InstalledAgent["source"], HarnessId> = {
-  claude: "claude-code",
-  project: "claude-code",
-  codex: "codex",
-  antigravity: "antigravity",
-};
-
 function fromInstalled(agent: InstalledAgent): Agent {
   return {
     key: `${agent.source}:${agent.name}`,
@@ -206,10 +200,11 @@ function fromInstalled(agent: InstalledAgent): Agent {
     title: agent.name,
     firstLine: firstLine(agent.description) || firstLine(agent.text),
     text: agent.text.trim() || agent.description.trim(),
-    model: agent.model === null ? null : { harness: harnessOf[agent.source], model: agent.model },
+    model: agent.model === null ? null : { harness: agent.harness, model: agent.model },
     effort: agent.effort,
     readsOnly: agent.readsOnly,
     source: agent.source,
+    harness: agent.harness,
     path: agent.path,
   };
 }

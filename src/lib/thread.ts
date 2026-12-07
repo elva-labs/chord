@@ -283,13 +283,10 @@ export function phraseText(phrase: Phrase): string {
   return `${lead}${thing}${phrase.tail === undefined ? "" : ` ${phrase.tail}`}`;
 }
 
-/** The name an MCP server is called by in a phrase: the connectors the
-    Claude apps add carry a `claude_ai_` prefix that says nothing to a
-    person. */
+/** The name an MCP server is called by in a phrase: the workbench's own
+    as Chord, any other by the name the core gives it. */
 function serverShown(server: string): string {
-  if (isOwn(server)) return "Chord";
-  const bare = server.replace(/^claude_ai_/, "");
-  return bare === "" ? server : bare;
+  return isOwn(server) ? "Chord" : server;
 }
 
 /** The MCP server the workbench itself runs for its agents, by the name

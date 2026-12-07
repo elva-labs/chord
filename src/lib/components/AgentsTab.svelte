@@ -51,7 +51,7 @@
     shippedAgents,
   } from "$lib/agents.svelte";
   import { isChatsFolder } from "$lib/chats.svelte";
-  import { capsOf, harnessName, installed } from "$lib/harness.svelte";
+  import { capsOf, harnessLabel, harnessName, installed } from "$lib/harness.svelte";
   import { modelFromKey, modelKey, modelLabel, offeredHarnesses, offeredModels } from "$lib/models";
   import { askCatalog } from "$lib/modelCatalog.svelte";
   import { hostOf } from "$lib/remote.svelte";
@@ -73,20 +73,24 @@
     void loadTeams();
   });
 
-  /** The places installed agents are read from, in the order listed. */
-  const SOURCES: { source: InstalledAgent["source"]; label: string }[] = [
-    { source: "claude", label: "From Claude Code" },
-    { source: "project", label: "From this project" },
-    { source: "codex", label: "From Codex" },
-    { source: "antigravity", label: "From Antigravity CLI" },
-  ];
+  /** What a place installed agents are read from is called: the project's
+      own, or the harness that keeps them. */
+  function sourceLabel(agent: Agent): string {
+    return agent.source === "project" ? "From this project" : `From ${harnessLabel(agent.harness ?? "")}`;
+  }
 
   const listed = $derived([...shippedAgents(), ...ownAgents()]);
+  /** The installed agents by the place they are read from, in the order
+      the core lists them, which is harness by harness. */
   const groups = $derived.by(() => {
-    const found = installedAgents(project);
-    return SOURCES.map((place) => ({ ...place, agents: found.filter((agent) => agent.source === place.source) })).filter(
-      (group) => group.agents.length > 0,
-    );
+    const places = new Map<string, { source: string; label: string; agents: Agent[] }>();
+    for (const agent of installedAgents(project)) {
+      const source = agent.source ?? "";
+      const place = places.get(source) ?? { source, label: sourceLabel(agent), agents: [] };
+      place.agents.push(agent);
+      places.set(source, place);
+    }
+    return [...places.values()];
   });
 
   /** What the tab shows: the lists, one of the user's agents being made

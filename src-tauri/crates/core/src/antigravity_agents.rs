@@ -166,6 +166,7 @@ fn antigravity_agent(path: PathBuf, named: &str) -> Option<InstalledAgent> {
     };
     Some(InstalledAgent {
         source: Source::Antigravity,
+        harness: String::new(),
         name,
         description,
         model,

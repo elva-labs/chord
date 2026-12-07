@@ -1306,7 +1306,7 @@ impl Reader {
                     self.push(Event::ToolStarted {
                         call: call.to_string(),
                         parent: owner.clone(),
-                        name: name.to_string(),
+                        name: crate::claude_stream::shown_tool(name),
                         kind: tool_kind(name),
                     });
                     self.push(Event::ToolInput {
