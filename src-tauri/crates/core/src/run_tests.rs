@@ -4321,3 +4321,89 @@ fn a_run_an_earlier_version_began_reads_its_team_as_it_worked_then() {
     assert_eq!(team.build, None);
     assert!(!team.later.contains_key("startOnly"));
 }
+
+/// The store as a Chord made it before waivers named the run and the gate
+/// they were given in.
+const STORE_BEFORE_WAIVERS_NAMED_THEIR_RUN: &str = "
+    CREATE TABLE runs (lead TEXT PRIMARY KEY, team TEXT NOT NULL, folder TEXT NOT NULL,
+        base TEXT, at INTEGER NOT NULL);
+    CREATE TABLE members (token TEXT PRIMARY KEY, lead TEXT NOT NULL, agent TEXT NOT NULL,
+        session TEXT, reads_only INTEGER NOT NULL, brief TEXT NOT NULL, folder TEXT NOT NULL,
+        base TEXT);
+    CREATE INDEX members_by_lead ON members (lead);
+    CREATE TABLE gates (lead TEXT NOT NULL, id INTEGER NOT NULL, who TEXT NOT NULL,
+        time TEXT NOT NULL, touches TEXT, rounds INTEGER NOT NULL, added INTEGER NOT NULL,
+        PRIMARY KEY (lead, id));
+    CREATE TABLE plans (lead TEXT NOT NULL, version INTEGER NOT NULL, text TEXT NOT NULL,
+        paths TEXT NOT NULL, hash TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (lead, version));
+    CREATE TABLE verdicts (id INTEGER PRIMARY KEY AUTOINCREMENT, lead TEXT NOT NULL,
+        gate INTEGER NOT NULL, token TEXT NOT NULL, agent TEXT NOT NULL, agent_version TEXT,
+        seen TEXT NOT NULL, plan INTEGER, brief TEXT NOT NULL, approved INTEGER NOT NULL,
+        findings TEXT NOT NULL, at INTEGER NOT NULL, folder TEXT, base TEXT, follow_ups TEXT,
+        tree TEXT);
+    CREATE INDEX verdicts_by_gate ON verdicts (lead, gate, id);
+    CREATE TABLE waivers (lead TEXT NOT NULL, gate INTEGER NOT NULL, reason TEXT NOT NULL,
+        at INTEGER NOT NULL, PRIMARY KEY (lead, gate));
+    CREATE TABLE ended (lead TEXT PRIMARY KEY, at INTEGER NOT NULL);
+    CREATE TABLE earlier_sessions (lead TEXT NOT NULL, token TEXT NOT NULL,
+        session TEXT NOT NULL, PRIMARY KEY (token, session));
+    CREATE INDEX earlier_sessions_by_lead ON earlier_sessions (lead);
+    CREATE TABLE keeps (id INTEGER PRIMARY KEY AUTOINCREMENT, lead TEXT NOT NULL,
+        gate INTEGER NOT NULL, verdict INTEGER NOT NULL, token TEXT NOT NULL,
+        folder TEXT NOT NULL, seen TEXT NOT NULL, base TEXT, reason TEXT NOT NULL,
+        at INTEGER NOT NULL);
+    CREATE INDEX keeps_by_gate ON keeps (lead, gate, id);
+    CREATE TABLE waived (lead TEXT NOT NULL, gate INTEGER NOT NULL, reason TEXT NOT NULL,
+        at INTEGER NOT NULL, covers TEXT NOT NULL, PRIMARY KEY (lead, gate));
+    PRAGMA user_version = 1;";
+
+#[test]
+fn a_store_whose_waivers_do_not_name_their_run_gains_the_columns_and_its_waivers_pass_nothing() {
+    let home = Scratch::new("run-home-waived-unnamed");
+    make_folder(&folder(home.path())).unwrap();
+    let old = Connection::open(folder(home.path()).join(FILE)).unwrap();
+    old.execute_batch(STORE_BEFORE_WAIVERS_NAMED_THEIR_RUN)
+        .unwrap();
+    old.execute(
+        "INSERT INTO waived (lead, gate, reason, at, covers) VALUES ('lead', 1, 'Long ago.', ?1, '[]')",
+        params![now()],
+    )
+    .unwrap();
+    drop(old);
+
+    let dir = repo("waived-unnamed");
+    write(&dir, "src/main.rs", "fn main() {}\n");
+    commit(&dir);
+    test_begin(home.path(), "lead", &team(QUICK_FIX), &dir).unwrap();
+    join(
+        home.path(),
+        "lead",
+        "rev",
+        "Reviewer",
+        &dir,
+        None,
+        true,
+        "brief",
+    )
+    .unwrap();
+    write(&dir, "src/main.rs", "fn main() { one() }\n");
+    commit(&dir);
+
+    let left: i64 = Runs::open(home.path())
+        .unwrap()
+        .conn
+        .query_row(
+            "SELECT COUNT(*) FROM waived WHERE run_at = 0 AND who = '' AND time = ''",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(left, 1, "the old waiver is kept as it was");
+    let gate = reviewer(home.path());
+    assert_eq!(gate.waiver, None, "the old waiver names no run");
+    assert_eq!(gate.standing, Standing::Waiting);
+
+    waived(home.path(), 1, "Checked it myself.").unwrap();
+    assert_eq!(reviewer(home.path()).standing, Standing::Waived);
+    assert_eq!(test_command_held(home.path(), "lead", "git push"), None);
+}

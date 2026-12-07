@@ -4,7 +4,7 @@
   import type { Conversation } from "$lib/conversation.svelte";
   import { core, type GateStanding, type RunGateState, type RunSeen, type Team } from "$lib/core";
   import { clock } from "$lib/limits.svelte";
-  import { endRun, hadRun, leadGone, readRun, runs, seenOf, stepNow, waive, workingOf } from "$lib/runs.svelte";
+  import { endRun, hadRun, leadGone, readRun, runs, seenOf, stepNow, unread, waive, workingOf } from "$lib/runs.svelte";
   import { approvals, builder, holds, past, planner, saying, waitingOnYou, type Step } from "$lib/runSteps";
   import { byKey, byToken, modelLabel, select, sessionModelName } from "$lib/sessions.svelte";
   import { STEP_NAMES, trackOf } from "$lib/teamFlow";
@@ -39,7 +39,10 @@
    * row says it leads a team and which is read to be in no run, says
    * nothing is held: that its run has ended and holds again from its next
    * start where this window read it in that run, and only that its run is
-   * not running otherwise.
+   * not running otherwise. A run the core cannot read, of a lead spoken to
+   * whose row says it leads a team or of a session this window read in a
+   * run, is said to be unreadable, with why, where nothing of it was read
+   * before.
    */
   interface Props {
     sessionKey: string;
@@ -117,6 +120,14 @@
         ? `The run of ${endedTeam} has ended, so nothing is held. It holds again from this session's next start.`
         : `The run of ${endedTeam} is not running, so nothing is held.`,
   );
+  /** Why the run of a session in a team cannot be read, where nothing of
+      it was read before. */
+  let unreadWhy = $derived.by(() => {
+    const why = unread.of[sessionKey];
+    if (run !== null || why === undefined) return null;
+    const leads = !conversation.untouched && byKey(sessionKey)?.team != null;
+    return leads || hadRun.has(sessionKey) ? `The team's run cannot be read: ${why}` : null;
+  });
   let shown = $derived(run?.gates.find((gate) => gate.gate.id === record) ?? null);
 
   const WORDS: Record<GateStanding, string> = {
@@ -627,6 +638,16 @@
         </li>
       </ol>
     {/if}
+  </div>
+{:else if unreadWhy !== null}
+  <div class="gbox quiet" data-testid="gate-line-unread">
+    <div class="gbar">
+      <span class="toggle still">
+        <span class="shield"><Icon name="shield" size={13} /></span>
+        <b>Gates</b>
+        <span class="why" title={unreadWhy} data-testid="gate-line-unread-why">{unreadWhy}</span>
+      </span>
+    </div>
   </div>
 {:else if endedTeam !== null}
   <div class="gbox quiet" data-testid="gate-line-ended">

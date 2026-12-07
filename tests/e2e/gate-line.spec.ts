@@ -166,6 +166,59 @@ test("a lead read to be in no run says nothing is held, and that its run ended o
   expect(box!.y + box!.height).toBeLessThanOrEqual(composer!.y);
 });
 
+test("a run the core cannot read says so with why, and one read before stays", async ({ page }) => {
+  const team = { name: "Ship with checks", members: [{ agent: "Reviewer" }], gates: [{ who: "Reviewer", when: "change" }] };
+  await installFakeCore(page, { open: [PROJECT], settings: { integrated: ["claude-code"], teams: [team] } });
+  await page.goto("/");
+  await page.getByTestId("start-agent").click();
+  await startNew(page);
+  await page.locator("[data-testid='more-chip']:visible").click();
+  await page.getByTestId("more-option").filter({ hasText: "Agent" }).click();
+  await page.getByTestId("agent-option").filter({ hasText: "Ship with checks" }).click();
+  const own = await token(page);
+  const tell = (state: unknown, fails?: string) =>
+    page.evaluate(
+      ([own, state, fails]) => {
+        const w = window as unknown as {
+          __runs?: Record<string, unknown>;
+          __runStateFails?: string;
+          __runChanged: (changed: { lead: string }) => void;
+        };
+        w.__runs ??= {};
+        if (state === null) delete w.__runs[own];
+        else w.__runs[own] = state;
+        if (fails === null) delete w.__runStateFails;
+        else w.__runStateFails = fails;
+        w.__runChanged({ lead: own });
+      },
+      [own, state, fails ?? null] as const,
+    );
+  const unread = page.getByTestId("gate-line-unread");
+  await tell(null, "the run could not be read or written: no such column: w.run_at");
+  await page.getByTestId("composer-input").fill("Add refresh tokens");
+  await page.keyboard.press("Enter");
+  await expect(page.getByTestId("gate-line-unread-why")).toHaveText(
+    "The team's run cannot be read: the run could not be read or written: no such column: w.run_at",
+  );
+  await expect(page.getByTestId("gate-line")).toHaveCount(0);
+  await expect(page.getByTestId("gate-line-ended")).toHaveCount(0);
+  const box = await unread.boundingBox();
+  const composer = await page.getByTestId("composer-input").boundingBox();
+  expect(box!.y + box!.height).toBeLessThanOrEqual(composer!.y);
+
+  // Read again, the run takes the line's place; failing after, it stays.
+  await tell(run(own, "Gates 1 of 2 · Reviewer has not reviewed the change"));
+  await expect(page.getByTestId("gate-line")).toBeVisible();
+  await expect(unread).toHaveCount(0);
+  const reads = () =>
+    page.evaluate((own) => (window as unknown as { __runReads: Record<string, number> }).__runReads[own] ?? 0, own);
+  const before = await reads();
+  await tell(run(own, "Gates 1 of 2 · Reviewer has not reviewed the change"), "the store is locked");
+  await expect.poll(reads).toBeGreaterThan(before);
+  await expect(page.getByTestId("gate-line")).toBeVisible();
+  await expect(unread).toHaveCount(0);
+});
+
 test("shows the run's gates in one line, and each gate's standing behind it", async ({ page }) => {
   await open(page);
   await expect(page.getByTestId("run-approvals-change")).toHaveText("0 of 1");

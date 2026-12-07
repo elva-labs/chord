@@ -17,6 +17,10 @@ import { byKey, byToken, isLive } from "$lib/sessions.svelte";
     null where it is in none. */
 export const runs = $state({ of: {} as Record<string, RunState | null> });
 
+/** Why the core could not read the run of a followed session, by session
+    key, until a read succeeds. */
+export const unread = $state({ of: {} as Record<string, string> });
+
 /** The sessions read to be in a run at some point while this window ran,
     by key: only such a session can say its run has ended. */
 export const hadRun = new SvelteSet<string>();
@@ -34,7 +38,8 @@ let reads = 0;
 let moved: Set<string> | null = null;
 
 /** Reads the run of a session, keeping what was read before where the
-    core cannot say, and with `keepGone`, where the session is in no run. */
+    core cannot say, with why it could not, and with `keepGone`, where the
+    session is in no run. */
 export async function readRun(key: string, keepGone = false): Promise<void> {
   const session = byKey(key);
   if (session === null) return;
@@ -43,10 +48,14 @@ export async function readRun(key: string, keepGone = false): Promise<void> {
   let state: RunState | null;
   try {
     state = await core().runState(session.project, session.token);
-  } catch {
+  } catch (error) {
+    if (latest.get(key) === read && followers.has(key)) {
+      unread.of[key] = error instanceof Error ? error.message : String(error);
+    }
     return;
   }
   if (latest.get(key) !== read || !followers.has(key)) return;
+  delete unread.of[key];
   if (state === null && keepGone) return;
   if (state !== null) hadRun.add(key);
   runs.of[key] = state;
@@ -68,6 +77,7 @@ export function followRun(key: string): () => void {
     watches.delete(key);
     latest.delete(key);
     delete runs.of[key];
+    delete unread.of[key];
   };
 }
 
