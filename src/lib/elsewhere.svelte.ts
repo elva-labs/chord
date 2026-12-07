@@ -55,6 +55,10 @@ export const elsewhere = $state({
   asking: null as string | null,
   /** The time now, said again every [`TICK_MS`]. */
   now: Date.now(),
+  /** The open projects the sessions pane draws in use, with their
+      sessions under them, as it last drew them. A project under Inactive,
+      or not yet sorted into either, is not among them. */
+  inUse: [] as string[],
 });
 
 function projectOf(path: string): ProjectInfo | null {
@@ -92,11 +96,12 @@ export function elsewhereFor(path: string): ElsewhereSession[] {
   return [...listed, ...waiting];
 }
 
-/** The open project a run that waits is shown under: its own project, or
-    else the open project its checkout is in. A run with neither is shown
-    in the fold of its own at the foot of the sessions pane. */
+/** The project in use a run that waits is shown under: its own project,
+    or else the project in use its checkout is in. A run with neither,
+    though its project be open under Inactive, is shown in the fold of its
+    own at the foot of the sessions pane. */
 function waitsUnder(run: ContinueWaitingRun): string | null {
-  const open = workspace.open.map((project) => project.path);
+  const open = workspace.open.map((project) => project.path).filter((path) => elsewhere.inUse.includes(path));
   if (run.project !== null) {
     const own = open.find((path) => samePath(run.project!, path));
     if (own !== undefined) return own;
@@ -106,16 +111,16 @@ function waitsUnder(run: ContinueWaitingRun): string | null {
   return open.find((path) => samePath(checkout, path) || within(checkout, path)) ?? null;
 }
 
-/** A run of continuing that waits on the user with no open project to be
-    shown under, as a row, with the project its card continues in: its
+/** A run of continuing that waits on the user with no project in use to
+    be shown under, as a row, with the project its card continues in: its
     own, or none when its record names none. */
 export interface WaitingAlone {
   session: ElsewhereSession;
   project: string;
 }
 
-/** The runs that wait on the user with no open project to be shown under,
-    whether or not any project is open, in the order the core lists them.
+/** The runs that wait on the user with no project in use to be shown
+    under, whether or not any project is open, in the order the core lists them.
     The sessions pane draws them in the fold "Waits on you" at its foot,
     which is not there while this is empty. */
 export function waitingAlone(): WaitingAlone[] {
@@ -163,7 +168,7 @@ export function waitingRow(run: ContinueWaitingRun, project: string): ElsewhereS
 /** The session on screen from another machine, with the project it is
     shown under. A session of this machine that went on on another is
     shown under its row's project, to bring it back here, and a run that
-    waits with no open project to be shown under goes with its own. */
+    waits with no project in use to be shown under goes with its own. */
 export function openElsewhere(): { session: ElsewhereSession; project: string } | null {
   const token = elsewhere.open;
   if (token === null) return null;

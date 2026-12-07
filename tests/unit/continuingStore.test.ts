@@ -13,8 +13,10 @@ import type {
 import {
   cancelContinuing,
   checksReady,
+  claimAgain,
   continueHere,
   continuing,
+  dismissRun,
   keepAsItIs,
   readChecks,
   refreshWaiting,
@@ -33,6 +35,7 @@ import { heldAway, heldHere, movedAwayOf } from "$lib/movedAway.svelte";
 import { canSend } from "$lib/orchestrator.svelte";
 import { resetSessionKinds } from "$lib/sessionKind.svelte";
 import { create, keepTokenFor, reopenOtherWay, reset as resetSessions, sessions } from "$lib/sessions.svelte";
+import { workspace } from "$lib/workspace.svelte";
 
 vi.mock("$lib/persist", () => ({ persist: () => {} }));
 const told = vi.hoisted(() => [] as { title: string; body: string }[]);
@@ -66,6 +69,7 @@ const fake = {
   cancels: [] as string[],
   undos: [] as Deferred<ContinueUndone>[],
   forgets: [] as string[],
+  claims: [] as Deferred<ContinueOutcome>[],
   listings: [] as Deferred<ContinueWaitingRun[]>[],
   progress: null as ((progress: ContinueProgress) => void) | null,
 };
@@ -155,6 +159,7 @@ beforeEach(() => {
   fake.cancels = [];
   fake.undos = [];
   fake.forgets = [];
+  fake.claims = [];
   fake.listings = [];
   fake.progress = null;
   for (const key of Object.keys(continuing.runs)) delete continuing.runs[key];
@@ -194,6 +199,13 @@ beforeEach(() => {
       fake.undos.push(answer);
       return answer.promise;
     },
+    accountContinueClaim: () => {
+      const answer = deferred<ContinueOutcome>();
+      fake.claims.push(answer);
+      return answer.promise;
+    },
+    projectInfo: async (path: string) => ({ path, name: path.split("/").pop()!, repository: path, isGit: true }),
+    setWindowTitle: async () => {},
     accountContinueWaiting: () => {
       const answer = deferred<ContinueWaitingRun[]>();
       fake.listings.push(answer);
@@ -204,6 +216,8 @@ beforeEach(() => {
 
 afterEach(() => {
   delete (window as unknown as { __CHORD_CORE__?: unknown }).__CHORD_CORE__;
+  workspace.open = [];
+  workspace.active = null;
 });
 
 describe("reading the checks", () => {
@@ -616,6 +630,35 @@ describe("a run that waits on the user", () => {
     await letting;
     expect(fake.forgets).toEqual(["t1"]);
     expect(continuing.runs.t1).toMatchObject({ phase: "ended", title: "Kept as it is." });
+  });
+
+  it("drops the row of a run let go once its ending is, and keeps one the core still lists", async () => {
+    const seed = refreshWaiting();
+    fake.listings[0].resolve([waitingRun(), waitingRun("t2")]);
+    await seed;
+    await keepAsItIs("t1");
+    fake.listings[1].resolve([waitingRun("t2")]);
+    await flush();
+    expect(continuing.waiting.map((one) => one.token)).toEqual(["t2", "t1"]);
+    dismissRun("t1");
+    expect(continuing.waiting.map((one) => one.token)).toEqual(["t2"]);
+    expect(continuing.runs.t1).toBeUndefined();
+    // A run still waiting has no ending to let go, and keeps its row.
+    dismissRun("t2");
+    expect(continuing.waiting.map((one) => one.token)).toEqual(["t2"]);
+  });
+
+  it("opens the run's project before claiming into it, so the session is drawn under it", async () => {
+    const seed = refreshWaiting();
+    fake.listings[0].resolve([waitingRun()]);
+    await seed;
+    expect(workspace.open).toEqual([]);
+    const claiming = claimAgain("t1", PROJECT, "Storage meter");
+    fake.claims[0].resolve(continued());
+    const session = await claiming;
+    expect(workspace.open.map((one) => one.path)).toEqual([PROJECT]);
+    expect(workspace.active).toBe(PROJECT);
+    expect(session?.project).toBe(PROJECT);
   });
 
   it("refuses to continue again while a run waits", async () => {

@@ -2174,21 +2174,25 @@ whether the session moved here. The run then waits on its row, with the
 conversation and the work in place, and offers Claim it again or Undo. An
 undo that stops partway offers Undo again or Keep it as it is. A run that
 waits is saved, so it is still there after a restart, on its row. Before
-any undo removes anything, the work is read again, ignored files included. When it changed since it was laid, or the saved
-run cannot be proved, nothing is removed and the run offers only Let it
-go, which keeps everything as it is and forgets the run.
+any undo removes anything, the work is read again, ignored files included.
+When it changed since it was laid, or the saved run cannot be proved,
+nothing is removed and the run offers only Let it go, which keeps
+everything as it is and forgets the run.
 
 A run that waits has its row in its own project, under On other machines,
-while that project is open, or else in the open project its checkout lies
-in. Any other run that waits, one whose project is not open or whose
-saved record names none, has its row in a fold named Waits on you, with
-how many, as in `Waits on you · 1`. The fold is pinned at the foot of the
-sessions pane, below the projects and Inactive and above the chats line,
-and is there whether or not any project is open. It stands open until you
-close it, and is not there while no run waits outside an open project.
-Selecting a row in it shows the run's card in the conversation's place,
-as from any other row. A run that ended keeps its row until its card lets
-the ending go, and a run whose project is opened moves to that project.
+while that project is open and in use, or else in the project in use its
+checkout lies in. Any other run that waits, one whose project is not open
+or is folded under Inactive, or whose saved record names none, has its row
+in a fold named Waits on you, with how many, as in `Waits on you · 1`. The
+fold is pinned at the foot of the sessions pane, below the projects and
+Inactive and above the chats line, and is there whether or not any project
+is open. It stands open until you close it, opens again once it has
+emptied, and is not there while no run waits in it. Selecting a row in it
+shows the run's card in the conversation's place, as from any other row.
+A run that ended keeps its row until you leave its card, and the fold goes
+with its last row. A run whose project is opened moves to that project,
+and claiming a run of a project that is not open opens the project, with
+the continued session under it.
 
 ### After a session goes on on another machine
 

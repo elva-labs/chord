@@ -48,7 +48,7 @@ import { tell } from "$lib/notify.svelte";
 import { canIntegrate } from "$lib/sessionKind.svelte";
 import { close, create, keepTokenFor, named, placeAt, sessions, type Session } from "$lib/sessions.svelte";
 import { handOver } from "$lib/terminals.svelte";
-import { workspace } from "$lib/workspace.svelte";
+import { isOpen, openPath, workspace } from "$lib/workspace.svelte";
 
 /** A step of the run as the card shows it: the core's, then starting. */
 export type RunStep = ContinueStep | "starting";
@@ -364,6 +364,9 @@ export async function claimAgain(token: string, project: string, title: string |
   const at = atOf(run);
   try {
     const outcome = await core().accountContinueClaim(token);
+    // A run claimed from the fold at the foot may be of a project not
+    // open: it opens, so the session continued is drawn under it.
+    if (outcome.outcome === "continued" && project !== "" && !isOpen(project)) await openPath(project);
     return settle(token, project, title, outcome, at);
   } catch (error) {
     run.acting = null;
@@ -427,6 +430,9 @@ export async function keepAsItIs(token: string): Promise<void> {
 /** Reads the runs that wait on the user from the core, and has each one's
     card show it waiting. A run being claimed, undone or let go is left to
     its action, and a listing read before an action began does not count. */
+/** The tokens of the runs the core last listed as waiting. */
+let lastListed = new Set<string>();
+
 export async function refreshWaiting(): Promise<void> {
   const read = ++listing;
   let list: ContinueWaitingRun[];
@@ -437,6 +443,7 @@ export async function refreshWaiting(): Promise<void> {
   }
   if (read !== listing) return;
   const listed = new Set(list.map((one) => one.token));
+  lastListed = listed;
   // A run that ended keeps its row until its card lets the ending go, so
   // what became of it can be read where there is no other row.
   const ended = continuing.waiting.filter(
@@ -509,9 +516,12 @@ export function followContinuing(): () => void {
   });
 }
 
-/** Takes the ended run of `token` off the card. */
+/** Takes the ended run of `token` off the card, and its row with it once
+    the core no longer lists it as waiting. */
 export function dismissRun(token: string) {
-  if (continuing.runs[token]?.phase === "ended") delete continuing.runs[token];
+  if (continuing.runs[token]?.phase !== "ended") return;
+  delete continuing.runs[token];
+  if (!lastListed.has(token)) continuing.waiting = continuing.waiting.filter((one) => one.token !== token);
 }
 
 /** A list read out: "a", "a and b", "a, b, and c". */

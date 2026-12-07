@@ -118,12 +118,14 @@
 
   // The heading takes the focus as a session's card opens, so the first
   // Tab reaches its way on; a fresh overview of the same session leaves
-  // the focus where it is.
+  // the focus where it is. An ending the card showed is let go as the card
+  // opens or is left.
   let token = $derived(session.token);
   $effect(() => {
     const now = token;
     void tick().then(() => heading?.focus({ preventScroll: true }));
     untrack(() => dismissRun(now));
+    return () => untrack(() => dismissRun(now));
   });
 
   // What the checks are read from: the session as the account lists it,

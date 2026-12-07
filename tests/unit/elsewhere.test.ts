@@ -9,6 +9,7 @@ import {
   closeElsewhereIfMoved,
   composerWords,
   elsewhere,
+  elsewhereFor,
   elsewhereName,
   kicker,
   newerWorkTip,
@@ -21,7 +22,6 @@ import {
   waitingAlone,
   workAsOf,
   workLines,
-  elsewhereFor,
 } from "$lib/elsewhere.svelte";
 import { sessions } from "$lib/sessions.svelte";
 import { workspace } from "$lib/workspace.svelte";
@@ -88,6 +88,11 @@ describe("where a run that waits on the user is shown", () => {
   }
 
   const tokens = (list: { token: string }[]) => list.map((one) => one.token);
+  /** Opens the projects at `paths`, each drawn in use. */
+  const inUse = (...paths: string[]) => {
+    workspace.open = paths.map(project);
+    elsewhere.inUse = paths;
+  };
   const alone = () => waitingAlone().map((one) => [one.session.token, one.project]);
 
   afterEach(() => {
@@ -96,6 +101,7 @@ describe("where a run that waits on the user is shown", () => {
     workspace.active = null;
     elsewhere.open = null;
     elsewhere.at = null;
+    elsewhere.inUse = [];
   });
 
   it("puts a broken run with no project in a fold of its own while no project is open, and opens its card there", () => {
@@ -108,7 +114,7 @@ describe("where a run that waits on the user is shown", () => {
   });
 
   it("puts a broken run with no project in its own fold, not the first open project, while projects are open", () => {
-    workspace.open = [project(PORTAL), project(CHORD)];
+    inUse(PORTAL, CHORD);
     continuing.waiting = [run("broken", {}, true, "/elsewhere/checkout")];
     expect(tokens(elsewhereFor(PORTAL))).toEqual([]);
     expect(tokens(elsewhereFor(CHORD))).toEqual([]);
@@ -116,7 +122,7 @@ describe("where a run that waits on the user is shown", () => {
   });
 
   it("keeps a run under its own open project", () => {
-    workspace.open = [project(PORTAL), project(CHORD)];
+    inUse(PORTAL, CHORD);
     continuing.waiting = [run("own", { project: CHORD }, false, `${CHORD}-wt`)];
     expect(tokens(elsewhereFor(CHORD))).toEqual(["own"]);
     expect(tokens(elsewhereFor(PORTAL))).toEqual([]);
@@ -124,21 +130,21 @@ describe("where a run that waits on the user is shown", () => {
   });
 
   it("keeps a run under the open project its checkout lies in", () => {
-    workspace.open = [project(PORTAL), project(CHORD)];
+    inUse(PORTAL, CHORD);
     continuing.waiting = [run("inside", {}, true, `${CHORD}/packages/app`), run("same", { project: "/gone" }, true, `${CHORD}/`)];
     expect(tokens(elsewhereFor(CHORD))).toEqual(["inside", "same"]);
     expect(waitingAlone()).toEqual([]);
   });
 
   it("puts a run whose project is known but not open in the fold, with its project for the card", () => {
-    workspace.open = [project(PORTAL)];
+    inUse(PORTAL);
     continuing.waiting = [run("closed", { project: CHORD }, false, CHORD)];
     expect(tokens(elsewhereFor(PORTAL))).toEqual([]);
     expect(alone()).toEqual([["closed", CHORD]]);
   });
 
   it("leaves the fold empty, and so not drawn, when every run has an open project", () => {
-    workspace.open = [project(CHORD)];
+    inUse(CHORD);
     continuing.waiting = [run("own", { project: CHORD }, false, CHORD)];
     expect(waitingAlone()).toEqual([]);
     continuing.waiting = [];
@@ -150,9 +156,26 @@ describe("where a run that waits on the user is shown", () => {
     workspace.open = [];
     continuing.waiting = [run("closed", { project: CHORD }, false, CHORD)];
     expect(tokens(waitingAlone().map((one) => one.session))).toEqual(["closed"]);
-    workspace.open = [project(CHORD)];
+    inUse(CHORD);
     expect(waitingAlone()).toEqual([]);
     expect(tokens(elsewhereFor(CHORD))).toEqual(["closed"]);
+  });
+
+  it("puts a run of a project open under Inactive, or not yet drawn in use, in the fold", () => {
+    inUse(PORTAL);
+    workspace.open = [project(PORTAL), project(CHORD)];
+    continuing.waiting = [
+      run("own", { project: CHORD }, false, CHORD),
+      run("inside", {}, true, `${CHORD}/packages/app`),
+    ];
+    expect(tokens(elsewhereFor(CHORD))).toEqual([]);
+    expect(alone()).toEqual([
+      ["own", CHORD],
+      ["inside", ""],
+    ]);
+    elsewhere.inUse = [PORTAL, CHORD];
+    expect(waitingAlone()).toEqual([]);
+    expect(tokens(elsewhereFor(CHORD))).toEqual(["own", "inside"]);
   });
 });
 

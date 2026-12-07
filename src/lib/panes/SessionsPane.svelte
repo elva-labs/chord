@@ -1098,11 +1098,23 @@
     return out;
   });
 
-  /** The runs of continuing that wait on the user with no open project to
-      be shown under, in the fold of their own at the foot. */
+  /** The runs of continuing that wait on the user with no project in use
+      to be shown under, in the fold of their own at the foot. */
   let alone = $derived(waitingAlone());
-  /** That fold stands open until the user closes it. */
+  /** That fold stands open until the user closes it, and once it empties
+      it opens again for the next run that waits. */
   let waitsOpen = $derived(opened.waits ?? true);
+
+  $effect(() => {
+    if (alone.length === 0) delete opened.waits;
+  });
+
+  /** The projects drawn in use, which a run that waits is shown under; a
+      run of one under Inactive goes in the fold at the foot. */
+  $effect(() => {
+    const paths = split.active.map((project) => project.path);
+    if (!sameList(paths, away.inUse)) away.inUse = paths;
+  });
 
   /** The chats line and what stands under it: the tray's chats while it
       is open with the way to the older ones, else the chat on screen. A
@@ -3181,8 +3193,8 @@
         </div>
       {/if}
   </div>
-  <!-- The runs of continuing that wait on the user with no open project to
-       be shown under, in a fold of their own pinned above the chats, drawn
+  <!-- The runs of continuing that wait on the user with no project in use
+       to be shown under, in a fold of their own pinned above the chats, drawn
        like a project's fold of its other machines' sessions. It is not
        there while none waits. -->
   {#if alone.length > 0}
@@ -4726,7 +4738,7 @@
      scrolling projects and above the chats, behind the same hairline. */
   .waits {
     flex: none;
-    max-height: 40%;
+    max-height: 30%;
     overflow-y: auto;
     border-top: 1px solid var(--divider);
     padding: 6px 0 4px;
