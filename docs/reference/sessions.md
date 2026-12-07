@@ -2123,4 +2123,57 @@ retries on a fresh stream. Retry deadlines survive restarting Chord.
 Conversations count with work snapshots in Sessions storage, under the
 account's storage limit and retention setting. Archiving a session or
 pruning it from the list removes its conversation from the account.
-Continuing a conversation on another machine is unavailable.
+
+### Continuing a session here
+
+A session that ran on another machine, in a project switched on for sync,
+shows in its project under On other machines. Selecting it shows its card:
+the machine, the agent and its account, when it last ran, its notes and how
+its work stands there. Claude Code is the agent whose sessions can be
+continued today. For any other the card says it cannot carry the
+conversation and offers to go on from its notes instead.
+
+The card checks, before anything moves, and shows each check as a line:
+
+- whether the agent is installed here and its account is here. These are
+  the only checks that stop Continue here, and each offers its way out:
+  installing the agent or adding the account;
+- whether the session is running on the other machine now, was cut off
+  mid-turn, or has work there newer than what reached the account. Each is
+  a warning above the button, which then reads Continue anyway, with Tell
+  me when it stops or Tell me when its work arrives beside it;
+- where the work goes: this checkout when it is clean and no session here
+  runs in it, or else a new worktree named for the branch. The line names
+  the place and lets you switch. When you pick this checkout and it has
+  changes of its own, they go to a local branch named on the line,
+  `chord/kept/<branch>-<machine>-<time>`, before anything is laid in, and
+  stay there;
+- what the work snapshot left out, by name, and a version of Chord or a
+  system that differs from the one it ran on.
+
+Continue here runs the steps in turn, each shown with its state: fetching
+the conversation, taking in the commits, laying the files, placing the
+conversation and moving its home here. Cancel stops it until the last step
+starts, and what it did here is undone. A step that fails stops there,
+undoes what it placed and says what failed. When another machine took the
+session first, the card says which, and nothing stays here. The working
+tree is never left half laid.
+
+Once its home is here, the session opens in this project as a session in
+Chord, whatever way the agent's sessions run, so the agent can be told
+what changed. Ahead of the first message you send it goes one line: where
+it moved from, what came with it, and what was left out. The thread shows
+that line quietly under your message. The agent is told once; a message
+that fails, or a rewind past it, gives the line to the next one. You can
+reopen the session in a terminal afterwards; the line then waits for the
+first message sent to it in Chord.
+
+When the account's answer on the home cannot be read, it is not known
+whether the session moved here. The run then waits on its row, with the
+conversation and the work in place, and offers Claim it again or Undo. An
+undo that stops partway offers Undo again or Keep it as it is. A run that
+waits is saved, so it is still there after a restart, on its row in the
+project. Before any undo removes anything, the work is read again,
+ignored files included. When it changed since it was laid, or the saved
+run cannot be proved, nothing is removed and the run offers only Let it
+go, which keeps everything as it is and forgets the run.

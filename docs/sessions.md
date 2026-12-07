@@ -91,3 +91,9 @@ A file dropped on a terminal types its path there. Dropped on a session in Chord
 For projects switched on for sync, the machine's Sessions switch also
 uploads Claude Code conversations, encrypted, alongside work snapshots.
 See [conversations in the account](reference/sessions.md#conversations-in-the-account).
+
+A Claude Code session from another machine shows in its project under On
+other machines, and its card continues it here: the conversation and its
+work are placed in this checkout or a new worktree, and it opens in Chord
+with one line told to the agent ahead of your first message. See
+[continuing a session here](reference/sessions.md#continuing-a-session-here).
