@@ -18,8 +18,11 @@ configuration directory and that directory's default under the home, and
 what it can do. The harnesses a workflow or an agent may name, the start and
 settings tools' choices and the setup checks are built from these
 descriptions, and in the window so are the order harnesses are offered in and
-the names they go by. The window asks the core for them before it draws
-anything. The app and a remote machine's core run the same version, so the
+the names they go by. A description also gives the words the window uses
+of a harness's profiles, what one is called and the file it is kept in,
+and says whether the start tool's `agent` argument takes the harness's id
+for the harness, as that argument did before `harness` existed. The window
+asks the core for them before it draws anything. The app and a remote machine's core run the same version, so the
 list is that machine's too.
 
 A description also lists the harness's permission modes, in the order its
@@ -87,9 +90,11 @@ capability, with what the window does with it:
 | `sendNow` | What sending waiting messages now does: interrupts the turn or steers it. | Says so on the button that sends them. | interrupts | steers | steers |
 | `turnUsage` | Its records give a terminal turn's tokens and context. | Asks the core to read them into the usage log at each turn's end. | yes | yes | no |
 | `forgetsInstructions` | Resumed afresh, it lets go of the instructions it was first given. | Tells the user where a resumed session keeps the instructions of its start. | yes | no | no |
+| `keepsSubagentTools` | Resumed, it keeps its own subagent tools as its session started with them, since the settings that take them away are given as it starts. | Says so beside the instructions a resumed session keeps. | no | yes | no |
 
-A harness's installed agents are read per harness in the core and shown in
-groups that hide when empty, so no capability decides them.
+A harness's installed agents are read per harness in the core, each naming
+the harness it was read for, and shown in groups by the place they were read
+from that hide when empty, so no capability decides them.
 
 A session whose harness the window has no description of is taken at the
 safe side of each: no id of its own, turns from the hooks, nothing offered
