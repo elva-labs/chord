@@ -378,9 +378,11 @@ impl Moved {
             .find(|view| view.token == TOKEN)
     }
 
-    /// Ticks until the move is acted on, and answers how.
+    /// Ticks until the move is acted on, and answers how. Laying runs
+    /// git many times over, which on a loaded machine takes minutes.
     fn done(&self) -> MovedAwayView {
-        for _ in 0..2_000 {
+        let deadline = std::time::Instant::now() + Duration::from_secs(180);
+        while std::time::Instant::now() < deadline {
             if let Some(view) = self.view().filter(|view| view.stage == Stage::Done) {
                 return view;
             }
@@ -401,8 +403,11 @@ impl Moved {
     }
 }
 
+/// Waits until `holds`, as long as [`Moved::done`] waits, since what it
+/// waits for may wait on laying.
 fn until(what: &str, holds: impl Fn() -> bool) {
-    for _ in 0..4_000 {
+    let deadline = std::time::Instant::now() + Duration::from_secs(180);
+    while std::time::Instant::now() < deadline {
         if holds() {
             return;
         }
@@ -474,7 +479,7 @@ fn a_file_changed_between_keeping_and_laying_is_kept_on_a_branch() {
     let repo = moved.repo.clone();
     super::BEFORE_LAY.lock().unwrap().insert(
         moved.repo.clone(),
-        Box::new(move || fs::write(repo.join("saved.txt"), "saved meanwhile\n").unwrap()),
+        Arc::new(move || fs::write(repo.join("saved.txt"), "saved meanwhile\n").unwrap()),
     );
     moved.see();
 
@@ -779,12 +784,122 @@ fn a_turn_still_running_here_finishes_before_anything_is_kept() {
     fs::write(moved.repo.join("turn.txt"), "what the turn did\n").unwrap();
     moved.hold(vec![moved.row(TOKEN, false, T0 + 3_000)]);
     let view = moved.done();
+    assert!(view.laid, "{view:?}");
     let kept = view.kept.expect("kept");
     assert_eq!(
         git(&moved.repo, &["show", &format!("{kept}:turn.txt")]),
         "what the turn did"
     );
-    assert!(view.laid);
+    assert!(!moved.repo.join("turn.txt").exists());
+}
+
+#[test]
+fn a_snapshot_of_the_checkout_waits_until_the_move_is_acted_on() {
+    let moved = Moved::new("snapshot-waits");
+    moved.hold(vec![moved.row(TOKEN, true, T0 + 10)]);
+    moved.continue_there();
+    let engine = moved.engine();
+    let work_id = engine.work_id(&moved.repo.to_string_lossy()).unwrap();
+    let stream = || {
+        engine
+            .work_snapshot_state(&work_id)
+            .unwrap()
+            .0
+            .and_then(|snap| snap.stream)
+    };
+    let took = stream().expect("a snapshot stream");
+    moved.see();
+    until("the turn seen", || {
+        moved.tick();
+        moved.view().is_some_and(|view| view.stage == Stage::Turn)
+    });
+
+    // Laying holds until the test lets it go.
+    let (reached, laying) = std::sync::mpsc::channel::<()>();
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let (reached, held) = (std::sync::Mutex::new(reached), std::sync::Mutex::new(held));
+    super::BEFORE_LAY.lock().unwrap().insert(
+        moved.repo.clone(),
+        Arc::new(move || {
+            let _ = reached.lock().unwrap().send(());
+            let _ = held.lock().unwrap().recv_timeout(Duration::from_secs(60));
+        }),
+    );
+
+    // The turn ends, so a snapshot of the checkout falls due, which would
+    // replace the stream the move took.
+    fs::write(moved.repo.join("turn.txt"), "what the turn did\n").unwrap();
+    moved.hold(vec![moved.row(TOKEN, false, T0 + 3_000)]);
+    until("laying held", || {
+        moved.tick();
+        laying.try_recv().is_ok()
+    });
+    for _ in 0..30 {
+        moved.tick();
+        std::thread::sleep(Duration::from_millis(20));
+        assert!(!moved.here.snapshot_uploading(&moved.repo));
+        assert_eq!(stream().as_deref(), Some(took.as_str()));
+    }
+
+    release.send(()).unwrap();
+    let view = moved.done();
+    super::BEFORE_LAY.lock().unwrap().remove(&moved.repo);
+    assert!(view.laid, "{view:?}");
+    until("the snapshot taken", || {
+        moved.tick();
+        stream().is_some_and(|now| now != took)
+    });
+}
+
+#[test]
+fn a_snapshot_taken_before_the_move_is_seen_lays_the_tip_taken() {
+    let moved = Moved::new("snapshot-first");
+    moved.hold(vec![moved.row(TOKEN, false, T0 + 10)]);
+    let key = moved.continue_there();
+    let engine = moved.engine();
+    let work_id = engine.work_id(&moved.repo.to_string_lossy()).unwrap();
+    let took = engine
+        .work_snapshot_state(&work_id)
+        .unwrap()
+        .0
+        .and_then(|snap| snap.stream)
+        .expect("a snapshot stream");
+
+    // A turn here ends and its snapshot replaces the stream `b` took before
+    // this machine sees the move.
+    fs::write(
+        moved.repo.join("turn.txt"),
+        "what the turn did
+",
+    )
+    .unwrap();
+    let job = SnapJob {
+        checkout: moved.repo.clone(),
+        project_id: moved.project.clone(),
+        work_id,
+        worktree: None,
+        last_key: Some(key.clone()),
+        stream: Some(took.parse().unwrap()),
+    };
+    let JobDone::Uploaded { stream, .. } =
+        run_one_job(&engine, &job, SnapshotLimits::default(), T0 + 1_500)
+    else {
+        panic!("the snapshot did not upload");
+    };
+    assert_ne!(stream.to_string(), took);
+
+    moved.see();
+    let view = moved.done();
+    assert!(view.laid && !view.offer, "{view:?}");
+    let kept = view.kept.expect("kept");
+    assert_eq!(
+        git(&moved.repo, &["show", &format!("{kept}:turn.txt")]),
+        "what the turn did"
+    );
+    assert_eq!(
+        git(&moved.repo, &["rev-parse", "HEAD"]),
+        key.head.clone().unwrap()
+    );
     assert!(!moved.repo.join("turn.txt").exists());
 }
 

@@ -510,6 +510,7 @@ impl Inner {
         if !tasks.sessions_on {
             return;
         }
+        let moving = self.checkouts_moving();
         let (runner, limits, since_jobs, snap_jobs) = {
             let mut slot = self.slot();
             if slot.snapshots.working
@@ -524,11 +525,18 @@ impl Inner {
             slot.snapshots.delete_failures = tasks.delete_retry.1;
             let mut since_jobs: Vec<(PathBuf, String, u64)> = Vec::new();
             let mut snap_jobs: Vec<SnapJob> = Vec::new();
+            let waiting: Vec<PathBuf> = slot
+                .snapshots
+                .checkouts
+                .keys()
+                .filter(|checkout| super::afterwards::snapshot_waits(&slot, &moving, checkout))
+                .cloned()
+                .collect();
             for (checkout, entry) in slot.snapshots.checkouts.iter_mut() {
                 if let Some(since_at) = entry.pending_since.take() {
                     since_jobs.push((checkout.clone(), entry.work_id.clone(), since_at));
                 }
-                if entry.next_due().is_some_and(|at| now >= at) {
+                if entry.next_due().is_some_and(|at| now >= at) && !waiting.contains(checkout) {
                     entry.uploading = true;
                     snap_jobs.push(SnapJob {
                         checkout: checkout.clone(),
@@ -598,6 +606,7 @@ impl Inner {
                 self.note_sessions_for_snapshots(&engine, &held_rows, now);
             }
         }
+        let moving = self.checkouts_moving();
         let (engine, limits, jobs, wait_checkouts) = {
             let mut slot = self.slot();
             let Some(engine) = slot.engine.clone() else {
@@ -611,12 +620,25 @@ impl Inner {
             }
             let mut jobs = Vec::new();
             let mut wait_checkouts = Vec::new();
+            let waiting: Vec<PathBuf> = slot
+                .snapshots
+                .checkouts
+                .keys()
+                .filter(|checkout| super::afterwards::snapshot_waits(&slot, &moving, checkout))
+                .cloned()
+                .collect();
             for (checkout, entry) in slot.snapshots.checkouts.iter_mut() {
                 if entry.uploading {
                     if mark_on_wake {
                         entry.pending_on_wake = true;
                     }
                     wait_checkouts.push(checkout.clone());
+                    continue;
+                }
+                if waiting.contains(checkout) {
+                    if mark_on_wake && entry.ran_since_snapshot {
+                        entry.pending_on_wake = true;
+                    }
                     continue;
                 }
                 if !entry.ran_since_snapshot || entry.permanent_skip {
