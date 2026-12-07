@@ -95,8 +95,12 @@ pub struct MovedAway {
     pub project: String,
     /// The machine it went on on.
     pub to: Id,
-    /// When it went on there, by that machine's clock, in milliseconds.
+    /// When it went on there, by that machine's clock, in milliseconds;
+    /// zero when its record says nothing of a move.
     pub at: u64,
+    /// It went on from this machine. `took` is read only then: a session
+    /// that went on again from another machine took nothing from here.
+    pub ours: bool,
     pub took: Option<Took>,
     /// The work snapshot its new home published, when its `work` record is
     /// that machine's.
@@ -297,9 +301,9 @@ impl Engine {
         Err(Error::KeepsChanging(kind.kind))
     }
 
-    /// The sessions of projects that sync that went on on another machine
-    /// from this one: their record names another home, and its `moved`
-    /// says they came from here.
+    /// The sessions of projects that sync whose record names another
+    /// machine as their home, whether they went on from here or, later,
+    /// from another machine. The caller keeps those it holds.
     pub fn moved_away(&self) -> Result<Vec<MovedAway>, Error> {
         let ids = self.ids()?;
         let device = self.this_device()?;
@@ -326,24 +330,24 @@ impl Engine {
             let Some(home) = text("home").and_then(|home| home.parse::<Id>().ok()) else {
                 continue;
             };
-            let Some(moved) = item.get("moved") else {
+            if home == device {
                 continue;
-            };
+            }
+            let moved = item.get("moved");
             let id_of = |field: &str| {
                 moved
-                    .get(field)
+                    .and_then(|moved| moved.get(field))
                     .and_then(Value::as_str)
                     .and_then(|v| v.parse::<Id>().ok())
             };
-            let (Some(from), Some(at)) = (id_of("from"), moved.get("at").and_then(Value::as_u64))
-            else {
-                continue;
-            };
-            if home == device || from != device || id_of("to") != Some(home) {
-                continue;
-            }
+            let at = moved
+                .and_then(|moved| moved.get("at"))
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let ours = id_of("from") == Some(device) && id_of("to") == Some(home);
             let took = moved
-                .get("took")
+                .filter(|_| ours)
+                .and_then(|moved| moved.get("took"))
                 .and_then(|took| serde_json::from_value::<Took>(took.clone()).ok());
             let (there, branch) = text("work")
                 .and_then(|work| {
@@ -379,12 +383,40 @@ impl Engine {
                 project,
                 to: home,
                 at,
+                ours,
                 took,
                 there,
                 branch,
             });
         }
         found.sort_by(|a, b| a.token.cmp(&b.token));
+        Ok(found)
+    }
+
+    /// The tokens of the sessions whose record names this machine as their
+    /// home, whatever the switches say: a session that went on elsewhere
+    /// and came back is this machine's again.
+    pub fn homed_here(&self) -> Result<Vec<String>, Error> {
+        let ids = self.ids()?;
+        let device = self.this_device()?;
+        let state = self.folder.peek()?;
+        let mut found = Vec::new();
+        for (id, mirror) in state.records.get(kinds::SESSION.kind).into_iter().flatten() {
+            if mirror.gone || mirror.deleting || mirror.held_newer() {
+                continue;
+            }
+            let Some(item) = items::winning(&kinds::SESSION, id, &mirror.body, &ids) else {
+                continue;
+            };
+            let text = |field: &str| item.get(field).and_then(Value::as_str).map(str::to_string);
+            let Some(token) = text("token").filter(|token| ids.id(&kinds::SESSION, token) == *id)
+            else {
+                continue;
+            };
+            if text("home").and_then(|home| home.parse::<Id>().ok()) == Some(device) {
+                found.push(token);
+            }
+        }
         Ok(found)
     }
 }

@@ -82,11 +82,14 @@ struct Moved {
     clock: Arc<Clock>,
     here: AccountHere,
     b: Engine,
+    /// A third machine, for a session that goes on again from `b`.
+    c: Engine,
     repo: PathBuf,
     project: String,
     // Last, so that the folders go once nothing writes to them.
     _home: HomeAfter,
     _b_home: Scratch,
+    _c_home: Scratch,
 }
 
 struct HomeAfter {
@@ -118,6 +121,7 @@ impl Moved {
     fn new(name: &str) -> Self {
         let home = Scratch::new(&format!("moved-{name}"));
         let b_home = Scratch::new(&format!("moved-{name}-there"));
+        let c_home = Scratch::new(&format!("moved-{name}-third"));
         let key = *AccountKey::generate().as_bytes();
         let keys = EpochKeys::first();
         let fake = Arc::new(Fake::default());
@@ -157,6 +161,15 @@ impl Moved {
             .unwrap();
         b.flush(T0 + 3, true).unwrap();
         let project = b.project_id(&identity()).unwrap();
+        let c_settings = Arc::new(settings::Store::new(&c_home, Arc::new(Recorder::default())));
+        let c = Engine::new(
+            &c_home,
+            id(1),
+            store_for(&c_home, &key, &keys, 4),
+            Arc::new(api_as(&fake, 4)),
+            c_settings,
+        );
+        c.start(T0 + 1).unwrap();
 
         let remote = home.join("remote.git");
         fs::create_dir_all(&remote).unwrap();
@@ -189,10 +202,12 @@ impl Moved {
                 _home: home,
             },
             _b_home: b_home,
+            _c_home: c_home,
             _server: server,
             clock,
             here,
             b,
+            c,
             repo,
             project,
         };
@@ -290,6 +305,56 @@ impl Moved {
         key
     }
 
+    /// `b`, the session's new home, changes a file in a clone of the
+    /// checkout and publishes its work snapshot after the move.
+    fn publish_there(&self, scratch: &Path) {
+        let there = scratch.join("chord-there");
+        git(scratch, &["clone", "-q", &self.repo.to_string_lossy(), "chord-there"]);
+        git(&there, &["checkout", "-q", "feature"]);
+        git(&there, &["remote", "set-url", "origin", URL]);
+        fs::write(there.join("notes.txt"), "not committed\n").unwrap();
+        fs::write(there.join("src/there.rs"), "pub fn three() {}\n").unwrap();
+        let there = dunce::canonicalize(&there).unwrap();
+        let work_id = self.b.work_id(&there.to_string_lossy()).unwrap();
+        self.b
+            .sessions_here(
+                &[SessionHere {
+                    token: TOKEN.into(),
+                    project: self.project.clone(),
+                    title: Some("Storage meter".into()),
+                    harness: "test-carrier".into(),
+                    conversation: Some("c0ffee".into()),
+                    harness_account: None,
+                    started: Some(T0),
+                    last_turn: Some(T0 + 1_100),
+                    running: false,
+                    work: Some(work_id.clone()),
+                }],
+                &[],
+                &[WorkHere {
+                    id: work_id.clone(),
+                    project: self.project.clone(),
+                    worktree: None,
+                    state: crate::work_state::read(&there).unwrap(),
+                }],
+                T0 + 1_200,
+            )
+            .unwrap();
+        let job = SnapJob {
+            checkout: there.clone(),
+            project_id: self.project.clone(),
+            work_id,
+            worktree: None,
+            last_key: None,
+            stream: None,
+        };
+        let JobDone::Uploaded { .. } = run_one_job(&self.b, &job, SnapshotLimits::default(), T0 + 1_300)
+        else {
+            panic!("the snapshot there did not upload");
+        };
+        self.b.flush(T0 + 1_400, true).unwrap();
+    }
+
     /// This machine reads the account again and looks for moves.
     fn see(&self) {
         self.engine().pull(T0 + 2_000).unwrap();
@@ -353,7 +418,7 @@ fn changes_made_here_after_the_snapshot_are_kept_and_the_work_taken_laid_back() 
     let view = moved.done();
     let kept = view.kept.clone().expect("kept");
     assert!(kept.starts_with("chord/kept/feature-"), "{kept}");
-    assert!(view.laid && !view.offer, "{view:?}");
+    assert!(view.laid && !view.laid_there && !view.offer, "{view:?}");
     assert_eq!(view.machine_id, id(3).to_string());
     assert_eq!(view.at, T0 + 1_000);
     // The branch holds the later change; the tree is back to what `b` took.
@@ -394,6 +459,196 @@ fn commits_the_other_machine_did_not_get_are_kept_on_a_branch() {
 }
 
 #[test]
+fn a_file_changed_between_keeping_and_laying_is_kept_on_a_branch() {
+    let moved = Moved::new("between");
+    moved.hold(vec![moved.row(TOKEN, false, T0 + 10)]);
+    moved.continue_there();
+    // Commits alone are kept before laying; a file written after that,
+    // just before the lay, is kept by the lay under the index lock.
+    git(&moved.repo, &["add", "-A"]);
+    git(&moved.repo, &["commit", "-qm", "later here"]);
+    let repo = moved.repo.clone();
+    super::BEFORE_LAY.lock().unwrap().insert(
+        moved.repo.clone(),
+        Box::new(move || fs::write(repo.join("saved.txt"), "saved meanwhile\n").unwrap()),
+    );
+    moved.see();
+
+    let view = moved.done();
+    super::BEFORE_LAY.lock().unwrap().remove(&moved.repo);
+    assert!(view.laid, "{view:?}");
+    let branches = git(&moved.repo, &["for-each-ref", "--format=%(refname:short)", "refs/heads/chord/kept/"]);
+    let holding: Vec<&str> = branches
+        .lines()
+        .filter(|name| {
+            std::process::Command::new("git")
+                .args(["show", &format!("{name}:saved.txt")])
+                .current_dir(&moved.repo)
+                .output()
+                .is_ok_and(|out| out.status.success() && out.stdout == b"saved meanwhile\n")
+        })
+        .collect();
+    assert_eq!(holding.len(), 1, "branches: {branches}");
+    assert!(moved.kept_in_record().contains(&holding[0].to_string()));
+    assert!(!moved.repo.join("saved.txt").exists());
+}
+
+/// Ticks until the move to `machine` at `at` is acted on, and answers how.
+fn done_at(moved: &Moved, machine: u8, at: u64) -> MovedAwayView {
+    for _ in 0..2_000 {
+        if let Some(view) = moved
+            .view()
+            .filter(|view| view.stage == Stage::Done && view.machine_id == id(machine).to_string() && view.at == at)
+        {
+            return view;
+        }
+        moved.tick();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    panic!("the move to {machine} at {at} was never acted on: {:?}", moved.view());
+}
+
+#[test]
+fn a_session_that_goes_on_again_from_the_second_machine_stays_marked_here() {
+    let moved = Moved::new("onward");
+    moved.hold(vec![moved.row(TOKEN, false, T0 + 10)]);
+    moved.continue_there();
+    moved.see();
+    let first = moved.done();
+    assert_eq!(first.machine_id, id(3).to_string());
+    // Written here after the first move: the third machine never had it.
+    fs::write(moved.repo.join("notes.txt"), "written here later\n").unwrap();
+
+    // `b` hands it on to `c`: the claim says it came from `b`, not here.
+    moved.c.pull(T0 + 2_500).unwrap();
+    assert_eq!(
+        moved.c.claim_home_with(TOKEN, id(3), None, T0 + 3_000).unwrap(),
+        crate::account_sync::moving::Claim::Claimed
+    );
+    moved.engine().pull(T0 + 4_000).unwrap();
+    let away = moved.engine().moved_away().unwrap();
+    let one = away.iter().find(|one| one.token == TOKEN).expect("listed");
+    assert!(!one.ours && one.took.is_none(), "{one:?}");
+
+    let view = done_at(&moved, 4, T0 + 3_000);
+    // What is here is kept, and nothing is laid by itself, since nothing
+    // the third machine has was taken from here.
+    assert!(!view.laid, "{view:?}");
+    let kept = view.kept.clone().expect("kept");
+    assert_eq!(
+        git(&moved.repo, &["show", &format!("{kept}:notes.txt")]),
+        "written here later"
+    );
+    // It is listed as the third machine's, to be brought back from there.
+    let there = moved.engine().elsewhere().unwrap();
+    assert!(there.iter().any(|one| one.token == TOKEN));
+}
+
+#[test]
+fn a_session_that_came_back_and_went_again_is_acted_on_afresh() {
+    let moved = Moved::new("again");
+    moved.hold(vec![moved.row(TOKEN, false, T0 + 10)]);
+    moved.continue_there();
+    moved.see();
+    let first = moved.done();
+    assert_eq!(first.at, T0 + 1_000);
+
+    // Continued back here: it is this machine's again.
+    assert_eq!(
+        moved.engine().claim_home_with(TOKEN, id(3), None, T0 + 3_000).unwrap(),
+        crate::account_sync::moving::Claim::Claimed
+    );
+    until("the move is forgotten", || {
+        moved.tick();
+        moved.view().is_none()
+    });
+
+    // And on to `b` once more: a new move, acted on as one.
+    moved.engine().flush(T0 + 3_500, true).unwrap();
+    moved.b.pull(T0 + 4_000).unwrap();
+    assert_eq!(
+        moved.b.claim_home_with(TOKEN, id(2), None, T0 + 5_000).unwrap(),
+        crate::account_sync::moving::Claim::Claimed
+    );
+    moved.engine().pull(T0 + 6_000).unwrap();
+    let view = done_at(&moved, 3, T0 + 5_000);
+    assert_eq!(view.stage, Stage::Done);
+}
+
+#[test]
+fn switching_the_project_s_sync_off_and_on_forgets_no_move() {
+    let moved = Moved::new("switch");
+    moved.hold(vec![moved.row(TOKEN, false, T0 + 10)]);
+    moved.continue_there();
+    fs::write(moved.repo.join("notes.txt"), "written here later\n").unwrap();
+    moved.see();
+    let first = moved.done();
+    let kept = first.kept.clone().expect("kept");
+
+    let engine = moved.engine();
+    engine.set_project_sync(&identity(), "chord", false, T0 + 3_000).unwrap();
+    assert!(engine.moved_away().unwrap().is_empty());
+    for _ in 0..5 {
+        moved.tick();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(moved.view().as_ref(), Some(&first));
+
+    engine.set_project_sync(&identity(), "chord", true, T0 + 4_000).unwrap();
+    for _ in 0..5 {
+        moved.tick();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // Acted on once: no second branch, nothing laid again.
+    assert_eq!(moved.view().as_ref(), Some(&first));
+    assert_eq!(git(&moved.repo, &["branch", "--list", "chord/kept/*", "--format=%(refname:short)"]), kept);
+}
+
+#[test]
+fn the_work_the_new_home_published_is_laid_here() {
+    let scratch = Scratch::new("moved-published-b");
+    let moved = Moved::new("published");
+    moved.hold(vec![moved.row(TOKEN, false, T0 + 10)]);
+    moved.continue_there();
+    moved.publish_there(&scratch);
+    moved.see();
+
+    let view = moved.done();
+    assert!(view.laid && view.laid_there && view.kept.is_none(), "{view:?}");
+    assert_eq!(
+        fs::read_to_string(moved.repo.join("src/there.rs")).unwrap(),
+        "pub fn three() {}\n"
+    );
+}
+
+#[test]
+fn the_work_the_new_home_published_is_laid_over_newer_work_kept_here() {
+    let scratch = Scratch::new("moved-published-newer-b");
+    let moved = Moved::new("published-newer");
+    moved.hold(vec![moved.row(TOKEN, false, T0 + 10)]);
+    moved.continue_there();
+    fs::write(moved.repo.join("notes.txt"), "written here later\n").unwrap();
+    moved.publish_there(&scratch);
+    moved.see();
+
+    let view = moved.done();
+    assert!(view.laid, "{view:?}");
+    let kept = view.kept.clone().expect("kept");
+    assert_eq!(
+        git(&moved.repo, &["show", &format!("{kept}:notes.txt")]),
+        "written here later"
+    );
+    assert_eq!(
+        fs::read_to_string(moved.repo.join("src/there.rs")).unwrap(),
+        "pub fn three() {}\n"
+    );
+    assert_eq!(
+        fs::read_to_string(moved.repo.join("notes.txt")).unwrap(),
+        "not committed\n"
+    );
+}
+
+#[test]
 fn nothing_newer_here_keeps_nothing_and_lays_nothing() {
     let moved = Moved::new("nothing");
     moved.hold(vec![moved.row(TOKEN, false, T0 + 10)]);
@@ -428,6 +683,22 @@ fn another_session_in_the_checkout_leaves_the_tree_and_offers_taking() {
         fs::read_to_string(moved.repo.join("notes.txt")).unwrap(),
         "the other session's\n"
     );
+
+    // Not while the other session is in a turn in the checkout.
+    moved.hold(vec![
+        moved.row(TOKEN, false, T0 + 10),
+        moved.row(OTHER, true, T0 + 900),
+    ]);
+    let refused = moved.here.take_newer_work(TOKEN).unwrap_err();
+    assert!(refused.contains("working in this checkout"), "{refused}");
+    assert_eq!(
+        fs::read_to_string(moved.repo.join("notes.txt")).unwrap(),
+        "the other session's\n"
+    );
+    moved.hold(vec![
+        moved.row(TOKEN, false, T0 + 10),
+        moved.row(OTHER, false, T0 + 900),
+    ]);
 
     let taken = moved.here.take_newer_work(TOKEN).unwrap();
     assert!(taken.laid && !taken.offer, "{taken:?}");
@@ -508,6 +779,35 @@ fn a_move_is_acted_on_once_and_a_restart_mid_laying_offers_taking() {
         "after it was done\n"
     );
     assert!(moved.view().unwrap().why.unwrap().contains("Chord stopped"));
+}
+
+#[test]
+fn a_restart_after_keeping_makes_no_second_branch() {
+    let moved = Moved::new("restart-keeping");
+    moved.hold(vec![moved.row(TOKEN, false, T0 + 10)]);
+    moved.continue_there();
+    fs::write(moved.repo.join("notes.txt"), "written here later\n").unwrap();
+    moved.see();
+    let first = moved.done();
+    let kept = first.kept.clone().expect("kept");
+
+    // Chord stopped after the branch was made and saved, still keeping.
+    let path = moved.here.inner().moved_path();
+    let text = fs::read_to_string(&path)
+        .unwrap()
+        .replace("\"done\"", "\"keeping\"");
+    fs::write(&path, text).unwrap();
+    moved.here.inner().slot().moves.read = false;
+    until("acted on again", || {
+        moved.tick();
+        moved.view().is_some_and(|view| view.stage == Stage::Done)
+    });
+    until("no worker", || !moved.here.inner().slot().moves.working);
+    assert_eq!(moved.view().unwrap().kept.as_deref(), Some(kept.as_str()));
+    assert_eq!(
+        git(&moved.repo, &["branch", "--list", "chord/kept/*", "--format=%(refname:short)"]),
+        kept
+    );
 }
 
 #[test]

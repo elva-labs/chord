@@ -917,24 +917,27 @@ fn stamp(at_ms: u64) -> String {
 }
 
 /// Lays `work` as `plan` says, keeping the checkout's own changes on the
-/// branch `kept` names first. A failure undoes what this call did and
-/// answers why; when the undo could not finish, the error says so.
+/// branch `kept` names first, under the index lock, so nothing changed
+/// before the lock is laid over unkept. A failure undoes what this call
+/// did and answers why; when the undo could not finish, the error says so.
 pub fn lay(
     project: &Path,
     plan: &Plan,
     work: &Work,
-    kept: &dyn Fn(Option<&str>) -> String,
+    kept: &KeptName<'_>,
 ) -> Result<Laid, WorkError> {
-    lay_with(project, plan, work, Some(kept))
+    lay_unless_taken(project, plan, work, kept, None)
 }
 
-/// Lays `work` as [`lay`] does; with no `kept`, the checkout's own changes
-/// have been kept already, by [`keep`], and are laid over as they stand.
-pub fn lay_with(
+/// Lays `work` as [`lay`] does, but keeps nothing when the working tree
+/// and staged state read under the lock are still `taken`, the trees
+/// another machine already holds: anything else is kept first.
+pub fn lay_unless_taken(
     project: &Path,
     plan: &Plan,
     work: &Work,
-    kept: Option<&KeptName<'_>>,
+    kept: &KeptName<'_>,
+    taken: Option<(&str, &str)>,
 ) -> Result<Laid, WorkError> {
     let git = Git::new()?;
     let repo = canonical(&crate::git::workdir(project).map_err(WorkError::Git)?);
@@ -956,7 +959,7 @@ pub fn lay_with(
         undoing: false,
     };
     let done = match plan.into {
-        Destination::Checkout => lay_checkout(&git, &mut laid, kept),
+        Destination::Checkout => lay_checkout(&git, &mut laid, kept, taken),
         Destination::Worktree => lay_worktree(&git, &mut laid),
     };
     match done {
@@ -1074,7 +1077,12 @@ fn tree_of(git: &Git, dir: &Path, commit: &str) -> Result<String, WorkError> {
     )
 }
 
-fn lay_checkout(git: &Git, laid: &mut Laid, kept: Option<&KeptName>) -> Result<(), WorkError> {
+fn lay_checkout(
+    git: &Git,
+    laid: &mut Laid,
+    kept: &KeptName,
+    taken: Option<(&str, &str)>,
+) -> Result<(), WorkError> {
     let dir = laid.dir.clone();
     if let Some(what) = under_way_with(git, &dir)? {
         return Err(WorkError::Refused(format!(
@@ -1122,22 +1130,21 @@ fn lay_checkout(git: &Git, laid: &mut Laid, kept: Option<&KeptName>) -> Result<(
     laid.from_tree = Some(work_tree.clone());
     laid.to_tree = Some(target_tree.clone());
 
-    if let Some(kept) = kept {
-        if work_tree != head_tree || staged_tree != head_tree {
-            let branch = head_ref
-                .as_deref()
-                .and_then(|name| name.strip_prefix("refs/heads/"));
-            let (name, commit) = keep_branch(
-                git,
-                &dir,
-                head.as_deref(),
-                &staged_tree,
-                &work_tree,
-                &kept(branch),
-            )?;
-            laid.kept = Some(name);
-            laid.kept_commit = Some(commit);
-        }
+    let held_elsewhere = taken == Some((work_tree.as_str(), staged_tree.as_str()));
+    if (work_tree != head_tree || staged_tree != head_tree) && !held_elsewhere {
+        let branch = head_ref
+            .as_deref()
+            .and_then(|name| name.strip_prefix("refs/heads/"));
+        let (name, commit) = keep_branch(
+            git,
+            &dir,
+            head.as_deref(),
+            &staged_tree,
+            &work_tree,
+            &kept(branch),
+        )?;
+        laid.kept = Some(name);
+        laid.kept_commit = Some(commit);
     }
 
     let target_staged = tree_of(git, &dir, &laid.work.staged)?;

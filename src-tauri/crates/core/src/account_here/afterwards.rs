@@ -84,6 +84,13 @@ pub(super) struct Move {
     /// Why it is offered rather than taken, in plain words.
     #[serde(default)]
     why: Option<String>,
+    /// When this machine first saw the move, by its own clock.
+    #[serde(default)]
+    seen: Option<u64>,
+    /// What was laid is work the new home published after the move,
+    /// rather than what it took from here.
+    #[serde(default)]
+    laid_there: bool,
 }
 
 /// The moves acted on, and the looking for them.
@@ -114,6 +121,9 @@ pub struct MovedAwayView {
     pub kept: Option<String>,
     /// The newer work was laid into this checkout.
     pub laid: bool,
+    /// What was laid is work the new home published after the move; else
+    /// it is what that machine took from here.
+    pub laid_there: bool,
     /// Taking the newer work is offered, and why.
     pub offer: bool,
     pub why: Option<String>,
@@ -121,8 +131,13 @@ pub struct MovedAwayView {
 
 /// The work to lay in.
 enum Source {
-    /// A work snapshot in the account, by stream and head.
-    Snapshot { stream: Id, head: String },
+    /// A work snapshot in the account, by stream and head, and whether the
+    /// new home published it after the move.
+    Snapshot {
+        stream: Id,
+        head: String,
+        from_there: bool,
+    },
     /// A branch tip, which this repository has.
     Tip(String),
 }
@@ -196,6 +211,7 @@ impl Inner {
                     stage: entry.stage,
                     kept: entry.kept.clone(),
                     laid: entry.laid,
+                    laid_there: entry.laid_there,
                     offer: entry.offer,
                     why: entry.why.clone(),
                 }
@@ -227,14 +243,19 @@ impl Inner {
         let Ok(away) = engine.moved_away() else {
             return;
         };
+        let home = engine.homed_here().unwrap_or_default();
         let (todo, rows) = {
             let mut slot = self.moves();
             let rows = slot.held.rows.clone();
             let before = slot.moves.entries.clone();
             let entries = &mut slot.moves.entries;
-            // A session continued here again, or gone from the account,
-            // is no longer one that went on elsewhere.
-            entries.retain(|token, _| away.iter().any(|one| &one.token == token));
+            // A session continued here again, or closed here, is no longer
+            // one that went on elsewhere. One the account stops listing
+            // because its syncing was switched off stays as it was.
+            entries.retain(|token, _| {
+                away.iter().any(|one| &one.token == token)
+                    || (!home.contains(token) && rows.iter().any(|row| &row.token == token))
+            });
             let mut todo = Vec::new();
             for one in &away {
                 let Some(row) = rows.iter().find(|row| row.token == one.token) else {
@@ -302,40 +323,50 @@ impl Inner {
         let Some(row) = rows.iter().find(|row| row.token == one.token) else {
             return;
         };
-        let mut entry = fresh(&one.to.to_string(), one.at);
+        let to = one.to.to_string();
+        // A move a restart stopped part way goes on from what was saved, so
+        // a branch already made is not made again.
+        let mut entry = self
+            .moves()
+            .moves
+            .entries
+            .get(&one.token)
+            .filter(|entry| entry.to == to && entry.at == one.at)
+            .cloned()
+            .unwrap_or_else(|| fresh(&to, one.at));
         entry.stage = Stage::Keeping;
+        let now = self.time.now();
+        let seen = *entry.seen.get_or_insert(now);
         self.save_move(&one.token, entry.clone());
 
         let checkout = checkout_of(row);
         let never = engine.project_never(&one.project).unwrap_or_default();
         let newer = newer_here(&checkout, one.took.as_ref(), &never);
-        let now = self.time.now();
         let here = self.machine_name();
         let kept_name = |branch: Option<&str>| continue_work::kept_name(branch, &here, now);
-        let mut kept_failed = false;
-        if newer {
-            match continue_work::keep(&checkout, &kept_name) {
-                Ok(name) => {
-                    self.record_kept(engine, &checkout, &one.project, &name);
-                    entry.kept = Some(name);
-                }
-                Err(error) => {
-                    kept_failed = true;
-                    entry.why = Some(format!("This checkout's work could not be kept: {error}."));
-                }
-            }
-            self.save_move(&one.token, entry.clone());
-        }
 
-        let since = one.took.as_ref().and_then(|took| took.at).unwrap_or(one.at);
+        let since = one.took.as_ref().and_then(|took| took.at).unwrap_or(seen);
         let others = rows.iter().any(|other| {
             other.token != one.token
                 && checkout_of(other) == checkout
                 && (other.running || other.last_turn.is_some_and(|at| at > since))
         });
-        match source(one, newer) {
+        let to_lay = source(one, newer);
+        // Laying keeps what the checkout holds under the index lock, so
+        // nothing changed in the meantime is laid over unkept. A move that
+        // did not go from here took nothing from this checkout to compare
+        // with: its newer work is offered, never laid by itself.
+        let lays = to_lay.is_some() && !others && one.ours;
+        // Kept apart from laying only where laying keeps nothing of it: it
+        // is not laid, or it is commits alone, which laying leaves on their
+        // branch. A file changed after this is kept again by the lay.
+        let commits_alone = lays && !continue_work::has_changes(&checkout).unwrap_or(true);
+        if newer && (!lays || commits_alone) && entry.kept.is_none() {
+            self.keep_apart(engine, &checkout, one, &mut entry, &kept_name);
+        }
+
+        match to_lay {
             None => {}
-            Some(_) if kept_failed => entry.offer = true,
             Some(_) if others => {
                 entry.offer = true;
                 entry.why = Some(
@@ -343,19 +374,27 @@ impl Inner {
                         .into(),
                 );
             }
+            Some(_) if !lays => entry.offer = true,
             Some(source) => {
+                let there_now = matches!(source, Source::Snapshot { from_there: true, .. });
                 entry.stage = Stage::Laying;
                 self.save_move(&one.token, entry.clone());
-                let keep_first = entry.kept.is_none().then_some(&kept_name as &KeptName<'_>);
-                match self.lay_newer(engine, &checkout, one, source, keep_first) {
+                match self.lay_newer(engine, &checkout, one, source, &kept_name, newer) {
                     Ok(kept) => {
                         if let Some(name) = kept {
+                            entry.kept = Some(name.clone());
+                            self.save_move(&one.token, entry.clone());
                             self.record_kept(engine, &checkout, &one.project, &name);
-                            entry.kept = Some(name);
                         }
                         entry.laid = true;
+                        entry.laid_there = there_now;
                     }
                     Err(why) => {
+                        // Nothing was laid, so the checkout is as it was:
+                        // its newer work is kept as when nothing is laid.
+                        if newer && entry.kept.is_none() {
+                            self.keep_apart(engine, &checkout, one, &mut entry, &kept_name);
+                        }
                         entry.offer = true;
                         entry.why = Some(why);
                     }
@@ -364,6 +403,29 @@ impl Inner {
         }
         entry.stage = Stage::Done;
         self.save_move(&one.token, entry);
+    }
+
+    /// Keeps what the checkout holds on a branch of its own, saving the
+    /// name the moment it is made, so a restart does not make another.
+    fn keep_apart(
+        &self,
+        engine: &Engine,
+        checkout: &Path,
+        one: &MovedAway,
+        entry: &mut Move,
+        kept_name: &KeptName<'_>,
+    ) {
+        match continue_work::keep(checkout, kept_name) {
+            Ok(name) => {
+                entry.kept = Some(name.clone());
+                self.save_move(&one.token, entry.clone());
+                self.record_kept(engine, checkout, &one.project, &name);
+            }
+            Err(error) => {
+                entry.why = Some(format!("This checkout's work could not be kept: {error}."));
+                self.save_move(&one.token, entry.clone());
+            }
+        }
     }
 
     /// Takes the newer work of the session `token` into its checkout, as
@@ -392,6 +454,17 @@ impl Inner {
                 .find(|row| row.token == token)
                 .cloned()
                 .ok_or("That session is not open here")?;
+            let checkout = checkout_of(&row);
+            if slot
+                .held
+                .rows
+                .iter()
+                .any(|other| other.running && checkout_of(other) == checkout)
+            {
+                return Err(
+                    "A session here is working in this checkout. Take it once it stops.".into(),
+                );
+            }
             let entry = slot
                 .moves
                 .entries
@@ -405,12 +478,13 @@ impl Inner {
         let done = (|| {
             let checkout = checkout_of(&row);
             let source = source(&one, true).ok_or("There is no newer work to take")?;
+            let there_now = matches!(source, Source::Snapshot { from_there: true, .. });
             let now = self.time.now();
             let here = self.machine_name();
             let kept_name = |branch: Option<&str>| continue_work::kept_name(branch, &here, now);
             entry.stage = Stage::Laying;
             self.save_move(token, entry.clone());
-            let laid = self.lay_newer(&engine, &checkout, &one, source, Some(&kept_name));
+            let laid = self.lay_newer(&engine, &checkout, &one, source, &kept_name, true);
             entry.stage = Stage::Done;
             match laid {
                 Ok(kept) => {
@@ -419,6 +493,7 @@ impl Inner {
                         entry.kept = Some(name);
                     }
                     entry.laid = true;
+                    entry.laid_there = there_now;
                     entry.offer = false;
                     entry.why = None;
                     Ok(())
@@ -467,11 +542,12 @@ impl Inner {
         checkout: &Path,
         one: &MovedAway,
         source: Source,
-        kept: Option<&KeptName<'_>>,
+        kept: &KeptName<'_>,
+        newer: bool,
     ) -> Result<Option<String>, String> {
         let repo = crate::git::workdir(checkout)?;
         let (work, branch) = match source {
-            Source::Snapshot { stream, head } => {
+            Source::Snapshot { stream, head, .. } => {
                 let keys = engine.epoch_keys().map_err(|e| e.to_string())?;
                 let archives = fetch_stream(
                     engine.api(),
@@ -527,9 +603,36 @@ impl Inner {
         if let Some(what) = &plan.under_way {
             return Err(format!("This checkout is in the middle of {what}."));
         }
-        let laid =
-            continue_work::lay_with(checkout, &plan, &work, kept).map_err(|e| format!("{e}."))?;
+        #[cfg(test)]
+        before_lay(checkout);
+        // What the other machine took needs no keeping here, unless this
+        // checkout's own newer work is on top of it.
+        let taken = one
+            .took
+            .as_ref()
+            .filter(|_| !newer)
+            .map(|took| (took.tree.as_str(), took.staged.as_str()));
+        let laid = continue_work::lay_unless_taken(checkout, &plan, &work, kept, taken)
+            .map_err(|e| format!("{e}."))?;
         Ok(laid.kept)
+    }
+}
+
+/// What a test does to a checkout just before the work is laid into it,
+/// by checkout.
+#[cfg(test)]
+pub(super) static BEFORE_LAY: std::sync::Mutex<
+    BTreeMap<std::path::PathBuf, Box<dyn Fn() + Send>>,
+> = std::sync::Mutex::new(BTreeMap::new());
+
+#[cfg(test)]
+fn before_lay(checkout: &Path) {
+    let hooks = BEFORE_LAY.lock().unwrap_or_else(|e| e.into_inner());
+    let found = hooks
+        .iter()
+        .find(|(dir, _)| dunce::canonicalize(dir).ok() == dunce::canonicalize(checkout).ok());
+    if let Some((_, hook)) = found {
+        hook();
     }
 }
 
@@ -542,6 +645,8 @@ fn fresh(to: &str, at: u64) -> Move {
         laid: false,
         offer: false,
         why: None,
+        seen: None,
+        laid_there: false,
     }
 }
 
@@ -582,6 +687,7 @@ fn source(one: &MovedAway, newer_here: bool) -> Option<Source> {
             Some(Source::Snapshot {
                 stream: snap.stream.as_deref()?.parse().ok()?,
                 head: snap.head.clone()?,
+                from_there: true,
             })
         });
     if published.is_some() || !newer_here {
@@ -592,6 +698,7 @@ fn source(one: &MovedAway, newer_here: bool) -> Option<Source> {
         (Some(stream), Some(head)) => Some(Source::Snapshot {
             stream: stream.parse().ok()?,
             head: head.clone(),
+            from_there: false,
         }),
         _ => took.head.clone().map(Source::Tip),
     }
