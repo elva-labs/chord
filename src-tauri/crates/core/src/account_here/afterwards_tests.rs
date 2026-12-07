@@ -309,7 +309,10 @@ impl Moved {
     /// checkout and publishes its work snapshot after the move.
     fn publish_there(&self, scratch: &Path) {
         let there = scratch.join("chord-there");
-        git(scratch, &["clone", "-q", &self.repo.to_string_lossy(), "chord-there"]);
+        git(
+            scratch,
+            &["clone", "-q", &self.repo.to_string_lossy(), "chord-there"],
+        );
         git(&there, &["checkout", "-q", "feature"]);
         git(&there, &["remote", "set-url", "origin", URL]);
         fs::write(there.join("notes.txt"), "not committed\n").unwrap();
@@ -348,7 +351,8 @@ impl Moved {
             last_key: None,
             stream: None,
         };
-        let JobDone::Uploaded { .. } = run_one_job(&self.b, &job, SnapshotLimits::default(), T0 + 1_300)
+        let JobDone::Uploaded { .. } =
+            run_one_job(&self.b, &job, SnapshotLimits::default(), T0 + 1_300)
         else {
             panic!("the snapshot there did not upload");
         };
@@ -477,7 +481,14 @@ fn a_file_changed_between_keeping_and_laying_is_kept_on_a_branch() {
     let view = moved.done();
     super::BEFORE_LAY.lock().unwrap().remove(&moved.repo);
     assert!(view.laid, "{view:?}");
-    let branches = git(&moved.repo, &["for-each-ref", "--format=%(refname:short)", "refs/heads/chord/kept/"]);
+    let branches = git(
+        &moved.repo,
+        &[
+            "for-each-ref",
+            "--format=%(refname:short)",
+            "refs/heads/chord/kept/",
+        ],
+    );
     let holding: Vec<&str> = branches
         .lines()
         .filter(|name| {
@@ -496,16 +507,18 @@ fn a_file_changed_between_keeping_and_laying_is_kept_on_a_branch() {
 /// Ticks until the move to `machine` at `at` is acted on, and answers how.
 fn done_at(moved: &Moved, machine: u8, at: u64) -> MovedAwayView {
     for _ in 0..2_000 {
-        if let Some(view) = moved
-            .view()
-            .filter(|view| view.stage == Stage::Done && view.machine_id == id(machine).to_string() && view.at == at)
-        {
+        if let Some(view) = moved.view().filter(|view| {
+            view.stage == Stage::Done && view.machine_id == id(machine).to_string() && view.at == at
+        }) {
             return view;
         }
         moved.tick();
         std::thread::sleep(Duration::from_millis(5));
     }
-    panic!("the move to {machine} at {at} was never acted on: {:?}", moved.view());
+    panic!(
+        "the move to {machine} at {at} was never acted on: {:?}",
+        moved.view()
+    );
 }
 
 #[test]
@@ -522,7 +535,10 @@ fn a_session_that_goes_on_again_from_the_second_machine_stays_marked_here() {
     // `b` hands it on to `c`: the claim says it came from `b`, not here.
     moved.c.pull(T0 + 2_500).unwrap();
     assert_eq!(
-        moved.c.claim_home_with(TOKEN, id(3), None, T0 + 3_000).unwrap(),
+        moved
+            .c
+            .claim_home_with(TOKEN, id(3), None, T0 + 3_000)
+            .unwrap(),
         crate::account_sync::moving::Claim::Claimed
     );
     moved.engine().pull(T0 + 4_000).unwrap();
@@ -555,7 +571,10 @@ fn a_session_that_came_back_and_went_again_is_acted_on_afresh() {
 
     // Continued back here: it is this machine's again.
     assert_eq!(
-        moved.engine().claim_home_with(TOKEN, id(3), None, T0 + 3_000).unwrap(),
+        moved
+            .engine()
+            .claim_home_with(TOKEN, id(3), None, T0 + 3_000)
+            .unwrap(),
         crate::account_sync::moving::Claim::Claimed
     );
     until("the move is forgotten", || {
@@ -567,7 +586,10 @@ fn a_session_that_came_back_and_went_again_is_acted_on_afresh() {
     moved.engine().flush(T0 + 3_500, true).unwrap();
     moved.b.pull(T0 + 4_000).unwrap();
     assert_eq!(
-        moved.b.claim_home_with(TOKEN, id(2), None, T0 + 5_000).unwrap(),
+        moved
+            .b
+            .claim_home_with(TOKEN, id(2), None, T0 + 5_000)
+            .unwrap(),
         crate::account_sync::moving::Claim::Claimed
     );
     moved.engine().pull(T0 + 6_000).unwrap();
@@ -586,7 +608,9 @@ fn switching_the_project_s_sync_off_and_on_forgets_no_move() {
     let kept = first.kept.clone().expect("kept");
 
     let engine = moved.engine();
-    engine.set_project_sync(&identity(), "chord", false, T0 + 3_000).unwrap();
+    engine
+        .set_project_sync(&identity(), "chord", false, T0 + 3_000)
+        .unwrap();
     assert!(engine.moved_away().unwrap().is_empty());
     for _ in 0..5 {
         moved.tick();
@@ -594,14 +618,27 @@ fn switching_the_project_s_sync_off_and_on_forgets_no_move() {
     }
     assert_eq!(moved.view().as_ref(), Some(&first));
 
-    engine.set_project_sync(&identity(), "chord", true, T0 + 4_000).unwrap();
+    engine
+        .set_project_sync(&identity(), "chord", true, T0 + 4_000)
+        .unwrap();
     for _ in 0..5 {
         moved.tick();
         std::thread::sleep(Duration::from_millis(10));
     }
     // Acted on once: no second branch, nothing laid again.
     assert_eq!(moved.view().as_ref(), Some(&first));
-    assert_eq!(git(&moved.repo, &["branch", "--list", "chord/kept/*", "--format=%(refname:short)"]), kept);
+    assert_eq!(
+        git(
+            &moved.repo,
+            &[
+                "branch",
+                "--list",
+                "chord/kept/*",
+                "--format=%(refname:short)"
+            ]
+        ),
+        kept
+    );
 }
 
 #[test]
@@ -614,7 +651,10 @@ fn the_work_the_new_home_published_is_laid_here() {
     moved.see();
 
     let view = moved.done();
-    assert!(view.laid && view.laid_there && view.kept.is_none(), "{view:?}");
+    assert!(
+        view.laid && view.laid_there && view.kept.is_none(),
+        "{view:?}"
+    );
     assert_eq!(
         fs::read_to_string(moved.repo.join("src/there.rs")).unwrap(),
         "pub fn three() {}\n"
@@ -805,7 +845,15 @@ fn a_restart_after_keeping_makes_no_second_branch() {
     until("no worker", || !moved.here.inner().slot().moves.working);
     assert_eq!(moved.view().unwrap().kept.as_deref(), Some(kept.as_str()));
     assert_eq!(
-        git(&moved.repo, &["branch", "--list", "chord/kept/*", "--format=%(refname:short)"]),
+        git(
+            &moved.repo,
+            &[
+                "branch",
+                "--list",
+                "chord/kept/*",
+                "--format=%(refname:short)"
+            ]
+        ),
         kept
     );
 }

@@ -376,7 +376,13 @@ impl Inner {
             }
             Some(_) if !lays => entry.offer = true,
             Some(source) => {
-                let there_now = matches!(source, Source::Snapshot { from_there: true, .. });
+                let there_now = matches!(
+                    source,
+                    Source::Snapshot {
+                        from_there: true,
+                        ..
+                    }
+                );
                 entry.stage = Stage::Laying;
                 self.save_move(&one.token, entry.clone());
                 match self.lay_newer(engine, &checkout, one, source, &kept_name, newer) {
@@ -478,7 +484,13 @@ impl Inner {
         let done = (|| {
             let checkout = checkout_of(&row);
             let source = source(&one, true).ok_or("There is no newer work to take")?;
-            let there_now = matches!(source, Source::Snapshot { from_there: true, .. });
+            let there_now = matches!(
+                source,
+                Source::Snapshot {
+                    from_there: true,
+                    ..
+                }
+            );
             let now = self.time.now();
             let here = self.machine_name();
             let kept_name = |branch: Option<&str>| continue_work::kept_name(branch, &here, now);
@@ -621,9 +633,8 @@ impl Inner {
 /// What a test does to a checkout just before the work is laid into it,
 /// by checkout.
 #[cfg(test)]
-pub(super) static BEFORE_LAY: std::sync::Mutex<
-    BTreeMap<std::path::PathBuf, Box<dyn Fn() + Send>>,
-> = std::sync::Mutex::new(BTreeMap::new());
+pub(super) static BEFORE_LAY: std::sync::Mutex<BTreeMap<std::path::PathBuf, Box<dyn Fn() + Send>>> =
+    std::sync::Mutex::new(BTreeMap::new());
 
 #[cfg(test)]
 fn before_lay(checkout: &Path) {
