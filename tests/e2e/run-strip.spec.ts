@@ -260,6 +260,31 @@ test("a lead that is not running leaves the steps without a state", async ({ pag
   await expect(strip.getByTestId("gate-rows")).not.toContainText("not yet");
   await strip.evaluate((node) => ((node as HTMLElement).style.maxWidth = "420px"));
   await expect(strip.getByTestId("run-track").getByText("Hand over")).toBeHidden();
+
+  // A recorded hand-over needs no live lead to be true, so it is marked.
+  const line = "Opened pull request #12 with the refresh tokens, rotated on every refresh";
+  await tell(page, own, {
+    plan: true,
+    changed: true,
+    gates: [{ ...plan, standing: "approved" }, { ...change, standing: "approved" }],
+    members: [{ token: member, agent: "Security reviewer" }],
+    handedOver: { line, at: 1_790_000_100 },
+  });
+  await page.evaluate(
+    ([own, member]) => {
+      const w = window as unknown as { __runs: Record<string, unknown>; __runChanged: (changed: { lead: string }) => void };
+      w.__runs[member] = w.__runs[own];
+      w.__runChanged({ lead: own });
+    },
+    [own, member] as const,
+  );
+  await expect(strip).toHaveAttribute("data-step", "done");
+  await expect(page.getByTestId("session-step")).toHaveText("Done · handed over");
+  // In a narrow column the line wraps to a second line before it is cut.
+  const said = strip.getByTestId("run-hand-over-line");
+  await expect(said).toHaveText(`Handed over: ${line}`);
+  const lines = await said.evaluate((node) => node.clientHeight / parseFloat(getComputedStyle(node).lineHeight));
+  expect(Math.round(lines)).toBe(2);
 });
 
 for (const look of ["modern", "terminal"]) {

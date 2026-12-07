@@ -2066,8 +2066,6 @@ export interface RunSeen {
   changes: { folder: string; change: string | null; base: string | null }[];
 }
 
-/** The lead's keep of an approval that went out of date in one place, for
-    the change there as it was kept. */
 /** The lead's record that it handed the work over, with what it handed
     over in one line. */
 export interface RunHandOver {
@@ -2075,6 +2073,8 @@ export interface RunHandOver {
   at: number;
 }
 
+/** The lead's keep of an approval that went out of date in one place, for
+    the change there as it was kept. */
 export interface RunKeep {
   id: number;
   gate: number;

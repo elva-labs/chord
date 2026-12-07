@@ -636,7 +636,7 @@
           <span class="k">{STEP_NAMES.hand}{@render stateSaid(step === "done" ? "done" : mark("handOver"))}</span>
           <span class="w">{#if run.handedOver}<b>Lead</b><span>{at(run.handedOver.at)}</span>{/if}</span>
           <span class="e"></span>
-          {#if run.handedOver}<span class="gsub" title={run.handedOver.line} data-testid="run-hand-over-line">Handed over: {run.handedOver.line}</span>{/if}
+          {#if run.handedOver}<span class="gsub wraps" title={run.handedOver.line} data-testid="run-hand-over-line">Handed over: {run.handedOver.line}</span>{/if}
         </li>
       </ol>
     {/if}
@@ -1195,6 +1195,17 @@
     font-size: var(--conv-meta);
     line-height: 1.4;
     color: var(--ink-3);
+  }
+
+  /* The hand-over's line is the record's whole content, so it wraps to
+     two lines before it is cut. */
+  .gsub.wraps {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    white-space: normal;
+    overflow-wrap: anywhere;
   }
 
   .place {
