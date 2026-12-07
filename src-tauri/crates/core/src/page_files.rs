@@ -17,9 +17,8 @@
 //!   a key or a config file, is never served;
 //! - the page's folder is not the root of a file system, the top of a disk
 //!   mounted under another included on macOS and Linux, nor the home
-//!   directory or
-//!   a folder above it, which would put the whole of a user's files in
-//!   reach of a page left there;
+//!   directory or a folder above it, which would put the whole of a user's
+//!   files in reach of a page left there;
 //! - a whole read is at most [`PAGE_FILE_CAP`]; a ranged one, which is how
 //!   audio and video are read, at most [`PAGE_FILE_CHUNK`] at a time.
 //!

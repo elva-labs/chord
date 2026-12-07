@@ -22,12 +22,12 @@
 //! A drawing the user asked to load anyhow is given a base address that
 //! holds the names of the folders from the page's project down to its own,
 //! so a file the page names above its folder is asked for under the same
-//! token, and one above the project leaves the token and is never answered.
-//! The drawing keeps the files the user was shown as loadable that the core
-//! said may be loaded anyhow when the user asked, and only those are read
-//! so, each checked again by the core as it is read. The frame a drawing like that is drawn in may run the
-//! script files among them, at their addresses under its token, and no
-//! other.
+//! token, and one above the project leaves the token and is never
+//! answered. The drawing keeps the files the user was shown as loadable
+//! that the core said may be loaded anyhow when the user asked, and only
+//! those are read so, each checked again by the core as it is read. The
+//! frame a drawing like that is drawn in may run the script files among
+//! them, at their addresses under its token, and no other.
 //!
 //! The window lets a drawing go when it draws the page again or the page
 //! is no longer shown, and its token then answers nothing, so nothing a
