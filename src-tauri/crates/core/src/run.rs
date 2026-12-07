@@ -1226,8 +1226,8 @@ impl Runs {
     }
 
     /// Takes back the end of a lead's run, with the waivers the user gave
-    /// it before it ended, so it holds again from now on. Nothing for a run that has not ended. True when it had
-    /// ended.
+    /// it before it ended, so it holds again from now on. Nothing for a run
+    /// that has not ended. True when it had ended.
     fn reopen(&self, lead: &str) -> Result<bool, String> {
         let ended = self
             .conn
