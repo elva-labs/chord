@@ -396,32 +396,11 @@ pub fn judge_rollout(
     })
 }
 
-/// How an Antigravity CLI conversation is taken up again, from its
-/// readable record: as [`judge_rollout`] takes a Codex one up, with the
-/// readings [`crate::antigravity_history::standing`] takes where the CLI
-/// does not say. The briefing names the record that holds every step whole.
-/// A record that does not say how the conversation stands is resumed whole.
-pub fn judge_transcript(
-    transcript: &Path,
-    notes: impl FnOnce(Option<i64>) -> Option<String>,
-    now: u64,
-    always: bool,
-) -> GoingOn {
-    let standing = crate::antigravity_history::standing(transcript);
-    let searched = crate::antigravity_history::searched(transcript);
-    decided(&searched, standing, notes, now, always, false, || {
-        (
-            crate::antigravity_history::first_said(transcript),
-            crate::antigravity_history::last_said(transcript, EXCHANGES),
-        )
-    })
-}
-
 /// Whether a conversation that stands so goes on from its notes, and its
 /// briefing if so, from `said`, how it began and its last exchanges. Of
 /// one `held` at a point, the briefing says of each note kept after its
 /// last request there that it may no longer stand.
-fn decided(
+pub(crate) fn decided(
     transcript: &Path,
     standing: Option<Standing>,
     notes: impl FnOnce(Option<i64>) -> Option<String>,

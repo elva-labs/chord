@@ -170,7 +170,9 @@ pub enum ReadsOnly {
 /// an agent for a profile must say something, or answer, within that time.
 #[derive(Debug)]
 pub struct Profile {
-    /// The agent's name in what the window is told.
+    /// The harness id, used to read its description from the registry and
+    /// name its events to the window. The description supplies the minimum
+    /// version accepted in the handshake.
     pub name: &'static str,
     /// What the user knows the agent as, for messages.
     pub label: &'static str,
@@ -178,10 +180,6 @@ pub struct Profile {
     pub binary: &'static str,
     /// The arguments that start it speaking ACP.
     pub args: &'static [&'static str],
-    /// The oldest version of the agent the driver has been run against,
-    /// as the agent says it in the handshake. A conversation on an older
-    /// one does not start. None where no version is held to.
-    pub oldest: Option<(u64, u64, u64)>,
     /// Variables set for it beside the user's environment.
     pub env: &'static [(&'static str, &'static str)],
     pub busy: Busy,
@@ -727,7 +725,11 @@ impl AcpDriver {
             image: agent["promptCapabilities"]["image"] == true,
         };
         self.version = text(&result["agentInfo"]["version"]);
-        if let (Some((major, minor, patch)), Some(version)) = (self.profile.oldest, &self.version) {
+        let oldest = self
+            .registry
+            .adapter_for(self.profile.name)
+            .and_then(|harness| harness.describe().setup.oldest);
+        if let (Some((major, minor, patch)), Some(version)) = (oldest, &self.version) {
             if crate::version::older_than(version, (major, minor, patch)) {
                 out.fatal = Some((
                     ErrorKind::Protocol,

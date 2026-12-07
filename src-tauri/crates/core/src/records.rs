@@ -533,85 +533,11 @@ impl Records for CodexRecords {
     }
 }
 
-/// Antigravity CLI's records: its index of conversations, and the
-/// readable record it writes of each, under its folder in the home.
-pub struct AntigravityRecords;
-
-pub static ANTIGRAVITY_RECORDS: AntigravityRecords = AntigravityRecords;
-
-impl Records for AntigravityRecords {
-    fn list(&self, ctx: &RecordsCtx, project: &Path) -> Vec<Transcript> {
-        crate::antigravity_index::list(&ctx.dir, project)
-    }
-
-    fn list_many(&self, ctx: &RecordsCtx, projects: &[PathBuf]) -> Vec<Vec<Transcript>> {
-        crate::antigravity_index::list_many(&ctx.dir, projects)
-    }
-
-    /// The title the index keeps for the conversation, else its first
-    /// prompt.
-    fn title(&self, ctx: &RecordsCtx, session: &str) -> Option<String> {
-        crate::antigravity_index::title_of(&ctx.dir, session)
-    }
-
-    /// Read from the conversation's readable record, which is kept by id
-    /// wherever the conversation ran.
-    fn history(
-        &self,
-        ctx: &RecordsCtx,
-        _project: &Path,
-        _cwd: Option<&Path>,
-        session: &str,
-    ) -> Result<History, String> {
-        let path = crate::antigravity_index::transcript_path(&ctx.dir, session)
-            .filter(|path| path.is_file())
-            .ok_or_else(|| {
-                format!(
-                    "Antigravity CLI has no record of it in {}",
-                    crate::account::shown(ctx.home, &ctx.dir)
-                )
-            })?;
-        Ok(crate::antigravity_history::read(ctx.registry, &path))
-    }
-
-    /// Judged from the conversation's stored state and readable record.
-    /// Missing where both `conversations/` and `conversation_summaries.db`
-    /// are readable and neither holds the conversation (as after
-    /// `agy conversations clean`, which leaves the readable log behind), or
-    /// where `brain/` is readable and holds no readable record of it; whole
-    /// where none of that says it is gone.
-    fn going_on(
-        &self,
-        ctx: &RecordsCtx,
-        _project: &Path,
-        _cwd: Option<&Path>,
-        session: &str,
-        take: &TakeUp,
-    ) -> GoingOn {
-        if crate::antigravity_index::cleaned(&ctx.dir, session) {
-            return crate::going_on::missing(take.notes);
-        }
-        let Some(path) = crate::antigravity_index::transcript_path(&ctx.dir, session) else {
-            return crate::going_on::whole();
-        };
-        if !path.is_file() {
-            return if crate::antigravity_index::conversations_kept(&ctx.dir) {
-                crate::going_on::missing(take.notes)
-            } else {
-                crate::going_on::whole()
-            };
-        }
-        if !take.notes_on {
-            return crate::going_on::whole();
-        }
-        crate::going_on::judge_transcript(&path, take.notes, take.now, take.always)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::adapter::{CLAUDE_CODE_HARNESS, CODEX_HARNESS};
+    use crate::antigravity_records::ANTIGRAVITY_RECORDS;
     use crate::scratch::Scratch;
 
     const HOME: &str = "/home/u";

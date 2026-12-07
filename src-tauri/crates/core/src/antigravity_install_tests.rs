@@ -1164,3 +1164,30 @@ fn the_stop_hook_adds_the_payload_as_one_line() {
         "{\"a\":1}\n{\"b\":2}\n"
     );
 }
+
+#[test]
+fn hook_commands_keep_their_names_and_missing_argument_status() {
+    let registry = crate::adapter::Registry::default();
+    let commands = ANTIGRAVITY_INSTALLER.hook_commands();
+    assert_eq!(
+        commands
+            .iter()
+            .map(|command| command.name)
+            .collect::<Vec<_>>(),
+        [START_COMMAND, APPROVE_COMMAND, HOLD_COMMAND, STOP_COMMAND]
+    );
+    let home = Scratch::new("antigravity-command-args");
+    for command in commands {
+        let expected = if [START_COMMAND, STOP_COMMAND].contains(&command.name) {
+            2
+        } else {
+            0
+        };
+        assert_eq!((command.run)(&registry, None, &[]), expected);
+        if expected == 2 {
+            assert_eq!((command.run)(&registry, Some(&home), &[]), 2);
+            assert_eq!((command.run)(&registry, None, &["log".into()]), 2);
+        }
+    }
+    assert_eq!(ANTIGRAVITY_INSTALLER.own_folders(), PROJECT_DIRS);
+}

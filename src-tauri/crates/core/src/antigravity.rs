@@ -36,17 +36,6 @@ use crate::env::find_on_path;
 /// Antigravity app. No variable moves it; only the home does.
 pub const ANTIGRAVITY_DIR: &str = ".gemini";
 
-/// The oldest Antigravity CLI that Chord's conversations need: the oldest
-/// that its terminal sessions, its records, its limits and its protocol
-/// driver were verified on. A conversation will not start on an older one.
-pub const ANTIGRAVITY_OLDEST: (u64, u64, u64) = (1, 5, 20);
-
-/// Whether `version`, as `agy --version` or its protocol gives it, is older
-/// than [`ANTIGRAVITY_OLDEST`]. A version that cannot be read is not.
-pub fn older_than_oldest(version: &str) -> bool {
-    crate::version::older_than(version, ANTIGRAVITY_OLDEST)
-}
-
 /// Why a session that follows a workflow does not start on Antigravity CLI
 /// where its configuration does not name Chord's tool server: `agy` takes
 /// a server only from its configuration, never from its command line. On
@@ -275,7 +264,7 @@ pub fn modes_for(permission: ToolPermission) -> &'static [PermissionMode] {
 ///   limits from its `/usage` command. The readable record also says how
 ///   large the context was and when it rested, so a cold and large
 ///   conversation goes on from its notes and `goes_on_from_notes` is true.
-/// - Its agents are read, as [`crate::agents::ANTIGRAVITY_AGENTS`] says:
+/// - Its agents are read, as [`crate::antigravity_agents::ANTIGRAVITY_AGENTS`] says:
 ///   those of the project's `.agents/agents`, then its own under
 ///   `config/agents` in its folder, for the user to pick one for a session.
 /// - In a terminal no mode, usage per turn or subagent is read of it,
@@ -304,7 +293,9 @@ pub const ANTIGRAVITY_HARNESS: Description = Description {
             None
         },
         link: Cow::Borrowed("https://antigravity.google/docs/install?tab=cli"),
-        oldest: Some(ANTIGRAVITY_OLDEST),
+        // The oldest version its terminal sessions, records, limits and
+        // protocol driver were verified on.
+        oldest: Some((1, 5, 20)),
     },
     sign_in: crate::adapter::SignIn {
         terminal: Cow::Borrowed("agy"),
@@ -671,11 +662,11 @@ impl Harness for Antigravity {
     }
 
     fn records(&self) -> Option<&dyn crate::records::Records> {
-        Some(&crate::records::ANTIGRAVITY_RECORDS)
+        Some(&crate::antigravity_records::ANTIGRAVITY_RECORDS)
     }
 
     fn agents(&self) -> Option<&dyn crate::agents::Agents> {
-        Some(&crate::agents::ANTIGRAVITY_AGENTS)
+        Some(&crate::antigravity_agents::ANTIGRAVITY_AGENTS)
     }
 
     fn limits(&self) -> Option<&dyn crate::limits::Reader> {

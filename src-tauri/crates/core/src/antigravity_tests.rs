@@ -18,6 +18,9 @@ use crate::scratch::Scratch;
 
 #[test]
 fn the_oldest_version_run_against_is_the_floor() {
+    let older_than_oldest = |version: &str| {
+        crate::version::older_than(version, ANTIGRAVITY_HARNESS.setup.oldest.unwrap())
+    };
     assert!(older_than_oldest("1.5.19"));
     assert!(older_than_oldest("0.9.9"));
     assert!(older_than_oldest("1.4.99"));

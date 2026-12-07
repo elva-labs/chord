@@ -700,7 +700,7 @@ fn antigravity_s_caps_say_what_its_conversation_does() {
         &vars,
         &held,
     );
-    let points = crate::records::ANTIGRAVITY_RECORDS
+    let points = crate::antigravity_records::ANTIGRAVITY_RECORDS
         .points(&ctx, Path::new("/w"), None, "s")
         .unwrap();
     assert_eq!(points.points.is_empty(), !caps.goes_back);
@@ -1258,4 +1258,49 @@ fn a_resumed_conversation_can_be_compacted_before_its_first_turn() {
     launch.resume = true;
     let driver = AcpDriver::new(&ANTIGRAVITY, &launch);
     assert!(driver.spoken);
+}
+
+#[test]
+fn the_handshake_uses_the_registered_descriptions_minimum() {
+    use crate::adapter::{Description, Harness, LaunchCtx, Surface};
+    struct Custom(Description);
+    impl Harness for Custom {
+        fn describe(&self) -> &Description {
+            &self.0
+        }
+        fn detect(&self, _: &HashMap<String, String>) -> Option<PathBuf> {
+            None
+        }
+        fn launch(&self, _: &LaunchCtx, _: &str) -> Result<Surface, String> {
+            unreachable!()
+        }
+        fn resume(&self, _: &LaunchCtx, _: &str) -> Result<Surface, String> {
+            unreachable!()
+        }
+    }
+    static PROFILE: Profile = Profile {
+        name: "custom-acp-floor",
+        ..ANTIGRAVITY
+    };
+    for (oldest, refused) in [
+        (Some((3, 0, 0)), true),
+        (Some((1, 0, 0)), false),
+        (None, false),
+    ] {
+        let mut description = crate::adapter::MADE_UP_HARNESS;
+        description.id = PROFILE.name.into();
+        description.setup.oldest = oldest;
+        let mut registry = crate::adapter::Registry::default();
+        registry
+            .register(std::sync::Arc::new(Custom(description)))
+            .unwrap();
+        let env = HashMap::new();
+        let mut launch = launch(&env);
+        launch.registry = &registry;
+        let mut driver = AcpDriver::new(&PROFILE, &launch);
+        driver.opening();
+        let out = driver.read(&handshake_of(Some("2.0.0")));
+        assert_eq!(out.fatal.is_some(), refused, "{oldest:?}");
+        assert_eq!(out.writes.is_empty(), refused, "{oldest:?}");
+    }
 }
