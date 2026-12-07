@@ -993,9 +993,9 @@ fn failed_delete_during_partial_failure_keeps_good_snapshot_and_retries_delete()
             current_stream.is_some_and(|id| id != good_stream && id != aborted_id)
                 && s.transcripts[&aborted_id].removed_at.is_some()
                 && s.transcripts[&good_stream].removed_at.is_some()
+                && engine.pending_delete_streams().unwrap().is_empty()
         },
     );
-    assert!(engine.pending_delete_streams().unwrap().is_empty());
 
     // Verify the final fresh stream decrypts to a valid git bundle.
     let fresh_id: Id = w
