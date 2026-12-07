@@ -217,8 +217,10 @@ compaction, wrapping up, the profile and a resumed session's instructions.
 What it makes is the harness's own: the core keeps it for the harness's
 launch and driver, and reads from it only where the session was started to
 compact and whether the user's own figure wins, which the window is told.
-The core writes into it only the folder's trust, for a harness that takes
-trust for one session, as Codex and Antigravity CLI do. Claude Code is
+The core writes nothing into it: where a folder is given its trust for one
+session, the core asks the harness to take that trust into what it made,
+and a harness that takes trust so, as Codex and Antigravity CLI do, says
+it did. Claude Code is
 given the variables that spend fewer tokens and the context it compacts at,
 both as its settings files under the account and in the project allow, the
 context at which a conversation is told to wrap up its turn unless the

@@ -686,6 +686,16 @@ impl Harness for Antigravity {
         Ok(())
     }
 
+    /// As the session's own settings' trusted workspaces, which
+    /// [`session_settings`] writes.
+    fn trust_start(&self, start: &mut Start, _folder: &Path) -> bool {
+        let Some(own) = start.get_mut::<AntigravityStart>() else {
+            return false;
+        };
+        own.trusted = true;
+        true
+    }
+
     fn watch_terminal(&self, ctx: WatchCtx) -> Option<Watch> {
         Some(crate::antigravity_pty::watch(ctx))
     }
