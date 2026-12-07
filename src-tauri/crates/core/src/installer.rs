@@ -27,6 +27,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use crate::account::Dirs;
+use crate::migrate::{Changes, Renames};
 
 /// What an install, a status or a share is made with, for one call.
 pub struct InstallCtx<'a> {
@@ -230,6 +231,36 @@ pub trait Installer: Send + Sync {
         Vec::new()
     }
 
+    /// Renames Chord's earlier server, daemon and folder in a file of the
+    /// harness's that it names with `edit`, noting what changed, or could
+    /// not, in `changes`. By default as `edit` says, an [`Edit::Own`] file
+    /// left as it is.
+    fn rename_state(&self, path: &Path, edit: Edit, renames: &Renames, changes: &mut Changes) {
+        crate::migrate::rename_in(path, edit, renames, changes);
+    }
+
+    /// The folders a file among [`Installer::account_states`], named with
+    /// `edit`, has records of. By default a JSON state's entries under
+    /// `projects`, and none in a file of any other kind.
+    fn state_folders(&self, path: &Path, edit: Edit) -> Vec<PathBuf> {
+        crate::migrate::folders_in(path, edit)
+    }
+
+    /// Moves a folder's records in a file among
+    /// [`Installer::account_states`], named with `edit`, from each first
+    /// key of `pairs` to its second, noting what changed, or could not, in
+    /// `changes`. By default a JSON state's entry under `projects`, merged
+    /// into one already there, and nothing in a file of any other kind.
+    fn move_folder_records(
+        &self,
+        path: &Path,
+        edit: Edit,
+        pairs: &[(String, String)],
+        changes: &mut Changes,
+    ) {
+        crate::migrate::move_records(path, edit, pairs, changes);
+    }
+
     /// Where the harness keeps records of each folder it ran in under a
     /// name made from the folder's path, each such directory once, with
     /// the names it gives `from` and `to`, which a folder that moves from
@@ -269,12 +300,13 @@ pub enum Edit {
     /// JSON settings, hooks or state: the server's entries, the names in
     /// lists of servers, the permission rules and the hooks' commands.
     Json,
-    /// A TOML config: the server's table with its tools' approvals, and
-    /// the records of folders.
-    Toml,
     /// A file the project shares with its team: only the strings that are
     /// the server's name or a rule for it, as text in place.
     Text,
+    /// A file only the harness's installer knows how to edit, through its
+    /// own [`Installer::rename_state`], [`Installer::state_folders`] and
+    /// [`Installer::move_folder_records`]. Left as it is by default.
+    Own,
 }
 
 /// What a line of the session log says, as the window is told it.

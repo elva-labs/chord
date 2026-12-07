@@ -26,6 +26,7 @@ use crate::hook::{
 };
 use crate::installer::{Edit, InstallCtx, Installer, LogKind, Part};
 use crate::mcp::RUN_UNASKED;
+use crate::migrate::{self, Changes, Renames};
 
 /// Codex's install: the hooks in the folder's hooks file, and the server
 /// in the folder's own config beside it.
@@ -34,8 +35,9 @@ pub struct CodexInstaller;
 pub static CODEX_INSTALLER: CodexInstaller = CodexInstaller;
 
 impl Installer for CodexInstaller {
+    /// Its own folder, and the one it reads skills from.
     fn own_folders(&self) -> &'static [&'static str] {
-        &[".codex"]
+        &[".codex", ".agents"]
     }
 
     /// Its instructions, and the ones that override them.
@@ -126,7 +128,7 @@ impl Installer for CodexInstaller {
     }
 
     fn renamed_in_project(&self) -> &'static [(&'static str, Edit)] {
-        &[(CODEX_HOOKS, Edit::Json), (CODEX_CONFIG, Edit::Toml)]
+        &[(CODEX_HOOKS, Edit::Json), (CODEX_CONFIG, Edit::Own)]
     }
 
     /// Each account's config, which keeps the servers and the folders'
@@ -134,8 +136,58 @@ impl Installer for CodexInstaller {
     fn account_states(&self, ctx: &InstallCtx) -> Vec<(PathBuf, Edit)> {
         account::harness_dirs(&CODEX_HARNESS, ctx.home, ctx.accounts, ctx.env)
             .into_iter()
-            .map(|codex| (codex.join("config.toml"), Edit::Toml))
+            .map(|codex| (codex.join("config.toml"), Edit::Own))
             .collect()
+    }
+
+    /// A config, named with [`Edit::Own`], has the server's table renamed
+    /// with its tools' approvals, its command pointed at the daemon.
+    fn rename_state(&self, path: &Path, edit: Edit, renames: &Renames, changes: &mut Changes) {
+        match edit {
+            Edit::Own => migrate::edit_named(
+                path,
+                changes,
+                "the tool server's table renamed, its tools' approvals as they were",
+                |text| {
+                    edited_config(text, |document| {
+                        rename_server_table(
+                            document,
+                            migrate::OLD_SERVER_KEY,
+                            |command| renames.daemon_renamed(command),
+                            |command| renames.daemon_repointed(command),
+                        )
+                    })
+                },
+            ),
+            _ => migrate::rename_in(path, edit, renames, changes),
+        }
+    }
+
+    /// A config's folders are those under its `projects`.
+    fn state_folders(&self, path: &Path, edit: Edit) -> Vec<PathBuf> {
+        match edit {
+            Edit::Own => config_folders(path),
+            _ => migrate::folders_in(path, edit),
+        }
+    }
+
+    /// A config's record of a folder moves unless the new key has one.
+    fn move_folder_records(
+        &self,
+        path: &Path,
+        edit: Edit,
+        pairs: &[(String, String)],
+        changes: &mut Changes,
+    ) {
+        match edit {
+            Edit::Own => migrate::edit_named(
+                path,
+                changes,
+                "the orchestrator folder's trust moved to its new path",
+                |text| edited_config(text, |document| move_folders(document, pairs)),
+            ),
+            _ => migrate::move_records(path, edit, pairs, changes),
+        }
     }
 
     fn log_kind(&self, event: &str, _line: &serde_json::Value) -> Option<LogKind> {
@@ -1111,16 +1163,17 @@ pub(crate) fn remove_codex_hooks(home: &Path, folder: &Path, leave: &[&str]) -> 
 /// A Codex config's text with `change` made to it, written back as the
 /// file was, or None where `change` changed nothing. An error says the
 /// text is not TOML.
-pub(crate) fn edited_config(
+fn edited_config(
     text: &str,
     change: impl FnOnce(&mut toml_edit::DocumentMut) -> bool,
 ) -> Result<Option<String>, String> {
-    let mut document = parse_codex(text)?;
+    let mut document =
+        parse_codex(text).map_err(|error| format!("could not be read as TOML: {error}"))?;
     Ok(change(&mut document).then(|| as_the_file_was(text, document.to_string())))
 }
 
 /// The folders a Codex config has records of, under `projects`.
-pub(crate) fn config_folders(config: &Path) -> Vec<PathBuf> {
+fn config_folders(config: &Path) -> Vec<PathBuf> {
     std::fs::read_to_string(config)
         .ok()
         .and_then(|text| parse_codex(&text).ok())
@@ -1136,10 +1189,7 @@ pub(crate) fn config_folders(config: &Path) -> Vec<PathBuf> {
 /// Moves a folder's record in a Codex config from each first key of
 /// `pairs` to its second, unless the second has one already. Says whether
 /// anything moved.
-pub(crate) fn move_folders(
-    document: &mut toml_edit::DocumentMut,
-    pairs: &[(String, String)],
-) -> bool {
+fn move_folders(document: &mut toml_edit::DocumentMut, pairs: &[(String, String)]) -> bool {
     let Some(projects) = document
         .get_mut("projects")
         .and_then(|item| item.as_table_like_mut())
@@ -1183,7 +1233,7 @@ fn set_command(table: &mut dyn toml_edit::TableLike, command: &str) {
 /// gives one. Where both names have a table, the new one keeps its own and
 /// takes the approvals it lacks from the old. Says whether anything
 /// changed.
-pub(crate) fn rename_server_table(
+fn rename_server_table(
     document: &mut toml_edit::DocumentMut,
     old_key: &str,
     renamed: impl Fn(&str) -> Option<String>,
