@@ -97,7 +97,6 @@
   --add: var(--tint-add);
   --del: var(--tint-del);
   --ansi-yellow: var(--tint-ansi-yellow);
-  --mod: var(--ansi-yellow);
   --rule: var(--tint-part-line);
   --rule-strong: var(--tint-part-line-strong);
   --divider: var(--tint-part-line);
@@ -139,7 +138,6 @@
   --add: var(--plain-add);
   --del: var(--plain-del);
   --ansi-yellow: var(--plain-ansi-yellow);
-  --mod: var(--ansi-yellow);
   --rule: var(--plain-rule);
   --rule-strong: var(--plain-rule-strong);
   --divider: var(--plain-divider);
@@ -232,7 +230,6 @@
   --add: var(--tint-card-add);
   --del: var(--tint-card-del);
   --ansi-yellow: var(--tint-card-ansi-yellow);
-  --mod: var(--ansi-yellow);
   --rule: var(--tint-line);
   --rule-strong: var(--tint-line-strong);
   --divider: var(--tint-line);

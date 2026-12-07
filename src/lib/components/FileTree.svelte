@@ -829,7 +829,7 @@
     width: 7px;
     height: 7px;
     border-radius: 50%;
-    background: var(--mod);
+    background: var(--mod, var(--ansi-yellow));
   }
 
   .kind:has(.badge) :global(svg) {
@@ -890,7 +890,7 @@
   }
 
   .row[data-status="M"] .letter {
-    color: var(--mod);
+    color: var(--mod, var(--ansi-yellow));
   }
 
   .row[data-status="A"] .letter {

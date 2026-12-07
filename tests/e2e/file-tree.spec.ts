@@ -130,3 +130,35 @@ test("draws a folder holding no change quieter than one that holds one", async (
   expect(await ink("accounts")).toBe(await ink("github-roles/outputs.tf"));
   expect(await ink("github-roles")).toBe(await ink("github-roles/main.tf"));
 });
+
+for (const ground of ["plain", "background"] as const) {
+  test(`takes the row height, step and modified colour from a user stylesheet on :root, ${ground}`, async ({
+    page,
+  }) => {
+    await installFakeCore(page, {
+      open: [PROJECT],
+      fixture: TREE_FIXTURE,
+      settings: {
+        look: "modern",
+        userStyles: true,
+        ...(ground === "background"
+          ? {
+              backgrounds: { teal: { dots: [{ hue: 192, chroma: 0.9 }], harmony: "free", strength: 0.6, grain: 0 } },
+              cards: { teal: 0.2 },
+            }
+          : {}),
+      },
+      styles: ":root { --tree-row: 28px; --tree-step: 30px; --mod: rgb(255, 0, 255); }",
+    });
+    await page.goto("/");
+    const main = rowOf(page, "github-roles/main.tf");
+    await expect(main).toBeVisible();
+    expect((await main.boundingBox())!.height).toBe(28);
+    await expect(main.getByTestId("tree-letter")).toHaveCSS("color", "rgb(255, 0, 255)");
+    const step = await page.evaluate(() => {
+      const at = (path: string) => document.getElementById(`tree-${path}`)!.querySelector(".kind")!.getBoundingClientRect().x;
+      return at("github-roles/main.tf") - at("github-roles");
+    });
+    expect(step).toBe(30);
+  });
+}
