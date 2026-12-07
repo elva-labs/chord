@@ -1012,6 +1012,9 @@ describe("the real app", () => {
       10_000,
       "Load anyhow was never offered",
     );
+    // It takes a click only once what it would load has held still.
+    await driver.wait(until.elementIsEnabled(button), 5_000, "Load anyhow never took a click");
+    expect(await button.getText()).toBe("Load 2 anyhow");
     await button.click();
     await driver.wait(
       async () => {

@@ -142,7 +142,7 @@ async function drawnNarrow(page: Page) {
   // A browser tells of the script as failed or as blocked, whichever it
   // reports first; either way it is listed.
   await expect(missed).toContainText(/x\.js is (a script from a file|not a kind a page loads)/);
-  await expect(page.getByTestId("media-page-load-anyhow")).toBeVisible();
+  await expect(page.getByTestId("media-page-load-anyhow")).toHaveText("Load 2 anyhow");
   expect(await colour(page)).not.toBe(TEAL);
   await expect(inner(page).locator("#ran")).toHaveText("waiting");
   await expect(page.getByTestId("media-page-anyhow")).toHaveCount(0);
@@ -221,4 +221,26 @@ test("offers no Load anyhow when the core would load nothing on the list", async
     .poll(() => page.evaluate(() => (window as unknown as { __pageAnyhowAsked?: number }).__pageAnyhowAsked))
     .toBe(1);
   await expect(page.getByTestId("media-page-load-anyhow")).toHaveCount(0);
+});
+
+test("takes no click on Load anyhow just after the page adds to what it would load", async ({ page }) => {
+  await serve(page);
+  await present(page);
+  await drawnNarrow(page);
+  const button = page.getByTestId("media-page-load-anyhow");
+  await expect(button).toBeEnabled();
+
+  // The page asks for a script it names once the user is about to click:
+  // the count on the button changes where the user is looking, and the
+  // button holds still a moment before it takes a click.
+  await inner(page)
+    .locator("body")
+    .evaluate(() => {
+      const late = document.createElement("script");
+      late.src = "late.js";
+      document.body.appendChild(late);
+    });
+  await expect(button).toHaveText("Load 3 anyhow");
+  await expect(button).toBeDisabled();
+  await expect(button).toBeEnabled();
 });

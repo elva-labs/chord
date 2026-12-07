@@ -62,6 +62,9 @@
   const ANSWERED = 100;
   /** How many are listed under the page. */
   const LISTED = 12;
+  /** How long Load anyhow takes no click after what it would load
+      changed, so a line the page adds under the pointer is seen first. */
+  const SETTLE_MS = 1000;
 
   interface Missed {
     url: string;
@@ -191,6 +194,16 @@
         ),
   );
 
+  /** Whether what Load anyhow would load changed too lately to click. */
+  let settling = $state(false);
+  let loadableKey = $derived(loadable.join("\n"));
+  $effect(() => {
+    if (loadableKey === "") return;
+    settling = true;
+    const timer = setTimeout(() => (settling = false), SETTLE_MS);
+    return () => clearTimeout(timer);
+  });
+
   /** How many files the drawing was allowed to load anyhow. */
   let loadedAnyhow = $derived(anyhow?.files.filter((one) => one.refused === null).length ?? 0);
 
@@ -207,7 +220,7 @@
       as far as the core still allows it, for this drawing alone. */
   async function loadAnyhow() {
     const now = drawing;
-    if (now === null || loadingAnyhow) return;
+    if (now === null || loadingAnyhow || settling) return;
     loadingAnyhow = true;
     try {
       const given = await core().pageFilesAnyhow(page, root, loadable);
@@ -388,12 +401,12 @@
         <button
           type="button"
           class="load"
-          disabled={loadingAnyhow}
+          disabled={loadingAnyhow || settling}
           title="Draw the page again with {loadable.length === 1
             ? 'this file'
             : `these ${loadable.length} files`} loaded, for this presentation only"
           onclick={loadAnyhow}
-          data-testid="media-page-load-anyhow">Load anyhow</button
+          data-testid="media-page-load-anyhow">Load {loadable.length} anyhow</button
         >
       {/if}
     </div>
