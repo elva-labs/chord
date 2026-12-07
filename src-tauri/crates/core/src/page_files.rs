@@ -1398,6 +1398,7 @@ mod tests {
 
     #[test]
     fn refuses_anyhow_a_hidden_name_in_the_path_or_where_it_resolves() {
+        #[cfg_attr(not(unix), allow(unused_variables))]
         let (_dir, repo, page) = project_site();
         let found = anyhow(&page, None, None).unwrap();
         for file in ["../styles/.hidden.css", "../.secret/k.css"] {
