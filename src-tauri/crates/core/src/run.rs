@@ -486,6 +486,11 @@ pub struct FolderStanding {
     /// where its verdict recorded one; the gates tool names a diff from it.
     #[serde(skip)]
     pub approved_tree: Option<String>,
+    /// The base the change that approval was given on counted from, or the
+    /// commit the work began at where its verdict recorded none; the gates
+    /// tool tells a diff of the change alone from it once the base moved.
+    #[serde(skip)]
+    pub approved_base: Option<String>,
     /// Whether the approval that went out of date there may be kept: it
     /// was not kept once already.
     #[serde(skip)]
@@ -2935,6 +2940,7 @@ fn by_verdicts(
         .iter()
         .map(|place| {
             let mut approved_tree = None;
+            let mut approved_base = None;
             let mut keepable = false;
             let mut at_limit = false;
             let asks = asks_in(verdicts, Some(&place.folder)) + left;
@@ -2966,6 +2972,7 @@ fn by_verdicts(
                     );
                     if let Some(last) = last.filter(|_| standing == Standing::OutOfDate) {
                         approved_tree = last.tree.clone();
+                        approved_base = last.base.clone().or_else(|| place.start.clone());
                         keepable = !keeps.iter().any(|keep| keep.verdict == last.id);
                     }
                     let kept = last
@@ -2998,6 +3005,7 @@ fn by_verdicts(
                     asks,
                     at_limit,
                     approved_tree,
+                    approved_base,
                     keepable,
                 },
                 kept,

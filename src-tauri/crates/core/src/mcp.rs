@@ -2964,9 +2964,13 @@ fn gates_text(state: &crate::run::State) -> String {
     lines.join("\n")
 }
 
-/// For a gate out of date in a place whose approval recorded the tree it
-/// was on, the diff from that tree to the one there now, or that the tree
-/// is no longer in the repository.
+/// For a gate out of date in a place, what to read before keeping its
+/// approval. On the base the approval was given on, the diff from the tree
+/// it recorded to the one there now. Where the base moved since, a diff of
+/// the two trees holds what the base brought in too, so the change as
+/// approved, from its base, is compared with the change now, from the new
+/// base. Where the approval recorded no tree, or the tree or either base
+/// cannot be diffed from, the whole change.
 fn since_approved(
     state: &crate::run::State,
     standing: &crate::run::FolderStanding,
@@ -2974,17 +2978,33 @@ fn since_approved(
     if standing.standing != crate::run::Standing::OutOfDate {
         return None;
     }
-    let approved = standing.approved_tree.as_deref()?;
     let place = state
         .places
         .iter()
         .find(|place| crate::run::same(&place.folder, &standing.folder))?;
     let now = place.tree.as_deref().ok()?;
     let folder = place.folder.display();
-    Some(if crate::git::has_tree(&place.folder, approved) {
-        format!("    What changed in {folder} since the approval: git diff {approved} {now}, run there.")
-    } else {
-        format!("    The tree approved in {folder}, {approved}, is no longer in the repository, so read the whole change.")
+    let Some(approved) = standing.approved_tree.as_deref() else {
+        return Some(format!(
+            "    The approval in {folder} recorded no tree, so read the whole change."
+        ));
+    };
+    if !crate::git::has_tree(&place.folder, approved) {
+        return Some(format!("    The tree approved in {folder}, {approved}, is no longer in the repository, so read the whole change."));
+    }
+    let (was, is) = (standing.approved_base.as_deref(), place.base.as_deref());
+    if was == is {
+        return Some(format!(
+            "    What changed in {folder} since the approval: git diff {approved} {now}, run there."
+        ));
+    }
+    Some(match (was, is) {
+        (Some(was), Some(is)) if crate::git::has_tree(&place.folder, was) => format!(
+            "    The base in {folder} moved since the approval, from {was} to {is}, so a diff of the two trees holds what the base brought in as well. The change as approved against the change now, run there: diff <(git diff {was} {approved}) <(git diff {is} {now})"
+        ),
+        _ => format!(
+            "    The base in {folder} moved since the approval, so a diff of the two trees holds what the base brought in as well; read the whole change."
+        ),
     })
 }
 
@@ -5775,6 +5795,15 @@ mod tests {
             )),
             "{text}"
         );
+        runs.execute("UPDATE verdicts SET tree = NULL", []).unwrap();
+        let untreed = text_of(&called(&home, "lead", "gates", json!({}))).to_string();
+        assert!(
+            untreed.contains(&format!(
+                "\n    The approval in {} recorded no tree, so read the whole change.",
+                folder.display()
+            )),
+            "{untreed}"
+        );
         runs.execute("UPDATE verdicts SET tree = ?1", [&tree])
             .unwrap();
         let change = text_of(&gates)
@@ -5839,6 +5868,104 @@ mod tests {
             .filter(|request| matches!(request, Request::Run(_)))
             .count();
         assert_eq!(told, 2, "the approval and the keep each told the window");
+    }
+
+    /// Runs git in `dir`, failing the test when git fails, and says what
+    /// it printed.
+    fn git_in(dir: &Path, args: &[&str]) -> String {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_EDITOR", "true")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    #[test]
+    fn after_a_rebase_the_gates_name_the_change_alone_and_say_the_base_moved() {
+        const LINES: &str = "a\nb\nc\nd\ne\nf\ng\nh\n";
+        let (home, folder) = in_a_run("run-keep-rebased");
+        let git = |args: &[&str]| git_in(&folder, args);
+        git(&["config", "user.email", "test@example.com"]);
+        git(&["config", "user.name", "Test"]);
+        git(&["remote", "add", "origin", "https://example.invalid/p.git"]);
+        git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        git(&["checkout", "-q", "-b", "work"]);
+        std::fs::write(folder.join("list.txt"), LINES.replace("g\n", "G\n")).unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-qm", "work"]);
+        let approved = crate::git::tree_hash(&folder).unwrap();
+        let verdict = called(
+            &home,
+            "sec",
+            "verdict",
+            json!({ "on": "change", "tree": approved, "approved": true }),
+        );
+        assert_ne!(verdict["isError"], true, "{verdict}");
+        let was = git(&["rev-parse", "origin/main"]);
+
+        git(&["checkout", "-q", "main"]);
+        std::fs::write(folder.join("README.md"), "Main's own.\n").unwrap();
+        std::fs::write(folder.join("upstream.txt"), "upstream\n").unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-qm", "main"]);
+        git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        git(&["checkout", "-q", "work"]);
+        git(&["rebase", "-q", "origin/main"]);
+        let is = git(&["rev-parse", "origin/main"]);
+        std::fs::write(folder.join("list.txt"), LINES.replace("g\n", "GG\n")).unwrap();
+        let now = crate::git::tree_hash(&folder).unwrap();
+
+        let text = text_of(&called(&home, "lead", "gates", json!({}))).to_string();
+        let line = format!(
+            "\n    The base in {} moved since the approval, from {was} to {is}, so a diff of the two trees holds what the base brought in as well. The change as approved against the change now, run there: diff <(git diff {was} {approved}) <(git diff {is} {now})",
+            folder.display()
+        );
+        assert!(text.contains(&line), "{text}");
+        assert!(!text.contains("since the approval: git diff"), "{text}");
+
+        let trees = git(&["diff", &approved, &now]);
+        assert!(
+            trees.contains("upstream.txt"),
+            "the trees' diff holds the base's work: {trees}"
+        );
+        let as_approved = git(&["diff", &was, &approved]);
+        let as_now = git(&["diff", &is, &now]);
+        assert!(as_approved.contains("+G\n") && !as_approved.contains("upstream"));
+        assert!(as_now.contains("+GG\n") && !as_now.contains("upstream"));
+        #[cfg(unix)]
+        {
+            let command = line.split("run there: ").nth(1).unwrap();
+            let out = std::process::Command::new("bash")
+                .args(["-c", command])
+                .current_dir(&folder)
+                .output()
+                .unwrap();
+            let shown = String::from_utf8_lossy(&out.stdout);
+            assert!(
+                shown.contains("< +G\n") && shown.contains("> +GG\n"),
+                "{shown}"
+            );
+            assert!(
+                !shown.contains("upstream") && !shown.contains("README"),
+                "the base's work is left out: {shown}"
+            );
+        }
+
+        let runs =
+            rusqlite::Connection::open(crate::run::folder(&home).join(crate::run::FILE)).unwrap();
+        runs.execute("UPDATE verdicts SET base = ?1", [&"0".repeat(40)])
+            .unwrap();
+        let gone = text_of(&called(&home, "lead", "gates", json!({}))).to_string();
+        assert!(
+            gone.contains(&format!(
+                "\n    The base in {} moved since the approval, so a diff of the two trees holds what the base brought in as well; read the whole change.",
+                folder.display()
+            )),
+            "{gone}"
+        );
     }
 
     #[test]

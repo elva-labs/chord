@@ -311,9 +311,17 @@ the repository's objects with an index of its own, so the user's index,
 branches and files are left as they were. While the gate is out of date,
 `gates` names the `git diff` from that tree to the folder's tree now, to
 run in the folder, and the lead reads what changed since the approval
-before keeping it. Git clears away a tree nothing refers to after a while;
-`gates` then says the tree approved is no longer in the repository, and
-the lead reads the whole change.
+before keeping it. Where the folder's base moved since the approval, as a
+rebase on a newer default branch moves it, a diff of the two trees would
+hold everything the new base brought in as well. `gates` then says the
+base moved, from which commit to which, and names a command that compares
+the change as approved, from its base, with the change now, from the new
+base, so only what changed in the work shows. Git clears away a tree
+nothing refers to after a while; `gates` then says the tree approved is
+no longer in the repository, and the lead reads the whole change. The
+lead reads the whole change as well where the approval recorded no tree,
+as one from a Chord before trees were recorded, or where the base it was
+given on can no longer be read.
 
 An approval can name follow-ups: small things left to fix that need no
 second look. They are kept with the verdict and shown by the `gates` tool
