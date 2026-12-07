@@ -40,6 +40,11 @@ if (!Range.prototype.getClientRects) {
   Range.prototype.getBoundingClientRect = () => new DOMRect();
 }
 
+// jsdom draws nothing, and its canvas says so on the console each time one
+// is asked for a context. The tree measures names on one; with no context
+// it cuts none, as it would with nothing to measure.
+HTMLCanvasElement.prototype.getContext = (() => null) as typeof HTMLCanvasElement.prototype.getContext;
+
 // jsdom implements no layout, so it has no scrollIntoView. The tree calls it
 // to keep the keyboard cursor on screen.
 if (!Element.prototype.scrollIntoView) {
