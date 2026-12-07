@@ -456,10 +456,11 @@ path where a page loads a file: `src` or `href` on a `link`, `script`,
 `poster` on `video`, and `url()` or a stylesheet's `@import` in its
 `<style>` elements and `style` attributes. A name in a comment or in a
 script's text does not count. Every other rule still holds for them: no
-hidden file or folder in the path or where it leads, only the kinds a page
-loads and scripts in its own folder, the same size limits, and nothing
-from the network. A script above the folder is never loaded, since a
-project's scripts are where its keys are often kept. A file above the
+hidden file or folder in the path or where it leads, though a page that is
+itself in a hidden folder may load its neighbours there, only the kinds a
+page loads and scripts in its own folder, the same size limits, and
+nothing from the network. A script above the folder is never loaded, since
+a project's scripts are where its keys are often kept. A file above the
 folder must lie inside the page's project, the top of its git repository
 or the Chord project folder holding it, whichever is nearer the page, and
 never the home folder, a folder above it or the root of a disk; a symlink

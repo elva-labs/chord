@@ -37,7 +37,9 @@
 //!   `video`, or `url()` or a stylesheet's `@import` in its `<style>`
 //!   elements and `style` attributes; nothing in a comment or a script's
 //!   text counts;
-//! - no name in the path, nor in where it resolves to, starts with a dot;
+//! - no name in the path, nor in where it resolves to below the folder it
+//!   shares with the page's, starts with a dot, so a page in a hidden
+//!   folder may load its neighbours there;
 //! - one above the page's folder resolves inside the project the page is
 //!   in: the top of its git repository or the Chord project folder holding
 //!   it, whichever is nearer the page, and never the home directory, a
@@ -677,13 +679,23 @@ fn resolve_anyhow(
     let inside = target
         .strip_prefix(&bound)
         .map_err(|_| outside.to_string())?;
-    for part in inside.components() {
+    if inside
+        .components()
+        .any(|part| !matches!(part, Component::Normal(_)))
+    {
+        return Err(outside.into());
+    }
+    // A hidden folder the page itself is in does not count: only a name
+    // where the target's path leaves the page's folder does.
+    let shared = target
+        .components()
+        .zip(folder.components())
+        .take_while(|(a, b)| a == b)
+        .count();
+    for part in target.components().skip(shared) {
         match part {
             Component::Normal(name) if name.to_str().is_some_and(|name| !hidden(name)) => {}
-            Component::Normal(_) => {
-                return Err("is hidden, and hidden files are not loaded".into());
-            }
-            _ => return Err(outside.into()),
+            _ => return Err("is hidden, and hidden files are not loaded".into()),
         }
     }
     // The kind is taken from where the path resolves, so a name above the
@@ -1103,6 +1115,42 @@ mod tests {
             std::os::unix::fs::symlink(repo.join(".secret/k.css"), repo.join("styles/k.css"))
                 .unwrap();
             assert!(check_anyhow(&page, None, "../styles/k.css", None)
+                .unwrap_err()
+                .contains("hidden"));
+        }
+    }
+
+    #[test]
+    fn loads_anyhow_beside_a_page_in_a_hidden_folder_but_enters_none() {
+        let (_dir, repo, _page) = project_site();
+        let v2 = repo.join(".claude/mockups/v2");
+        std::fs::create_dir_all(&v2).unwrap();
+        std::fs::create_dir_all(repo.join(".claude/mockups/.cache")).unwrap();
+        std::fs::write(repo.join(".claude/mockups/shared.css"), "h1{}").unwrap();
+        std::fs::write(repo.join(".claude/mockups/.cache/k.css"), "h1{}").unwrap();
+        let page = v2.join("x.html");
+        std::fs::write(
+            &page,
+            r#"<link rel=stylesheet href="../shared.css"><link rel=stylesheet href="../../../styles/x.css">
+<link rel=stylesheet href="../.cache/k.css"><link rel=stylesheet href="../../../.claude/mockups/shared.css">"#,
+        )
+        .unwrap();
+        let found = anyhow(&page, None, None).unwrap();
+        assert_eq!(found.folder, [".claude", "mockups", "v2"]);
+        assert_eq!(refused(&found, "../shared.css"), None);
+        assert_eq!(refused(&found, "../../../styles/x.css"), None);
+        for file in ["../.cache/k.css", "../../../.claude/mockups/shared.css"] {
+            assert!(refused(&found, file).unwrap().contains("hidden"), "{file}");
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(
+                repo.join(".claude/mockups/.cache/k.css"),
+                repo.join(".claude/mockups/k.css"),
+            )
+            .unwrap();
+            std::fs::write(&page, r#"<link rel=stylesheet href="../k.css">"#).unwrap();
+            assert!(check_anyhow(&page, None, "../k.css", None)
                 .unwrap_err()
                 .contains("hidden"));
         }
