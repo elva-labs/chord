@@ -3769,6 +3769,7 @@ pub fn run() {
             page_files::page_anyhow,
             page_files::page_files_anyhow,
             page_files::forget_page_frame,
+            page_files::forget_page_files,
             set_selection,
             project_info,
             sessions_list,

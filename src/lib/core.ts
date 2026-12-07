@@ -3573,6 +3573,9 @@ export interface Core {
   ): Promise<{ base: string; files: AnyhowFile[] }>;
   /** Lets the document at an address `pageFrame` gave go. */
   forgetPageFrame(address: string): Promise<void>;
+  /** Lets the drawing at a base address `pageFilesBase` or
+      `pageFilesAnyhow` gave go: it then answers nothing. */
+  forgetPageFiles(base: string): Promise<void>;
   onDiffRequest(handler: (request: DiffRequest) => void): Promise<() => void>;
   onTerminalRequest(
     handler: (request: TerminalRequest) => void,
@@ -4360,6 +4363,7 @@ const tauriCore: Core = {
   pageFilesAnyhow: (page, root, shown) =>
     invoke<{ base: string; files: AnyhowFile[] }>("page_files_anyhow", { page, root, shown }),
   forgetPageFrame: (address) => invoke<void>("forget_page_frame", { address }),
+  forgetPageFiles: (base) => invoke<void>("forget_page_files", { base }),
   async onDiffRequest(handler) {
     return listen<DiffRequest>("diff_request", (event) =>
       handler(event.payload),
@@ -4941,6 +4945,7 @@ const detachedCore: Core = {
     throw new Error("no core");
   },
   async forgetPageFrame() {},
+  async forgetPageFiles() {},
   async onDiffRequest() {
     return () => {};
   },

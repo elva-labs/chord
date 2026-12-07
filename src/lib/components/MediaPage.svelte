@@ -34,7 +34,8 @@
    * gives for that drawing alone, with those files allowed (see
    * `pageFrame`), and says under the page that it was loaded so. Nothing
    * of it is kept: presenting the page again, or a change to it, draws it
-   * narrow again. What the click still cannot load stays on the list with
+   * narrow again, and each drawing is let go once replaced or no longer
+   * shown. What the click still cannot load stays on the list with
    * the core's reason.
    */
 
@@ -120,6 +121,14 @@
   });
 
   let own = $derived(drawing === null || drawing.base === "" ? null : drawing.base);
+
+  // A drawing replaced or no longer shown is let go, and its base answers
+  // nothing after.
+  $effect(() => {
+    const given = own;
+    if (given === null) return;
+    return () => void core().forgetPageFiles(given).catch(() => {});
+  });
   let anyhow = $derived(drawing?.anyhow ?? null);
   let outer = $derived(
     drawing === null ? null : outerDocument(drawing.html, own, title, anyhow?.allowed ?? null),

@@ -163,10 +163,14 @@ test("loads a page's files above its folder and its script once the user says lo
   await expect(inner(page).locator("#late")).toHaveText("waiting");
   expect(asked.map((url) => DRAWN.exec(url)?.[2])).not.toContain("mockups/site/late.js");
 
-  // Presented again, it is narrow again.
+  // Presented again, it is narrow again, and the drawing loaded anyhow is
+  // let go, so its address answers nothing after.
   await present(page);
   await expect(said).toHaveCount(0);
   await drawnNarrow(page);
+  const forgotten = () =>
+    page.evaluate(() => (window as unknown as { __forgottenDrawings?: string[] }).__forgottenDrawings ?? []);
+  await expect.poll(forgotten).toContainEqual(expect.stringMatching(/\/mockups\/site\/$/));
 });
 
 test("offers no Load anyhow when the core would load nothing on the list", async ({ page }) => {

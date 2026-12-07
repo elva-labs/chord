@@ -27,7 +27,12 @@
 //! said may be loaded anyhow when the user asked, and only those are read so, each checked again by the core
 //! as it is read. The frame a drawing like that is drawn in may run the
 //! script files among them, at their addresses under its token, and no
-//! other. Nothing of it outlives the drawing.
+//! other.
+//!
+//! The window lets a drawing go when it draws the page again or the page
+//! is no longer shown, and its token then answers nothing, so nothing a
+//! drawing was allowed outlives it. Past [`DRAWINGS_KEPT`] drawings the
+//! oldest goes as well.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
@@ -93,6 +98,11 @@ const FRAMES: &str = "frame";
 /// with `GONE`.
 const FRAME_BYTES: usize = 64 * 1024 * 1024;
 const FRAMES_KEPT: usize = 256;
+
+/// How many drawings are kept at once; past that the oldest goes, and
+/// its token answers nothing. The window lets each go once it is no longer
+/// shown, so only drawings still on screen are kept in the ordinary way.
+const DRAWINGS_KEPT: usize = 1024;
 
 /// How many of one drawing's files are read at once. The rest wait their
 /// turn, so a page that asks for files over and over holds no more than
@@ -273,10 +283,35 @@ impl Frames {
     }
 }
 
+/// The drawings of pages by token, and the order they were given in.
+#[derive(Default)]
+struct Drawings {
+    by_token: HashMap<String, Arc<Drawing>>,
+    given: VecDeque<String>,
+}
+
+impl Drawings {
+    fn keep(&mut self, token: String, drawing: Drawing, at_most: usize) {
+        self.by_token.insert(token.clone(), Arc::new(drawing));
+        self.given.push_back(token);
+        while self.given.len() > at_most {
+            if let Some(gone) = self.given.pop_front() {
+                self.by_token.remove(&gone);
+            }
+        }
+    }
+
+    fn forget(&mut self, token: &str) {
+        if self.by_token.remove(token).is_some() {
+            self.given.retain(|kept| kept != token);
+        }
+    }
+}
+
 /// The drawings of pages, and the documents of frames, by token.
 #[derive(Default)]
 pub struct Pages {
-    known: Mutex<HashMap<String, Arc<Drawing>>>,
+    known: Mutex<Drawings>,
     frames: Mutex<Frames>,
 }
 
@@ -298,12 +333,27 @@ impl Pages {
         self.known
             .lock()
             .expect("pages lock")
-            .insert(token.clone(), Arc::new(drawing));
+            .keep(token.clone(), drawing, DRAWINGS_KEPT);
         token
     }
 
     fn drawing(&self, token: &str) -> Option<Arc<Drawing>> {
-        self.known.lock().expect("pages lock").get(token).cloned()
+        self.known
+            .lock()
+            .expect("pages lock")
+            .by_token
+            .get(token)
+            .cloned()
+    }
+
+    /// Lets the drawing at a base address given for it go.
+    fn forget_drawing(&self, base: &str) {
+        if let Some(token) = base
+            .strip_prefix(&root())
+            .and_then(|rest| rest.split('/').next())
+        {
+            self.known.lock().expect("pages lock").forget(token);
+        }
     }
 
     /// A token for a frame's document, which may run the script files of
@@ -473,6 +523,14 @@ pub async fn page_frame(
     drawing: Option<String>,
 ) -> Result<String, String> {
     Ok(frame_address(&pages.frame(html, drawing.as_deref())))
+}
+
+/// Lets a drawing of a page go once it is no longer shown: its base
+/// address then answers nothing.
+#[tauri::command]
+pub async fn forget_page_files(pages: State<'_, Arc<Pages>>, base: String) -> Result<(), String> {
+    pages.forget_drawing(&base);
+    Ok(())
 }
 
 /// Lets a frame's document go once its frame is gone.
@@ -751,6 +809,26 @@ mod tests {
         assert_eq!(page(&again).as_deref(), Some("/p/site/page.html"));
         assert_eq!(page("up.png"), None);
         assert!(base(&first).ends_with(&format!("/{first}/")));
+
+        // A drawing let go answers nothing, whichever base it was given.
+        let site = allowed(&["site"], &["../x.css"]);
+        let anyhow = pages.give_anyhow("/p/site/page.html", site.clone());
+        pages.forget_drawing(&anyhow_base(&site, &anyhow));
+        pages.forget_drawing(&base(&first));
+        pages.forget_drawing("chord-page://elsewhere/");
+        assert_eq!(page(&anyhow), None);
+        assert_eq!(page(&first), None);
+        assert_eq!(page(&again).as_deref(), Some("/p/site/page.html"));
+
+        // Past those kept, the oldest goes.
+        let mut drawings = Drawings::default();
+        for token in ["a", "b", "c"] {
+            drawings.keep(token.into(), Drawing::new("/p", 1, 1), 2);
+        }
+        assert!(!drawings.by_token.contains_key("a"));
+        assert!(drawings.by_token.contains_key("b") && drawings.by_token.contains_key("c"));
+        drawings.forget("b");
+        assert_eq!(drawings.given, ["c"]);
     }
 
     #[test]

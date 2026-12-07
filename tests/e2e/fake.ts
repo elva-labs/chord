@@ -2278,6 +2278,11 @@ export async function installFakeCore(
           return `http://chord-page.localhost/frame/${id}`;
         },
         forgetPageFrame: async () => {},
+        // Each drawing let go, by its base, in `__forgottenDrawings`.
+        forgetPageFiles: async (base: string) => {
+          const w = window as unknown as { __forgottenDrawings?: string[] };
+          (w.__forgottenDrawings ??= []).push(base);
+        },
         // Why a page may not load a file, from `__pageRefusals` by the path
         // the page gave; any other is there.
         checkPageFile: async (_page: string, file: string) => {
