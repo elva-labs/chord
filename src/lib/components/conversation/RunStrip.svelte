@@ -28,7 +28,8 @@
    * is not running. Opened, the team's flow top to
    * bottom with who stands on each step: the plan, which opens to its
    * text, each approval as it stands, which opens to the record behind it,
-   * the builder and the hand over. An approval the lead kept for a later
+   * the builder and the hand over, with the lead's line of what it handed
+   * over once it recorded the hand-over. An approval the lead kept for a later
    * change stands apart from one given on the change, with the lead's
    * reason on its row, naming the folder where it is judged in several, and
    * in its record. An approval that holds is waived from its row, saying
@@ -581,7 +582,7 @@
             {/if}
           {/each}
         </span>
-        <span class="now" title={`${said.who} ${said.what}`.trim()} data-testid="gate-line-why">{#if said.who !== ""}<b>{said.who}</b>{" "}{/if}{said.what}</span>
+        <span class="now" title={step === "done" && run.handedOver ? `${said.what}: ${run.handedOver.line}` : `${said.who} ${said.what}`.trim()} data-testid="gate-line-why">{#if said.who !== ""}<b>{said.who}</b>{" "}{/if}{said.what}</span>
       </button>
       {#if limit !== null && !open}
         <button type="button" class="wv shown" onclick={(event) => void askWhy(limit!.gate.id, event, true)} data-testid="run-waive">Waive</button>
@@ -633,8 +634,9 @@
         <li class="fr" class:todo={step !== null && step !== "done" && mark("handOver") === "todo"} aria-current={step === "handOver" ? "step" : undefined} data-testid="run-step-hand-over">
           {@render node(step === "done" ? "done" : mark("handOver"))}
           <span class="k">{STEP_NAMES.hand}{@render stateSaid(step === "done" ? "done" : mark("handOver"))}</span>
-          <span class="w"></span>
+          <span class="w">{#if run.handedOver}<b>Lead</b><span>{at(run.handedOver.at)}</span>{/if}</span>
           <span class="e"></span>
+          {#if run.handedOver}<span class="gsub wraps" title={run.handedOver.line} data-testid="run-hand-over-line">Handed over: {run.handedOver.line}</span>{/if}
         </li>
       </ol>
     {/if}
@@ -1193,6 +1195,17 @@
     font-size: var(--conv-meta);
     line-height: 1.4;
     color: var(--ink-3);
+  }
+
+  /* The hand-over's line is the record's whole content, so it wraps to
+     two lines before it is cut. */
+  .gsub.wraps {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    white-space: normal;
+    overflow-wrap: anywhere;
   }
 
   .place {

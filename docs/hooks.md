@@ -198,7 +198,7 @@ a line of its own, `tools.notify.approval_mode = "approve"`:
 - `settings`, which reads Chord's settings;
 - `settings_change`, `theme_save` and `styles_write`, for which the window
   shows the change and asks the user every time before making it.
-- `plan`, `gate_add`, `keep`, `verdict` and `gates`, which write and read
+- `plan`, `gate_add`, `keep`, `hand_over`, `verdict` and `gates`, which write and read
   the [team's run](teams.md#the-runs-tools) the caller is in, listed only
   to the run's sessions.
 

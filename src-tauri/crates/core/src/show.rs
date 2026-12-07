@@ -290,6 +290,7 @@ pub const CONTAINED_TOOLS: &[&str] = &[
     "plan",
     "gate_add",
     "keep",
+    "hand_over",
     "verdict",
     "gates",
 ];

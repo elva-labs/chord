@@ -317,11 +317,12 @@ pub const RUN_UNASKED: &[&str] = &[
     "theme_save",
     "styles_write",
     // Write and read the team's run the caller is in: its plan, its gates,
-    // the verdicts on them and the lead's keeps of those, in the
-    // workbench's store, listed only to the run's lead and members.
+    // the verdicts on them, the lead's keeps of those and its hand-over,
+    // in the workbench's store, listed only to the run's lead and members.
     "plan",
     "gate_add",
     "keep",
+    "hand_over",
     "verdict",
     "gates",
 ];
@@ -553,7 +554,7 @@ fn switched_off(
         "note" | "notes" if !settings.notes_on => {
             Some("Notes are switched off in Chord's settings, so none are kept or read.")
         }
-        "plan" | "gate_add" | "keep" | "verdict" | "gates" if !settings.agents_on => {
+        "plan" | "gate_add" | "keep" | "hand_over" | "verdict" | "gates" if !settings.agents_on => {
             Some("Agents and teams are switched off in Chord's settings, so no run holds or reads gates until they are on again.")
         }
         "start" if !settings.agents_on && named_agent() => {
@@ -1446,13 +1447,17 @@ fn call(
         "plan" => plan_call(home, session, &arguments),
         "gate_add" => gate_add_call(registry, home, session, &arguments),
         "keep" => keep_call(registry, home, session, &arguments),
+        "hand_over" => hand_over_call(registry, home, session, &arguments),
         "verdict" => verdict_call(registry, home, session, &arguments),
         "gates" => gates_call(home, session),
         "start" | "send" => match start_held_in_run(registry, home, session, &arguments)? {
             Some(held) => Err(held),
             None => match start_outside_run(registry, home, session, name, &arguments)? {
                 Some(outside) => Err(outside),
-                None => conduct_call(home, cwd, session, name, &arguments, waits, cancelled),
+                None => {
+                    took_back_on_work(registry, home, session, name, &arguments);
+                    conduct_call(home, cwd, session, name, &arguments, waits, cancelled)
+                }
             },
         },
         _ if CONDUCT_TOOLS.contains(&name) => {
@@ -2338,7 +2343,7 @@ pub fn describe_selection(selection: Option<&crate::selection::Selection>, cwd: 
 }
 
 /// The tools of the team's run a session is in, by name.
-pub const RUN_TOOLS: &[&str] = &["plan", "gate_add", "keep", "verdict", "gates"];
+pub const RUN_TOOLS: &[&str] = &["plan", "gate_add", "keep", "hand_over", "verdict", "gates"];
 
 /// Every tool of a team's run, as its lead or members see them.
 pub fn run_tools() -> Vec<Value> {
@@ -2346,14 +2351,15 @@ pub fn run_tools() -> Vec<Value> {
         plan_tool(),
         gate_add_tool(),
         keep_tool(),
+        hand_over_tool(),
         verdict_tool(),
         gates_tool(),
     ]
 }
 
 /// The tools of the team's run the session is in: the lead writes the
-/// plan, adds gates and keeps approvals, a member whose agent approves a
-/// gate gives verdicts, and each reads the gates. None for a session in no
+/// plan, adds gates, keeps approvals and records the hand-over, a member
+/// whose agent approves a gate gives verdicts, and each reads the gates. None for a session in no
 /// run, or a store that cannot be read.
 fn run_tools_for(home: &Path, session: Option<&str>) -> Vec<Value> {
     let Some(token) = session else {
@@ -2364,7 +2370,7 @@ fn run_tools_for(home: &Path, session: Option<&str>) -> Vec<Value> {
     };
     let mut listed = Vec::new();
     if state.run.lead == token {
-        listed.extend([plan_tool(), gate_add_tool(), keep_tool()]);
+        listed.extend([plan_tool(), gate_add_tool(), keep_tool(), hand_over_tool()]);
     } else {
         let member = crate::run::Runs::existing(home)
             .ok()
@@ -2428,6 +2434,20 @@ pub fn keep_tool() -> Value {
                 "folder": { "type": "string", "description": "The folder whose change it is kept for, when the approval is out of date in more than one." }
             },
             "required": ["gate", "change", "reason"]
+        }
+    })
+}
+
+pub fn hand_over_tool() -> Value {
+    json!({
+        "name": "hand_over",
+        "description": format!("Records that you hand the work of the team's run you lead over to the user, with one line of what you hand over, such as the pull request opened. Call it as you report the work done, not when you stop to ask. The window then shows the run as handed over, with your line, while the plan and the change stay as they are and no gate is open; a new plan, a change, or a session started or sent work that changes files takes it back. Refused while a gate holds the hand-over; a gate that waits for the user holds it. The line is at most {} characters.", crate::run::HAND_OVER_MOST),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "line": { "type": "string", "description": "What you hand over, in one line the user sees beside the run." }
+            },
+            "required": ["line"]
         }
     })
 }
@@ -2588,6 +2608,41 @@ fn strings_of(arguments: &Value, key: &str) -> Result<Option<Vec<String>>, Strin
     }
 }
 
+/// Takes back the hand-over of the caller's run as it sends more work to
+/// a member that changes files, starts one again, or starts a new session
+/// of an agent that changes files, and tells the window. A store that
+/// cannot be read leaves it as it is.
+fn took_back_on_work(
+    registry: &crate::adapter::Registry,
+    home: &Path,
+    session: Option<&str>,
+    name: &str,
+    arguments: &Value,
+) {
+    let Some(caller) = session else {
+        return;
+    };
+    let took = match (name, arguments.get("session").and_then(Value::as_str)) {
+        (_, Some(to)) => crate::run::sent_work(home, caller, to),
+        ("start", None) => {
+            let agent = arguments.get("agent").and_then(Value::as_str);
+            let reads_only = agent.is_some_and(|agent| {
+                own_agents(registry, home)
+                    .is_ok_and(|own| crate::agents::reads_only(&own, agent) == Some(true))
+            });
+            if reads_only {
+                Ok(false)
+            } else {
+                crate::run::started_work(home, caller)
+            }
+        }
+        _ => Ok(false),
+    };
+    if took == Ok(true) {
+        run_changed(home, caller);
+    }
+}
+
 /// Tells the window the run of the session a token names changed, so it
 /// reads it again. Where that cannot be written, the window reads the run
 /// as it stands the next time it looks.
@@ -2667,6 +2722,22 @@ fn keep_call(
         kept.gate,
         kept.folder.display(),
         gates_of(home, lead)?
+    )))
+}
+
+fn hand_over_call(
+    registry: &crate::adapter::Registry,
+    home: &Path,
+    session: Option<&str>,
+    arguments: &Value,
+) -> Result<Value, String> {
+    let lead = session.ok_or(crate::run::ONLY_THE_LEAD)?;
+    let line = arguments.get("line").and_then(Value::as_str).unwrap_or("");
+    let handed = crate::run::hand_over(registry, home, lead, line)?;
+    run_changed(home, lead);
+    Ok(said(format!(
+        "Recorded the hand-over: {}\n\nThe run shows as handed over while the work stays as it is.",
+        handed.line
     )))
 }
 
@@ -2921,6 +2992,10 @@ fn since_approved(
 /// the paths it names.
 fn run_text(state: &crate::run::State) -> String {
     let mut text = gates_text(state);
+    text.push_str(&match &state.handed_over {
+        Some(handed) => format!("\n\nThe run stands handed over: {}", handed.line),
+        None => "\n\nThe run is not handed over.".into(),
+    });
     if let Some(plan) = &state.plan {
         text.push_str(&format!(
             "\n\nThe plan, version {}:\n\n{}",
@@ -3649,7 +3724,14 @@ mod tests {
             .unwrap()
             .contains("with its conversation, and the prompt is what it goes on with"));
         for name in [
-            "note", "notes", "plan", "gate_add", "keep", "verdict", "gates",
+            "note",
+            "notes",
+            "plan",
+            "gate_add",
+            "keep",
+            "hand_over",
+            "verdict",
+            "gates",
         ] {
             assert!(
                 test_switched_off(&home, name, &json!({})).is_some(),
@@ -5251,7 +5333,7 @@ mod tests {
         };
         assert_eq!(
             run_tools_of(Some("lead")),
-            ["plan", "gate_add", "keep", "gates"]
+            ["plan", "gate_add", "keep", "hand_over", "gates"]
         );
         assert_eq!(run_tools_of(Some("sec")), ["verdict", "gates"]);
         assert_eq!(
@@ -5543,6 +5625,84 @@ mod tests {
             })
             .collect();
         assert_eq!(told, ["lead", "lead", "lead"]);
+    }
+
+    #[test]
+    fn the_lead_records_the_hand_over_once_no_gate_holds_and_the_window_is_told() {
+        let (home, folder) = in_a_run("run-hand-over");
+        std::fs::write(folder.join("more.txt"), "more\n").unwrap();
+        let held = called(&home, "lead", "hand_over", json!({ "line": "PR #3" }));
+        assert_eq!(held["isError"], true);
+        assert!(
+            text_of(&held).starts_with("Handing over is held: "),
+            "{held}"
+        );
+        let member = called(&home, "dev", "hand_over", json!({ "line": "Mine." }));
+        assert!(text_of(&member).starts_with("Only the lead"), "{member}");
+
+        let now = crate::run::state(&home, "lead").unwrap().unwrap();
+        for gate in &now.gates {
+            crate::run::waive(&home, "lead", gate.gate.id, "Waived.", &now.seen()).unwrap();
+        }
+        let handed = called(
+            &home,
+            "lead",
+            "hand_over",
+            json!({ "line": "PR #3 opened" }),
+        );
+        assert_ne!(handed["isError"], true, "{handed}");
+        assert!(text_of(&handed).starts_with("Recorded the hand-over: PR #3 opened"));
+        let state = crate::run::state(&home, "lead").unwrap().unwrap();
+        assert_eq!(
+            state.handed_over.map(|h| h.line).as_deref(),
+            Some("PR #3 opened")
+        );
+        let gates = called(&home, "lead", "gates", json!({}));
+        assert!(
+            text_of(&gates).contains("The run stands handed over: PR #3 opened"),
+            "{gates}"
+        );
+
+        let log = std::fs::read_to_string(show::requests_path(&home)).unwrap();
+        let told = log
+            .lines()
+            .filter_map(show::classify)
+            .filter(|request| matches!(request, Request::Run(_)))
+            .count();
+        assert_eq!(told, 1, "only the recorded hand-over told the window");
+
+        // A start or a send of a session that only reads leaves it; one of
+        // an agent or a member that changes files takes it back.
+        let registry = crate::adapter::test_registry();
+        let handed = || {
+            crate::run::state(&home, "lead")
+                .unwrap()
+                .unwrap()
+                .handed_over
+                .is_some()
+        };
+        let start = |arguments: Value| {
+            took_back_on_work(registry, &home, Some("lead"), "start", &arguments)
+        };
+        start(json!({ "agent": "Security reviewer" }));
+        start(json!({ "session": "sec-12345678" }));
+        took_back_on_work(
+            registry,
+            &home,
+            Some("lead"),
+            "send",
+            &json!({ "session": "sec-12345678" }),
+        );
+        assert!(handed(), "a reader started or sent work leaves it");
+        start(json!({ "agent": "Developer" }));
+        assert!(!handed(), "a new builder takes it back");
+        let log = std::fs::read_to_string(show::requests_path(&home)).unwrap();
+        let told = log
+            .lines()
+            .filter_map(show::classify)
+            .filter(|request| matches!(request, Request::Run(_)))
+            .count();
+        assert_eq!(told, 2, "taking it back told the window");
     }
 
     #[test]

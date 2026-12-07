@@ -9,7 +9,7 @@
   },
   "conversation, run lead": {
     "instructions": 3820,
-    "tools": 37576
+    "tools": 38331
   },
   "conversation, run member": {
     "instructions": 3015,

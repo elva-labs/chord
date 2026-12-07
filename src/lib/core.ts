@@ -2074,6 +2074,13 @@ export interface RunSeen {
   changes: { folder: string; change: string | null; base: string | null }[];
 }
 
+/** The lead's record that it handed the work over, with what it handed
+    over in one line. */
+export interface RunHandOver {
+  line: string;
+  at: number;
+}
+
 /** The lead's keep of an approval that went out of date in one place, for
     the change there as it was kept. */
 export interface RunKeep {
@@ -2158,6 +2165,9 @@ export interface RunState {
   gates: RunGateState[];
   /** Missing from a machine whose Chord does not say. */
   members?: RunMember[];
+  /** The lead's hand-over, while the work is what it handed over and no
+      gate is open; missing from a machine whose Chord does not say. */
+  handedOver?: RunHandOver | null;
   /** The run in one line: gates passed of how many, and while one holds,
       why. */
   line: string;

@@ -125,6 +125,7 @@ tools.styles_write.approval_mode = "approve"
 tools.plan.approval_mode = "approve"
 tools.gate_add.approval_mode = "approve"
 tools.keep.approval_mode = "approve"
+tools.hand_over.approval_mode = "approve"
 tools.verdict.approval_mode = "approve"
 tools.gates.approval_mode = "approve"
 == ~/.claude.json

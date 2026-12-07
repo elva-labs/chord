@@ -35,7 +35,14 @@ interface Gate {
 async function tell(
   page: Page,
   lead: string,
-  state: { plan?: boolean; changed?: boolean; merged?: boolean; gates: Gate[]; members?: { token: string; agent: string }[] },
+  state: {
+    plan?: boolean;
+    changed?: boolean;
+    merged?: boolean;
+    gates: Gate[];
+    members?: { token: string; agent: string }[];
+    handedOver?: { line: string; at: number } | null;
+  },
 ) {
   await page.evaluate(
     ([lead, state, team]) => {
@@ -72,6 +79,7 @@ async function tell(
           folders: [],
         })),
         members: state.members ?? [],
+        handedOver: state.handedOver ?? null,
         line: "",
         buildingHeld: null,
         handingOverHeld: null,
@@ -171,6 +179,40 @@ test("the strip and the lead's row name the step as the run moves", async ({ pag
   await expect(strip).toHaveAttribute("data-step", "done");
 });
 
+test("a lead's hand-over makes the run done before its work is merged, with its line", async ({ page }) => {
+  const own = await lead(page);
+  const strip = page.getByTestId("gate-line");
+  const row = page.getByTestId("session-step");
+  const gates = [{ ...plan, standing: "approved" }, { ...change, standing: "approved" }];
+
+  await tell(page, own, { plan: true, changed: true, gates });
+  await expect(strip).toHaveAttribute("data-step", "handOver");
+  await expect(row).toHaveText("Hand over");
+
+  const line = "Opened pull request #12 with the refresh tokens";
+  await tell(page, own, { plan: true, changed: true, gates, handedOver: { line, at: 1_790_000_100 } });
+  await expect(strip).toHaveAttribute("data-step", "done");
+  await expect(page.getByTestId("gate-line-why")).toHaveText("Done · handed over");
+  await expect(page.getByTestId("gate-line-why")).toHaveAttribute("title", `Done · handed over: ${line}`);
+  await expect(row).toHaveText("Done · handed over");
+  await expect(page.getByTestId("run-track").getByText("Hand over")).toBeVisible();
+
+  await page.getByTestId("gate-line-toggle").click();
+  const said = page.getByTestId("run-hand-over-line");
+  await expect(said).toBeVisible();
+  await expect(said).toHaveText(`Handed over: ${line}`);
+  const step = await page.getByTestId("run-step-hand-over").boundingBox();
+  const box = await said.boundingBox();
+  expect(box!.y).toBeGreaterThanOrEqual(step!.y);
+  expect(box!.y + box!.height).toBeLessThanOrEqual(step!.y + step!.height + 1);
+
+  // The core drops the hand-over once the work moves on.
+  await tell(page, own, { plan: true, changed: true, gates: [gates[0], change] });
+  await expect(strip).toHaveAttribute("data-step", "changeGates");
+  await expect(said).toBeHidden();
+  await expect(row).toHaveText("Build · 0 of 1");
+});
+
 test("a narrow column keeps the sentence whole, and Hand over when done", async ({ page }) => {
   const own = await lead(page);
   const why = page.getByTestId("gate-line-why");
@@ -218,6 +260,31 @@ test("a lead that is not running leaves the steps without a state", async ({ pag
   await expect(strip.getByTestId("gate-rows")).not.toContainText("not yet");
   await strip.evaluate((node) => ((node as HTMLElement).style.maxWidth = "420px"));
   await expect(strip.getByTestId("run-track").getByText("Hand over")).toBeHidden();
+
+  // A recorded hand-over needs no live lead to be true, so it is marked.
+  const line = "Opened pull request #12 with the refresh tokens, rotated on every refresh";
+  await tell(page, own, {
+    plan: true,
+    changed: true,
+    gates: [{ ...plan, standing: "approved" }, { ...change, standing: "approved" }],
+    members: [{ token: member, agent: "Security reviewer" }],
+    handedOver: { line, at: 1_790_000_100 },
+  });
+  await page.evaluate(
+    ([own, member]) => {
+      const w = window as unknown as { __runs: Record<string, unknown>; __runChanged: (changed: { lead: string }) => void };
+      w.__runs[member] = w.__runs[own];
+      w.__runChanged({ lead: own });
+    },
+    [own, member] as const,
+  );
+  await expect(strip).toHaveAttribute("data-step", "done");
+  await expect(page.getByTestId("session-step")).toHaveText("Done · handed over");
+  // In a narrow column the line wraps to a second line before it is cut.
+  const said = strip.getByTestId("run-hand-over-line");
+  await expect(said).toHaveText(`Handed over: ${line}`);
+  const lines = await said.evaluate((node) => node.clientHeight / parseFloat(getComputedStyle(node).lineHeight));
+  expect(Math.round(lines)).toBe(2);
 });
 
 for (const look of ["modern", "terminal"]) {

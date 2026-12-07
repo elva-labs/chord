@@ -99,6 +99,20 @@ describe("stepOf", () => {
     expect(stepOf(run({ plan, gates, places: [place(["a.ts"], true)] }), at("lead"))).toBe("done");
   });
 
+  it("is done once the lead recorded the hand-over, unless the builder works again", () => {
+    const gates = [...passed, approved(3, "Reviewer", "change")];
+    const handedOver = { line: "Opened PR #12", at: 5 };
+    const now = run({ plan, gates, places: [place(["a.ts"])], handedOver });
+    expect(stepOf(now, at("lead"))).toBe("done");
+    expect(stepOf(now, at())).toBe("done");
+    expect(saying(now, "done", at())).toEqual({ who: "", what: "Done · handed over" });
+    expect(rowStep(now, "done")).toEqual({ name: "Done · handed over", approvals: null });
+    expect(stepOf(now, at("Developer"))).toBe("build");
+    const reopened = run({ plan, gates: [...passed, gate(3, "Reviewer", "change")], places: [place(["a.ts"])], handedOver });
+    expect(stepOf(reopened, at())).toBe("changeGates");
+    expect(stepOf(run({ plan, gates, places: [place([])], handedOver }), at())).toBe("done");
+  });
+
   it("hands over while an approver finishes its turn after the last approval", () => {
     const now = run({ plan, gates: [...passed, approved(3, "Reviewer", "change")], places: [place(["a.ts"])] });
     expect(stepOf(now, at("Reviewer"))).toBe("handOver");

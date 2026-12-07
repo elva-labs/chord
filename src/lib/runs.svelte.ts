@@ -195,8 +195,11 @@ export function workingOf(state: RunState): Working {
 }
 
 /** The step a run is on, or null where its lead is not running, which
-    leaves nothing to say of where it stands. */
+    leaves nothing to say of where it stands, except a hand-over the lead
+    recorded that stands: that needs no live lead to be true. */
 export function stepNow(state: RunState): Step | null {
   const lead = byToken(state.run.lead);
-  return lead !== null && isLive(lead) ? stepOf(state, workingOf(state)) : null;
+  const step = stepOf(state, workingOf(state));
+  if (lead !== null && isLive(lead)) return step;
+  return state.handedOver != null && step === "done" ? step : null;
 }
