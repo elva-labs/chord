@@ -215,7 +215,7 @@
     {@html loaded.html}
   </div>
 {:else if "page" in loaded}
-  <MediaPage html={loaded.page} title={alt} page={loaded.from ?? path} {again} />
+  <MediaPage html={loaded.page} title={alt} page={loaded.from ?? path} {again} {root} />
 {:else if "diagram" in loaded}
   {#if drawn === null}
     <p class="empty">Drawing…</p>

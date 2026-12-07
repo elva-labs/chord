@@ -1,13 +1,18 @@
 <script lang="ts">
-  import { core } from "$lib/core";
+  import { core, type AnyhowFile } from "$lib/core";
   import { putAway } from "$lib/popover";
   import {
     addressOf,
+    anyhowOf,
+    anyhowWhy,
     fileOf,
+    loadableAnyhow,
+    mayLoadAnyhow,
     openedKind,
     outerDocument,
     plainWhy,
     serveFrame,
+    type Anyhow,
     type Opened,
   } from "$lib/pageFrame";
 
@@ -22,6 +27,15 @@
    * picture, a film or a sound in its folder opens it over the window when
    * the user clicked it. The frame takes the page's height, which the page
    * reports.
+   *
+   * When something on the list is a file the page names above its folder
+   * or a script file, and the core says it could be loaded, Load anyhow is
+   * offered with the list. It draws the page again, under a base the app
+   * gives for that drawing alone, with those files allowed (see
+   * `pageFrame`), and says under the page that it was loaded so. Nothing
+   * of it is kept: presenting the page again, or a change to it, draws it
+   * narrow again. What the click still cannot load stays on the list with
+   * the core's reason.
    */
 
   interface Props {
@@ -33,9 +47,12 @@
         under a fresh base, whether or not its HTML changed, so nothing the
         webview kept of the last drawing stands in for a file made again. */
     again?: string;
+    /** The Chord project the page was presented in, on the same machine:
+        files above the page's folder load anyhow only inside its project. */
+    root?: string | null;
   }
 
-  let { html, title, page, again = "" }: Props = $props();
+  let { html, title, page, again = "", root = null }: Props = $props();
 
   /** How many misses a drawing of the page is answered for; past that
       they are counted. */
@@ -55,7 +72,19 @@
       for it, "" when it gave none and the page loads nothing from its
       folder. A drawing has a base of its own, so what the webview keeps of
       one never stands in for a file changed since. */
-  let drawing = $state<{ html: string; base: string } | null>(null);
+  let drawing = $state<{
+    html: string;
+    base: string;
+    /** Set when the user asked to load the drawing anyhow: what it may
+        run, and why each file the click could not load was refused, by its
+        address. */
+    anyhow: { allowed: Anyhow; refused: Map<string, string> } | null;
+  } | null>(null);
+  /** What the core says the narrow drawing could load anyhow, once asked;
+      null before. */
+  let couldLoad = $state<AnyhowFile[] | null>(null);
+  /** Whether the drawing loaded anyhow is being asked for. */
+  let loadingAnyhow = $state(false);
   let missed = $state<Missed[]>([]);
   let uncounted = $state(0);
   /** The addresses this drawing has asked about or listed. */
@@ -79,10 +108,10 @@
       .pageFilesBase(shown)
       .then(
         (given) => {
-          if (current) drawing = { html: markup, base: given };
+          if (current) drawing = { html: markup, base: given, anyhow: null };
         },
         () => {
-          if (current) drawing = { html: markup, base: "" };
+          if (current) drawing = { html: markup, base: "", anyhow: null };
         },
       );
     return () => {
@@ -91,7 +120,10 @@
   });
 
   let own = $derived(drawing === null || drawing.base === "" ? null : drawing.base);
-  let outer = $derived(drawing === null ? null : outerDocument(drawing.html, own, title));
+  let anyhow = $derived(drawing?.anyhow ?? null);
+  let outer = $derived(
+    drawing === null ? null : outerDocument(drawing.html, own, title, anyhow?.allowed ?? null),
+  );
   /** Where the frame loads the drawing from. */
   let address = $state<string | null>(null);
   /** Whether the app could not serve the page to its frame. */
@@ -105,6 +137,7 @@
       drawn,
       (given) => (address = given),
       () => (unserved = true),
+      own ?? undefined,
     );
   });
 
@@ -114,7 +147,55 @@
     missed = [];
     uncounted = 0;
     asked = new Set();
+    couldLoad = null;
   });
+
+  // Once the narrow drawing lists a file it could load anyhow, the core is
+  // asked, once for the drawing, which of what the page names could be.
+  $effect(() => {
+    if (own === null || anyhow !== null || couldLoad !== null) return;
+    const base = own;
+    if (!missed.some((one) => mayLoadAnyhow(one.url, base))) return;
+    const drawn = outer;
+    couldLoad = [];
+    core()
+      .pageAnyhow(page, root)
+      .then(
+        (found) => {
+          if (drawn === outer) couldLoad = found.files;
+        },
+        () => {},
+      );
+  });
+
+  /** What on the list the page could load anyhow. */
+  let loadable = $derived(
+    own === null || anyhow !== null || couldLoad === null
+      ? []
+      : loadableAnyhow(
+          couldLoad,
+          missed.map((one) => one.url),
+          own,
+        ),
+  );
+
+  /** Draws the page again with what the core allows loaded anyhow, for
+      this drawing alone. */
+  async function loadAnyhow() {
+    const now = drawing;
+    if (now === null || loadingAnyhow) return;
+    loadingAnyhow = true;
+    try {
+      const given = await core().pageFilesAnyhow(page, root);
+      if (drawing !== now) return;
+      const { anyhow: allowed, refused } = anyhowOf(given.base, given.files);
+      drawing = { html: now.html, base: given.base, anyhow: { allowed, refused } };
+    } catch {
+      // The narrow drawing stays, and the list with it.
+    } finally {
+      loadingAnyhow = false;
+    }
+  }
 
   /** The page's own window, inside the frame that holds it. */
   function inner(): Window | null {
@@ -132,7 +213,7 @@
       Why a file in the folder did not load is for the user alone, since a
       script in the page can ask about any name it likes. */
   async function tell(url: string, how: string) {
-    const name = addressOf(url, own);
+    const name = addressOf(url, own, anyhow?.allowed.top ?? null);
     if (name === null || asked.has(url)) return;
     if (asked.size >= ANSWERED) {
       uncounted += 1;
@@ -140,7 +221,9 @@
     }
     asked.add(url);
     const drawn = outer;
-    const plain = plainWhy(url, how, own);
+    const loadedAnyhow =
+      anyhow !== null && own !== null ? anyhowWhy(url, how, own, anyhow.refused) : null;
+    const plain = loadedAnyhow ?? plainWhy(url, how, own);
     inner()?.postMessage({ workbenchWhy: { url, name, why: plain ?? "did not load" } }, "*");
     let why = plain ?? "is outside the page's folder";
     if (plain === null && own !== null) {
@@ -262,9 +345,29 @@
   ></iframe>
 {/if}
 
+{#if anyhow !== null}
+  <p class="anyhow" data-testid="media-page-anyhow">
+    Loaded anyhow: the files it names above its folder, and its scripts, for this presentation
+  </p>
+{/if}
+
 {#if missed.length > 0}
   <div class="missed" data-testid="media-page-missed">
-    <h4>Not loaded</h4>
+    <div class="head">
+      <h4>Not loaded</h4>
+      {#if loadable.length > 0}
+        <button
+          type="button"
+          class="load"
+          disabled={loadingAnyhow}
+          title="Draw the page again with {loadable.length === 1
+            ? 'this file'
+            : `these ${loadable.length} files`} loaded, for this presentation only"
+          onclick={loadAnyhow}
+          data-testid="media-page-load-anyhow">Load anyhow</button
+        >
+      {/if}
+    </div>
     <ul>
       {#each missed.slice(0, LISTED) as one (`${one.name} ${one.why}`)}
         <li><code>{one.name}</code> {one.why}</li>
@@ -318,8 +421,40 @@
     color: var(--ink-2);
   }
 
-  .missed h4 {
+  .anyhow {
+    margin: 0;
+    font-size: 11.5px;
+    color: var(--ink-3);
+  }
+
+  .missed .head {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
     margin: 0 0 2px;
+  }
+
+  .load {
+    font-family: var(--chrome);
+    font-size: var(--btn-size);
+    font-weight: var(--btn-weight);
+    letter-spacing: var(--label-track-tight);
+    text-transform: var(--label-case);
+    padding: 2px 8px;
+    border: 1px solid var(--rule);
+    border-radius: var(--radius);
+    background: none;
+    color: var(--ink-3);
+    cursor: pointer;
+  }
+
+  .load:hover:not(:disabled) {
+    color: var(--accent);
+    border-color: var(--accent);
+  }
+
+  .missed h4 {
+    margin: 0;
     font-family: var(--chrome);
     font-size: 10.5px;
     letter-spacing: var(--label-track-tight);

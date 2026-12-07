@@ -266,7 +266,7 @@ fn keep_page_files(page: &Path, html: &[u8], slot: &Path, user_home: Option<&Pat
 }
 
 /// The values of the attributes by which a tag names a file.
-fn attribute_names(html: &str) -> Vec<String> {
+pub(crate) fn attribute_names(html: &str) -> Vec<String> {
     let mut names = Vec::new();
     for tag in html.split('<').skip(1) {
         if !tag.starts_with(|c: char| c.is_ascii_alphabetic()) {
@@ -320,7 +320,7 @@ fn attribute_names(html: &str) -> Vec<String> {
 }
 
 /// The files CSS names, in `url()` and `@import`.
-fn css_names(css: &str) -> Vec<String> {
+pub(crate) fn css_names(css: &str) -> Vec<String> {
     let mut names = Vec::new();
     for after in css.split("url(").skip(1) {
         let after = after.trim_start();
@@ -365,7 +365,7 @@ fn relative(at: &str, name: &str) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join("/"))
 }
 
-fn percent_decoded(name: &str) -> Option<String> {
+pub(crate) fn percent_decoded(name: &str) -> Option<String> {
     let bytes = name.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;

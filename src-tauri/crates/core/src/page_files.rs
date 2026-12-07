@@ -20,7 +20,30 @@
 //!   reach of a page left there;
 //! - a whole read is at most [`PAGE_FILE_CAP`]; a ranged one, which is how
 //!   audio and video are read, at most [`PAGE_FILE_CHUNK`] at a time.
+//!
+//! When the user asks for it with "Load anyhow", one drawing of the page
+//! may also load two more kinds of file, and only those the page's own
+//! HTML names by a relative path: a file above the page's folder, and a
+//! script file (`.js`, `.mjs`) in it or above it. Each is checked on every
+//! read, where the files are, after `..` and symlinks resolve:
+//!
+//! - the page names it, in an attribute that names a file or in its own
+//!   CSS, with `..` and `.` taken as written;
+//! - no name in the path, nor in where it resolves to, starts with a dot;
+//! - one above the page's folder resolves inside the project the page is
+//!   in: the top of its git repository or the Chord project folder holding
+//!   it, whichever is nearer the page, and never the home directory, a
+//!   folder above it, or the root of a disk; a script in the page's folder
+//!   resolves inside that folder;
+//! - it is of a kind a page loads, or a script;
+//! - the page's folder may be loaded from at all, as above, and the size
+//!   caps hold.
+//!
+//! Nothing here remembers that the user asked: the app keeps that for the
+//! one drawing, and this module answers whether a file may be loaded
+//! anyhow, never whether it was asked for.
 
+use std::collections::HashSet;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
 
@@ -239,10 +262,18 @@ pub fn read(
     range: Option<(u64, Option<u64>)>,
 ) -> Result<PageFile, String> {
     let target = resolve(page, file, home)?;
-    let mime = page_file_type(&target)
-        .unwrap_or("application/octet-stream")
-        .to_string();
-    let mut handle = std::fs::File::open(&target).map_err(|e| format!("could not be read: {e}"))?;
+    let mime = page_file_type(&target).unwrap_or("application/octet-stream");
+    read_target(&target, mime, range)
+}
+
+/// A file found to be one the page may load, whole or a range of it.
+fn read_target(
+    target: &Path,
+    mime: &str,
+    range: Option<(u64, Option<u64>)>,
+) -> Result<PageFile, String> {
+    let mime = mime.to_string();
+    let mut handle = std::fs::File::open(target).map_err(|e| format!("could not be read: {e}"))?;
     let total = handle
         .metadata()
         .map_err(|e| format!("could not be read: {e}"))?
@@ -292,6 +323,280 @@ pub fn read(
         total,
         start: from,
     })
+}
+
+/// The type a script file is served as, by extension; None for any other.
+fn script_type(path: &Path) -> Option<&'static str> {
+    let extension = path.extension()?.to_str()?.to_ascii_lowercase();
+    matches!(extension.as_str(), "js" | "mjs").then_some("text/javascript")
+}
+
+/// The type a file loaded anyhow is served as: a kind a page loads, or a
+/// script.
+fn anyhow_type(path: &Path) -> Option<&'static str> {
+    page_file_type(path).or_else(|| script_type(path))
+}
+
+/// The most names in a page looked at for what it names.
+const NAMES_LOOKED_AT: usize = 1024;
+
+/// A file a page names that the narrow rule refuses for being above its
+/// folder or a script, and why it may not be loaded anyhow either; None
+/// when it may.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AnyhowFile {
+    /// The path relative to the page's folder, `..` and `.` taken, decoded.
+    pub file: String,
+    pub refused: Option<String>,
+}
+
+/// What a page could load anyhow.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Anyhow {
+    /// The names of the folders from the project's down to the page's,
+    /// empty when the page is at the project's top or in no project. The
+    /// app serves a drawing loaded anyhow at an address that holds them,
+    /// so a path that climbs above the project leaves the drawing's
+    /// address and is never answered.
+    pub folder: Vec<String>,
+    pub files: Vec<AnyhowFile>,
+}
+
+/// A relative path as a page names it, `.` and `..` taken as written: how
+/// many folders it climbs above the page's, and the names under that. A
+/// `..` that follows a name takes the name back.
+fn lexical(file: &str) -> Result<(usize, Vec<&str>), String> {
+    if file.is_empty() || file.starts_with('/') {
+        return Err("is not a path inside the page's project".into());
+    }
+    if file.contains(['\\', ':', '\0']) {
+        return Err("is not a plain relative path".into());
+    }
+    let mut ups = 0;
+    let mut names: Vec<&str> = Vec::new();
+    for name in file.split('/') {
+        match name {
+            "" | "." => {}
+            ".." => {
+                if names.pop().is_none() {
+                    ups += 1;
+                }
+            }
+            name => names.push(name),
+        }
+    }
+    if names.is_empty() {
+        return Err("is not a file".into());
+    }
+    Ok((ups, names))
+}
+
+/// The path written as [`AnyhowFile::file`] is: `..` for each folder
+/// climbed, then the names.
+fn written(ups: usize, names: &[&str]) -> String {
+    let mut parts = vec![".."; ups];
+    parts.extend_from_slice(names);
+    parts.join("/")
+}
+
+/// What a page's HTML names by a relative path, each written as
+/// [`written`] has it.
+fn named(html: &str) -> Vec<String> {
+    let mut seen = HashSet::new();
+    crate::media_copies::attribute_names(html)
+        .into_iter()
+        .chain(crate::media_copies::css_names(html))
+        .take(NAMES_LOOKED_AT)
+        .filter_map(|name| {
+            let name = name.trim();
+            let name = name.split(['?', '#']).next()?;
+            if name.is_empty() || name.starts_with('/') || name.contains(':') {
+                return None;
+            }
+            let name = crate::media_copies::percent_decoded(name)?;
+            let (ups, names) = lexical(&name).ok()?;
+            Some(written(ups, &names))
+        })
+        .filter(|name| seen.insert(name.clone()))
+        .collect()
+}
+
+/// The page's HTML, up to the cap a presented file has.
+fn page_html(page: &Path) -> Result<String, String> {
+    let file =
+        std::fs::File::open(page).map_err(|e| format!("could not be read: the page ({e})"))?;
+    let mut bytes = Vec::new();
+    file.take(PAGE_FILE_CAP)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("could not be read: the page ({e})"))?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// The project the page's folder is in, as it resolves: the top of its git
+/// repository or the Chord project folder `root`, whichever is nearer the
+/// page. None when it is in neither, or the nearer is the home directory,
+/// a folder above it, or the root of a disk.
+fn project(folder: &Path, root: Option<&Path>, home: Option<&Path>) -> Option<PathBuf> {
+    let git = folder
+        .ancestors()
+        .find(|at| at.join(".git").symlink_metadata().is_ok())
+        .map(Path::to_path_buf);
+    let chord = root
+        .and_then(|root| std::fs::canonicalize(root).ok())
+        .filter(|root| folder.starts_with(root));
+    let nearer = [git, chord]
+        .into_iter()
+        .flatten()
+        .max_by_key(|at| at.components().count())?;
+    let home = home.and_then(|home| std::fs::canonicalize(home).ok());
+    let reaches_home = home.is_some_and(|home| home.starts_with(&nearer));
+    (nearer.parent().is_some() && !reaches_home).then_some(nearer)
+}
+
+/// Where a file the page names resolves to, when it may be loaded anyhow.
+/// `named` is what the page names, as [`named`] gives it.
+fn resolve_anyhow(
+    page: &Path,
+    root: Option<&Path>,
+    file: &str,
+    home: Option<&Path>,
+    named: &[String],
+) -> Result<PathBuf, String> {
+    let (ups, names) = lexical(file)?;
+    if names.iter().any(|name| hidden(name)) {
+        return Err("is hidden, and hidden files are not loaded".into());
+    }
+    let script = script_type(Path::new(names[names.len() - 1])).is_some();
+    if ups == 0 && !script {
+        return Err("is in the page's folder, and loads without Load anyhow".into());
+    }
+    if !named.iter().any(|one| *one == written(ups, &names)) {
+        return Err("is not named by the page, and only what a page names loads anyhow".into());
+    }
+    let folder = folder(page, home)?;
+    let bound = if ups == 0 {
+        folder.clone()
+    } else {
+        project(&folder, root, home).ok_or(
+            "is outside the page's folder, and the page is in no project files above it load from",
+        )?
+    };
+    let outside = if ups == 0 {
+        "is outside the page's folder"
+    } else {
+        "is outside the project the page is in"
+    };
+    let mut start = folder.as_path();
+    for _ in 0..ups {
+        start = start.parent().ok_or(outside)?;
+    }
+    let joined = names
+        .iter()
+        .fold(start.to_path_buf(), |path, name| path.join(name));
+    let target = std::fs::canonicalize(&joined).map_err(|_| "is not there".to_string())?;
+    let inside = target
+        .strip_prefix(&bound)
+        .map_err(|_| outside.to_string())?;
+    for part in inside.components() {
+        match part {
+            Component::Normal(name) if name.to_str().is_some_and(|name| !hidden(name)) => {}
+            Component::Normal(_) => {
+                return Err("is hidden, and hidden files are not loaded".into());
+            }
+            _ => return Err(outside.into()),
+        }
+    }
+    if anyhow_type(&target).is_none() {
+        return Err(
+            "is not a kind a page loads: images, stylesheets, fonts, audio, video and scripts"
+                .into(),
+        );
+    }
+    if !target.is_file() {
+        return Err("is not a file".into());
+    }
+    Ok(target)
+}
+
+/// What a page could load anyhow: each file it names that the narrow rule
+/// refuses for being above its folder or a script, with why it may not be
+/// loaded anyhow either. `root` is the Chord project folder the page was
+/// presented in, when there is one. Nothing is allowed by asking.
+pub fn anyhow(page: &Path, root: Option<&Path>, home: Option<&Path>) -> Result<Anyhow, String> {
+    let names = named(&page_html(page)?);
+    let folder_at = folder(page, home)?;
+    let folder = project(&folder_at, root, home)
+        .and_then(|top| {
+            folder_at
+                .strip_prefix(&top)
+                .ok()?
+                .components()
+                .map(|part| match part {
+                    Component::Normal(name) => name.to_str().map(str::to_string),
+                    _ => None,
+                })
+                .collect::<Option<Vec<_>>>()
+        })
+        .unwrap_or_default();
+    let files = names
+        .iter()
+        .filter(|name| name.starts_with("../") || script_type(Path::new(name.as_str())).is_some())
+        .map(|name| AnyhowFile {
+            file: name.clone(),
+            refused: anyhow_info(page, root, name, home, &names).err(),
+        })
+        .collect();
+    Ok(Anyhow { folder, files })
+}
+
+fn anyhow_info(
+    page: &Path,
+    root: Option<&Path>,
+    file: &str,
+    home: Option<&Path>,
+    named: &[String],
+) -> Result<PageFileInfo, String> {
+    let target = resolve_anyhow(page, root, file, home, named)?;
+    let mime = anyhow_type(&target).unwrap_or("application/octet-stream");
+    let size = std::fs::metadata(&target)
+        .map_err(|e| format!("could not be read: {e}"))?
+        .len();
+    if size > PAGE_FILE_CAP && !streamed(mime) {
+        return Err(too_large(size));
+    }
+    Ok(PageFileInfo {
+        mime: mime.to_string(),
+        size,
+    })
+}
+
+/// What a file the page names is, when it may be loaded anyhow, or why
+/// not.
+pub fn check_anyhow(
+    page: &Path,
+    root: Option<&Path>,
+    file: &str,
+    home: Option<&Path>,
+) -> Result<PageFileInfo, String> {
+    let names = named(&page_html(page)?);
+    anyhow_info(page, root, file, home, &names)
+}
+
+/// A file the page names, read when it may be loaded anyhow, whole or a
+/// range of it as [`read`] reads one.
+pub fn read_anyhow(
+    page: &Path,
+    root: Option<&Path>,
+    file: &str,
+    home: Option<&Path>,
+    range: Option<(u64, Option<u64>)>,
+) -> Result<PageFile, String> {
+    let names = named(&page_html(page)?);
+    let target = resolve_anyhow(page, root, file, home, &names)?;
+    let mime = anyhow_type(&target).unwrap_or("application/octet-stream");
+    read_target(&target, mime, range)
 }
 
 #[cfg(test)]
@@ -489,5 +794,227 @@ mod tests {
         let reel = std::fs::File::create(site.join("reel.webm")).unwrap();
         reel.set_len(PAGE_FILE_CAP + 1).unwrap();
         assert!(check(&page, "reel.webm", None).is_ok());
+    }
+
+    /// A repository with a page in `site/` that names a stylesheet and a
+    /// script above it, a script beside it, and the ways out of the rule;
+    /// a stylesheet above the repository.
+    fn project_site() -> (Scratch, PathBuf, PathBuf) {
+        let dir = Scratch::new("page-anyhow");
+        let repo = dir.join("repo");
+        for folder in [
+            "repo/.git",
+            "repo/styles",
+            "repo/.secret",
+            "repo/lib",
+            "repo/site",
+        ] {
+            std::fs::create_dir_all(dir.join(folder)).unwrap();
+        }
+        std::fs::write(repo.join("styles/x.css"), "h1{color:teal}").unwrap();
+        std::fs::write(repo.join("styles/.hidden.css"), "h1{}").unwrap();
+        std::fs::write(repo.join("styles/unnamed.css"), "h1{}").unwrap();
+        std::fs::write(repo.join("styles/notes.txt"), "notes").unwrap();
+        std::fs::write(repo.join(".secret/k.css"), "h1{}").unwrap();
+        std::fs::write(repo.join("lib/app.js"), "run()").unwrap();
+        std::fs::write(repo.join("site/x.js"), "draw()").unwrap();
+        std::fs::write(dir.join("outside.css"), "h1{}").unwrap();
+        let page = repo.join("site/page.html");
+        std::fs::write(
+            &page,
+            r#"<!doctype html><link rel=stylesheet href="../styles/x.css">
+<link rel="stylesheet" href="../styles/.hidden.css"><link rel="stylesheet" href="../.secret/k.css">
+<link rel="stylesheet" href="../../outside.css"><link rel="stylesheet" href="../styles/notes.txt">
+<link rel="stylesheet" href="../link-out.css"><link rel="stylesheet" href="../styles/k.css">
+<script src="./x.js"></script><script src="x-out.js"></script><script src="../lib/app.js?v=1"></script>
+<script src="https://cdn.example.com/a.js"></script><img src="a.png">"#,
+        )
+        .unwrap();
+        (dir, repo, page)
+    }
+
+    fn refused(anyhow: &Anyhow, file: &str) -> Option<String> {
+        anyhow
+            .files
+            .iter()
+            .find(|one| one.file == file)
+            .unwrap_or_else(|| panic!("{file} is not listed in {anyhow:?}"))
+            .refused
+            .clone()
+    }
+
+    #[test]
+    fn loads_anyhow_what_the_page_names_above_its_folder_and_its_scripts() {
+        let (_dir, repo, page) = project_site();
+        let found = anyhow(&page, None, None).unwrap();
+        assert_eq!(found.folder, ["site"]);
+        assert_eq!(refused(&found, "../styles/x.css"), None);
+        assert_eq!(refused(&found, "x.js"), None);
+        assert_eq!(refused(&found, "../lib/app.js"), None);
+        // What loads narrowly, or is on the network, is not listed.
+        assert!(found.files.iter().all(|one| one.file != "a.png"));
+        assert!(found.files.iter().all(|one| !one.file.contains("cdn")));
+
+        let css = read_anyhow(&page, None, "../styles/x.css", None, None).unwrap();
+        assert_eq!(
+            (css.mime.as_str(), css.bytes.as_slice()),
+            ("text/css", &b"h1{color:teal}"[..])
+        );
+        let js = read_anyhow(&page, None, "x.js", None, None).unwrap();
+        assert_eq!(
+            (js.mime.as_str(), js.bytes.as_slice()),
+            ("text/javascript", &b"draw()"[..])
+        );
+        assert_eq!(
+            check_anyhow(&page, Some(&repo), "../lib/app.js", None).unwrap(),
+            PageFileInfo {
+                mime: "text/javascript".into(),
+                size: 5
+            }
+        );
+    }
+
+    #[test]
+    fn loads_nothing_more_without_the_click() {
+        let (_dir, _repo, page) = project_site();
+        assert!(check(&page, "../styles/x.css", None)
+            .unwrap_err()
+            .contains("outside"));
+        assert!(read(&page, "x.js", None, None)
+            .unwrap_err()
+            .contains("not a kind"));
+        assert!(read(&page, "../lib/app.js", None, None).is_err());
+    }
+
+    #[test]
+    fn refuses_anyhow_a_hidden_name_in_the_path_or_where_it_resolves() {
+        let (_dir, repo, page) = project_site();
+        let found = anyhow(&page, None, None).unwrap();
+        for file in ["../styles/.hidden.css", "../.secret/k.css"] {
+            assert!(refused(&found, file).unwrap().contains("hidden"), "{file}");
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(repo.join(".secret/k.css"), repo.join("styles/k.css"))
+                .unwrap();
+            assert!(check_anyhow(&page, None, "../styles/k.css", None)
+                .unwrap_err()
+                .contains("hidden"));
+        }
+    }
+
+    #[test]
+    fn refuses_anyhow_what_resolves_outside_the_project() {
+        let (_dir, _repo, page) = project_site();
+        let found = anyhow(&page, None, None).unwrap();
+        assert!(refused(&found, "../../outside.css")
+            .unwrap()
+            .contains("outside the project"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn refuses_anyhow_a_symlink_that_leads_out() {
+        let (dir, repo, page) = project_site();
+        std::os::unix::fs::symlink(dir.join("outside.css"), repo.join("link-out.css")).unwrap();
+        std::os::unix::fs::symlink(repo.join("lib/app.js"), repo.join("site/x-out.js")).unwrap();
+        let found = anyhow(&page, None, None).unwrap();
+        assert!(refused(&found, "../link-out.css")
+            .unwrap()
+            .contains("outside the project"));
+        // A script beside the page stays in the page's folder.
+        assert!(refused(&found, "x-out.js")
+            .unwrap()
+            .contains("outside the page's folder"));
+    }
+
+    #[test]
+    fn refuses_anyhow_above_a_folder_in_no_project_or_one_that_is_the_home_directory() {
+        let (dir, repo, page) = project_site();
+        // The repository is the home directory, or below a home with a
+        // repository of its own: nothing above the page's folder loads,
+        // while the script beside the page still does.
+        for home in [repo.clone(), dir.to_path_buf()] {
+            if home == dir.to_path_buf() {
+                std::fs::remove_dir(repo.join(".git")).unwrap();
+                std::fs::create_dir_all(dir.join(".git")).unwrap();
+            }
+            let found = anyhow(&page, None, Some(&home)).unwrap();
+            assert_eq!(found.folder, Vec::<String>::new());
+            assert!(refused(&found, "../styles/x.css")
+                .unwrap()
+                .contains("no project"));
+            assert_eq!(refused(&found, "x.js"), None);
+        }
+        // The Chord project nearer the page than the home's repository is
+        // the bound.
+        let found = anyhow(&page, Some(&repo), Some(&dir)).unwrap();
+        assert_eq!(found.folder, ["site"]);
+        assert_eq!(refused(&found, "../styles/x.css"), None);
+        // One that does not hold the page is none.
+        let other = dir.join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        assert!(
+            check_anyhow(&page, Some(&other), "../styles/x.css", Some(&dir))
+                .unwrap_err()
+                .contains("no project")
+        );
+        std::fs::remove_dir(dir.join(".git")).unwrap();
+        assert!(check_anyhow(&page, None, "../styles/x.css", None)
+            .unwrap_err()
+            .contains("no project"));
+        assert!(project(Path::new("/"), Some(Path::new("/")), None).is_none());
+    }
+
+    #[test]
+    fn refuses_anyhow_what_is_not_a_kind_a_page_loads() {
+        let (_dir, _repo, page) = project_site();
+        let found = anyhow(&page, None, None).unwrap();
+        assert!(refused(&found, "../styles/notes.txt")
+            .unwrap()
+            .contains("not a kind"));
+        assert_eq!(script_type(Path::new("x.MJS")), Some("text/javascript"));
+        assert_eq!(script_type(Path::new("x.json")), None);
+    }
+
+    #[test]
+    fn refuses_anyhow_a_file_the_page_does_not_name_or_that_needs_no_click() {
+        let (_dir, _repo, page) = project_site();
+        for file in [
+            "../styles/unnamed.css",
+            "../lib/../styles/unnamed.css",
+            "y.js",
+        ] {
+            assert!(
+                read_anyhow(&page, None, file, None, None)
+                    .unwrap_err()
+                    .contains("not named"),
+                "{file}"
+            );
+        }
+        // The page's names are taken as written, `.` and `..` included.
+        assert!(read_anyhow(&page, None, "sub/../../styles/x.css", None, None).is_ok());
+        assert!(read_anyhow(&page, None, "a.png", None, None)
+            .unwrap_err()
+            .contains("without Load anyhow"));
+        for file in ["/etc/hosts", "..\\x.js", "C:/x.js", ".."] {
+            assert!(
+                read_anyhow(&page, None, file, None, None).is_err(),
+                "{file}"
+            );
+        }
+    }
+
+    #[test]
+    fn holds_a_file_loaded_anyhow_to_the_size_cap() {
+        let (_dir, repo, page) = project_site();
+        let big = std::fs::File::create(repo.join("lib/app.js")).unwrap();
+        big.set_len(PAGE_FILE_CAP + 1).unwrap();
+        assert!(check_anyhow(&page, None, "../lib/app.js", None)
+            .unwrap_err()
+            .contains("more than"));
+        assert!(read_anyhow(&page, None, "../lib/app.js", None, None)
+            .unwrap_err()
+            .contains("more than"));
     }
 }

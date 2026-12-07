@@ -3206,6 +3206,28 @@ impl Core {
         crate::page_files::check(page, file, home_directory().as_deref())
     }
 
+    /// What an HTML page could load once the user asks to load it anyhow,
+    /// `root` the Chord project it was presented in. Allows nothing.
+    pub fn page_anyhow(
+        &self,
+        page: &Path,
+        root: Option<&Path>,
+    ) -> Result<crate::page_files::Anyhow, String> {
+        crate::page_files::anyhow(page, root, home_directory().as_deref())
+    }
+
+    /// A file an HTML page names, whole or a range of it, for a drawing the
+    /// user asked to load anyhow, when it may be loaded so.
+    pub fn read_page_file_anyhow(
+        &self,
+        page: &Path,
+        root: Option<&Path>,
+        file: &str,
+        range: Option<(u64, Option<u64>)>,
+    ) -> Result<crate::page_files::PageFile, String> {
+        crate::page_files::read_anyhow(page, root, file, home_directory().as_deref(), range)
+    }
+
     /// The answer to a call on one of the conductor's tools, left where
     /// the tool server that made the call is waiting for it. A prompt call
     /// whose hook has stopped waiting gets none, nor does a wait whose

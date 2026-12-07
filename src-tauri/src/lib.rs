@@ -3766,6 +3766,8 @@ pub fn run() {
             check_page_file,
             page_files::page_files_base,
             page_files::page_frame,
+            page_files::page_anyhow,
+            page_files::page_files_anyhow,
             page_files::forget_page_frame,
             set_selection,
             project_info,
