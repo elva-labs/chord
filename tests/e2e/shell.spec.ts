@@ -1176,9 +1176,8 @@ test.describe("the file viewer", () => {
   test("lists what runs under the sessions, folded to a count until opened", async ({
     page,
   }) => {
-    await expect(page.getByTestId("processes-fold")).toHaveText(
-      /^\s*▸\s*Processes\s*$/,
-    );
+    await expect(page.getByTestId("processes-fold")).toHaveText(/^\s*Processes\s*$/);
+    await expect(page.getByTestId("processes-fold")).toHaveAttribute("aria-expanded", "false");
     await page.getByTestId("new-session").click();
     await startNew(page);
     await expect(page.getByTestId("status-bar")).toHaveAttribute("data-state", "running");

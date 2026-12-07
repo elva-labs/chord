@@ -198,7 +198,16 @@
   --field-border: var(--rule);
   --field-size: 11.5px;
 
-  --tree-glyph: 14px;
+  /* The file tree's rows: one height for every row, the step in for each
+     level, and the column the chevron turns in. A look sets the height
+     through --look-tree-row, so a user's stylesheet restating --tree-row
+     on :root still wins. A modified file is drawn in --mod, which nothing
+     here sets: where it is drawn it falls back to a palette's own
+     --palette-mod, else the terminal's yellow of that scope, so a theme
+     that sets one sets both. */
+  --tree-row: var(--look-tree-row, 18px);
+  --tree-step: 16px;
+  --tree-glyph: 12px;
   /* Room around a terminal's grid inside its pane, down and across. */
   --term-air-y: 0px;
   --term-air-x: 0px;

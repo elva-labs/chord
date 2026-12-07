@@ -13,6 +13,7 @@
   import type { Snippet } from "svelte";
   import type { PluginAction } from "$lib/core";
   import { putAway } from "$lib/popover";
+  import Chevron from "$lib/components/Chevron.svelte";
 
   interface Props {
     /** Whether the fold this line heads stands open. */
@@ -167,7 +168,7 @@
     aria-expanded={open}
     data-testid={testId}
   >
-    <span class="chevron">{open ? "▾" : "▸"}</span>
+    <Chevron {open} />
     <span class="fold-title">{title}</span>
     {#if detail !== null}
       <span class="fold-detail">· {detail}</span>

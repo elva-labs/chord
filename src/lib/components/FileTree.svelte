@@ -2,7 +2,12 @@
   import { buildTree, flatten, parentOf, type Row, type TreeNode } from "$lib/tree";
   import { files, isOpen, toggleDir, visible } from "$lib/files.svelte";
   import { layout, overlayHoldsKeyboard } from "$lib/layout.svelte";
-  import { untrack } from "svelte";
+  import { theme } from "$lib/theme.svelte";
+  import { userStyles } from "$lib/userStyles.svelte";
+  import { cutMiddle, kindOf, rowLabel } from "$lib/treeRow";
+  import Chevron from "./Chevron.svelte";
+  import Icon from "./conversation/Icon.svelte";
+  import { onMount, untrack } from "svelte";
 
   /** Rows that follow the tree's own in the same column, the media section
       under it, which the tree's one cursor runs on into: the keyboard stays
@@ -279,6 +284,176 @@
     }
   }
 
+  /** A file's icon by its kind, a folder's by whether it is open. */
+  function iconOf(node: TreeNode): string {
+    if (node.dir) return isOpen(node) ? "dir-open" : "dir";
+    return `page-${kindOf(node.name)}`;
+  }
+
+  /** Whether a row draws a change stat and a status letter or unsaved dot.
+      A row with neither gives their columns to its name. */
+  function columnsOf(node: TreeNode): { stat: boolean; letter: boolean } {
+    if (node.dir) return { stat: false, letter: false };
+    const entry = node.entry;
+    return {
+      stat: Boolean(entry && (entry.add || entry.del)),
+      letter: (entry?.status ?? null) !== null || unsaved?.(node.path) === true,
+    };
+  }
+
+  /** The names too long for their row, by path, cut in the middle so the
+      end and the extension stay in view. A name not here is drawn whole. */
+  let cuts = $state.raw(new Map<string, string>());
+  let measuring: CanvasRenderingContext2D | null = null;
+  let measuredFont = "";
+  /** What each text measured in the font last measured in. */
+  const widths = new Map<string, number>();
+  /** Each name cut before in that font, by path, with the room worked out
+      for it then: a row whose name and room are unchanged keeps its cut
+      without reading its room from the page or measuring a cut again. */
+  const kept = new Map<string, { name: string; room: number; cut: string }>();
+
+  function measure(text: string): number {
+    let width = widths.get(text);
+    if (width === undefined) {
+      width = measuring?.measureText(text).width ?? 0;
+      widths.set(text, width);
+    }
+    return width;
+  }
+
+  /** Forgets every width and cut, for a font or a stylesheet that may
+      measure them apart. */
+  function forget() {
+    measuredFont = "";
+    widths.clear();
+    kept.clear();
+  }
+
+  /** Cuts every name to the room its row gives it. The room is the name's
+      own column, which the name does not size, so the cut never changes
+      it. Only a name the canvas says may not fit has its room read from
+      the page: the rest are measured against a room worked out from one
+      row, the step each level in takes, and their change stat. */
+  function recut() {
+    if (!root) return;
+    const first = root.querySelector<HTMLElement>(".row > .name[data-path]");
+    if (first === null) {
+      if (cuts.size > 0) cuts = new Map();
+      return;
+    }
+    const style = getComputedStyle(first);
+    const font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+    measuring ??= document.createElement("canvas").getContext("2d");
+    if (measuring === null) return;
+    if (font !== measuredFont) {
+      forget();
+      measuredFont = font;
+      measuring.font = font;
+    }
+    const spacing = parseFloat(style.letterSpacing) || 0;
+    const width = spacing === 0 ? measure : (text: string) => measure(text) + spacing * text.length;
+
+    // The room a name spanning the row's last three columns has at the
+    // first row's depth, read once; one with a stat or a letter gives up
+    // the letter's column, the gaps and the stat.
+    const step = parseFloat(getComputedStyle(root).getPropertyValue("--tree-step"));
+    const firstRow = first.parentElement!;
+    const firstDepth = Number(firstRow.style.getPropertyValue("--depth")) || 0;
+    const rowStyle = getComputedStyle(firstRow);
+    const gap = parseFloat(rowStyle.columnGap) || 0;
+    const letter = parseFloat(rowStyle.gridTemplateColumns.split(" ").at(-1) ?? "") || 0;
+    const wide = firstRow.getBoundingClientRect().right - parseFloat(rowStyle.paddingRight) - first.getBoundingClientRect().left;
+
+    const next = new Map<string, string>();
+    const unsure: { node: TreeNode; room: number }[] = [];
+    for (const row of rows) {
+      const node = row.node;
+      if (field?.rename === node.path) continue;
+      let room = NaN;
+      if (Number.isFinite(step) && Number.isFinite(wide)) {
+        room = wide - (row.depth - firstDepth) * step;
+        const shown = columnsOf(node);
+        if (shown.stat || shown.letter) room -= 2 * gap + letter;
+        // The stat's text in the name's font, which is larger than its own,
+        // and the gap between its two counts, with a little to spare.
+        if (shown.stat) room -= width(`+${node.entry!.add} −${node.entry!.del}`) + 8;
+        if (width(node.name) <= room - 1) continue;
+        const before = kept.get(node.path);
+        if (before && before.name === node.name && before.room === room) {
+          if (before.cut !== node.name) next.set(node.path, before.cut);
+          continue;
+        }
+      }
+      unsure.push({ node, room });
+    }
+
+    const rooms = unsure.map(({ node }) => {
+      const name = document.getElementById(`tree-${node.path}`)?.querySelector<HTMLElement>(":scope > .name");
+      return name ? name.getBoundingClientRect().width : Infinity;
+    });
+    unsure.forEach(({ node, room }, at) => {
+      // A pixel short of the room, for what the canvas and the page measure
+      // apart.
+      const cut = cutMiddle(node.name, rooms[at] - 1, width);
+      if (cut !== node.name) next.set(node.path, cut);
+      if (Number.isFinite(room) && Number.isFinite(rooms[at])) kept.set(node.path, { name: node.name, room, cut });
+    });
+    if (next.size !== cuts.size || [...next].some(([path, cut]) => cuts.get(path) !== cut)) cuts = next;
+  }
+
+  let frame = 0;
+  /** Cuts the names at the next frame, once what changed is laid out. */
+  function recutLater() {
+    cancelAnimationFrame(frame);
+    frame = requestAnimationFrame(recut);
+  }
+
+  /** A font has arrived: what was measured before it may have been
+      measured in another. */
+  function fontsArrived() {
+    forget();
+    recutLater();
+  }
+
+  // Names are cut again as the rows change, once they are drawn, and when
+  // the look, the interface or monospace font, the user's stylesheet, the
+  // tree's width or a font that has arrived changes what fits.
+  $effect(() => {
+    // Unsaved edits give a row its letter's column, taking it from the name.
+    for (const row of rows) if (!row.node.dir) unsaved?.(row.node.path);
+    field?.rename;
+    untrack(recutLater);
+  });
+
+  $effect(() => {
+    theme.look;
+    theme.sans;
+    theme.mono;
+    userStyles.on;
+    userStyles.css;
+    untrack(() => {
+      forget();
+      recutLater();
+    });
+  });
+
+  onMount(() => {
+    let wide = root.clientWidth;
+    const resized = new ResizeObserver(() => {
+      if (root.clientWidth === wide) return;
+      wide = root.clientWidth;
+      recutLater();
+    });
+    resized.observe(root);
+    document.fonts?.addEventListener("loadingdone", fontsArrived);
+    return () => {
+      cancelAnimationFrame(frame);
+      resized.disconnect();
+      document.fonts?.removeEventListener("loadingdone", fontsArrived);
+    };
+  });
+
   function rowId(row: Row) {
     return `tree-${row.node.path}`;
   }
@@ -400,8 +575,11 @@
   data-testid="file-tree"
 >
   {#snippet nameInput(depth: number, prefix: string, order: number)}
-    <div class="row naming" style:padding-left="{8 + depth * 13}px" style:order={order} data-testid="name-row">
-      <span class="twist">{field?.folderIcon ? "▸" : "·"}</span>
+    <div class="row naming" style:--depth={depth} style:order={order} data-testid="name-row">
+      <span class="twist"></span>
+      <span class="kind" class:dir={field?.folderIcon}>
+        <Icon name={field?.folderIcon ? "dir" : `page-${kindOf(field?.value ?? "")}`} size={15} />
+      </span>
       <span class="field-box">
         {#if prefix !== ""}<span class="prefix">{prefix}</span>{/if}
         <input
@@ -423,7 +601,7 @@
     {#if field?.problem}
       <p
         class="problem"
-        style:padding-left="{8 + depth * 13 + 20}px"
+        style:--depth={depth}
         style:order={order}
         role="alert"
         data-testid="name-problem"
@@ -434,6 +612,9 @@
   {/snippet}
   {#each rows as row, index (row.node.path)}
     {@const node = row.node}
+    {@const renaming = field !== null && field.rename === node.path}
+    {@const status = node.entry?.status ?? null}
+    {@const cut = cuts.get(node.path)}
     <!-- Keyboard handling belongs to the tree, not to each row: that is the
          ARIA tree pattern, and one tab stop is what keeps a few hundred rows
          navigable. -->
@@ -448,11 +629,20 @@
       class:cursor={active === row}
       class:quiet={!node.hasChange}
       class:marked={marked === node.path}
+      class:naming={renaming}
+      data-status={status}
       role="treeitem"
+      aria-label={rowLabel(node.name, {
+        status: node.dir ? null : status,
+        add: node.dir ? 0 : node.entry?.add,
+        del: node.dir ? 0 : node.entry?.del,
+        unsaved: !node.dir && unsaved?.(node.path) === true,
+        changesInside: node.dir && node.hasChange && !isOpen(node),
+      })}
       aria-level={row.depth + 1}
       aria-selected={!node.dir && files.selected === node.path}
       aria-expanded={node.dir ? isOpen(node) : undefined}
-      style:padding-left="{8 + row.depth * 13}px"
+      style:--depth={row.depth}
       style:order={orderOf(index)}
       onclick={() => {
         cursor = rows.indexOf(row);
@@ -464,15 +654,18 @@
       }}
       oncontextmenu={(e) => menu(e, row)}
     >
-      {#if node.dir}
-        <span class="twist">{isOpen(node) ? "▾" : "▸"}</span>
-      {:else}
-        <span class="status" data-status={node.entry?.status ?? "-"}>
-          {node.entry?.status ?? "·"}
-        </span>
-      {/if}
+      <span class="twist">
+        {#if node.dir}<Chevron open={isOpen(node)} turns={false} />{/if}
+      </span>
+      <span class="kind" class:dir={node.dir} data-testid="tree-icon">
+        <Icon name={iconOf(node)} size={15} />
+        <!-- A changed file, or a folded folder holding one. -->
+        {#if status !== null || (node.dir && node.hasChange && !isOpen(node))}
+          <b class="badge" data-testid="tree-badge"></b>
+        {/if}
+      </span>
 
-      {#if field !== null && field.rename === node.path}
+      {#if renaming && field !== null}
         <span class="field-box">
           <input
             value={field.value}
@@ -490,22 +683,36 @@
           />
         </span>
       {:else}
-        <span class="name">{node.name}</span>
-      {/if}
-
-      {#if !node.dir && unsaved?.(node.path)}
-        <span class="unsaved" title="Unsaved" data-testid="tree-unsaved"></span>
-      {:else if !node.dir && node.entry}
-        <span class="stat">
-          {#if node.entry.add}<span class="add">+{node.entry.add}</span>{/if}
-          {#if node.entry.del}<span class="del">−{node.entry.del}</span>{/if}
-        </span>
+        {@const shown = columnsOf(node)}
+        <span
+          class="name"
+          class:wide={!shown.stat && !shown.letter}
+          data-path={node.path}
+          title={cut === undefined ? undefined : node.name}>{cut ?? node.name}</span
+        >
+        {#if shown.stat || shown.letter}
+          {#if shown.stat}
+            <span class="stat" aria-hidden="true" data-testid="tree-stat">
+              {#if node.entry?.add}<span class="add">+{node.entry.add}</span>{/if}
+              {#if node.entry?.del}<span class="del">−{node.entry.del}</span>{/if}
+            </span>
+          {:else}
+            <span></span>
+          {/if}
+          <span class="letter" aria-hidden="true" data-testid="tree-letter">
+            {#if unsaved?.(node.path)}
+              <span class="unsaved" title="Unsaved" data-testid="tree-unsaved"></span>
+            {:else}
+              {status}
+            {/if}
+          </span>
+        {/if}
       {/if}
     </div>
     {#if field !== null && field.rename === node.path && field.problem}
       <p
         class="problem"
-        style:padding-left="{8 + row.depth * 13 + 20}px"
+        style:--depth={row.depth}
         style:order={orderOf(index)}
         role="alert"
         data-testid="name-problem"
@@ -524,11 +731,12 @@
       {#if placement.virtual !== null}
         <div
           class="row dir pending"
-          style:padding-left="{8 + placement.virtual.depth * 13}px"
+          style:--depth={placement.virtual.depth}
           style:order={order}
           data-testid="pending-folder"
         >
-          <span class="twist">▾</span>
+          <span class="twist"><Chevron open turns={false} /></span>
+          <span class="kind dir"><Icon name="dir-open" size={15} /></span>
           <span class="name">{placement.virtual.name}</span>
         </div>
       {/if}
@@ -549,97 +757,214 @@
     padding: 6px 0;
     font-family: var(--chrome);
     font-size: var(--row-size);
-    line-height: 1.5;
+    line-height: var(--tree-row);
+    /* Modified: the user's --mod, else the palette's, else the terminal's
+       yellow, resolved here so a tinted pane's yellow is the one taken. */
+    --tree-mod: var(--mod, var(--palette-mod, var(--ansi-yellow)));
   }
 
   .tree:focus-visible {
     outline: none;
   }
 
-  /* The first column is the twist or the status letter, at a width of its
-     own so no letter ever reaches the name beside it. */
+  /* Every row one height, in five columns: the chevron, the icon, the
+     name, the change stat and the status letter. A row is a step in for
+     each level it is down. Something changed at the row or beneath it
+     draws its name in the full ink; the rest are a step quieter. */
   .row {
     flex: none;
     min-width: 0;
+    height: var(--tree-row);
     display: grid;
-    grid-template-columns: var(--tree-glyph) 1fr auto;
-    gap: 6px;
-    align-items: baseline;
+    grid-template-columns: var(--tree-glyph) 15px minmax(0, 1fr) auto 10px;
+    column-gap: 5px;
+    align-items: center;
     margin: 0 var(--row-inset);
-    padding-right: var(--row-pad-x);
+    padding: 0 8px 0 calc(6px + var(--depth, 0) * var(--tree-step));
     border-radius: var(--radius);
-    color: var(--ink-2);
+    color: var(--ink);
     cursor: pointer;
     white-space: nowrap;
+  }
+
+  .row.quiet {
+    color: var(--ink-2);
   }
 
   .row:hover {
     background: var(--surface-2);
   }
 
-  /* A folder with nothing changed beneath it is scenery while you are reading
-     a diff, so it recedes rather than competing with the files that matter. */
-  .row.quiet .name {
-    color: var(--ink-3);
-  }
-
-  .row.dir .name {
-    color: var(--ink-2);
-  }
-
+  /* The open file. Folders are drawn in the accent too, so its fill takes
+     a little more of the accent than the soft one alone, which on some
+     palettes is no further from the ground than a hover. */
   .row.selected {
-    background: var(--accent-soft);
-  }
-
-  .row.selected .name {
-    color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 10%, var(--accent-soft));
   }
 
   /* The keyboard cursor is distinct from the open file: you can walk the tree
      without changing what the viewer is showing. */
   .tree:focus-visible .row.cursor {
-    box-shadow: inset 0 0 0 1px var(--accent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 75%, transparent);
   }
 
-  /* The row a menu is open for. */
+  /* The row a menu is open for, ringed dashed so it stays apart from the
+     cursor's ring. */
   .row.marked {
-    box-shadow: inset 0 0 0 1px var(--accent);
+    box-shadow: none;
+    outline: 1px dashed var(--accent);
+    outline-offset: -1px;
   }
 
-  .twist,
-  .status {
-    text-align: center;
-  }
-
+  /* The chevron, turned down while its folder is open. It turns at once
+     here: see Chevron. */
   .twist {
+    display: grid;
+    place-items: center;
     color: var(--ink-3);
   }
 
-  .status[data-status="M"],
-  .status[data-status="A"] {
-    color: var(--add);
+  .row:hover .twist {
+    color: var(--ink-2);
   }
 
-  .status[data-status="D"] {
-    color: var(--del);
-  }
-
-  .status[data-status="R"],
-  .status[data-status="-"] {
+  /* A file's icon in the faint ink, the open file's in the accent. A
+     folder's is drawn in the accent and lightly filled with it, and one
+     with nothing changed beneath it a step toward the faint ink, so the
+     folders that hold the changes stand out while a diff is read. */
+  .kind {
+    position: relative;
+    width: 15px;
+    height: 15px;
     color: var(--ink-3);
+  }
+
+  .kind :global(svg) {
+    stroke-width: 1.4;
+  }
+
+  .kind.dir {
+    color: var(--accent);
+  }
+
+  .kind.dir :global(svg) {
+    fill: color-mix(in srgb, var(--accent) 28%, transparent);
+  }
+
+  .row.quiet .kind.dir {
+    color: color-mix(in srgb, var(--accent) 65%, var(--ink-3));
+  }
+
+  .row.quiet .kind.dir :global(svg) {
+    fill: color-mix(in srgb, var(--accent) 16%, transparent);
+  }
+
+  .row.selected .kind {
+    color: var(--accent);
+  }
+
+  .row[data-status="D"] .kind {
+    opacity: 0.55;
+  }
+
+  /* The status on the icon's corner, in the letter's colour; a folded
+     folder with a change beneath it carries one in the second ink. The
+     icon is cut away around it, so it stands clear on any ground. */
+  .badge {
+    position: absolute;
+    right: -1px;
+    bottom: 0;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--tree-mod);
+  }
+
+  .kind:has(.badge) :global(svg) {
+    mask-image: radial-gradient(circle at 12.5px 11.5px, transparent 4.75px, #000 5.25px);
+  }
+
+  .row[data-status="A"] .badge {
+    background: var(--add);
+  }
+
+  .row[data-status="D"] .badge {
+    background: var(--del);
+  }
+
+  .row[data-status="R"] .badge {
+    background: var(--ink-3);
+  }
+
+  .row.dir .badge {
+    background: var(--ink-2);
   }
 
   .name {
+    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
   }
 
+  /* A row with no stat and no status: the name takes their columns. */
+  .name.wide {
+    grid-column: 3 / -1;
+  }
+
+  .row[data-status="D"] .name {
+    color: var(--ink-3);
+    text-decoration: line-through;
+    text-decoration-color: color-mix(in srgb, var(--del) 70%, transparent);
+  }
+
   .stat {
+    display: inline-flex;
+    gap: 4px;
+    font-size: calc(var(--row-size) - 1.5px);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .add {
+    color: var(--add);
+  }
+
+  .del {
+    color: var(--del);
+  }
+
+  /* The status letter, tinted: modified yellow, added green, deleted red,
+     anything else faint. */
+  .letter {
+    display: grid;
+    place-items: center;
+    font-size: calc(var(--row-size) - 2px);
+    font-weight: 600;
     color: var(--ink-3);
   }
 
-  /* The name field in place of a row's name: the row's height, ringed in
-     the accent. */
+  .row[data-status="M"] .letter {
+    color: var(--tree-mod);
+  }
+
+  .row[data-status="A"] .letter {
+    color: var(--add);
+  }
+
+  .row[data-status="D"] .letter {
+    color: var(--del);
+  }
+
+  /* Edits not yet saved, where the letter stands. */
+  .unsaved {
+    display: block;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--ink-2);
+  }
+
+  /* The name field in place of a row's name, over the rest of the row:
+     the row's height, ringed in the accent. */
   .row.naming,
   .row.naming:hover {
     background: none;
@@ -649,21 +974,21 @@
      so nothing below moves when the field opens. */
   .field-box {
     display: flex;
-    align-items: baseline;
+    align-items: center;
     min-width: 0;
-    grid-column: 2 / -1;
+    height: 100%;
+    grid-column: 3 / -1;
     padding: 0 6px;
     margin: 0 -6px;
     border-radius: var(--radius-sm);
     background: var(--field-bg);
     box-shadow: 0 0 0 1.5px var(--accent);
-    line-height: inherit;
   }
 
   .field-box input {
     flex: 1;
     min-width: 0;
-    height: 1.5em;
+    height: 100%;
     padding: 0;
     border: 0;
     background: none;
@@ -681,35 +1006,19 @@
     color: var(--ink-3);
   }
 
-  .row.pending .name {
+  .row.pending {
     color: var(--ink-2);
   }
 
+  /* Under the name field, from where the name starts. */
   .problem {
     flex: none;
     min-width: 0;
     margin: 2px var(--row-inset) 4px;
+    padding-left: calc(6px + var(--depth, 0) * var(--tree-step) + var(--tree-glyph) + 25px);
     font-size: 11.5px;
     line-height: 1.4;
     color: var(--del);
     white-space: normal;
-  }
-
-  /* Edits not yet saved, where the counts stand. */
-  .unsaved {
-    align-self: center;
-    justify-self: end;
-    width: 7px;
-    height: 7px;
-    border-radius: 50%;
-    background: var(--ink-2);
-  }
-
-  .add {
-    color: var(--add);
-  }
-
-  .del {
-    color: var(--del);
   }
 </style>

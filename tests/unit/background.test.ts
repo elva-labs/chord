@@ -988,8 +988,11 @@ describe("the palettes the guard reads", () => {
     for (const palette of PALETTES.filter((name) => name !== "teal")) {
       const light = tokensIn(css, `:root[data-palette="${palette}"]`);
       const dark = tokensIn(css, `:root[data-palette="${palette}"][data-theme="dark"]`);
-      delete light.dormant;
-      delete dark.dormant;
+      // Colours of their own that a background does not tint.
+      for (const own of ["dormant", "palette-mod"]) {
+        delete light[own];
+        delete dark[own];
+      }
       expect(PALETTE_COLOURS[palette].light, palette).toEqual(light);
       expect(PALETTE_COLOURS[palette].dark, palette).toEqual(dark);
     }
