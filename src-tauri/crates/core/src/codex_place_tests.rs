@@ -770,14 +770,16 @@ fn a_part_here_it_lacks_an_archived_part_or_an_index_naming_another_file_is_refu
     let refused = machine.place(&one(&text)).unwrap_err();
     assert!(refused.to_string().contains("archived"), "{refused}");
 
-    // Codex's index keeps the thread in a file that is gone.
+    // Codex's index keeps the thread in another file that is here.
     let machine = Machine::new();
+    let elsewhere = machine.home.join("kept.jsonl");
+    std::fs::write(&elsewhere, &text).unwrap();
     let db = rusqlite::Connection::open(machine.home.join("state_5.sqlite")).unwrap();
     db.execute_batch("CREATE TABLE threads (id TEXT, rollout_path TEXT)")
         .unwrap();
     db.execute(
-        "INSERT INTO threads VALUES (?1, '/gone/rollout.jsonl')",
-        [ID],
+        "INSERT INTO threads VALUES (?1, ?2)",
+        [ID, &elsewhere.to_string_lossy()],
     )
     .unwrap();
     drop(db);
@@ -785,6 +787,31 @@ fn a_part_here_it_lacks_an_archived_part_or_an_index_naming_another_file_is_refu
     assert!(refused.to_string().contains("another file"), "{refused}");
     assert!(machine.rollouts().is_empty());
     assert!(machine.codex.asked().is_empty());
+}
+
+#[test]
+fn an_index_naming_a_file_that_is_gone_is_forgotten_before_placing() {
+    // A placing undone after Codex indexed it, whose forgetting failed, left
+    // the row and no journal.
+    let machine = Machine::new();
+    let db = rusqlite::Connection::open(machine.home.join("state_5.sqlite")).unwrap();
+    db.execute_batch("CREATE TABLE threads (id TEXT PRIMARY KEY, rollout_path TEXT)")
+        .unwrap();
+    db.execute(
+        "INSERT INTO threads VALUES (?1, '/gone/rollout.jsonl')",
+        [ID],
+    )
+    .unwrap();
+    drop(db);
+    machine.place(&one(&leaf_text("/Users/a/repo"))).unwrap();
+    assert_eq!(machine.codex.asked(), ["delete", "read"]);
+    assert_eq!(
+        indexed(&machine.home)[0].1,
+        RelativePath::new(leaf_path())
+            .unwrap()
+            .join_under(&machine.home)
+            .to_string_lossy()
+    );
 }
 
 #[test]

@@ -149,18 +149,15 @@ pub(crate) fn place(
     let (files, leaf, ids) = target_files(carried, from, to)?;
     std::fs::create_dir_all(ctx.account_dir).map_err(|e| Error::io("create Codex's home", e))?;
 
-    // A changed file left by recovery is judged by the comparisons below. A
-    // placing that brought the thread here may have had Codex index it
-    // before it stopped.
-    let interrupted = carry_files::read_journal::<Codex>(ctx, &conversation)?;
+    // A changed file left by recovery is judged by the comparisons below.
     match carry_files::recover::<Codex>(ctx, &conversation) {
         Ok(()) | Err(Error::Conflict(_)) => {}
         Err(e) => return Err(e),
     }
-    if let Some(placing) = interrupted {
-        if brought(&placing)? {
-            forget_if_gone(ctx, id, register)?;
-        }
+    // An index naming a file that is gone, with no rollout of the thread
+    // here, is left by a placing undone after Codex indexed it.
+    if crate::codex::rollout_path(ctx.account_dir, id).is_some_and(|indexed| !indexed.exists()) {
+        forget_if_gone(ctx, id, register)?;
     }
     check_here(ctx.account_dir, id, &ids, &files, &leaf)?;
     let incoming = &files
