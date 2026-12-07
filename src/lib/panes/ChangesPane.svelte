@@ -4,6 +4,7 @@
   import ConfirmStrip from "$lib/components/ConfirmStrip.svelte";
   import RowMenu from "$lib/components/RowMenu.svelte";
   import Plain from "$lib/components/conversation/Plain.svelte";
+  import Icon from "$lib/components/conversation/Icon.svelte";
   import {
     cancelDelete,
     cancelName,
@@ -1236,7 +1237,7 @@
                 aria-expanded={layout.mediaOpen}
                 data-testid="media-fold"
               >
-                <span class="chevron">{layout.mediaOpen ? "▾" : "▸"}</span>
+                <span class="chevron" class:open={layout.mediaOpen}><Icon name="chev" size={10} /></span>
                 Media ({presented.length})
               </button>
               {#if layout.mediaOpen}
@@ -1291,7 +1292,7 @@
                   aria-expanded={startedShown()}
                   data-testid="board-fold"
                 >
-                  <span class="chevron">{startedShown() ? "▾" : "▸"}</span>
+                  <span class="chevron" class:open={startedShown()}><Icon name="chev" size={10} /></span>
                   Sessions it started ({started.length})
                 </button>
                 {#if started.some(isLive)}
@@ -1480,7 +1481,7 @@
               aria-expanded={layout.processesOpen}
               data-testid="processes-fold"
             >
-              <span class="chevron">{layout.processesOpen ? "▾" : "▸"}</span>
+              <span class="chevron" class:open={layout.processesOpen}><Icon name="chev" size={10} /></span>
               Processes{processes.rows.length > 0 ? ` (${processes.rows.length})` : ""}
             </button>
             {#if layout.processesOpen}
@@ -1535,7 +1536,7 @@
                 aria-expanded={layout.browserOpen}
                 data-testid="browser-fold"
               >
-                <span class="chevron">{layout.browserOpen ? "▾" : "▸"}</span>
+                <span class="chevron" class:open={layout.browserOpen}><Icon name="chev" size={10} /></span>
                 Browser ({ownBrowserTabs().length})
               </button>
               <span class="head-actions">
@@ -1868,7 +1869,9 @@
         >
           <span class="row-line">
             {#if facts.length > 0}
-              <span class="row-chevron" aria-hidden="true" data-testid="plugin-row-chevron">{opened ? "▾" : "▸"}</span>
+              <span class="row-chevron" class:open={opened} aria-hidden="true" data-testid="plugin-row-chevron"
+                ><Icon name="chev" size={9} /></span
+              >
             {/if}
             <span class="dot" data-state={row.state ?? "none"}></span>
             <span class="media-caption">{row.label}</span>
@@ -1970,6 +1973,32 @@
 
   .fold:hover {
     color: var(--ink);
+  }
+
+  /* The fold's chevron, turning down as it opens. */
+  .chevron {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 10px;
+  }
+
+  .chevron :global(svg),
+  .row-chevron :global(svg) {
+    stroke-width: 1.6;
+    transition: transform 0.14s ease-out;
+  }
+
+  .chevron.open :global(svg),
+  .row-chevron.open :global(svg) {
+    transform: rotate(90deg);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .chevron :global(svg),
+    .row-chevron :global(svg) {
+      transition: none;
+    }
   }
 
   .rows {
@@ -2105,9 +2134,9 @@
 
   .row-chevron {
     position: absolute;
+    top: 50%;
     right: calc(100% + 3px);
-    font-size: 10px;
-    line-height: 1;
+    margin-top: -4.5px;
     color: var(--ink-3);
   }
 

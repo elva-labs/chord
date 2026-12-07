@@ -363,14 +363,16 @@ test("opening a file from the tree leaves the fold's rows in place, none marked 
 
 test("the fold folds and unfolds as Processes does", async ({ page }) => {
   const fold = page.getByTestId("browser-fold");
-  await expect(fold).toHaveText(/^\s*▸\s*Browser \(0\)\s*$/);
+  await expect(fold).toHaveText(/^\s*Browser \(0\)\s*$/);
+  await expect(fold).toHaveAttribute("aria-expanded", "false");
 
   await fold.click();
-  await expect(fold).toHaveText(/^\s*▾\s*Browser \(0\)\s*$/);
+  await expect(fold).toHaveText(/^\s*Browser \(0\)\s*$/);
+  await expect(fold).toHaveAttribute("aria-expanded", "true");
   await expect(page.getByTestId("browser-fold-empty")).toBeVisible();
 
   await fold.click();
-  await expect(fold).toHaveText(/^\s*▸\s*Browser \(0\)\s*$/);
+  await expect(fold).toHaveAttribute("aria-expanded", "false");
   await expect(page.getByTestId("browser-fold-empty")).toHaveCount(0);
 });
 

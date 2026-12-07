@@ -13,6 +13,7 @@
   import type { Snippet } from "svelte";
   import type { PluginAction } from "$lib/core";
   import { putAway } from "$lib/popover";
+  import Icon from "$lib/components/conversation/Icon.svelte";
 
   interface Props {
     /** Whether the fold this line heads stands open. */
@@ -167,7 +168,7 @@
     aria-expanded={open}
     data-testid={testId}
   >
-    <span class="chevron">{open ? "▾" : "▸"}</span>
+    <span class="chevron" class:open={open}><Icon name="chev" size={10} /></span>
     <span class="fold-title">{title}</span>
     {#if detail !== null}
       <span class="fold-detail">· {detail}</span>
@@ -264,6 +265,29 @@
 
   .fold:hover {
     color: var(--ink);
+  }
+
+  /* The fold's chevron, turning down as it opens. */
+  .chevron {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 10px;
+  }
+
+  .chevron :global(svg) {
+    stroke-width: 1.6;
+    transition: transform 0.14s ease-out;
+  }
+
+  .chevron.open :global(svg) {
+    transform: rotate(90deg);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .chevron :global(svg) {
+      transition: none;
+    }
   }
 
   /* A group inside a plugin's fold: lighter, and a step in under it. */
