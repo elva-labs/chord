@@ -1004,7 +1004,6 @@ fn windows_paths_are_rewritten_with_this_machine_s_separators() {
     );
 }
 
-/// Answers each request with what it is given.
 #[test]
 fn a_workspace_root_with_no_place_on_another_platform_is_refused_naming_it() {
     let machine = Machine::new();
@@ -1049,6 +1048,7 @@ fn a_workspace_root_with_no_place_on_another_platform_is_refused_naming_it() {
     );
 }
 
+/// Answers each request with what it is given.
 struct Answers(Vec<(String, Value)>, Vec<Answer>);
 
 impl Ask for Answers {
