@@ -20,7 +20,7 @@ use crate::events::{self, Output, Sink};
 use crate::plugins::Started;
 use crate::pty::Sessions;
 use crate::watch::Watchers;
-use crate::{activity, codex, env, git, hook, project, pty, shell, transcripts, watch};
+use crate::{activity, env, git, hook, project, pty, shell, transcripts, watch};
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -993,24 +993,10 @@ impl Core {
         let token = token.filter(|token| !token.trim().is_empty());
         let config_dir = config_dir.filter(|dir| !dir.trim().is_empty());
         let project = cwd.unwrap_or(project);
-
-        let codex_activity = (agent == "codex")
-            .then(|| {
-                self.home.as_ref().map(|home| {
-                    let home = account::harness_dir(
-                        &adapter::CODEX_HARNESS,
-                        home,
-                        config_dir,
-                        &env::environment().vars,
-                    );
-                    let activity = codex::Activity::new(&home, session_id.clone());
-                    (home, activity)
-                })
-            })
-            .flatten();
         let started = now_secs();
-        // A harness whose terminal says what its hooks do not is handed the
-        // terminal's bytes too, as they go to the window.
+        // A harness whose terminal or records say what its hooks do not
+        // follows the session, and is handed the terminal's bytes too, as
+        // they go to the window.
         let watched = self.registry.adapter_for(agent).zip(self.home.clone());
         let output = |pty_id: &str| -> Output {
             let mut window = output(pty_id);
@@ -1036,6 +1022,9 @@ impl Core {
                     pty_id: pty_id.to_string(),
                     token: token.map(str::to_string),
                     session: session_id.clone(),
+                    folder: project.to_path_buf(),
+                    config_dir: config_dir.map(str::to_string),
+                    started,
                 })
             });
             match watch {
@@ -1072,17 +1061,6 @@ impl Core {
                     branch: made.as_deref(),
                     by: plugin_start,
                 },
-            );
-        }
-        if let Some((home, activity)) = codex_activity {
-            codex::observe(
-                Arc::clone(&self.sink),
-                Arc::clone(&self.sessions),
-                home,
-                project.to_path_buf(),
-                started,
-                pty_id.clone(),
-                activity,
             );
         }
         Ok(Spawned { pty_id, session_id })

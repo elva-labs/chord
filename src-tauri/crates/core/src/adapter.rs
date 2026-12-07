@@ -666,6 +666,14 @@ pub struct WatchCtx {
     pub token: Option<String>,
     /// The harness's id for the session, where it is known at the start.
     pub session: Option<String>,
+    /// The folder the session runs in.
+    pub folder: PathBuf,
+    /// The account's directory for the harness as the settings spell it,
+    /// or None for the harness's own.
+    pub config_dir: Option<String>,
+    /// When the session was started, in seconds since the epoch, taken
+    /// just before its process was.
+    pub started: u64,
 }
 
 /// What a terminal session's bytes are handed to as they come, beside the
@@ -875,9 +883,10 @@ pub trait Harness: Send + Sync {
         false
     }
 
-    /// Follows a terminal session from the core, for a harness whose
-    /// terminal says what its hooks do not, and gives back what the
-    /// terminal's bytes are handed to. None, by default.
+    /// Follows a terminal session from the core, once its process runs,
+    /// for a harness whose terminal or records say what its hooks do not,
+    /// and gives back what the terminal's bytes are handed to. None, by
+    /// default.
     fn watch_terminal(&self, _ctx: WatchCtx) -> Option<Watch> {
         None
     }
@@ -2116,6 +2125,19 @@ impl Harness for Codex {
             own.configured = ctx.configured.map(Path::to_path_buf);
         }
         Ok(())
+    }
+
+    /// From its rollout under the account's Codex home: the session's id,
+    /// where Codex mints it, and its turns' starts and ends, with the model
+    /// each runs on.
+    fn watch_terminal(&self, ctx: WatchCtx) -> Option<Watch> {
+        let home = crate::account::harness_dir(
+            self.describe(),
+            &ctx.home,
+            ctx.config_dir.as_deref(),
+            &crate::env::environment().vars,
+        );
+        Some(crate::codex::watch(ctx, home))
     }
 
     /// As a `-c` setting for the session, under the key Codex looks the
