@@ -23,7 +23,9 @@ use super::contract::{CheckedAcp, Log};
 use super::*;
 use crate::acp_profiles::ANTIGRAVITY_ACP;
 use crate::events::testing::{Recorder, Waits};
-use crate::integrated::{control, send, start, stop, Control, Launch, Sessions, INTEGRATED_EVENT};
+use crate::integrated::{
+    control, send, start, stop, Control, Deadlines, Launch, Sessions, INTEGRATED_EVENT,
+};
 use crate::scratch::Scratch;
 
 const STAND_IN: &str = r#"#!/bin/sh
@@ -237,7 +239,13 @@ fn start_on(
         ),
     ]);
     let recorder = Arc::new(Recorder::default());
-    let sessions = Arc::new(Sessions::default());
+    // A stand-in that has to work through the rest of its scenario once its
+    // stdin closes can take longer than the real grace on a loaded machine,
+    // and a stand-in killed there does not end cleanly.
+    let sessions = Arc::new(Sessions::with_deadlines(Deadlines {
+        stop_grace: std::time::Duration::from_secs(120),
+        ..Deadlines::default()
+    }));
     // A session given Chord's tools, which tells nothing of them.
     let server = dir.join("chord-remote");
     let mut launch = Launch {
