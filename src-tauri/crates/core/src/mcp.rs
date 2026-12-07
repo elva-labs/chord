@@ -544,15 +544,18 @@ fn switched_off(
     arguments: &Value,
 ) -> Option<&'static str> {
     let settings = crate::settings::read_from(registry, home);
-    // Claude Code's and Codex's ids, which the start tool still reads as
-    // the harness, name no agent.
+    // The id of a harness the start tool still reads as the harness names
+    // no agent.
     let named_agent = || {
         arguments
             .get("agent")
             .and_then(Value::as_str)
             .map(str::trim)
             .is_some_and(|agent| {
-                !["", crate::claude_harness::ID, crate::codex_harness::ID].contains(&agent)
+                !agent.is_empty()
+                    && !registry
+                        .adapter_for(agent)
+                        .is_some_and(|harness| harness.describe().agent_alias)
             })
     };
     match name {
@@ -3831,6 +3834,10 @@ mod tests {
         assert_eq!(
             test_switched_off(&home, "start", &json!({ "agent": "codex" })),
             None
+        );
+        assert!(
+            test_switched_off(&home, "start", &json!({ "agent": "antigravity" })).is_some(),
+            "a harness the start tool never read as the harness is an agent's name"
         );
         let refused = test_handle(&home, Path::new("/p"), None, r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"notes","arguments":{}}}"#).unwrap();
         assert_eq!(refused["result"]["isError"], true);
