@@ -122,6 +122,7 @@ async function open(page: Page, fake: Fake = {}, one: Record<string, unknown> = 
   await installFakeCore(page, {
     open: [CHORD],
     settings: { integrated },
+    integrable: ["claude-code", "codex"],
     projectIdentities: { [CHORD]: { identity: IDENTITY } },
   });
   await page.goto("/");
@@ -335,6 +336,43 @@ test("continued under an agent whose sessions run in a terminal, it opens as a c
     );
   await expect.poll(sent).toMatch(/^From Chord, not the user: this session continued on Studio MacBook, moved from Mac mini\./);
   expect((await sent()).endsWith("\n\nGo on with the meter.")).toBe(true);
+});
+
+test("a Codex session continued here resumes its own thread in the conversation view and tells Codex the line", async ({ page }) => {
+  await open(
+    page,
+    {
+      __continueChecks: { "away-1": checks({ harness: "codex" }) },
+      __continueOutcome: { "away-1": { ...continued, harness: "codex", placed: { conversation: {}, session: "thread-1", receipt: {} } } },
+    },
+    { ...session, harness: "codex" },
+    ["codex"],
+  );
+  await page.getByTestId("elsewhere-card").getByTestId("continue-here").click();
+  await expect(page.getByTestId("elsewhere-card")).toHaveCount(0);
+  await expect(page.locator("[data-testid='session-row']").filter({ hasText: "Storage meter" })).toHaveCount(1);
+
+  const starts = () =>
+    page.evaluate(() =>
+      (window as unknown as { __integrated: { calls: { method: string; options?: { agent: string; session?: string } }[] } }).__integrated.calls
+        .filter((call) => call.method === "start")
+        .map((call) => ({ agent: call.options?.agent, session: call.options?.session })),
+    );
+  const field = page.locator("[data-testid='composer-input']:visible");
+  await field.fill("Go on with the meter.");
+  await field.press("Enter");
+  const sent = () =>
+    page.evaluate(
+      () =>
+        (window as unknown as { __integrated: { calls: { method: string; text?: string }[] } }).__integrated.calls
+          .filter((call) => call.method === "send")
+          .at(-1)?.text ?? "",
+    );
+  await expect.poll(sent).toMatch(/^From Chord, not the user: this session continued on Studio MacBook, moved from Mac mini\./);
+  expect((await sent()).endsWith("\n\nGo on with the meter.")).toBe(true);
+  const said = page.locator("[data-testid='user-message']:visible");
+  await expect(said.getByTestId("workbench-continued")).toHaveText(/^\s*Told Codex\s*$/);
+  expect(await starts()).toEqual([{ agent: "codex", session: "thread-1" }]);
 });
 
 test("unsure, Claim tries again and continues", async ({ page }) => {

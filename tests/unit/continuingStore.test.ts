@@ -483,6 +483,27 @@ describe("a run of continuing", () => {
     }
   });
 
+  it("resumes a Codex session as Codex, on the thread placed here, in the conversation view", async () => {
+    harnesses.integrable = ["codex"];
+    resetSessionKinds();
+    try {
+      await shown({ harness: "codex" });
+      const going = continueHere("t1", PROJECT, null);
+      fake.listens[0].resolve(() => {});
+      await flush();
+      fake.runs[0].answer.resolve(
+        continued({ harness: "codex", placed: { conversation: {}, session: "thread-1", receipt: {} } }),
+      );
+      const session = (await going)!;
+      expect(session.agent).toBe("codex");
+      expect(session.kind).toBe("integrated");
+      expect(session.token).toBe("t1");
+      expect(lineFor("t1")).toContain("moved from Mac mini");
+    } finally {
+      harnesses.integrable = [];
+    }
+  });
+
   it("opens in a terminal for an agent Chord cannot drive in messages", async () => {
     await shown();
     const going = continueHere("t1", PROJECT, null);
