@@ -168,7 +168,7 @@
     aria-expanded={open}
     data-testid={testId}
   >
-    <Chevron {open} size={10} />
+    <Chevron {open} />
     <span class="fold-title">{title}</span>
     {#if detail !== null}
       <span class="fold-detail">· {detail}</span>

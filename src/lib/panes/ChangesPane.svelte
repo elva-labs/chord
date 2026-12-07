@@ -1237,7 +1237,7 @@
                 aria-expanded={layout.mediaOpen}
                 data-testid="media-fold"
               >
-                <Chevron open={layout.mediaOpen} size={10} />
+                <Chevron open={layout.mediaOpen} />
                 Media ({presented.length})
               </button>
               {#if layout.mediaOpen}
@@ -1292,7 +1292,7 @@
                   aria-expanded={startedShown()}
                   data-testid="board-fold"
                 >
-                  <Chevron open={startedShown()} size={10} />
+                  <Chevron open={startedShown()} />
                   Sessions it started ({started.length})
                 </button>
                 {#if started.some(isLive)}
@@ -1481,7 +1481,7 @@
               aria-expanded={layout.processesOpen}
               data-testid="processes-fold"
             >
-              <Chevron open={layout.processesOpen} size={10} />
+              <Chevron open={layout.processesOpen} />
               Processes{processes.rows.length > 0 ? ` (${processes.rows.length})` : ""}
             </button>
             {#if layout.processesOpen}
@@ -1536,7 +1536,7 @@
                 aria-expanded={layout.browserOpen}
                 data-testid="browser-fold"
               >
-                <Chevron open={layout.browserOpen} size={10} />
+                <Chevron open={layout.browserOpen} />
                 Browser ({ownBrowserTabs().length})
               </button>
               <span class="head-actions">
@@ -1869,7 +1869,7 @@
         >
           <span class="row-line">
             {#if facts.length > 0}
-              <span class="row-chevron" data-testid="plugin-row-chevron"><Chevron open={opened} size={9} /></span>
+              <span class="row-chevron" data-testid="plugin-row-chevron"><Chevron open={opened} /></span>
             {/if}
             <span class="dot" data-state={row.state ?? "none"}></span>
             <span class="media-caption">{row.label}</span>
@@ -2108,7 +2108,7 @@
     position: absolute;
     top: 50%;
     right: calc(100% + 3px);
-    margin-top: -4.5px;
+    margin-top: -6px;
     color: var(--ink-3);
   }
 
