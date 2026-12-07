@@ -13,7 +13,6 @@
  * restarts and its checks carry it, so the card shows it again.
  */
 import { formatBytes } from "$lib/accountStorage.svelte";
-import { accountToStart } from "$lib/accounts.svelte";
 import { chordAccount } from "$lib/chordAccount.svelte";
 import {
   core,
@@ -235,6 +234,8 @@ function settle(
     go ahead of the first message the user sends it. */
 function resume(project: string, title: string | null, continued: Continued): Session {
   keepTokenFor(continued.placed.session, continued.token, project);
+  // The account it runs under is the one its conversation was placed in:
+  // none is the agent's own, whatever this project starts under.
   const session = create(
     project,
     continued.placed.session,
@@ -242,7 +243,7 @@ function resume(project: string, title: string | null, continued: Continued): Se
     continued.folder === project ? null : continued.folder,
     null,
     null,
-    continued.harnessAccount ?? accountToStart(project),
+    continued.harnessAccount,
   );
   if (title !== null && title.trim() !== "") named(session.key, title.trim());
   tellAhead(session.key, toldLine(continued, chordAccount.overview.machineName));
