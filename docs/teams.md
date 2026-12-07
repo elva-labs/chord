@@ -317,7 +317,11 @@ merge of a newer default branch moves it, a diff of the two trees would
 hold everything the new base brought in as well. `gates` then says the
 base moved, from which commit to which, puts each tree in a commit of its
 own on its base, in the repository's objects and on no branch, and names a
-`git range-diff` of the two, so only what changed in the work shows. Git
+`git range-diff` of the two, so only what changed in the work shows.
+`git range-diff` shows a binary file as the same however it changed, so
+`gates` names the binary files either change touched that differ since
+the approval, with the `git diff` of those files alone between the two
+trees. Git
 clears away a tree nothing refers to after a while; `gates` then says the
 tree approved is no longer in the repository, and the lead reads the
 whole change. The lead reads the whole change as well where the approval

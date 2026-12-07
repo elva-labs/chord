@@ -818,22 +818,66 @@ pub fn changed_paths(
             ],
         )?,
     };
-    let from: Vec<&str> = from.split('/').filter(|part| !part.is_empty()).collect();
     Ok(listed
         .split('\0')
         .filter(|path| !path.is_empty())
-        .map(|path| {
-            let parts: Vec<&str> = path.split('/').collect();
-            let shared = from
-                .iter()
-                .zip(&parts)
-                .take_while(|(a, b)| a == b)
-                .count()
-                .min(parts.len() - 1);
-            let mut measured = "../".repeat(from.len() - shared);
-            measured.push_str(&parts[shared..].join("/"));
-            measured
-        })
+        .map(|path| measured(from, path))
+        .collect())
+}
+
+/// A path from the top of the repository, measured from the folder `from`
+/// names in it, as [`prefix`] gives it: a path outside it begins with `../`.
+fn measured(from: &str, path: &str) -> String {
+    let from: Vec<&str> = from.split('/').filter(|part| !part.is_empty()).collect();
+    let parts: Vec<&str> = path.split('/').collect();
+    let shared = from
+        .iter()
+        .zip(&parts)
+        .take_while(|(a, b)| a == b)
+        .count()
+        .min(parts.len() - 1);
+    let mut measured = "../".repeat(from.len() - shared);
+    measured.push_str(&parts[shared..].join("/"));
+    measured
+}
+
+/// The binary files that differ between the tree `approved`, counted from
+/// the commit `was`, and the tree `now`, counted from the commit `is`, that
+/// either change touches, measured from the folder `from` names as
+/// [`changed_paths`] measures them. A binary file the bases alone changed
+/// is left out. These are what `git range-diff` shows as the same however
+/// they changed.
+pub fn binary_changes(
+    dir: &Path,
+    from: &str,
+    (was, approved): (&str, &str),
+    (is, now): (&str, &str),
+) -> Result<Vec<String>, String> {
+    let differ = |one: &str, other: &str, how: &str| {
+        run(
+            dir,
+            &[
+                "diff",
+                how,
+                "--no-renames",
+                "-z",
+                "--end-of-options",
+                one,
+                other,
+            ],
+        )
+    };
+    let touched = format!(
+        "{}\0{}",
+        differ(was, approved, "--name-only")?,
+        differ(is, now, "--name-only")?
+    );
+    let touched: std::collections::HashSet<&str> = touched.split('\0').collect();
+    Ok(differ(approved, now, "--numstat")?
+        .split('\0')
+        .filter_map(|line| line.strip_prefix("-\t-\t"))
+        .filter(|path| touched.contains(path))
+        .map(|path| measured(from, path))
         .collect())
 }
 

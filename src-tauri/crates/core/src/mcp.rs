@@ -2971,8 +2971,9 @@ pub(crate) fn gates_text(state: &crate::run::State) -> String {
 /// in a commit on its own base and `git range-diff` compares the change as
 /// approved with the change now. A creation factor that high always pairs
 /// the two commits, so their changes are shown even when they share no
-/// line. Where the approval recorded no tree, or the tree, either base or
-/// the commits cannot be had, the whole change.
+/// line. The binary files it shows as the same are named under it. Where
+/// the approval recorded no tree, or the tree, either base or the commits
+/// cannot be had, the whole change.
 fn since_approved(
     state: &crate::run::State,
     standing: &crate::run::FolderStanding,
@@ -3012,12 +3013,53 @@ fn since_approved(
     });
     Some(match commits {
         Ok((as_approved, as_now)) => format!(
-            "{moved}, from {was} to {is}, so a diff of the two trees holds what the base brought in as well. The change as approved against the change now, run there: git range-diff --creation-factor=999 {was}..{as_approved} {is}..{as_now}"
+            "{moved}, from {was} to {is}, so a diff of the two trees holds what the base brought in as well. The change as approved against the change now, run there: git range-diff --creation-factor=999 {was}..{as_approved} {is}..{as_now}{}",
+            binary_line(&place.folder, (was, approved), (is, now))
         ),
         Err(e) => format!(
             "{moved}, from {was} to {is}, and the change alone cannot be put in commits to compare: {e}. Read the whole change."
         ),
     })
+}
+
+/// A line under the range-diff for the binary files either change touched
+/// that differ since the approval, which `git range-diff` shows as the
+/// same however they changed, with the `git diff` of those alone; empty
+/// when there are none. Where they cannot be told, or a path cannot be
+/// named plainly on a command line, the lead reads the whole change.
+fn binary_line(folder: &Path, approved: (&str, &str), now: (&str, &str)) -> String {
+    let paths = crate::git::prefix(folder)
+        .and_then(|from| crate::git::binary_changes(folder, &from, approved, now));
+    let paths = match paths {
+        Ok(paths) if paths.is_empty() => return String::new(),
+        Ok(paths) => paths,
+        Err(e) => {
+            return format!(
+                "\n    Whether a binary file changed since the approval cannot be told: {e}. Read the whole change."
+            )
+        }
+    };
+    let plain = |c: char| c.is_ascii_alphanumeric() || "._-/+@,:=".contains(c);
+    let named: Option<Vec<String>> = paths
+        .iter()
+        .map(|path| match path {
+            path if path.chars().all(plain) => Some(path.clone()),
+            path if path.chars().all(|c| c != '\'' && !c.is_control()) => Some(format!("'{path}'")),
+            _ => None,
+        })
+        .collect();
+    let listed = paths.join(", ");
+    match named {
+        Some(named) => format!(
+            "\n    The range-diff shows no binary file's change, and these changed since the approval: {listed}. Compare them, run there: git diff {} {} -- {}",
+            approved.1,
+            now.1,
+            named.join(" ")
+        ),
+        None => format!(
+            "\n    The range-diff shows no binary file's change, and these changed since the approval: {listed}. Read the whole change."
+        ),
+    }
 }
 
 /// The run as the gates tool reads it: the gates, then the plan's text and
@@ -5898,9 +5940,9 @@ mod tests {
     const LINES: &str = "a\nb\nc\nd\ne\nf\ng\nh\n";
 
     /// A run on a branch named work, whose list was approved with one line
-    /// changed, with the base the approval was given on, the tree approved
-    /// and the folder. The default branch then moves on with a file of its
-    /// own as a fetch shows it.
+    /// changed and an image added, with the base the approval was given on,
+    /// the tree approved and the folder. The default branch then moves on
+    /// with a file and an image of its own as a fetch shows it.
     fn approved_then_main_moved(name: &str) -> (Scratch, Scratch, String, String) {
         let (home, folder) = in_a_run(name);
         let git = |args: &[&str]| git_in(&folder, args);
@@ -5910,6 +5952,7 @@ mod tests {
         git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
         git(&["checkout", "-q", "-b", "work"]);
         std::fs::write(folder.join("list.txt"), LINES.replace("g\n", "G\n")).unwrap();
+        std::fs::write(folder.join("logo.png"), b"\x89PNG\0approved\0").unwrap();
         git(&["add", "-A"]);
         git(&["commit", "-qm", "work"]);
         let approved = crate::git::tree_hash(&folder).unwrap();
@@ -5924,6 +5967,7 @@ mod tests {
         git(&["checkout", "-q", "main"]);
         std::fs::write(folder.join("README.md"), "Main's own.\n").unwrap();
         std::fs::write(folder.join("upstream.txt"), "upstream\n").unwrap();
+        std::fs::write(folder.join("upstream.png"), b"\x89PNG\0upstream\0").unwrap();
         git(&["add", "-A"]);
         git(&["commit", "-qm", "main"]);
         git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
@@ -5970,6 +6014,32 @@ mod tests {
             shown.contains("-+G\n") && shown.contains("++GG\n"),
             "{shown}"
         );
+
+        let (text, _) = moved_line(&home, &folder, &was, &approved);
+        assert!(
+            !text.contains("binary file"),
+            "neither the image the work left as approved nor the base's own is named: {text}"
+        );
+        std::fs::write(folder.join("logo.png"), b"\x89PNG\0swapped\0").unwrap();
+        let (text, shown) = moved_line(&home, &folder, &was, &approved);
+        assert!(
+            shown.contains("\n      ## logo.png (new) ##")
+                && !shown.contains("-## logo.png")
+                && !shown.contains("+## logo.png"),
+            "range-diff shows the two images as the same: {shown}"
+        );
+        let now = crate::git::tree_hash(&folder).unwrap();
+        let line = format!(
+            "\n    The range-diff shows no binary file's change, and these changed since the approval: logo.png. Compare them, run there: git diff {approved} {now} -- logo.png"
+        );
+        assert!(text.contains(&line), "{text}");
+        let command = line.split("run there: git ").nth(1).unwrap();
+        let images = git_in(&folder, &command.split(' ').collect::<Vec<_>>());
+        assert!(
+            images.contains("Binary files") && images.contains("logo.png"),
+            "{images}"
+        );
+        std::fs::write(folder.join("logo.png"), b"\x89PNG\0approved\0").unwrap();
 
         std::fs::remove_file(folder.join("list.txt")).unwrap();
         std::fs::write(folder.join("other.txt"), "other\n").unwrap();
