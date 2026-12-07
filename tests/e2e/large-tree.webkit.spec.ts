@@ -66,27 +66,61 @@ async function open(page: Page, tree = FILES) {
     .toBeGreaterThan(tree.length);
 }
 
-/** The middle of six folds of src/area0, each timed from the click to the
-    second frame after it. */
-async function foldTime(page: Page): Promise<number> {
-  const times: number[] = [];
-  for (let fold = 0; fold < 6; fold++) {
-    times.push(
+/** Six folds of src/area0: the middle of their times, each from the click
+    to the second frame after it, and the most text measured on the canvas
+    and boxes read from the page in any one of them, by which the names are
+    cut again after each. */
+async function fold(
+  page: Page,
+): Promise<{ time: number; measured: number; read: number }> {
+  // The names are cut once the first frame has laid the tree out.
+  await page.evaluate(
+    () =>
+      new Promise((done) =>
+        requestAnimationFrame(() => requestAnimationFrame(done)),
+      ),
+  );
+  const folds: { time: number; measured: number; read: number }[] = [];
+  for (let at = 0; at < 6; at++) {
+    folds.push(
       await page.evaluate(
         () =>
-          new Promise<number>((done) => {
-            const start = performance.now();
-            document.getElementById("tree-src/area0")!.click();
-            requestAnimationFrame(() =>
-              requestAnimationFrame(() => done(performance.now() - start)),
-            );
-          }),
+          new Promise<{ time: number; measured: number; read: number }>(
+            (done) => {
+              const counts = { measured: 0, read: 0 };
+              const measureText =
+                CanvasRenderingContext2D.prototype.measureText;
+              const boxOf = Element.prototype.getBoundingClientRect;
+              CanvasRenderingContext2D.prototype.measureText = function (text) {
+                counts.measured++;
+                return measureText.call(this, text);
+              };
+              Element.prototype.getBoundingClientRect = function () {
+                counts.read++;
+                return boxOf.call(this);
+              };
+              const start = performance.now();
+              document.getElementById("tree-src/area0")!.click();
+              requestAnimationFrame(() =>
+                requestAnimationFrame(() => {
+                  const time = performance.now() - start;
+                  CanvasRenderingContext2D.prototype.measureText = measureText;
+                  Element.prototype.getBoundingClientRect = boxOf;
+                  done({ time, ...counts });
+                }),
+              );
+            },
+          ),
       ),
     );
     await page.waitForTimeout(100);
   }
-  times.sort((a, b) => a - b);
-  return times[3];
+  const times = folds.map((one) => one.time).sort((a, b) => a - b);
+  return {
+    time: times[3],
+    measured: Math.max(...folds.map((one) => one.measured)),
+    read: Math.max(...folds.map((one) => one.read)),
+  };
 }
 
 test("walks the rows of a large tree once", async ({ page }) => {
@@ -161,8 +195,10 @@ test("folds a folder in a large tree within a few frames", async ({ page }) => {
   );
 
   // Under 100 ms on a desktop, and several times that with the chevron
-  // turning.
-  expect(await foldTime(page)).toBeLessThan(200);
+  // turning. No name is too long for its row, so none is measured again.
+  const folded = await fold(page);
+  expect(folded.measured).toBe(0);
+  expect(folded.time).toBeLessThan(200);
 });
 
 test("folds a folder within a few frames when nearly every name is cut", async ({
@@ -172,8 +208,13 @@ test("folds a folder within a few frames when nearly every name is cut", async (
   await open(page, tree);
   await expect(page.locator(`${TREE} [aria-label]`).first()).toBeAttached();
 
-  // A fold cuts again only the rows whose name or room changed, so it costs
-  // about what it does with short names. Cutting every name afresh on each
-  // fold takes several times as long.
-  expect(await foldTime(page)).toBeLessThan(200);
+  // A fold keeps the cut of every row whose name and room are unchanged,
+  // which after the first cut is all of them: nothing is measured and only
+  // the first row's boxes are read, where cutting every name afresh makes
+  // thousands of each. The time is loose, as the tree has half as many
+  // rows again as the short one.
+  const folded = await fold(page);
+  expect(folded.measured).toBe(0);
+  expect(folded.read).toBeLessThanOrEqual(2);
+  expect(folded.time).toBeLessThan(400);
 });
