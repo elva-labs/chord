@@ -2193,11 +2193,18 @@ a restart:
   from the other machine is laid in, so the two machines agree again.
   When one has, the checkout stays as it is and the session offers Take
   the newer work, since the files hold that other session's work too.
+  Taking it waits while a session here is in a turn in that checkout;
+- laying keeps whatever the checkout holds at that moment first, so a
+  file saved while the newer work was being fetched is on the branch too;
+- a session that went on again from the other machine to a third one
+  stays marked here, naming the third. Nothing of it came from here, so
+  its newer work is only offered, never laid by itself.
 
 The session's row stays where it was, its name in the quieter hand and
 the other machine as a dashed tag beside how its work here stands.
-Selected, it does not start: its conversation reads as it was when it
-left, under a strip that says where and when it went on, with the kept
+Selected, it does not start, and a run of it still up here takes no keys
+and no plugin's messages once its turn is over: its conversation reads as
+it was when it left, under a strip that says where and when it went on, with the kept
 branch in its tip. The composer is off. Bring it back here opens its card
 to continue it here like any session of another machine; once it has, the
 session takes its old row's place.
